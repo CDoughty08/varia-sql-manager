@@ -66,7 +66,7 @@ export const objectExplorerSettings = [
   {
     key: 'objectExplorer.search.indexOnConnect', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index objects when a server connects', type: 'boolean', default: true,
     keywords: ['search', 'index', 'objects', 'find', 'definitions'],
-    description: 'Reads the names of every object Object Explorer lists that you may see, from logins and databases down to columns and parameters, two databases at a time on a session of their own, so Search Objects finds them whether or not Object Explorer has loaded them. The index is held in memory and dropped when the server disconnects (Save index between sessions keeps a copy on disk). While it is False, a server is indexed only when you ask: Build index in Search Objects, or Rebuild Search Index.'
+    description: 'Reads the names of every object Object Explorer lists that you may see, from logins and databases down to columns and parameters, two databases at a time on a session of their own, so Search Objects finds them whether or not Object Explorer has loaded them. The index is held in memory and dropped when the server disconnects (Save index between sessions keeps a copy on disk). While it is off, a server is indexed only when you ask: Build index in Search Objects, or Rebuild Search Index.'
   },
   {
     key: 'objectExplorer.search.definitions', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index module definitions', type: 'boolean', default: true,
@@ -93,12 +93,12 @@ export const objectExplorerSettings = [
   {
     key: 'objectExplorer.search.saveUnencrypted', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Save index unencrypted when there is no key store', type: 'boolean', default: false,
     enabledBy: 'objectExplorer.search.saveIndex', keywords: ['search', 'index', 'save', 'unencrypted', 'plaintext', 'keyring', 'keychain', 'linux'],
-    description: 'Only matters on a system with no key store to hold the index’s key (for example Linux without GNOME Keyring or KWallet), where nothing is saved by default. True saves the index there unencrypted: the names of your servers’ objects and the text of their procedures, functions and views are then readable by any program or person that can read your files. Passwords and connection details are never part of the index. False deletes an index saved that way. While it is True, an encrypted index found when the key store does not answer is deleted and saved again unencrypted, so a key store that answers only on some launches means a rebuild at each change; while it is False, that encrypted index is kept for when the key store is back.'
+    description: 'Only matters on a system with no key store to hold the index’s key (for example Linux without GNOME Keyring or KWallet), where nothing is saved by default. Turning it on saves the index there unencrypted: the names of your servers’ objects and the text of their procedures, functions and views are then readable by any program or person that can read your files. Passwords and connection details are never part of the index. Turning it off deletes an index saved that way. While it is on, an encrypted index found when the key store does not answer is deleted and saved again unencrypted, so a key store that answers only on some launches means a rebuild at each change; while it is off, that encrypted index is kept for when the key store is back.'
   },
   {
     key: 'objectExplorer.search.bigQueryAccessibleProjects', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index all accessible BigQuery projects', type: 'boolean', default: true,
     keywords: ['search', 'index', 'bigquery', 'projects', 'accessible', 'starred', 'columns', 'schemas'],
-    description: 'A BigQuery connection’s Search Objects index discovers and indexes every accessible BigQuery project (up to the configured project limit, including tables, views, routines, models, columns and definitions) in addition to the billing project and starred projects. When False, only the billing project and starred projects are indexed. Applies to the next build.'
+    description: 'A BigQuery connection’s Search Objects index discovers and indexes every accessible BigQuery project (up to the configured project limit, including tables, views, routines, models, columns and definitions) in addition to the billing project and starred projects. When off, only the billing project and starred projects are indexed. Applies to the next build.'
   },
   {
     key: 'objectExplorer.search.bigQueryMaxProjects', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Maximum accessible BigQuery projects',

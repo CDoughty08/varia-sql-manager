@@ -131,13 +131,13 @@ async function prepare(name, sql, sets, group, { rows = reported, before, asColu
   await table().focus()
   if (!sized) sized = await sizeResultStack(page, 720)
   const space = `${step}: the benchmark needs room for the Show buttons and open side panels. Use a wider display or reduce display scaling.`
-  await expect(show('Pivot'), space).toBeVisible()
+  await expect(show('Pivot Results'), space).toBeVisible()
   if (before) await before()
   const panel = pivotPanel(page)
-  if (await show('Pivot').getAttribute('aria-pressed') !== 'true') await show('Pivot').click()
+  if (await show('Pivot Results').getAttribute('aria-pressed') !== 'true') await show('Pivot Results').click()
   await expect(panel, space).toBeVisible()
   if (name === 'profile') await expect(columnProfile(page), space).toBeVisible()
-  if (name === 'rowSize') await expect(show('Row size')).toHaveAttribute('aria-pressed', 'true')
+  if (name === 'rowSize') await expect(show('Row Size')).toHaveAttribute('aria-pressed', 'true')
   await expect(pivotSource(page)).toHaveText('Result 1')
   // A re-run keeps the draft where the columns still fit: start each case from an empty one.
   for (const remove of await panel.getByRole('button', { name: /^Remove row group / }).all()) await remove.click()
@@ -183,14 +183,14 @@ try {
   await pivotCase('columnGroup', narrow(reported, 250) + '\n' + narrow(reported, 250), 2, 'status', { asColumn: true, detail: 'one row grouped by status modulo 250 across columns' })
   await pivotCase('profile', narrow(reported, 40) + '\n' + narrow(reported, 40), 2, 'status', {
     detail: 'the reported shape with Column Profile open',
-    before: async () => { if (await show('Profile').getAttribute('aria-pressed') !== 'true') await show('Profile').click() }
+    before: async () => { if (await show('Column Profile').getAttribute('aria-pressed') !== 'true') await show('Column Profile').click() }
   })
-  if (!only) await show('Profile').click()
+  if (!only) await show('Column Profile').click()
   await pivotCase('rowSize', narrow(reported, 40) + '\n' + narrow(reported, 40), 2, 'status', {
     detail: 'the reported shape with Row Size shown',
-    before: async () => { if (await show('Row size').getAttribute('aria-pressed') !== 'true') await show('Row size').click() }
+    before: async () => { if (await show('Row Size').getAttribute('aria-pressed') !== 'true') await show('Row Size').click() }
   })
-  if (!only) await show('Row size').click()
+  if (!only) await show('Row Size').click()
   // A search term in the results toolbar: every result is searched, the new pivot included.
   await pivotCase('search', narrow(reported, 40) + String.fromCharCode(10) + narrow(reported, 40), 2, 'status', {
     detail: 'the reported shape with a results search for "1" active',

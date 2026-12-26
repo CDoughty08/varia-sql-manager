@@ -74,7 +74,8 @@ function attachTargetIds(
     hasCycles: res.hasCycles,
     cycleComponentIds: res.cycleComponentIds,
     taskLayout: res.taskLayout,
-    layout: res.layout
+    layout: res.layout,
+    ...(res.fileSha256 ? { fileSha256: res.fileSha256 } : {})
   }
 }
 
@@ -116,7 +117,8 @@ export async function saveSsisDataFlow(
     components: input.components,
     paths: input.paths,
     ...(input.taskLayout ? { taskLayout: input.taskLayout } : {}),
-    ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
+    ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+    ...(input.baseSha256 ? { baseSha256: input.baseSha256 } : {})
   }, input.requestId)
   if (res.layoutSaved) {
     session.updatePackageMetadata(target.packageId, { hasLayoutSidecar: true })

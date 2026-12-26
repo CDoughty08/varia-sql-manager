@@ -319,7 +319,7 @@ internal static class ExplorerChecks
             && ExplorerLabels.IndexSublabel(8, false, false, "VECTOR_INDEX") == "(Vector Index)" && ExplorerLabels.IndexSubtype(5) == "clusteredColumnstore" && ExplorerLabels.IndexSubtype(9) == "other",
             "index sublabels for types 1-7, XML primary and secondary, and unknown types");
         var states = Enumerable.Range(0, 11).Where(state => state is not (8 or 9)).Select(state => ExplorerLabels.Database(state, 0, false, false, true)).ToList();
-        check(string.Join("|", states.Select(item => item.Sublabel)) == "|(Restoring...)|(In Recovery)|(Recovery Pending)|(Suspect)|(Emergency)|(Offline)|(Copying)|(Offline)"
+        check(string.Join("|", states.Select(item => item.Sublabel)) == "|(Restoring…)|(In Recovery)|(Recovery Pending)|(Suspect)|(Emergency)|(Offline)|(Copying)|(Offline)"
             && states[0] == (null, null, true) && states[5].HasChildren && states[5].Status is null && states.Where((_, index) => index is not (0 or 5)).All(item => item.Status == "unavailable" && !item.HasChildren),
             "database states: their text, unavailable status, and which expand");
         check(ExplorerLabels.Database(0, 0, true, false, true) == ("(Read-Only)", "readOnly", true) && ExplorerLabels.Database(0, 1, true, true, true) == ("(Standby / Read-Only, Single User)", "readOnly", true)

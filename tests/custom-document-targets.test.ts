@@ -56,7 +56,7 @@ describe('custom document exact target binding', () => {
       describeObject: vi.fn(async (): Promise<ApiResult<ActionDescribeResult>> => ({ ok: true, value: { elapsedMs: 1, tableDesigner: { database: 'AppData', band: 16, schemas: ['dbo'], schemasTruncated: false, defaultSchema: 'dbo', defaultFilegroup: 'PRIMARY', canCreate: true } } })),
       scriptObjectAction: vi.fn(), executeObjectAction: vi.fn(), cancelObjectActions: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } }))
     }
-    const designers = new TableDesignerService({ api, documents, connections, targetIdOf: id => targetIds[id], files: { saveCopy: async () => {} }, explorer: { reconcile: () => {} } })
+    const designers = new TableDesignerService({ api, documents, connections, targetIdOf: id => targetIds[id], files: { saveCopy: async () => {} }, explorer: { reconcile: () => {} }, notices: { notify: () => 0, dismissByKey: () => {} } })
     try {
       const id = designers.open({ id: 1, connectionId: 'old', kind: 'folder', folder: 'tables', label: 'Tables', lost: false, ref: { type: 'folder', owner: { kind: 'database', name: 'AppData' }, folder: 'tables' } })
       await vi.waitFor(() => expect(designers.get(id)?.phase).toBe('ready'))

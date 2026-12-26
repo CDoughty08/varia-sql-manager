@@ -6,6 +6,7 @@ import type {
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { saveFailureText } from '../services/changed-files'
 
 export interface EditableVariableRow {
   readonly localKey: string
@@ -65,10 +66,13 @@ export interface VariablesStoreHost {
     readonly projectId?: string
     readonly packageId: string
     readonly variables: readonly SsisVariableSaveItem[]
+    readonly baseSha256?: string
   }): Promise<SsisPackageVariablesSnapshot>
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
   confirmDirtyDocument?(docId: string): Promise<boolean>
+  /** Whether the package still has a tab. */
+  isPackageOpen?(packageId: string): boolean
 }
 
 export interface VariablesPackageSession {
@@ -104,6 +108,8 @@ export class VariablesSessionStore implements Disposable {
   private readonly listeners = new Map<string, Set<() => void>>()
   private readonly targetListeners = new Set<() => void>()
   private bound: VariablesTarget | null = null
+  /** The package the pane moves to once the unsaved edits that hold it back are saved or discarded. */
+  private held: VariablesTarget | null = null
   private bindSeq = 0
   private disposed = false
 
@@ -224,8 +230,16 @@ export class VariablesSessionStore implements Disposable {
     }
     if (!options?.skipConfirm && prev && prev.packageId !== target?.packageId && this.isDirty(prev.packageId)) {
       if (this.host.confirmDirtyDocument) {
+        // Saving lets the held package in, which must not replace the one asked for. A tab switch during the question still does.
+        const held = this.held
+        this.held = null
         const ok = await this.host.confirmDirtyDocument(`ssis-vars:${prev.packageId}`)
-        if (!ok || this.disposed || seq !== this.bindSeq) return false
+        if (this.disposed || seq !== this.bindSeq) return false
+        if (!ok) {
+          this.held ??= held
+          this.followHeld(prev.packageId)
+          return false
+        }
         // If user chose Discard (rather than Save), drop the unsaved draft rows cleanly.
         if (this.isDirty(prev.packageId)) {
           this.discardPackage(prev.packageId)
@@ -233,6 +247,8 @@ export class VariablesSessionStore implements Disposable {
       }
     }
     if (this.disposed || seq !== this.bindSeq) return false
+    this.held = null
+    this.leaveBound(target)
     this.bound = target
     this.notifyTarget()
     return true
@@ -245,15 +261,36 @@ export class VariablesSessionStore implements Disposable {
   followActivePackage(target: VariablesTarget | null): boolean {
     if (!target) return false
     if (this.bound && this.bound.packageId !== target.packageId && this.isDirty(this.bound.packageId)) {
+      this.held = target
       return false
     }
+    this.held = null
     if (this.bound?.packageId === target.packageId && this.bound.packageName === target.packageName && this.bound.projectId === target.projectId) {
       return true
     }
     this.bindSeq += 1
+    this.leaveBound(target)
     this.bound = target
     this.notifyTarget()
     return true
+  }
+
+  private followHeld(packageId: string): void {
+    // Its tab may have been closed, or its project unloaded, while the edits held the pane back.
+    if (this.held && this.host.isPackageOpen?.(this.held.packageId) === false) this.held = null
+    if (this.held && this.bound?.packageId === packageId && !this.isDirty(packageId)) this.followActivePackage(this.held)
+  }
+
+  /** The package the pane moves away from is read again on return: another editor may save it meanwhile. Its filters stay. */
+  private leaveBound(target: VariablesTarget | null): void {
+    const session = this.bound && this.bound.packageId !== target?.packageId ? this.sessions.get(this.bound.packageId) : undefined
+    if (!session || session.dirty || session.saving) return
+    session.loadSeq += 1
+    session.loaded = false
+    session.loading = true
+    session.error = ''
+    session.snapshot = null
+    session.rows = []
   }
 
   /** Guards closing the outer `Variables` pane via `confirmDirtyDocument`; discards draft if user chooses Discard. */
@@ -301,6 +338,7 @@ export class VariablesSessionStore implements Disposable {
       if (!this.disposed && !session.disposed && seq === session.loadSeq) {
         session.loading = false
         this.notify(packageId)
+        this.followHeld(packageId)
       }
     }
   }
@@ -333,7 +371,8 @@ export class VariablesSessionStore implements Disposable {
       const saved = await saver({
         ...(session.projectId ? { projectId: session.projectId } : {}),
         packageId,
-        variables: items
+        variables: items,
+        ...(session.snapshot?.fileSha256 ? { baseSha256: session.snapshot.fileSha256 } : {})
       })
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
@@ -346,7 +385,7 @@ export class VariablesSessionStore implements Disposable {
       return true
     } catch (err) {
       if (!this.disposed && !session.disposed) {
-        session.error = err instanceof Error ? err.message : 'Could not save package variables.'
+        session.error = saveFailureText(err, 'Could not save package variables.')
         this.notify(packageId)
       }
       return false
@@ -354,6 +393,7 @@ export class VariablesSessionStore implements Disposable {
       if (!this.disposed && !session.disposed) {
         session.saving = false
         this.notify(packageId)
+        this.followHeld(packageId)
       }
     }
   }
@@ -435,6 +475,23 @@ export class VariablesSessionStore implements Disposable {
     this.notify(packageId)
   }
 
+  /** The file version the package's variables were read from or last wrote. */
+  fileVersion(packageId: string): string | undefined {
+    const session = this.sessions.get(packageId)
+    return session?.loaded ? session.snapshot?.fileSha256 : undefined
+  }
+
+  /** Reads the package's variables from disk again in place, losing unsaved edits. */
+  async reload(packageId: string): Promise<void> {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed) return
+    session.dirty = false
+    // The version it was read from no longer counts, even if this read fails.
+    session.loaded = false
+    this.syncDirty(session)
+    await this.load(session.projectId, packageId, session.packageName, { force: true })
+  }
+
   /** Discards unsaved variable edits for `packageId` without clearing `boundTarget` (e.g. pane Discard or Reload+Discard). */
   discardPackage(packageId: string): void {
     const session = this.sessions.get(packageId)
@@ -446,10 +503,12 @@ export class VariablesSessionStore implements Disposable {
     this.host.markDocumentClean(`ssis-vars:${packageId}`)
     this.sessions.delete(packageId)
     this.listeners.delete(packageId)
+    this.followHeld(packageId)
   }
 
   /** Disposes `packageId` session and clears `boundTarget` if it pointed to this package. */
   disposePackage(packageId: string): void {
+    if (this.held?.packageId === packageId) this.held = null
     this.discardPackage(packageId)
     if (this.bound?.packageId === packageId) {
       this.bindSeq += 1
@@ -473,6 +532,7 @@ export class VariablesSessionStore implements Disposable {
 
   disposeAll(): void {
     this.bindSeq += 1
+    this.held = null
     for (const pkgId of [...this.sessions.keys()]) {
       this.discardPackage(pkgId)
     }

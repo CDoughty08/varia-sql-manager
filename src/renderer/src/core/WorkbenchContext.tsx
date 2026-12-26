@@ -1,4 +1,5 @@
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from 'react'
+import type { WorkspaceId } from '../../../shared/workspace'
 import type { ExternalStore } from './types'
 import type { Workbench } from './workbench'
 
@@ -13,6 +14,13 @@ export function useWorkbench(): Workbench {
   if (!workbench) throw new Error('WorkbenchProvider is missing.')
   return workbench
 }
+const ScopeContext = createContext<WorkspaceId | undefined>(undefined)
+/** The workspace its children belong to, in the main window or a popout (a portal keeps it), whichever window is active. */
+export function WorkspaceScope({ workspace, children }: { workspace: WorkspaceId; children: ReactNode }) {
+  return <ScopeContext.Provider value={workspace}>{children}</ScopeContext.Provider>
+}
+/** The workspace this component belongs to, or undefined for one of no workspace (a dialog), which follows the active window. */
+export function useWorkspaceScope(): WorkspaceId | undefined { return useContext(ScopeContext) }
 // The same snapshot serves server rendering, so the markup tests can draw a component that reads the workbench.
 export function useServiceSnapshot<T>(store: ExternalStore<T>): T { return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot) }
 /** One part of a store's snapshot; the component re-renders only when that part changes (`select` must return stable values). */

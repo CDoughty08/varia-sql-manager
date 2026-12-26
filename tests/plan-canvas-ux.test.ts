@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PlanNode } from '../src/shared/plans'
-import { operatorIcon, revealAncestors, rowFlow, visibleOperators } from '../src/renderer/src/plans/presentation'
+import { operatorIcon, outlineObjectName, revealAncestors, rowFlow, visibleOperators } from '../src/renderer/src/plans/presentation'
 import { documentXmlLocations, locateXml, targetAtXmlOffset, xmlLocations } from '../src/renderer/src/plans/navigation'
 import { layoutPlans } from '../src/renderer/src/plans/layout'
 import { card } from '../src/renderer/src/plans/geometry'
@@ -8,6 +8,17 @@ import { svgIcons } from '../src/shared/icons'
 
 const node: PlanNode = { id: 'a', parentId: null, nodeId: '0', physicalOp: 'Scan', logicalOp: '', object: '', estimatedRows: 12, estimatedCost: null, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: [], properties: [] }
 const ns = 'http://schemas.microsoft.com/sqlserver/2004/07/showplan'
+
+describe('outline names', () => {
+  it('starts with the table and index, and keeps a name it cannot shorten safely', () => {
+    expect(outlineObjectName('[Sales].[dbo].[Orders].[IX_Status]')).toBe('Orders.IX_Status')
+    expect(outlineObjectName('[Sales].[dbo].[Orders]')).toBe('Orders')
+    expect(outlineObjectName('[@rows].[PK]')).toBe('@rows.PK')
+    expect(outlineObjectName('[Sales].[dbo].[Odd.]]Name].[IX]')).toBe('Odd.]Name.IX')
+    expect(outlineObjectName('[Sales].[dbo].[Ord')).toBe('[Sales].[dbo].[Ord')
+    expect(outlineObjectName('')).toBe('')
+  })
+})
 
 describe('canvas row flow and icons', () => {
   it('distinguishes observed zero, per-execution estimates, totals, unavailable and partial live values', () => {

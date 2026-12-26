@@ -10,10 +10,12 @@ import { countLiveSqlConnections } from '../services/connection-availability'
 import './canvas/DataFlowView'
 import SsisColumnLineagePane from './properties/SsisColumnLineagePane'
 import SsisPropertiesPane from './properties/SsisPropertiesPane'
+import { useDataFlowLineagePane } from './properties/useDataFlowLineagePane'
 import { createSsisTabAdapter, SsisShellActionsContext, type SsisShellActions } from './SsisDocumentPanels'
-import { SsisExplorerPane, SsisSearchPane, SsisVariablesPane, type SsisVariablesTarget } from './SsisOuterPanes'
+import { SsisExplorerPane, SsisSearchPane, SsisVariablesPane } from './SsisOuterPanes'
 import SsisStudioModals from './SsisStudioModals'
 import type { SsisStartRecentEntry } from './StartPage'
+import { useSsisErrorToast } from './use-ssis-error-toast'
 import { useSsisDocumentSync } from './useSsisDocumentSync'
 
 export interface SsisStudioShellProps {
@@ -63,18 +65,14 @@ export default function SsisStudioShell({
   const lineageCloseSeq = useServiceSelector(ssisDocuments.columnLineage, s => s.closeSeq)
 
   const [localNotice, setLocalNotice] = useState('')
-  const [variablesTarget, setVariablesTarget] = useState<SsisVariablesTarget | null>(null)
-  const variablesTargetRef = useRef(variablesTarget)
-  variablesTargetRef.current = variablesTarget
-  const [variablesEpoch, setVariablesEpoch] = useState(1)
   const outerShellRef = useRef<WorkspaceShellHandle<SsisPaneId> | null>(null)
+  const lineagePane = useDataFlowLineagePane(outerShellRef, ssisDocuments.columnLineage)
   const activeRef = useRef(active)
   activeRef.current = active
   const onLayoutRef = useRef(onActiveLayoutChange)
   onLayoutRef.current = onActiveLayoutChange
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
-  const prevVariablesLocationRef = useRef(variablesLocation)
   const prevSearchLocationRef = useRef<typeof searchLocation>('closed')
 
   const [tabAdapter] = useState(() => createSsisTabAdapter(workbench))
@@ -132,6 +130,8 @@ export default function SsisStudioShell({
       notifications?.dismissByKey('ssis:shell-notice', { silent: true })
     }
   }, [statusNotice, dismissNotice, notifications])
+
+  useSsisErrorToast(ssisStudio, notifications)
 
   const importSsisdbHandler = useCallback(() => {
     if (onImportSsisdb) { onImportSsisdb(); return }
@@ -199,41 +199,18 @@ export default function SsisStudioShell({
   }, [ssisDocuments, ssisStudio])
 
   const openPackageVariables = useCallback((projectId: string | undefined, packageId: string, packageName: string) => {
-    const outer = outerShellRef.current
-    const current = variablesTargetRef.current
-    const isOpen = ssisPanes.location('variables') !== 'closed'
-    if (isOpen && current?.packageId && current.packageId !== packageId) {
-      void ssisStudio.confirmDirtyDocument(`ssis-vars:${current.packageId}`).then(ok => {
-        if (!ok) return
-        ssisDocuments.variables.discardPackage(current.packageId)
-        setVariablesTarget({ projectId, packageId, packageName })
-        setVariablesEpoch(epoch => epoch + 1)
-        outerShellRef.current?.reveal('variables', { raise: true })
-      })
-      return
-    }
-    if (!isOpen || current?.packageId !== packageId || current?.packageName !== packageName || current?.projectId !== projectId) {
-      setVariablesTarget({ projectId, packageId, packageName })
-      setVariablesEpoch(epoch => epoch + 1)
-    }
-    outer?.reveal('variables', { raise: true })
-  }, [ssisDocuments, ssisPanes, ssisStudio])
+    void ssisDocuments.variables.bindTarget({ ...(projectId ? { projectId } : {}), packageId, packageName }).then(ok => {
+      if (ok) outerShellRef.current?.reveal('variables', { raise: true })
+    })
+  }, [ssisDocuments])
 
   useSsisDocumentSync({
     outerShellRef,
-    variablesTargetRef,
-    setVariablesTarget,
     openConnections,
     openProjectParams,
     openScriptTab,
     openPackageVariables
   })
-
-  useEffect(() => {
-    const prev = prevVariablesLocationRef.current
-    prevVariablesLocationRef.current = variablesLocation
-    if (prev !== 'closed' && variablesLocation === 'closed') setVariablesEpoch(epoch => epoch + 1)
-  }, [variablesLocation])
 
   useEffect(() => {
     const prev = prevSearchLocationRef.current
@@ -247,8 +224,8 @@ export default function SsisStudioShell({
 
   const beforeOuterClose = useCallback(async (paneId: SsisPaneId): Promise<boolean> => {
     if (paneId === 'variables') {
-      const target = variablesTargetRef.current
-      if (target?.packageId) {
+      const target = ssisDocuments.variables.boundTarget
+      if (target) {
         const ok = await ssisStudio.confirmDirtyDocument(`ssis-vars:${target.packageId}`)
         if (ok) ssisDocuments.variables.discardPackage(target.packageId)
         return ok
@@ -264,25 +241,14 @@ export default function SsisStudioShell({
         outerShellRef.current?.reveal('search', options)
         return
       }
-      if (pane === 'variables' && !variablesTargetRef.current) {
-        const snap = ssisStudio.getSnapshot()
-        const activeDoc = ssisDocuments.active
-        const activePkgDoc = activeDoc?.kind === 'package' && activeDoc.packageId ? activeDoc : undefined
-        if (activePkgDoc?.packageId) {
-          setVariablesTarget({ projectId: activePkgDoc.projectId, packageId: activePkgDoc.packageId, packageName: activePkgDoc.name })
-          setVariablesEpoch(epoch => epoch + 1)
-        } else if (snap.workspace.standalonePackage) {
-          setVariablesTarget({ packageId: snap.workspace.standalonePackage.id, packageName: snap.workspace.standalonePackage.name })
-          setVariablesEpoch(epoch => epoch + 1)
-        } else {
-          const loaded = snap.workspace.projects.find(p => p.state === 'loaded' && p.packages.length > 0)
-          const pkg = loaded?.packages[0]
-          if (loaded && pkg) {
-            setVariablesTarget({ projectId: loaded.id, packageId: pkg.id, packageName: pkg.name })
-            setVariablesEpoch(epoch => epoch + 1)
-          }
-        }
+      if (pane === 'variables' && !ssisDocuments.variables.boundTarget) {
+        // Nothing followed yet: no package tab has been active, so offer the workspace's first package.
+        const { workspace: ws } = ssisStudio.getSnapshot()
+        const loaded = ws.projects.find(p => p.state === 'loaded' && p.packages.length > 0)
+        const pkg = ws.standalonePackage ?? loaded?.packages[0]
+        if (pkg) ssisDocuments.variables.followActivePackage({ ...(loaded && !ws.standalonePackage ? { projectId: loaded.id } : {}), packageId: pkg.id, packageName: pkg.name })
       }
+      if (pane === 'columnLineage') lineagePane.chosen()
       outerShellRef.current?.reveal(pane, options)
     },
     manageLayouts: mode => outerShellRef.current?.manage(mode),
@@ -294,7 +260,7 @@ export default function SsisStudioShell({
     movePaneToWindow: pane => outerShellRef.current?.moveToWindow(pane),
     movePaneToMainWindow: pane => outerShellRef.current?.moveToMainWindow(pane),
     canPopOut: pane => isSsisPopoutPane(pane)
-  }), [ssisDocuments, ssisStudio])
+  }), [ssisDocuments, ssisStudio, lineagePane.chosen])
 
   useEffect(() => {
     if (!onShellHost) return
@@ -403,8 +369,9 @@ export default function SsisStudioShell({
   useEffect(() => {
     if (lineageRevealSeq === lastLineageRevealRef.current) return
     lastLineageRevealRef.current = lineageRevealSeq
+    lineagePane.chosen()
     outerShellRef.current?.reveal('columnLineage', { raise: true })
-  }, [lineageRevealSeq])
+  }, [lineageRevealSeq, lineagePane.chosen])
   const lastLineageCloseRef = useRef(lineageCloseSeq)
   useEffect(() => {
     if (lineageCloseSeq === lastLineageCloseRef.current) return
@@ -415,11 +382,11 @@ export default function SsisStudioShell({
   const outerPanes = useMemo<Record<SsisPaneId, React.ReactNode>>(() => ({
     solutionExplorer: <SsisExplorerPane recent={recentViews} />,
     editor: <WorkbenchEditorArea adapter={tabAdapter} />,
-    variables: <SsisVariablesPane mounted={variablesLocation !== 'closed'} openEpoch={variablesEpoch} target={variablesTarget} onRequestClose={closeVariablesPane} />,
+    variables: <SsisVariablesPane mounted={variablesLocation !== 'closed'} onRequestClose={closeVariablesPane} />,
     search: <SsisSearchPane onRequestClose={closeSearchPane} />,
     properties: <SsisPropertiesPane onRequestClose={closePropertiesPane} />,
     columnLineage: <SsisColumnLineagePane />
-  }), [recentViews, tabAdapter, variablesLocation, variablesEpoch, variablesTarget, closeVariablesPane, closeSearchPane, closePropertiesPane])
+  }), [recentViews, tabAdapter, variablesLocation, closeVariablesPane, closeSearchPane, closePropertiesPane])
 
   const loadSsisLayouts = useCallback(() => (
     window.varia?.loadSsisLayouts ? window.varia.loadSsisLayouts() : Promise.resolve({ ok: true as const, value: { state: emptySsisLayoutState() } })
@@ -466,6 +433,7 @@ export default function SsisStudioShell({
       onPublishVisibility={(_api, { showing, location }) => {
         const each = <T,>(read: (id: SsisPaneId) => T) => Object.fromEntries(ssisPaneIds.map(id => [id, read(id)])) as Record<SsisPaneId, T>
         ssisPanes.set(each(showing), each(location))
+        lineagePane.layoutChanged()
       }}
     />
     <SsisStudioModals liveConnections={liveConnections} />

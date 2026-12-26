@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { SsisExpressionEditorRequest } from '../../../shared/ssis-studio/expression-hook'
+import type { SsisExpressionScope } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisExpressionFunctionCatalog,
   ssisTypeCastCatalog,
@@ -11,15 +12,22 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
+import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
 export interface ExpressionEditorModalProps {
   readonly request: SsisExpressionEditorRequest
+  /** Reads what the expression can use, for a request that does not list it. */
+  readonly loadScope?: (request: SsisExpressionEditorRequest) => Promise<SsisExpressionScope>
   readonly evaluate: (input: SsisEvaluateExpressionInput) => Promise<SsisEvaluateExpressionResult>
   readonly onApply: (expression: string) => void
   readonly onCancel: () => void
 }
+
+type ScopeState = SsisExpressionScope & { readonly status: 'loading' | 'ready' | 'failed' }
+const loadingScope: ScopeState = { status: 'loading', variables: [] }
 
 interface LocalOverrideState {
   readonly value: string
@@ -111,6 +119,7 @@ function parseSsisBoolPreview(raw: string): 'True' | 'False' {
 
 export default function ExpressionEditorModal({
   request,
+  loadScope,
   evaluate,
   onApply,
   onCancel
@@ -118,6 +127,10 @@ export default function ExpressionEditorModal({
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const [expression, setExpression] = useState(request.initialExpression)
+  // The columns of a Data Flow come with the request; the package's variables beside them do not.
+  const loadsScope = Boolean(loadScope) && !request.variables?.some(variable => variable.scope !== 'Column')
+  const [loadedScope, setLoadedScope] = useState(loadingScope)
+  const scope = useMemo<ScopeState>(() => loadsScope ? loadedScope : { status: 'ready', variables: [], scopeId: request.scopeId }, [loadsScope, loadedScope, request.scopeId])
   const [overrides, setOverrides] = useState<Readonly<Record<string, LocalOverrideState>>>({})
   const [result, setResult] = useState<SsisEvaluateExpressionResult | null>(null)
   const [evaluatedExpression, setEvaluatedExpression] = useState<string | null>(null)
@@ -134,6 +147,18 @@ export default function ExpressionEditorModal({
     textareaRef.current = el
     setTextareaEl(el)
   }, [])
+  useEffect(() => {
+    if (!loadsScope || !loadScope) return
+    let stale = false
+    setLoadedScope(loadingScope)
+    loadScope(request).then(
+      loaded => { if (!stale) setLoadedScope({ ...loaded, status: 'ready' }) },
+      () => { if (!stale) setLoadedScope({ status: 'failed', variables: [] }) }
+    )
+    return () => { stale = true }
+  }, [loadScope, loadsScope, request])
+  const variables = useMemo(() => [...request.variables ?? [], ...scope.variables], [request.variables, scope.variables])
+
   const highlightRef = useRef<HTMLDivElement | null>(null)
   const evalSeqRef = useRef(0)
 
@@ -225,6 +250,9 @@ export default function ExpressionEditorModal({
 
   const ipcOverridesKey = useMemo(() => JSON.stringify(ipcOverrides), [ipcOverrides])
 
+  // Where the expression stands is known once the package has been read.
+  const awaitsScope = Boolean(request.scopeId) && scope.status === 'loading'
+
   // Live backend evaluation with debounce, delayed spinner, & stale-sequence protection.
   useEffect(() => {
     const seq = ++evalSeqRef.current
@@ -237,6 +265,7 @@ export default function ExpressionEditorModal({
       return
     }
     setEvaluating(false)
+    if (awaitsScope) return
     const spinnerTimer = window.setTimeout(() => {
       if (evalSeqRef.current === seq) setEvaluating(true)
     }, 250)
@@ -244,9 +273,11 @@ export default function ExpressionEditorModal({
       void evaluate({
         ...(request.projectId ? { projectId: request.projectId } : {}),
         ...(request.packageId ? { packageId: request.packageId } : {}),
-        ...(request.scopeId ? { scopeId: request.scopeId } : {}),
+        ...(scope.scopeId ? { scopeId: scope.scopeId } : {}),
+        ...(scope.parentScopeIds ? { parentScopeIds: scope.parentScopeIds } : {}),
         expression,
-        ...(Object.keys(ipcOverrides).length > 0 ? { overrides: ipcOverrides } : {})
+        ...(Object.keys(ipcOverrides).length > 0 ? { overrides: ipcOverrides } : {}),
+        ...(request.allowAssignment ? { allowAssignment: true } : {})
       }).then(res => {
         if (evalSeqRef.current !== seq) return
         window.clearTimeout(spinnerTimer)
@@ -267,7 +298,7 @@ export default function ExpressionEditorModal({
       window.clearTimeout(debounceTimer)
       window.clearTimeout(spinnerTimer)
     }
-  }, [evaluate, expression, ipcOverrides, ipcOverridesKey, request.packageId, request.projectId, request.scopeId])
+  }, [awaitsScope, evaluate, expression, ipcOverrides, ipcOverridesKey, request.allowAssignment, request.packageId, request.projectId, scope.parentScopeIds, scope.scopeId])
 
   const highlightSegments = useMemo(() => tokenizeSsisExpressionForHighlight(expression), [expression])
 
@@ -322,15 +353,17 @@ export default function ExpressionEditorModal({
   const query = pickerQuery.trim().toLowerCase()
 
   const filteredVars = useMemo(() => {
-    const list = request.variables ?? []
-    if (!query) return list
-    return list.filter(v =>
+    if (!query) return variables
+    return variables.filter(v =>
       v.name.toLowerCase().includes(query)
       || v.scope.toLowerCase().includes(query)
       || v.dataType.toLowerCase().includes(query)
       || formatVariableToken(v.scope, v.name).toLowerCase().includes(query)
     )
-  }, [query, request.variables])
+  }, [query, variables])
+  const variablesNote = scope.status === 'loading' ? 'Loading variables…'
+    : scope.status === 'failed' ? 'The variables of the package could not be read.'
+      : filteredVars.length > 0 ? '' : query ? 'No matching variables.' : 'No variables or parameters here.'
 
   const filteredFunctions = useMemo(() => ssisExpressionFunctionCatalog.filter(fn => {
     if (fnCategory !== 'All' && fn.category !== fnCategory) return false
@@ -446,18 +479,6 @@ export default function ExpressionEditorModal({
         onClose={requestCancel}
       />
 
-      {confirmDiscard && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved expression changes">
-        <Icon name="warning" />
-        <span>You have unsaved expression changes. Closing will discard them.</span>
-        <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
-          Keep Editing
-        </button>
-        <button type="button" className="ui-button primary" onClick={onCancel}>
-          Discard &amp; Close
-        </button>
-      </div>}
-
       <div className="connection-scroll ssis-expr-body">
         {/* Single overlaid syntax-highlighted expression editor (transparent textarea over pure-React token layer) */}
         <div className="ssis-expr-editor-box">
@@ -507,12 +528,12 @@ export default function ExpressionEditorModal({
                       ? activeResult.isNull
                         ? <span className="ssis-pill neutral">NULL</span>
                         : <span>{activeResult.resultValue ?? ''}</span>
-                      : <span className="ssis-expr-err-text">
-                        {diagnostics.find(d => d.severity === 'error')?.message ?? 'Expression has syntax or type errors.'}
-                      </span>}
+                      : errorCount > 0
+                        ? <span className="ssis-muted-cell">No value while the expression has errors</span>
+                        : <span className="ssis-expr-err-text">Expression has syntax or type errors.</span>}
             </div>
 
-            {diagnostics.length > 0 && <ul className="ssis-expr-diags" aria-label="Expression diagnostics">
+            <div className="ssis-expr-diag-area" aria-live="polite">{diagnostics.length > 0 && <ul className="ssis-expr-diags" aria-label="Expression diagnostics">
               {diagnostics.map((diag, idx) => <li key={`${diag.code}-${diag.start}-${idx}`}>
                 <button
                   type="button"
@@ -525,7 +546,7 @@ export default function ExpressionEditorModal({
                   <span className="ssis-expr-diag-span">pos {diag.start + 1}</span>
                 </button>
               </li>)}
-            </ul>}
+            </ul>}</div>
           </div>
 
           <div className="ssis-expr-overrides" aria-label="Interactive Test Overrides">
@@ -591,16 +612,7 @@ export default function ExpressionEditorModal({
 
         {/* 3-Column Double-Click-to-Insert Reference Picker */}
         <div className="ssis-expr-picker-bar">
-          <div className="ssis-search-box ssis-picker-search">
-            <Icon name="search" />
-            <input
-              type="search"
-              value={pickerQuery}
-              aria-label="Filter variables, functions, and type casts"
-              placeholder="Filter variables, functions, and type casts…"
-              onChange={event => setPickerQuery(event.target.value)}
-            />
-          </div>
+          <SearchField className="ssis-picker-search" label="Filter variables, functions, and type casts" placeholder="Filter variables, functions, and type casts…" value={pickerQuery} onChange={setPickerQuery} />
           <div className="ssis-fn-cat-chips" role="tablist" aria-label="Function categories">
             {(['All', 'NULL', 'String', 'Date/Time', 'Math'] as const).map(cat => <button
               key={cat}
@@ -623,8 +635,8 @@ export default function ExpressionEditorModal({
               <span className="ssis-expr-ref-hint">Double-click to insert</span>
             </div>
             {filteredVars.length === 0
-              ? <div className="ssis-expr-ref-list" role="status" aria-label="Variables and parameters"><div className="ssis-expr-ref-empty">No matching variables.</div></div>
-              : <div className="ssis-expr-ref-list" role="listbox" aria-label="Variables and parameters">
+              ? <div className="ssis-expr-ref-list" role="status" aria-label="Variables and parameters"><div className="ssis-expr-ref-empty">{variablesNote}</div></div>
+              : <><div className="ssis-expr-ref-list" role="listbox" aria-label="Variables and parameters">
                 {filteredVars.map(v => {
                   const token = formatVariableToken(v.scope, v.name)
                   const tip = `${token} (${v.dataType})${v.valuePreview ? ` = ${v.valuePreview}` : ''}`
@@ -644,7 +656,8 @@ export default function ExpressionEditorModal({
                     <span className="ssis-expr-ref-meta">{v.valuePreview || v.dataType}</span>
                   </button>
                 })}
-              </div>}
+              </div>
+              {variablesNote && <div className="ssis-expr-ref-empty" role="status">{variablesNote}</div>}</>}
           </div>
 
           {/* Column 2: SSIS Functions */}
@@ -703,14 +716,18 @@ export default function ExpressionEditorModal({
         </div>
       </div>
 
-      <footer className="dialog-footer ssis-expr-footer">
+      <DialogFooter
+        className="ssis-expr-footer"
+        confirm={confirmDiscard ? {
+          message: 'Closing discards your unsaved expression changes.',
+          discardLabel: 'Discard & Close',
+          onKeep: () => setConfirmDiscard(false),
+          onDiscard: onCancel
+        } : undefined}
+      >
         <span className="ssis-expr-tip" title={footerTip}>{footerTip}</span>
-        <div className="ssis-toolbar-grow" />
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExpression('')}>
           Clear
-        </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={requestCancel}>
-          Cancel
         </button>
         <button
           type="button"
@@ -719,7 +736,10 @@ export default function ExpressionEditorModal({
         >
           Apply Expression
         </button>
-      </footer>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={requestCancel}>
+          Cancel
+        </button>
+      </DialogFooter>
     </div>
   </DialogWindow>
 }

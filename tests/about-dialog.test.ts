@@ -10,6 +10,7 @@ import { UpdateService } from '../src/renderer/src/updates/UpdateService'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import { windows } from '../src/renderer/src/core/windows'
 import type { UpdateState } from '../src/shared/updates'
+import { stylesheetRules } from './fixtures/css-rules'
 import { updatesApi } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -55,6 +56,13 @@ async function mount(initial: UpdateState = { ...base, status: 'idle' }) {
 }
 
 describe('About dialog', () => {
+  it('keeps room for the scroll bar out of the side padding, so a long update error narrows nothing', () => {
+    const scroll = stylesheetRules().filter(rule => rule.selector === '.about-dialog .connection-scroll').flatMap(rule => rule.declarations)
+    const valueOf = (property: string) => scroll.find(declaration => declaration.property === property)?.value
+    expect(valueOf('scrollbar-gutter')).toBe('stable')
+    expect(valueOf('padding')).toBe('var(--varia-space-3) calc(var(--varia-space-4) - 8px) var(--varia-space-4) var(--varia-space-4)')
+  })
+
   it('opens without a SQL backend, performs no update check on mount, and returns focus on Escape', async () => {
     const view = await mount()
     expect(view.host.textContent).toContain('Version 0.8.0')
@@ -108,6 +116,8 @@ describe('About dialog', () => {
     expect(view.button('Update in progress')).toBe(action)
     expect(document.activeElement).toBe(action)
     expect(action.getAttribute('aria-disabled')).toBe('true')
+    // An arrow says the button goes somewhere, which it does not while Varia works.
+    expect(action.querySelector('[data-icon]')).toBeNull()
     await act(async () => { action.click() })
     expect(view.runs['help.checkForUpdates']).not.toHaveBeenCalled()
     act(() => { view.api.pushUpdate({ ...base, status: 'downloading', version: '0.9.0', received: 42, total: 100 }) })
@@ -121,6 +131,7 @@ describe('About dialog', () => {
     expect(() => view.button('Restart to Update')).toThrow()
     act(() => { view.api.pushUpdate({ ...base, status: 'ready', version: '0.9.0' }) })
     expect(view.button('Restart to Update').disabled).toBe(false)
+    expect(action.querySelector('[data-icon="chevron-right"]')).not.toBeNull()
     expect(document.activeElement).toBe(view.button('Restart to Update'))
   })
   it('closes before dispatching Restart, so the normal close/unsaved-work flow is not blocked', async () => {

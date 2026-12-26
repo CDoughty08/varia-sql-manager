@@ -66,7 +66,7 @@ export default function DetachDatabasePage({ open, editable }: PageProps) {
           disabled={!editable || !model || gone || model.sessions === 0} onChange={event => choose({ dropConnections: event.target.checked })} />}</td>
         <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Update Statistics" checked={draft.updateStatistics && !statisticsBlocked}
           title={statisticsBlocked} disabled={!editable || !model || gone || !!statisticsBlocked} onChange={event => choose({ updateStatistics: event.target.checked })} />}</td>
-        <td><StatusPill tone={status.tone} label={status.label} size="small" /></td>
+        <td><StatusPill tone={status.tone} icon={status.icon} label={status.label} size="small" /></td>
         <td className="object-dialog-cell-message"><span aria-live="polite">{detachMessage(open, waiting)}</span></td>
       </tr></tbody>
     </table>

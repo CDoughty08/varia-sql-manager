@@ -190,7 +190,7 @@ describe('the user-facing text about windowed results', () => {
     expect(remote).toMatch(/Tools › Options › Query Results › BigQuery › Results/)
     const guide = readFileSync(join(__dirname, '..', 'src', 'renderer', 'src', 'help', 'guides', 'results.tsx'), 'utf8')
     const limits = guide.slice(guide.indexOf('limits:'))
-    expect(limits).toMatch(/<SettingRef id="queryResults\.bigQuery\.residence" \/>/)
+    expect(limits).toMatch(/<SettingRef id="queryResults\.bigQuery\.residence" ownLine \/>/)
     expect(limits).not.toMatch(/<p>Results stay in memory\./)
     // A result windowed from the start writes no Messages line; its caption is what says so.
     expect(limits).not.toMatch(/Messages line says so/)

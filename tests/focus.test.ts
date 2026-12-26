@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { domFocusAdapter, focusToReturn, focusWindowOf, isNode, returnFocusTo } from '../src/renderer/src/core/focus'
+import { domFocusAdapter, focusFirst, focusToReturn, focusWindowOf, isNode, returnFocusTo } from '../src/renderer/src/core/focus'
 import { focusWhenDrawn } from '../src/renderer/src/core/modal'
 import { windows } from '../src/renderer/src/core/windows'
 import { fakeDocument, FakeElement } from './fixtures/elements'
@@ -199,5 +199,16 @@ describe('focusWindowOf', () => {
     const popDoc = { nodeType: 9, ownerDocument: null, defaultView: popout } as unknown as Document
     focusWindowOf(popDoc, registry)
     expect(calls).toEqual(['popout', 'unfocusedMain', 'popout'])
+  })
+})
+
+describe('focusFirst', () => {
+  it('tries the candidates in their order and passes over what cannot take focus', () => {
+    const calls: string[] = [], doc: { activeElement: unknown } = { activeElement: null }
+    const element = (name: string, focusable: boolean) => ({ isConnected: true, ownerDocument: doc, closest: () => null, focus() { calls.push(name); if (focusable) doc.activeElement = this } }) as unknown as HTMLElement
+    const pane = element('pane', false), hidden = element('hidden', false)
+    expect(focusFirst([pane, hidden, element('button', true), element('later', true)])).toBe(true)
+    expect(calls).toEqual(['pane', 'hidden', 'button'])
+    expect(focusFirst([])).toBe(false)
   })
 })

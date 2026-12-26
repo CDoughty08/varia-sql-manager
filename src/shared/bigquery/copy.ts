@@ -49,7 +49,7 @@ export type BigQueryCopyToTableResult = z.infer<typeof bigQueryCopyToTableResult
 
 /** User-facing labels for each BigQuery copy write disposition. */
 export const writeDispositionLabels: Record<BigQueryWriteDisposition, { readonly label: string; readonly detail: string }> = {
-  WRITE_EMPTY: { label: 'Write only if the table is empty or missing', detail: 'Creates the table and fails if it already contains rows (WRITE_EMPTY).' },
-  WRITE_APPEND: { label: 'Append rows to table', detail: 'Appends the result rows to an existing table or creates it if missing (WRITE_APPEND).' },
-  WRITE_TRUNCATE: { label: 'Overwrite table (WRITE_TRUNCATE)', detail: 'Replaces all existing rows and schema in the destination table.' }
+  WRITE_EMPTY: { label: 'Write only if the table is empty or missing', detail: 'Creates the table and fails if it already contains rows.' },
+  WRITE_APPEND: { label: 'Append rows to table', detail: 'Appends the result rows to an existing table or creates it if missing.' },
+  WRITE_TRUNCATE: { label: 'Overwrite table', detail: 'Replaces all existing rows and schema in the destination table.' }
 }

@@ -2,6 +2,7 @@
 // Tier 2A (Embedded GDI+ PNG-Tile Window Stream <= 192 KiB) & Tier 2B (Verified Windows Server RDS RemoteApp Handoff).
 // Erasable TypeScript so Node type stripping can import it directly in tests.
 import { z } from 'zod'
+import type { SsisOutsideChange } from './package-files.ts'
 import type { SsisRemoteWinFormsMode } from './portability.ts'
 
 export const ssisRemoteWinFormsLimits = {
@@ -86,6 +87,8 @@ export interface SsisRemoteWinFormsOpenResult {
   readonly cancelled: boolean
   readonly dialogResult: string
   readonly executableCount?: number
+  /** Set when another program had changed the file, with what the user answered. */
+  readonly outsideChange?: SsisOutsideChange
   readonly warnings?: readonly string[]
   readonly errors?: readonly string[]
   readonly message?: string

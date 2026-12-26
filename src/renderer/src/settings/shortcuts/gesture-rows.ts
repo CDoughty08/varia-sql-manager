@@ -13,7 +13,7 @@ import { parseShortcutQuery, type SearchToken } from './shortcuts-search'
 /** The Mouse view's groups, in order; `linked` rows are settings of other pages shown with the gestures. */
 export type GestureRowGroup = GestureKind | 'linked'
 export const gestureRowGroups: readonly { readonly id: GestureRowGroup; readonly title: string }[] = [
-  { id: 'modifier', title: 'Modifier behaviours' },
+  { id: 'modifier', title: 'Modifier behaviors' },
   { id: 'pointerCommand', title: 'Pointer commands · each also has a keyboard path' },
   { id: 'fixed', title: 'Fixed' },
   { id: 'linked', title: 'Linked settings' }

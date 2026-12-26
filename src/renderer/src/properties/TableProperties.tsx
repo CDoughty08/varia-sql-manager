@@ -28,6 +28,7 @@ import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import type { ExplorerMenuNode } from '../menus/targets'
 import { settingsDocumentOptions } from '../services/documents'
+import { applyVerb, booleanStates } from './fields'
 import { partitionsTable, permissionsTable, predicatesTable } from './grids'
 import PropertiesGrid from './PropertiesGrid'
 import {
@@ -108,11 +109,11 @@ function OverviewTab({ state, model, draft, editable, errors, service }: TabProp
           {...fieldAria(lockId, { description: lockDescription, note: lockNote, changed: lockChanged })} onChange={value => service.updateDraft(state.id, { lockEscalation: value })} />
       </PropertyField>
       <PropertyField id={trackingId} label="Change Tracking" changed={trackingChanged} {...trackingText}>
-        <Switch id={trackingId} checked={draft.changeTracking} disabled={!editable || memory || (!tracking.enabled && (!tracking.databaseEnabled || !tracking.primaryKey))} changed={trackingChanged}
+        <Switch id={trackingId} checked={draft.changeTracking} disabled={!editable || memory || (!tracking.enabled && (!tracking.databaseEnabled || !tracking.primaryKey))} changed={trackingChanged} states={booleanStates}
           {...fieldAria(trackingId, { ...trackingText, changed: trackingChanged })} onChange={checked => service.updateDraft(state.id, { changeTracking: checked })} />
       </PropertyField>
       <PropertyField id={columnsId} label="Track Columns Updated" changed={columnsChanged} {...columnsText}>
-        <Switch id={columnsId} checked={draft.changeTracking && draft.trackColumnsUpdated} disabled={!editable || memory || !draft.changeTracking} changed={columnsChanged}
+        <Switch id={columnsId} checked={draft.changeTracking && draft.trackColumnsUpdated} disabled={!editable || memory || !draft.changeTracking} changed={columnsChanged} states={booleanStates}
           {...fieldAria(columnsId, { ...columnsText, changed: columnsChanged })} onChange={checked => service.updateDraft(state.id, { trackColumnsUpdated: checked })} />
       </PropertyField>
     </div>
@@ -358,7 +359,7 @@ function PreviewRowsTab({ state, part, connected, service }: {
   const { results } = useWorkbench()
   const key = part?.status === 'ready' ? part.value.key : undefined
   const tab = useServiceSelector(results, all => key === undefined ? undefined : all[key])
-  if (!part || part.status === 'loading') return <p className="table-inspector-note" role="status"><Icon name="loading" spin />Reading the top rows…</p>
+  if (!part || part.status === 'loading') return <p className="table-inspector-note" role="status"><Icon name="loading" spin />Reading the preview rows…</p>
   if (part.status === 'error') return <div className="table-inspector-note error" role="alert">
     <span>{part.message}</span>
     <button type="button" className="ui-button table-inspector-toolbar-btn" data-control-variant="secondary" disabled={!connected}
@@ -378,7 +379,7 @@ function TableVitals({ model }: { readonly model: TablePropertiesModel }) {
   const activeCapabilities = useMemo(() => tableCapabilities(model).filter(item => item.notable), [model])
   return <>
     {spaceRatio && <div className="vitals-block">
-      <h4 className="vitals-block-title">Space Breakdown</h4>
+      <h4 className="vitals-block-title">Space allocation</h4>
       <RatioBar flat title="Data vs. Index" totalLabel={spaceRatio.totalLabel} segments={spaceRatio.segments} />
     </div>}
     <div className="vitals-block">
@@ -404,8 +405,8 @@ function TableVitals({ model }: { readonly model: TablePropertiesModel }) {
 /**
  * SQL Server Table Properties on the unified `ObjectInspectorFrame` shell: breadcrumbs, engine badge, semantic status
  * pills, Hero KPI strip, resizable Vitals rail, canonical tabs (with lazy-loaded Definition, Columns, Indexes & Keys,
- * Dependencies and Preview Rows), zero scroll-within-a-scroll, transactional Apply/Discard, zero-height FieldHintStrip
- * overlay and docked ScriptDrawer.
+ * Dependencies and Preview Rows), zero scroll-within-a-scroll, transactional Apply/Discard, FieldHintStrip
+ * and docked ScriptDrawer.
  */
 export default function TableProperties({ documentId }: { documentId: string }) {
   const workbench = useWorkbench()
@@ -449,8 +450,8 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     ? [{ command: 'tableProperties.stop', args, emphasis: 'danger' }]
     : [
       { command: 'tableProperties.refresh', args },
-      { command: 'tableProperties.discard', args, label: 'Discard' },
-      { command: 'tableProperties.apply', args, label: changeCount > 0 ? `Apply · ${changeCount}` : 'Apply', emphasis: 'primary' }
+      { command: 'tableProperties.discard', args },
+      applyVerb('tableProperties.apply', args, changeCount)
     ]
   const phaseLabel = state.phase === 'loading' ? 'Reading the table…' : state.phase === 'applying' ? 'Applying the changes…' : state.phase === 'confirming' ? 'Waiting for your answer…' : undefined
   const stopped = state.error?.code === 'CANCELLED'
@@ -460,7 +461,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
 
   const banner = (phaseLabel || state.error || state.notice || model?.readOnlyReason) ? <>
     {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} context={`Table Properties - ${state.label} on ${state.server}`} actions={recovery} />}
+    {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`Table Properties - ${state.label} on ${state.server}`} actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
     {model?.readOnlyReason && <p className="document-status"><Icon name="lock" />{model.readOnlyReason}</p>}
   </> : undefined
@@ -494,7 +495,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
   const tabs: InspectorTab[] = [
     {
       id: 'overview', title: 'Overview', layout: 'flow',
-      modified: modifiedTabs.has('overview'), problem: problemTabs.has('overview'),
+      modified: modifiedTabs.has('overview'), problem: problemTabs.has('overview') ? 'error' : undefined,
       content: tabProps ? <OverviewTab {...tabProps} /> : <ModelPlaceholder state={state} />
     },
     {
@@ -529,7 +530,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     {
       id: 'extendedProperties', title: 'Extended Properties', layout: 'flow',
       ...extBadge,
-      modified: modifiedTabs.has('extendedProperties'), problem: problemTabs.has('extendedProperties'),
+      modified: modifiedTabs.has('extendedProperties'), problem: problemTabs.has('extendedProperties') ? 'error' : undefined,
       content: tabProps ? <ExtendedPropertiesTab {...tabProps} /> : <ModelPlaceholder state={state} />
     },
     {

@@ -15,6 +15,8 @@ import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import Switch from '../kit/Switch'
+import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -499,18 +501,7 @@ export default function RemoteExtensionEditorModal({
           {inspect.usesAceCodeEditor && <span className="options-badge">Ace.CodeEditor in Monaco</span>}
           {inspect.creationName && <code className="ssis-ext-creation">{inspect.creationName}</code>}
         </div>
-        <div className="ssis-ext-banner-search">
-          <Icon name="search" />
-          <input
-            ref={setFilterInputEl}
-            type="search"
-            className="ui-field"
-            placeholder="Filter properties..."
-            aria-label="Filter extension properties"
-            value={filterText}
-            onChange={e => setFilterText(e.target.value)}
-          />
-        </div>
+        <SearchField className="ssis-ext-banner-search" label="Filter extension properties" placeholder="Filter properties…" value={filterText} onChange={setFilterText} inputRef={setFilterInputEl} />
       </div>
 
       <div className="ssis-rhosts-tabs" role="tablist" aria-label="Extension property tabs">
@@ -521,7 +512,7 @@ export default function RemoteExtensionEditorModal({
             type="button"
             role="tab"
             aria-selected={isSelected}
-            className={`ssis-rhosts-tab${isSelected ? ' is-active' : ''}`}
+            className="page-tab"
             title={normalizedFilter ? `Clear filter and switch to ${tab}` : tab}
             onClick={() => {
               if (normalizedFilter) setFilterText('')
@@ -529,7 +520,7 @@ export default function RemoteExtensionEditorModal({
             }}
           >
             <Icon name={tab === 'Query & Script' ? 'code' : tab === 'Security' ? 'shield' : 'settings-gear'} />
-            <span>{tab}</span>
+            <TabLabel text={tab} />
           </button>
         })}
         {normalizedFilter && <span className="ssis-rhost-pill is-info" data-testid="ssis-ext-cross-tab-badge">
@@ -538,21 +529,6 @@ export default function RemoteExtensionEditorModal({
       </div>
 
       <div className="connection-scroll ssis-modal-body ssis-ext-body">
-        {pendingAction && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved extension property changes">
-          <Icon name="warning" />
-          <span>
-            {pendingAction === 'winforms'
-              ? `You have ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}. Discard them and open Native WinForms Editor?`
-              : `You have ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}. Discard changes and close?`}
-          </span>
-          <div className="ssis-ed-spacer" />
-          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
-            Keep Editing
-          </button>
-          <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
-            {pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close'}
-          </button>
-        </div>}
         {inspect.warnings && inspect.warnings.length > 0 && <div className="ssis-rhost-banner is-info" role="note">
           <Icon name="info" />
           <span>{inspect.warnings.join(' ')}</span>
@@ -722,10 +698,16 @@ export default function RemoteExtensionEditorModal({
             onClick={() => void handleSave()}
           >
             <Icon name={saving ? 'loading' : 'save'} spin={saving} />
-            <span>{saving ? 'Validating...' : 'Save & Validate'}</span>
+            <span>{saving ? 'Validating…' : 'Save & Validate'}</span>
           </button>
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={requestClose}>Close</button>
         </>}
+        confirm={pendingAction ? {
+          message: `${pendingAction === 'winforms' ? 'Opening the native editor' : 'Closing'} discards ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}.`,
+          discardLabel: pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close',
+          onKeep: () => setPendingAction(null),
+          onDiscard: confirmPendingAction
+        } : undefined}
       />
     </div>
   </DialogWindow>

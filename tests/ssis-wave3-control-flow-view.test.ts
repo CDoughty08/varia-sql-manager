@@ -47,6 +47,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
       queueMicrotask(() => { opts.onInitialized?.() })
     }
 
+    setRunActive() {}
     isReady(): boolean { return true }
     getCamera(): Camera { return this.camera }
     getViewportSize(): { width: number; height: number } { return { width: 960, height: 600 } }
@@ -80,9 +81,11 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
   return { SsisCanvasEngine: FakeSsisCanvasEngine }
 })
 
-import ControlFlowCanvasView from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
+import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
 
-function makeFakeWorkbench(): Workbench {
+type MenuProvider = (element: Element, from: Element) => unknown
+
+function makeFakeWorkbench(onMenuTarget: (element: Element, provider: MenuProvider) => void = () => {}): Workbench {
   const colors: Record<string, string> = {
     'editor.background': '#111111',
     'charts.canvasDots': '#222222',
@@ -114,7 +117,7 @@ function makeFakeWorkbench(): Workbench {
       getSnapshot: () => snapshot
     },
     menuTargets: {
-      register: () => () => {}
+      register: (element: Element, provider: MenuProvider) => { onMenuTarget(element, provider); return () => {} }
     }
   } as unknown as Workbench
 }
@@ -257,5 +260,58 @@ describe('ControlFlowCanvasView FE-3 (M-02 & M-04) behavioral lifecycle', () => 
 
     act(() => root.unmount())
     expect(engineState.disposeCount).toBe(1)
+  })
+
+  type ViewProps = Parameters<typeof ControlFlowCanvasView>[0]
+  const viewProps = (over: Partial<ViewProps>): ViewProps => ({
+    packageId: 'pkg-1', scopeKey: 'Package', executables: [makeTask('a', 'First', 'Package')], precedenceConstraints: [],
+    layout: { nodes: { 'Package\\First': { x: 40, y: 80, width: 228, height: 64 } }, annotations: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'select', showMinimap: false, active: true,
+    onInteractionModeChange: vi.fn(), onSelectNodes: vi.fn(), onSelectConstraint: vi.fn(), onToggleContainerCollapse: vi.fn(), onCommitDrag: vi.fn(),
+    onConnect: vi.fn(), onDropToolboxItem: vi.fn(), onDoubleClickNode: vi.fn(), onDoubleClickConstraint: vi.fn(), onViewportChanged: vi.fn(), ...over
+  })
+
+  it('opens the canvas menu for a right-click on the background and the menu of the selection for the keyboard', async () => {
+    let provider: MenuProvider | undefined
+    let surface: Element | undefined
+    const workbench = makeFakeWorkbench((element, provide) => { surface = element; provider = provide })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ControlFlowCanvasView, viewProps({ selectedNodes: new Set(['a']) })) }))
+      await Promise.resolve()
+    })
+    // The fake engine hits nothing, so this is a click on the background.
+    act(() => { surface!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 500, clientY: 400 })) })
+    expect(provider!(surface!, surface!)).toMatchObject({ kind: 'ssisCanvas', targetKind: 'canvas' })
+    expect(provider!(surface!, surface!)).toMatchObject({ kind: 'ssisCanvas', targetKind: 'task', nodeId: 'a' })
+    act(() => root.unmount())
+  })
+
+  it('pans to nodes added out of sight once the scene has them, and leaves visible ones alone', async () => {
+    engineState.calls = []
+    const canvasHandleRef: { current: ControlFlowCanvasHandle | null } = { current: null }
+    const workbench = makeFakeWorkbench()
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    const render = (over: Partial<ViewProps>) => act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ControlFlowCanvasView, viewProps({ canvasHandleRef, ...over })) }))
+      await Promise.resolve()
+    })
+    await render({})
+    const cameras = () => engineState.calls.filter(call => call.startsWith('setCamera'))
+    const before = cameras().length
+    act(() => canvasHandleRef.current!.revealNodes(['a']))
+    expect(cameras()).toHaveLength(before)
+    act(() => canvasHandleRef.current!.revealNodes(['b']))
+    expect(cameras()).toHaveLength(before)
+    await render({
+      executables: [makeTask('a', 'First', 'Package'), makeTask('b', 'Second', 'Package')],
+      layout: { nodes: { 'Package\\First': { x: 40, y: 80, width: 228, height: 64 }, 'Package\\Second': { x: 1400, y: 900, width: 228, height: 64 } }, annotations: [], viewport: { x: 0, y: 0, zoom: 1 } }
+    })
+    expect(cameras()).toHaveLength(before + 1)
+    const { x, y, scale } = engineState.lastInstance!.camera
+    expect(scale).toBe(1)
+    expect(1400 + x + 228).toBeLessThanOrEqual(960)
+    expect(900 + y + 64).toBeLessThanOrEqual(600)
+    act(() => root.unmount())
   })
 })

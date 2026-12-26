@@ -486,7 +486,8 @@ internal static class SsisConnectionProjectIo
         string scope,
         ConnectionManagerDocument doc,
         string? relativePath = null,
-        string? packageRelativePath = null)
+        string? packageRelativePath = null,
+        string? fileSha256 = null)
     {
         var key = !string.IsNullOrWhiteSpace(doc.DtsId) ? doc.DtsId : (relativePath ?? doc.ObjectName);
         var ownerId = SsisConnectionSecretHelper.SecretSlotOwnerId(scope, key, packageRelativePath);
@@ -511,7 +512,8 @@ internal static class SsisConnectionProjectIo
             HasPassword: hasPassword,
             SecretSlotOwnerId: ownerId,
             PropertyExpressions: expressions,
-            RelativePath: relativePath);
+            RelativePath: relativePath,
+            FileSha256: fileSha256);
     }
 
     public static void ValidateExpressions(IReadOnlyList<SsisStudioPropertyExpressionDto>? expressions)
@@ -815,10 +817,11 @@ internal sealed class ListConnectionsHandler(SsisStudioWorkspaceState state) : I
             var activePassword = string.IsNullOrEmpty(pw) ? null : pw;
             var resolvedPkg = SsisPathGuard.ResolveContainedFromCanonicalRoot(canonicalRoot, args.ProjectPath);
             var pkgRel = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
+            var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
             var conns = LoadPackageConnectionsStreaming(state, canonicalRoot, resolvedPkg, activePassword, token);
             foreach (var cm in conns.Take(SsisStudioLimits.MaxConnectionsPerProject))
             {
-                items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel));
+                items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel, fileSha256: fileSha256));
             }
             return Task.FromResult<object>(new SsisStudioListConnectionsResult(items));
         }
@@ -832,8 +835,9 @@ internal sealed class ListConnectionsHandler(SsisStudioWorkspaceState state) : I
             var rel = SsisPathGuard.NormalizeRelativeSsisPath(entry.RelativePath);
             var resolved = SsisPathGuard.ResolveContainedFromCanonicalRoot(canonicalProjectDir, rel, canonicalizeRegularSegments: false);
             if (!File.Exists(resolved)) continue;
+            var fileSha256 = SsisFileRevisions.HashFile(resolved);
             var doc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, rel, password, canonicalizeRegularSegments: false);
-            items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", doc, relativePath: rel));
+            items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", doc, relativePath: rel, fileSha256: fileSha256));
         }
 
         var pkgEntries = project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject).ToArray();
@@ -855,13 +859,14 @@ internal sealed class ListConnectionsHandler(SsisStudioWorkspaceState state) : I
                     var resolvedPkg = SsisPathGuard.ResolveContainedFromCanonicalRoot(canonicalProjectDir, pkgRel, canonicalizeRegularSegments: false);
                     if (!File.Exists(resolvedPkg)) return;
 
+                    var fileSha256 = SsisFileRevisions.HashFile(resolvedPkg);
                     var conns = LoadPackageConnectionsStreaming(state, canonicalProjectDir, resolvedPkg, password, token);
                     if (conns.Count == 0) return;
 
                     var list = new List<SsisStudioConnectionDetailDto>(Math.Min(conns.Count, SsisStudioLimits.MaxConnectionsPerProject));
                     foreach (var cm in conns.Take(SsisStudioLimits.MaxConnectionsPerProject))
                     {
-                        list.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel));
+                        list.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel, fileSha256: fileSha256));
                     }
                     perPackage[i] = list;
                 });
@@ -963,6 +968,7 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
             var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
             var preResolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath);
             using var pkgLock = await state.AcquireFileLockAsync(preResolvedPkg, token).ConfigureAwait(false);
+            PackageFileGuard.RequireUnchanged(preResolvedPkg, args.BaseSha256);
             state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var pw);
             var password = string.IsNullOrEmpty(pw) ? null : pw;
             var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalRoot, args.ProjectPath, password);
@@ -970,7 +976,7 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
             var encryptPkgOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, pkg.ProtectionLevel, password);
             var saved = UpsertPackageConnection(pkg, args, safeName, sanitizedIncoming, pkgRel, encryptPkgOnDisk);
             SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, password);
-            var dto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", saved, packageRelativePath: pkgRel);
+            var dto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", saved, packageRelativePath: pkgRel, fileSha256: SsisFileRevisions.HashFile(resolvedPkg));
             return new SsisStudioSaveConnectionResult(dto);
         }
 
@@ -986,13 +992,14 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
             var pkgRel = SsisPathGuard.NormalizeRelativeSsisPath(args.PackageRelativePath);
             var preResolvedPkg = SsisPathGuard.ResolveContainedPath(preProjectDir, pkgRel);
             using var fileLock = await state.AcquireFileLocksAsync([preResolvedDtproj, preResolvedPkg], token).ConfigureAwait(false);
+            PackageFileGuard.RequireUnchanged(preResolvedPkg, args.BaseSha256);
             var (_, canonicalProjectDir, _, projectPassword) = SsisConnectionProjectIo.LoadProject(
                 state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
             var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, pkgRel, projectPassword);
             var encryptPkgOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, pkg.ProtectionLevel, projectPassword);
             var saved = UpsertPackageConnection(pkg, args, safeName, sanitizedIncoming, pkgRel, encryptPkgOnDisk);
             SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, projectPassword);
-            var dto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", saved, packageRelativePath: pkgRel);
+            var dto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", saved, packageRelativePath: pkgRel, fileSha256: SsisFileRevisions.HashFile(resolvedPkg));
             return new SsisStudioSaveConnectionResult(dto);
         }
 
@@ -1006,6 +1013,7 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
             origConmgrPath = SsisPathGuard.ResolveContainedPath(preProjectDir, origRel);
         }
         using var projLock = await state.AcquireFileLocksAsync([preResolvedDtproj, targetConmgrPath, origConmgrPath], token).ConfigureAwait(false);
+        if (origConmgrPath is not null) PackageFileGuard.RequireUnchanged(origConmgrPath, args.BaseSha256);
 
         var (project, canonicalProjectDir2, resolvedDtproj, projectPassword2) = SsisConnectionProjectIo.LoadProject(
             state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
@@ -1085,7 +1093,8 @@ internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : IS
             var oldPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir2, oldRel);
             if (File.Exists(oldPath)) File.Delete(oldPath);
         }
-        var resultDto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", updatedDoc, relativePath: targetRel);
+        var resultDto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", updatedDoc, relativePath: targetRel,
+            fileSha256: SsisFileRevisions.HashFile(SsisPathGuard.ResolveContainedPath(canonicalProjectDir2, targetRel)));
         return new SsisStudioSaveConnectionResult(resultDto);
     }
 

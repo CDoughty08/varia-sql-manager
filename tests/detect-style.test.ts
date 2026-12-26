@@ -36,6 +36,9 @@ WHERE o.Status <> 'select'
     expect(resolveDialectValue(result.overrides.inequalityOp as DialectValue<string>, 'tsql')).toBe('<>')
     expect(resolveDialectValue(result.overrides.boolPos as DialectValue<string>, 'tsql')).toBe('before')
     expect(result.evidence.length).toBeGreaterThanOrEqual(4)
+    // The message names rules and values as the page does, not by their keys.
+    expect(result.summary).toMatch(/^Detected \d+ style rules: .*Keyword case: UPPER/)
+    expect(result.summary).not.toMatch(/=|kwCase|nlAfterSelect/)
   })
 
   it('detects space indent step accurately (2 vs 4 spaces and tabs) and ignores river/CASE alignment lines', () => {

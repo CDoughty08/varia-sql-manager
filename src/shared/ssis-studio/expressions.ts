@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { boundedRecord } from '../zod-bounds.ts'
 import { ssisProtectionLevels, ssisStudioLimits, type SsisProtectionLevel } from './contracts.ts'
+import { ssisFileSha256Schema } from './package-files.ts'
 
 // ============================================================================
 // SSIS Data Type Catalogs (Project.params TypeCodes & .dtsx VARENUM Codes)
@@ -52,6 +53,7 @@ export const ssisVariableTypes: readonly SsisDataTypeOption[] = [
 export const ssisExpressionLimits = {
   maxExpressionChars: 4_000,
   maxVariablesPerPackage: 1_024,
+  maxParentScopes: 128,
   maxOverrides: 128,
   maxOverrideKeyChars: 260,
   maxOverrideValueChars: 4_096,
@@ -107,6 +109,7 @@ export type SsisScopeKind = 'package' | 'container' | 'dataFlow' | 'eventHandler
 
 export interface SsisPackageScopeView {
   readonly id: string
+  readonly dtsId?: string | null
   readonly name: string
   readonly kind: SsisScopeKind
   readonly path: string
@@ -160,6 +163,7 @@ export interface SsisPackageVariablesSnapshot {
   readonly systemVariables: readonly SsisSystemVariableView[]
   readonly projectParameters: readonly SsisParamRefView[]
   readonly packageParameters: readonly SsisParamRefView[]
+  readonly fileSha256?: string
 }
 
 export interface SsisVariableSaveItem {
@@ -181,6 +185,7 @@ export interface SsisSavePackageVariablesInput {
   readonly projectId?: string
   readonly packageId: string
   readonly variables: readonly SsisVariableSaveItem[]
+  readonly baseSha256?: string
   readonly requestId?: string
 }
 
@@ -194,8 +199,12 @@ export interface SsisEvaluateExpressionInput {
   readonly projectId?: string
   readonly packageId?: string
   readonly scopeId?: string
+  /** The scopes around `scopeId`, closest first, when they are not those the saved package has. */
+  readonly parentScopeIds?: readonly string[]
   readonly expression: string
   readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+  /** Accepts `@[User::X] = ...`, which only some expressions may do. */
+  readonly allowAssignment?: boolean
   readonly requestId?: string
 }
 
@@ -277,6 +286,7 @@ export interface SsisStudioExpressionMainMethods {
       readonly projectPath?: string
       readonly projectKey?: string
       readonly variables: readonly SsisVariableSaveItem[]
+      readonly baseSha256?: string
     }
     result: SsisPackageVariablesSnapshot
   }
@@ -289,7 +299,9 @@ export interface SsisStudioExpressionMainMethods {
       readonly projectPath?: string
       readonly projectKey?: string
       readonly scopeId?: string
+      readonly parentScopeIds?: readonly string[]
       readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+      readonly allowAssignment?: boolean
     }
     result: SsisEvaluateExpressionResult
   }
@@ -360,6 +372,7 @@ export const ssisSavePackageVariablesSchema = z.object({
   projectId: opaqueId.optional(),
   packageId: opaqueId,
   variables: z.array(ssisVariableSaveItemSchema).max(ssisExpressionLimits.maxVariablesPerPackage),
+  baseSha256: ssisFileSha256Schema.optional(),
   requestId: opaqueId.optional()
 }).strict()
 
@@ -373,8 +386,10 @@ export const ssisEvaluateExpressionSchema = z.object({
   projectId: opaqueId.optional(),
   packageId: opaqueId.optional(),
   scopeId: z.string().max(ssisStudioLimits.maxPathChars).optional(),
+  parentScopeIds: z.array(z.string().min(1).max(ssisStudioLimits.maxPathChars)).max(ssisExpressionLimits.maxParentScopes).optional(),
   expression: z.string().max(ssisExpressionLimits.maxExpressionChars),
   overrides: boundedRecord(z.record(z.string().min(1).max(ssisExpressionLimits.maxOverrideKeyChars), ssisExpressionOverrideSchema), ssisExpressionLimits.maxOverrides, 'Too many overrides.').optional(),
+  allowAssignment: z.boolean().optional(),
   requestId: opaqueId.optional()
 }).strict()
 

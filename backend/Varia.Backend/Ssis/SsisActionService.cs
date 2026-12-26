@@ -343,7 +343,7 @@ internal sealed class SsisActionService : IDisposable
         catch (Exception error) when (error is OperationCanceledException or RequestException { Code: "CANCELLED" })
         {
             // The job may still be running after a disconnect or the Stop grace. Its flags are not a final answer yet.
-            return UnconfirmedStart(new([], watch.ElapsedMilliseconds, Error("CANCELLED", "The request was cancelled.")), progress.ExecutionId);
+            return UnconfirmedStart(new([], watch.ElapsedMilliseconds, Error("CANCELLED", "The request was canceled.")), progress.ExecutionId);
         }
         catch (Exception) when (progress.ExecutionId.HasValue)
         {
@@ -381,7 +381,7 @@ internal sealed class SsisActionService : IDisposable
             // A request cancelled before it ran (a CANCEL frame read right after its REQUEST) takes no gate.
             if (token.IsCancellationRequested)
             {
-                if (args.Action.Verb == "executePackage") return Failed(Error("CANCELLED", "The request was cancelled before creating the execution."));
+                if (args.Action.Verb == "executePackage") return Failed(Error("CANCELLED", "The request was canceled before creating the execution."));
                 token.ThrowIfCancellationRequested();
             }
             var jobSource = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
@@ -408,7 +408,7 @@ internal sealed class SsisActionService : IDisposable
         {
             return (await AfterStopAsync(job, progress, requestToken.IsCancellationRequested ? requestToken : sourceToken)) with { ElapsedMs = watch.ElapsedMilliseconds };
         }
-        catch (OperationCanceledException) when (isForgotten() && !requestToken.IsCancellationRequested) { throw new RequestException("CANCELLED", "The operation was cancelled."); }
+        catch (OperationCanceledException) when (isForgotten() && !requestToken.IsCancellationRequested) { throw new RequestException("CANCELLED", "The operation was canceled."); }
         catch (OperationCanceledException) when (requestToken.IsCancellationRequested)
         {
             return (await AfterStopAsync(job, progress, requestToken)) with { ElapsedMs = watch.ElapsedMilliseconds };
@@ -1005,7 +1005,7 @@ internal sealed class SsisActionService : IDisposable
             catch (Exception exception) when (token.IsCancellationRequested && exception is SqlException or OperationCanceledException)
             {
                 steps.Add(new("cancelled", title));
-                failure = Error("CANCELLED", "The action was stopped at \"" + title + "\"; SQL Server cancelled that statement." + stopped + Completed(steps, "Stop"));
+                failure = Error("CANCELLED", "The action was stopped at \"" + title + "\"; SQL Server canceled that statement." + stopped + Completed(steps, "Stop"));
             }
             catch (SqlTypeException sqlType)
             {
@@ -1559,7 +1559,7 @@ internal sealed class SsisActionService : IDisposable
         catch (Exception exception) when (token.IsCancellationRequested && exception is SqlException or OperationCanceledException)
         {
             steps.Add(new("cancelled", title));
-            return new(steps, 0, Error("CANCELLED", "Create Catalog was stopped at \"" + title + "\"; SQL Server cancelled that statement, so CLR integration may or may not be enabled. Nothing else changed."));
+            return new(steps, 0, Error("CANCELLED", "Create Catalog was stopped at \"" + title + "\"; SQL Server canceled that statement, so CLR integration may or may not be enabled. Nothing else changed."));
         }
         catch (SqlException sql)
         {
@@ -1600,8 +1600,8 @@ internal sealed class SsisActionService : IDisposable
                 var restoring = !created.Recovered;
                 var (failure, left) = await RemoveAsync(connection, name, created, restoring, version);
                 steps.Add(SsisCreate.CleanupStep(catalog, failure));
-                var cancelled = restoring ? "; SQL Server cancelled the restore, which had not ended " + (int)Options.RestoreStop.TotalSeconds + " seconds after Stop."
-                    : exception is SqlException ? "; SQL Server cancelled that statement." : ".";
+                var cancelled = restoring ? "; SQL Server canceled the restore, which had not ended " + (int)Options.RestoreStop.TotalSeconds + " seconds after Stop."
+                    : exception is SqlException ? "; SQL Server canceled that statement." : ".";
                 return new(steps, 0, Error("CANCELLED", "Create Catalog was stopped at \"" + title + "\"" + cancelled + SsisCreate.Outcome(catalog, name, left, failure, clrEnabled)));
             }
             catch (SqlException sql)
@@ -1661,7 +1661,7 @@ internal sealed class SsisActionService : IDisposable
                 await using var read = Command(connection, SsisCreateSql.CatalogState, [SsisCreate.Name("@catalog", name)]);
                 if (await read.ExecuteScalarAsync(CancellationToken.None) is not (null or DBNull))
                 {
-                    failures.Add("the " + name + " database is online: its restore ended as SQL Server cancelled it, or another session made it");
+                    failures.Add("the " + name + " database is online: its restore ended as SQL Server canceled it, or another session made it");
                     left.Add(SsisCreateSql.DropDatabase);
                 }
             }

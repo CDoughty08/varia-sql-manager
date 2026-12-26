@@ -1,5 +1,3 @@
-import { promisify } from 'node:util'
-import { gzip } from 'node:zlib'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -16,11 +14,9 @@ import {
 import type { WinFormsModalCoordinator } from '../ssis-host/winforms-modal'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
+import { savePackageXml, type SsisOutsideChangeCheck } from './package-xml-save'
 import type { RemoteWinFormsClient } from './remote-winforms-client'
 import type { SsisStudioSessionService } from './session'
-
-const gzipAsync = promisify(gzip)
-const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
 
 export class SsisUntrustedWorkspaceError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
@@ -38,6 +34,7 @@ export interface SsisWinFormsServiceDeps {
   readonly hostSupported?: () => boolean
   readonly router?: Pick<SsisExecutionRouter, 'selectedTargetId' | 'resolveExecutableProvider' | 'listProviders' | 'getProviderCapabilities'>
   readonly remoteWinForms?: Pick<RemoteWinFormsClient, 'open'>
+  readonly outsideChanges?: SsisOutsideChangeCheck
 }
 
 export interface SsisStudioWinFormsIpcDeps {
@@ -132,32 +129,9 @@ export class SsisWinFormsService {
       ...(packagePassword ? { packagePassword } : {}),
       allowUserKey: true,
       packageXml: readRes.packageXml,
-      applyUpdatedXml: async updatedXml => {
-        const xmlBytes = Buffer.from(updatedXml, 'utf8')
-        let gzBytes: Buffer | undefined
-        try {
-          const useGzip = xmlBytes.byteLength > GZIP_APPLY_THRESHOLD_BYTES
-          gzBytes = useGzip ? await gzipAsync(xmlBytes) : undefined
-          const applyRes = await this.deps.session.invokeBackend('ssisStudio.applyPackageXml', {
-            ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-            ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-            rootPath: target.canonicalRoot,
-            packagePath: target.canonicalPath,
-            ...(gzBytes
-              ? { packageXmlGzipBase64: gzBytes.toString('base64') }
-              : { packageXml: updatedXml }),
-            cleanGitMode: effectiveCleanGit,
-            allowUserKeyForLocalHost: true
-          })
-          this.deps.session.updatePackageMetadata(target.packageId, {
-            executableCount: applyRes.executableCount
-          })
-          return { executableCount: applyRes.executableCount }
-        } finally {
-          gzBytes?.fill(0)
-          xmlBytes.fill(0)
-        }
-      }
+      applyUpdatedXml: updatedXml => savePackageXml(this.deps, target, updatedXml, {
+        baseSha256: readRes.fileSha256, cleanGitMode: effectiveCleanGit, allowUserKeyForLocalHost: true
+      })
     })
   }
 
@@ -203,6 +177,7 @@ export class SsisWinFormsService {
         cancelled: res.cancelled,
         dialogResult: res.dialogResult,
         ...(res.executableCount !== undefined ? { executableCount: res.executableCount } : {}),
+        ...(res.outsideChange ? { outsideChange: res.outsideChange } : {}),
         ...(res.warnings ? { warnings: res.warnings } : {}),
         ...(res.errors ? { errors: res.errors } : {})
       }

@@ -399,8 +399,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             Interlocked.Exchange(ref entry.State, StateExpiredOrCancelled);
-            entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 499, "CANCELLED", "RemoteApp await was cancelled by client."));
-            return new RemoteAppSessionAwaitOutcome(false, 499, "CANCELLED", "RemoteApp await was cancelled by client.");
+            entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 499, "CANCELLED", "RemoteApp await was canceled by client."));
+            return new RemoteAppSessionAwaitOutcome(false, 499, "CANCELLED", "RemoteApp await was canceled by client.");
         }
         catch (OperationCanceledException)
         {

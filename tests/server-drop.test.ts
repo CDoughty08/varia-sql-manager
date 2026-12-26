@@ -384,7 +384,7 @@ describe('ServerDropLayer DropCard preview', () => {
       hover?: { place: 'tab'; tabId: string; verdict: typeof verdicts.addTarget; insert: boolean; rect: typeof rect }
     }>({})
     const workbench = {
-      serverDrop,
+      serverDrop, queries: new SnapshotStore({}),
       documents: { get: (id: string) => docs.get(id) },
       connections: connectionsStore,
       gestures: { modifiers: () => '', phrase: () => '' }
@@ -421,6 +421,28 @@ describe('ServerDropLayer DropCard preview', () => {
     expect(await hoverWith({ connectionId: 'bq-1', label: 'bq-proj', server: 'bq-proj' })).toContain('Default dataset: none.')
   })
 
+  it('says what an unsent run waits for, and that a query is executing only once it is sent', async () => {
+    class TestStore<T> extends SnapshotStore<T> {
+      set(next: T) { this.publish(next) }
+    }
+    const queries = new TestStore<Record<string, unknown>>({}), safety = new TestStore<{ tabs: Map<string, unknown> }>({ tabs: new Map() })
+    const serverDrop = new SnapshotStore({ drag: { connectionId: 'sql-1', label: 'SQL-01', server: 'SQL-01' }, hover: { place: 'tab', tabId: 'q1', verdict: verdicts.running, insert: false, rect } })
+    const workbench = {
+      serverDrop, queries, safetyPrompts: safety,
+      documents: { get: () => ({ id: 'q1', name: 'Orders.sql', database: 'master' }) },
+      connections: new SnapshotStore([]),
+      gestures: { modifiers: () => '', phrase: () => '' }
+    } as unknown as Workbench
+    const areaRoot = document.body.appendChild(document.createElement('div')), host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); areaRoot.remove() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ServerDropLayer, { root: areaRoot }) })) })
+    const title = async (change: () => void) => { await act(async () => change()); return document.body.querySelector('.server-drop-title')!.textContent }
+    expect(await title(() => queries.set({ q1: { running: { gated: true } } }))).toBe('Orders.sql is being checked. Cancel the run to change its servers.')
+    expect(await title(() => safety.set({ tabs: new Map([['q1', {}]]) }))).toBe('Orders.sql is waiting for your answer. Answer or cancel its prompt to change its servers.')
+    expect(await title(() => { safety.set({ tabs: new Map() }); queries.set({ q1: { running: {} } }) })).toBe('Orders.sql is executing. Stop the query to change its servers.')
+  })
+
   it('R6 #2: insert-modifier hint says "add this target instead" on multi-server tabs and "move the query instead" on single-server tabs', async () => {
     const connectionsStore = new SnapshotStore([
       { id: 'sql-1', targetId: 'target-sql-1', server: 'SQL-01', database: 'master', options: {} }
@@ -437,7 +459,7 @@ describe('ServerDropLayer DropCard preview', () => {
       hover?: { place: 'editor'; tabId: string; verdict: typeof verdicts.addTarget | typeof verdicts.move; insert: boolean; rect: typeof rect }
     }>({})
     const workbench = {
-      serverDrop,
+      serverDrop, queries: new SnapshotStore({}),
       documents: { get: (id: string) => docs.get(id) },
       connections: connectionsStore,
       gestures: { modifiers: () => '', phrase: () => '' }
@@ -482,7 +504,7 @@ describe('ServerDropLayer DropCard preview', () => {
       landing?: { seq: number; tabId: string; from: typeof rect; label: string; connectionId: string; arrived: boolean; windowId?: string }
     }>({})
     const workbench = {
-      serverDrop,
+      serverDrop, queries: new SnapshotStore({}),
       documents: { get: (id: string) => docs.get(id) },
       connections: connectionsStore,
       gestures: { modifiers: () => '', phrase: () => '' }

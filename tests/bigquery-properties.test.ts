@@ -13,11 +13,11 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import {
   activeLogicalBytes, allStructPaths, bigQueryCapabilities, bigQueryHeaderPills, bigQueryKpis,
   bigQueryStorageFacts, bigQueryVitalsStorageFacts, compressionRatio, countSchemaStats, flattenSchemaRows,
-  formatBigQueryType, hasStorageOrLayout, partitionColumnName, routineArgumentsToLocalTable, schemaRowsToLocalTable, shortPartitionLabel,
+  formatBigQueryType, hasStorageOrLayout, isBigQueryTabAvailable, partitionColumnName, routineArgumentsToLocalTable, schemaRowsToLocalTable, shortPartitionLabel,
   storageRatioSegments
 } from '../src/renderer/src/explorer/bigquery-properties-format'
 import { BigQueryPropertiesService, bigQueryPreviewOutcome, bigQueryPreviewReadFailure } from '../src/renderer/src/explorer/BigQueryPropertiesService'
-import BigQueryPropertiesTab from '../src/renderer/src/explorer/BigQueryPropertiesTab'
+import BigQueryPropertiesTab, { BigQueryInspectorBody } from '../src/renderer/src/explorer/BigQueryPropertiesTab'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { deferred } from './fixtures/documents'
 import { descriptor } from './fixtures/results'
@@ -114,7 +114,7 @@ class ConnectionsStore extends SnapshotStore<readonly { readonly id: string; rea
   set(next: readonly { readonly id: string; readonly lost?: true }[]) { this.publish(next) }
 }
 
-function setupService(options: { withBilledGate?: boolean; withPreview?: boolean } = {}) {
+function setupService(options: { withBilledGate?: boolean; withPreview?: boolean; documents?: object; targetIdOf?: (id: string) => string | undefined } = {}) {
   const replies: ReturnType<typeof deferred<ApiResult<BigQueryProperties>>>[] = []
   const scriptReplies: ReturnType<typeof deferred<ApiResult<ScriptResult>>>[] = []
   const executeReplies: ReturnType<typeof deferred<ApiResult<QueryResult>>>[] = []
@@ -134,12 +134,13 @@ function setupService(options: { withBilledGate?: boolean; withPreview?: boolean
   }
   const billedGate = vi.fn(async () => ({ run: true as boolean, maximumBytesBilled: 10_485_760 as number | undefined }))
   let ids = 0
-  const documents = { openCustom: vi.fn(() => ({ id: `doc-${++ids}` })), registerProvider: vi.fn(() => ({ dispose: vi.fn() })) }
+  const documents = { openCustom: vi.fn(() => ({ id: `doc-${++ids}` })), registerProvider: vi.fn(() => ({ dispose: vi.fn() })), ...options.documents }
   const service = new BigQueryPropertiesService({
     api,
     documents: documents as never,
     connections,
     scriptingOptions,
+    targetIdOf: options.targetIdOf ?? (() => undefined),
     ...(options.withPreview === false ? {} : { results }),
     ...(options.withBilledGate === false ? {} : { billedGate })
   })
@@ -286,8 +287,8 @@ describe('BigQuery Preview Rows outcome', () => {
   it('points at the Columns tab only for a failed read, not a cancel, a lost connection or an unavailable object', () => {
     expect(bigQueryPreviewReadFailure({ status: 'error', message: deniedPreview.message, code: 'PERMISSION_DENIED' })).toBe(true)
     expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Timed out.', code: 'TIMEOUT' })).toBe(true)
-    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Preview cancelled.' })).toBe(false)
-    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Cancelled.', code: 'CANCELLED' })).toBe(false)
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Preview canceled.' })).toBe(false)
+    expect(bigQueryPreviewReadFailure({ status: 'error', message: 'Canceled.', code: 'CANCELLED' })).toBe(false)
     expect(bigQueryPreviewReadFailure({ status: 'error', message: 'The connection is no longer open.', code: 'NOT_CONNECTED' })).toBe(false)
     expect(bigQueryPreviewReadFailure({ status: 'loading' })).toBe(false)
   })
@@ -327,13 +328,15 @@ describe('BigQueryPropertiesService', () => {
     expect(service.open(datasetNode, 'labels')).toBe(dsId)
     expect(service.view(dsId)?.activeTab).toBe('labels')
 
-    // Promoting onto an already-open failed tab does not switch to an unrendered data-dependent tab.
+    // Promoting onto an already-open failed tab switches only to a tab it draws.
     const failedNode = node('bqTable', { label: 'broken', ref: { type: 'object', object: { kind: 'bqTable', project: 'varia-alpha', dataset: 'sales', name: 'broken' } } })
     const failedId = service.open(failedNode)!
     replies[2].resolve({ ok: false, error: 'Not found' })
     await Promise.resolve(); await Promise.resolve()
-    expect(service.open(failedNode, 'columns')).toBe(failedId)
+    expect(service.open(failedNode, 'labels')).toBe(failedId)
     expect(service.view(failedId)?.activeTab).toBe('overview')
+    expect(service.open(failedNode, 'columns')).toBe(failedId)
+    expect(service.view(failedId)?.activeTab).toBe('columns')
 
     // Never runs billed DDL or Preview Rows automatically on open.
     expect(api.scriptObjects).not.toHaveBeenCalled()
@@ -358,6 +361,86 @@ describe('BigQueryPropertiesService', () => {
     replies[3].resolve({ ok: true, value: basicFacts('3') })
     await new Promise(resolve => setImmediate(resolve))
     expect(service.view(id)).toBeUndefined()
+  })
+
+  it('follows its project to a new connection and reads from it, but never to another project', async () => {
+    const targets: Record<string, string> = { 'bq-1': 'target-1', 'bq-2': 'target-1', 'bq-3': 'target-2' }
+    const moved = new SnapshotStore<string>('bq-1'), move = (id: string) => { (moved as unknown as { publish(value: string): void }).publish(id) }
+    const { service, api, replies, connections } = setupService({ documents: { get: () => ({ connectionId: moved.getSnapshot() }), subscribe: (listener: () => void) => moved.subscribe(listener) }, targetIdOf: id => targets[id] })
+    const id = service.openObject('bq-1', { kind: 'bqTable', project: 'analytics_prod', dataset: 'commerce', name: 'orders' })!
+    expect([service.canFollowTarget(id, 'target-1'), service.canFollowTarget(id, 'target-2')]).toEqual([true, false])
+    connections.set([{ id: 'bq-1', lost: true }, { id: 'bq-2' }, { id: 'bq-3' }])
+    expect(service.view(id)?.error).toBe('The connection is no longer open.')
+    move('bq-3')
+    expect(service.view(id)?.connectionId).toBe('bq-1')
+    move('bq-2')
+    expect(service.view(id)).toMatchObject({ connectionId: 'bq-2', loading: true, error: undefined })
+    expect(api.bigQueryProperties).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'bq-2', name: 'orders' }))
+    replies.at(-1)!.resolve({ ok: true, value: richTableProps })
+    await vi.waitFor(() => expect(service.view(id)?.value).toEqual(richTableProps))
+    // Its project turned out to be one that is open already: the tab is that target's now.
+    expect([service.coalesceTarget(id, 'target-2', 'target-3'), service.coalesceTarget(id, 'target-1', 'target-3')]).toEqual([false, true])
+    expect([service.canFollowTarget(id, 'target-1'), service.canFollowTarget(id, 'target-3')]).toEqual([false, true])
+    service.closed(id)
+    expect(service.canFollowTarget(id, 'target-3')).toBe(false)
+    service.dispose()
+  })
+
+  it('keeps a loaded CREATE statement through a reconnect until its table changes, but not through Refresh', async () => {
+    const moved = new SnapshotStore<string>('bq-1'), move = (id: string) => { (moved as unknown as { publish(value: string): void }).publish(id) }
+    const { service, api, replies, scriptReplies, connections } = setupService({ documents: { get: () => ({ connectionId: moved.getSnapshot() }), subscribe: (listener: () => void) => moved.subscribe(listener) }, targetIdOf: () => 'target-1' })
+    const id = service.openObject('bq-1', { kind: 'bqTable', project: 'analytics_prod', dataset: 'commerce', name: 'orders' })!
+    const answer = async (value: BigQueryProperties) => {
+      replies.at(-1)!.resolve({ ok: true, value })
+      await vi.waitFor(() => expect(service.view(id)?.loading).toBe(false))
+    }
+    const reconnect = (next: string) => {
+      connections.set([{ id: moved.getSnapshot(), lost: true }])
+      connections.set([{ id: next }])
+      move(next)
+      expect(service.view(id)).toMatchObject({ connectionId: next, loading: true })
+    }
+    const loadDdl = async () => {
+      const loaded = service.loadDdl(id)
+      scriptReplies.at(-1)!.resolve({ ok: true, value: { database: 'commerce', commands: 0, elapsedMs: 5, warnings: [] } })
+      await vi.waitFor(() => expect(service.view(id)?.ddl).toEqual({ status: 'loading', phase: 'reading' }))
+      scriptReplies.at(-1)!.resolve({ ok: true, value: { database: 'commerce', commands: 1, elapsedMs: 5, warnings: [], text: 'CREATE TABLE orders;' } })
+      await loaded
+    }
+    const ddl = { status: 'ready', text: 'CREATE TABLE orders;', warnings: [] }
+    await answer(richTableProps)
+    await loadDdl()
+    const billed = api.scriptObjects.mock.calls.length
+
+    reconnect('bq-2')
+    expect(service.view(id)?.ddl).toEqual(ddl)
+    await answer({ ...richTableProps })
+    expect(service.view(id)?.ddl).toEqual(ddl)
+
+    // A read that fails says nothing about the table.
+    reconnect('bq-3')
+    replies.at(-1)!.resolve({ ok: false, error: 'Unavailable' })
+    await vi.waitFor(() => expect(service.view(id)?.error).toBe('Unavailable'))
+    expect(service.view(id)?.ddl).toEqual(ddl)
+
+    reconnect('bq-4')
+    await answer({ ...richTableProps, modifiedUtc: '2031-01-01 00:00:00 UTC' })
+    expect(service.view(id)?.ddl).toBeUndefined()
+    expect(api.scriptObjects).toHaveBeenCalledTimes(billed)
+
+    await loadDdl()
+    expect(service.view(id)?.ddl).toEqual(ddl)
+    void service.refresh(id)
+    expect(service.view(id)?.ddl).toBeUndefined()
+
+    // A statement still loading belongs to the connection that went.
+    await answer({ ...richTableProps, modifiedUtc: '2031-01-01 00:00:00 UTC' })
+    void service.loadDdl(id)
+    expect(service.view(id)?.ddl?.status).toBe('loading')
+    connections.set([{ id: 'bq-4' }, { id: 'bq-5' }])
+    move('bq-5')
+    expect(service.view(id)?.ddl).toBeUndefined()
+    service.dispose()
   })
 
   it('never runs billed DDL on selecting Definition, and runs estimate -> billedGate -> scriptObjects on explicit loadDdl', async () => {
@@ -408,7 +491,7 @@ describe('BigQueryPropertiesService', () => {
       connectionId: 'bq-1',
       preview: { project: 'varia-alpha', dataset: 'sales', table: 'orders' }
     }))
-    expect(results.begin).toHaveBeenCalledWith(expect.any(String), expect.any(String), undefined, { bare: true })
+    expect(results.begin).toHaveBeenCalledWith(expect.any(String), expect.any(String), undefined, { bare: true, preview: true })
     expect(service.view(id)?.preview).toEqual({ status: 'loading' })
 
     executeReplies[0].resolve({
@@ -492,7 +575,7 @@ describe('BigQueryPropertiesService', () => {
     service.selectTab(id, 'preview')
     expect(service.view(id)?.preview).toEqual({ status: 'loading' })
     service.cancelPreview(id)
-    expect(service.view(id)?.preview).toEqual({ status: 'error', message: 'Preview cancelled.' })
+    expect(service.view(id)?.preview).toEqual({ status: 'error', message: 'Preview canceled.' })
     executeReplies[0].resolve({ ok: false, error: 'cancelled' })
     await new Promise(resolve => setImmediate(resolve))
 
@@ -521,6 +604,7 @@ describe('BigQueryPropertiesTab UI', () => {
     ;(window as unknown as { varia?: unknown }).varia = { writeClipboardText }
     fixture.connections.add({ id: 'bq-1', server: 'analytics_prod', displayName: 'bq-analytics (ADC)', database: 'commerce', login: 'user@example.com', serverVersion: 'BigQuery', providerId: 'bigquery', generation: 1 }, { provider: 'bigquery', project: 'analytics_prod', authentication: 'gcloud' })
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: {
         bigQueryProperties: vi.fn(async () => ({ ok: true as const, value: props })),
         scriptObjects: vi.fn(async () => ({ ok: true as const, value: { database: 'commerce', commands: 1, elapsedMs: 5, warnings: [], text: 'CREATE TABLE `analytics_prod.commerce.orders` (order_id INT64);' } })),
@@ -591,7 +675,7 @@ describe('BigQueryPropertiesTab UI', () => {
 
       // Canonical tab order for a rich native table.
       const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      expect(tabs.map(t => t.dataset.inspectorTab)).toEqual(['overview', 'definition', 'storage', 'columns', 'labels', 'preview'])
+      expect(tabs.map(t => t.dataset.inspectorTab)).toEqual(['overview', 'definition', 'storage', 'columns', 'preview', 'labels'])
 
       // Arrowing across tabs to Preview Rows moves focus without loading Preview Rows!
       act(() => { tabs[0].focus() })
@@ -627,7 +711,7 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(el.textContent).toContain('10 rows (6 top-level)')
 
       // Labels tab renders chips with copy support.
-      act(() => { tabs[4].click() })
+      act(() => { tabs[5].click() })
       expect(el.querySelectorAll('.bq-label-chip')).toHaveLength(2)
       const copyDomain = el.querySelector<HTMLButtonElement>('button[aria-label="Copy label domain"]')!
       await act(async () => { copyDomain.click(); await Promise.resolve() })
@@ -688,6 +772,31 @@ describe('BigQueryPropertiesTab UI', () => {
     }
   })
 
+  it('keeps a loaded CREATE statement when Retry repeats a failed metadata read, but not through Refresh', async () => {
+    const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', richTableProps)
+    const turn = () => act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+    try {
+      await turn()
+      const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
+      const press = (label: string) => act(async () => { [...el.querySelectorAll('button')].find(button => button.textContent === label)!.click(); await new Promise(resolve => setImmediate(resolve)) })
+      const read = vi.mocked((bigQueryProperties as unknown as { o: { api: Pick<VariaApi, 'bigQueryProperties'> } }).o.api.bigQueryProperties)
+      await act(async () => { await bigQueryProperties.loadDdl(docId) })
+      const ddl = bigQueryProperties.view(docId)!.ddl
+      expect(ddl?.status).toBe('ready')
+      // The read a reconnect makes fails twice, then answers.
+      read.mockResolvedValueOnce({ ok: false, error: 'Unavailable' }).mockResolvedValueOnce({ ok: false, error: 'Still unavailable' })
+      await act(async () => { await bigQueryProperties.refresh(docId, { keepDdl: true }) })
+      await press('Retry')
+      expect(bigQueryProperties.view(docId)).toMatchObject({ error: 'Still unavailable', ddl })
+      await press('Retry')
+      expect(bigQueryProperties.view(docId)).toMatchObject({ error: undefined, ddl })
+      await press('Refresh')
+      expect(bigQueryProperties.view(docId)!.ddl).toBeUndefined()
+    } finally {
+      cleanup()
+    }
+  })
+
   it('does not count a truncated schema\'s columns when pointing at the Columns tab', async () => {
     const { wb, bigQueryProperties, docId, cleanup } = setupUi('bqTable', { ...richTableProps, schemaTruncated: true }, async () => ({ ok: true, value: previewAnswer('failed', 0, deniedPreview) }))
     try {
@@ -708,7 +817,7 @@ describe('BigQueryPropertiesTab UI', () => {
       const el = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryPropertiesTab, { documentId: docId }) }))
       await act(async () => { bigQueryProperties.selectTab(docId, 'preview'); await Promise.resolve() })
       act(() => { bigQueryProperties.cancelPreview(docId) })
-      expect(el.textContent).toContain('Preview cancelled.')
+      expect(el.textContent).toContain('Preview canceled.')
       expect([...el.querySelectorAll('button')].some(btn => btn.textContent === 'Show Columns')).toBe(false)
       expect(el.textContent).not.toContain('listed on the Columns tab')
     } finally {
@@ -768,6 +877,7 @@ describe('BigQueryPropertiesTab UI', () => {
     fixture.connections.add({ id: 'bq-1', server: 'analytics_prod', displayName: 'bq-analytics (ADC)', database: 'commerce', login: 'user@example.com', serverVersion: 'BigQuery', providerId: 'bigquery', generation: 1 }, { provider: 'bigquery', project: 'analytics_prod', authentication: 'gcloud' })
     const pendingView = deferred<ApiResult<BigQueryProperties>>()
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: {
         bigQueryProperties: vi.fn((params: { name: string }) => params.name === 'pending_view'
           ? pendingView.promise
@@ -800,6 +910,32 @@ describe('BigQueryPropertiesTab UI', () => {
           createElement(BigQueryPropertiesTab, { documentId: tbl2 })
         )
       }))
+      // The tabs its kind always has, and the figures' row, are there before the read answers, so nothing moves as it does.
+      const pendingRoot = el.querySelector(`[data-bigquery-properties="${viewId}"]`)!
+      const shownTabs = (root: Element) => [...root.querySelectorAll<HTMLElement>('[role="tab"]')].map(item => item.dataset.inspectorTab)
+      expect(shownTabs(pendingRoot)).toEqual(['overview', 'definition', 'columns'])
+      expect([...pendingRoot.querySelectorAll('.inspector-kpi-strip dt')].map(item => item.textContent)).toEqual(['Columns', 'Location'])
+      expect(pendingRoot.querySelectorAll('.inspector-kpi-wait')).toHaveLength(2)
+      expect(pendingRoot.querySelector('[data-inspector-tab="columns"] .inspector-tab-count')?.hasAttribute('data-room')).toBe(true)
+      act(() => { pendingRoot.querySelector<HTMLButtonElement>('[data-inspector-tab="columns"]')!.click() })
+      expect(pendingRoot.querySelector('[role="tabpanel"] .skeleton')).not.toBeNull()
+      for (const kind of ['bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable'] as const) {
+        expect([kind, isBigQueryTabAvailable('storage', kind), isBigQueryTabAvailable('columns', kind), isBigQueryTabAvailable('labels', kind)]).toEqual([kind, kind === 'bqTable', true, false])
+      }
+
+      // What only the answer tells (storage, labels) comes after them, so none of them moves whatever arrives.
+      const labels = [{ key: 'team', value: 'ops' }], stored = { ...richViewProps, storage: { rows: 5, logicalBytes: 2048 }, labels }
+      for (const kind of ['bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable'] as const) {
+        const tabsOf = (value?: BigQueryProperties) => {
+          const view = { ...bigQueryProperties.view(viewId)!, kind, loading: !value, value }
+          const root = mount(createElement(WorkbenchProvider, { workbench: wb, children: createElement(BigQueryInspectorBody, { controller: { view } as never, idPrefix: `order-${kind}-${!!value}`, surface: 'full' }) }))
+          return [...root.querySelectorAll<HTMLElement>('[role="tab"]')].map(item => item.dataset.inspectorTab)
+        }
+        const before = tabsOf(), after = tabsOf(stored)
+        expect([kind, after.slice(0, before.length)]).toEqual([kind, before])
+        expect(after).toEqual(expect.arrayContaining(['storage', 'columns', 'labels']))
+      }
+
       // Pending view: clicking Definition shows loading metadata, NOT Load DDL.
       const viewRoot = el.querySelector(`[data-bigquery-properties="${viewId}"]`)!
       const viewDefTab = viewRoot.querySelector<HTMLButtonElement>('[data-inspector-tab="definition"]')!
@@ -895,6 +1031,7 @@ describe('BigQueryPropertiesTab UI', () => {
     }
     const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
     const bigQueryProperties = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: { bigQueryProperties: vi.fn(async () => ({ ok: true as const, value: datasetProps })) },
       documents: fixture.documents,
       connections: new ConnectionsStore([{ id: 'bq-1' }])
@@ -952,6 +1089,7 @@ describe('BigQueryPropertiesTab UI', () => {
     const bigQueryPropertiesApi = vi.fn(() => new Promise<ApiResult<BigQueryProperties>>(() => {}))
     let ids = 0
     const service = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: { bigQueryProperties: bigQueryPropertiesApi, explorerCancel },
       documents: fixture.documents,
       connections,

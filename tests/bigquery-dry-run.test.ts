@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
-import { costPrompt, errorPosition, gibibytes, pricedBytes, type BigQueryDryRunResult } from '../src/shared/bigquery/dry-run'
+import { costPrompt, dryRunLimits, errorPosition, gibibytes, pricedBytes, type BigQueryDryRunResult } from '../src/shared/bigquery/dry-run'
 import * as dryRun from '../src/shared/bigquery/dry-run'
 import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
@@ -13,6 +13,7 @@ import type { ToastInput } from '../src/renderer/src/core/notifications'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { deferred, documentFixture } from './fixtures/documents'
+import { bigQueryWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
 import { QueryService, type QueryApi, type QueryState } from '../src/renderer/src/services/queries'
 
 const connectionId = '6f1e3c1a-8b8e-4c5e-9a43-1d2b3c4d5e6f'
@@ -142,6 +143,25 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   return { parameters, connection, connections, queryState, runs, execute, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
 }
 const estimate = (bytesProcessed: number, extra: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { bytesProcessed, ...extra } })
+
+it('sends nothing to Google as an untouched welcome query connects, whose text becomes BigQuery\'s sample', () => {
+  const f = fixture()
+  const connect = [(id: string) => f.docs.documents.update(id, { connectionId, database: '' }), (id: string) => f.docs.documents.toMultiServer(id, [{ connectionId, provider: 'bigquery', database: '', enabled: true }])]
+  for (const attach of connect) {
+    const query = f.docs.documents.create('SQLQuery1.sql', welcomeQueryText, 'master')
+    attach(query.id)
+    const model = f.docs.model(query.id)
+    expect(model.getValue()).toBe(bigQueryWelcomeQueryText)
+    f.tick()
+    expect(f.api.bigQueryDryRun).not.toHaveBeenCalled()
+    // The user's own edit is estimated.
+    model.edit('SELECT 1 AS edited')
+    f.tick()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
+    f.api.bigQueryDryRun.mockClear()
+  }
+  f.service.dispose()
+})
 
 describe('matching BigQuery query hint evidence', () => {
   const epoch = '7'.repeat(64)
@@ -501,7 +521,7 @@ describe('matching BigQuery query hint evidence', () => {
     expect(chip()).toEqual({ phase: 'estimate', bytes: 10 })
     f.service.previewStatement(id, sql, undefined, 1, 1)
     owner.updateBinding(id, 'named:label', { value: 'next' })
-    expect(chip()).toBeUndefined()
+    expect(chip()).toEqual({ phase: 'checking', last: { phase: 'estimate', bytes: 10 } })
     expect(f.service.estimateFor(id, sql)).toBeUndefined()
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
 
@@ -517,6 +537,30 @@ describe('matching BigQuery query hint evidence', () => {
     expect(chip()).toEqual({ phase: 'estimate', bytes: 20 })
     expect(f.evidence()).toMatchObject({ kind: 'document', bytesProcessed: 20 })
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps a chip that asks for parameters while their values are typed, then estimates', async () => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, id = f.tab.id
+    f.model.edit('SELECT @region, @b')
+    f.tick()
+    await f.settle()
+    const asks = f.service.getSnapshot().get(id)
+    expect(asks).toMatchObject({ phase: 'parameters', unset: true })
+    const seen: unknown[] = []
+    onTestFinished(f.service.subscribe(() => { seen.push(f.service.getSnapshot().get(id)?.phase) }))
+    for (const value of ['E', 'EU']) owner.updateBinding(id, 'named:region', { value })
+    expect(f.service.getSnapshot().get(id)).toBe(asks)
+    f.tick()
+    await f.settle()
+    expect(f.service.getSnapshot().get(id)).toMatchObject({ phase: 'parameters', unset: true })
+    // The last value makes the query one that can be estimated.
+    owner.updateBinding(id, 'named:b', { value: 'x' })
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'checking' })
+    f.replies.push(ok({ bytesProcessed: 10 }))
+    f.tick()
+    await f.settle()
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'estimate', bytes: 10 })
+    expect(seen).not.toContain(undefined)
   })
 
   it('drops the cached preview across a type change and back, even with diagnostics switched off', async () => {
@@ -1008,6 +1052,52 @@ describe('dry-run diagnostics', () => {
     await f.settle()
     expect(f.service.getSnapshot().get(f.tab.id)).toEqual({ phase: 'estimate', bytes: 7 })
   })
+  it('keeps the last figure while it estimates again, and drops it when no dry run will come', async () => {
+    const f = fixture(), chip = () => f.service.getSnapshot().get(f.tab.id), last = { phase: 'estimate', bytes: 5 }
+    f.model.edit('SELECT 1 AS a')
+    f.replies.push(estimate(5))
+    f.tick()
+    await f.settle()
+    f.model.edit('SELECT 2 AS b')
+    f.tick()
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'checking', last })
+    // The next edit's answer replaces one for older text; the figure stays through both.
+    f.model.edit('SELECT 3 AS c')
+    f.pending[0].resolve(estimate(6))
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'checking', last })
+    await f.service['deps'].settings.choose('textEditor.googleSql.dryRunDiagnostics', false)
+    await f.settle()
+    expect(chip()).toBeUndefined()
+  })
+  it('says that a query too long for a dry run has no estimate when it is executed, rather than estimating on or showing an older figure', async () => {
+    for (const estimating of [true, false]) {
+      const f = fixture(), chip = () => f.service.getSnapshot().get(f.tab.id), long = `SELECT 1 -- ${'x'.repeat(dryRunLimits.characters)}`
+      f.model.edit('SELECT 1 AS a')
+      f.replies.push(estimate(5))
+      f.tick()
+      await f.settle()
+      if (estimating) { f.model.edit('SELECT 2 AS b'); f.tick(); await f.settle() }
+      f.model.edit(long)
+      f.pending.shift()?.resolve(estimate(6))
+      await f.settle()
+      expect(chip()?.phase).toBe(estimating ? 'checking' : 'estimate')
+      const calls = f.api.bigQueryDryRun.mock.calls.length
+      expect(await f.service.beforeExecute(f.tab.id, long)).toBe(true)
+      f.tick()
+      await f.settle()
+      expect(chip()).toEqual({ phase: 'unavailable', message: expect.stringContaining('Dry runs are limited to') })
+      expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(calls)
+    }
+  })
+  it('draws the last figure dimmed while it estimates again, and says so', () => {
+    const settings = { 'queryExecution.bigQuery.costPrompt': true, 'queryExecution.bigQuery.costThreshold': 10, 'queryExecution.bigQuery.showCost': 'bytes' } as const
+    const last = { phase: 'estimate', bytes: 5 * GiB } as const
+    expect(costChip({ phase: 'checking', last }, settings)).toMatchObject({ tone: 'neutral', label: 'Estimating…', figure: costChip(last, settings).label, icon: 'loading', title: expect.stringContaining('The figure is the last one.') })
+    expect(costChip({ phase: 'checking' }, settings)).toMatchObject({ tone: 'running', label: 'Estimating…' })
+    expect(costChip({ phase: 'checking' }, settings).figure).toBeUndefined()
+  })
   it('sends nothing while the setting is off or the tab is not connected', async () => {
     const off = fixture({ 'textEditor.googleSql.dryRunDiagnostics': false })
     off.model.edit('SELECT 3')
@@ -1046,6 +1136,23 @@ describe('dry-run diagnostics', () => {
       expect(f.api.bigQueryDryRun, change).toHaveBeenCalledTimes(1)
     }
   })
+  it('does not stay on "checking" when a value changes during a dry run and the setting then goes off', async () => {
+    const f = fixture({}, undefined, 'parameters'), chip = () => f.service.getSnapshot().get(f.tab.id)
+    const type = (value: string) => f.parameters!.updateBinding(f.tab.id, 'pos:0', { value })
+    f.model.edit('SELECT ?')
+    type('1')
+    f.tick()
+    await f.settle()
+    expect(chip()?.phase).toBe('checking')
+    type('2')
+    await f.service['deps'].settings.choose('textEditor.googleSql.dryRunDiagnostics', false)
+    // The one in flight still answers; its answer is for the old value.
+    expect(chip()?.phase).toBe('checking')
+    f.pending.shift()!.resolve(estimate(GiB))
+    await f.settle()
+    expect(chip()).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
+  })
   it('does not stay on "checking" when an edit drops the answer and no dry run follows', async () => {
     const f = fixture({ 'textEditor.googleSql.dryRunDiagnostics': false })
     const run = f.service.beforeExecute(f.tab.id, 'SELECT 1')
@@ -1068,6 +1175,31 @@ describe('the estimate before Execute', () => {
     await expect(f.service.beforeExecute(f.tab.id, 'SELECT 6')).resolves.toBe(true)
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
     expect(f.asked).toHaveLength(0)
+  })
+  it("shows a statement's held estimate when Execute drops the dry run the chip was waiting for", async () => {
+    const f = fixture(), chip = () => f.service.getSnapshot().get(f.tab.id)
+    f.replies.push(estimate(20 * GiB))
+    f.service.previewStatement(f.tab.id, 'SELECT 1')
+    await f.settle()
+    f.service.clearStatementPreview(f.tab.id)
+    f.model.edit('SELECT 1; SELECT 2')
+    f.tick()
+    f.model.edit('SELECT 1; SELECT 3')
+    f.pending.shift()!.resolve(estimate(6))
+    await f.settle()
+    expect(chip()?.phase).toBe('checking')
+    f.setAnswer({ run: false })
+    await expect(f.service.beforeExecute(f.tab.id, 'SELECT 1')).resolves.toBe(false)
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 20 * GiB })
+    // Also with that dry run still out: its answer is for other text.
+    f.model.edit('SELECT 1; SELECT 4')
+    f.tick()
+    expect(chip()?.phase).toBe('checking')
+    await f.service.beforeExecute(f.tab.id, 'SELECT 1')
+    f.pending.shift()!.resolve(estimate(7))
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 20 * GiB })
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(3)
   })
   it('dry-runs first when there is no estimate, dropping a pending diagnostics run, and asks above the threshold', async () => {
     const f = fixture()

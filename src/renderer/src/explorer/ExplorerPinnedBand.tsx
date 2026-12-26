@@ -1,9 +1,9 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import Icon from '../Icon'
-import type { PinnedBand } from './tree-model'
+import { pinnedServerLines, type PinnedBand } from './tree-model'
 
-function Overflow({ edge, overflow, renderServer }: {
-  edge: 'top' | 'bottom'; overflow: readonly number[]; renderServer(index: number, menu: boolean): ReactNode
+function Overflow({ edge, overflow, lined, renderServer }: {
+  edge: 'top' | 'bottom'; overflow: readonly number[]; /** Whether the line between it and the servers is its own. */ lined: boolean; renderServer(index: number, menu: boolean, lines: string): ReactNode
 }) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null)
@@ -31,7 +31,7 @@ function Overflow({ edge, overflow, renderServer }: {
     items[next]?.focus()
   }
   return <>
-    <button ref={trigger} type="button" className="explorer-pin-more" popoverTarget={id} aria-controls={id} aria-expanded={open} aria-haspopup="menu" onBlur={blur}>
+    <button ref={trigger} type="button" className="explorer-pin-more" data-lined={lined ? '' : undefined} popoverTarget={id} aria-controls={id} aria-expanded={open} aria-haspopup="menu" onBlur={blur}>
       <span>… {overflow.length} more {direction}</span><Icon name={edge === 'top' ? 'chevron-down' : 'chevron-up'} />
     </button>
     <div ref={panel} id={id} className="explorer-pin-menu" popover="auto" role="menu" aria-label={`More servers ${direction}`}
@@ -41,15 +41,16 @@ function Overflow({ edge, overflow, renderServer }: {
         // A close followed by a quick reopen can arrive as one toggle. The items may already be rendered.
         if (shown) focusFirst()
       }} onKeyDown={navigate} onBlur={blur}>
-      {open && overflow.map(index => renderServer(index, true))}
+      {open && overflow.map((index, at) => renderServer(index, true, pinnedServerLines('top', { headers: overflow, overflow: [] }, at)))}
     </div>
   </>
 }
 
 /** Pinned shortcuts sit outside the ARIA tree. The overflow is a light-dismiss popover, including in a popout window. */
-export default function ExplorerPinnedBand({ edge, band: { headers, offsets, overflow, overflowHeight, height }, onWheel, renderServer }: {
-  edge: 'top' | 'bottom'; band: PinnedBand; onWheel(event: WheelEvent): void; renderServer(index: number, menu: boolean, top?: number): ReactNode
+export default function ExplorerPinnedBand({ edge, band: pinned, onWheel, renderServer }: {
+  edge: 'top' | 'bottom'; band: PinnedBand; onWheel(event: WheelEvent): void; renderServer(index: number, menu: boolean, lines: string, top?: number): ReactNode
 }) {
+  const { headers, offsets, overflow, overflowHeight, height } = pinned
   const band = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const element = band.current
@@ -57,10 +58,11 @@ export default function ExplorerPinnedBand({ edge, band: { headers, offsets, ove
     element?.addEventListener('wheel', onWheel, { passive: false })
     return () => element?.removeEventListener('wheel', onWheel)
   }, [onWheel])
-  const more = overflow.length > 0 && <div className="explorer-pin-overflow" style={{ height: overflowHeight }}><Overflow edge={edge} overflow={overflow} renderServer={renderServer} /></div>
+  // The first server above the tree draws the line in its own color, except while it slides under the overflow row.
+  const more = overflow.length > 0 && <div className="explorer-pin-overflow" style={{ height: overflowHeight }}><Overflow edge={edge} overflow={overflow} lined={edge === 'bottom' || offsets[0] !== overflowHeight} renderServer={renderServer} /></div>
   return <div ref={band} className="explorer-pin-band" style={{ height }} data-edge={edge} role="group" aria-label={edge === 'top' ? 'Servers above' : 'Servers below'}>
     {edge === 'top' && more}
-    {headers.map((index, at) => renderServer(index, false, offsets[at]))}
+    {headers.map((index, at) => renderServer(index, false, pinnedServerLines(edge, pinned, at), offsets[at]))}
     {edge === 'bottom' && more}
   </div>
 }

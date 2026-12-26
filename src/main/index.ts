@@ -18,7 +18,7 @@ import { ssisDeletePresetSchema, ssisListPresetsFilterSchema } from '../shared/s
 import { SsisWorkspaceRegistry, type RegisteredSsisHandle } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { GitDiffRunner, HybridExecutionCoordinator, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDeployCoordinator, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPluginsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
+import { GitDiffRunner, HybridExecutionCoordinator, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDeployCoordinator, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPluginsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, confirmSsisFileOverwrite, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter, type SsisOutsideChangeCheck, type SsisTrustRequest } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
@@ -420,7 +420,7 @@ async function cancelRecordedJobs(records: readonly JobRecord[]): Promise<Record
         const result = cancelJobsResultSchema.parse(await backend.request('bigquery.cancelJobs', { ...params, project, jobs: chunk.map(record => ({ jobId: record.jobId, ...record.location ? { location: record.location } : {} })), credential }))
         jobs.push(...result.jobs)
       } catch (error) {
-        const message = error instanceof Error ? error.message.slice(0, 1000) : 'The jobs could not be cancelled.'
+        const message = error instanceof Error ? error.message.slice(0, 1000) : 'The jobs could not be canceled.'
         for (const record of chunk) jobs.push({ jobId: record.jobId, cancelled: false, error: message })
       }
     }
@@ -657,6 +657,38 @@ async function askChanged(path: string): Promise<boolean> {
     buttons: ['Save', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal
   }), { response: 1, checkboxChecked: false }, true)
   return response === 0
+}
+
+/** File changed, before an SSIS Studio save replaces a change another program made to a package or connection manager. */
+async function askSsisOverwrite(path: string): Promise<'overwrite' | 'reload' | 'cancel'> {
+  const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
+    type: 'warning', title: 'File changed', message: `The file ${path} was changed outside Varia SQL Manager.`,
+    detail: 'Overwrite saves your version over those changes. Reload reads the file again and loses your unsaved edits to it.',
+    buttons: ['Overwrite', 'Reload', 'Cancel'], defaultId: 2, cancelId: 2, noLink: true, signal
+  }), { response: 2, checkboxChecked: false }, true)
+  return response === 0 ? 'overwrite' : response === 1 ? 'reload' : 'cancel'
+}
+
+/** Before an SSIS folder leaves Restricted Mode. Cancel is the default: Enter or a second click may land on a dialog that has just opened. */
+async function askTrustFolder({ name, folder }: SsisTrustRequest): Promise<boolean> {
+  const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
+    type: 'warning', title: 'Trust Folder', message: `Do you trust the files in the folder of "${name}"?`,
+    detail: `${folder}\n\nTrusting it lets Varia build and run its packages, compile its C# scripts and test its connections. Trust a folder only if you know where its files come from.`,
+    buttons: ['Trust Folder', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal
+  }), { response: 1, checkboxChecked: false }, true)
+  return response === 0
+}
+
+/** Visual Studio's question about an open file another program changed; the "All" answers cover the rest of one check. */
+async function askReload(path: string, dirty: boolean, more: boolean): Promise<ReloadAnswer> {
+  const answers: ReloadAnswer[] = more ? ['yes', 'yesToAll', 'no', 'noToAll'] : ['yes', 'no']
+  const no = more ? 2 : 1
+  const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
+    type: 'question', title: 'File changed', message: path,
+    detail: dirty ? 'This file has been modified outside of the source editor. Do you want to reload it and lose the changes made in the source editor?' : 'This file has been modified outside of the source editor. Do you want to reload it?',
+    buttons: more ? ['Yes', 'Yes to All', 'No', 'No to All'] : ['Yes', 'No'], defaultId: 0, cancelId: no, noLink: true, signal
+  }), { response: no, checkboxChecked: false }, true)
+  return answers[response] ?? 'no'
 }
 
 /** Why a file did not open, in a sentence rather than the system's wording, which repeats the path. */
@@ -1530,16 +1562,23 @@ app.whenReady().then(async () => {
     stateFilePath: join(app.getPath('userData'), 'ssis-local-remote-host.json'),
     smokeProfile
   })
+  const ssisFileChangePrompts = { overwrite: askSsisOverwrite, reload: askReload }
+  const outsideChanges: SsisOutsideChangeCheck = {
+    detect: async () => (await settings.load().catch(() => ({ values: settings.current() }))).values['environment.documents.detectExternalChanges'],
+    ask: packageId => confirmSsisFileOverwrite({ session: ssisStudioSession!, connections: ssisConnections, fileChangePrompts: ssisFileChangePrompts }, { packageId })
+  }
   const ssisRemoteExtensionEditor = new SsisRemoteExtensionEditorService({
     session: ssisStudioSession,
     trust: ssisTrust,
-    router: ssisExecutionRouter
+    router: ssisExecutionRouter,
+    outsideChanges
   })
   const ssisRemoteWinForms = new RemoteWinFormsClient({
     session: ssisStudioSession,
     trust: ssisTrust,
     router: ssisExecutionRouter,
     registry: remoteHostRegistry,
+    outsideChanges,
     onEvent: event => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-remote-winforms-event', event)
     }
@@ -1551,7 +1590,8 @@ app.whenReady().then(async () => {
     coordinator: winFormsCoordinator,
     hostSupported: () => ssisHost?.supported ?? false,
     router: ssisExecutionRouter,
-    remoteWinForms: ssisRemoteWinForms
+    remoteWinForms: ssisRemoteWinForms,
+    outsideChanges
   })
   void syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
   const routedSsisHost = createRoutedSsisHostTransport(ssisExecutionRouter)
@@ -1649,7 +1689,9 @@ app.whenReady().then(async () => {
     buildRunner: ssisScriptBuildRunner,
     bundledSdkDir: ssisBundledSdkDir,
     hostMetadata: ssisHostMetadata,
-    providerOfConnection: id => backend.providerOf(id)
+    providerOfConnection: id => backend.providerOf(id),
+    fileChangePrompts: ssisFileChangePrompts,
+    confirmTrust: askTrustFolder
   })
   ssisDeployCoordinator = deployCoordinator
   registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })
@@ -1914,13 +1956,13 @@ app.whenReady().then(async () => {
       if (failed.length) {
         const error = cancel.jobs.find(job => !job.cancelled && job.error)?.error
         const { response: anyway } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
-          type: 'warning', title: 'Delete connection', message: failed.length === 1 ? 'A BigQuery job could not be cancelled.' : `${failed.length} BigQuery jobs could not be cancelled.`,
-          detail: `${listedIds(failed)}${error ? `\n\n${error}` : ''}\n\nDelete Anyway leaves ${failed.length === 1 ? 'it' : 'them'} to BigQuery's job history, where ${failed.length === 1 ? 'it' : 'they'} can be cancelled.`,
+          type: 'warning', title: 'Delete connection', message: failed.length === 1 ? 'A BigQuery job could not be canceled.' : `${failed.length} BigQuery jobs could not be canceled.`,
+          detail: `${listedIds(failed)}${error ? `\n\n${error}` : ''}\n\nDelete Anyway leaves ${failed.length === 1 ? 'it' : 'them'} to BigQuery's job history, where ${failed.length === 1 ? 'it' : 'they'} can be canceled.`,
           buttons: ['Delete Anyway', 'Keep Connection'], defaultId: 1, cancelId: 1, noLink: true, signal
         }), { response: 1, checkboxChecked: false }, true)
-        if (anyway !== 0) throw new Error(`The connection was kept: BigQuery job ${failed.slice(0, 5).join(', ')} could not be cancelled.${notes.length ? ` ${notes.slice(0, 5).join(' ')}` : ''}`)
+        if (anyway !== 0) throw new Error(`The connection was kept: BigQuery job ${failed.slice(0, 5).join(', ')} could not be canceled.${notes.length ? ` ${notes.slice(0, 5).join(' ')}` : ''}`)
       }
-      if (notes.length) await pageDialog((window, signal) => dialog.showMessageBox(window, { type: 'info', title: 'Delete connection', message: 'What became of the cancelled BigQuery jobs:', detail: [...notes.slice(0, 10), ...notes.length > 10 ? [`… and ${notes.length - 10} more`] : []].join('\n\n'), buttons: ['OK'], noLink: true, signal }), { response: 0, checkboxChecked: false }, true)
+      if (notes.length) await pageDialog((window, signal) => dialog.showMessageBox(window, { type: 'info', title: 'Delete connection', message: 'What became of the canceled BigQuery jobs:', detail: [...notes.slice(0, 10), ...notes.length > 10 ? [`… and ${notes.length - 10} more`] : []].join('\n\n'), buttons: ['OK'], noLink: true, signal }), { response: 0, checkboxChecked: false }, true)
     }
     // The records go only once the profile is gone: a failed remove keeps the profile that can still cancel them.
     const removed = await library.remove(id)
@@ -2377,17 +2419,10 @@ app.whenReady().then(async () => {
   handle('varia:files-check', () => files.check())
   handle('varia:files-reload', value => files.reload(z.uuid().parse(value)))
   handle('varia:files-keep', value => { files.keep(z.uuid().parse(value)) })
-  // Visual Studio's question, naming the file by main's registration; the "All" answers apply to the rest of one check.
+  // The question names the file by main's registration.
   handle('varia:confirm-reload', async value => {
-    const { fileId, dirty, more } = reloadPromptSchema.parse(value), path = files.get(fileId).path
-    const answers: ReloadAnswer[] = more ? ['yes', 'yesToAll', 'no', 'noToAll'] : ['yes', 'no']
-    const no = more ? 2 : 1
-    const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
-      type: 'question', title: 'File changed', message: path,
-      detail: dirty ? 'This file has been modified outside of the source editor. Do you want to reload it and lose the changes made in the source editor?' : 'This file has been modified outside of the source editor. Do you want to reload it?',
-      buttons: more ? ['Yes', 'Yes to All', 'No', 'No to All'] : ['Yes', 'No'], defaultId: 0, cancelId: no, noLink: true, signal
-    }), { response: no, checkboxChecked: false }, true)
-    return answers[response] ?? 'no'
+    const { fileId, dirty, more } = reloadPromptSchema.parse(value)
+    return askReload(files.get(fileId).path, dirty, more)
   })
   // AutoRecover. Main adds the path from its own registration of the query's file; nothing is written while AutoRecover is
   // off (settings that cannot be read leave it on, as Options shows), or once the window is closing or replaced.

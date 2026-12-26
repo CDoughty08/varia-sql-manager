@@ -363,7 +363,7 @@ internal static class SsisActionLiveChecks
         // An answer at all proves Stop ended it within the grace: past it, the request throws instead of answering.
         var orphans = await StopOperationsAsync(exec, "2") - running;
         check(stopped is { Steps: [{ Status: "cancelled", Title: "Stop the operation" }], Error: { Code: "CANCELLED", Retryable: true } }
-            && stopped.Error.Message == "The action was stopped at \"Stop the operation\"; SQL Server cancelled that statement." + SsisActionService.StoppedStopNote
+            && stopped.Error.Message == "The action was stopped at \"Stop the operation\"; SQL Server canceled that statement." + SsisActionService.StoppedStopNote
             && status == "2 2" && service.SsisActions.RunningCount == 0 && orphans == 1,
             "Stop ends a write waiting on a lock within its grace, with its step cancelled, the operation left as it was, and the catalog's own Stop operation left Running, "
             + "which the reply says (" + stoppedMs + " ms, status " + status + ", " + orphans + " left Running): " + Dump(stopped));

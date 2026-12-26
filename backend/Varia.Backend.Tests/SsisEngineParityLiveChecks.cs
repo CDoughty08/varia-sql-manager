@@ -712,6 +712,12 @@ internal static partial class SsisEngineParityLiveChecks
             && string.Equals(Convert.ToString(pwAfter, CultureInfo.InvariantCulture), "TOP-SECRET-LOCAL-ONLY", StringComparison.Ordinal),
             $"Offline Hybrid Split variable parity exact (direct={directFinal}, hybrid={hybridFinal}, iterLog={iterLog}, secretIntact={Equals(pwAfter, "TOP-SECRET-LOCAL-ONLY")})");
 
+        int Logged(string verb, DtsxExecutable task) => hybridRes.Events.Count(e => e.Message.StartsWith($"{verb} '{task.ObjectName}'", StringComparison.Ordinal));
+        check(Logged("Started", remoteLeaf) == 0 && Logged("Finished", remoteLeaf) == 0,
+            "Offline Hybrid Split leaves the start and finish lines of the remote leaf to the Windows host's own log");
+        check(Logged("Started", loop) == 1 && Logged("Finished", loop) == 1 && Logged("Started", loopBodyLocal) == 3 && Logged("Finished", loopBodyLocal) == 3,
+            "Offline Hybrid Split logs the start and finish of the ForLoop and of each run of the local task in it");
+
         var loopSpan = hybridRes.Perf.Spans.FirstOrDefault(s =>
             string.Equals(s.ExecutableId, loop.DtsId, StringComparison.OrdinalIgnoreCase)
             || string.Equals(s.NodeId, loop.RefId, StringComparison.OrdinalIgnoreCase));

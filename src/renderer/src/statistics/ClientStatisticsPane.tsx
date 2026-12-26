@@ -5,6 +5,7 @@ import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { documentProvider, isQueryDocument } from '../documents'
 import { LocalGrid } from '../grid/LocalGrid'
 import { statisticsStatusWords as statusWords, statisticsTable } from './ClientStatisticsService'
+import Summary from '../kit/Summary'
 
 export default function ClientStatisticsPane({ tabId }: { tabId: string }) {
   const { queries, documents, commands } = useWorkbench(), service = queries.statistics
@@ -35,11 +36,11 @@ export default function ClientStatisticsPane({ tabId }: { tabId: string }) {
   const canReset = !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !running && !busy && runs.length > 0
   return <div className="client-statistics">
     <div className="client-statistics-tools">
-      <label>Execution <select aria-label="Statistics execution" value={selected?.queryId ?? ''} disabled={!runs.length} onChange={event => service.select(tabId, event.target.value)}>
+      <label>Execution <select className="ui-field" aria-label="Statistics execution" value={selected?.queryId ?? ''} disabled={!runs.length} onChange={event => service.select(tabId, event.target.value)}>
         {!runs.length && <option value="">No samples</option>}
         {runs.map(run => <option key={run.queryId} value={run.queryId}>Run {run.sequence} · {statusWords[run.status]} · {run.server ? run.server + ' / ' : ''}{run.database} · context {run.scope}{run.livePlan ? ' · live plan' : run.actualPlan ? ' · actual plan' : ''}</option>)}
       </select></label>
-      <button type="button" disabled={!canReset} onClick={() => void commands.execute('query.resetClientStatistics', resetArgs, 'toolbar')}>Reset Statistics</button>
+      <button type="button" className="ui-button" disabled={!canReset} onClick={() => void commands.execute('query.resetClientStatistics', resetArgs, 'toolbar')}>Reset Statistics</button>
     </div>
     {!selected ? <p>Turn on Include Client Statistics in the Query menu or toolbar, then execute a query.</p>
       : selected.status === 'running' ? <p role="status">Collecting statistics. The sample appears when execution ends.</p> : <>
@@ -47,10 +48,10 @@ export default function ClientStatisticsPane({ tabId }: { tabId: string }) {
         {/* The results grid, unsorted: the rows are an ordered report, and Copy with Headers takes it as a table. */}
         {table && <LocalGrid table={table} state={service.gridState(selected)} label="Client statistics comparison" preset="page" sortable={false} suggestedName={`Client statistics run ${selected.sequence}`} />}
       </>}
-    <details><summary>Measurement scope, comparison rules and unavailable timings</summary>
+    <details><Summary>Measurement scope, comparison rules and unavailable timings</Summary>
       <p>Microsoft.Data.SqlClient measurements for this query connection only. Login, session setup, background monitoring and plan observer traffic are excluded. User SQL and its plan output are included.</p>
       <p>History keeps the last {clientStatisticsHistoryLimit} included executions in this query tab. Your chosen run stays selected until it leaves history. Each report remembers its scroll position and selected cells.</p>
-      <p>Previous compares the preceding attempt in the selected connection, session, database and plan-capture context, separating live sampling from actual capture alone. Average uses successful runs in that context, where the measurement is available; failed, cancelled, timed-out and unavailable runs are excluded.</p>
+      <p>Previous compares the preceding attempt in the selected connection, session, database and plan-capture context, separating live sampling from actual capture alone. Average uses successful runs in that context, where the measurement is available; failed, canceled, timed-out and unavailable runs are excluded.</p>
       <p>Server CPU, pure server execution time and renderer time: unavailable here. Provider timers include server waits and have millisecond resolution. Use execution plans or server statistics for server measurements; these timings do not measure painting the grid.</p>
     </details>
   </div>

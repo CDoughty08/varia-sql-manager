@@ -7,6 +7,7 @@ import {
   type SsisPackageEntry
 } from '../../../shared/agent/ssis-package-search.ts'
 import Icon from '../Icon'
+import TabLabel from '../kit/TabLabel'
 
 type PackageRef = Pick<SsisPackageEntry, 'folder' | 'project' | 'name'>
 type Row =
@@ -205,7 +206,7 @@ export default function SsisPackagePicker({ id, index, loading, error, current, 
         <span className="agent-ssis-count">{count}</span>
         {searching && <span className="segmented" role="radiogroup" aria-label="Show results as">
           {(['list', 'tree'] as const).map(value => <button key={value} type="button" role="radio" className="segmented-option" aria-checked={mode === value}
-            onClick={() => { setMode(value); setActive(undefined); setKeyed(false) }}><Icon name={value === 'list' ? 'list-flat' : 'list-tree'} />{value === 'list' ? 'List' : 'Tree'}</button>)}
+            onClick={() => { setMode(value); setActive(undefined); setKeyed(false) }}><Icon name={value === 'list' ? 'list-flat' : 'list-tree'} /><TabLabel text={value === 'list' ? 'List' : 'Tree'} /></button>)}
         </span>}
         <button type="button" className="agent-ssis-refresh" title="Read SSISDB's packages again" aria-label="Read SSISDB again" disabled={loading} onClick={onRefresh}><Icon name={loading ? 'loading' : 'refresh'} spin={loading} /></button>
       </div>}

@@ -6,6 +6,8 @@ import { editorFontFamily } from '../fonts'
 import { bindExplorerDrop } from '../explorer/drop'
 import { bindPeekCardKey } from '../languages/EditorPeekService'
 import { trackOverflowWidgets } from './overflow-widgets'
+import { hideContentHover } from './content-hover'
+import { placeFunctionHelp } from './function-help'
 import { isQueryHintHit, queryHintViews } from './query-hint-target'
 
 /** A query editor: an editor group's Monaco instance, with Tools › Options applied and Object Explorer drops bound. */
@@ -33,6 +35,8 @@ export interface QueryEditorUse {
   readonly widgetHostAttribute?: string
   /** Whether Ctrl/⌘+click opens a definition Peek tab (default true; false for non-SQL viewers like Cell Preview). */
   readonly definitionLinks?: boolean
+  /** Whether Find keeps the text it finds clear of its box (default false): in a small viewer it would cover the text it finds. */
+  readonly findAboveText?: boolean
 }
 
 /** Safe query-editor defaults before Tools › Options (also keeps partial test doubles on the SSMS defaults). */
@@ -59,10 +63,10 @@ const compactEditorOptions = (options: MonacoEditorOptions): MonacoEditorOptions
  * Creates a query editor in `container`. Each editor group has one, which shows the group's active text document; Peek has
  * one per card or tab, read-only (`use`).
  */
-export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek' | 'statementPreview' | 'queryHints' | 'sqlFormatting' | 'documents' | 'bookmarks'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
+export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek' | 'editorSelections' | 'statementPreview' | 'queryHints' | 'sqlFormatting' | 'documents' | 'bookmarks'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
   const readOnly = use.readOnly
   const transform = use.compact ? compactEditorOptions : undefined
-  const initialOptions = workbench.editorOptions.monacoOptions()
+  const initialOptions = workbench.editorOptions.monacoOptions(), top = use.compact ? 4 : 16
   // Dockview clips panel contents and creates stacking contexts. Keep Monaco's widgets in the document that
   // owns this editor, outside those ancestors; fixed positioning lets Monaco constrain them to the window's edges.
   const overflow = container.ownerDocument.createElement('div')
@@ -79,7 +83,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
     ...(transform ? transform(initialOptions) : initialOptions),
     fontFamily: editorFontFamily,
     automaticLayout: true,
-    padding: { top: use.compact ? 4 : 16 },
+    padding: { top },
     // SSMS's indicator margin: bookmarks show there.
     glyphMargin: !use.compact,
     // SSMS's Comment Selection writes --SELECT, with no space, and leaves empty lines alone.
@@ -95,6 +99,8 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
     ...use.ariaLabel ? { ariaLabel: use.ariaLabel } : {}
   })
   overflow.setAttribute('data-query-editor-id', instance.getId())
+  const functionHelp = readOnly ? undefined : placeFunctionHelp(instance, overflow)
+  const findRoom = use.findAboveText ? makeFindRoom(workbench.monaco, instance, top) : undefined
   if (use.widgetHostAttribute) overflow.setAttribute(use.widgetHostAttribute, '')
   const options = workbench.editorOptions.bindEditor(instance, transform)
   // The external host needs Monaco's current theme/high-contrast classes too, including after a new model replaces
@@ -131,6 +137,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   const card = workbench.editorPeek && !use.contextKey ? bindPeekCardKey(instance, workbench.editorPeek) : undefined
   const bookmarks = !readOnly && !use.compact ? workbench.bookmarks?.bindEditor(instance) : undefined
   const preview = workbench.statementPreview && !readOnly && !use.contextKey ? workbench.statementPreview.bindEditor(instance) : undefined
+  const selections = !readOnly && !use.contextKey ? workbench.editorSelections?.bindEditor(instance) : undefined
   const hints = !use.contextKey && !use.compact ? workbench.queryHints?.bindEditor(instance) : undefined
   hints?.setVisible(visible)
   const pasteFormat = workbench.sqlFormatting && !readOnly && !use.contextKey
@@ -142,7 +149,41 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
       ))
     : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility(); hints?.setVisible(value) },
-    dispose: () => { visibility?.(); hints?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
+    dispose: () => { visibility?.(); hints?.dispose(); functionHelp?.dispose(); findRoom?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); selections?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
+}
+
+/** The height of Monaco's Find box without Replace. */
+const findBoxHeight = 33
+
+/**
+ * Keeps the text clear of Find's box while it is open. Padding moves the first lines below the box. Further down it lies
+ * over the top lines of the view, which Monaco takes for visible: Find's reveal is wrapped, so a match there (or out of
+ * view) goes to the middle of the room under the box. Monaco's own addExtraSpaceOnTop scrolls past the room it makes.
+ */
+function makeFindRoom(monaco: Workbench['monaco'], instance: editor.IStandaloneCodeEditor, top: number): Disposable | undefined {
+  const state = instance.getContribution<Disposable & {
+    getState(): { readonly isRevealed: boolean; onFindReplaceStateChange(listener: (event: { readonly isRevealed: boolean }) => void): Disposable }
+  }>('editor.contrib.findController')?.getState()
+  if (!state) return undefined
+  const covered = top + findBoxHeight
+  const reveal = instance.revealRangeInCenterIfOutsideViewport
+  instance.revealRangeInCenterIfOutsideViewport = (range, scrollType) => {
+    if (state.isRevealed) {
+      // A smooth scroll still running would carry a match that is clear now under the box. It stops here, so the match is
+      // measured, by Monaco too, where the view stays.
+      if (instance.hasPendingScrollAnimation()) instance.setScrollTop(instance.getScrollTop(), monaco.editor.ScrollType.Immediate)
+      const { height, contentWidth, horizontalScrollbarHeight } = instance.getLayoutInfo(), line = instance.getOption(monaco.editor.EditorOption.lineHeight)
+      const lowest = height - (instance.getScrollWidth() > contentWidth ? horizontalScrollbarHeight : 0) - line
+      const matchTop = instance.getTopForPosition(range.startLineNumber, range.startColumn), offset = matchTop - instance.getScrollTop()
+      // In a view too short for both, the match goes as low as it can.
+      if (offset < covered || offset > lowest) instance.setScrollTop(matchTop - Math.min(lowest, Math.max(covered, (covered + lowest) / 2)), scrollType)
+    }
+    // Then Monaco's own, for the match's column.
+    reveal.call(instance, range, scrollType)
+  }
+  return state.onFindReplaceStateChange(event => {
+    if (event.isRevealed) instance.updateOptions({ padding: { top: state.isRevealed ? covered : top } })
+  })
 }
 
 /** Monaco's Ctrl+hover definition link (`GotoDefinitionAtPositionEditorContribution.ID`). */
@@ -176,11 +217,14 @@ export function bindDefinitionPointer(workbench: Partial<Pick<Workbench, 'gestur
   // Only a still pointer with the modifier held and no button down rests on a name; anything else forgets the hover.
   const move = instance.onMouseMove(event => {
     const model = instance.getModel(), position = event.target.position
-    if (!model || !position || event.target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT || isQueryHintHit(instance, event.target) || event.event.browserEvent.buttons || !gestures.matches('editor.peekHover', event.event.browserEvent)) {
+    const onText = !!model && !!position && event.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT && !isQueryHintHit(instance, event.target)
+    // The card says more than Monaco's hover on the same name, so it stands alone. Monaco may hear of this move after this listener.
+    if (onText && editorPeek.shows({ editor: instance, model, position })) queueMicrotask(() => hideContentHover(instance))
+    if (!onText || event.event.browserEvent.buttons || !gestures.matches('editor.peekHover', event.event.browserEvent)) {
       editorPeek.cancelHover()
       return
     }
-    editorPeek.hover({ editor: instance, model, position })
+    editorPeek.hover({ editor: instance, model, position }, () => hideContentHover(instance))
   })
   const leave = instance.onMouseLeave(() => editorPeek.cancelHover())
   return { dispose: () => { up.dispose(); move.dispose(); leave.dispose() } }

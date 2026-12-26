@@ -219,7 +219,7 @@ export class DependenciesService extends SnapshotStore<DependenciesSnapshot> imp
         return
       }
       if (!connection.lost && connection.lifecycle?.state === 'disconnecting') {
-        this.tree?.pause('The read was cancelled while the server was disconnecting.')
+        this.tree?.pause('The read was canceled while the server was disconnecting.')
         this.publish({ open: { ...(this.current ?? open), disconnecting: true } })
         return
       }

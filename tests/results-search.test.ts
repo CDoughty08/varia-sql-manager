@@ -4,6 +4,7 @@ import { cellKey } from '../src/renderer/src/grid/marks'
 import { ResultError, type ResultHandle, type SearchOptions } from '../src/renderer/src/results/ResultClient'
 import { entryOf, type EntryKey, type GridSort, type ResultSetEntry, type TabResults } from '../src/renderer/src/results/ResultsService'
 import { announceDelayMs, ResultsSearchService, searchAnnouncement, searchBoxKeyAction, searchCount, searchCountTitle, searchDelayMs, type TabSearch } from '../src/renderer/src/results/search'
+import { compactCount } from '../src/renderer/src/results/status'
 import type { ResultColumn, ResultDescriptor, ResultsSearchResult } from '../src/shared/contracts'
 import { manualTimers } from './fixtures/workbench'
 
@@ -66,6 +67,13 @@ function fixture(o: { maxMatches?: number } = {}) {
   const search = (): TabSearch => service.of('t1')
   return { service, timers, advance, searches, set, show, hide, settle, answerAll, search, sorts }
 }
+
+describe('the count beside the results search', () => {
+  it('shortens only the total, so every step past 10,000 matches changes it', () => {
+    const at = (current: number) => searchCount({ text: 'a', mode: 'cells', status: 'done', total: 10_400, current } as unknown as TabSearch, compactCount)
+    expect([at(0), at(9_999), at(10_000), at(10_399)]).toEqual(['1 of 10K', '10,000 of 10K', '10,001 of 10K', '10,400 of 10K'])
+  })
+})
 
 describe('ResultsSearchService', () => {
   it('searches every grid in turn once typing pauses, makes the first match active, and steps through all of them, wrapping', async () => {
@@ -195,7 +203,9 @@ describe('ResultsSearchService', () => {
     expect(search().revealEntry).toBe('e2')
     service.setText('t1', 'cree', true)
     expect([...search().marks.get('e1')!.columns!]).toEqual([0, 1, 0])
-    expect(searchCount(search(), String)).toBe('1 of 5 columns')
+    // The pressed Columns button says what is counted, so the box keeps its room for the text; the tooltip has it whole.
+    expect(searchCount(search(), String)).toBe('1 of 5')
+    expect(searchCountTitle(search(), '1 of 5', String)).toBe('1 of 5 columns')
   })
 
   it('searches again when a grid shows other rows, keeping its place; a newer text stops the running search', async () => {
@@ -639,7 +649,7 @@ describe('ResultsSearchService', () => {
     expect([...search().marks.get('e1')!.columns!]).toEqual([0, 1, 0, 0, 0, 0])
     for (const text of ['tone', 'row', 'change']) {
       service.setText('t1', text, true)
-      expect(searchCount(search(), String), text).toBe('0 of 2 columns')
+      expect(searchCount(search(), String), text).toBe('0 of 2')
     }
   })
 })

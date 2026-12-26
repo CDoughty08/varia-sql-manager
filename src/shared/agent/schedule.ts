@@ -283,7 +283,7 @@ export function withFrequency(current: AgentScheduleFields, type: number, today:
 // --- Problems ---------------------------------------------------------------------------------------------------------------
 
 export type ScheduleField = 'name' | 'frequency' | 'interval' | 'days' | 'dailyFrequency' | 'startTime' | 'endTime' | 'startDate' | 'endDate'
-export interface ScheduleProblem { readonly field: ScheduleField; readonly severity: 'error' | 'warning'; readonly message: string }
+export interface ScheduleProblem { readonly field: ScheduleField; readonly severity: 'error' | 'warning'; readonly message: string; /** The empty field of a new object it is about (required.ts). */ readonly required?: string }
 export const scheduleText = {
   nameRequired: 'The schedule needs a name.',
   nameTooLong: `A name holds at most ${agentLimits.nameChars} characters.`,
@@ -302,7 +302,7 @@ export const scheduleText = {
   endBeforeStart: 'The end date is before the start date.',
   oneTimePast: 'This time has passed, so the schedule never runs. SQL Server Agent saves it anyway.',
   ended: 'The end date has passed, so the schedule never runs again.',
-  idleWarning: 'A CPU idle condition is not edited in Varia yet; set it in a query window with msdb.dbo.sp_set_sqlagent_properties. Without one this schedule never starts a job.',
+  idleWarning: 'Without a CPU idle condition on the server this schedule never starts a job. Set one in a query window with msdb.dbo.sp_set_sqlagent_properties.',
   idleNotDefined: (server: string) => `No idle CPU condition is defined on ${server}, so this schedule never starts a job. Set one in a query window with msdb.dbo.sp_set_sqlagent_properties.`,
   idleUnavailable: 'Start whenever the CPUs become idle is not available on this server\'s platform.',
   agentStart: 'Runs each time the SQL Server Agent service starts.',
@@ -332,7 +332,7 @@ export function scheduleProblems(fields: AgentScheduleFields, now?: AgentMoment,
     if (!Number.isInteger(value) || value < 1) error(field, scheduleText.interval(unit, most))
     else if (value > most) warn(field, scheduleText.beyondUsual(unit, most))
   }
-  if (!msdbTrim(fields.name)) error('name', scheduleText.nameRequired)
+  if (!msdbTrim(fields.name)) problems.push({ field: 'name', severity: 'error', message: scheduleText.nameRequired, required: 'name' })
   else if (fields.name.length > agentLimits.nameChars) error('name', scheduleText.nameTooLong)
   if (!validDate(fields.activeStartDate)) error('startDate', scheduleText.startDate)
   const recurringType = fields.freqType === freq.daily || fields.freqType === freq.weekly || fields.freqType === freq.monthly || fields.freqType === freq.relative

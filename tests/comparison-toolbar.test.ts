@@ -129,6 +129,28 @@ describe('a comparison\'s toolbar', () => {
     expect(view.goTo).toHaveBeenCalledWith(view.keys[1])
   })
 
+  it('presses Column Profile only while the panel is open over a narrow grid', async () => {
+    const view = await fixture(), output = view.workbench.output as unknown as { get(): unknown; subscribe(listener: () => void): () => void; getSnapshot(): number }
+    let open: 'profile' | 'preview' | undefined, version = 0
+    const folded = (next: typeof open) => { open = next; act(() => { version++; for (const listener of [...listeners]) listener() }) }
+    const listeners = new Set<() => void>()
+    Object.assign(output, {
+      get: () => ({ shown: true, view: 'results', grid: { columnProfile: true }, folded: { open } }),
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }, getSnapshot: () => version
+    })
+    view.unmount()
+    const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+    drawn.add(() => { act(() => root.unmount()); container.remove() })
+    const tab = view.results.getSnapshot().t1, slot = tab.comparisons[0]
+    act(() => root.render(createElement(WorkbenchProvider, { workbench: view.workbench, children: createElement(ComparisonToolbar, { tabId: 't1', entry: slot.entry, info: view.compare.getSnapshot().info.get(setKey(slot.entry.descriptor))!, sources: compareSources(tab, slot.sources), goTo: view.goTo }) })))
+    const pressed = () => container.querySelector('button[aria-label="Column Profile"]')!.getAttribute('aria-pressed')
+    expect(pressed()).toBe('false')
+    folded('profile')
+    expect(pressed()).toBe('true')
+    folded('preview')
+    expect(pressed()).toBe('false')
+  })
+
   it('offers no one-row layout past the pairs it can show, saying why (D12)', async () => {
     const view = await fixture()
     view.draw({ layout: 'unified', fallback: true })
@@ -159,7 +181,7 @@ describe('a comparison\'s toolbar', () => {
       await act(async () => { view.compare.cancelChange('t1', view.slot().key); await change })
       said.push(region().textContent ?? '')
     }
-    expect(said.map(text => text.trim())).toEqual(['The change was cancelled.', 'The change was cancelled.'])
+    expect(said.map(text => text.trim())).toEqual(['The change was canceled.', 'The change was canceled.'])
     expect(said[0]).not.toBe(said[1])
     mount(2)
     expect(region().textContent).toBe('')
@@ -421,9 +443,11 @@ describe('a comparison\'s toolbar', () => {
     expect(view.button('Previous difference')!.title).toBe('Previous difference: no differences')
   })
 
-  it('keeps the sides group wide enough for Swap sides while allowing labels to ellipsize', () => {
+  it('folds other controls away before it cuts the sides and Match to a letter', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(css).toMatch(/\.rg-compare-sides\s*\{[^}]*min-width:\s*48px/)
+    // No wider than their text, so short names leave no gap.
+    expect(css).toMatch(/\.rg-compare-sides\s*\{[^}]*min-width:\s*calc-size\(max-content, min\(size, 160px\)\)/)
+    expect(css).toMatch(/\.rg-compare-match\s*\{[^}]*min-width:\s*calc-size\(max-content, min\(size, 110px\)\)/)
     expect(css).toMatch(/\.rg-compare-sides\s*\{[^}]*overflow:\s*hidden/)
     expect(css).toMatch(/\.rg-compare-match\s*\{[^}]*overflow:\s*hidden/)
   })

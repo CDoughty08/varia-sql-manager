@@ -91,8 +91,8 @@ describe('Delete Object on a database (D3d)', () => {
     expect(closeDescription(target(), rollbackNote(target(), {}))).toBeUndefined()
     // A greyed option's label greys with it, and with GrayText in forced colours.
     const css = readFileSync(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
-    expect(css).toContain('.object-dialog-options .checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }')
-    expect(css).toContain('@media (forced-colors: active) { .object-dialog-options .checkbox-label:has(input:disabled) { color: GrayText; } }')
+    expect(css).toContain('label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground); }')
+    expect(css).toContain('@media (forced-colors: active) { label.checkbox-label:has(input:disabled) { color: GrayText; } }')
   })
 
   it('names the query tabs whose session the describe found holding a transaction in the database, whatever database each is in (A7)', async () => {

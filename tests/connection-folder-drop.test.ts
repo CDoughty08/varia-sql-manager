@@ -423,6 +423,43 @@ describe('Object Explorer drops at the end of a folder', () => {
       expect(rowOf('Beta').getAttribute('data-drop')).toBe('after')
       await fire(tree, 'drop', transfer)
       expect(service.getSnapshot().folders.map(folder => folder.id)).toEqual([folderBId, folderAId])
+
+      // A server dropped on a collapsed folder opens it and is selected there, so it is seen to have moved.
+      expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Beta', 'Alpha', 'end-srv-a', 'end-srv-b'])
+      transfer = dataTransfer()
+      box(rowOf('Beta'), 0, 22)
+      await fire(rowOf('end-srv-a'), 'dragstart', transfer)
+      await fire(rowOf('Beta'), 'dragover', transfer, 11)
+      expect(rowOf('Beta').getAttribute('data-drop')).toBe('into')
+      await fire(tree, 'drop', transfer)
+      expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Beta', 'end-srv-c', 'end-srv-a', 'Alpha', 'end-srv-b'])
+      expect(workbench.explorer.node(workbench.explorer.getSnapshot().selected!)?.label).toBe('end-srv-a')
+
+      // Servers picked with Ctrl stay picked when one is dropped into a folder.
+      const idOf = (label: string) => rows().nodes.find(node => node?.label === label)!.id
+      const picked = [idOf('end-srv-a'), idOf('end-srv-c')]
+      await act(async () => { for (const server of picked) workbench.explorer.toggleMultiSelect(server) })
+      expect(workbench.explorer.getSnapshot().multiSelected).toEqual(picked)
+      transfer = dataTransfer()
+      box(rowOf('Alpha'), 100, 22)
+      await fire(rowOf('end-srv-a'), 'dragstart', transfer)
+      await fire(rowOf('Alpha'), 'dragover', transfer, 111)
+      await fire(tree, 'drop', transfer)
+      expect(service.folderIdOf(keyA)).toBe(folderAId)
+      expect(workbench.explorer.node(workbench.explorer.getSnapshot().selected!)?.label).toBe('end-srv-a')
+      expect(workbench.explorer.getSnapshot().multiSelected).toEqual(picked)
+
+      // One the folder does not take stays where it is, and so does the selection.
+      await act(async () => { workbench.explorer.select(rows().nodes.find(node => node?.label === 'end-srv-c')!.id) })
+      const assign = vi.spyOn(service, 'assignConnection').mockReturnValue(false)
+      transfer = dataTransfer()
+      box(rowOf('Beta'), 0, 22)
+      await fire(rowOf('end-srv-b'), 'dragstart', transfer)
+      await fire(rowOf('Beta'), 'dragover', transfer, 11)
+      await fire(tree, 'drop', transfer)
+      expect(assign).toHaveBeenCalledOnce()
+      assign.mockRestore()
+      expect(workbench.explorer.node(workbench.explorer.getSnapshot().selected!)?.label).toBe('end-srv-c')
     } finally {
       act(() => root.unmount())
       host.remove()

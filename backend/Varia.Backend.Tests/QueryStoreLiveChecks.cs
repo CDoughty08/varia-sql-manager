@@ -89,6 +89,24 @@ internal static class QueryStoreLiveChecks
         check(procSetup.Error is null, "Query Store regression probe procedure creation succeeds: " + procSetup.Error);
         if (procSetup.Error is not null) return;
 
+        // For a moment after ALTER DATABASE, Query Store reports READ_WRITE and ALL but records nothing, and no flush brings back
+        // what ran then. Start the workload once a statement of the check's own is recorded.
+        const string capturing = "SELECT COUNT(*) AS QsCapturing FROM sys.objects;";
+        var captureWait = Stopwatch.StartNew();
+        SqlRun captured;
+        do
+        {
+            captured = await Sql(capturing + " EXEC sys.sp_query_store_flush_db;\n"
+                + "SELECT COUNT(*) FROM sys.query_store_query_text AS qt JOIN sys.query_store_query AS q ON q.query_text_id = qt.query_text_id "
+                + "JOIN sys.query_store_plan AS p ON p.query_id = q.query_id JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id "
+                + "WHERE qt.query_sql_text LIKE N'SELECT COUNT(*) AS QsCapturing%';", db);
+            if (captured.Error is not null || captured.Sets[^1][0][0] != "0") break;
+            await Task.Delay(50);
+        }
+        while (captureWait.Elapsed < TimeSpan.FromSeconds(60));
+        check(captured.Error is null && captured.Sets[^1][0][0] != "0",
+            $"Query Store records statements within {captureWait.Elapsed.TotalSeconds:F0} s of being turned on: " + captured.Error);
+
         // Interval 1: run a twice-executed workload query AND the fast baseline of usp_QsRegressProbe (@work = 5).
         var workload = await Sql(
             "SELECT COUNT(*), MAX(Payload) FROM dbo.QsItems WHERE Category = 3;\n"

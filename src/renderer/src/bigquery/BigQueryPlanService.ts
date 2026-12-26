@@ -5,6 +5,7 @@ import type { QueryRunJob } from '../services/query-run-evidence'
 import { bigQueryPlanCacheKey, clearBigQueryPlanCacheForConnection, readBigQueryPlanCache, writeBigQueryPlanCache } from './BigQueryPlanCache'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
+import { CustomDocumentTargets, type FollowingDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 
 export interface BigQueryPlanTabState {
@@ -30,13 +31,14 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   private navigation = 0
   private reading?: { job: QueryRunJob; statement: PlanStatement; response: ReturnType<VariaApi['bigQueryJobPlan']> }
   private readonly stop: () => void
+  private readonly targetBindings: CustomDocumentTargets
   private disposed = false
   // The existing LRU skips large plans. Hand one response straight to the next viewer, never keep a plan per tab.
   private pending?: { connectionId: string; revision: number; plan: BigQueryJobPlan }
 
   constructor(
-    private readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'activate' | 'subscribe'> & { getSnapshot(): { activeId: string } },
-    private readonly options?: {
+    private readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'activate' | 'subscribe'> & Partial<Pick<DocumentService, 'get'>> & { getSnapshot(): { activeId: string } },
+    private readonly options: FollowingDocumentTargetOptions & {
       readonly revealDocument?: (id: string) => void
       readonly focus?: (id: string, current: () => boolean) => void
       readonly api?: Pick<VariaApi, 'bigQueryJobPlan'>
@@ -44,6 +46,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     }
   ) {
     super({ tabs: {} })
+    this.targetBindings = new CustomDocumentTargets(options)
     this.registration = documents.registerProvider(this)
     // A round trip to another tab must also dismiss an outstanding reveal or deferred focus.
     let active = documents.getSnapshot().activeId
@@ -53,7 +56,18 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
         active = next
         this.retire()
       }
+      this.followTabs()
     })
+  }
+
+  /** A reconnect moved a tab to a new connection of its project: its plan is read, and reloaded, through that one. */
+  private followTabs() {
+    const { tabs } = this.getSnapshot()
+    const moved = Object.values(tabs).flatMap(tab => {
+      const connectionId = this.documents.get?.(tab.id)?.connectionId
+      return connectionId && connectionId !== tab.connectionId && this.targetBindings.matchesConnection(tab.id, connectionId) ? [[tab.id, { ...tab, connectionId }] as const] : []
+    })
+    if (moved.length) this.publish({ tabs: { ...tabs, ...Object.fromEntries(moved) } })
   }
 
   private retire() {
@@ -68,7 +82,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
 
   /** Only the run owner can supply permission to navigate. Verify it again after the provider replies. */
   async openOwnPlan(job: QueryRunJob, statement: PlanStatement, current: () => boolean): Promise<boolean> {
-    if (!this.options?.api || this.disposed || !current()) return false
+    if (!this.options.api || this.disposed || !current()) return false
     const revision = ++this.navigation
     const { connectionId, project, jobId, location } = job
     // A second click can share the pending read only for this exact run receipt. The newest
@@ -138,6 +152,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     }
     const shortId = params.jobId.length > 24 ? `${params.jobId.slice(0, 21)}…` : params.jobId
     const doc = this.documents.openCustom('bigQueryPlan', `Query Plan - ${shortId}`, params.connectionId, '')
+    this.targetBindings.bind(doc.id, params.connectionId)
     const entry: BigQueryPlanTabState = {
       id: doc.id,
       connectionId: params.connectionId,
@@ -159,12 +174,15 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   revision(): number { return 0 }
   focus(id: string): void {
     const revision = this.navigation
-    this.options?.focus?.(id, () => !this.disposed && revision === this.navigation &&
+    this.options.focus?.(id, () => !this.disposed && revision === this.navigation &&
       this.documents.getSnapshot().activeId === id && !!this.get(id))
   }
   follows(): boolean { return false }
+  canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
+  coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
 
   closed(id: string): void {
+    this.targetBindings.forget(id)
     const current = this.getSnapshot().tabs
     if (!(id in current)) return
     const tab = current[id], job = this.reading?.job

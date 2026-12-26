@@ -143,7 +143,7 @@ public static class CliModeRunner
             }
             catch (OperationCanceledException)
             {
-                await WriteErrorResultAsync(stdout, stderr, parsed.JsonOutput, ExitCancelled, RunnerErrorCodes.Cancelled, "Execution cancelled while reading password from stdin.", parsed.Secrets).ConfigureAwait(false);
+                await WriteErrorResultAsync(stdout, stderr, parsed.JsonOutput, ExitCancelled, RunnerErrorCodes.Cancelled, "Execution canceled while reading password from stdin.", parsed.Secrets).ConfigureAwait(false);
                 return ExitCancelled;
             }
             if (!string.IsNullOrEmpty(password))
@@ -398,8 +398,8 @@ public static class CliModeRunner
                 ExitCancelled,
                 RunnerErrorCodes.Cancelled,
                 timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested
-                    ? $"Execution timed out after {parsed.TimeoutSeconds}s and was cancelled."
-                    : "Execution was cancelled.",
+                    ? $"Execution timed out after {parsed.TimeoutSeconds}s and was canceled."
+                    : "Execution was canceled.",
                 parsed.Secrets).ConfigureAwait(false);
             return ExitCancelled;
         }

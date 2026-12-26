@@ -5,8 +5,9 @@ import { expect } from './smoke.mjs'
  *  requested bounds. `setter` is the BrowserWindow method that takes the new width and height. */
 async function resize(application, page, setter, width, height) {
   const size = () => application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
+  const already = await application.evaluate(({ BrowserWindow }, method) => BrowserWindow.getAllWindows()[0][method](), setter === 'setSize' ? 'getSize' : 'getContentSize')
+  if (already[0] === width && already[1] === height) return
   const before = await size()
-  if (setter === 'setContentSize' && before[0] === width && before[1] === height) return
   await page.evaluate(() => {
     window.variaResizeObserved = undefined
     window.variaResizeObserver = () => { window.variaResizeObserved = [innerWidth, innerHeight] }

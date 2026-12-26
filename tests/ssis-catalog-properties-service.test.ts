@@ -1,8 +1,14 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExplorerChildrenResult, ExplorerNode } from '../src/shared/contracts'
 import { folderSpecs, kindSpecs } from '../src/shared/explorer/catalog'
 import type { ExplorerChildrenParams, ObjectRef } from '../src/shared/explorer/refs'
 import type { SsisCatalogModel, SsisExecuteRequest } from '../src/shared/ssis/schema'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
+import { expectStopped } from './fixtures/stopped'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const properties = [
@@ -103,7 +109,7 @@ describe('Catalog Properties document', () => {
   })
 
   it('offers only Stop while applying, and Stop cancels the Apply\'s request', async () => {
-    const { id, state, service, api, commands } = await opened()
+    const fixture = await opened(), { id, state, service, api, commands } = fixture
     service.setValue(id, 'RETENTION_WINDOW', '90')
     let finish: (value: Awaited<ReturnType<typeof api.executeSsis>>) => void = () => {}
     api.executeSsis.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
@@ -119,6 +125,7 @@ describe('Catalog Properties document', () => {
     expect(await applying).toBe(false)
     // Nothing went through: the draft stays, and Apply is offered again.
     expect(state()).toMatchObject({ phase: 'ready', error: { code: 'CANCELLED' }, draft: { RETENTION_WINDOW: '90' } })
+    expectStopped(renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(CatalogProperties, { documentId: id }) })), 'Stopped.')
     expect(state().stale).toBeUndefined()
     expect(service.canApply(id)).toBe(true)
     expect(commands.isEnabled('ssisCatalogProperties.stop', { tabId: id })).toBe(false)

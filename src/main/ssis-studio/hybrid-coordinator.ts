@@ -327,7 +327,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     const staged = await this.localProvider.stageSnapshot(bytes, options)
     if (epoch !== this.stagingEpoch) {
       await this.localProvider.abortStage?.(staged.stageId, { generation: staged.generation }).catch(() => {})
-      throw new Error('Hybrid Split snapshot staging was cancelled during shutdown.')
+      throw new Error('Hybrid Split snapshot staging was canceled during shutdown.')
     }
     // M6: Retain a bounded in-memory copy with an .unref()'d TTL timer that zeroes abandoned buffers automatically.
     const copy = Buffer.from(bytes)
@@ -551,10 +551,8 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     const activeRun = this.activeRuns.get(params.runId)
     const remoteStops: Promise<unknown>[] = []
     if (activeRun) {
+      // No CANCEL for the local run here: it answers exec.stop with its totals, and the client cancels one that does not.
       activeRun.stopping = true
-      if (activeRun.localGeneration !== undefined && activeRun.localRequestId !== undefined) {
-        this.localProvider.cancel?.(activeRun.localGeneration, activeRun.localRequestId, cancelReasons.user)
-      }
       for (const leaf of activeRun.activeRemoteLeaves.values()) {
         leaf.cancelled = true
         if (leaf.generation !== undefined && leaf.requestId !== undefined) {
@@ -968,7 +966,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
           cancelled: true,
           hostOrigin: activeRun.remoteHostOrigin,
           durationMs: 0,
-          errorMessage: `Remote leaf task '${req.executableName}' cancelled before dispatch.`
+          errorMessage: `Remote leaf task '${req.executableName}' canceled before dispatch.`
         }, { generation: activeRun.localGeneration })
         return
       }
@@ -1029,7 +1027,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
           cancelled: true,
           hostOrigin: activeRun.remoteHostOrigin,
           durationMs: Date.now() - startedMs,
-          errorMessage: `Remote leaf task '${req.executableName}' cancelled before execution.`
+          errorMessage: `Remote leaf task '${req.executableName}' canceled before execution.`
         }, { generation: activeRun.localGeneration })
         return
       }

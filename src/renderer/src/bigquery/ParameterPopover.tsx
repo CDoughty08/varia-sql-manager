@@ -57,7 +57,9 @@ const ParameterRow = memo(function ParameterRow({
   onAddArrayItem
 }: ParameterRowProps) {
   const errorId = error ? `bq-param-err-${tabId}-${rowKey.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined
-  const canSetEmpty = unset && !binding.isArray && !binding.isNull && (binding.type === 'STRING' || binding.type === 'BYTES')
+  // Always there for a type that can be empty, so the field keeps its width and the button the focus.
+  const canBeEmpty = binding.type === 'STRING' || binding.type === 'BYTES'
+  const isEmpty = !unset && binding.value === ''
   return (
     <div
       className="bigquery-params-row"
@@ -171,21 +173,19 @@ const ParameterRow = memo(function ParameterRow({
               >
                 <Icon name="add" /> Add
               </button>
-              {binding.arrayValues.length === 0 && !binding.allowEmptyArray && (
+              {binding.arrayValues.length === 0 && (
                 <button
                   type="button"
-                  className="ui-button bigquery-params-set-empty"
-                  title={`Explicitly bind ${label} to an empty ARRAY<${binding.type}>`}
-                  aria-label={`Confirm empty array for ${label}`}
-                  onClick={() => onUpdate(rowKey, { allowEmptyArray: true })}
+                  className="ui-button bigquery-params-set-empty" data-control-variant="secondary"
+                  title={`Send ${label} as an empty ARRAY<${binding.type}>`}
+                  aria-label={`Empty array for ${label}`}
+                  aria-pressed={!!binding.allowEmptyArray}
+                  onClick={() => onUpdate(rowKey, { allowEmptyArray: !binding.allowEmptyArray })}
                 >
-                  []
+                  Empty array
                 </button>
               )}
             </div>
-            {binding.arrayValues.length === 0 && binding.allowEmptyArray && (
-              <div className="bigquery-params-session-note">Bound as empty array ([])</div>
-            )}
           </div>
         )
       })() : binding.type === 'BOOL' ? (() => {
@@ -223,15 +223,16 @@ const ParameterRow = memo(function ParameterRow({
             placeholder={unset ? `Required (${placeholderForParameterType(binding.type)})` : placeholderForParameterType(binding.type)}
             onChange={e => onUpdate(rowKey, { value: e.target.value })}
           />
-          {canSetEmpty && (
+          {canBeEmpty && (
             <button
               type="button"
-              className="ui-button bigquery-params-set-empty"
-              title={`Explicitly bind ${label} to an empty ${binding.type} value`}
-              aria-label={`Set empty ${binding.type} for ${label}`}
-              onClick={() => onUpdate(rowKey, { value: '', set: true })}
+              className="ui-button bigquery-params-set-empty" data-control-variant="secondary"
+              title={`Send ${label} as an empty ${binding.type} value`}
+              aria-label={`Empty ${binding.type === 'BYTES' ? 'bytes' : 'string'} for ${label}`}
+              aria-pressed={isEmpty}
+              onClick={() => onUpdate(rowKey, { value: '', set: !isEmpty })}
             >
-              &apos;&apos;
+              {binding.type === 'BYTES' ? 'Empty bytes' : 'Empty string'}
             </button>
           )}
         </div>
@@ -343,14 +344,14 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       ? `${chipLabel} (mixed mode error)`
       : state.hasErrors
         ? `${chipLabel} (${issueLabel})`
-        : chipLabel
+        : state.unsetCount > 0 ? `${chipLabel} (${state.unsetCount} unset)` : chipLabel
   const chipTitle = stale
     ? 'Live parameter scan paused above 250K characters. Click to refresh parameters.'
     : mixed || paged
       ? state.globalError
       : state.hasErrors
         ? `Query parameters need attention (${issueCount}): ${state.error}`
-        : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel}). Session-only in memory.`
+        : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel})${state.unsetCount > 0 ? `, ${state.unsetCount} without a value yet` : ''}. Session-only in memory.`
 
   const requested = autoFocusFromRequest && state.openRequestKey
   const requestedRow = state.rows.find(r => r.key === requested)
@@ -393,9 +394,9 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       triggerOnPointerDown={keepFocus}
       triggerContent={
         <>
-          <Icon name="symbol-parameter" />
+          {/* In the same place, so a refused run moves nothing after the button. */}
+          <Icon name={showErrorTone ? 'warning' : 'symbol-parameter'} />
           <span className="bigquery-params-chip-count"><span className="bigquery-params-chip-label">Parameters </span>({state.count})</span>
-          {showErrorTone && <Icon name="warning" className="bigquery-params-chip-warn" />}
         </>
       }
       popoverClassName="bigquery-params-popover"

@@ -220,6 +220,10 @@ SELECT
     SYSDATETIME() AS server_time;
 ```
 
+While it is untouched, connecting it to BigQuery replaces it, with no notification, by a GoogleSQL sample that runs there
+(`bigQueryWelcomeQueryText`: the project, the signed-in account and the time, which bills nothing), and SQL Server's comes
+back when the tab moves to a SQL Server connection.
+
 The workbench, the output pane and the command catalogue read that constant to know a query is still the untouched
 default. A session restored by hot exit that still holds the earlier text (`previousWelcomeQueryText`, without the
 marker) keeps it, and it still counts as untouched.

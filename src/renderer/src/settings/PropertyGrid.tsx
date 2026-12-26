@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from 'react'
+import { memo } from 'react'
 import { propertyGridAttribute, visibleGridRows } from './grid-rows'
 import Icon from '../Icon'
 import Switch from '../kit/Switch'
@@ -33,21 +33,12 @@ export interface PropertyGridProps {
   readonly order?: 'categorized' | 'alphabetical'
   /** Prefixes every control's id, so two grids never share one. */
   readonly idPrefix: string
-  /** Opts the fields into the shared control styling at the chosen size. */
-  readonly fieldSize?: 'dense'
   /** The row whose description shows; it is highlighted. */
   readonly focused?: string
-  /** Messages of fields whose value cannot be saved, by key. */
-  readonly errors?: ReadonlyMap<string, string>
   onFocusRow(key: string): void
-  onHoverRow?(key: string | undefined): void
   onChange(key: string, text: string): void
-  /** Resets one row back to its default. */
-  onResetRow?(key: string): void
   /** Expands or collapses a row with child rows. */
   onToggle?(key: string): void
-  /** A label as it shows: search matches highlighted. */
-  renderLabel?(label: string): ReactNode
   /** The first row takes focus when the grid appears. */
   readonly autoFocus?: boolean
 }
@@ -55,20 +46,19 @@ export interface PropertyGridProps {
 /** A control's id: the prefix and the key, dots as dashes (Tools › Options uses 'setting-'). */
 export const controlId = (key: string, idPrefix = 'setting-') => idPrefix + key.replaceAll('.', '-')
 
-function Control({ row, id, error, onFocus, onChange, autoFocus, fieldSize }: { row: GridRow; id: string; error?: string; onFocus(): void; onChange(text: string): void; autoFocus?: boolean; fieldSize?: PropertyGridProps['fieldSize'] }) {
-  const common = { id, disabled: row.disabled, className: fieldSize ? 'ui-field' : undefined, 'data-control-size': fieldSize, 'data-changed': row.changed || undefined, 'data-setting': row.key, 'aria-description': row.description, onFocus, autoFocus }
-  const invalid = { 'aria-invalid': error ? true : undefined, 'aria-errormessage': error ? id + '-error' : undefined }
+function Control({ row, id, onFocus, onChange, autoFocus }: { row: GridRow; id: string; onFocus(): void; onChange(text: string): void; autoFocus?: boolean }) {
+  const common = { id, disabled: row.disabled, 'data-changed': row.changed || undefined, 'data-setting': row.key, 'aria-description': row.description, onFocus, autoFocus }
   if (row.control === 'boolean') {
     return <Switch id={id} checked={row.value === 'true'} disabled={row.disabled} changed={row.changed} states={{ on: 'True', off: 'False' }} data-setting={row.key} aria-description={row.description} onFocus={onFocus} autoFocus={autoFocus} onChange={checked => onChange(String(checked))} />
   }
   if (row.control === 'integer') {
-    return <input {...common} type="number" step={1} min={row.min} max={row.max} value={row.value} {...invalid} onChange={event => onChange(event.target.value)} />
+    return <input {...common} type="number" step={1} min={row.min} max={row.max} value={row.value} onChange={event => onChange(event.target.value)} />
   }
   if (row.control === 'combo') {
-    return <><input {...common} type="text" list={id + '-list'} value={row.value} {...invalid} onChange={event => onChange(event.target.value)} />
+    return <><input {...common} type="text" list={id + '-list'} value={row.value} onChange={event => onChange(event.target.value)} />
       <datalist id={id + '-list'}>{row.choices?.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</datalist></>
   }
-  if (row.control === 'text') return <input {...common} type="text" value={row.value} {...invalid} onChange={event => onChange(event.target.value)} />
+  if (row.control === 'text') return <input {...common} type="text" value={row.value} onChange={event => onChange(event.target.value)} />
   if (row.control === 'readonly') return <input {...common} type="text" readOnly value={row.choices?.find(choice => choice.value === row.value)?.label ?? row.value} />
   return <select {...common} value={row.value} onChange={event => onChange(event.target.value)}>
     {row.choices?.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
@@ -79,17 +69,17 @@ function Control({ row, id, error, onFocus, onChange, autoFocus, fieldSize }: { 
  * SSMS's property grid: categories, then one row per property with its name and value. A changed value is marked, and a
  * greyed row cannot change. Stateless: the dialog owns the draft, the focused row and which rows are expanded.
  */
-const PropertyGrid = memo(function PropertyGrid({ label, groups, order = 'categorized', idPrefix, fieldSize, focused, errors, onFocusRow, onHoverRow, onChange, onResetRow, onToggle, renderLabel = text => text, autoFocus }: PropertyGridProps) {
+const PropertyGrid = memo(function PropertyGrid({ label, groups, order = 'categorized', idPrefix, focused, onFocusRow, onChange, onToggle, autoFocus }: PropertyGridProps) {
   const shown = visibleGridRows(groups, order)
   const first = shown[0]?.rows[0]?.key
-  return <div className="options-list" role="group" aria-label={label} {...{ [propertyGridAttribute]: '' }} onPointerLeave={() => onHoverRow?.(undefined)}>
+  return <div className="options-list" role="group" aria-label={label} {...{ [propertyGridAttribute]: '' }}>
     {shown.map((group, index) => <div key={group.label ?? index} role="group" aria-label={group.label}>
       {group.label && <div className="options-category">{group.label}</div>}
       {/* A greyed row cannot take focus, so pressing it (or its label) shows its description, as selecting one does in SSMS. */}
       {group.rows.map(row => {
-        const error = errors?.get(row.key), id = controlId(row.key, idPrefix)
-        const name = <label htmlFor={id} title={row.label}>{renderLabel(row.label)}</label>
-        return <div key={row.key} className="options-row" data-focused={row.key === focused || undefined} data-changed={row.changed || undefined} data-parent={row.expanded !== undefined || undefined} data-child={row.parent !== undefined || undefined} onPointerDown={() => onFocusRow(row.key)} onPointerEnter={() => onHoverRow?.(row.key)}>
+        const id = controlId(row.key, idPrefix)
+        const name = <label htmlFor={id} title={row.label}>{row.label}</label>
+        return <div key={row.key} className="options-row" data-focused={row.key === focused || undefined} data-changed={row.changed || undefined} data-parent={row.expanded !== undefined || undefined} data-child={row.parent !== undefined || undefined} onPointerDown={() => onFocusRow(row.key)}>
           <span className="options-row-name">
             {row.changed && <span className="options-row-dot" aria-hidden="true" />}
             {row.expanded === undefined ? name : <span className="property-parent">
@@ -97,12 +87,8 @@ const PropertyGrid = memo(function PropertyGrid({ label, groups, order = 'catego
                 <Icon name={row.expanded ? 'chevron-down' : 'chevron-right'} /></button>{name}</span>}
           </span>
           <div className="options-row-control">
-            <Control row={row} id={id} error={error} onFocus={() => onFocusRow(row.key)} onChange={text => onChange(row.key, text)} autoFocus={autoFocus && row.key === first} fieldSize={fieldSize} />
-            {onResetRow && (row.changed
-              ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${row.label}`} title={`Reset ${row.label} to default`} onClick={event => { event.stopPropagation(); onResetRow(row.key) }}><Icon name="discard" /></button>
-              : <span className="options-row-reset-slot" aria-hidden="true" />)}
+            <Control row={row} id={id} onFocus={() => onFocusRow(row.key)} onChange={text => onChange(row.key, text)} autoFocus={autoFocus && row.key === first} />
           </div>
-          {error && <span className="options-field-error" id={id + '-error'}>{error}</span>}
         </div>
       })}
     </div>)}

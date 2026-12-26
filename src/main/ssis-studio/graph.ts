@@ -66,7 +66,8 @@ export async function loadSsisPackageGraph(
     executables: res.executables,
     precedenceConstraints: res.precedenceConstraints,
     eventHandlers: res.eventHandlers,
-    layout: res.layout
+    layout: res.layout,
+    ...(res.fileSha256 ? { fileSha256: res.fileSha256 } : {})
   }
 }
 
@@ -89,7 +90,8 @@ export async function saveSsisPackageGraph(
     precedenceConstraints: input.precedenceConstraints,
     eventHandlers: input.eventHandlers,
     ...(input.layout ? { layout: input.layout } : {}),
-    ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
+    ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+    ...(input.baseSha256 ? { baseSha256: input.baseSha256 } : {})
   }, input.requestId)
 
   session.updatePackageMetadata(target.packageId, {

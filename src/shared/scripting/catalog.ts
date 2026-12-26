@@ -390,7 +390,7 @@ export const scriptLimits = {
   maxScriptChars: 4_000_000, maxDefinitionBytes: 8_000_000, maxColumns: 30_000, maxParameters: 2_100,
   requestMs: 60_000, budgetMs: 55_000, statementTimeoutS: 30, preflightTimeoutS: 30, lockTimeoutMs: 10_000,
   gatePerConnection: 2, gateTotal: 4, registered: 256, tombstones: 256, tombstoneMs: 60_000, cancelIds: 64,
-  rendererJobs: 4, statusDelayMs: 300, noticeMs: 4_000, warningNoticeMs: 8_000, warnings: 8, warningChars: 512,
+  rendererJobs: 4, statusDelayMs: 300, noticeMs: 4_000, warnings: 8, warningChars: 512,
   messageChars: 2_048, prefsBytes: 16_384, fileNameChars: 200
 } as const
 

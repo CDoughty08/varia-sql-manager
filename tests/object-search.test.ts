@@ -21,7 +21,7 @@ import { hitIcon, hitOpenTitle, openHit, searchHitTarget } from '../src/renderer
 import { objectRow } from '../src/renderer/src/contributions/palette'
 import { insertTextFor } from '../src/shared/explorer/refs'
 import { indexSummary, searchHitPath, unindexedServers } from '../src/renderer/src/search/ObjectSearch'
-import { allIndexesSummary, allServersSummary, bigQueryIndexSummary, BigQueryScope, DatabaseScope, freshnessText, freshnessTitle, groupNote, indexDiskNote, indexDiskShort, indexGap, indexIncomplete, indexMemoryNote, indexMemoryShort, indexedCount, KindBadge, listTabStop, moreMatches, noMatchDetail, searchHitLabel, searchProviders, stopForKey } from '../src/renderer/src/search/SearchPanel'
+import { allIndexesSummary, allServersSummary, bigQueryIndexSummary, BigQueryScope, DatabaseScope, freshnessText, freshnessTitle, groupNote, indexDiskNote, indexDiskShort, indexGap, indexIncomplete, indexMemoryNote, indexMemoryShort, indexedCount, KindBadge, listTabStop, moreMatches, noMatchDetail, paneHitText, searchHitLabel, SearchHitRow, searchProviders, stopForKey } from '../src/renderer/src/search/SearchPanel'
 import { indexStatusText } from '../src/renderer/src/search/IndexStatus'
 import { settingDef } from '../src/shared/settings/catalog'
 import { kindSpecs, nodeKinds } from '../src/shared/explorer/catalog'
@@ -29,7 +29,9 @@ import { colorKeys } from '../src/shared/theme/registry'
 import { layoutFilters, minimumChips } from '../src/renderer/src/search/filter-layout'
 import { searchFilterSummary, shownSearchTypes, toggleSearchType } from '../src/renderer/src/search/SearchFilters'
 import { clampPaneBand, paneBandDrag, paneBandKey, paneBandLimits } from '../src/renderer/src/search/pane-band'
-import ServerPicker, { allServersValue, serverOptionName, serverPickerOptions, typeAheadMatch } from '../src/renderer/src/search/ServerPicker'
+import { typeAheadMatch } from '../src/renderer/src/kit/list-box'
+import { stylesheetRules } from './fixtures/css-rules'
+import ServerPicker, { allServersValue, serverOptionName, serverPickerOptions } from '../src/renderer/src/search/ServerPicker'
 
 // The server picker draws each server's colour through the theme, which server rendering has no store for.
 vi.mock('../src/renderer/src/core/WorkbenchContext', async original => ({ ...await original<object>(), useConnectionAccent: () => undefined }))
@@ -1457,6 +1459,32 @@ describe('ObjectSearchService', () => {
     expect(searchHitPath({ object: { kind: 'column', database: 'Sales', name: 'id', parent: { kind: 'table', schema: 'dbo', name: 'T' } }, folder: 'columns', label: 'dbo.T.id' })).toBe('Sales › Columns')
   })
 
+  it('names a child by its own name in Object Explorer\'s narrow band, with its table in the path, unless the match reaches into the table\'s name', () => {
+    const column = (range?: readonly [number, number]): ObjectSearchHit => ({ object: { kind: 'column', database: 'SSISDB', name: 'execution_id', parent: { kind: 'view', schema: 'catalog', name: 'executions' } }, folder: 'columns', label: 'catalog.executions.execution_id', ...range ? { range } : {} })
+    expect(paneHitText(column([19, 12]))).toEqual({ label: { text: 'execution_id', range: [0, 12] }, path: 'SSISDB › catalog.executions › Columns' })
+    expect(paneHitText(column())).toEqual({ label: { text: 'execution_id' }, path: 'SSISDB › catalog.executions › Columns' })
+    expect(paneHitText(column([8, 23]))).toEqual({ label: { text: 'catalog.executions.execution_id', range: [8, 23] }, path: 'SSISDB › Columns' })
+    expect(paneHitText({ object: { kind: 'bqColumn', project: 'varia-alpha', dataset: 'sales', table: 'orders', name: 'address.city' }, folder: 'bqColumns', type: 'STRING', label: 'sales.orders.address.city', range: [21, 4] }))
+      .toEqual({ label: { text: 'address.city', range: [8, 4] }, path: 'varia-alpha › sales › orders › Columns · STRING' })
+    expect(paneHitText({ object: { kind: 'table', database: 'Sales', schema: 'dbo', name: 'T' }, folder: 'tables', label: 'dbo.T', range: [4, 1] })).toEqual({ label: { text: 'dbo.T', range: [4, 1] }, path: 'Sales › Tables' })
+  })
+
+  it('keeps the match of a hit in view: what follows it gives way first, then the start of what precedes it, and the row is named whole', () => {
+    const view: ObjectSearchHit = { object: { kind: 'view', database: 'Sales', schema: 'dbo', name: 'daily' }, folder: 'views', label: 'dbo.daily',
+      definition: { line: 1, column: 22, cut: false, preview: 'SELECT customer FROM orders o', range: [21, 6], matches: 3, before: false, after: true } }
+    const row = (hit: ObjectSearchHit) => renderToStaticMarkup(createElement(SearchHitRow, { hit, index: 0, rowKey: 'k', selected: false, tabbable: true, pane: true, registerHit: () => {}, onSelect: () => {}, onOpen: () => {} }))
+    const html = row(view)
+    expect(html).toContain('<span class="object-search-match"><span class="object-search-match-lead"><bdi dir="ltr">SELECT customer FROM </bdi></span><mark>orders</mark><span class="object-search-match-rest"> o…<span class="object-search-more"> (+2 more)</span></span></span>')
+    expect(html).toContain('aria-label="dbo.daily Sales › Views 1: SELECT customer FROM orders o… (+2 more)"')
+    // Right-to-left text stays one run, in its own order.
+    expect(row({ ...view, definition: { ...view.definition!, preview: '-- שלום orders', range: [8, 6] } })).not.toContain('object-search-match')
+    const rules = stylesheetRules().filter(rule => !rule.at.length)
+    const flex = (selector: string) => rules.find(rule => rule.selector === selector)!.declarations.find(declaration => declaration.property === 'flex')!.value.split(' ')
+    expect(flex('.object-search-match > mark')).toEqual(['none'])
+    expect(Number(flex('.object-search-match-rest')[1])).toBeGreaterThanOrEqual(1000 * Number(flex('.object-search-match-lead')[1]))
+    expect(rules.find(rule => rule.selector === '.object-search-match-lead')!.declarations).toContainEqual({ property: 'direction', value: 'rtl' })
+  })
+
   it('ensures the BigQuery session project on the reveal host before seeking a BigQuery hit', async () => {
     const { service } = harness()
     const order: string[] = []
@@ -2286,7 +2314,7 @@ describe('refreshBigQueryScopes', () => {
 
     const stopped = service.refreshBigQueryScopesOutcome('bq', [{ project: 'varia-alpha', dataset: 'ds2' }])
     service.stopBuild('bq')
-    pendingIndex[2]({ ok: false, code: 'CANCELLED', error: 'Cancelled.' })
+    pendingIndex[2]({ ok: false, code: 'CANCELLED', error: 'Canceled.' })
     expect(await stopped).toEqual({ ok: false, cancelled: true })
 
     const disconnected = service.refreshBigQueryScopesOutcome('bq', [{ project: 'varia-alpha', dataset: 'ds3' }])
@@ -2385,7 +2413,8 @@ describe('Agent and SSISDB search behavior', () => {
     const explorer = { objectNode: vi.fn((connectionId: string, object: unknown, label: string, subtype?: string) => ({ connectionId, ref: { type: 'object', object }, kind: (object as { kind: string }).kind, label, subtype, linux: false, lost: false })) }
     const commands = { execute: vi.fn(), reportError: vi.fn() }
     const objectSearch = { reveal: vi.fn(async () => ({ ok: true as const, nodeId: 1 })) }
-    const wb = { commands, objectSearch, explorer, jobDocuments, schedules, alertDocuments, operatorDocuments, proxyDocuments, ssisProperties } as never
+    const documents = { focusActive: vi.fn() }
+    const wb = { commands, documents, objectSearch, explorer, jobDocuments, schedules, alertDocuments, operatorDocuments, proxyDocuments, ssisProperties } as never
 
     const stepHit: ObjectSearchHit = { object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Step 2' }, folder: 'agentJobs', label: 'Nightly.Step 2' }
     openHit(wb, 'c1', stepHit, false)
@@ -2395,6 +2424,10 @@ describe('Agent and SSISDB search behavior', () => {
     const schedHit: ObjectSearchHit = { object: { kind: 'agentSchedule', name: 'Daily 2 AM' }, folder: '', label: 'Daily 2 AM' }
     openHit(wb, 'c1', schedHit, false)
     expect(schedules.open).toHaveBeenCalledWith('c1', false, 'Daily 2 AM')
+    // The job took the focus as it opened; Schedules places it itself, on the schedule.
+    expect(documents.focusActive).toHaveBeenCalledTimes(1)
+    openHit(wb, 'c1', { object: { kind: 'agentJob', name: 'Nightly' }, folder: 'agentJobs', label: 'Nightly' }, false)
+    expect(documents.focusActive).toHaveBeenCalledTimes(2)
 
     const alertHit: ObjectSearchHit = { object: { kind: 'agentAlert', name: 'Sev 17' }, folder: 'agentAlerts', label: 'Sev 17' }
     openHit(wb, 'c1', alertHit, false)
@@ -2410,6 +2443,12 @@ describe('Agent and SSISDB search behavior', () => {
 
     const paramHit: ObjectSearchHit = { object: { kind: 'ssisParameter', ssisFolder: 'Finance', ssisProject: 'BillingETL', schema: 'Load.dtsx', name: 'Days' }, folder: 'ssisProjects', label: 'Load.dtsx.Days' }
     openHit(wb, 'c1', paramHit, false)
+    // So did each of the others, but not one that could not open.
+    expect(documents.focusActive).toHaveBeenCalledTimes(6)
+    proxyDocuments.openProxy.mockImplementationOnce(() => { throw new Error('Connect to the server first.') })
+    openHit(wb, 'c1', proxyHit, false)
+    expect(documents.focusActive).toHaveBeenCalledTimes(6)
+    expect(commands.reportError).toHaveBeenCalledWith('Connect to the server first.')
     expect(ssisProperties.open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ssisPackage', ref: { type: 'object', object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'BillingETL', name: 'Load.dtsx' } } }))
   })
 

@@ -58,8 +58,8 @@ export const lockEscalationSegments = lockEscalationTokens.map(token => ({ value
 export function generalFacts(model: TablePropertiesModel): { readonly description: readonly Fact[]; readonly options: readonly Fact[] } {
   const general = model.general
   const description = [
-    fact('Name', displayText(general.name)), fact('Schema', displayText(general.schema)), fact('Created date', dateText(general.created)),
-    ...general.modified ? [fact('Modified date', dateText(general.modified))] : [], fact('System object', yes(general.systemObject))
+    fact('Name', displayText(general.name)), fact('Schema', displayText(general.schema)), fact('Created', dateText(general.created)),
+    ...general.modified ? [fact('Last modified', dateText(general.modified))] : [], fact('System object', yes(general.systemObject))
   ]
   const options = [
     fact('ANSI NULLs', yes(general.ansiNulls)), fact('Table is replicated', yes(general.replicated)), fact('Memory optimized', yes(general.memoryOptimized)),
@@ -220,7 +220,7 @@ export function tableVitalsFacts(model: TablePropertiesModel): readonly FactItem
     { id: 'lockEscalation', label: 'Lock escalation', value: lockLabel },
     { id: 'changeTracking', label: 'Change tracking', value: changeTracking.enabled ? (changeTracking.trackColumnsUpdated ? 'On (columns)' : 'On') : 'Off' },
     { id: 'created', label: 'Created', value: dateText(general.created) },
-    ...(general.modified ? [{ id: 'modified', label: 'Modified', value: dateText(general.modified) }] : [])
+    ...(general.modified ? [{ id: 'modified', label: 'Last modified', value: dateText(general.modified) }] : [])
   ]
 }
 

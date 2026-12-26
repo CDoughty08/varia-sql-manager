@@ -313,12 +313,12 @@ async function http2JsonRequest<T>(
     let totalBytes = 0
     let settled = false
 
-    const onAbort = () => finish(new Error('Remote host request cancelled.'))
+    const onAbort = () => finish(new Error('Remote host request canceled.'))
     if (options?.signal) {
       if (options.signal.aborted) {
         if (payload) payload.fill(0)
         try { req.close() } catch { /* ignore */ }
-        reject(new Error('Remote host request cancelled.'))
+        reject(new Error('Remote host request canceled.'))
         return
       }
       options.signal.addEventListener('abort', onAbort, { once: true })

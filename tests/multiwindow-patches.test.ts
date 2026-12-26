@@ -144,6 +144,17 @@ describe('multi-window Vite patches', () => {
       ['allTagsNamesInclusiveOfShadowDoms', 'rootNode instanceof Document ? rootNode.documentElement'],
       ['disableTextSelection', 'rootNode instanceof Document ? rootNode : rootNode.ownerDocument'],
       ['Tabs.PointerDragController', 'this._reorder.handlePointerDragEnd(e);'],
+      ['PointerDragController.dropped', 'onEnd(dragEvent, dropped);'],
+      ['TabReorderController.handlePointerDragMove strip', 'if (!(!!elAtPoint && (this._tabsList.contains(elAtPoint) || '],
+      ['TabReorderController.handlePointerDragMove', 'this._pointerInsideTabsList = true;'],
+      ['TabReorderController.isPointInsideTabsList', 'return !!el && this._tabsList.contains(el);'],
+      ['TabReorderController.handlePointerDragEnd', 'this._animState.sourceIndex !== -1 && this._animState.currentInsertionIndex !== null'],
+      ['TabReorderController.handleWrappedDragOver', 'const index = this.computeWrappedInsertionIndex(clientX, clientY);'],
+      ['TabReorderController.computeWrappedInsertionIndex', 'const entries = this._wrappedDragEntries();'],
+      ['TabReorderController.stripEnd', 'for (const item of items) if (mainPointer < '],
+      ['TabReorderController.rowEnd', 'return items[items.length - 1].index + 1;'],
+      ['TabReorderController.ownShelfEnd', '\t_wrappedDragEntries() {'],
+      ['TabReorderController.updateWrapDropIndicator', 'if (this._tabs[index].value.panel.id === sourceId) return;'],
       ['PopupService.constructor', 'constructor(root, win = globalThis.window)'],
       ['PopupService.updateRoot', 'updateRoot(newRoot) {'],
       ['DockviewComponent.popupService', 'this.popupService = new PopupService(this.element);'],
@@ -245,6 +256,7 @@ describe('multi-window Vite patches', () => {
       expect(code).toMatch(/\.ownerDocument\?\.defaultView\?\?window/)
       expect(code).toMatch(/!\(["'`]pointerId["'`]\s*in\s+[\w$]+\)/)
       expect(code).toMatch(/\.pointerEvent\?\.view&&[\w$]+\.pointerEvent\.view!==this\._tabsList\.ownerDocument\?\.defaultView/)
+      expect(code).toMatch(/[\w$]+\?\.dropped&&this\._animState/)
       expect(code).toMatch(/getWindow\(\)\{return\(this\.location\.type===["'`]popout["'`]/)
     }, 120_000)
 

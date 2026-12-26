@@ -328,7 +328,7 @@ internal static class ExecutionLiveChecks
             await Call("query.cancel", new CancelArgs(slowId));
             var cancelled = await slow;
             check(cancelled.Status == "cancelled" && cancelled.CompletedBatches == 1 && !Texts(cancelled).Contains("SHOULD_NOT_RUN")
-                && cancelled.Error!.Message.StartsWith("The script was cancelled.") && cancelled.Error.Message.Contains("Msg 8134"),
+                && cancelled.Error!.Message.StartsWith("The script was canceled.") && cancelled.Error.Message.Contains("Msg 8134"),
                 "a cancel ends the script even after a batch that raised an error: " + string.Join(" | ", Texts(cancelled)));
             // A batch streaming info messages stops where the Stop finds it: SqlClient's cancel from another thread would wait
             // for the loop to end, so the INSERT after it would run although the script reports cancelled.

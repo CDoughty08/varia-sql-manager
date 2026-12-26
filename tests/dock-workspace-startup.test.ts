@@ -138,7 +138,7 @@ describe('SQL workspace layout startup', () => {
     await flushMicrotasks()
     expect(handleRef.current?.location('editor')).toBe('closed')
     expect(handleRef.current?.location('explorer')).toBe('closed')
-    expect(host.textContent).toContain('All panels are closed.')
+    expect(host.textContent).toContain('All panels are closed')
     act(() => handleRef.current!.reveal('editor'))
     expect(handleRef.current?.location('editor')).toBe('grid')
   })

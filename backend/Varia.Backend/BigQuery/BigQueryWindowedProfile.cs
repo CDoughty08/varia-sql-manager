@@ -299,7 +299,7 @@ internal sealed partial class BigQueryService
         }
         catch (OperationCanceledException) when (timeoutCts is { IsCancellationRequested: true })
         {
-            throw new RequestException("TIMEOUT", $"The push-down profile query exceeded its time limit of {args.TimeoutSeconds} seconds.");
+            throw new RequestException("TIMEOUT", $"The column profile query exceeded its time limit of {args.TimeoutSeconds} seconds.");
         }
         catch (BigQueryJobException jobEx)
         {
@@ -308,9 +308,9 @@ internal sealed partial class BigQueryService
         catch (Exception error)
         {
             if (token.IsCancellationRequested && HasNestedCancellation(error))
-                throw new OperationCanceledException("The push-down profile query was cancelled.", error, token);
+                throw new OperationCanceledException("The column profile query was canceled.", error, token);
             if (timeoutCts is { IsCancellationRequested: true } && HasNestedCancellation(error))
-                throw new RequestException("TIMEOUT", $"The push-down profile query exceeded its time limit of {args.TimeoutSeconds} seconds.");
+                throw new RequestException("TIMEOUT", $"The column profile query exceeded its time limit of {args.TimeoutSeconds} seconds.");
             var wasInserted = Volatile.Read(ref insertedOk);
             var mapped = BigQueryErrors.Map(error, billingProject, cap: cap, token: runToken, prices: prices);
             if (wasInserted || error is BigQueryJobMayExist)
@@ -318,7 +318,7 @@ internal sealed partial class BigQueryService
                 DispatchCancel();
                 if (mapped is RequestException req)
                     throw new RequestException(req.Code, $"{req.Message} (BigQuery job {jobId})", req.Details);
-                throw new RequestException("BACKEND_ERROR", $"The push-down profile query failed after reaching BigQuery (job {jobId}).");
+                throw new RequestException("BACKEND_ERROR", $"The column profile query failed after reaching BigQuery (job {jobId}).");
             }
             throw mapped;
         }

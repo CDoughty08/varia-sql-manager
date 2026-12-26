@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
+import type { SsisEvaluateExpressionInput } from '../../../shared/ssis-studio/expressions'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import { windows } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -13,6 +15,7 @@ import ExpressionEditorModal from './ExpressionEditorModal'
 import ImportSsisdbModal from './ImportSsisdbModal'
 import NewProjectModal from './NewProjectModal'
 import PackageNameModal from './PackageNameModal'
+import { liveSourceKeyForPackage } from './properties/properties-store'
 import PluginManagerModal from './PluginManagerModal'
 import RemoteExtensionEditorModal from './RemoteExtensionEditorModal'
 import RemoteHostsModal from './RemoteHostsModal'
@@ -84,7 +87,7 @@ export function WinFormsOverlayPortal({
  * Blueprint Updates, Remote Hosts, Plugins, Remote Extension Editor, and Remote WinForms).
  */
 export default function SsisStudioModals({ liveConnections }: SsisStudioModalsProps) {
-  const { ssisStudio, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
+  const { ssisStudio, ssisDocuments, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
   const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const busy = useServiceSelector(ssisStudio, s => s.busy)
@@ -117,6 +120,11 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     readonly request: SsisExpressionEditorRequest
     readonly resolve: (result: SsisExpressionEditorResult) => void
   } | null>(null)
+  const loadExpressionScope = useCallback((request: SsisExpressionEditorRequest) => {
+    const open = request.packageId ? ssisDocuments?.properties.liveSource(liveSourceKeyForPackage(request.packageId)) : undefined
+    return ssisStudio.getExpressionScope(request, open?.scopeItems?.(request.scopeId))
+  }, [ssisStudio, ssisDocuments])
+  const evaluateExpression = useCallback((input: SsisEvaluateExpressionInput) => ssisStudio.evaluateExpression(input), [ssisStudio])
   const exprModalStateRef = useRef(exprModalState)
   exprModalStateRef.current = exprModalState
 
@@ -223,7 +231,8 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
           })
         }
       }}
-      onClose={() => { ssisStudio.clearError(); ssisStudio.closePackageNameModal() }}
+      onNameChange={() => { if (ssisStudio.getSnapshot().error) ssisStudio.clearError() }}
+      onClose={() => ssisStudio.closePackageNameModal()}
     />}
     {deleteConfirmModal && <DeleteConfirmModal
       kind={deleteConfirmModal.kind}
@@ -279,7 +288,8 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     })()}
     {exprModalState && <ExpressionEditorModal
       request={exprModalState.request}
-      evaluate={input => ssisStudio.evaluateExpression(input)}
+      loadScope={loadExpressionScope}
+      evaluate={evaluateExpression}
       onApply={nextExpression => {
         const current = exprModalState
         setExprModalState(null)
@@ -385,7 +395,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
  * returns where it was when the dialog closes, as in the other SSIS dialogs.
  */
 export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
-  readonly kind: 'package' | 'connection'
+  readonly kind: 'package' | 'connection' | 'blueprint'
   readonly name: string
   readonly busy: boolean
   readonly onCancel: () => void
@@ -406,7 +416,7 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
   return <div
     className="modal-backdrop"
     role="presentation"
-    onMouseDown={event => { if (event.target === event.currentTarget && !busy) onCancel() }}
+    onMouseDown={event => { if (isBackdropPress(event) && !busy) onCancel() }}
     onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onCancel() }}
   >
     <div
@@ -422,7 +432,7 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
       <div className="connection-heading">
         <div className="ssis-modal-heading-group">
           <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="trash" /></span>
-          <h2 id="ssis-del-confirm-title">{kind === 'package' ? 'Delete SSIS Package' : 'Delete Connection Manager'}</h2>
+          <h2 id="ssis-del-confirm-title">{kind === 'package' ? 'Delete SSIS Package' : kind === 'connection' ? 'Delete Connection Manager' : 'Delete Blueprint'}</h2>
         </div>
         <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={onCancel}>
           <Icon name="close" />
@@ -432,16 +442,18 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
         <p id={noteId} className="field-note">
           {kind === 'package'
             ? <>Delete <strong>{name}</strong> from disk and remove it from the project? This permanently removes the <code>.dtsx</code> file and any <code>.varia</code> layout sidecar.</>
-            : <>Delete connection manager <strong>{name}</strong> from the project?</>}
+            : kind === 'connection'
+              ? <>Delete connection manager <strong>{name}</strong> from the project?</>
+              : <>Delete blueprint <strong>{name}</strong> from the solution? This permanently removes its files. Packages it was inserted into keep their tasks.</>}
         </p>
       </div>
       <div className="connection-footer dialog-footer">
         <span />
-        <button ref={cancelRef} type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCancel}>
-          Cancel
-        </button>
         <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={onConfirm}>
           Delete
+        </button>
+        <button ref={cancelRef} type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCancel}>
+          Cancel
         </button>
       </div>
     </div>

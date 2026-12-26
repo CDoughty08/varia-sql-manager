@@ -31,7 +31,7 @@ describe('column profile side', () => {
     expect(profileWidthIn(900, undefined)).toBe(800)
     expect(profileWidthIn(Number.NaN, undefined)).toBe(300)
   })
-  it("offers the move to the other side in the panel's menu, and the toolbar's ⋯ menu checks Column Profile on Left", async () => {
+  it("offers the move to the other side in the panel's menu, and the toolbar's ⋯ menu checks Column Profile: Dock on Left", async () => {
     const { menus, commands, settings, documents } = fixture()
     const tabId = documents.create('query.sql', '', 'master').id
     expect(menuForTarget.columnProfile).toBe('output.profile.context')
@@ -41,7 +41,7 @@ describe('column profile side', () => {
     const checks = () => menus.resolve('output.profile.context', target).flatMap(item => item.kind === 'command' ? [[item.title, item.checked]] : [])
     const onLeft = () => menus.resolve('output.tools', { kind: 'resultsTools', tabId }).find(item => item.kind === 'command' && item.id === 'output.toggleProfileLeft')
     expect(titles()).toEqual(['Move to Left', '-', 'Selected Columns Only', '-', 'Close Column Profile'])
-    expect(onLeft()).toMatchObject({ title: 'Column Profile on Left', checked: false })
+    expect(onLeft()).toMatchObject({ title: 'Column Profile: Dock on Left', checked: false })
     expect(checks()).toEqual([['Move to Left', undefined], ['Selected Columns Only', false], ['Close Column Profile', undefined]])
 
     await commands.execute('output.moveProfileLeft', undefined, 'menu')

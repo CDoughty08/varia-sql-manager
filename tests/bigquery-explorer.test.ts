@@ -522,7 +522,7 @@ describe('BigQuery Starred & Session Projects in Object Explorer', () => {
     expect(sessionHtml).toContain('aria-label="Star bigquery-public-data"')
     expect(sessionHtml).toContain('aria-pressed="false"')
     // Clicking the star button does not trigger rowClick (Open Peek as Tab).
-    rowClick(actions, 2, { detail: 1, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, target: { closest: (sel: string) => sel.includes('.oe-star-button') ? {} : null } as unknown as EventTarget })
+    rowClick(actions, 2, { detail: 1, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, target: { closest: (sel: string) => sel.includes('.oe-actions') ? {} : null } as unknown as EventTarget }, true)
     expect(actions.click).not.toHaveBeenCalled()
   })
 

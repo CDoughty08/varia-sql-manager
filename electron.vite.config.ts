@@ -181,6 +181,7 @@ export function patchMonacoHoverService(code: string): string {
  * Patches Dockview 8.9.0 `main.esm.mjs` for same-renderer `about:blank` popouts: element-window resize observers and
  * animation frames, cross-realm DOM/event checks (including `isInDocument`, `allTagsNamesInclusiveOfShadowDoms`, and
  * `disableTextSelection`), per-window `Tabs` pointer-drag filtering, `PopupService` window tracking, and `groupApi.getWindow()`.
+ * Also lets a tab drop on the empty part of a wrapped strip and on the actions beside it.
  */
 export function patchDockviewMultiWindow(code: string): string {
   let next = replaceExact(
@@ -333,6 +334,167 @@ export function patchDockviewMultiWindow(code: string): string {
     ].join('\n'),
     'patchDockviewMultiWindow(Tabs.PointerDragController)'
   )
+  // A tab dropped on the empty part of a wrapped strip (Varia's tab shelves), or on the count and buttons after it, lands last
+  // in its own shelf there, pinned or not, whichever row is under the pointer. Dockview only commits drags that began in the strip, and never starts tracking
+  // those in a wrapped one.
+  next = replaceExact(
+    next,
+    [
+      '\t\t\tthis._teardown();',
+      '\t\t\tthis._dataDisposable = void 0;',
+      '\t\t\tsetTimeout(() => dataDisposable === null || dataDisposable === void 0 ? void 0 : dataDisposable.dispose(), 0);',
+      '\t\t\tonEnd === null || onEnd === void 0 || onEnd(dragEvent, dropped);',
+      '\t\t\tthis._onDragEnd.fire(dragEvent);'
+    ].join('\n'),
+    [
+      '\t\t\tthis._teardown();',
+      '\t\t\tthis._dataDisposable = void 0;',
+      '\t\t\tsetTimeout(() => dataDisposable === null || dataDisposable === void 0 ? void 0 : dataDisposable.dispose(), 0);',
+      '\t\t\tonEnd === null || onEnd === void 0 || onEnd(dragEvent, dropped);',
+      '\t\t\tdragEvent.dropped = dropped;',
+      '\t\t\tthis._onDragEnd.fire(dragEvent);'
+    ].join('\n'),
+    'patchDockviewMultiWindow(PointerDragController.dropped)'
+  )
+  next = replaceExact(
+    next,
+    'if (!(!!elAtPoint && (this._tabsList.contains(elAtPoint) || ',
+    'if (!(!!elAtPoint && (this._isInStrip(elAtPoint) || ',
+    'patchDockviewMultiWindow(TabReorderController.handlePointerDragMove strip)'
+  )
+  next = replaceExact(
+    next,
+    '\t\treturn !!el && this._tabsList.contains(el);\n\t}',
+    [
+      '\t\treturn !!el && this._isInStrip(el);',
+      '\t}',
+      '\t_isInStrip(el) {',
+      '\t\treturn (this._wrapMode && this._tabsList.parentElement || this._tabsList).contains(el);',
+      '\t}'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.isPointInsideTabsList)'
+  )
+  next = replaceExact(
+    next,
+    [
+      '\t\tthis._pointerInsideTabsList = true;',
+      '\t\tthis.processDragOver(clientX, clientY);',
+      '\t}'
+    ].join('\n'),
+    [
+      '\t\tthis._pointerInsideTabsList = true;',
+      '\t\tif (this._wrapMode) this._trackOwnTabOverSpace(!elAtPoint.closest(".dv-tab"));',
+      '\t\tthis.processDragOver(clientX, clientY);',
+      '\t}',
+      '\t_trackOwnTabOverSpace(overSpace) {',
+      '\t\tconst data = getPanelData();',
+      '\t\tif (!data || !data.panelId || data.tabGroupId || data.viewId !== this.accessor.id || data.groupId !== this.group.id) return;',
+      '\t\tif (!overSpace) {',
+      '\t\t\tthis.clearWrapDropIndicator();',
+      '\t\t\tthis._animState = null;',
+      '\t\t} else if (!this._animState) {',
+      '\t\t\tthis._animState = this._makeTabDragAnimState(data, this.getAverageTabSize());',
+      '\t\t\tthis._animState.sourceIndex = this._tabs.findIndex((tab) => tab.value.panel.id === data.panelId);',
+      '\t\t}',
+      '\t}'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.handlePointerDragMove)'
+  )
+  next = replaceExact(
+    next,
+    'if (e && this._animState && this._animState.sourceIndex !== -1 && this._animState.currentInsertionIndex !== null && this.isPointInsideTabsList(e.clientX, e.clientY)) {',
+    'if (e?.dropped && this._animState && (this._wrapMode ? getPanelData()?.viewId === this.accessor.id : this._animState.sourceIndex !== -1) && this._animState.currentInsertionIndex !== null && this.isPointInsideTabsList(e.clientX, e.clientY)) {',
+    'patchDockviewMultiWindow(TabReorderController.handlePointerDragEnd)'
+  )
+  next = replaceExact(
+    next,
+    [
+      '\t\tconst index = this.computeWrappedInsertionIndex(clientX, clientY);',
+      '\t\tif (index === this._animState.currentInsertionIndex && this._animState.targetTabGroupId === null) return;'
+    ].join('\n'),
+    [
+      '\t\tconst shownEnd = this._wrapRowEnd;',
+      '\t\tconst index = this.computeWrappedInsertionIndex(clientX, clientY);',
+      '\t\tif (index === this._animState.currentInsertionIndex && this._wrapRowEnd === shownEnd && this._animState.targetTabGroupId === null) return;'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.handleWrappedDragOver)'
+  )
+  next = replaceExact(
+    next,
+    [
+      '\t\tconst isVertical = this._direction === "vertical";',
+      '\t\tconst entries = this._wrappedDragEntries();'
+    ].join('\n'),
+    [
+      '\t\tthis._wrapRowEnd = void 0;',
+      '\t\tconst shelfEnd = getHitTestRoot(this._tabsList).elementFromPoint(clientX, clientY)?.closest(".dv-tab") ? void 0 : this._ownShelfEnd();',
+      '\t\tif (shelfEnd !== void 0) return shelfEnd;',
+      '\t\tconst isVertical = this._direction === "vertical";',
+      '\t\tconst entries = this._wrappedDragEntries();'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.computeWrappedInsertionIndex)'
+  )
+  // The line is on the last of the shelf's tabs in view: the last one may be scrolled out, or in a list of the rest.
+  next = replaceExact(
+    next,
+    '\t_wrappedDragEntries() {',
+    [
+      '\t_ownShelfEnd() {',
+      '\t\tconst id = getPanelData()?.panelId, source = id && this.accessor.element.querySelector(`.dv-tab[data-tab-panel-id="${CSS.escape(id)}"]`);',
+      '\t\tconst shelf = source ? source.dataset.tabShelf : void 0;',
+      '\t\tif (!shelf) return void 0;',
+      '\t\tconst own = this._tabs.map((tab, index) => ({ index, element: tab.value.element })).filter((tab) => tab.element.dataset.tabShelf === shelf);',
+      '\t\tconst others = own.filter((tab) => tab.element !== source), end = others.length ? others : own;',
+      '\t\tif (!end.length) return shelf === "pinned" ? 0 : this._tabs.length;',
+      '\t\tconst view = this._tabsList.getBoundingClientRect();',
+      '\t\tconst shown = end.filter((tab) => {',
+      '\t\t\tconst rect = tab.element.getBoundingClientRect(), middle = rect.top + rect.height / 2;',
+      '\t\t\treturn rect.right > view.left && rect.right <= view.right + 1 && middle > view.top && middle < view.bottom;',
+      '\t\t});',
+      '\t\tthis._wrapRowEnd = (shown.at(-1) ?? end.at(-1)).element;',
+      '\t\treturn end.at(-1).index + 1;',
+      '\t}',
+      '\t_wrappedDragEntries() {'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.ownShelfEnd)'
+  )
+  // Before a tab scrolled out past the strip's end is after the last one in view, where the line can be seen.
+  next = replaceExact(
+    next,
+    '\t\tfor (const item of items) if (mainPointer < mainStart(item.rect) + mainSize(item.rect) / 2) return item.index;',
+    [
+      '\t\tconst stripEnd = mainStart(this._tabsList.getBoundingClientRect()) + mainSize(this._tabsList.getBoundingClientRect());',
+      '\t\tfor (const [at, item] of items.entries()) if (mainStart(item.rect) >= stripEnd - 1 || mainPointer < mainStart(item.rect) + mainSize(item.rect) / 2) {',
+      '\t\t\tif (at > 0 && mainStart(item.rect) >= stripEnd - 1) this._wrapRowEnd = this._tabs[items[at - 1].index].value.element;',
+      '\t\t\treturn item.index;',
+      '\t\t}'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.stripEnd)'
+  )
+  next = replaceExact(
+    next,
+    '\t\treturn items[items.length - 1].index + 1;',
+    '\t\tthis._wrapRowEnd = this._tabs[items[items.length - 1].index].value.element;\n\t\treturn items[items.length - 1].index + 1;',
+    'patchDockviewMultiWindow(TabReorderController.rowEnd)'
+  )
+  next = replaceExact(
+    next,
+    [
+      '\t\tif (index < count) {',
+      '\t\t\tconst el = this._tabs[index].value.element;',
+      '\t\t\tif (this._tabs[index].value.panel.id === sourceId) return;'
+    ].join('\n'),
+    [
+      '\t\tif (this._wrapRowEnd) {',
+      '\t\t\tif (this._tabs[index]?.value.panel.id === sourceId) return;',
+      '\t\t\tthis._wrapIndicatorEl = this._wrapRowEnd;',
+      '\t\t\tthis._wrapIndicatorEl.classList.add("dv-tab--reorder-after");',
+      '\t\t} else if (index < count) {',
+      '\t\t\tconst el = this._tabs[index].value.element;',
+      '\t\t\tif (this._tabs[index].value.panel.id === sourceId) return;'
+    ].join('\n'),
+    'patchDockviewMultiWindow(TabReorderController.updateWrapDropIndicator)'
+  )
   next = replaceExact(
     next,
     'constructor(root, win = globalThis.window) {',
@@ -467,6 +629,7 @@ export function patchedDockviewMultiWindow(): Plugin {
       if (!/!\(["'`]pointerId["'`]\s*in\s+[\w$]+\)/.test(code)) missing.push('cross-realm pointerId check')
       if (!/\.nodeType===11/.test(code) || !/\.nodeType===9\?[\w$]+\.documentElement:/.test(code)) missing.push('cross-realm isInDocument/Document checks')
       if (!/\.pointerEvent\?\.view&&[\w$]+\.pointerEvent\.view!==this\._tabsList\.ownerDocument\?\.defaultView/.test(code)) missing.push('Tabs PointerDragController view guard')
+      if (!/[\w$]+\?\.dropped&&this\._animState/.test(code)) missing.push('tab drops on empty strip space')
       if (!/updateRoot\(([\w$]+)\)\{\1\.prepend\(this\._element\),this\._root=\1,this\._window=/.test(code)) missing.push('PopupService.updateRoot _window update')
       if (!/this\.popupService=new\s+[\w$]+\(this\.element,[\w$]+\?\.ownerDocument\?\.defaultView\?\?globalThis\.window\)/.test(code)) missing.push('DockviewComponent PopupService container window')
       if (!/getWindow\(\)\{return\(this\.location\.type===["'`]popout["'`]\?this\.location\.getWindow\(\):this\._group\?\.element\?\.ownerDocument\?\.defaultView\)\?\?globalThis\.window\}/.test(code)) missing.push('groupApi.getWindow() ownerDocument.defaultView')

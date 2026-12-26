@@ -5,6 +5,7 @@ import { failedStep, fixedJobHistoryArgs, runIsInProgress, sameRun, type JobHist
 import { displayText } from '../../../shared/explorer/refs'
 import { liveProbes } from '../../../shared/live/catalog'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows, listFocus } from '../core/focus'
 import { placeRunTab } from '../services/run-tab-placement'
 import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
@@ -51,6 +52,8 @@ export interface AgentRunState {
   readonly reason?: string
   readonly ownerId?: string
 }
+
+export function focusAgentRun(id: string): void { listFocus(findInWindows(`[data-agent-run="${CSS.escape(id)}"]`))?.focus() }
 
 interface AgentRunOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'agentHistoryMessage' | 'cancelObjectActions' | 'writeClipboardText'>

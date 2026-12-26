@@ -1,6 +1,6 @@
 import type { DockviewGroupPanel, Position } from 'dockview-react'
 import type { WorkspaceId } from '../../../shared/workspace'
-import { isElement } from '../core/focus'
+import { focusNowhere, isElement } from '../core/focus'
 import type { Disposable } from '../core/types'
 import { windowOf } from '../core/windows'
 import type { DockingGuides } from '../docking-guides'
@@ -26,6 +26,14 @@ export function nameGroupRegions(root: HTMLElement): { refresh(): void; dispose(
   const observer = new Observer(records => { for (const record of records) if (isElement(record.target)) name(record.target) })
   observer.observe(root, { subtree: true, attributes: true, attributeFilter: ['aria-label', 'role'] })
   return { refresh, dispose: () => observer.disconnect() }
+}
+
+/** Runs `change`, which takes tabs out of `root`. When that closes a split, Dockview can move the group that stays in the page, which
+ *  takes the keyboard from what has it there: that gets it back. */
+export function keepFocus(root: HTMLElement, change: () => void): void {
+  const page = root.ownerDocument, held = page.activeElement
+  change()
+  if (isElement(held) && held !== page.activeElement && root.contains(held) && focusNowhere(page.activeElement, root)) held.focus({ preventScroll: true })
 }
 
 /** Menus, the palette and dialogs come and go over the editor area: focus there says nothing about where the user is. */
@@ -72,8 +80,8 @@ export function chooseFocusedTabs(root: HTMLElement, choose: (id: string) => voi
   } }
 }
 
-/** Binds workspace-scoped HTML5 drag-and-drop listeners on a pane root for OS editor popout header drags (Wayland-safe). */
-export function bindPopoutHeaderDrag(options: {
+/** Binds workspace-scoped HTML5 drag-and-drop listeners on a pane root for an editor window dragged by its Move window back button (Wayland-safe). */
+export function bindPopoutWindowDrag(options: {
   readonly root: HTMLElement
   readonly windowId: string | undefined
   readonly workspace: WorkspaceId

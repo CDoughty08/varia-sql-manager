@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -27,6 +27,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import MonacoDiffField from '../src/renderer/src/ssis-studio/MonacoDiffField'
 import SemanticDiffView from '../src/renderer/src/ssis-studio/SemanticDiffView'
 import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { modifiedPane } from './fixtures/diff-pane'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -773,6 +774,21 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(container.querySelector('[data-testid="ssis-monaco-diff-field"]')).toBeTruthy()
   })
 
+  it('asks for the two files in Local File mode, which has no list of changed files, and sizes the language list to its text', () => {
+    const render = (initialMode: 'localFile' | 'prLink') => mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'solution', name: 'Orders.sln', trusted: true },
+      initialTarget: { initialMode },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: true, currentBranch: 'main', refs: [], remotes: [], changedFiles: [] }
+    }))
+    expect(render('localFile').querySelector('.ssis-diff-main .empty-state')?.textContent).toContain('Pick a baseline and a target, then choose Compare Offline')
+    expect(render('prLink').querySelector('.ssis-diff-main .empty-state')?.textContent).toContain('Choose a changed file')
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(/\.ssis-diff-lang-select \{([^}]*)\}/.exec(css)?.[1]).toContain('field-sizing: content')
+    expect(/\.ssis-diff-tree-hdr \{([^}]*)\}/.exec(css)?.[1]).toContain('white-space: nowrap')
+    // The two compared names have a line of their own in a narrow header.
+    expect(css).toMatch(/@container ssis-code-diff \(width < 800px\) \{[^@]*\.ssis-diff-monaco-sides \{ order: 1; flex: 1 0 100%; \}/)
+  })
+
   it('shows inline Unlock to Diff prompt when ENCRYPTED_PACKAGE_LOCKED is returned', () => {
     const unlockSpy = vi.fn()
     const container = mount(createElement(SemanticDiffView, {
@@ -1172,7 +1188,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(langSelect.value).toBe('googlesql')
 
     // Set changeFilter to 'added' (hiding TaskInB which is 'modified')
-    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-filter-pill')].find(b => b.textContent === 'added')!
+    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Added')!
     act(() => { addedPill.click() })
     expect(container.textContent).toContain('No semantic changes in this view.')
 
@@ -1188,14 +1204,58 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(langSelectAfter.value).toBe('sql')
 
     // 3. Mode switch partitions state: switching to Branch vs Branch clears Working Tree diff; switching back restores it
-    const branchTab = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-mode-btn')].find(b => b.textContent?.includes('Branch vs Branch'))!
+    const branchTab = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Branch vs Branch'))!
     act(() => { branchTab.click() })
     expect(container.textContent).not.toContain('FreshTaskInA')
-    expect(container.textContent).toContain('Select a changed SSIS file')
+    expect(container.textContent).toContain('No SSIS file selected')
 
-    const wtTab = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-mode-btn')].find(b => b.textContent?.includes('Working Tree'))!
+    const wtTab = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Working Tree'))!
     act(() => { wtTab.click() })
     expect(container.textContent).toContain('FreshTaskInA')
+  })
+
+  it('keeps a running comparison while the arrow keys look through the modes, and never says no file is selected when one is', async () => {
+    const file = { relativePath: 'Orders.dtsx', fileName: 'Orders.dtsx', status: 'modified' as const, fileKind: 'dtsx' as const }
+    let resolve: ((value: SsisSemanticDiffResultDto) => void) | null = null
+    const onCompare = vi.fn()
+      .mockImplementationOnce(() => new Promise<SsisSemanticDiffResultDto>(done => { resolve = done }))
+      .mockImplementationOnce(() => Promise.reject(new Error('Git could not read the file.')))
+      .mockImplementation(() => new Promise<SsisSemanticDiffResultDto>(() => {}))
+    const props = (id: string) => ({
+      workspace: { ...emptySsisWorkspace(), kind: 'project' as const, name: id, trusted: true },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, currentBranch: 'main', refs: [], remotes: [], changedFiles: [file] },
+      onCompare
+    })
+    const row = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('.ssis-diff-file-row')!
+    const mode = (host: HTMLElement, name: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(option => option.textContent?.includes(name))!
+    const main = (host: HTMLElement) => host.querySelector('.ssis-diff-main')!.textContent
+    const again = 'No comparison to showChoose Orders.dtsx again to compare it, or choose another changed file.'
+
+    const running = mount(createElement(SemanticDiffView, props('Running')))
+    expect(main(running)).toContain('No SSIS file selected')
+    act(() => { row(running).click() })
+    act(() => { mode(running, 'Working Tree').focus() })
+    for (const [key, name] of [['ArrowRight', 'Branch vs Branch'], ['ArrowLeft', 'Working Tree']] as const) {
+      act(() => { document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+      expect([document.activeElement === mode(running, name), mode(running, 'Working Tree').getAttribute('aria-checked')]).toEqual([true, 'true'])
+    }
+    await act(async () => {
+      resolve!({ fileKind: 'dtsx', fileStatus: 'modified', hintsLoaded: false, wasEncrypted: false, locked: false, lockedCode: null, lockedMessage: null, addedCount: 0, modifiedCount: 0, removedCount: 0, relativePath: 'Orders.dtsx', beforeLabel: 'HEAD', afterLabel: 'Working Tree', controlFlowCanvas: null, dataFlowCanvases: [], codeDocument: null, items: [] })
+      await Promise.resolve()
+    })
+    expect(running.querySelector('.ssis-diff-summary-bar')?.textContent).toContain('Orders.dtsx')
+
+    // A comparison that failed, then one given up by changing mode: the file stays selected without a result.
+    const failed = mount(createElement(SemanticDiffView, props('Failed')))
+    await act(async () => { row(failed).click(); await Promise.resolve() })
+    expect(failed.querySelector('.ssis-diff-error')?.textContent).toContain('Git could not read the file.')
+    expect([row(failed).getAttribute('aria-selected'), main(failed)]).toEqual(['true', again])
+    act(() => { row(failed).click() })
+    act(() => { mode(failed, 'Local File').click() })
+    // Local File has no list to choose a changed file from.
+    expect(main(failed)).toBe('No comparison to showPick a baseline and a target, then choose Compare Offline.')
+    act(() => { mode(failed, 'Working Tree').click() })
+    expect([row(failed).getAttribute('aria-selected'), main(failed)]).toEqual(['true', again])
   })
 
   it('selects a filtered-out canvas node without snapping back to filteredItems[0] (P2-01)', async () => {
@@ -1266,7 +1326,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     }, { timeout: 10_000, interval: 25 })
 
     // Filter to 'added' only -> 'Modified Task' is filtered out
-    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-filter-pill')].find(b => b.textContent === 'added')!
+    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Added')!
     act(() => { addedPill.click() })
     expect(container.querySelector('.ssis-diff-detail-hdr strong')?.textContent).toBe('Added Task')
 
@@ -1303,6 +1363,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     const setModel = vi.fn((model: unknown) => {
       if (model === null) teardownOrder.push('detach')
     })
+    const layout = vi.fn()
     const fakeMonaco = {
       Uri: { parse: (s: string) => ({ toString: () => s }) },
       editor: {
@@ -1313,11 +1374,12 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
           dispose: () => { teardownOrder.push(v) }
         }),
         setModelLanguage: vi.fn(),
-        createDiffEditor: vi.fn(() => ({
+        createDiffEditor: vi.fn((_host: unknown, _options: unknown) => ({
           createViewModel: () => viewModel,
+          getModifiedEditor: () => modifiedPane().editor,
           setModel,
           updateOptions: updateOptionsSpy,
-          layout: vi.fn(),
+          layout,
           dispose: () => { teardownOrder.push('editor.dispose') }
         }))
       }
@@ -1332,15 +1394,29 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
         }
       }
     }
-    const fieldHost = mount(createElement(WorkbenchProvider, {
+    const field = (visible: boolean) => createElement(WorkbenchProvider, {
       workbench: fakeWorkbench as never,
       children: createElement(MonacoDiffField, {
         title: 'Query',
         original: 'SELECT 1',
         modified: 'SELECT 2',
-        detectedLanguage: 'sql'
+        detectedLanguage: 'sql',
+        visible
       })
-    }))
+    })
+    const fieldHost = mount(field(false))
+
+    // Back from another tab the editor takes its host's size; a layout without a size, or while hidden, would leave it
+    // a few pixels tall.
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => { run(); return 1 })
+    const monacoHost = fieldHost.querySelector<HTMLElement>('.ssis-diff-monaco-host')!
+    act(() => { activeRoots.at(-1)!.render(field(true)) })
+    expect(layout).not.toHaveBeenCalled()
+    Object.defineProperties(monacoHost, { clientWidth: { value: 640 }, clientHeight: { value: 352 } })
+    act(() => { activeRoots.at(-1)!.render(field(false)) })
+    act(() => { activeRoots.at(-1)!.render(field(true)) })
+    expect(layout.mock.calls).toEqual([[{ width: 640, height: 352 }]])
+    vi.unstubAllGlobals()
 
     // Toggle to Inline (renderSideBySide = false)
     const toggleBtn = fieldHost.querySelector<HTMLButtonElement>('.ssis-diff-mode-toggle')!
@@ -1360,5 +1436,26 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
 
     act(() => { activeRoots.pop()!.unmount() })
     expect(teardownOrder).toEqual(['detach', 'editor.dispose', 'view.dispose', 'SELECT 1', 'SELECT 2'])
+
+    // Until a layout is chosen the room decides, and the switch names it; a chosen one stays at any width.
+    let width = 231, resized: (() => void) | undefined
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    vi.stubGlobal('ResizeObserver', class { constructor(run: () => void) { const before = resized; resized = () => { before?.(); run() } } observe() {} disconnect() {} })
+    const narrow = mount(field(true))
+    const layoutSwitch = narrow.querySelector<HTMLButtonElement>('.ssis-diff-mode-toggle')!
+    const resizeTo = (next: number) => { width = next; act(() => { resized!() }) }
+    expect(fakeMonaco.editor.createDiffEditor).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ renderSideBySide: false }))
+    expect(layoutSwitch.textContent).toBe('Inline')
+    resizeTo(1200)
+    expect(layoutSwitch.textContent).toBe('Side-by-Side')
+    resizeTo(231)
+    expect(layoutSwitch.textContent).toBe('Inline')
+    act(() => { layoutSwitch.click() })
+    resizeTo(180)
+    expect(layoutSwitch.textContent).toBe('Side-by-Side')
+    expect(updateOptionsSpy).toHaveBeenLastCalledWith({ renderSideBySide: true })
+    act(() => { activeRoots.pop()!.unmount() })
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 })

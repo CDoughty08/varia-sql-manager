@@ -112,19 +112,20 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     const tabId = documents.getSnapshot().activeId
     editorDialogs.openGoToLine({ tabId, lineCount: model.getLineCount(), line: target.getPosition()?.lineNumber ?? 1 })
   })
-  /** The snippet picker: Insert Snippet lists the expansions by category, Surround With the surround snippets. */
+  /** The snippet picker: Insert Snippet lists the expansions in their categories' order, Surround With the surround snippets. */
   const pickSnippet = (kind: Snippet['kind']) => withEditor((target, model) => {
     snippetController(target)
     if (kind === 'surround') checkSelectionSize(model, selections(target))
     const tabId = documents.getSnapshot().activeId
     const items: QuickPickItem[] = snippets.filter(snippet => snippet.kind === kind).map(snippet => ({
-      id: snippet.id, label: snippet.title, description: snippet.description, icon: 'symbol-snippet', keywords: [snippet.category],
-      ...kind === 'expansion' ? { group: snippet.category } : {}
+      id: snippet.id, label: snippet.title, icon: 'symbol-snippet', keywords: [snippet.category],
+      // Most categories hold one snippet, so they are words in the row rather than groups.
+      description: kind === 'expansion' ? `${snippet.category} · ${snippet.description}` : snippet.description
     }))
-    const placeholder = kind === 'expansion' ? 'Insert Snippet: type to filter by name or category' : 'Surround With:'
+    const title = kind === 'expansion' ? 'Insert Snippet' : 'Surround With'
     // Ranked as the palette ranks commands, so "create table" picks Create Table; an empty filter lists the categories in order.
     quickInput.show({
-      ariaLabel: kind === 'expansion' ? 'Insert Snippet' : 'Surround With', placeholder, noun: 'snippets', items,
+      ariaLabel: title, title, placeholder: kind === 'expansion' ? 'Type to filter by name or category' : 'Type to filter by name', noun: 'snippets', items,
       onDidAccept: item => {
         // Only into the query the picker was opened for, if the editor still shows it; focus is back in it by now.
         const snippet = snippetById(item.id), current = documents.boundEditor

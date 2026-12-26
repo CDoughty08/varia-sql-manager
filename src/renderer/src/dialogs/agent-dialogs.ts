@@ -3,6 +3,7 @@
 import type { AgentServiceAction } from '../../../shared/actions/catalog.ts'
 import type { AgentJobFacts, AgentServiceFacts, AgentServiceStateName } from '../../../shared/actions/schema.ts'
 import type { BuiltRequest, ObjectDialogDefinition } from './definitions'
+import { agentServiceSteps } from './planned-steps'
 
 /** Start Job at Step's choice: the step it starts at, by id (the first step unless chosen), and the job's ID as the tree listed
  *  it, when it did. */
@@ -68,6 +69,7 @@ const serviceDefinition = (dialog: AgentServiceAction, label: string): ObjectDia
   noScript: true,
   keepOpen: true,
   longRun: dialog,
+  plannedSteps: (_request, model) => agentServiceSteps(dialog, model),
   // The Agent node's state (which greys its verbs) is sampled again at once rather than at the next interval, after a run that
   // finished or stopped part way (a Restart whose Start was refused leaves the service stopped); nothing reloads.
   afterSuccess: effects => effects.refreshStatus?.(),

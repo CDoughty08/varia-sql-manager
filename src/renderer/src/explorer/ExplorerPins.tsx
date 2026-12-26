@@ -24,7 +24,7 @@ export function PinnedItemActions({ rowId, label, onUnpin }: {
     <button type="button" tabIndex={-1} className="oe-pin-button"
       aria-label={`Unpin ${shown}`}
       title="Unpin from Server Favorites"
-      onMouseDown={stop}
+      onMouseDown={event => event.preventDefault()}
       onDoubleClick={stop}
       onClick={event => { event.stopPropagation(); onUnpin(rowId) }}>
       <Icon name="pinned" />

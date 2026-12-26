@@ -78,6 +78,13 @@ export function landingRect(rect: Rect, position: Position): Rect {
   return { x: rect.x + (position === 'right' ? rect.width / 2 : 0), y: rect.y + (position === 'bottom' ? rect.height / 2 : 0),
     width: rect.width / (horizontal ? 2 : 1), height: rect.height / (horizontal ? 1 : 2) }
 }
+/** How a dock whose panels keep their sizes takes a drop. Without it a dropped panel takes half of its target. */
+export interface DropSizes {
+  /** Where in the dock the panels land on this side of `target`, or of the whole dock; undefined for half of it. */
+  landing(ids: readonly string[], position: Position, target: DockviewGroupPanel | undefined): Rect | undefined
+  /** Called before a drop on this side (none for a tab strip); the result sets the sizes after it. */
+  hold(ids: readonly string[], position: Position | undefined): () => void
+}
 function sameRect(a: Rect | undefined, b: Rect): boolean {
   return a !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
@@ -140,7 +147,8 @@ export class DockingGuides implements PositionResolver {
     private popOut: (ids: string[], at: { x: number; y: number }) => boolean = () => false,
     private dragEnded: () => void = () => {},
     private readonly crossWindow?: CrossWindowDragHost,
-    workspace?: WorkspaceId) {
+    workspace?: WorkspaceId,
+    private readonly sizes?: DropSizes) {
     this.doc = root.ownerDocument ?? document
     this.view = this.doc.defaultView ?? window
     this.layer = this.doc.createElement('div')
@@ -180,7 +188,12 @@ export class DockingGuides implements PositionResolver {
           const guided = this.source && (hit || event.kind === 'content' || event.kind === 'edge')
           // An overlapping source can cover the compass's destination. Do not let its content or tab strip steal the drop.
           if (guided && (!hit || event.position !== hit.position || (hit.edge ? event.kind !== 'edge' : event.group !== this.target || event.kind !== 'content'))) event.preventDefault()
-          else this.dropped = true
+          else {
+            this.dropped = true
+            // Dockview moves the panels once this returns, before the page is drawn again.
+            const settle = this.source && this.sizes?.hold([...this.sourceIds], hit?.position)
+            if (settle) queueMicrotask(() => { if (!this.disposed) settle() })
+          }
         }
       }))
     this.view.addEventListener('pointermove', this.move, true)
@@ -269,7 +282,14 @@ export class DockingGuides implements PositionResolver {
   private hit(x: number, y: number) { return this.cells.find(({ cell }) => contains(cell, x, y))?.cell }
   private owns(event: PointerEvent) { return this.pointerId === undefined || event.pointerId === this.pointerId }
   private pointerCancelled = (event: PointerEvent) => { if (this.owns(event)) this.cancel() }
-  private blurred = () => { if ((this.source && this.pendingEnd === undefined) || this.external) this.cancel() }
+  private blurred = () => { if ((this.source && this.pendingEnd === undefined) || this.external) this.abandon() }
+  /** Ends a drag whose button may still be down. Dockview hears only the pointer, so its tab ghost and drop wash would stay until the release. */
+  private abandon(): void {
+    const pointerId = this.source && this.pendingEnd === undefined ? this.pointerId : undefined
+    this.cancel()
+    if (pointerId === undefined || this.view.closed) return
+    this.view.dispatchEvent(new (this.view as Window & typeof globalThis).PointerEvent('pointercancel', { pointerId, view: this.view, clientX: this.point.x, clientY: this.point.y }))
+  }
   private cancelMoveFrame(): void {
     if (!this.moveFrame) return
     this.view.cancelAnimationFrame(this.moveFrame)
@@ -293,7 +313,7 @@ export class DockingGuides implements PositionResolver {
   private move = (event: PointerEvent) => {
     if (!this.source || !this.owns(event) || this.pendingEnd !== undefined) return
     // Recover if the release happened outside the page and never reached our listeners.
-    if ((event.buttons & 1) === 0) { this.cancel(); return }
+    if ((event.buttons & 1) === 0) { this.abandon(); return }
     this.point = { x: event.clientX, y: event.clientY }
     this.screen = { x: event.screenX, y: event.screenY }
     if (!this.moveFrame) {
@@ -304,7 +324,7 @@ export class DockingGuides implements PositionResolver {
     }
   }
   private key = (event: KeyboardEvent) => {
-    if ((this.source || this.pendingDropToken !== undefined) && event.key === 'Escape') this.cancel()
+    if ((this.source || this.pendingDropToken !== undefined) && event.key === 'Escape') this.abandon()
   }
   private isOutsideViewport(point: { readonly x: number; readonly y: number }): boolean {
     if (!this.view || this.view.closed) return false
@@ -351,6 +371,7 @@ export class DockingGuides implements PositionResolver {
     if (!this.activeCell) return
     this.activeCell.classList.remove('active')
     this.activeCell = null
+    this.root.removeAttribute('data-dock-landing')
   }
   private hideCompass(): void {
     this.clearActiveCell()
@@ -405,12 +426,15 @@ export class DockingGuides implements PositionResolver {
     const hit = this.cells.find(({ cell }) => contains(cell, this.point.x, this.point.y))
     const nextActive = hit?.element ?? null
     if (nextActive !== this.activeCell) {
-      this.activeCell?.classList.remove('active')
+      this.clearActiveCell()
       nextActive?.classList.add('active')
       this.activeCell = nextActive
+      // Dockview's own highlight is half of the target, not where a panel that keeps its size lands: only the preview shows.
+      if (this.sizes && nextActive) this.root.setAttribute('data-dock-landing', '')
     }
     if (hit) {
-      place(this.preview, landingRect(hit.cell.edge ? rootRect : rect, hit.cell.position))
+      const { position, edge } = hit.cell, landing = this.sizes?.landing([...this.sourceIds], position, edge ? undefined : this.target)
+      place(this.preview, landing ? { ...landing, x: rootRect.x + landing.x, y: rootRect.y + landing.y } : landingRect(edge ? rootRect : rect, position))
       this.preview.hidden = false
     }
   }
@@ -447,8 +471,10 @@ export class DockingGuides implements PositionResolver {
         if (!this.dropped && sourceIds.every(id => this.api.getPanel(id))) {
           if (hit && target) {
             // Dockview may have hit an overlapping source instead. Commit the destination our compass actually showed.
+            const settle = this.sizes?.hold(sourceIds, hit.position)
             const group = hit.edge ? this.api.addGroup({ direction: positionToDirection(hit.position) }) : target
             source.api.moveTo({ group, position: hit.edge ? 'center' : hit.position })
+            settle?.()
             return
           }
           const view = this.view

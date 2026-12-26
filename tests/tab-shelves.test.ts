@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -178,6 +179,52 @@ describe('editor group tab shelves', () => {
     view.wheel(18, 1, { deltaMode: 2 })
     expect(view.shelf(true).rows).toBe(2)
     expect(view.shelf(false).rows).toBe(1)
+  })
+
+  it('starts the ring of a tab after the divider over its edge, and gives the header the line under the pinned shelf', () => {
+    const view = fixture(2, 6), inset = (side: string) => view.tabs.flatMap(tab => { const value = view.nodes.get(tab.id)!.style.getPropertyValue(`--tab-ring-${side}`); return value ? [`${tab.id} ${value}`] : [] })
+    const line = () => [view.header.hasAttribute('data-shelf-line'), view.header.style.getPropertyValue('--tab-shelf-line')]
+    // The editor groups' dock is a panel of the window's, and either can have a divider at the strip's edge.
+    const [panels, editors] = ['outer', 'inner'].map(() => document.createElement('div'))
+    panels.className = editors.className = 'dv-shell'
+    document.body.append(panels)
+    panels.append(editors)
+    editors.append(view.element)
+    view.header.getBoundingClientRect = () => new DOMRect(278, 100, 570, 72)
+    const at = (...sashes: readonly [HTMLElement, DOMRect][]) => {
+      document.querySelectorAll('.dv-sash').forEach(sash => sash.remove())
+      for (const [dock, box] of sashes) {
+        const sash = document.createElement('div')
+        sash.className = 'dv-sash'
+        sash.getBoundingClientRect = () => box
+        dock.prepend(sash)
+      }
+      view.layout.refresh()
+      return [inset('left'), inset('top')]
+    }
+    const beside = new DOMRect(276, 40, 4, 800), above = new DOMRect(278, 98, 570, 4)
+    expect(at([panels, beside])).toEqual([['p1 2px', 'q1 2px'], []])
+    expect(at([editors, beside], [editors, above])).toEqual([['p1 2px', 'q1 2px'], ['p1 2px', 'p2 2px']])
+    // At the window's edges, and with dividers elsewhere only.
+    expect(at([panels, new DOMRect(846, 40, 4, 800)], [editors, new DOMRect(278, 400, 570, 4)])).toEqual([[], []])
+    expect(line()).toEqual([true, '35px'])
+    // Scrolled to its end, a row's first whole tab can start a pixel in, with only the rest of it under the divider.
+    view.resize(571, 864)
+    view.activate('q6')
+    expect(at([panels, beside])).toEqual([['p1 2px', 'q5 1px'], []])
+    view.resize(570, 864)
+    view.activate('p1')
+    view.layout.setRows(false, 3)
+    expect(at([panels, beside], [panels, above])).toEqual([['p1 2px', 'q1 2px', 'q3 2px', 'q5 2px'], ['p1 2px', 'p2 2px']])
+    // A header taller than its group scrolls, and the line with it.
+    view.resize(570, 72)
+    view.activate('q6')
+    expect([inset('top'), line()]).toEqual([['q3 2px', 'q4 2px'], [false, '-37px']])
+    // One whose foot is the pinned shelf's has the line of the foot only.
+    view.resize(570, 36)
+    view.activate('p1')
+    expect(line()).toEqual([false, '35px'])
+    expect(fixture(0, 2).header.hasAttribute('data-shelf-line')).toBe(false)
   })
 
   it('scrolls every one-row tab horizontally without affecting the other shelf or native tab order', () => {
@@ -890,6 +937,178 @@ describe('editor group tab shelves', () => {
       ])
     } finally {
       HTMLElement.prototype.hidePopover = origHidePopover
+      act(() => { root.unmount() })
+      host.remove()
+    }
+  })
+
+  it('counts the tabs scrolled out of a one-row strip beside it, in a slot that is there either way, and lists them', async () => {
+    const view = fixture(0, 3)
+    const show = vi.fn()
+    view.group.panels.forEach(panel => Object.assign(panel, { api: { setActive: () => show(panel.id) } }))
+    const workbench = {
+      editorGroups: view.editorGroups, documents: { get: (id: string) => view.documents.getSnapshot().find(tab => tab.id === id), subscribe: view.documents.subscribe },
+      tabRename: view.tabRename, theme: view.theme, keybindings: view.keybindings, gestures: new GestureService('win32')
+    } as unknown as Workbench
+    const host = document.createElement('div'), root = createRoot(host), hidePopover = HTMLElement.prototype.hidePopover
+    document.body.append(host)
+    HTMLElement.prototype.hidePopover = vi.fn()
+    try {
+      const render = () => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(TabShelves, { group: view.group as unknown as DockviewGroupPanel }) })) })
+      await render()
+      act(() => { view.resize(588, 864) })
+      expect(host.querySelectorAll('.tab-strip-more')).toHaveLength(1)
+      expect(host.querySelector('.tab-strip-more > button')).toBeNull()
+      // Two of the three fit; the one shown is the first.
+      act(() => { view.resize(392, 864) })
+      const more = host.querySelector<HTMLButtonElement>('.tab-strip-more > button')!, list = host.querySelector('.tab-strip-more [popover]')!
+      expect([more.textContent, more.getAttribute('aria-label'), more.getAttribute('popovertarget')]).toEqual(['1', 'Show 1 tab out of view', list.id])
+      const listed = [...list.querySelectorAll('button')]
+      expect(listed.map(button => button.textContent)).toEqual(['Query 3'])
+      act(() => { listed[0]!.click() })
+      expect(show).toHaveBeenCalledExactlyOnceWith('q3')
+      // The last tab shown puts the first out of view; a second row shows them all but its own "N more".
+      act(() => { view.activate('q3'); flushFrames() })
+      expect([...list.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Query 1'])
+      act(() => { view.wheel(5, 100); flushFrames() })
+      expect(host.querySelector('.tab-strip-more > button')).toBeNull()
+    } finally {
+      HTMLElement.prototype.hidePopover = hidePopover
+      act(() => { root.unmount() })
+      host.remove()
+    }
+  })
+
+  it('gives the keyboard to the shown tab when the count or list row that had it goes', async () => {
+    const view = fixture(0, 4)
+    const workbench = {
+      editorGroups: view.editorGroups, documents: { get: (id: string) => view.documents.getSnapshot().find(tab => tab.id === id), subscribe: view.documents.subscribe },
+      tabRename: view.tabRename, theme: view.theme, keybindings: view.keybindings, gestures: new GestureService('win32')
+    } as unknown as Workbench
+    const host = document.createElement('div'), root = createRoot(host), hidePopover = HTMLElement.prototype.hidePopover
+    document.body.append(host)
+    HTMLElement.prototype.hidePopover = vi.fn()
+    try {
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(TabShelves, { group: view.group as unknown as DockviewGroupPanel }) })) })
+      const shown = view.nodes.get('q1')!, count = () => host.querySelector<HTMLButtonElement>('.tab-strip-more > button')!, list = host.querySelector<HTMLElement>('.tab-strip-more [popover]')!
+      const rows = () => [...list.querySelectorAll<HTMLButtonElement>('button')]
+      act(() => { view.resize(392, 864) })
+      count().focus()
+      // It stays while the count does.
+      act(() => { view.resize(588, 864) })
+      expect([document.activeElement, count().textContent]).toEqual([count(), '1'])
+      act(() => { view.resize(784, 864) })
+      expect([document.activeElement, count()]).toEqual([shown, null])
+
+      const matches = list.matches.bind(list)
+      let open = true
+      list.matches = ((selector: string) => selector === ':popover-open' ? open : matches(selector)) as typeof list.matches
+      act(() => { view.resize(392, 864) })
+      expect(rows().map(row => row.textContent)).toEqual(['Query 3', 'Query 4'])
+      rows()[0]!.focus()
+      // The next row takes over in a list that still has some.
+      act(() => { view.resize(588, 864) })
+      expect([document.activeElement, document.activeElement!.textContent]).toEqual([rows()[0], 'Query 4'])
+      open = false
+      act(() => { view.resize(784, 864) })
+      expect([document.activeElement, rows()]).toEqual([shown, []])
+
+      // A shelf's own "… N more" does the same.
+      act(() => { view.resize(392, 864); view.wheel(5, 100); flushFrames(); view.resize(196, 864) })
+      const more = view.list.querySelector<HTMLButtonElement>('.query-shelf-more')!
+      more.focus()
+      act(() => { view.resize(784, 864) })
+      expect([document.activeElement, view.list.querySelector('.query-shelf-more')]).toEqual([shown, null])
+      // Focus elsewhere is left alone.
+      act(() => { view.resize(392, 864) })
+      const outside = document.createElement('input')
+      document.body.append(outside)
+      outside.focus()
+      act(() => { view.resize(784, 864) })
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      HTMLElement.prototype.hidePopover = hidePopover
+      act(() => { root.unmount() })
+      host.remove()
+    }
+  })
+
+  it('gives a lone tab the count\'s place in a narrow group, and draws the strip\'s line to the group\'s edge', () => {
+    const count = (tabs: number, width: number) => {
+      const view = fixture(0, tabs)
+      Object.defineProperty(view.element, 'clientWidth', { value: width })
+      view.layout.refresh()
+      return view.header.style.getPropertyValue('--tab-count-width')
+    }
+    // One tab is never out of view, so its name gets the room; the place comes back evenly as the group widens.
+    expect([150, 240, 260, 280, 600].map(width => count(1, width))).toEqual(['0px', '0px', '20px', '40px', '40px'])
+    expect(count(2, 150)).toBe('40px')
+    const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(styles).toMatch(/\.tab-strip-more \{[^}]*width: var\(--tab-count-width, 40px\)/)
+    // Under the count and the group's buttons, which are not part of a shelf, at the bottom of a strip of any height, and as
+    // borders: forced colors drop a shadow or gradient. Before the tabs, or a line would cover the foot of a tab's bar and ring.
+    expect(styles).toMatch(/\.query-shelves-header::before \{[^}]*inset: 0; border-bottom: 1px solid var\(--varia-documentTabs-border\)/)
+    expect(styles).toMatch(/\.query-shelves-header\[data-shelf-line\]::before \{ top: var\(--tab-shelf-line\); border-top: 1px solid var\(--varia-documentTabs-border\)/)
+    expect(styles).not.toMatch(/\.query-shelves-header[^{]*::after/)
+    // A shelf stands among the tabs, over those before it, so it draws no line of its own.
+    expect(styles).not.toMatch(/\.query-shelf \{[^}]*border/)
+    expect(styles).not.toMatch(/\.query-shelves-header[^{]*\{[^}]*(box-shadow|gradient)/)
+  })
+
+  it('marks the tabs in the last row of each shelf, which stand on its line', () => {
+    const foot = (view: ReturnType<typeof fixture>) => view.tabs.filter(tab => view.nodes.get(tab.id)!.hasAttribute('data-shelf-foot')).map(tab => tab.id)
+    // Two columns; a taller shelf's last slot is its list of hidden tabs.
+    const view = fixture(3, 6, { pinned: 1, unpinned: 2 })
+    expect(foot(view)).toEqual(['p1', 'p2', 'p3', 'q3'])
+    view.editorGroups.setTabRows('g1', { pinned: 2, unpinned: 1 })
+    flushFrames()
+    expect(foot(view)).toEqual(['p3', 'q1', 'q2', 'q3', 'q4', 'q5', 'q6'])
+  })
+
+  it('keeps each hidden tab\'s marks in the list, and moves through the list with the arrow keys', async () => {
+    const view = fixture(0, 5, { pinned: 1, unpinned: 2 })
+    view.layout.dispose()
+    const doc = (index: number, extra: object = {}) => ({ id: `q${index}`, name: `Query ${index}.sql`, dirty: false, pinned: false, icon: 'query-tsql' as const, iconLabel: 'Query', tooltip: `Query ${index}.sql`, canPin: true, canRename: false, canPopOut: true, ...extra })
+    const store = new TestStore({ documents: [1, 2, 3, 4, 5].map(index => doc(index, index === 4 ? { dirty: true, readOnly: true, dialect: 'tsql' } : {})), activeId: 'q1' })
+    const adapter = {
+      workspace: 'sql' as const, overflowNoun: 'query', editorGroups: view.editorGroups, store, get: (id: string) => store.getSnapshot().documents.find(item => item.id === id),
+      useTabMarks: (id: string) => id === 'q4' ? { environment: 'Production', run: 'Executing' } : {}
+    }
+    const workbench = { editorGroups: view.editorGroups, documents: { get: () => undefined, subscribe: () => () => {} }, tabRename: view.tabRename, theme: view.theme, keybindings: view.keybindings, gestures: new GestureService('win32') } as unknown as Workbench
+    const host = document.createElement('div'), root = createRoot(host), hidePopover = HTMLElement.prototype.hidePopover
+    document.body.append(host)
+    HTMLElement.prototype.hidePopover = vi.fn()
+    try {
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(TabShelves, { group: view.group as unknown as DockviewGroupPanel, adapter }) })) })
+      const opener = view.list.querySelector<HTMLButtonElement>('[data-shelf-controls="unpinned"] .query-shelf-more')!
+      const list = view.list.querySelector<HTMLElement>('[data-shelf-controls="unpinned"] .query-shelf-overflow')!
+      const rows = () => [...list.querySelectorAll<HTMLButtonElement>('button')], row = (name: string) => rows().find(item => item.getAttribute('aria-label') === name)!
+      expect(rows().length).toBeGreaterThan(1)
+      expect(row('Query 4.sql').getAttribute('aria-description')).toBe('Query. Production environment. Read-only. Executing. Unsaved changes')
+      expect(['.tab-icon', '.tab-readonly', '.tab-running', '.environment-tag', '.dirty-dot'].map(mark => !!row('Query 4.sql').querySelector(mark))).toEqual([true, true, true, true, true])
+      expect(row('Query 5.sql').getAttribute('aria-description')).toBe('Query')
+      expect(row('Query 5.sql').querySelector('.tab-readonly, .tab-running, .environment-tag, .dirty-dot')).toBeNull()
+      // A mark that changes while the tab is out of view changes in the list too.
+      await act(async () => { store.set({ ...store.getSnapshot(), documents: store.getSnapshot().documents.map(item => item.id === 'q5' ? { ...item, dirty: true } : item) }); flushFrames() })
+      expect(row('Query 5.sql').querySelector('.dirty-dot')).not.toBeNull()
+
+      const matches = list.matches.bind(list)
+      let open = false
+      list.matches = ((selector: string) => selector === ':popover-open' ? open : matches(selector)) as typeof list.matches
+      Object.defineProperty(opener, 'popoverTargetElement', { configurable: true, get: () => list })
+      opener.addEventListener('click', () => { open = !open })
+      const press = (key: string, extra: KeyboardEventInit = {}) => { const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }); act(() => { document.activeElement!.dispatchEvent(event) }); return event.defaultPrevented }
+      const last = rows().length - 1, at = () => rows().indexOf(document.activeElement as HTMLButtonElement)
+      opener.focus()
+      expect([press('ArrowDown'), open, at()]).toEqual([true, true, 0])
+      const walk = (['ArrowDown', 'End', 'ArrowDown', 'ArrowUp', 'Home'] as const).map(key => { press(key); return at() })
+      expect(walk).toEqual([1, last, 0, last, 0])
+      expect(press('ArrowDown', { ctrlKey: true })).toBe(false)
+      // From the button of an open list, Up goes to its last tab without closing it.
+      opener.focus()
+      expect([press('ArrowUp'), open, at()]).toEqual([true, true, last])
+    } finally {
+      HTMLElement.prototype.hidePopover = hidePopover
       act(() => { root.unmount() })
       host.remove()
     }

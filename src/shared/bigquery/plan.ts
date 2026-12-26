@@ -2,6 +2,7 @@
 // bounds, schemas, badge detectors (Skew, Shuffle Spill, Wait Contention), and pure stage/timeline formatting helpers.
 // C# holds the same bounds in BigQueryJobPlanLimits (backend/Varia.Backend/BigQuery/BigQueryJobPlan.cs). No React here.
 import { z } from 'zod'
+import { formatBytes } from './cost'
 import { jobIdSchema, jobLocationSchema, jobProjectSchema } from './jobs'
 import { jobHistoryLimits, jobHistoryStates } from './history-catalog'
 
@@ -172,7 +173,7 @@ export function stageBadges(stage: BigQueryPlanStage): BigQueryStageBadge[] {
     badges.push({ kind: 'skew', label, detail: `${skew.phase} max/avg ratio is ${skew.factor.toFixed(1)}× (> ${bigQueryPlanLimits.skewRatioThreshold}×).` })
   }
   if ((stage.shuffleOutputBytesSpilled ?? 0) > 0) {
-    badges.push({ kind: 'spill', label: 'Shuffle Spill', detail: `Spilled ${stage.shuffleOutputBytesSpilled!.toLocaleString('en-US')} bytes of shuffle output to disk.` })
+    badges.push({ kind: 'spill', label: 'Shuffle Spill', detail: `Spilled ${formatBytes(stage.shuffleOutputBytesSpilled!)} of shuffle output to disk.` })
   }
   const waitAvg = stage.waitRatioAvg ?? 0
   const waitMax = stage.waitRatioMax ?? 0

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SsisScriptKind } from '../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { isBackdropPress } from '../kit/backdrop'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
@@ -139,6 +140,7 @@ export default function PromoteSharedScriptModal({
         setSubmitError(formatPromoteError(result.error, trimmedName, result.code))
         setBusy(false)
         nameInputRef.current?.focus()
+        nameInputRef.current?.select()
         return
       }
       onClose()
@@ -148,13 +150,14 @@ export default function PromoteSharedScriptModal({
       setSubmitError(formatPromoteError(err, trimmedName))
       setBusy(false)
       nameInputRef.current?.focus()
+      nameInputRef.current?.select()
     }
   }
 
   return <div
     className="modal-backdrop ssis-editor-backdrop"
     onMouseDown={event => {
-      if (event.target === event.currentTarget) close()
+      if (isBackdropPress(event)) close()
     }}
   >
     <form
@@ -202,7 +205,8 @@ export default function PromoteSharedScriptModal({
                 type="text"
                 className="ui-field ssis-ed-mono"
                 aria-label="Shared Script Name"
-                disabled={busy}
+                // Read-only, not disabled: a disabled field drops the focus, and a failed try must land back in it.
+                readOnly={busy}
                 maxLength={64}
                 placeholder="NormalizePayload"
                 value={sharedName}
@@ -288,12 +292,12 @@ export default function PromoteSharedScriptModal({
 
       <div className="ssis-ed-footer">
         <div className="ssis-ed-spacer" />
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
-          Cancel
-        </button>
         <button type="submit" className="ui-button primary" disabled={busy || !!validationError}>
           <Icon name={busy ? 'loading' : 'link-external'} />
           <span>{busy ? 'Promoting…' : 'Promote & Link Script'}</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+          Cancel
         </button>
       </div>
     </form>

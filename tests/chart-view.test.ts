@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { liveUnits, type LiveProbeId } from '../src/shared/live/catalog'
+import { liveUnits, type LiveProbeId, type LiveUnit } from '../src/shared/live/catalog'
 import { chartSeriesColors } from '../src/shared/theme/charts'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { chartLabel, formatAgo, formatChartValue, formatClock, formatSpan, niceCeiling } from '../src/renderer/src/live/chart-format'
-import { ChartLink, ChartView, chartColor, chartColumnsWiden, chartLimits, chartTable, forcedColorsDashes, probeCurrent, type ChartSeries, type ChartViewOptions } from '../src/renderer/src/live/ChartView'
+import { axisLabels, chartLabel, formatAgo, formatChartValue, formatClock, formatSpan, niceCeiling, scaleCeiling } from '../src/renderer/src/live/chart-format'
+import { columnsWiden } from '../src/renderer/src/grid/measure'
+import { ChartLink, ChartView, chartColor, chartLimits, chartTable, forcedColorsDashes, probeCurrent, type ChartBarPattern, type ChartSeries, type ChartViewOptions } from '../src/renderer/src/live/ChartView'
 import type { LiveSnapshot, PageVisibility } from '../src/renderer/src/live/LiveService'
 import { MetricRing, ringGap } from '../src/renderer/src/live/ring'
 import { FakeCanvas, FakeChartEnvironment, fakeOwner, type FakeElement } from './fixtures/fake-canvas'
@@ -49,8 +50,27 @@ describe('chart text', () => {
     for (const unit of liveUnits) expect(formatChartValue(1, unit)).toMatch(/^1( |\/|$)/)
     expect(formatChartValue(Number.NaN, 'count')).toBe('no value')
   })
-  it('rounds scale tops up to 1, 2, 2.5 or 5 times a power of ten', () => {
-    expect([0, -3, Number.NaN, 0.3, 1, 1.01, 2.2, 4, 7, 10, 2840, 3100].map(niceCeiling)).toEqual([1, 1, 1, 0.5, 1, 2, 2.5, 5, 10, 10, 5000, 5000])
+  it('rounds scale tops up to a number that halves cleanly', () => {
+    expect([0, -3, Number.NaN, 0.3, 0.57, 1, 1.01, 2.2, 4, 7, 9, 10, 2840, 4100].map(niceCeiling)).toEqual([1, 1, 1, 0.4, 0.6, 1, 2, 4, 4, 8, 10, 10, 4000, 6000])
+  })
+  it('labels an axis in one unit, each value exact and unlike the others', () => {
+    const axis = (value: number, unit: LiveUnit) => axisLabels(0, scaleCeiling(value, unit), unit)
+    expect(axis(2.3, 'count')).toEqual(['4', '2', '0'])
+    expect(axis(0.01, 'count')).toEqual(['0.01', '0.005', '0'])
+    expect(axis(4.7 * 1048576, 'bytesPerSecond')).toEqual(['6 MB/s', '3 MB/s', '0 MB/s'])
+    expect(axis(900, 'bytesPerSecond')).toEqual(['1,000 B/s', '500 B/s', '0 B/s'])
+    expect(axis(1010 * 1024, 'bytesPerSecond')).toEqual(['1 MB/s', '0.5 MB/s', '0 MB/s'])
+    // Tops a caller sets need not halve cleanly.
+    expect(axisLabels(0, 2.5, 'count')).toEqual(['2.5', '1.25', '0'])
+    expect(axisLabels(0, 15, 'seconds')).toEqual(['15 s', '7.5 s', '0 s'])
+    for (const unit of liveUnits) for (let value = 0.0001; value < 1e13; value *= 1.7) {
+      const top = scaleCeiling(value, unit), labels = axisLabels(0, top, unit)
+      expect(top, `${value} ${unit}`).toBeGreaterThanOrEqual(value * (1 - 1e-9))
+      expect(new Set(labels).size, labels.join(' / ')).toBe(3)
+      expect(new Set(labels.map(label => label.replace(/^[\d.,]+/, ''))).size, labels.join(' / ')).toBe(1)
+      const [high, half] = labels.map(label => Number(label.replaceAll(',', '').match(/^[\d.]+/)![0]))
+      expect(half * 2, labels.join(' / ')).toBeCloseTo(high, 9)
+    }
   })
   it('says when a sample was', () => {
     expect([0, 400, 45_000, 250_000, 3_725_000].map(formatAgo)).toEqual(['now', 'now', '0:45 ago', '4:10 ago', '1:02:05 ago'])
@@ -257,7 +277,7 @@ describe('ChartView', () => {
     for (const color of ['charts.blue', 'charts.orange', 'charts.green'] as const) expect(seriesStrokes(canvas, dark[color]).filter(stroke => stroke.vertices > 0)).toEqual([])
     expect(seriesStrokes(canvas, dark['charts.yellow'])).toHaveLength(1)
     // The scale follows only the series the ring has.
-    expect(canvas.context.texts[0].text).toBe('250')
+    expect(canvas.context.texts[0].text).toBe('400')
     view.key({ key: 'ArrowLeft', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false })
     env.flush()
     expect((root.children.find(child => (child as FakeElement).attributes?.get('role') === 'status') as FakeElement).text).toBe('now · Past no value · Before no value · Half no value · B 204')
@@ -304,6 +324,9 @@ describe('ChartView', () => {
     expect(probeCurrent(snapshot('limited', 500), probe, start)).toBe(true)
     expect(probeCurrent(snapshot('stale', 500), probe, start)).toBe(false)
     expect(probeCurrent(snapshot('fresh', undefined), probe, start)).toBe(false)
+    // The interval was shortened since: until the next sample the limit is the one the Stale chip uses.
+    const shortened = snapshot('fresh', 2500), late = (lateAfterMs: number) => ({ ...shortened, probes: { [probe]: { ...shortened.probes[probe]!, lateAfterMs } } }) as LiveSnapshot
+    expect([probeCurrent(late(3000), probe, start), probeCurrent(late(2400), probe, start)]).toEqual([true, false])
   })
   it('puts a stacked crosshair\'s dots on the bands drawn in its column', () => {
     // 3,600 samples over a 100 px plot: 38 a column. A alternates 0 and 100, so its band sits at the column's mean, far
@@ -461,31 +484,34 @@ describe('ChartView', () => {
     const series: ChartSeries[] = [{ index: 1, label: 'Rate', color: 'charts.blue' }]
     const table = (value: string) => chartTable(series, [{ time: 'now', values: [value], gapBefore: false }])
     // The first table sets the lengths; it is what the grid sized its columns from.
-    const first = chartColumnsWiden([], table('0/s'))
+    const first = columnsWiden([], table('0/s'))
     expect(first).toEqual({ widest: [4, 4], grew: false })
-    expect(chartColumnsWiden(first.widest, table('9/s')).grew).toBe(false)
-    const wider = chartColumnsWiden(first.widest, table('12,345/s'))
+    expect(columnsWiden(first.widest, table('9/s')).grew).toBe(false)
+    const wider = columnsWiden(first.widest, table('12,345/s'))
     expect(wider).toEqual({ widest: [4, 8], grew: true })
     // A shorter value later keeps the widest, and asks for nothing.
-    expect(chartColumnsWiden(wider.widest, table('1/s'))).toEqual({ widest: [4, 8], grew: false })
+    expect(columnsWiden(wider.widest, table('1/s'))).toEqual({ widest: [4, 8], grew: false })
     // A re-fit sizes every column from the table it happens on, narrowing one whose long value has gone: from then on that
     // column outgrows its width at its new length, not at its longest ever.
     const row = (time: string, value: string) => chartTable(series, [{ time, values: [value], gapBefore: time.startsWith('0:40') }])
-    const gap = chartColumnsWiden([], row('0:40 ago', '0/s'))
+    const gap = columnsWiden([], row('0:40 ago', '0/s'))
     expect(gap.widest).toEqual([22, 4])
-    const refit = chartColumnsWiden(gap.widest, row('now', '12,345/s'))
+    const refit = columnsWiden(gap.widest, row('now', '12,345/s'))
     expect(refit).toEqual({ widest: [4, 8], grew: true })
-    expect(chartColumnsWiden(refit.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
+    expect(columnsWiden(refit.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
     // While a measure is pending the grid sizes from the latest table: the lengths are that table's, not the wider one before.
-    const pending = chartColumnsWiden(gap.widest, row('now', '0/s'), false)
+    const pending = columnsWiden(gap.widest, row('now', '0/s'), false)
     expect(pending).toEqual({ widest: [4, 4], grew: false })
-    expect(chartColumnsWiden(pending.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
+    expect(columnsWiden(pending.widest, chartTable(series, [{ time: 'now', values: ['1/s'], gapBefore: true }])).grew).toBe(true)
+    // A column that is not drawn (a row's tone) has no width to outgrow.
+    const toned = (tone: string | null) => ({ columns: [{ name: 'Source' }, { name: 'Tone', role: 'tone' as const }], rows: [['Load', tone]] })
+    expect(columnsWiden(columnsWiden([], toned(null)).widest, toned('warning')).grew).toBe(false)
   })
   it('labels expanded charts with values and times', () => {
     const ring = ringOf(30, 1, index => index)
     const live = chart({ ringValue: ring, labels: 'axes', scale: { unit: 'count' }, window: { spanMs: 900_000, end: 'live' } })
     live.env.flush()
-    expect(live.canvas.context.texts.map(text => text.text)).toEqual(['50', '25', '0', '15 min ago', 'now'])
+    expect(live.canvas.context.texts.map(text => text.text)).toEqual(['40', '20', '0', '15 min ago', 'now'])
     const fixed = chart({ ringValue: ring, labels: 'axes', scale: { unit: 'count' }, window: { spanMs: 20_000, end: start } })
     fixed.env.flush()
     expect(fixed.canvas.context.texts.slice(3).map(text => text.text)).toEqual([formatClock(start - 20_000), formatClock(start)])
@@ -533,7 +559,7 @@ describe('ChartView', () => {
     const series: ChartSeries[] = [{ index: 0, label: 'Read', color: 'charts.blue' }, { index: 1, label: 'Write', color: 'charts.orange' }]
     const { canvas, env } = chart({ ringValue: ring, series, scale: { unit: 'count' }, window: { spanMs: 600_000, end: 'live' } })
     env.flush()
-    expect(canvas.context.texts.map(text => text.text)).toEqual(['500'])
+    expect(canvas.context.texts.map(text => text.text)).toEqual(['400'])
     const ys = seriesStrokes(canvas, dark['charts.blue'])[0].points.map(([, y]) => y)
     expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(40)
   })
@@ -647,10 +673,14 @@ describe('ChartView', () => {
     const ring = ringOf(61, 1, index => index)
     const { canvas, env, root } = chart({ ringValue: ring, width: 400, labels: 'axes' })
     env.flush()
-    // "100 %" is the widest label: 30 px in the fake context, so the plot runs from 36 px to 395 px.
-    canvas.listeners.get('pointermove')!({ clientX: 36 + (395 - 36) / 2 })
+    // "100 %" is the widest label: 30 px in the fake context, so the plot runs from 40 px to 395 px.
+    canvas.listeners.get('pointermove')!({ clientX: 40 + (395 - 40) / 2 })
     env.flush()
     expect((root.children[0] as FakeElement).text).toBe(tipText('0:30 ago · 30 %'))
+    // The widest label starts inside the canvas, or its first digit is cut.
+    const drawn = canvas.context.texts.filter(text => text.align === 'right')
+    expect(drawn.length).toBeGreaterThanOrEqual(3)
+    expect(Math.min(...drawn.map(text => text.x - canvas.context.measureText(text.text).width))).toBeGreaterThanOrEqual(4)
   })
   it('places the tooltip inside the plot, beside the crosshair on the side with room', () => {
     const ring = ringOf(61, 1, index => index)
@@ -668,6 +698,22 @@ describe('ChartView', () => {
     env.flush()
     expect(Number.parseFloat(tip.style.left) + tip.offsetWidth).toBeLessThan(crosshairX())
     expect(Number.parseFloat(tip.style.left)).toBeGreaterThanOrEqual(1)
+  })
+  it('puts the tooltip over the plot, or under it, where that shows, so it covers no point being read', () => {
+    const { canvas, env, root } = chart({ ringValue: ringOf(61, 1, index => index), width: 400 })
+    env.flush()
+    const tip = root.children[0] as FakeElement
+    const top = (around: { over: number; under: number }) => {
+      env.around = around
+      canvas.listeners.get('pointermove')!({ clientX: 100 + around.over + around.under })
+      env.flush()
+      return Number.parseFloat(tip.style.top)
+    }
+    // The plot starts at 15 px, and the tooltip is 18 px tall.
+    expect(top({ over: 40, under: 40 }) + tip.offsetHeight).toBeLessThanOrEqual(15)
+    expect(top({ over: 0, under: 40 })).toBeGreaterThan(canvas.clientHeight - 20)
+    // Cut off on both sides, it stays inside.
+    expect(top({ over: 0, under: 0 })).toBe(17)
   })
   it('keeps a tooltip wider than a narrow plot inside the plot, on both sides', () => {
     // The fake tooltip is 80 px wide; this plot runs from 1 px to 55 px.
@@ -835,6 +881,8 @@ describe('ChartView', () => {
     // Status red for failed bar + blue for succeeded bars both came strictly from theme colors
     expect(canvas.context.styles).toContain(dark['charts.red'])
     expect(canvas.context.styles).toContain(dark['charts.blue'])
+    // The usual range is a tint of the succeeded color, whatever the bars' own.
+    expect(canvas.context.fills.filter(fill => fill.alpha === 0.16).map(fill => fill.style)).toEqual([dark['charts.succeeded']])
     // Identical revision/selection/active skips redraws
     view.setBars({ ...barsConfig })
     env.flush()
@@ -855,6 +903,78 @@ describe('ChartView', () => {
     expect(canvas.getAttribute('aria-roledescription')).toBe('chart')
     expect(canvas.getAttribute('aria-describedby')).toBe(view.keysId)
     view.dispose()
+  })
+  it('caps the width of a few bars, each in the middle of its slot with its label under it, and names the median beside the plot', () => {
+    const drawn = (count: number, width: number) => {
+      const ring = new MetricRing(count, 1)
+      for (let i = 0; i < count; i++) ring.push(i, [30], 0)
+      const { view, canvas, env } = chart({
+        ringValue: ring, width, height: 104, variant: 'bars', labels: 'axes',
+        series: [{ index: 0, label: 'Duration', color: 'charts.blue' }], scale: { unit: 'seconds', min: 0, max: 60 }, window: { spanMs: Math.max(1, count - 1), end: count - 1 },
+        bars: { colorAt: () => 'charts.blue', median: 30, medianLabel: 'median 00:00:30', xLabels: [{ index: 0, text: 'Nov 1' }, { index: count - 1, text: 'Nov 20' }], revision: 'few' }
+      })
+      env.flush()
+      const bars = canvas.context.fills.filter(fill => fill.style === dark['charts.blue']).map(fill => ({ x: fill.x!, width: fill.width! }))
+      const text = (words: string) => canvas.context.texts.find(item => item.text === words)
+      const centers = [0, count - 1].map(index => view.barCenter(index)!.x)
+      view.dispose()
+      return { bars, centers, median: text('median 00:00:30'), labels: [text('Nov 1')!.x, text('Nov 20')!.x] }
+    }
+    const few = drawn(2, 1000)
+    expect(few.bars.map(bar => bar.width)).toEqual([40, 40])
+    few.bars.forEach((bar, index) => expect(bar.x + bar.width / 2).toBeCloseTo(few.centers[index]!, 6))
+    expect(few.labels).toEqual(few.centers)
+    // The labels of narrow bars at the ends are wider than their bars: they stay inside the plot rather than run past it.
+    const many = drawn(60, 1000), [first, end] = many.centers as [number, number], halfSlot = (end - first) / 59 / 2
+    expect(halfSlot).toBeLessThan(15)
+    expect(many.labels[0]).toBeCloseTo(first - halfSlot + 'Nov 1'.length * 3, 6)
+    expect(many.labels[1]).toBeCloseTo(end + halfSlot - 'Nov 20'.length * 3, 6)
+    // Past the last bar, however many there are.
+    for (const shown of [few, many]) {
+      const last = shown.bars.at(-1)!
+      expect(shown.median!.x).toBeGreaterThan(last.x + last.width)
+      expect(shown.median!.x + 'median 00:00:30'.length * 6).toBeLessThanOrEqual(1000)
+    }
+    // Too narrow for both, the bars have the room; the line stays.
+    expect(drawn(2, 160).median).toBeUndefined()
+  })
+  it('draws a hollow bar as an outline, and as a broken column where the bars are too narrow for one', () => {
+    const drawn = (count: number) => {
+      const ring = new MetricRing(count, 1)
+      for (let i = 0; i < count; i++) ring.push(i, [30], 0)
+      const { view, canvas, env } = chart({
+        ringValue: ring, width: 300, height: 104, variant: 'bars', labels: 'axes',
+        series: [{ index: 0, label: 'Duration', color: 'charts.blue' }], scale: { unit: 'seconds', min: 0, max: 60 }, window: { spanMs: count - 1, end: count - 1 },
+        bars: { colorAt: () => 'charts.gray', hollowAt: () => true, revision: 'hollow' }
+      })
+      env.flush()
+      const filled = canvas.context.fills.filter(fill => fill.style === dark['charts.gray']).length
+      const dashes = new Set(canvas.context.strokes.filter(stroke => stroke.style === dark['charts.gray']).map(stroke => stroke.dash.join()))
+      view.dispose()
+      return { filled, dashes: [...dashes] }
+    }
+    // The last count shares pixel columns between bars.
+    expect([10, 200, 1000].map(drawn)).toEqual([{ filled: 0, dashes: [''] }, { filled: 0, dashes: ['2,2'] }, { filled: 0, dashes: ['2,2'] }])
+  })
+  it('gives each bar pattern a drawing of its own under forced colors', () => {
+    const drawing = (pattern: ChartBarPattern) => {
+      const ring = new MetricRing(1, 1)
+      ring.push(0, [30], 0)
+      const { view, canvas, env } = chart({
+        ringValue: ring, width: 60, height: 104, variant: 'bars', labels: 'none',
+        series: [{ index: 0, label: 'Duration', color: 'charts.blue' }], scale: { unit: 'seconds', min: 0, max: 60 }, window: { spanMs: 1, end: 0 },
+        bars: { colorAt: () => 'charts.blue', patternAt: () => pattern, revision: pattern }
+      })
+      env.forced = true
+      env.forcedListener?.()
+      env.flush()
+      const text = env.palette.text
+      const drawn = JSON.stringify([canvas.context.fills.filter(fill => fill.style === text).length, canvas.context.strokes.filter(stroke => stroke.style === text)])
+      view.dispose()
+      return drawn
+    }
+    const patterns: ChartBarPattern[] = ['solid', 'hatched', 'lined', 'dotted', 'hollow', 'dashed']
+    expect(new Set(patterns.map(drawing)).size).toBe(patterns.length)
   })
   it('M5: differentiates bar outcomes by pattern and draws surface backdrop halos under forced colors', () => {
     const ring = new MetricRing(3, 1)

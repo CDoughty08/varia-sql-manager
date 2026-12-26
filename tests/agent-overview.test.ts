@@ -12,11 +12,13 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { liveProbes, liveSources } from '../src/shared/live/catalog'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import AgentOverview from '../src/renderer/src/agent/AgentOverview'
-import { factsOfRows } from '../src/renderer/src/agent/AgentOverviewService'
+import { agentOverviewText, factsOfRows } from '../src/renderer/src/agent/AgentOverviewService'
+import { documentToastKey } from '../src/renderer/src/agent/document-feedback'
+import { autoHides } from '../src/renderer/src/core/notifications'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { agentOverviewFixText, createAgentOverviewFixes } from '../src/renderer/src/agent/agent-overview-fixes'
 import { jobSections } from '../src/renderer/src/agent/JobDocumentService'
@@ -83,7 +85,7 @@ describe("the Agent overview's checks", () => {
   it('flags a stopped Agent, offering Start only to sysadmin on Windows and never for a Disabled service', () => {
     expect(serviceCheck(facts())).toBeUndefined()
     const stopped = serviceCheck(facts({ serviceState: 1, agentXps: 0 }))!
-    expect(stopped).toMatchObject({ id: 'service', severity: 'error', title: 'SQL Server Agent is not running', fix: { action: { kind: 'startAgent' } } })
+    expect(stopped).toMatchObject({ id: 'service', severity: 'error', title: 'SQL Server Agent is not running', detail: 'SQL Server Agent is not running, so no job starts on schedule.', fix: { action: { kind: 'startAgent' } } })
     expect(serviceCheck(facts({ serviceState: 1, agentXps: 0, startupType: 4 }))!.fix).toBeUndefined()
     expect(serviceCheck(facts({ serviceState: 1, agentXps: 0, sysadmin: false }))!.fix).toBeUndefined()
     expect(serviceCheck(facts({ serviceState: 1, agentXps: 0, platform: 'linux' }))!.fix).toBeUndefined()
@@ -127,7 +129,7 @@ describe("the Agent overview's checks", () => {
     const check = notifyCheck(facts({
       jobs: [job('Index maintenance', { notifyEmail: 0 }), job('Purge', { notifyEmail: 1, notifyPage: 1 }), job('Paged', { notifyEmail: 0, notifyPage: 3 }), job('Off', { enabled: false, notifyEmail: 0 })]
     }))
-    expect(check).toMatchObject({ severity: 'warning', title: '2 jobs notify no one when they fail', detail: 'Index maintenance and Purge.', fix: { label: 'Set notifications…', action: { kind: 'notifications', job: 'Index maintenance' } } })
+    expect(check).toMatchObject({ severity: 'warning', title: '2 jobs notify no one when they fail', detail: 'Index maintenance and Purge.', fix: { label: 'Set Notifications…', action: { kind: 'notifications', job: 'Index maintenance' } } })
     expect(notifyCheck(facts({ jobs: [job('One', { notifyEmail: 0 })] })).title).toBe('1 job notifies no one when it fails')
     expect(notifyCheck(facts()).severity).toBe('ok')
   })
@@ -136,7 +138,7 @@ describe("the Agent overview's checks", () => {
     // 100 rows per job, a job writing 2 rows a run every 15 minutes: its 100 rows cover about 12 hours.
     const busy = job('Log backup – Sales', { historyRows: 100, historyRuns: 50, historyOldest: '2026-11-23T00:00:00' })
     const check = historyCheck(facts({ jobs: [busy, job('Nightly')] }))
-    expect(check).toMatchObject({ severity: 'warning', title: 'History keeps only about 12 hours for Log backup – Sales', fix: { label: 'History settings…', action: { kind: 'agentProperties' } } })
+    expect(check).toMatchObject({ severity: 'warning', title: 'History keeps only about 12 hours for Log backup – Sales', fix: { label: 'History Settings…', action: { kind: 'agentProperties' } } })
     expect(check.detail).toBe('History is capped at 1,000 rows, 100 per job. Log backup – Sales writes about 2 rows a run, so its history covers about 12 hours.')
     // Under the per-job cap and the total cap, a short history is just a young job.
     expect(historyShortfalls(facts({ jobs: [job('New', { historyRows: 4, historyRuns: 2, historyOldest: '2026-11-23T10:00:00' })] }))).toEqual([])
@@ -156,7 +158,7 @@ describe("the Agent overview's checks", () => {
   it('lists the missing recommended alerts, offers Add recommended alerts only to sysadmin, and is not checked off Windows', () => {
     const present = facts().alerts.filter(alert => [17, 24].includes(alert.severity) || alert.messageId === 823)
     const check = alertsCheck(facts({ alerts: present }))
-    expect(check).toMatchObject({ severity: 'warning', title: 'Recommended alerts are missing', fix: { label: 'Add recommended alerts…', action: { kind: 'recommendedAlerts' } } })
+    expect(check).toMatchObject({ severity: 'warning', title: 'Recommended alerts are missing', fix: { label: 'Add Recommended Alerts…', action: { kind: 'recommendedAlerts' } } })
     expect(check.detail).toBe('Missing: severity 019, 020, 021, 022, 023 and 025, and errors 824 and 825. Severity 017 and 024, and error 823 exist.')
     // An alert on the same severity under another name counts, as Add recommended alerts' own dialog counts it.
     expect(alertsCheck(facts({ alerts: [...facts().alerts.slice(1), { name: 'Sev 17 renamed', enabled: true, messageId: 0, severity: 17, notifies: false }] })).severity).toBe('ok')
@@ -304,6 +306,30 @@ describe('the Agent overview document', () => {
     expect(fixture.api.describeObject).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps saying why a fix or a link failed until one works, the server is back or the document closes', async () => {
+    const { agentOverview, overviewFixes, connections, notifications, documents } = overview()
+    const id = agentOverview.open('c1')
+    const toast = () => notifications.getSnapshot().visible.find(item => item.key === documentToastKey(id))
+    vi.mocked(overviewFixes.startAgent).mockRejectedValueOnce(new Error(agentOverviewFixText.cannotStart))
+    await agentOverview.fix(id, { kind: 'startAgent' } as never)
+    expect(toast()).toMatchObject({ severity: 'error', message: expect.stringContaining(agentOverviewFixText.cannotStart) })
+    expect(autoHides(toast()!)).toBe(false)
+    agentOverview.openTile(id, 'failed')
+    expect(toast()).toBeUndefined()
+    connections.markLostBefore(2)
+    agentOverview.properties(id)
+    expect(toast()).toMatchObject({ severity: 'error', message: expect.stringContaining(agentOverviewText.notConnected) })
+    expect(autoHides(toast()!)).toBe(false)
+    connections.add(connectionInfo('c1', 2), connectionOptions)
+    expect(agentOverview.isLive(id)).toBe(true)
+    expect(toast()).toBeUndefined()
+    vi.mocked(overviewFixes.startAgent).mockRejectedValueOnce(new Error(agentOverviewFixText.cannotStart))
+    await agentOverview.fix(id, { kind: 'startAgent' } as never)
+    expect(toast()).toBeDefined()
+    await documents.close(id)
+    expect(toast()).toBeUndefined()
+  })
+
   it('opens one document per connection from its command, reads each sample into checks and runs a fix through its owner', async () => {
     const fixture = overview()
     expect(commandDescriptor('agent.overview').menus?.[0]).toMatchObject({ menu: 'explorer.context', group: '1_monitor' })
@@ -332,7 +358,7 @@ describe('the Agent overview document', () => {
     expect(fixture.overviewFixes.openJob).toHaveBeenCalledWith('c1', 'Purge', 'notifications')
     fixture.overviewFixes.agentProperties.mockImplementationOnce(() => { throw new Error('Expand the server in Object Explorer until its SQL Server Agent node shows, then try again.') })
     await fixture.agentOverview.fix(id, { kind: 'agentProperties' })
-    expect(fixture.agentOverview.get(id)!.notice).toMatch(/^Expand the server/)
+    expect(documentToast(fixture.notifications, id)).toMatch(/^Agent Overview - c1\.example: Expand the server/)
     // Check again asks for a sample now.
     const before = handle.refreshes
     await fixture.commands.execute('agent.refreshOverview', { tabId: id }, 'toolbar')
@@ -349,6 +375,20 @@ describe("the Agent overview's fixes", () => {
     const explorer = { agentNodeOf: (connectionId: string) => node && connectionId === 'c1' ? { id: 'agent-node', kind: 'agent', connectionId } as never : fixture.explorer.agentNodeOf(connectionId) }
     return { fixture, fixes: createAgentOverviewFixes({ ...fixture, explorer, commands: commands ?? (() => fixture.commands) }) }
   }
+
+  it('gives the focus to every document it opens', async () => {
+    const { fixture, fixes: run } = fixes()
+    const focused: (string | undefined)[] = []
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    run.failedJobs('c1')
+    run.jobsView!('c1', 'running')
+    run.alerts!('c1')
+    await run.changeOwner('c1', [{ id: 'J1', name: 'Nightly', owner: 'old' }])
+    run.openJob('c1', 'Nightly', 'notifications')
+    run.recommendedAlerts('c1')
+    run.schedules('c1')
+    expect(focused).toEqual(['agentJobActivity', 'agentJobActivity', 'agentOperators', 'agentJobActivity', 'agentJob', 'agentOperators', 'agentSchedules'])
+  })
 
   it('opens Job Activity Monitor on All, Running, Failed, and Operators and Notifications for Alerts', async () => {
     const { fixture, fixes: run } = fixes()
@@ -448,6 +488,10 @@ describe('AgentOverview UI (AP-3)', () => {
       } as never)
       await settled()
     })
+
+    // Opened before its first read, it takes the focus once there is something to act on.
+    expect(host.querySelector('.ov-check button:not(:disabled), .agent-overview-tile:not(:disabled)')).not.toBeNull()
+    expect(document.activeElement?.matches('.ov-check button, .agent-overview-tile')).toBe(true)
 
     // No legacy .agent-overview-head; StatusPill + Properties hoisted into DocumentHeader; FactLine rendered.
     expect(host.querySelector('.agent-overview-head')).toBeNull()

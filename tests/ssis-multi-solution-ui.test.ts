@@ -247,6 +247,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
 
     let currentWorkspaces: readonly SsisWorkspaceSnapshot[] = [solA, solB]
     let currentActiveId: string | null = 'sln-a'
+    let executions: Record<string, { status: string; events?: readonly string[] }> = {}
     const listeners = new Set<() => void>()
     const closedListeners = new Set<(ev: SsisSolutionClosedEvent) => void>()
     const setActiveSolution = vi.fn((id: string) => { currentActiveId = id })
@@ -256,7 +257,8 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
         workspace: currentWorkspaces.find(w => w.solutionId === currentActiveId) ?? currentWorkspaces[0]!,
         workspaces: currentWorkspaces,
         activeSolutionId: currentActiveId,
-        dirtyDocuments: []
+        dirtyDocuments: [],
+        executionsByPackage: executions
       }),
       subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } },
       onSolutionClosed: (cb: (ev: SsisSolutionClosedEvent) => void) => { closedListeners.add(cb); return { dispose: () => { closedListeners.delete(cb) } } },
@@ -304,6 +306,19 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     expect(notified).toHaveBeenCalledTimes(1)
     expect(adapter.get(docB.id)?.accentColor).toBe('#10b981')
     expect(adapter.get(docB.id)?.subtitle).toBe('Staging QA · StagingETL')
+
+    // A run marks its own tab while it starts, runs or is paused; its log events do not redraw the tabs.
+    const run = (status: string, events: readonly string[] = []) => { executions = { 'pkg-b': { status, events } }; for (const cb of listeners) cb() }
+    const busy = () => adapter.store.getSnapshot().documents.map(item => !!item.busy && item.id)
+    notified.mockClear()
+    run('starting')
+    expect(busy().filter(Boolean)).toEqual([docB.id])
+    run('running', ['one']); run('running', ['one', 'two']); run('paused')
+    expect(busy().filter(Boolean)).toEqual([docB.id])
+    expect(notified).toHaveBeenCalledTimes(1)
+    run('succeeded')
+    expect(busy().filter(Boolean)).toEqual([])
+    expect(notified).toHaveBeenCalledTimes(2)
 
     // Closing Solution A closes ONLY Solution A's tabs; Solution B's tabs stay open!
     currentWorkspaces = [currentWorkspaces[1]!]
@@ -367,7 +382,8 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
         workspace: currentWorkspaces[0]!,
         workspaces: currentWorkspaces,
         activeSolutionId: currentWorkspaces[0]!.solutionId ?? null,
-        dirtyDocuments: []
+        dirtyDocuments: [],
+        executionsByPackage: {}
       }),
       subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } },
       onSolutionClosed: (cb: (ev: SsisSolutionClosedEvent) => void) => { closedListeners.add(cb); return { dispose: () => { closedListeners.delete(cb) } } },
@@ -411,7 +427,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       root.render(createElement(WorkbenchProvider, {
         workbench: makeMockWorkbench('dark'),
         children: createElement(SolutionExplorerPane, {
-          platform: 'win32',
           workspace: solA,
           workspaces: [solA, solB],
           activeSolutionId: 'sln-a',
@@ -421,7 +436,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
           filter: '',
           selectedNodeKey: null,
           busy: false,
-          error: '',
           onFilterChange: vi.fn(),
           onSelectNode: vi.fn(),
           onOpenSolution: vi.fn(),
@@ -434,7 +448,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
           onUnlockProject: vi.fn(),
           onTrustWorkspace: vi.fn(),
           onManageVault: vi.fn(),
-          onDismissError: vi.fn(),
           onDeleteBlueprint,
           onCheckBlueprintUpdates
         })
@@ -474,7 +487,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       root.render(createElement(WorkbenchProvider, {
         workbench: makeMockWorkbench('dark'),
         children: createElement(SolutionExplorerPane, {
-          platform: 'win32',
           workspace: prodOpen,
           workspaces: [prodOpen],
           activeSolutionId: 'sln-prod',
@@ -483,7 +495,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
           filter: '',
           selectedNodeKey: null,
           busy: false,
-          error: '',
           onFilterChange: vi.fn(),
           onSelectNode: vi.fn(),
           onOpenSolution: vi.fn(),
@@ -498,8 +509,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
           onUnloadProject: vi.fn(),
           onUnlockProject: vi.fn(),
           onTrustWorkspace: vi.fn(),
-          onManageVault: vi.fn(),
-          onDismissError: vi.fn()
+          onManageVault: vi.fn()
         })
       }))
     })
@@ -544,7 +554,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     const onCloseSolution = vi.fn()
 
     const props: SolutionExplorerProps = {
-      platform: 'win32',
       workspace: solA,
       workspaces: [solA, solB],
       activeSolutionId: 'sln-a',
@@ -553,7 +562,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       filter: '',
       selectedNodeKey: null,
       busy: false,
-      error: '',
       onFilterChange: vi.fn(),
       onSelectNode: vi.fn(),
       onOpenSolution: vi.fn(),
@@ -569,7 +577,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       onUnlockProject: vi.fn(),
       onTrustWorkspace: vi.fn(),
       onManageVault: vi.fn(),
-      onDismissError: vi.fn(),
       onOpenPackage: vi.fn(),
       onOpenScript: vi.fn(),
       onDeploy: vi.fn(),
@@ -669,6 +676,8 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       favCheckbox.click()
     })
     expect(host.querySelector('.ssis-appearance-preview-name')?.textContent).toBe('Finance Prod')
+    // The chosen color alone holds a check mark, its only visible sign.
+    expect(presetButtons.filter(button => button.querySelector('[data-icon="check"]'))).toEqual([presetButtons[1]])
 
     await act(async () => {
       host.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
@@ -726,6 +735,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       'src/renderer/src/ssis-studio/services/execution-controller.ts',
       'src/renderer/src/ssis-studio/services/workspace-lifecycle.ts',
       'src/renderer/src/ssis-studio/services/connections-and-packages.ts',
+      'src/renderer/src/ssis-studio/services/expression-scope.ts',
       'src/renderer/src/ssis-studio/services/search-and-libraries.ts',
       'src/renderer/src/ssis-studio/services/diagnostics-and-diff.ts',
       'src/renderer/src/ssis-studio/services/remote-and-plugins.ts',

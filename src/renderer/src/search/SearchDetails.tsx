@@ -6,7 +6,8 @@ import type { ObjectSearchHit } from '../../../shared/explorer/search.ts'
 import { scriptCommandId } from '../../../shared/scripting/catalog.ts'
 import { isSqlScope } from '../../../shared/theme/registry'
 import type { SyntaxStyle } from '../../../shared/theme/types'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { scoped } from '../core/useCommand'
+import { useServiceSnapshot, useWorkbench, useWorkspaceScope } from '../core/WorkbenchContext'
 import { onUnexpectedError } from '../core/errors'
 import ExplorerIcon from '../explorer/ExplorerIcon'
 import { formatPeekValue } from '../explorer/peek-format'
@@ -14,8 +15,10 @@ import { PeekListGrid } from '../explorer/PeekListGrid'
 import { LocalGrid } from '../grid/LocalGrid'
 import { peekMessages } from '../explorer/PeekService'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
+import MiddleEllipsis from '../kit/MiddleEllipsis'
 import Segmented from '../kit/Segmented'
 import { argsFor } from '../menus/targets'
 import { hitIcon, hitKindSpec, openHit, searchHitTarget } from './hit-actions'
@@ -463,16 +466,23 @@ function openActionLabel(kind: string): string | undefined {
   return undefined
 }
 
+/** Where a hit's name gives way in the pane's header: in its table's or job's name for a column or a step, so what was searched for stays. */
+export function hitNameEnds(hit: Pick<ObjectSearchHit, 'label' | 'object'>): { readonly start: string; readonly end: string } {
+  const { kind, name, parent, table } = hit.object
+  const label = displayText(hit.label), own = name && (parent || table || kind === 'agentJobStep') ? displayText(name) : ''
+  return own && own.length < label.length && label.endsWith('.' + own) ? { start: label.slice(0, -own.length), end: own } : { start: label, end: '' }
+}
+
 /**
  * A Search Objects tab's details pane: the selected hit's name, its properties (a strip above, Peek's facts for tables, views,
  * procedures and functions, or Agent/SSIS details), and its definition with the matched line marked and in view, or structured lists.
  */
 export default function SearchDetails({ searchId }: { readonly searchId: string }) {
-  const workbench = useWorkbench()
+  const workbench = useWorkbench(), workspace = useWorkspaceScope()
   const { searchDetails, explorer, commands, operations } = workbench
   const snapshot = useServiceSnapshot(searchDetails)
   const details = snapshot.documents[searchId]
-  if (!details) return <section className="search-details" aria-label="Details"><p className="peek-note search-details-empty">Select a result to see its definition and properties.</p></section>
+  if (!details) return <section className="search-details" aria-label="Details"><EmptyState icon="search" title="No result selected" detail="Select a result to see its definition and properties." /></section>
   const { hit } = details
   const { kind } = hit.object
   const spec = hitKindSpec(kind)
@@ -488,7 +498,7 @@ export default function SearchDetails({ searchId }: { readonly searchId: string 
     <div className="peek-head search-details-head">
       <div className="peek-title">
         <ExplorerIcon name={hitIcon(hit)} />
-        <bdi className="peek-name" title={name}>{name}</bdi>
+        <bdi className="peek-name" title={name}><MiddleEllipsis {...hitNameEnds(hit)} /></bdi>
         <span className="peek-kind">{spec.title}</span>
       </div>
       <div className="peek-actions">
@@ -497,7 +507,7 @@ export default function SearchDetails({ searchId }: { readonly searchId: string 
           try { operations.openPackage(details.connectionId, hit.object.ssisFolder!, hit.object.ssisProject!, hit.object.name!) }
           catch (error) { commands.reportError(error instanceof Error ? error.message : 'Executions could not be opened.') }
         }}>Executions</button>}
-        {showScript && <button type="button" className="peek-action" disabled={!commands.isEnabled(script, args)} onClick={() => { void commands.execute(script, args, 'toolbar') }}>Script to New Query</button>}
+        {showScript && <button type="button" className="peek-action" disabled={!commands.isEnabled(script, scoped(args, workspace))} onClick={() => { void commands.execute(script, args, 'toolbar') }}>Script to New Query</button>}
         <button type="button" className="icon-button" aria-label="Refresh details" title="Refresh" onClick={() => searchDetails.refresh(searchId)}><Icon name="refresh" /></button>
         <button type="button" className="icon-button" aria-label="Hide details" title="Hide details" onClick={() => searchDetails.setHidden(true)}><Icon name="close" /></button>
       </div>

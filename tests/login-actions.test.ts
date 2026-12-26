@@ -140,7 +140,7 @@ describe('a login\'s Disable and Enable', () => {
     expect(actions.getSnapshot().jobs).toEqual([expect.objectContaining({ verb: 'disable', label: 'AppUser' })])
     expect(actions.getSnapshot().jobs[0].step).toBeUndefined()
     actions.stopJobs([actions.getSnapshot().jobs[0].id])
-    pending.resolve({ ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+    pending.resolve({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
     await running
     expect(commands.getSnapshot().error).toBe('The disable was stopped, but SQL Server did not confirm it in time, so whether it completed is unknown. Refresh Object Explorer to check.')
   })
@@ -178,7 +178,7 @@ describe('a login\'s Disable and Enable while the facts are read', () => {
     expect(job.id).toBe(api.describeObject.mock.calls[0][0].requestId)
     actions.stopJobs([job.id])
     expect(api.cancelObjectActions).toHaveBeenCalledWith([job.id])
-    pending.resolve({ ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+    pending.resolve({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
     await first
     expect(actions.getSnapshot().jobs).toEqual([])
     expect(commands.getSnapshot().error).toBe('')

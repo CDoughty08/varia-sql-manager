@@ -120,6 +120,11 @@ describe('explicit SQL Server schema requests', () => {
     const first = service.describe(owner)
     expect(quickInput.getSnapshot().activeIndex).toBe(0)
     expect(quickInput.getSnapshot().rows[1].item.description).toContain('Inventory')
+    // Filtering can leave Send as the only, active choice, so what it sends must still be on screen.
+    quickInput.filter('se')
+    expect(quickInput.getSnapshot()).toMatchObject({ title: 'Describe output schema: send the entire document, including literals, for metadata only?', activeIndex: 0 })
+    expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['send'])
+    quickInput.filter('')
     quickInput.accept()
     await first
     expect(model.getValue).not.toHaveBeenCalled()

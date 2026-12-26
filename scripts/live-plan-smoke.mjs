@@ -4,7 +4,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { checkLargePlan } from './fixtures/large-plan.mjs'
 import { checkCaptureRecovery } from './fixtures/capture-recovery.mjs'
-import { backendReady, clickQueryPlanOption, documentTabs, gridCell, localGrid, outputPane, outputStatus, outputView, planCanvas, planViewer, queryBarButton, queryPlanButton, editorTextbox } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, documentTabs, estimateChip, gridCell, localGrid, outputPane, outputStatus, outputView, planCanvas, planViewer, queryBarButton, queryPlanButton, editorTextbox } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
@@ -44,7 +44,7 @@ try {
   await outputView(page, /^Execution plan/).click()
   const viewer = planViewer(page), canvas = planCanvas(page)
   await expect(canvas.locator('canvas')).toHaveCount(1)
-  await expect(viewer.getByRole('button', { name: 'Live', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(viewer.getByRole('radio', { name: 'Live', exact: true })).toHaveAttribute('aria-checked', 'true')
   await page.screenshot({ path: resolve('artifacts/live-plan-running.png') })
   step = 'selecting the live operator'
   const operator = viewer.getByRole('treeitem').filter({ hasText: /Nested Loops/ }).first()
@@ -58,9 +58,9 @@ try {
   expect(await canvas.evaluate(element => element.querySelector('canvas') === window.__beforeCollapseCanvas)).toBe(true)
   await expect(operator).toContainText('Live partial')
   await expect(viewer.getByRole('button', { name: 'Go to XML', exact: true })).toBeDisabled()
-  await viewer.getByRole('button', { name: 'Reset plan zoom to 100%', exact: true }).click()
-  await viewer.getByRole('button', { name: 'Zoom in plan', exact: true }).click()
-  const zoom = await viewer.getByRole('button', { name: 'Reset plan zoom to 100%', exact: true }).innerText()
+  await viewer.getByRole('button', { name: 'Reset zoom to 100%', exact: true }).click()
+  await viewer.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  const zoom = await viewer.getByRole('button', { name: 'Reset zoom to 100%', exact: true }).innerText()
   await canvas.evaluate(element => { window.__livePlanCanvas = element.querySelector('canvas') })
   const rowValue = () => viewer.locator('dt').filter({ hasText: /^Actual rows · total$/ }).locator('+ dd').innerText()
   step = 'changing live rows'
@@ -70,13 +70,13 @@ try {
   expect(await canvas.evaluate(element => window.__livePlanCanvas === element.querySelector('canvas'))).toBe(true)
   await expect(page.locator(`[id="${selected}"]`)).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator(`[id="${selected}"]`)).toHaveAttribute('aria-expanded', 'false')
-  await expect(viewer.getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })).toHaveText(zoom)
+  await expect(viewer.getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(zoom)
   step = 'actual completion'
   await expect(outputStatus(page)).toContainText(/^Completed/, { timeout: 60_000 })
-  await expect(viewer.getByRole('button', { name: 'Actual', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(viewer.getByRole('radio', { name: 'Actual', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(page.locator(`[id="${selected}"]`)).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator(`[id="${selected}"]`)).toHaveAttribute('aria-expanded', 'false')
-  await expect(viewer.getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })).toHaveText(zoom)
+  await expect(viewer.getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(zoom)
   expect(await canvas.evaluate(element => window.__livePlanCanvas === element.querySelector('canvas'))).toBe(true)
   await expect(viewer.getByText('Partial live snapshot', { exact: true })).toHaveCount(0)
   await expect(viewer.getByRole('button', { name: 'Open plan document', exact: true })).toBeEnabled()
@@ -86,8 +86,8 @@ try {
   console.log('Live Plan: actual capture preserved canvas, selection and zoom.')
   const origin = await documentTabs(page).getByRole('tab', { selected: true }).getAttribute('aria-label')
   await viewer.getByRole('button', { name: 'Go to XML', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'XML source', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await page.getByRole('button', { name: 'Graph', exact: true }).click()
+  await expect(page.getByRole('radio', { name: 'XML source', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planViewer(page).getByRole('treeitem', { selected: true })).toContainText('Nested Loops')
   await documentTabs(page).getByRole('tab', { name: origin, exact: true }).click()
   step = 'client statistics'
@@ -98,13 +98,13 @@ try {
   await expect(gridCell(statistics, 4, 1)).toHaveText('1')
   await expect(page.getByLabel('Statistics execution').getByRole('option')).toContainText(['live plan'])
   // Cancel a later long statement: earlier completed plans and every GO repetition remain distinct.
-  step = 'cancelling repeated batches'
+  step = 'canceling repeated batches'
   await sql("SET STATISTICS XML OFF; SELECT TOP (1) name AS before_live FROM sys.all_objects ORDER BY object_id;\nGO 2\n" + aggregate.replace('CROSS JOIN source b', 'CROSS JOIN source b CROSS JOIN source c'))
   await outputView(page, /^Execution plan/).click()
-  await expect(planViewer(page).getByRole('button', { name: 'Live', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(planViewer(page).getByRole('radio', { name: 'Live', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   await queryBarButton(page, 'Cancel').click()
-  await expect(outputStatus(page)).toContainText(/^Cancelled/, { timeout: 30_000 })
+  await expect(outputStatus(page)).toContainText(/^Canceled/, { timeout: 30_000 })
   await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(3)
   await page.screenshot({ path: resolve('artifacts/live-plan-partial.png') })
   console.log('Live Plan: cancellation preserved GO repetitions and partial data.')
@@ -113,15 +113,16 @@ try {
   const editor = editorTextbox(page)
   await editor.focus(); await page.keyboard.press('Control+A'); await page.keyboard.insertText('SELECT 1 AS estimated_after_live;')
   await clickQueryPlanOption(page, 'Display Estimated Plan')
-  await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated')
+  await expect(estimateChip(page)).toHaveText('Estimated · Isolated')
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-  await expect(planViewer(page).getByRole('button', { name: 'Live', exact: true })).toHaveCount(0)
+  await expect(planViewer(page).getByRole('radio', { name: 'Live', exact: true })).toHaveCount(0)
   await expect(queryPlanButton(page)).toHaveText('Live Plan')
   await sql('SELECT name AS executed_after_estimate FROM sys.databases WHERE database_id = 1;')
   await expect(outputStatus(page)).toContainText(/^Completed/)
   await outputView(page, /^Execution plan/).click()
   await expect(outputPane(page).locator('[data-estimated-plan]')).toHaveCount(0)
-  await expect(planViewer(page).getByRole('button', { name: 'Actual', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(estimateChip(page)).toHaveCount(0)
+  await expect(planViewer(page).getByRole('radio', { name: 'Actual', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(planViewer(page).getByRole('combobox', { name: 'Plan statement' }).getByRole('option')).toHaveCount(1)
   expect(errors).toEqual([])
   step = 'backend loss and collector recovery'
@@ -129,7 +130,7 @@ try {
   step = 'large saved plan'
   await checkLargePlan({ application, page, profile, expect })
   expect(errors).toEqual([])
-  console.log('Live Plan: changing real operator rows; stable Pixi canvas, zoom and selection through actual capture; cancelled partial plan and GO repetitions.')
+  console.log('Live Plan: changing real operator rows; stable Pixi canvas, zoom and selection through actual capture; canceled partial plan and GO repetitions.')
 } catch (error) {
   console.error(`Live Plan failed during ${step}.`)
   console.error(error)

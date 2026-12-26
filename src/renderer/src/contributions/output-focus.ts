@@ -20,6 +20,17 @@ export function queryOwnsFocus(documents: Workbench['documents'], id: string): b
     active.closest('[data-query-bar]')?.getAttribute('data-tab-id') === id || focusedOutputOwner(active) === id)
 }
 
+/**
+ * Follows the user from the start of a run of query `id`: whether a refusal may still take the caret and the focus there.
+ * Yes while that query is the active one and they are in it, or have done nothing since: Execute leaves the focus where it
+ * was, in Object Explorer for one, and pressing it is not leaving the query.
+ */
+export function followUser(documents: Workbench['documents'], id: string): () => boolean {
+  const view = windows.active(), revision = windows.inputRevision
+  return () => documents.getSnapshot().activeId === id
+    && (queryOwnsFocus(documents, id) || windows.inputRevision === revision && windows.active() === view && !focusHeld())
+}
+
 export function dismissOutput(root?: HTMLElement): void {
   const Event = root?.ownerDocument.defaultView?.Event
   if (Event) root.dispatchEvent(new Event('varia-dismiss-output'))
@@ -68,9 +79,10 @@ export function focusQuery(host: FocusHost, tabId: string): void {
   })
 }
 
-export function focusOutput(host: FocusHost, tabId: string, target: Destination = 'content'): void {
+/** `wanted` can call the focus off while the output takes its frames to show what gets it. */
+export function focusOutput(host: FocusHost, tabId: string, target: Destination = 'content', wanted: () => boolean = () => true): void {
   const { results, output } = host, view = output.get(tabId).view
-  const current = focusGuard(host, tabId)
+  const guard = focusGuard(host, tabId), current = () => guard() && wanted()
   const tab = results.getSnapshot()[tabId]
   const key = typeof target === 'object' ? target.entry : !tab || view !== 'results' || target === 'tab' || target === 'fallback'
     ? undefined : isSummaryActive(tab) ? summaryEntryKey : selectedEntry(tab)?.key

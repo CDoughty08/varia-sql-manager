@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -22,14 +23,19 @@ import {
   ssisSaveConnectionSchema,
   ssisTestConnectionSchema
 } from '../src/shared/ssis-studio/connection-schemas'
+import type { SsisSaveConnectionManagerInput } from '../src/shared/ssis-studio/connections'
 import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
 import { SsisConnectionsService } from '../src/main/ssis-studio/connections'
 import type { SsisBackendClient } from '../src/main/ssis-studio/session'
+import { contextRecord } from '../src/shared/commands/context-keys'
 import type { ConnectionLibrary } from '../src/shared/connections'
 import type { SsisProjectSummary } from '../src/shared/ssis-studio/contracts'
 import { WorkspaceService } from '../src/renderer/src/services/workspace'
+import { CommandService } from '../src/renderer/src/core/commands'
 import { EventBus } from '../src/renderer/src/core/events'
+import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-studio'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { SsisSaveDeclinedError } from '../src/renderer/src/ssis-studio/services/changed-files'
 import ConnectionManagersTab from '../src/renderer/src/ssis-studio/ConnectionManagersTab'
 import ConnectionManagersTray from '../src/renderer/src/ssis-studio/ConnectionManagersTray'
 import ConnectionManagerEditor from '../src/renderer/src/ssis-studio/ConnectionManagerEditor'
@@ -455,8 +461,6 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
       testingIds: new Set<string>(),
       trusted: true,
       loading: false,
-      error: '',
-      onDismissError: () => {},
       onTrustWorkspace: () => {},
       onRefresh: () => {},
       onNewConnection: () => {},
@@ -502,6 +506,22 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(trayHost.querySelector('.codicon-arrow-right')).not.toBeNull()
   })
 
+  it('claims no connection managers in the tray only once the list has arrived', () => {
+    const tray = (loading: boolean) => mount(createElement(ConnectionManagersTray, {
+      connections: [], testResults: {}, testingIds: new Set<string>(), trusted: true, loading,
+      onOpenStudioTab: () => {}, onNewConnection: () => {}, onEditConnection: () => {}, onTestConnection: () => {},
+      onTestAll: () => {}, onOpenExpression: () => {}, onOpenInSqlWorkbench: () => {}
+    }))
+    const count = (host: HTMLElement) => host.querySelector('.ssis-conn-tray-title .ssis-pill')?.textContent
+    const loading = tray(true), loaded = tray(false)
+    expect(loading.textContent).not.toContain('No Project or Package connection managers yet')
+    expect(count(loading)).toBe('…')
+    expect(loaded.textContent).toContain('No Project or Package connection managers yet')
+    expect(count(loaded)).toBe('0')
+    // Both states share the class that keeps the buttons beside the count in place.
+    for (const host of [loading, loaded]) expect(host.querySelector('.ssis-conn-tray-title .ssis-conn-count')).not.toBeNull()
+  })
+
   it('wires fx expression chips in ConnectionManagerEditor to PR 2A expression-hook seam and keeps password write-only', async () => {
     const unregister = registerExpressionEditorHook(async req => ({
       accepted: true,
@@ -531,17 +551,78 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     const passwordInput = host.querySelector<HTMLInputElement>('#ssis-cm-password')!
     expect(passwordInput.value).toBe('')
     expect(host.textContent).toContain('Password Stored')
+    // Plain words, without the names of Varia's own parts, and badges in the case they are written in.
+    expect(host.textContent).toContain('Saved passwords are never shown again. Enter a new one to replace it.')
+    expect(host.textContent + passwordInput.placeholder).not.toMatch(/ssisStudio|write-only|backend|secret slot/i)
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.ssis-pill \{[^}]*text-transform: none;/m)
 
     // Click existing fx chip -> invokes PR 2A expression hook.
     const fxChip = [...host.querySelectorAll<HTMLButtonElement>('button.ssis-fx-chip')][0]
     await act(async () => { fxChip.click() })
     expect(host.textContent).toContain('@[$Project::ConnectionStringOverride]')
 
+    // Closing with changes asks in the footer; Keep Editing goes back to them.
+    const named = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label)
+    await act(async () => { named('Cancel')!.click() })
+    expect(host.textContent).toContain('Closing discards your unsaved changes.')
+    await act(async () => { named('Keep Editing')!.click() })
+    expect(host.textContent).not.toContain('Closing discards your unsaved changes.')
+    expect(named('Cancel')).toBeDefined()
+
     // Click Test Connection inside modal -> surfaces feedback.
     const testBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Test Connection'))!
     await act(async () => { testBtn.click() })
     expect(onTest).toHaveBeenCalledTimes(1)
     expect(host.textContent).toContain('Connected.')
+  })
+
+  it('says nothing about a save the user declined, and returns to the field that had focus', async () => {
+    let decline: (error: Error) => void = () => {}
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project: sampleProject, initialConnection: sampleConnections[0], trusted: true, onSave: () => new Promise<void>((_resolve, reject) => { decline = reject }),
+      onTest: vi.fn(async (): Promise<SsisTestConnectionResult> => ({ ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 1, message: '' })), onClose: () => {}
+    }))
+    const name = host.querySelector<HTMLInputElement>('#ssis-cm-name')!
+    const save = async (error: Error) => {
+      name.focus()
+      await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+      expect(name.disabled).toBe(true)
+      // The dialog itself, where Escape and Tab work, holds focus meanwhile.
+      expect(document.activeElement).toBe(host.querySelector('form'))
+      await act(async () => { decline(error) })
+      expect(document.activeElement).toBe(name)
+    }
+    await save(new SsisSaveDeclinedError())
+    expect(host.querySelector('.connect-error')).toBeNull()
+    const shown = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    await save(new Error('The disk is full.'))
+    expect(host.querySelector('.connect-error')?.textContent).toBe('The disk is full.')
+    expect(shown.mock.contexts).toEqual([host.querySelector('.connect-error')])
+    shown.mockRestore()
+  })
+
+  it.each([
+    ['the project connection it was opened with', 0, 'project', undefined, 'version'],
+    ['the package connection it was opened with', 1, 'package', undefined, 'version'],
+    ['a connection moved to another scope', 0, 'package', undefined, undefined],
+    ['a connection moved to another package', 1, 'package', 'other', undefined]
+  ] as const)('saves %s on the file version it was read from, if that is still its file', async (_case, index, scope, otherPackage, baseSha256) => {
+    const onSave = vi.fn(async (_input: SsisSaveConnectionManagerInput) => {})
+    const project = { ...sampleProject, packages: [...sampleProject.packages, { ...sampleProject.packages[0]!, id: 'other', name: 'Other.dtsx' }] }
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project, initialConnection: { ...sampleConnections[index]!, fileSha256: 'version' }, trusted: true, onSave,
+      onTest: vi.fn(async (): Promise<SsisTestConnectionResult> => ({ ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 1, message: '' })), onClose: () => {}
+    }))
+    const choose = (selector: string, value: string) => act(async () => {
+      const select = host.querySelector<HTMLSelectElement>(selector)!
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    if (sampleConnections[index]!.scope !== scope) await choose('#ssis-cm-scope', scope)
+    if (otherPackage) await choose('#ssis-cm-package', otherPackage)
+    await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(onSave).toHaveBeenCalledOnce()
+    expect(onSave.mock.calls[0]![0].baseSha256).toBe(baseSha256)
   })
 
   it('switches workspace cleanly from SSIS Studio to SQL Workbench and emits sanitized bridge plan on openInSqlWorkbench', async () => {
@@ -736,7 +817,7 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     const cancelBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Cancel')!
     await act(async () => { cancelBtn.click() })
     expect(onClose).not.toHaveBeenCalled()
-    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).not.toBeNull()
     const discardBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Discard & Close'))!
     await act(async () => { discardBtn.click() })
     expect(onDiscardDraft).toHaveBeenCalledWith(sampleProject.id, testCallArg.draft?.secretSlotOwnerId)
@@ -851,8 +932,6 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
       testingIds: new Set<string>(),
       trusted: true,
       loading: false,
-      error: '',
-      onDismissError: () => {},
       onTrustWorkspace: () => {},
       onRefresh: () => {},
       onNewConnection: () => {},
@@ -873,5 +952,84 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(onTestAll).toHaveBeenCalledTimes(1)
     expect(onTestAll.mock.calls[0][0]).toHaveLength(1)
     expect(onTestAll.mock.calls[0][0][0].name).toBe('PartnerErrCsv')
+  })
+
+  it.each(['project', 'standalone package'])('drops refused connection tests of a %s once its folder is trusted, and offers no test in a restricted project', async owner => {
+    const connectionId = sampleConnections[0].id
+    const standalone = owner !== 'project', ownerId = standalone ? sampleProject.packages[0].id : sampleProject.id
+    const workspace = (trusted: boolean) => ({
+      kind: standalone ? 'standalone' as const : 'solution' as const, solutionId: 'sln-1', name: 'Finance.sln', displayLocation: 'Finance.sln', trusted, vaultAvailable: false,
+      hostState: { supported: true, status: 'standby' as const }, ...(standalone ? { projects: [], standalonePackage: sampleProject.packages[0] } : { projects: [{ ...sampleProject, trusted }] })
+    })
+    let status: 'untrusted' | 'failed' = 'untrusted'
+    let next = workspace(false)
+    const service = new SsisStudioService({
+      ssisStudio: {
+        testConnection: async () => ({ ok: true, value: { ok: false, status, message: 'Refused.' } }),
+        trustWorkspace: async () => ({ ok: true, value: next }),
+        listConnections: async () => ({ ok: true, value: sampleConnections }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {}
+      }
+    } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    cleanups.push(() => service.dispose())
+    const internals = service as unknown as { publish(snapshot: unknown): void }
+    internals.publish({ ...service.getSnapshot(), workspace: next, workspaces: [next], activeSolutionId: 'sln-1', connectionsByProject: { [ownerId]: sampleConnections } })
+    const commands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true }) })
+    cleanups.push(ssisStudioContribution({ commands, ssisStudio: service, ssisDocuments: {} as never }).dispose)
+    const args = { target: { kind: 'ssisExplorer' as const, nodeKind: 'connection' as const, rootId: 'sln-1', projectId: sampleProject.id, connectionId } }
+
+    expect(commands.isEnabled('ssisStudio.testConnectionManager', args)).toBe(false)
+    await service.testConnection({ projectId: ownerId, scope: 'project', connectionManagerId: connectionId })
+    // Main's question was declined: the folder is still restricted, so the refusal still holds.
+    await service.trustWorkspace()
+    expect(service.getSnapshot().testResults[connectionId]?.status).toBe('untrusted')
+
+    next = workspace(true)
+    await service.trustWorkspace()
+    expect(service.getSnapshot().testResults).toEqual({})
+    if (!standalone) expect(commands.isEnabled('ssisStudio.testConnectionManager', args)).toBe(true)
+
+    // A real failure is a result of the connection, not of the trust state.
+    status = 'failed'
+    await service.testConnection({ projectId: ownerId, scope: 'project', connectionManagerId: connectionId })
+    await service.trustWorkspace()
+    expect(service.getSnapshot().testResults[connectionId]?.status).toBe('failed')
+  })
+
+  it('offers no test in the connection editor of a restricted folder, and drops a refused one once the folder is trusted', async () => {
+    let status: 'untrusted' | 'failed' = 'untrusted'
+    const onTest = vi.fn(async (): Promise<SsisTestConnectionResult> => ({ ok: false, status, engine: 'none', elapsedMs: 0, message: 'Refused.' }))
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove() })
+    const show = (trusted: boolean) => act(async () => root.render(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project: sampleProject, initialConnection: sampleConnections[0], trusted, onSave: async () => {}, onTest, onTrustWorkspace: async () => {}, onClose: () => {}
+    })))
+    const button = () => [...host.querySelectorAll('button')].find(item => item.textContent === 'Test Connection')!
+    const result = () => host.querySelector('.ssis-cm-test-feedback strong')?.textContent
+
+    await show(false)
+    expect(button().disabled).toBe(true)
+    await act(async () => { button().click() })
+    expect(onTest).not.toHaveBeenCalled()
+
+    // The folder was restricted elsewhere just before the test: main refuses it.
+    await show(true)
+    expect(button().disabled).toBe(false)
+    await act(async () => { button().click() })
+    expect(result()).toBe('Refused.')
+    await show(false)
+    expect(result()).toBe('Refused.')
+    await show(true)
+    expect(result()).toBeUndefined()
+
+    // A real failure is a result of the connection, not of the trust state.
+    status = 'failed'
+    await act(async () => { button().click() })
+    await show(false)
+    await show(true)
+    expect(result()).toBe('Refused.')
   })
 })

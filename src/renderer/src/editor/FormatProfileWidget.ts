@@ -166,12 +166,12 @@ export class FormatProfileWidget implements editor.IContentWidget {
 
     const hint = doc.createElement('span')
     hint.className = 'format-profile-widget-hint'
-    hint.textContent = 'Enter Format · Shift+Enter Default · Tab Scope · S Studio · Esc'
+    hint.textContent = 'Enter Format · Shift+Enter Default · Tab Scope · Esc Close'
 
     const studioBtn = doc.createElement('button')
     studioBtn.type = 'button'
     studioBtn.className = 'format-profile-widget-studio-link'
-    studioBtn.textContent = 'Studio…'
+    studioBtn.textContent = 'Studio… (S)'
     studioBtn.title = 'Open Formatter Studio (S)'
     studioBtn.setAttribute('aria-keyshortcuts', 'S')
     studioBtn.onclick = event => {
@@ -221,7 +221,11 @@ export class FormatProfileWidget implements editor.IContentWidget {
 
     this.outsidePointerHandler = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && !this.domNode.contains(target)) this.dispose()
+      if (!target || this.domNode.contains(target)) return
+      const restore = this.domNode.contains(doc.activeElement)
+      this.dispose()
+      // A press that takes focus itself moves it on from here. One that takes none (the blank status bar) leaves it in the query.
+      if (restore) this.codeEditor.focus()
     }
     doc.addEventListener('pointerdown', this.outsidePointerHandler, true)
   }
@@ -331,7 +335,8 @@ export class FormatProfileWidget implements editor.IContentWidget {
       } else if (item.extendsId) {
         const badge = doc.createElement('span')
         badge.className = 'format-profile-widget-badge'
-        badge.textContent = `extends ${item.extendsId}`
+        badge.textContent = `extends ${this.options.profiles.find(profile => profile.id === item.extendsId)?.name ?? item.extendsId}`
+        badge.title = badge.textContent
         top.append(badge)
       }
 
@@ -341,6 +346,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
         const desc = doc.createElement('span')
         desc.className = 'format-profile-widget-item-desc'
         desc.textContent = item.description
+        desc.title = item.description
         row.append(desc)
       }
 

@@ -15,7 +15,7 @@ import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import { LongRunService } from '../src/renderer/src/services/long-runs'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import AttachDebuggerBanner from '../src/renderer/src/ssis-studio/AttachDebuggerBanner'
-import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
+import RunBar, { ExecutionOutputDock, formatRunTime } from '../src/renderer/src/ssis-studio/RunBar'
 import ExecutionOutputLog, {
   buildExecutionOutputGroups,
   formatLogEntryForCopy,
@@ -382,7 +382,7 @@ describe('PR 5B — ssis.localRun LongRun scope isolation (close/reload guarded;
 })
 
 describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () => {
-  it('renders RunBar controls, Run Selected (N), Pause at Start toggle, status chip, and filterable Output dock', () => {
+  it('renders RunBar controls, Run Selected, Pause at Start toggle, status chip, and filterable Output dock', () => {
     const onStop = vi.fn()
     const runBarHost = mountUi(createElement(RunBar, {
       status: 'running',
@@ -400,7 +400,13 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     }))
 
     expect(runBarHost.textContent).toContain('Run Package')
-    expect(runBarHost.textContent).toContain('Run Selected (2)')
+    // The count is in the tooltip: in the label it moved every button after it as the selection changed.
+    const runSelected = Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent?.startsWith('Run Selected'))!
+    expect(runSelected.textContent).toBe('Run Selected')
+    expect(runSelected.title).toContain('2')
+    // In a narrow bar it folds into More actions, so that running the package and stopping it stay in view.
+    const folds = (label: string) => Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent === label)!.hasAttribute('data-overflow-item')
+    expect(['Run Package', 'Run Selected', 'Stop'].map(folds)).toEqual([false, true, false])
     expect(runBarHost.textContent).toContain('Pause at Start')
     expect(runBarHost.textContent).toContain('Running')
     expect(runBarHost.querySelector('[data-testid="ssis-run-elapsed"]')).toBeTruthy()
@@ -458,7 +464,7 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       onCopyPid
     }))
 
-    expect(host.querySelector('.ssis-attach-chip')?.textContent).toContain('Paused · PID 18492')
+    expect(host.querySelector('.ssis-attach-chip')?.textContent).toBe('Paused')
     const popover = document.body.querySelector('.ssis-attach-banner')!
     expect(popover).not.toBeNull()
     expect(popover.querySelector('[data-testid="ssis-host-pid"]')?.textContent).toBe('18492')
@@ -483,6 +489,76 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
 
     await act(async () => { stopBtn.click() })
     expect(onStop).toHaveBeenCalledWith('run-42')
+  })
+
+  it.each([
+    [undefined, 'Varia.SsisHost (net48 · 16.0):'],
+    ['localWindows', 'Varia.SsisHost (net48 · 16.0):'],
+    ['remoteWindows', 'Varia.SsisHost (net48 · 16.0, on the remote host):'],
+    ['localCrossPlatform', 'Varia.Ssis.Runner (.NET):'],
+    ['hybridSplit', 'Varia.Ssis.Runner (.NET):']
+  ] as const)('names the process a %s run is paused in', (targetKind, label) => {
+    mountUi(createElement(AttachDebuggerBanner, { runId: 'run-42', ssisHostPid: 18492, targetBand: '16.0', targetKind, onResume: vi.fn(), onStop: vi.fn() }))
+    const group = [...document.body.querySelectorAll('.ssis-attach-pid-group')].at(-1)!
+    expect(group.querySelector('.ssis-attach-pid-label')?.textContent).toBe(label)
+    expect(group.querySelector('button')?.title).toContain(`Copy ${label.split(' ')[0]} PID`)
+  })
+
+  it('keeps every element of the Run Bar through a run, so nothing appears beside Stop', () => {
+    const noop = () => {}
+    const bar = (status: 'idle' | 'running' | 'failed') => {
+      const host = mountUi(createElement(RunBar, {
+        status, ...(status === 'idle' ? {} : { startedAtMs: Date.now() - 4200, elapsedMs: 4200 }), selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 0, warningCount: 0,
+        hasPerfMetrics: status !== 'idle', perfSourceLabel: status === 'idle' ? undefined : 'Live', onToggleHeatMap: noop, onToggleTimeline: noop,
+        onRunPackage: noop, onRunSelected: noop, onTogglePauseAtStart: noop, onStop: noop, onToggleOutput: noop
+      }))
+      const row = host.querySelector('.ssis-studio-run-bar')!
+      return { parts: [...row.children].map(part => part.tagName + (part.getAttribute('aria-label') ?? '') + part.querySelectorAll('span').length), reserved: [...row.querySelectorAll('.ssis-run-status-chip [data-reserve]')].map(part => part.getAttribute('data-reserve')) }
+    }
+    const idle = bar('idle')
+    expect(idle.reserved).toEqual(['Idle', 'Starting', 'Paused', 'Running', 'Succeeded', 'Failed', 'Canceled'])
+    expect(bar('running')).toEqual(idle)
+    expect(bar('failed')).toEqual(idle)
+  })
+
+  it('shows the time of a finished run as the Timeline and the log do', () => {
+    expect([95, 5_860, 20_960, 125_000].map(ms => formatRunTime(ms, true))).toEqual(['95ms', '5.86s', '21.0s', '2m 5s'])
+    expect([95, 20_960].map(ms => formatRunTime(ms, false))).toEqual(['00:00.0', '00:20.9'])
+    const noop = () => {}
+    const time = (status: 'idle' | 'cancelled', elapsedMs?: number) => mountUi(createElement(RunBar, {
+      status, elapsedMs, selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 0, warningCount: 0,
+      onRunPackage: noop, onRunSelected: noop, onTogglePauseAtStart: noop, onStop: noop, onToggleOutput: noop
+    })).querySelector('[data-testid="ssis-run-elapsed"]')?.textContent
+    expect([time('idle'), time('cancelled', 95)]).toEqual(['00:00.0', '95ms'])
+  })
+
+  it('shows one centered empty view in every tab of the panel, without internal words', () => {
+    const noop = () => {}, importRun = vi.fn()
+    const empty = (activeTab: 'output' | 'problems' | 'timeline', status: 'idle' | 'running' = 'idle') => {
+      const host = mountUi(createElement(ExecutionOutputDock, { open: true, activeTab, status, packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onOpenImportSsisDb: importRun, onClear: noop, onClose: noop }))
+      expect(host.querySelectorAll('.empty-state')).toHaveLength(1)
+      return host.querySelector<HTMLElement>('.empty-state')!
+    }
+    for (const tab of ['output', 'problems', 'timeline'] as const) expect(empty(tab).textContent).not.toMatch(/IDTS|coalesce|span/)
+    expect(empty('output', 'running').textContent).toContain('Waiting for events…')
+    const action = empty('timeline').querySelector('button')!
+    expect(action.textContent).toBe('Import SSISDB Run')
+    act(() => { action.click() })
+    expect(importRun).toHaveBeenCalledOnce()
+  })
+
+  it('shows one Paused chip in the Run Bar, in the status place', () => {
+    const noop = () => {}
+    const host = mountUi(createElement(RunBar, {
+      status: 'paused', startedAtMs: Date.now(), selectedCount: 0, pauseAtStart: true, outputOpen: true, errorCount: 0, warningCount: 0,
+      onRunPackage: noop, onRunSelected: noop, onTogglePauseAtStart: noop, onStop: noop, onToggleOutput: noop,
+      debuggerBanner: createElement(AttachDebuggerBanner, { runId: 'run-42', ssisHostPid: 18492, onResume: noop, onStop: noop })
+    }))
+    const shown = [...host.querySelectorAll('.ssis-studio-run-bar > :not(.visually-hidden)')].filter(node => node.textContent === 'Paused')
+    expect(shown.map(node => node.tagName)).toEqual(['BUTTON'])
+    // Still read out, and before the timer, where every other status is.
+    expect(host.querySelector('.visually-hidden[role="status"]')?.textContent).toBe('Paused')
+    expect(shown[0]!.nextElementSibling?.className).toBe('ssis-run-timer')
   })
 
   it('prevents concurrent TOCTOU duplicate runs for the same package and aborts cleanly if stopped during staging', async () => {
@@ -574,6 +650,102 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     expect(abortStageCalls).toEqual(['stage-race-1'])
     expect(runCalls).toBe(0)
     expect(completed.type === 'completed' && completed.status).toBe('cancelled')
+  })
+
+  it('says which target a run is on from its start until it is paused, for the Paused popup', async () => {
+    const collector = new EventCollector()
+    let end!: () => void
+    const client = new SsisHostExecutionClient({
+      onEvent: collector.push,
+      host: {
+        supported: true,
+        probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: false, staReady: true, bands: [{ band: '16.0', sqlVersion: '2022', installed: true }] }),
+        stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+        runExecution: ({ runId, scope }, options) => new Promise(resolve => {
+          options?.onEvent?.({ type: 'execution.started', runId, scope, targetBand: '16.0', ssisHostPid: 4242 }, 1)
+          options?.onEvent?.({ type: 'execution.paused', runId, scope, targetBand: '16.0', ssisHostPid: 4242, message: 'Paused.' }, 1)
+          end = () => resolve({ ok: true, status: 'succeeded', elapsedMs: 1, ssisHostPid: 4242, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'OK' })
+        }),
+        resumeExecution: async () => ({ runId: '', resumed: false, found: false }),
+        stopExecution: async () => ({ runId: '', stopped: true, found: true }),
+        cancel: () => {},
+        stop: async () => {}
+      }
+    })
+    const service = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: () => ({ packageId: 'pkg-1', canonicalRoot: '/repo', canonicalPath: '/repo/Daily.dtsx', relativePath: 'Daily.dtsx', targetServerVersion: 'SQLServer2022' }),
+        invokeBackend: (async () => ({ packageName: 'Daily', packageXml: sampleDtsx })) as never
+      },
+      trust: { isTrusted: async () => true },
+      client,
+      router: { resolveProvider: () => undefined, resolveExecutableProvider: () => ({ targetId: 'localDotnet', kind: 'localCrossPlatform' }) } as never
+    })
+    expect(await service.start({ packageId: 'pkg-1', scope: 'package', pauseAtStart: true })).toMatchObject({ supported: true })
+    await collector.waitFor(event => event.type === 'paused')
+    const kinds = collector.events.flatMap(event => event.type === 'started' || event.type === 'paused' ? [event.targetKind] : [])
+    expect(new Set(kinds)).toEqual(new Set(['localCrossPlatform']))
+    // A window opened now reads it from the active run.
+    expect(client.getActiveForPackage('pkg-1')).toMatchObject({ status: 'paused', targetKind: 'localCrossPlatform' })
+
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    for (const event of collector.events) studio.applyExecutionEvent(event)
+    expect(studio.getSnapshot().executionsByPackage['pkg-1']).toMatchObject({ status: 'paused', targetKind: 'localCrossPlatform' })
+    studio.dispose()
+    const none = async () => ({ ok: false })
+    const reloaded = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {}, getWorkspace: none, listRecent: none, listVault: none, getExecutionState: async () => ({ ok: true, value: client.getActiveRuns() }) } as never } as never)
+    await vi.waitFor(() => expect(reloaded.getSnapshot().executionsByPackage['pkg-1']).toMatchObject({ status: 'paused', targetKind: 'localCrossPlatform' }))
+    reloaded.dispose()
+    end()
+    await collector.waitFor(event => event.type === 'completed')
+  })
+
+  it('stops a run without cutting off its final totals, and cancels one that does not answer', async () => {
+    const outcome = { ok: false, status: 'cancelled' as const, elapsedMs: 13_900, ssisHostPid: 1001, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'Execution canceled.' }
+    const span = { spanId: 'init#1', nodeId: 'init', executableName: 'Init BatchTag', kind: 'ExpressionTask', status: 'succeeded' as const, startedAtMs: 0, endedAtMs: 1, durationMs: 1, iterationIndex: 1 }
+    const stat = { nodeId: 'init', executableName: 'Init BatchTag', kind: 'ExpressionTask', status: 'succeeded' as const, minStartMs: 0, maxEndMs: 13_890, totalDurationMs: 700, executionCount: 14_607 }
+    const run = async (answers: 'in time' | 'never' | 'unknown run') => {
+      let end!: (value: typeof outcome) => void
+      let sent!: () => void
+      const running = new Promise<void>(resolve => { sent = resolve })
+      const cancel = vi.fn(() => end(outcome))
+      const collector = new EventCollector()
+      const client = new SsisHostExecutionClient({
+        stopGraceMs: answers === 'unknown run' ? 60_000 : 40,
+        onEvent: collector.push,
+        host: {
+          supported: true,
+          probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: true, staReady: true, bands: [{ band: '16.0', sqlVersion: '2022', installed: true }] }),
+          stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+          runExecution: (_params, options) => new Promise(resolve => { end = resolve; options?.onSent?.(7, 1); sent() }),
+          resumeExecution: async () => ({ runId: '', resumed: false, found: false }),
+          stopExecution: async ({ runId }) => {
+            if (answers === 'unknown run') return { runId, stopped: false, found: false }
+            if (answers === 'in time') setTimeout(() => end({ ...outcome, spans: [span], nodeStats: [stat], spansTruncated: true, totalSpanCount: 29_215 } as never), 0)
+            return { runId, stopped: true, found: true }
+          },
+          cancel,
+          stop: async () => {}
+        }
+      })
+      const started = await client.start({ trusted: true, packageId: 'pkg-long', packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', packageXml: '<DTS:Executable />' })
+      if (!started.supported) throw new Error('Expected supported')
+      await running
+      const stopping = client.stop(started.runId)
+      await new Promise(resolve => setImmediate(resolve))
+      // A host that does not know the run is not waited for.
+      expect(cancel).toHaveBeenCalledTimes(answers === 'unknown run' ? 1 : 0)
+      expect(await stopping).toEqual({ runId: started.runId, stopped: true, found: true })
+      const completed = await collector.waitFor(e => e.type === 'completed')
+      return { cancels: cancel.mock.calls.length, completed }
+    }
+    const answered = await run('in time')
+    expect(answered.cancels).toBe(0)
+    expect(answered.completed).toMatchObject({ status: 'cancelled', totalSpanCount: 29_215, nodeStats: [{ executionCount: 14_607 }] })
+    const silent = await run('never')
+    expect(silent.cancels).toBe(1)
+    expect(silent.completed).toMatchObject({ status: 'cancelled' })
+    expect((await run('unknown run')).cancels).toBe(1)
   })
 
   it('does not leak a LongRun on fast completion, prunes on workspace close, settles rowCounts/nodes, and isolates multi-output path counts', async () => {
@@ -1007,7 +1179,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(host.textContent).toContain('1/2 events')
 
     // Switch to Flat mode: search stays active and renders flat chronological list.
-    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    const flatTab = Array.from(host.querySelectorAll('button[role="radio"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
     act(() => { flatTab.click() })
     expect(host.querySelector('[data-testid="ssis-exec-flat-list"]')).toBeTruthy()
     expect(host.querySelectorAll('.ssis-exec-log-row.is-flat-entry').length).toBe(1)
@@ -1051,7 +1223,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(onJumpToNode).toHaveBeenCalledWith('OLE DB Source', 'dataFlow', 'node-df')
 
     // Switch to Flat mode and click clickable source button.
-    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    const flatTab = Array.from(host.querySelectorAll('button[role="radio"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
     act(() => { flatTab.click() })
     const flatSrcBtn = Array.from(host.querySelectorAll('button.ssis-exec-log-src.is-jumpable')).find(b => b.textContent === 'Prepare Staging') as HTMLButtonElement
     act(() => { flatSrcBtn.click() })
@@ -1120,6 +1292,165 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(followBtn().getAttribute('aria-pressed')).toBe('true')
     expect(followBtn().textContent).toContain('Follow')
     expect(body.scrollTop).toBe(900)
+  })
+
+  it('keeps the groups of looped tasks open from their first run until the package ends, unless the user closes one', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+    })
+    const line = (seq: number, source: string): ExecutionOutputLogEntry => ({ seq, timestamp: '2026-12-06T03:00:01.000Z', level: 'info', source, nodeId: source, message: 'Started.' })
+    const entries = [line(1, 'Init'), line(2, 'Compute'), line(3, 'Later')]
+    const toggle = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button.ssis-exec-group-toggle')].find(button => button.textContent?.includes(label))!
+    const show = (nodeStatuses: Record<string, SsisNodeExecutionStatus>, status: 'running' | 'succeeded' = 'running') => {
+      act(() => { root.render(createElement(ExecutionOutputLog, { status, packageName: 'Loop', entries, errorCount: 0, warningCount: 0, droppedCount: 0, nodeStatuses, onClear: vi.fn() })) })
+      return ['Init', 'Compute', 'Later'].filter(label => toggle(label).getAttribute('aria-expanded') === 'true')
+    }
+    expect(show({ Init: 'running', Compute: 'pending', Later: 'pending' })).toEqual(['Init'])
+    for (let run = 0; run < 3; run++) {
+      expect(show({ Init: 'succeeded', Compute: 'running', Later: 'pending' })).toEqual(['Init', 'Compute'])
+      expect(show({ Init: 'running', Compute: 'succeeded', Later: 'pending' })).toEqual(['Init', 'Compute'])
+    }
+    act(() => { toggle('Init').click() })
+    expect(show({ Init: 'succeeded', Compute: 'succeeded', Later: 'pending' })).toEqual(['Compute'])
+    expect(show({ Init: 'running', Compute: 'succeeded', Later: 'pending' })).toEqual(['Compute'])
+    expect(show({ Init: 'succeeded', Compute: 'succeeded', Later: 'succeeded' }, 'succeeded')).toEqual([])
+    // The next run starts with what it runs itself.
+    expect(show({ Init: 'pending', Compute: 'pending', Later: 'running' })).toEqual(['Later'])
+  })
+
+  it('stays paused when a group that opens or closes moves the view to the end, and resumes when the user scrolls there', () => {
+    const host = mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: sampleEntries(), errorCount: 1, warningCount: 1, droppedCount: 0, perfSnapshot: samplePerfSnapshot(), onClear: vi.fn() }))
+    const body = host.querySelector('.ssis-exec-output-body') as HTMLDivElement
+    const following = () => host.querySelector('button.ssis-exec-follow-btn')!.getAttribute('aria-pressed') === 'true'
+    let height = 2000
+    Object.defineProperty(body, 'scrollHeight', { get: () => height, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
+    const moved = (top: number, nextHeight = height) => {
+      height = nextHeight
+      body.scrollTop = top
+      act(() => { body.dispatchEvent(new Event('scroll')) })
+      return following()
+    }
+    const wheel = (deltaY: number) => act(() => { body.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true })) })
+    const key = (name: string) => act(() => { body.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true })) })
+    moved(1800)
+    wheel(-60)
+    expect(moved(1740)).toBe(false)
+    // One group closes, which leaves the view at the end, and another opens above it.
+    expect(moved(100, 300)).toBe(false)
+    expect(moved(1800, 2000)).toBe(false)
+    // So do lines of a full log that come above as many as go below.
+    moved(1740)
+    expect(moved(1800)).toBe(false)
+    moved(1740)
+    // New lines arrive while the user scrolls down to the end.
+    wheel(60)
+    expect(moved(1850, 2050)).toBe(true)
+    wheel(-60)
+    moved(1790)
+    key('End')
+    expect(moved(1900, 2100)).toBe(true)
+    // A drag of the scroll bar resumes there too, but not once the button is released, which only the next move tells.
+    const pointer = (type: string, buttons: number) => act(() => { body.dispatchEvent(new PointerEvent(type, { buttons, bubbles: true })) })
+    wheel(-60)
+    moved(1700)
+    pointer('pointerdown', 1)
+    pointer('pointermove', 0)
+    expect(moved(1900)).toBe(false)
+    moved(1700)
+    pointer('pointerdown', 1)
+    expect(moved(1950, 2150)).toBe(true)
+  })
+
+  it('goes on following while groups open and close, until the user scrolls up or takes the scroll bar', () => {
+    const host = mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: sampleEntries(), errorCount: 1, warningCount: 1, droppedCount: 0, perfSnapshot: samplePerfSnapshot(), onClear: vi.fn() }))
+    const body = host.querySelector('.ssis-exec-output-body') as HTMLDivElement
+    const followBtn = () => host.querySelector('button.ssis-exec-follow-btn') as HTMLButtonElement
+    let height = 24_000
+    Object.defineProperty(body, 'scrollHeight', { get: () => height, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
+    act(() => { followBtn().click() })
+    act(() => { followBtn().click() })
+    // The running task's group closed, and the browser moved the view up to what is left.
+    height = 900
+    body.scrollTop = 59
+    act(() => { body.dispatchEvent(new Event('scroll')) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+    act(() => { body.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true })) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+    act(() => { body.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true })) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('false')
+    // While the log grows a drag of the scroll bar looks like a group closing, so the press on it counts.
+    act(() => { followBtn().click() })
+    Object.defineProperty(body, 'clientWidth', { value: 500, configurable: true })
+    const press = (target: Element, offsetX: number) => {
+      const event = new MouseEvent('pointerdown', { bubbles: true })
+      Object.defineProperty(event, 'offsetX', { value: offsetX })
+      act(() => { target.dispatchEvent(event) })
+      return followBtn().getAttribute('aria-pressed')
+    }
+    expect([press(body, 300), press(body.firstElementChild!, 505), press(body, 505)]).toEqual(['true', 'true', 'false'])
+    // A key that scrolls up counts too, also when a group has opened below since the view last moved.
+    const key = (name: string, by: number, init: KeyboardEventInit = {}) => {
+      act(() => { followBtn().click() })
+      body.scrollTop = height - 200
+      act(() => { body.dispatchEvent(new Event('scroll')) })
+      height += 480
+      act(() => { body.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, ...init })) })
+      expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+      body.scrollTop += by
+      act(() => { body.dispatchEvent(new Event('scroll')) })
+      const following = followBtn().getAttribute('aria-pressed')
+      if (following === 'true') act(() => { followBtn().click() })
+      return following
+    }
+    expect([key('PageUp', -180), key('ArrowUp', -40), key('Home', -700), key(' ', -180, { shiftKey: true }), key('Tab', -60, { shiftKey: true })]).toEqual(Array(5).fill('false'))
+    expect(key('PageDown', 180)).toBe('true')
+  })
+
+  it('keeps the Output bar the same while the log fills, and says how much of a long run was left out', () => {
+    const render = (props: object) => mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: vi.fn(), ...props }))
+    const reserved = (host: HTMLElement) => [...host.querySelectorAll('.ssis-exec-filter-btn [data-reserve]')].map(item => item.getAttribute('data-reserve'))
+    const empty = render({}), full = render({ entries: sampleEntries(), errorCount: 1, warningCount: 1, trimmedCount: 1_234 })
+    expect(reserved(empty)).toContain('Errors (2000)')
+    expect(reserved(full)).toEqual(reserved(empty))
+    expect(empty.textContent).not.toContain('left out')
+    const list = (host: HTMLElement) => host.querySelector<HTMLElement>('.ssis-bar-choice-list[aria-label="Output event filters"]')!.style.width
+    expect(list(empty)).toContain(`${'Row Counts (2000)'.length}ch`)
+    expect(list(full)).toBe(list(empty))
+    // A note of the panel's own, without the time, level and source of a message.
+    const notes = [...full.querySelectorAll('.ssis-exec-log-note')]
+    expect(notes.map(note => note.textContent)).toEqual(['1,234 older messages left out.'])
+    // Its number grows with every batch, which the log around it would read out each time.
+    expect(notes[0]!.closest('[aria-live="polite"]')).not.toBeNull()
+    expect(notes[0]!.getAttribute('aria-live')).toBe('off')
+    expect(full.textContent).not.toContain('--:--:--')
+  })
+
+  it('claims nothing about the run once its output is cleared', () => {
+    const cleared = (status: 'running' | 'succeeded' | 'cancelled') => mountUi(createElement(ExecutionOutputLog, { status, packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: vi.fn(), ...(status === 'succeeded' ? { summary: 'Finished in 2s.' } : {}) })).querySelector('.empty-state')!.textContent
+    expect(cleared('succeeded')).toBe('No messages to showFinished in 2s.')
+    expect(cleared('cancelled')).toBe('No messages to show')
+    expect(cleared('running')).toBe('Waiting for events…')
+  })
+
+  it('says the row count of a message once', () => {
+    const entry = (message: string, rows: number): ExecutionOutputLogEntry => ({ seq: 1, timestamp: '2026-12-06T03:00:01.000Z', level: 'rows', source: 'DF', message, rows })
+    const copied = (message: string, rows: number) => formatLogEntryForCopy(entry(message, rows)).split('\t').at(-1)
+    expect(copied('Src to Cnt: 60,000 rows', 60_000)).toBe('Src to Cnt: 60,000 rows')
+    expect(copied('Src to Cnt: 60.000 rows', 60_000)).toBe('Src to Cnt: 60.000 rows')
+    expect(copied('Src to Cnt: 1 row', 1)).toBe('Src to Cnt: 1 row')
+    expect(copied('Buffer flushed.', 1)).toBe('Buffer flushed. (1 row)')
+    expect(copied('Read 5 rows of 160 rows', 60)).toBe('Read 5 rows of 160 rows (60 rows)')
+    for (const defaultViewMode of ['grouped', 'flat'] as const) {
+      const host = mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'Load', nodeStatuses: { DF: 'running' }, defaultViewMode, entries: [entry('A to B: 1 row', 1), { ...entry('Flushed.', 1), seq: 2 }], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: vi.fn() }))
+      expect([...host.querySelectorAll('.ssis-exec-log-msg')].map(message => message.textContent)).toEqual(['A to B: 1 row', 'Flushed.1 row'])
+      expect(host.textContent).not.toContain('1 rows')
+    }
   })
 
   it('preserves manual collapse when perfSnapshot arrives mid-run and prevents Control Flow name collisions from shadowing Data Flow jump targets', () => {
@@ -1244,7 +1575,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
 
     // Switching viewMode while Follow is active re-pins to latest scrollHeight.
     mockScrollHeight = 1040
-    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    const flatTab = Array.from(host.querySelectorAll('button[role="radio"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
     act(() => { flatTab.click() })
     expect(body.scrollTop).toBe(1040)
 

@@ -132,8 +132,8 @@ internal static class SsisChecks
         check(wrong.Count == 0 && SsisErrors.CodeOf(50000, 16, broken: true) == "CONNECTION_LOST" && SsisErrors.CodeOf(1222, 20, false) == "CONNECTION_LOST",
             "SQL Server errors map to SSIS codes: 1222 and 1205 BLOCKED, 229 PERMISSION_DENIED, 4060 NO_DB_ACCESS, 208 CATALOG_MISSING, 27123 (a SQL Server login) WINDOWS_AUTH_REQUIRED; 601 is read again: " + string.Join(", ", wrong));
         // A catalog database the login could not open: gone (no row), unavailable to everyone, or closed to this login.
-        check(ExplorerLabels.Unavailable(6, 0) == "Offline" && ExplorerLabels.Unavailable(1, 0) == "Restoring..." && ExplorerLabels.Unavailable(0, 1) == "Single User, in use by another session"
-            && ExplorerLabels.Unavailable(0, 0) is null && ExplorerLabels.Unavailable(0, 2) is null && SsisErrors.NotAvailable("SSISDB", "Restoring...") == "Database SSISDB is not available (Restoring...). Retry when it is back online.",
+        check(ExplorerLabels.Unavailable(6, 0) == "Offline" && ExplorerLabels.Unavailable(1, 0) == "Restoring…" && ExplorerLabels.Unavailable(0, 1) == "Single User, in use by another session"
+            && ExplorerLabels.Unavailable(0, 0) is null && ExplorerLabels.Unavailable(0, 2) is null && SsisErrors.NotAvailable("SSISDB", "Restoring…") == "Database SSISDB is not available (Restoring…). Retry when it is back online.",
             "a catalog that cannot be opened is unavailable while it is not online or single-user in use, and otherwise closed to the login");
         var long_ = SsisErrors.Create(SsisCatalog.Current, "SQL_ERROR", new string('x', 5000));
         check(long_.Message.Length == 2048 && long_.Message.EndsWith('…') && long_.Retryable && !SsisErrors.Create(SsisCatalog.Current, "NOT_FOUND", "x").Retryable, "SSIS error messages are bounded");

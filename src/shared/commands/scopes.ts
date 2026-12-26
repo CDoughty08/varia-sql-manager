@@ -5,15 +5,19 @@
  */
 export const scopeIds = ['global', 'queryEditor', 'resultsGrid', 'messages', 'objectExplorer', 'tableDesigner', 'activityMonitor', 'documentTabs', 'ssisCanvas'] as const
 export type ScopeId = typeof scopeIds[number]
-/** A preset, or Custom for a catalogue `when` that matches none. */
-export type ScopeKind = ScopeId | 'custom'
+/** A preset, a query's output (only the catalogue's own shortcuts work in it), or Custom for a catalogue `when` that matches none. */
+export const scopeKinds = [...scopeIds, 'queryOutput', 'custom'] as const
+export type ScopeKind = typeof scopeKinds[number]
 
 export interface ShortcutScope {
   readonly id: ScopeKind
   readonly title: string
   /** The clause a user shortcut in this scope gets; Global has none. */
   readonly when?: string
-  /** Higher is narrower: a narrower scope may shadow a Global shortcut, and effective rules list narrower ones first. */
+  /**
+   * Of two scopes the higher rank wins where both apply, and effective rules list it first: a narrower scope may shadow a
+   * Global shortcut, and either of them the output's own key.
+   */
   readonly rank: number
   /**
    * What an unmodified typing key (a letter, Space, Enter, an arrow…) does here: `guard` appends `!textInputFocus`, so
@@ -34,6 +38,10 @@ export const shortcutScopes: readonly PresetScope[] = [
   { id: 'documentTabs', title: 'Document Tabs', when: 'documentTabFocus && !inputFocus', rank: 1, typing: 'guard' },
   { id: 'ssisCanvas', title: 'SSIS Canvas', when: 'ssisCanvasFocus', rank: 1, typing: 'guard' }
 ]
+/** Where a query's output has the focus. The documents left out refresh on F5 and have no output. */
+export const queryOutputWhen = "activePanel == 'output' && !activeDocumentIsSsis && !activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory"
+/** Ranked below Global, so any shortcut the user assigns to the key works in the output, whatever its scope. */
+export const queryOutputScope: ShortcutScope = { id: 'queryOutput', title: 'Query Output', when: queryOutputWhen, rank: -1, typing: 'refuse' }
 export const customScope: ShortcutScope = { id: 'custom', title: 'Custom', rank: 1, typing: 'refuse' }
 
 const byId = new Map<string, PresetScope>(shortcutScopes.map(scope => [scope.id, scope]))
@@ -49,7 +57,7 @@ export function scopeWhen(scope: ScopeId, guarded: boolean): string | undefined 
   return when === undefined ? typingGuard : `(${when}) && ${typingGuard}`
 }
 
-const byWhen = new Map<string, ShortcutScope>(shortcutScopes.flatMap(scope => {
+const byWhen = new Map<string, ShortcutScope>([[queryOutputWhen, queryOutputScope], ...shortcutScopes.flatMap(scope => {
   const entries: (readonly [string, ShortcutScope])[] = [
     [scopeWhen(scope.id, false) ?? '', scope],
     [scopeWhen(scope.id, true)!, scope]
@@ -58,6 +66,6 @@ const byWhen = new Map<string, ShortcutScope>(shortcutScopes.flatMap(scope => {
     entries.push([`${scope.when} && ${typingGuard}`, scope])
   }
   return entries
-}))
-/** The scope a rule's `when` source belongs to: Global without one, the preset whose clause it is, else Custom. */
+})])
+/** The scope a rule's `when` source belongs to: Global without one, the preset or Query Output when it is that clause, else Custom. */
 export const scopeOfWhen = (whenSource: string | undefined): ShortcutScope => byWhen.get(whenSource ?? '') ?? customScope

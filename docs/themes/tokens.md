@@ -7,7 +7,7 @@ Theme files (format 1) override palette slots, color keys, and SQL token colors.
 key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that name. In CSS, a key is available as
 `var(--varia-editor-background)`: `--varia-` followed by the key with dots replaced by hyphens.
 
-## Palette slots (106)
+## Palette slots (107)
 
 | Slot | Drives | Varia Dark | Varia Light |
 | --- | --- | --- | --- |
@@ -56,6 +56,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `red` | Red connection preset; categorical color. | `#e66767` | `#c42b3c` |
 | `orange` | Orange connection preset; categorical color. | `#e09358` | `#b45309` |
 | `yellow` | Yellow connection preset; categorical color. | `#d8bf5e` | `#8f6b00` |
+| `yellowFill` | Yellow as an area rather than text or a line, which on white need the darker yellow slot: the yellow highlight chip in Varia Light. | `#d8bf5e` | `#f2c230` |
 | `green` | Green connection preset; categorical color. | `#6fbf8a` | `#2e7d4f` |
 | `blue` | Blue connection preset; categorical color. | `#6ea4ea` | `#2563a8` |
 | `teal` | Teal categorical color; SSIS Catalog search badges. | `#38bdb2` | `#0e7c74` |
@@ -118,7 +119,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (360)
+## Color keys (375)
 
 ### Query hints
 
@@ -178,6 +179,8 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `icon.foreground` | VS Code | `$icon` | `#a3a9b5` | `#4d5461` | Default glyph color. |
 | `widget.shadow` | VS Code | `$shadow` | `#00000085` | `#10182824` | Shadow of dialogs and editor widgets. |
 | `widget.border` | VS Code | `@editorWidget.border` | `#3a404d` | `#d4d8df` | Border of popovers and widgets. |
+| `textLink.foreground` | VS Code | `$accent` | `#8f9cff` | `#4453d0` | Links in the editor's hovers and problem panel, such as View Problem. |
+| `textLink.activeForeground` | VS Code | `@textLink.foreground` | `#8f9cff` | `#4453d0` | Links in the editor's hovers and problem panel, when hovered. |
 | `textPreformat.foreground` | VS Code | `$textSecondary` | `#bcc1cb` | `#3a404b` | Preformatted text in the editor. |
 | `sash.hoverBorder` | VS Code | `$focus` | `#8f9cff` | `#4453d0` | Dock splitter while it is hovered or dragged. |
 | `scrollbarSlider.background` | VS Code | `$textMuted/40` | `#9298a466` | `#5c637066` | Scrollbar thumb. |
@@ -263,7 +266,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `objectExplorer.actionForeground` | Varia | `$textTertiary` | `#a3a9b5` | `#4d5461` | Object Explorer toolbar icons. |
 | `objectExplorer.connectedIndicator` | Varia | `$success` | `#74d19c` | `#146f3b` | Dot at the end of a connected server's row. |
 | `objectExplorer.connectionErrorIndicator` | Varia | `@errorForeground` | `#f39a9a` | `#b42229` | Ring at the end of a server's row while its connection fails to load. |
-| `objectExplorer.disconnectedIndicator` | Varia | `$textMuted` | `#9298a4` | `#5c6370` | Ring at the end of a server's row once its connection was lost with the SQL backend. |
+| `objectExplorer.disconnectedIndicator` | Varia | `$textMuted` | `#9298a4` | `#5c6370` | Ring at the end of a server's row while it connects or disconnects, and once its connection was lost with the SQL backend. |
 | `searchKind.foreground` | Varia | `$canvas` | `#16181d` | `#ffffff` | Letters on the kind badges of Search Objects results (T, V, P, F). |
 | `searchKind.tableBackground` | Varia | `$blue` | `#6ea4ea` | `#2563a8` | Kind badge of tables in Search Objects results. |
 | `searchKind.viewBackground` | Varia | `$green` | `#6fbf8a` | `#2e7d4f` | Kind badge of views in Search Objects results. |
@@ -355,6 +358,12 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `editorBracketHighlight.foreground5` | VS Code | `@editorBracketHighlight.foreground2` | `#cd9ff0` | `#8338b4` | Brackets four levels in. |
 | `editorBracketHighlight.foreground6` | VS Code | `@editorBracketHighlight.foreground3` | `#74b4ef` | `#1d68ad` | Brackets five levels in. |
 | `editorBracketHighlight.unexpectedBracket.foreground` | VS Code | `$error` | `#f39a9a` | `#b42229` | A closing bracket without a matching opening one. |
+| `diffEditor.insertedLineBackground` | VS Code | `$green/4` | `#6fbf8a0a` | `#2e7d4f0a` | An added or changed line on the new side of a text comparison. Faint, so comments stay readable on it. |
+| `diffEditor.insertedTextBackground` | VS Code | `$green/6` | `#6fbf8a0f` | `#2e7d4f0f` | Added text in a text comparison, over the tint of its line. |
+| `diffEditor.removedLineBackground` | VS Code | `$red/4` | `#e667670a` | `#c42b3c0a` | A removed or changed line on the old side of a text comparison. Faint, as the added tint is. |
+| `diffEditor.removedTextBackground` | VS Code | `$red/6` | `#e667670f` | `#c42b3c0f` | Removed text in a text comparison, over the tint of its line. |
+| `diffEditorOverview.insertedForeground` | VS Code | `$success` | `#74d19c` | `#146f3b` | Added lines in the overview ruler of a text comparison, and the mark where text was added between two characters. |
+| `diffEditorOverview.removedForeground` | VS Code | `$error` | `#f39a9a` | `#b42229` | Removed lines in the overview ruler of a text comparison, and the mark where text was removed between two characters. |
 | `editorWidget.background` | VS Code | `$overlay` | `#1d2026` | `#ffffff` | Dialogs and editor widgets such as find, suggest, and hover. |
 | `editorWidget.foreground` | VS Code | `$text` | `#d9dce3` | `#1c1f26` | Text of dialogs and editor widgets. |
 | `editorWidget.border` | VS Code | Dark `$controlBorder`, Light `$borderStrong` | `#3a404d` | `#d4d8df` | Border of dialogs and editor widgets. |
@@ -394,6 +403,12 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `resultsGrid.highlightBlueBackground` | Varia | `$blue/14` | `#6ea4ea24` | `#2563a824` | Rows highlighted blue: the results grid menu, Highlight › Blue. |
 | `resultsGrid.highlightPurpleBackground` | Varia | `$purple/14` | `#ab95ea24` | `#7a4bbf24` | Rows highlighted purple: the results grid menu, Highlight › Purple. |
 | `resultsGrid.highlightRedBackground` | Varia | `$red/14` | `#e6676724` | `#c42b3c24` | Rows highlighted red: the results grid menu, Highlight › Red. |
+| `resultsGrid.highlightYellowSwatch` | Varia | Dark `$yellow`, Light `$yellowFill` | `#d8bf5e` | `#f2c230` | The chip beside Yellow in the results grid menu, Highlight. |
+| `resultsGrid.highlightYellowSwatchBorder` | Varia | `$yellow` | `#d8bf5e` | `#8f6b00` | Outline of the chip beside Yellow, which a yellow light enough to read as yellow needs to stand out on a white menu. |
+| `resultsGrid.highlightGreenSwatch` | Varia | `$green` | `#6fbf8a` | `#2e7d4f` | The chip beside Green in the results grid menu, Highlight. |
+| `resultsGrid.highlightBlueSwatch` | Varia | `$blue` | `#6ea4ea` | `#2563a8` | The chip beside Blue in the results grid menu, Highlight. |
+| `resultsGrid.highlightPurpleSwatch` | Varia | `$purple` | `#ab95ea` | `#7a4bbf` | The chip beside Purple in the results grid menu, Highlight. |
+| `resultsGrid.highlightRedSwatch` | Varia | `$red` | `#e66767` | `#c42b3c` | The chip beside Red in the results grid menu, Highlight. |
 | `resultsGrid.highlightRowNumberForeground` | Varia | `$textStrong` | `#f5f6f8` | `#0a0c10` | Row numbers of highlighted rows, and in a transposed grid the headers of their columns, over their highlight colour. |
 | `resultsGrid.highlightYellowColumnBackground` | Varia | `$yellow/12` | `#d8bf5e1f` | `#8f6b001f` | Tint over the column a row highlighted yellow is drawn as in a transposed grid. It lies over the cells and the row stripe, so it is translucent and a little weaker than a highlighted row. |
 | `resultsGrid.highlightGreenColumnBackground` | Varia | `$green/12` | `#6fbf8a1f` | `#2e7d4f1f` | Tint over the column a row highlighted green is drawn as in a transposed grid. It lies over the cells and the row stripe, so it is translucent and a little weaker than a highlighted row. |
@@ -456,8 +471,8 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | --- | --- | --- | --- | --- | --- |
 | `banner.errorBackground` | Varia | `$errorSurface` | `#3a1d22` | `#fdecec` | Error banner. |
 | `banner.errorForeground` | Varia | `$errorSurfaceText` | `#f6bcc1` | `#8f1d24` | Error banner text. |
-| `banner.warningBackground` | Varia | `$warningSurface` | `#33291a` | `#fff5dc` | Warning banner, such as theme problems. |
-| `banner.warningForeground` | Varia | `$warningSurfaceText` | `#f0d49e` | `#6b4400` | Warning banner text. |
+| `banner.warningBackground` | Varia | `$warningSurface` | `#33291a` | `#fff5dc` | Warning banner, such as theme problems, and the status bar while the backend is not responding. |
+| `banner.warningForeground` | Varia | `$warningSurfaceText` | `#f0d49e` | `#6b4400` | Text of warning banners and of the status bar while the backend is not responding. |
 | `dialog.backdropBackground` | Varia | `$backdrop` | `#0a0c10b3` | `#1c1f2652` | Scrim behind modal dialogs. |
 | `dialog.separatorBackground` | Varia | `$separator` | `#30343c` | `#dcdfe5` | Separators inside dialogs. |
 | `dialog.labelForeground` | Varia | `$textSecondary` | `#bcc1cb` | `#3a404b` | Field labels in dialogs. |
@@ -480,10 +495,10 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `notificationsSuccess.glow` | Varia | Dark `$success/18`, Light `$success/14` | `#74d19c2e` | `#146f3b24` | Mild soft outer glow paired with notificationsSuccess.border. |
 | `quickInput.background` | VS Code | `@editorWidget.background` | `#1d2026` | `#ffffff` | Command palette and pickers (quick input). |
 | `quickInput.foreground` | VS Code | `@editorWidget.foreground` | `#d9dce3` | `#1c1f26` | Command palette text. |
-| `quickInputTitle.background` | VS Code | `$raised` | `#1c1f25` | `#f1f3f6` | Title row of pickers that have one. |
+| `quickInputTitle.background` | VS Code | `$raised` | `#1c1f25` | `#f1f3f6` | Title row of pickers. |
 | `quickInputList.focusBackground` | VS Code | `@list.activeSelectionBackground` | `#29314f` | `#d9e0fb` | Active command palette row. |
 | `quickInputList.focusForeground` | VS Code | `@list.activeSelectionForeground` | `#d9dce3` | `#1c1f26` | Text of the active command palette row. |
-| `pickerGroup.foreground` | VS Code | `$textAccent` | `#bcc5ff` | `#3240b0` | Command palette group labels, such as "recently used". |
+| `pickerGroup.foreground` | VS Code | `$textAccent` | `#bcc5ff` | `#3240b0` | Command palette group labels, such as "Recently used". |
 | `pickerGroup.border` | VS Code | `$separator` | `#30343c` | `#dcdfe5` | Line above each command palette group. |
 
 ### Status pills, chips, live views, and tiles
@@ -548,6 +563,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `charts.yellow` | VS Code | `$chart4` | `#c98500` | `#a87200` | Fourth series of a chart; also the cache of unpacked pages in the Memory panel. |
 | `charts.purple` | VS Code | `$chart5` | `#9085e9` | `#6250d6` | Fifth series of a chart. |
 | `charts.red` | VS Code | `$error` | `#f39a9a` | `#b42229` | A status mark on a chart, such as a failed execution on a timeline; never the color of a series. |
+| `charts.succeeded` | Varia | `@list.highlightForeground` | `#8f9cff` | `#4453d0` | A succeeded run in a run history, for SQL Server Agent jobs and SSIS packages alike, and the band of usual durations. |
 | `charts.gray` | Varia | `$neutral` | `#8d939f` | `#6b7280` | "Other" in a stacked chart: everything the named series leave out. |
 
 ## SQL syntax scopes (16)

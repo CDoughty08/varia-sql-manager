@@ -419,7 +419,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     await act(async () => { localTab.click() })
     const browseIspac = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Browse .ispac')) as HTMLButtonElement
     await act(async () => { browseIspac.click() })
-    const browseDest = [...host.querySelectorAll('button')].find(b => b.textContent === 'Browse...') as HTMLButtonElement
+    const browseDest = [...host.querySelectorAll('button')].find(b => b.textContent === 'Browse…') as HTMLButtonElement
     await act(async () => { browseDest.click() })
 
     const importBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Import & Open Project')) as HTMLButtonElement

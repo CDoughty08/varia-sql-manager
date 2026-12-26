@@ -262,7 +262,7 @@ describe('BigQuery job records (WorkbenchSession/jobs.json)', () => {
     // Deleting a profile with running jobs asks, and keeps the profile when a cancel fails.
     // A SQL Server delete reads no job records; Keep Connection after failed cancels still says what the others noted.
     expect(source).toContain('const unread = bigQuery && await jobRecords.load().then(() => false, () => true)')
-    expect(source).toMatch(/could not be cancelled\.\$\{notes\.length \? ` \$\{notes\.slice\(0, 5\)\.join\(' '\)\}` : ''\}`\)/)
+    expect(source).toMatch(/could not be canceled\.\$\{notes\.length \? ` \$\{notes\.slice\(0, 5\)\.join\(' '\)\}` : ''\}`\)/)
     // A cancel through main drops only the records it read: a job started while it waited keeps its record.
     expect(source).toMatch(/const records = jobRecords\.forKeys\(keys\)\n    const cancel = await cancelRecordedJobs\(records\.filter[^\n]*\n    jobRecords\.dropJobs\(records\.map\(record => record\.jobId\)\)/)
     expect(source).toContain("buttons: ['Delete Anyway', 'Keep Connection'], defaultId: 1, cancelId: 1")

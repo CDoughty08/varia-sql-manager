@@ -311,7 +311,7 @@ export default function ScriptReferencesEditor({
           data-control-variant="secondary"
           disabled={readOnly || !trusted || verifying || !pkgId.trim() || !pkgVersion.trim()}
           title={!trusted
-            ? 'Trust this workspace to verify packages against nuget.org (you can still add packages offline)'
+            ? 'Trust the folder to verify packages against nuget.org (you can still add packages offline)'
             : 'Verify package version and target frameworks against nuget.org'}
           onClick={() => { void handleVerify() }}
         >

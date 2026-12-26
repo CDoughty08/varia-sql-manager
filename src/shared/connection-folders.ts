@@ -256,13 +256,20 @@ export type FolderMutationResult<T = Record<never, never>> =
   | ({ readonly ok: true; readonly state: ConnectionFoldersState } & T)
   | { readonly ok: false; readonly error: string }
 
+/** Why a folder's name is refused. */
+export const connectionFolderNameErrors = {
+  taken: 'A folder with this name already exists.',
+  tooMany: `At most ${connectionFolderLimits.maxFolders} connection folders are supported.`,
+  tooLarge: 'Connection folders reached their storage size limit.'
+} as const
+
 export function createConnectionFolder(
   state: ConnectionFoldersState,
   name: string,
   id: string = crypto.randomUUID()
 ): FolderMutationResult<{ readonly folder: ConnectionFolder }> {
   if (state.folders.length >= connectionFolderLimits.maxFolders) {
-    return { ok: false, error: `At most ${connectionFolderLimits.maxFolders} connection folders are supported.` }
+    return { ok: false, error: connectionFolderNameErrors.tooMany }
   }
   const parsedName = connectionFolderNameSchema.safeParse(name)
   if (!parsedName.success) return { ok: false, error: parsedName.error.issues[0]?.message ?? 'Enter a valid folder name.' }
@@ -271,7 +278,7 @@ export function createConnectionFolder(
   if (state.folders.some(folder => folder.id === parsedId.data)) return { ok: false, error: 'A folder with this id already exists.' }
   const lower = parsedName.data.toLowerCase()
   if (state.folders.some(folder => folder.name.toLowerCase() === lower)) {
-    return { ok: false, error: 'A folder with this name already exists.' }
+    return { ok: false, error: connectionFolderNameErrors.taken }
   }
   const folder: ConnectionFolder = { id: parsedId.data, name: parsedName.data }
   const folders = [...state.folders.map(item => ({ ...item })), folder]
@@ -279,7 +286,7 @@ export function createConnectionFolder(
   const assignments = cloneAssignments(state.assignments, validIds)
   const itemOrder = cloneItemOrder(state.itemOrder, validIds, assignments)
   const nextState = buildState(folders, assignments, itemOrder)
-  if (!fitsConnectionFoldersFileBytes(nextState)) return { ok: false, error: 'Connection folders reached their storage size limit.' }
+  if (!fitsConnectionFoldersFileBytes(nextState)) return { ok: false, error: connectionFolderNameErrors.tooLarge }
   return { ok: true, state: nextState, folder }
 }
 
@@ -294,7 +301,7 @@ export function renameConnectionFolder(
   if (!parsedName.success) return { ok: false, error: parsedName.error.issues[0]?.message ?? 'Enter a valid folder name.' }
   const lower = parsedName.data.toLowerCase()
   if (state.folders.some((folder, at) => at !== index && folder.name.toLowerCase() === lower)) {
-    return { ok: false, error: 'A folder with this name already exists.' }
+    return { ok: false, error: connectionFolderNameErrors.taken }
   }
   const existing = state.folders[index]
   const updated: ConnectionFolder = existing.collapsed ? { id: existing.id, name: parsedName.data, collapsed: true } : { id: existing.id, name: parsedName.data }
@@ -303,7 +310,7 @@ export function renameConnectionFolder(
   const assignments = cloneAssignments(state.assignments, validIds)
   const itemOrder = cloneItemOrder(state.itemOrder, validIds, assignments)
   const nextState = buildState(folders, assignments, itemOrder)
-  if (!fitsConnectionFoldersFileBytes(nextState)) return { ok: false, error: 'Connection folders reached their storage size limit.' }
+  if (!fitsConnectionFoldersFileBytes(nextState)) return { ok: false, error: connectionFolderNameErrors.tooLarge }
   return { ok: true, state: nextState, folder: updated }
 }
 

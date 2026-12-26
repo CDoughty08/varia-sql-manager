@@ -7,7 +7,7 @@ import type { DocumentSnapshot } from '../services/documents'
 import type { EditorGroupSnapshot } from '../services/editor-groups'
 import type { BookmarkSnapshot } from '../editor/bookmarks'
 import type { EditorOptions } from '../services/editor-options'
-import type { QueryOutputService } from '../services/query-output'
+import { panelShown, type QueryOutputService } from '../services/query-output'
 import { windows, type WindowRegistry } from './windows'
 import type { ShellOptions } from '../services/shell-options'
 import type { QuerySnapshot } from '../services/queries'
@@ -64,6 +64,11 @@ export interface JobHistoryKeys {
   readonly paused: boolean; readonly refreshable: boolean; readonly pausable: boolean; readonly selected: boolean
   readonly openResults: boolean; readonly reattach: boolean; readonly viewPlan: boolean; readonly openSql: boolean; readonly rerun: boolean; readonly cancel: boolean
 }
+/** The keys of the actions on one job: the selected one's, or the one a menu was opened on. */
+export const jobHistoryJobKeys = (job: Partial<JobHistoryKeys> | undefined) => ({
+  jobHistoryJobSelected: !!job?.selected, jobHistoryCanOpenResults: !!job?.openResults, jobHistoryCanReattach: !!job?.reattach, jobHistoryCanViewPlan: !!job?.viewPlan, jobHistoryCanOpenSql: !!job?.openSql,
+  jobHistoryCanRerun: !!job?.rerun, jobHistoryCanCancel: !!job?.cancel
+})
 export interface JobHistoryContextState { readonly byDocument: Readonly<Record<string, JobHistoryKeys>> }
 /** The parts of a DOM element and of the editor that `focusFacts` reads, so tests can pass plain objects. */
 export interface FocusElement { matches(selector: string): boolean; closest(selector: string): { getAttribute(name: string): string | null } | null }
@@ -243,6 +248,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
   }
   const output = active && isQueryDocument(active) ? inputs.output?.get(active.id) : undefined
   const grid = inputs.activeWorkspace === 'ssis' ? undefined : output?.grid
+  const folded = inputs.activeWorkspace === 'ssis' ? undefined : output?.folded
   const resultsWhitespace = grid?.whitespace ?? inputs.resultsWhitespace
   const resultsSortText = grid?.sortText ?? inputs.resultsSortText
   const activeConnection = active?.connectionId ? connections.find(connection => connection.id === active.connectionId) : undefined
@@ -265,8 +271,8 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     editorWhitespace: !!inputs.whitespace, editorLineNumbers: !!inputs.lineNumbers,
     resultsWhitespaceSpaces: resultsWhitespace === 'spaces', resultsWhitespaceAll: resultsWhitespace === 'all',
     resultsSortTextChars: resultsSortText === 'chars', resultsSortTextBytes: resultsSortText === 'bytes',
-    resultsCellPreview: grid?.cellPreview ?? !!inputs.resultsCellPreview, resultsCellPreviewLeft: inputs.resultsCellPreviewPosition === 'left',
-    resultsColumnProfile: grid?.columnProfile ?? !!inputs.resultsColumnProfile, resultsProfileLeft: inputs.resultsProfilePosition === 'left',
+    resultsCellPreview: panelShown(folded, 'preview', grid?.cellPreview ?? !!inputs.resultsCellPreview), resultsCellPreviewLeft: inputs.resultsCellPreviewPosition === 'left',
+    resultsColumnProfile: panelShown(folded, 'profile', grid?.columnProfile ?? !!inputs.resultsColumnProfile), resultsProfileLeft: inputs.resultsProfilePosition === 'left',
     resultsProfileSelectedOnly: grid?.columnProfileSelectedOnly ?? !!inputs.resultsProfileSelectedOnly, resultsRowSize: grid?.rowSize ?? !!inputs.resultsRowSize,
     resultsTabs: (grid?.layout ?? inputs.resultsLayout) === 'tabs', resultsGridTransposed: !!active && !!inputs.resultsTurned?.[active.id],
     resultsGridComparison: !!active && !!inputs.resultsComparing?.[active.id], comparisonInputsOpen: !!active && !!inputs.resultsComparing?.[active.id]?.inputsOpen,
@@ -291,8 +297,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     activeDocumentIsAgentOverview: active?.kind === 'agentOverview', activeDocumentIsSsisCatalog: active?.kind === 'ssisCatalogProperties',
     activeDocumentIsSsisOperations: (active?.kind === 'ssisOperations' || active?.kind === 'ssisExecution'), activeDocumentIsSsisExecute: active?.kind === 'ssisExecutePackage', ssisPackageRunning: !!inputs.ssisPackageRunning, ssisPlace: (active?.kind === 'ssisOperations' || active?.kind === 'ssisExecution') ? operations?.place ?? 'list' : '', ssisCanGoBack: !!operations?.canGoBack, ssisCanGoForward: !!operations?.canGoForward, ssisOperationStoppable: !!operations?.stoppable, ssisOperationsPaused: !!operations?.paused, ssisOperationsRefreshable: !!operations?.refreshable, ssisOperationsPausable: !!operations?.pausable,
     activeDocumentIsJobHistory: active?.kind === 'bigQueryJobs', jobHistoryPaused: !!history?.paused, jobHistoryRefreshable: !!history?.refreshable, jobHistoryPausable: !!history?.pausable,
-    jobHistoryJobSelected: !!history?.selected, jobHistoryCanOpenResults: !!history?.openResults, jobHistoryCanReattach: !!history?.reattach, jobHistoryCanViewPlan: !!history?.viewPlan, jobHistoryCanOpenSql: !!history?.openSql,
-    jobHistoryCanRerun: !!history?.rerun, jobHistoryCanCancel: !!history?.cancel,
+    ...jobHistoryJobKeys(history),
     designerEditable: !!designer?.editable, designerRowSelected: !!designer?.rowSelected, designerPrimaryKeyRemovable: !!designer?.keyRemovable, designerSaving: !!inputs.designer?.saving,
     multipleDocuments: inSsis ? (ssisDocs?.documents.length ?? 0) > 1 : documents.documents.length > 1,
     multipleEditorGroups: inSsis ? ssisGroups.length > 1 : groups.length > 1,
@@ -419,8 +424,8 @@ function contextKeysEqual(a: ContextKeys, b: ContextKeys): boolean {
  */
 export class ContextKeyService implements Disposable {
   private listeners = new Set<() => void>()
-  private keyListeners = new Set<() => void>()
-  private lastKeys?: ContextKeys
+  /** Listeners of the computed keys, by the workspace whose keys they hear (`undefined`: the active window's). */
+  private readonly keyListeners = new Map<WorkspaceId | undefined, { readonly listeners: Set<() => void>; last: ContextKeys }>()
   private readonly caches = new Map<WorkspaceId, { readonly inputs: readonly unknown[]; readonly keys: ContextKeys }>()
   private readonly unsubscribe: (() => void)[]
   constructor(private readonly options: ContextKeyOptions) {
@@ -472,12 +477,13 @@ export class ContextKeyService implements Disposable {
     for (const listener of [...this.listeners]) {
       try { listener() } catch (error) { onUnexpectedError(error) }
     }
-    if (!this.keyListeners.size) return
-    const next = this.getState()
-    if (this.lastKeys && contextKeysEqual(this.lastKeys, next)) return
-    this.lastKeys = next
-    for (const listener of [...this.keyListeners]) {
-      try { listener() } catch (error) { onUnexpectedError(error) }
+    for (const [workspace, scope] of [...this.keyListeners]) {
+      const next = this.getState(workspace)
+      if (contextKeysEqual(scope.last, next)) continue
+      scope.last = next
+      for (const listener of [...scope.listeners]) {
+        try { listener() } catch (error) { onUnexpectedError(error) }
+      }
     }
   }
   /** Fires on any backing store emission (used by MenuStatePublisher for non-key command availability such as Reopen Closed Query). */
@@ -485,14 +491,17 @@ export class ContextKeyService implements Disposable {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
   }
-  /** Fires only when the computed `ContextKeys` actually change, avoiding fanout across command hooks on unrelated store updates. */
-  subscribeKeys(listener: () => void): () => void {
-    if (!this.keyListeners.size) this.lastKeys = this.getState()
-    this.keyListeners.add(listener)
+  /** Fires only when the computed `ContextKeys` actually change, avoiding fanout across command hooks on unrelated store updates.
+   *  With `workspace`, those are that workspace's keys, whichever window is active. */
+  subscribeKeys(listener: () => void, workspace?: WorkspaceId): () => void {
+    let scope = this.keyListeners.get(workspace)
+    if (!scope) this.keyListeners.set(workspace, scope = { listeners: new Set(), last: this.getState(workspace) })
+    const { listeners } = scope
+    listeners.add(listener)
     return () => {
-      this.keyListeners.delete(listener)
-      if (!this.keyListeners.size) this.lastKeys = undefined
+      listeners.delete(listener)
+      if (!listeners.size && this.keyListeners.get(workspace)?.listeners === listeners) this.keyListeners.delete(workspace)
     }
   }
-  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear(); this.caches.clear(); this.lastKeys = undefined }
+  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear(); this.caches.clear() }
 }

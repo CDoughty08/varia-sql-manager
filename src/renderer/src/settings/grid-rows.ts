@@ -1,5 +1,5 @@
-// Which rows a property grid shows, without React, so Node tests pin it for Tools › Options, Database Properties and the
-// table designer that build on PropertyGrid.
+// Which rows a property grid shows, without React, so Node tests pin it for Database Properties and the table
+// designer that build on PropertyGrid.
 import type { GridGroup, GridRow } from './PropertyGrid'
 
 const byLabel = (a: GridRow, b: GridRow) => a.label.localeCompare(b.label, 'en', { sensitivity: 'base' })

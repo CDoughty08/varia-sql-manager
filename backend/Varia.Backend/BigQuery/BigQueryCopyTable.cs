@@ -115,7 +115,7 @@ internal sealed partial class BigQueryService
             if (!string.Equals(sourceJob.Status?.State, "DONE", StringComparison.Ordinal))
                 throw new RequestException("INVALID_PARAMS", "Only completed BigQuery jobs can be copied to a table.");
             if (sourceJob.Status?.ErrorResult is not null)
-                throw new RequestException("INVALID_PARAMS", "Failed or cancelled BigQuery jobs cannot be copied to a table.");
+                throw new RequestException("INVALID_PARAMS", "Failed or canceled BigQuery jobs cannot be copied to a table.");
             if (sourceJob.Statistics?.NumChildJobs is > 0
                 || string.Equals(sourceJob.Statistics?.Query?.StatementType, "SCRIPT", StringComparison.Ordinal))
                 throw new RequestException("INVALID_PARAMS", "Multi-statement SCRIPT jobs do not have a single destination table. Select an individual query result set instead.");
@@ -254,7 +254,7 @@ internal sealed partial class BigQueryService
             {
                 if (isDeadlineCancel?.Invoke() == true)
                     throw Volatile.Read(ref insertedOk) ? CopyPollTimeout(copyJobId) : CopyInsertTimeout(copyJobId);
-                throw new OperationCanceledException("The BigQuery copy job was cancelled.", error, token);
+                throw new OperationCanceledException("The BigQuery copy job was canceled.", error, token);
             }
             if (budgetCts.IsCancellationRequested && HasNestedCancellation(error))
             {
@@ -309,7 +309,7 @@ internal sealed partial class BigQueryService
                 || rawMsg.Contains("Already Exists", StringComparison.OrdinalIgnoreCase))
             {
                 return new RequestException("SQL_ERROR",
-                    $"Destination table {dest.Project}.{dest.Dataset}.{dest.Table} already exists. Choose Append rows or Overwrite table (WRITE_TRUNCATE).");
+                    $"Destination table {dest.Project}.{dest.Dataset}.{dest.Table} already exists. Choose Append rows to table or Overwrite table.");
             }
             if (string.Equals(reason, "notFound", StringComparison.OrdinalIgnoreCase))
             {

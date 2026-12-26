@@ -76,7 +76,7 @@ internal static class ExplorerLabels
     /// <summary>sys.databases.state text, or null for ONLINE.</summary>
     public static string? DatabaseState(int state) => state switch
     {
-        0 => null, 1 => "Restoring...", 2 => "In Recovery", 3 => "Recovery Pending", 4 => "Suspect", 5 => "Emergency", 6 or 10 => "Offline", 7 => "Copying",
+        0 => null, 1 => "Restoring…", 2 => "In Recovery", 3 => "Recovery Pending", 4 => "Suspect", 5 => "Emergency", 6 or 10 => "Offline", 7 => "Copying",
         _ => "State " + state.ToString(CultureInfo.InvariantCulture)
     };
 

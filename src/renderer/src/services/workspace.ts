@@ -83,7 +83,8 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
   switchTo(workspace: WorkspaceId, options: { readonly focus?: () => boolean } = {}): boolean {
     const current = this.getSnapshot()
     if (workspace === 'ssis' && !current.ssisEnabled) return false
-    this.returnFocus = options.focus
+    // Nothing is drawn for the workspace already shown, so a focus kept here would wait for some later switch.
+    this.returnFocus = current.active === workspace ? undefined : options.focus
     if (current.active === workspace) return true
     this.publish({ ...current, active: workspace })
     this.notifySqlHidden()

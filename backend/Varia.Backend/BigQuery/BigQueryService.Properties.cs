@@ -68,7 +68,7 @@ internal sealed partial class BigQueryService
         }
         catch (Exception) when (entry.Forgotten && !token.IsCancellationRequested)
         {
-            throw new RequestException("CANCELLED", "The operation was cancelled.");
+            throw new RequestException("CANCELLED", "The operation was canceled.");
         }
         catch (Exception error) when (error is not RequestException { Code: "INVALID_PARAMS" or "NOT_CONNECTED" })
         {

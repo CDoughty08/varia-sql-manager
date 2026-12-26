@@ -4,8 +4,9 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, formattingRule, formattingInfo, formattingControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
-  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
+  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsControlStarts, formattingRule, formattingInfo, formattingControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsPage, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
+  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox, searchFieldOf
+} from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
@@ -53,8 +54,8 @@ const controlShape = control => control.evaluate(element => {
   return { height: element.getBoundingClientRect().height, radius: style.borderTopLeftRadius }
 })
 const searchIconFits = control => control.evaluate(element => {
-  const icon = element.parentElement.querySelector('[data-icon="search"]')?.getBoundingClientRect()
-  const field = element.getBoundingClientRect(), textStart = field.left + parseFloat(getComputedStyle(element).paddingInlineStart)
+  const icon = element.querySelector('[data-icon="search"]')?.getBoundingClientRect(), input = element.querySelector('input')
+  const field = element.getBoundingClientRect(), textStart = input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingInlineStart)
   return !!icon && icon.left > field.left && icon.right <= textStart && Math.abs((icon.top + icon.bottom - field.top - field.bottom) / 2) < 1
 })
 const standardControl = { height: 26, radius: '4px' }
@@ -117,9 +118,9 @@ try {
   await openOptions()
   await expect(search()).toBeFocused()
   await expect(search()).toHaveAttribute('placeholder', mac ? 'Search Options (⌘E)' : 'Search Options (Ctrl+E)')
-  expect(await controlShape(search())).toEqual(standardControl)
-  expect(await searchIconFits(search())).toBe(true)
-  await expect(search()).toHaveCSS('outline-offset', '-2px')
+  expect(await controlShape(searchFieldOf(search()))).toEqual(standardControl)
+  expect(await searchIconFits(searchFieldOf(search()))).toBe(true)
+  await expect(searchFieldOf(search())).toHaveCSS('outline-offset', '-2px')
   const footerMetrics = await options.evaluate(() => {
     const box = document.querySelector('[role="dialog"]').getBoundingClientRect()
     const buttons = [...document.querySelectorAll('[role="dialog"] button')]
@@ -136,8 +137,8 @@ try {
   })
   expect(footerMetrics.compatMode).toBe('CSS1Compat')
   expect(Math.abs(footerMetrics.dialogBottomGap)).toBeLessThan(1)
-  expect(Math.abs(footerMetrics.leftGap - 8)).toBeLessThan(1)
-  expect(Math.abs(footerMetrics.rightGap - 8)).toBeLessThan(1)
+  expect(Math.abs(footerMetrics.leftGap - 16)).toBeLessThan(1)
+  expect(Math.abs(footerMetrics.rightGap - 16)).toBeLessThan(1)
   expect(Math.abs(footerMetrics.bottomGapLeft - 8)).toBeLessThan(1)
   expect(Math.abs(footerMetrics.bottomGapRight - 8)).toBeLessThan(1)
   await expect(heading()).toHaveText('Environment › General')
@@ -176,8 +177,8 @@ try {
   await node('Shortcuts').click()
   await expect(dialog().getByRole('heading', { name: 'Keyboard and mouse shortcuts', exact: true })).toBeVisible()
   await expect(shortcutsTable(dialog())).toBeVisible()
-  expect(await controlShape(shortcutsSearch(dialog()))).toEqual(standardControl)
-  expect(await searchIconFits(shortcutsSearch(dialog()))).toBe(true)
+  expect(await controlShape(searchFieldOf(shortcutsSearch(dialog())))).toEqual(standardControl)
+  expect(await searchIconFits(searchFieldOf(shortcutsSearch(dialog())))).toBe(true)
   expect(await controlShape(dialog().getByRole('combobox', { name: /^Mapping scheme/ }))).toEqual(standardControl)
   // Ctrl+C on a row copies it as shown, its command by title: Command, Shortcut, Scope and Source, tab-separated.
   const firstCommand = shortcutsTable(dialog()).getByRole('row').filter({ has: options.getByRole('gridcell') }).first()
@@ -190,6 +191,35 @@ try {
   await expect(optionsDescription(dialog())).toHaveCount(0)
   await dialog().getByRole('radio', { name: 'Mouse', exact: true }).click()
   expect(await controlShape(dialog().getByRole('combobox', { name: /: modifier$/ }).first())).toEqual(denseControl)
+  // The inspector keeps its height: neither a locked command nor a recorded key (free or taken) resizes the table.
+  await dialog().getByRole('radio', { name: 'All', exact: true }).click()
+  const tableHeight = () => shortcutsTable(dialog()).evaluate(element => element.parentElement.getBoundingClientRect().height)
+  const resting = await tableHeight()
+  await shortcutsRow(dialog(), 'Add Cursors to Line Ends').click()
+  await expect(shortcutsInspector(dialog(), 'Add Cursors to Line Ends')).toContainText('Editor key.')
+  expect(await tableHeight()).toBe(resting)
+  await shortcutsRow(dialog(), 'New Query').click()
+  const captureTop = () => dialog().getByLabel('Press shortcut keys', { exact: true }).evaluate(element => element.getBoundingClientRect().top)
+  const captureAt = await captureTop()
+  await dialog().getByLabel('Press shortcut keys', { exact: true }).focus()
+  await options.keyboard.press(mac ? 'Meta+o' : 'Control+o')
+  await expect(shortcutsInspector(dialog(), 'New Query')).toContainText('is already used by')
+  expect([await tableHeight(), await captureTop()]).toEqual([resting, captureAt])
+  // Escape in the sheet Assign opened gives the focus back to Assign.
+  await options.keyboard.press('Tab')
+  await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeFocused()
+  await options.keyboard.press('Enter')
+  await expect(shortcutsSheet(dialog(), /is already used$/)).toBeVisible()
+  await options.keyboard.press('Escape')
+  await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeFocused()
+  // A page opens at its top, wherever the page before it was scrolled.
+  await showPage('Text Editor', 'Query Hints', 'Inline')
+  await optionsPage(dialog()).evaluate(element => { element.scrollTop = element.scrollHeight })
+  expect(await optionsPage(dialog()).evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  await node('Statements').click()
+  await expect(heading()).toHaveText('Text Editor › Query Hints › Statements')
+  expect(await optionsPage(dialog()).evaluate(element => element.scrollTop)).toBe(0)
+  await showPage('Environment')
   // Fonts and Colors says where colors are set, shows the focused Size row in the bottom description pane, and previews Size live.
   await node('Fonts and Colors').click()
   await field('Size').focus()
@@ -201,12 +231,25 @@ try {
   await field('Size').fill('16')
   await expect(fontPreview).toHaveCSS('font-size', '16px')
   await field('Size').fill('13')
+  // Every control starts on one line, the theme list and the widest segmented control included.
+  const controlStarts = () => optionsControlStarts(dialog())
+  await node('General').first().click()
+  expect(await controlStarts()).toHaveLength(1)
   // Text Editor › Monaco Advanced: live preview responds to draft edits, section filter chips narrow rows & sync description, Live Preview toggles, and Reset Page restores defaults.
   await node('Monaco Advanced').click()
   await expect(heading()).toHaveText('Text Editor › Monaco Advanced')
   const monacoPreview = dialog().getByLabel('Monaco Advanced live preview', { exact: true })
   await expect(monacoPreview).toBeVisible()
   await expect(field('Highlight matching selections')).toBeChecked()
+  expect(await controlStarts()).toHaveLength(1)
+  // At the window's smallest size its widest controls still fit beside their labels: nothing scrolls sideways.
+  const optionsFrame = await application.browserWindow(options)
+  const usualSize = await optionsFrame.evaluate(frame => frame.getContentSize())
+  await optionsFrame.evaluate(frame => frame.setContentSize(...frame.getMinimumSize()))
+  await expect.poll(() => options.evaluate(() => innerWidth)).toBeLessThan(usualSize[0])
+  expect(await optionsPage(dialog()).evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0)
+  await optionsFrame.evaluate((frame, size) => frame.setContentSize(...size), usualSize)
+  await expect.poll(() => options.evaluate(() => innerWidth)).toBe(usualSize[0])
   const sections = dialog().getByRole('group', { name: 'Monaco Advanced sections', exact: true })
   await sections.getByRole('button', { name: /^Minimap & Scrolling/ }).click()
   await expect(field('Show minimap')).toBeVisible()
@@ -306,7 +349,9 @@ try {
   await node('Advanced').click()
   await field('Stop the script at the first batch that raises an error').check()
   await field('Stop the script at the first batch that raises an error').focus()
-  await expect(optionsForm(dialog())).toContainText('Next execution')
+  // Every setting of the page waits for it, so it is said once, beside the title and not on a row.
+  await expect(optionsPage(dialog()).getByText('Next execution', { exact: true })).toHaveCount(1)
+  await expect(optionsForm(dialog())).not.toContainText('Next execution')
   await expect(optionsDescription(dialog())).toContainText('Applies to the next execution.')
   await expect(optionsDescription(dialog())).not.toContainText('SSMS')
   await showPage('Text Editor', 'Transact-SQL')
@@ -379,7 +424,15 @@ try {
   await openOptions()
   await showPage('Query Execution', 'SQL Server')
   const validBorder = await field('Execution time-out').evaluate(element => getComputedStyle(element).borderTopColor)
+  // The bounds show beforehand, and leaving the field checks it: the reason takes the unit's place, so no row moves.
+  await expect(optionsDescription(dialog())).toContainText('Allowed: 0 to 86,400 seconds.')
+  const timeoutTop = () => field('Execution time-out').evaluate(element => element.getBoundingClientRect().top)
+  const pageHeight = () => optionsPage(dialog()).evaluate(element => element.scrollHeight)
+  const nextRow = [await timeoutTop(), await pageHeight()]
   await field('Execution time-out').fill('99999')
+  await options.keyboard.press('Tab')
+  await expect(field('Execution time-out')).toHaveAttribute('aria-invalid', 'true')
+  expect([await timeoutTop(), await pageHeight()]).toEqual(nextRow)
   await showPage('Text Editor', 'Transact-SQL', 'Tabs')
   await expect(heading()).toHaveText('Text Editor › Transact-SQL › Tabs')
   await field('Tab size').fill('3')
@@ -388,7 +441,7 @@ try {
   await field('Automatically reconnect on startup').check()
   await dialog().getByRole('button', { name: 'OK', exact: true }).click()
   await expect(heading()).toHaveText('Query Execution › SQL Server › General')
-  await expect(dialog().getByText('Execution time-out must be a whole number from 0 to 86,400.', { exact: true })).toBeVisible()
+  await expect(dialog().getByText('Enter a whole number from 0 to 86,400.', { exact: true }).first()).toBeVisible()
   await expect(field('Execution time-out')).toBeFocused()
   await expect(field('Execution time-out')).toHaveAttribute('aria-invalid', 'true')
   await expect(field('Execution time-out')).not.toHaveCSS('border-top-color', validBorder)
@@ -474,7 +527,7 @@ try {
   await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'abCombined')
   await expect(field('Include database name')).toBeVisible()
   await showPage('SQL Server Object Explorer', 'Commands')
-  expect(await controlShape(field('Value for Select Top <n> Rows command'))).toEqual(denseControl)
+  expect(await controlShape(field('Value for Select Top <n> Rows command'))).toEqual(standardControl)
   await showPage('Query Results', 'SQL Server', 'Results to Grid')
   // Searching a section's name finds its rows in unified Search Results and drills back into the page.
   await search().fill('execution plan')
@@ -578,9 +631,9 @@ try {
   const confirmRewrite = field('Confirm before applying Rewrite rules')
   await confirmRewrite.check()
   await expect(confirmRewrite).toBeChecked()
-  const rewriteToggle = dialog().getByRole('group', { name: 'Per-class master toggles', exact: true }).getByRole('button', { name: /Rewrite/ })
-  if (await rewriteToggle.getAttribute('aria-pressed') !== 'true') await rewriteToggle.click()
-  await dialog().getByRole('button', { name: /^Show All \(/ }).click()
+  const rewriteToggle = dialog().getByRole('group', { name: 'Rule classes in this profile', exact: true }).getByRole('switch', { name: /Rewrite/ })
+  await rewriteToggle.check()
+  await dialog().getByRole('radio', { name: /^Show All \(/ }).click()
   await dialog().getByRole('searchbox', { name: 'Search formatting rules', exact: true }).fill('WHERE anchor')
   await dialog().getByRole('combobox', { name: 'WHERE anchor', exact: true }).selectOption('1=1')
   await expect(previewOutput).toContainText('WHERE 1 = 1 AND status = 1;')
@@ -692,7 +745,7 @@ try {
     const list = await ruleList.boundingBox(), preview = await studioPreview.boundingBox()
     expect(preview.y >= list.y + list.height).toBe(width === 800)
     for (const name of ['Diff', 'Formatted']) {
-      await studioPreview.getByRole('button', { name, exact: true }).click()
+      await studioPreview.getByRole('radio', { name, exact: true }).click()
       await previewOutput.scrollIntoViewIfNeeded()
       expect(await previewOutput.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(96)
       await expect(previewOutput).toContainText('SELECT')
@@ -940,7 +993,7 @@ try {
   const save = () => dialog().getByRole('switch', { name: 'Save index between sessions', exact: true })
   const limit = () => dialog().getByRole('spinbutton', { name: 'Saved index disk limit', exact: true })
   const unencrypted = () => dialog().getByRole('switch', { name: 'Save index unencrypted when there is no key store', exact: true })
-  await expect(note()).toHaveText('Search Objects indexes are not being saved on this system: it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was detected (on unrecognised Linux window managers, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6). To save them without encryption, turn on “Save index unencrypted when there is no key store” below.')
+  await expect(note()).toHaveText('Search Objects indexes are not being saved on this system: it needs a system keyring (GNOME Keyring or KWallet) to hold the index’s key, and none was detected (on unrecognized Linux window managers, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6). To save them without encryption, turn on “Save index unencrypted when there is no key store” below.')
   await expect(save()).toBeChecked()
   await expect(limit()).toHaveValue('2048')
   await expect(unencrypted()).not.toBeChecked()

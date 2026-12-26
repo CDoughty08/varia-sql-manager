@@ -2,7 +2,7 @@
 // Embeds Varia's Monaco T-SQL editor, PR 2C Connection Manager picker & SQL Workbench jump,
 // Parameter Mapping & Result Set Mapping grids, and PR 2B Expression Editor `fx` hooks.
 import { useMemo, useState } from 'react'
-import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
+import { connectionByReference, type SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import {
   parseExecuteSqlConfigResult,
   serializeExecuteSqlConfig,
@@ -21,6 +21,7 @@ import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
+import TabLabel from '../../kit/TabLabel'
 
 export interface ExecuteSqlEditorProps {
   readonly executable: SsisExecutableDto
@@ -72,18 +73,10 @@ export default function ExecuteSqlEditor({
   const [newExprProp, setNewExprProp] = useState<string>('SqlStatementSource')
   const xmlReadOnly = !parseResult.ok || !!executable.hasProtectedObjectData
 
-  const matchedConnection = useMemo(() => {
-    const raw = config.connection.trim()
-    if (!raw) return undefined
-    const lower = raw.toLowerCase()
-    return connections.find(c =>
-      c.dtsId.toLowerCase() === lower
-      || c.name.toLowerCase() === lower
-      || c.id.toLowerCase() === lower
-      || `Package.ConnectionManagers[${c.name}]`.toLowerCase() === lower
-      || `Project.ConnectionManagers[${c.name}]`.toLowerCase() === lower
-    )
-  }, [config.connection, connections])
+  const matchedConnection = useMemo(
+    () => connectionByReference(config.connection, connections) ?? undefined,
+    [config.connection, connections]
+  )
 
   const exprFor = (propName: string): string =>
     propertyExpressions.find(pe => pe.name.toLowerCase() === propName.toLowerCase())?.expression ?? ''
@@ -101,6 +94,7 @@ export default function ExecuteSqlEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: executable.refId,
       targetLabel: objectName.trim() || executable.objectName,
       propertyName: propName,
       initialExpression: exprFor(propName)
@@ -211,43 +205,43 @@ export default function ExecuteSqlEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'general'}
-        className={`ssis-ed-tab${tab === 'general' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('general')}
       >
         <Icon name="database" />
-        <span>General &amp; T-SQL</span>
+        <TabLabel text="General & T-SQL" />
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'parameters'}
-        className={`ssis-ed-tab${tab === 'parameters' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('parameters')}
       >
         <Icon name="symbol-parameter" />
-        <span>Parameter Mapping</span>
+        <TabLabel text="Parameter Mapping" />
         {config.parameterMappings.length > 0 && <span className="ssis-ed-badge">{config.parameterMappings.length}</span>}
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'resultSet'}
-        className={`ssis-ed-tab${tab === 'resultSet' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('resultSet')}
       >
         <Icon name="table" />
-        <span>Result Set</span>
+        <TabLabel text="Result Set" />
         {config.resultMappings.length > 0 && <span className="ssis-ed-badge">{config.resultMappings.length}</span>}
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={tab === 'expressions'}
-        className={`ssis-ed-tab${tab === 'expressions' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('expressions')}
       >
         <Icon name="ssis-expression" />
-        <span>Expressions</span>
+        <TabLabel text="Expressions" />
         {propertyExpressions.length > 0 && <span className="ssis-ed-badge">{propertyExpressions.length}</span>}
       </button>
     </div>
@@ -724,11 +718,11 @@ export default function ExecuteSqlEditor({
         <span>Open Native SSIS Editor (WinForms)…</span>
       </button>}
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
     </div>
   </div>
 }

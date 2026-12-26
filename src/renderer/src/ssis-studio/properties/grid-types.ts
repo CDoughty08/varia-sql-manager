@@ -15,8 +15,10 @@ export interface SsisPropertyGridProps {
    * (Escape reverts); booleans and enums commit on change. Secret rows send the typed value once and never echo it.
    */
   readonly onChange: (descriptorId: string, nextValue: string | undefined) => void
-  /** Opens Varia's Expression Editor for an expression-capable row (the inline `fx` trigger). */
-  readonly onEditExpression?: (descriptor: SsisPropertyDescriptor) => void
+  /** Why the host would not take a value, in words for the user; null when it would. Such a value never reaches `onChange`. */
+  readonly checkValue?: (descriptorId: string, nextValue: string | undefined) => string | null
+  /** Opens Varia's Expression Editor for an expression-capable row (the inline `fx` trigger). Resolves to why its result was not taken, if it was not. */
+  readonly onEditExpression?: (descriptor: SsisPropertyDescriptor) => void | Promise<string | null>
   /** Adds a custom XML attribute / custom project property; returns an error message, or null on success. */
   readonly onAddCustom?: (key: string, value: string) => string | null
   readonly onRemoveCustom?: (descriptor: SsisPropertyDescriptor) => void

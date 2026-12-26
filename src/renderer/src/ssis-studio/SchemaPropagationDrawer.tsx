@@ -1,6 +1,6 @@
 // One-Click Downstream Schema Propagation review drawer for SSIS Studio Data Flow (PR 7A).
 // Zero inline <svg>, zero Unicode arrows/symbols (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   SsisSchemaPropagationChangeDto,
   SsisSchemaPropagationChangeKind,
@@ -8,6 +8,7 @@ import type {
   SsisSchemaPropagationSeverity
 } from '../../../shared/ssis-studio/dataflow'
 import ResizableDock from '../kit/ResizableDock'
+import Segmented from '../kit/Segmented'
 import Icon from '../Icon'
 
 export interface SchemaPropagationDrawerProps {
@@ -105,8 +106,16 @@ export default function SchemaPropagationDrawer({
   onFocusComponent
 }: SchemaPropagationDrawerProps) {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => buildDefaultSelectedChangeIds(plan))
+  const filterId = useId()
   const [severityFilter, setSeverityFilter] = useState<'all' | SsisSchemaPropagationSeverity>('all')
   const [confirmHiddenApply, setConfirmHiddenApply] = useState(false)
+  const applyRef = useRef<HTMLButtonElement>(null), backRef = useRef<HTMLButtonElement>(null), wentBack = useRef(false)
+  // Asking and going back each remove the focused button. A check box that closes the question keeps its focus.
+  useLayoutEffect(() => {
+    if (confirmHiddenApply) backRef.current?.focus()
+    else if (wentBack.current) applyRef.current?.focus()
+    wentBack.current = false
+  }, [confirmHiddenApply])
 
   // Reset default selection whenever the plan identity/change set updates
   const planSignature = useMemo(
@@ -294,40 +303,12 @@ export default function SchemaPropagationDrawer({
     </div>}
 
     <div className="ssis-prop-toolbar">
-      <div className="ssis-prop-filters" role="group" aria-label="Filter propagation changes by severity">
-        <button
-          type="button"
-          className={`ssis-prop-filter-btn${severityFilter === 'all' ? ' is-active' : ''}`}
-          aria-pressed={severityFilter === 'all'}
-          onClick={() => { setSeverityFilter('all'); setConfirmHiddenApply(false) }}
-        >
-          All ({plan.totalCount})
-        </button>
-        <button
-          type="button"
-          className={`ssis-prop-filter-btn${severityFilter === 'safe' ? ' is-active' : ''}`}
-          aria-pressed={severityFilter === 'safe'}
-          onClick={() => { setSeverityFilter('safe'); setConfirmHiddenApply(false) }}
-        >
-          Safe ({plan.safeCount})
-        </button>
-        <button
-          type="button"
-          className={`ssis-prop-filter-btn${severityFilter === 'warning' ? ' is-active' : ''}`}
-          aria-pressed={severityFilter === 'warning'}
-          onClick={() => { setSeverityFilter('warning'); setConfirmHiddenApply(false) }}
-        >
-          Warnings ({plan.warningCount})
-        </button>
-        <button
-          type="button"
-          className={`ssis-prop-filter-btn${severityFilter === 'breaking' ? ' is-active' : ''}`}
-          aria-pressed={severityFilter === 'breaking'}
-          onClick={() => { setSeverityFilter('breaking'); setConfirmHiddenApply(false) }}
-        >
-          Breaking ({plan.breakingCount})
-        </button>
-      </div>
+      <Segmented id={filterId} label="Filter propagation changes by severity" scroll value={severityFilter} segments={[
+        { value: 'all', label: `All (${plan.totalCount})` },
+        { value: 'safe', label: `Safe (${plan.safeCount})` },
+        { value: 'warning', label: `Warnings (${plan.warningCount})` },
+        { value: 'breaking', label: `Breaking (${plan.breakingCount})` }
+      ]} onChange={next => { setSeverityFilter(next as typeof severityFilter); setConfirmHiddenApply(false) }} />
 
       <div className="ssis-prop-bulk-actions">
         <button type="button" className="ssis-lineage-clear-link" onClick={selectSafeOnly}>
@@ -444,22 +425,14 @@ export default function SchemaPropagationDrawer({
         </span>
       </div>
       <div className="ssis-prop-footer-actions">
+        {/* These open under the pointer: the second click of a double-click on Apply Selected must not answer the question. */}
         {confirmHiddenApply ? <>
-          <button
-            type="button"
-            className="ui-button"
-            data-control-variant="secondary"
-            disabled={applying}
-            onClick={() => setConfirmHiddenApply(false)}
-          >
-            Back
-          </button>
           {visibleSelectedCount > 0 && <button
             type="button"
             className="ui-button"
             data-control-variant="secondary"
             disabled={applying}
-            onClick={handleApplyVisibleOnly}
+            onClick={event => { if (event.detail < 2) handleApplyVisibleOnly() }}
           >
             <span>Apply Visible Only ({visibleSelectedCount})</span>
           </button>}
@@ -467,12 +440,32 @@ export default function SchemaPropagationDrawer({
             type="button"
             className="ui-button primary"
             disabled={applying}
-            onClick={handleApplyClick}
+            onClick={event => { if (event.detail < 2) handleApplyClick() }}
           >
             <Icon name={applying ? 'loading' : 'check'} spin={applying} />
             <span>{applying ? 'Applying…' : `Confirm Apply All (${selectedCount})`}</span>
           </button>
+          <button
+            ref={backRef}
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={applying}
+            onClick={() => { wentBack.current = true; setConfirmHiddenApply(false) }}
+          >
+            Back
+          </button>
         </> : <>
+          <button
+            ref={applyRef}
+            type="button"
+            className="ui-button primary"
+            disabled={applying || selectedCount === 0}
+            onClick={handleApplyClick}
+          >
+            <Icon name={applying ? 'loading' : 'check'} spin={applying} />
+            <span>{applying ? 'Applying…' : hiddenSelectedCount > 0 ? `Apply Selected (${selectedCount}, ${hiddenSelectedCount} hidden)` : `Apply Selected (${selectedCount})`}</span>
+          </button>
           <button
             type="button"
             className="ui-button"
@@ -481,15 +474,6 @@ export default function SchemaPropagationDrawer({
             onClick={onClose}
           >
             Cancel
-          </button>
-          <button
-            type="button"
-            className="ui-button primary"
-            disabled={applying || selectedCount === 0}
-            onClick={handleApplyClick}
-          >
-            <Icon name={applying ? 'loading' : 'check'} spin={applying} />
-            <span>{applying ? 'Applying…' : hiddenSelectedCount > 0 ? `Apply Selected (${selectedCount}, ${hiddenSelectedCount} hidden)` : `Apply Selected (${selectedCount})`}</span>
           </button>
         </>}
       </div>

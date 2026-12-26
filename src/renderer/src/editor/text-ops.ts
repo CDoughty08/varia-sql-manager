@@ -531,3 +531,18 @@ export function applyTextOp(editor: TextOpEditor, source: string, op: TextOp): v
   }
   if (op.selections.length) editor.setSelections(op.selections)
 }
+
+/**
+ * The `lineNumbersMinChars` that fits every line number of `text`, at least `least`. An editor filled a chunk a frame is
+ * given it at the start: a line number column that grows by a digit during the fill moves the text and, with word wrap on,
+ * makes Monaco wrap every line again in one task.
+ */
+export function lineNumberChars(text: string, least: number): number {
+  const count = (part: string) => {
+    let found = 0
+    for (let index = text.indexOf(part); index >= 0; index = text.indexOf(part, index + part.length)) found++
+    return found
+  }
+  // Monaco ends a line at LF, CRLF and a lone CR.
+  return Math.max(least, String(1 + count('\n') + count('\r') - count('\r\n')).length)
+}

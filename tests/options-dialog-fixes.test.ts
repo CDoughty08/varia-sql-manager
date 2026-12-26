@@ -10,13 +10,14 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import * as optionsFormMod from '../src/renderer/src/settings/options-form'
-import PropertyGrid, { type GridGroup } from '../src/renderer/src/settings/PropertyGrid'
+import { SsisRemoteHostSection } from '../src/renderer/src/settings/SsisRemoteHostSection'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { SettingsPatch } from '../src/shared/settings/schema'
 import { defaultThemePreference } from '../src/shared/theme/format'
 import type { ThemePreference, ThemeSummary } from '../src/shared/theme/types'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
+import { stylesheetRules } from './fixtures/css-rules'
 import { deferred } from './fixtures/documents'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -91,9 +92,9 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
-  it('does not close Options when pressing Enter inside a PropertyGrid field, while still submitting on regular form pages (H25)', async () => {
+  it('saves and closes when Enter is pressed in a field, on every page (H25)', async () => {
     const { settings, updateSettings } = await mountOptions('objectExplorer.commands')
-    const input = host.querySelector<HTMLInputElement>('[data-property-grid] input[type="number"]')!
+    const input = host.querySelector<HTMLInputElement>('input[data-setting="objectExplorer.selectTopRows"]')!
     expect(input).not.toBeNull()
     await act(async () => {
       input.focus()
@@ -102,10 +103,9 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    expect(settings.dialog.getSnapshot().open).toBe(true)
-    expect(updateSettings).not.toHaveBeenCalled()
+    expect(updateSettings).toHaveBeenCalledWith({ 'objectExplorer.selectTopRows': 500 })
+    expect(settings.dialog.getSnapshot().open).toBe(false)
 
-    // On a regular form page, Enter on an input still commits and closes Options.
     act(() => root.unmount())
     root = createRoot(host)
     const regular = await mountOptions('queryExecution.sqlServer.general')
@@ -296,29 +296,403 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(revertBtn).not.toBeNull()
     expect(revertBtn.getAttribute('tabindex')).toBeNull()
     expect(revertBtn.tabIndex).toBe(0)
+  })
 
-    // PropertyGrid with onResetRow also reserves the slot and keeps Reset keyboard-focusable; without onResetRow renders no slot.
-    const groups: GridGroup[] = [{
-      label: 'General',
-      rows: [
-        { key: 'a', label: 'Alpha', description: 'A', control: 'text', value: 'default', changed: false, disabled: false },
-        { key: 'b', label: 'Beta', description: 'B', control: 'text', value: 'custom', changed: true, disabled: false }
-      ]
-    }]
-    await act(async () => {
-      root.render(createElement(PropertyGrid, { label: 'Test', groups, idPrefix: 'p-', onFocusRow: () => {}, onChange: () => {}, onResetRow: () => {} }))
-    })
-    expect(host.querySelectorAll('.options-row-reset-slot')).toHaveLength(1)
-    const pgReset = host.querySelector<HTMLButtonElement>('button.options-row-reset')!
-    expect(pgReset).not.toBeNull()
-    expect(pgReset.getAttribute('tabindex')).toBeNull()
-    expect(pgReset.tabIndex).toBe(0)
+  const treeItem = (id: string) => host.querySelector<HTMLElement>(`[role="treeitem"][data-page="${id}"]`)!
+  const footerButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === name)
 
-    await act(async () => {
-      root.render(createElement(PropertyGrid, { label: 'Test', groups, idPrefix: 'p-', onFocusRow: () => {}, onChange: () => {} }))
-    })
-    expect(host.querySelectorAll('.options-row-reset-slot')).toHaveLength(0)
-    expect(host.querySelectorAll('button.options-row-reset')).toHaveLength(0)
+  it('opens a newly selected page, and each search, at its top, before a refused Apply scrolls to its field', async () => {
+    await mountOptions('environment.autoRecover')
+    const page = host.querySelector<HTMLElement>('.options-page')!
+    page.scrollTop = 400
+    await act(async () => { treeItem('environment.network').click() })
+    expect(page.scrollTop).toBe(0)
+    page.scrollTop = 400
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'time-out') })
+    expect(page.scrollTop).toBe(0)
+
+    await act(async () => { treeItem('queryExecution.sqlServer.general').click() })
+    const timeout = () => host.querySelector<HTMLInputElement>('input[data-setting="queryExecution.executionTimeout"]')!
+    await act(async () => { setInputValue(timeout(), '') })
+    await act(async () => { treeItem('queryExecution.sqlServer').click() })
+    let atFocus: number | undefined
+    page.scrollTop = 400
+    host.addEventListener('focusin', event => { if (event.target === timeout()) atFocus = page.scrollTop })
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, '') })
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(document.activeElement).toBe(timeout())
+    expect(atFocus).toBe(0)
+  })
+
+  it('checks a number when its field loses the focus, in the hint\'s place, and a text beside its label', async () => {
+    await mountOptions('environment.autoRecover')
+    const keep = host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
+    await act(async () => { keep.focus(); setInputValue(keep, '9999') })
+    // Not while typing: the first digits of a valid number may be out of range.
+    expect(keep.getAttribute('aria-invalid')).toBeNull()
+    expect(host.querySelector('.options-description')?.textContent).toContain('Allowed: 1 to 90 days.')
+    await act(async () => { keep.blur() })
+    expect(keep.getAttribute('aria-invalid')).toBe('true')
+    const message = document.getElementById(keep.getAttribute('aria-errormessage')!)!
+    // The bounds alone fit beside the widest number in a small window; the panel has the sentence.
+    expect(message.textContent).toBe('Use 1 to 90.')
+    expect(message.title).toBe('Enter a whole number from 1 to 90.')
+    expect(host.querySelector('.options-description .options-field-error')?.textContent).toBe(message.title)
+    expect(message.parentElement).toBe(keep.parentElement)
+    expect(message.parentElement!.querySelector('.options-hint')).toBeNull()
+    await act(async () => { setInputValue(keep, '30') })
+    expect(keep.getAttribute('aria-invalid')).toBeNull()
+    expect(keep.parentElement!.querySelector('.options-hint')?.textContent).toBe('days')
+
+    await act(async () => { treeItem('environment.network').click() })
+    const mode = host.querySelector<HTMLSelectElement>('select[data-setting="environment.network.proxyMode"]')
+    if (mode) await act(async () => { mode.value = 'manual'; mode.dispatchEvent(new Event('change', { bubbles: true })) })
+    const proxy = host.querySelector<HTMLInputElement>('input[data-setting="environment.network.proxyServer"]')!
+    await act(async () => { proxy.focus(); setInputValue(proxy, 'http://u@x'); proxy.blur() })
+    const beside = document.getElementById(proxy.getAttribute('aria-errormessage')!)!
+    expect(beside.parentElement!.className).toBe('options-row-title')
+
+    // The tab style page draws this field itself; it is checked like the rows, with one wording for the field and the panel.
+    await act(async () => { treeItem('textEditor').click() })
+    await act(async () => { treeItem('textEditor.editorTabAndStatusBar').click() })
+    await act(async () => { [...host.querySelectorAll<HTMLElement>('.options-page [role="radio"]')].find(item => item.textContent === 'Custom')!.click() })
+    const color = host.querySelector<HTMLInputElement>('input[data-setting="textEditor.editorTab.indicatorCustomColor"]')!
+    const panelProblem = () => host.querySelector('.options-description .options-field-error')?.textContent
+    await act(async () => { color.focus(); setInputValue(color, 'abc') })
+    expect(panelProblem()).toBeUndefined()
+    await act(async () => { color.blur() })
+    expect(color.getAttribute('aria-invalid')).toBe('true')
+    expect(panelProblem()).toBe('Must be a #rrggbb hex color such as #5da9e9.')
+    expect(document.getElementById(color.getAttribute('aria-errormessage')!)?.textContent).toBe(panelProblem())
+    await act(async () => { setInputValue(color, '#aabbcc') })
+    expect([color.getAttribute('aria-invalid'), panelProblem()]).toEqual([null, undefined])
+
+    // So are the Query Hints colors, whose problem takes the contrast's place instead of a line of its own.
+    await act(async () => { treeItem('textEditor.queryHints').click() })
+    await act(async () => { treeItem('textEditor.queryHints.appearance').click() })
+    const card = host.querySelector<HTMLElement>('[role="group"][aria-label="Dark preview"]')!
+    const hint = card.querySelector<HTMLInputElement>('input[type="text"]')!, parts = card.childElementCount
+    await act(async () => { hint.focus(); setInputValue(hint, '#12') })
+    expect(panelProblem()).toBeUndefined()
+    await act(async () => { hint.blur() })
+    expect(panelProblem()).toBe('Must be empty or a six-digit hex color such as #336699.')
+    const reason = document.getElementById(hint.getAttribute('aria-errormessage')!)!
+    expect([reason.textContent, reason.title]).toEqual([panelProblem(), panelProblem()])
+    expect(reason.closest('.options-hint-theme-head')).not.toBeNull()
+    expect([card.childElementCount, card.querySelector('.options-hint-contrast')]).toEqual([parts, null])
+    await act(async () => { setInputValue(hint, '#aabbcc') })
+    expect([hint.getAttribute('aria-invalid'), panelProblem(), !!card.querySelector('.options-hint-contrast')]).toEqual([null, undefined, true])
+  })
+
+  it('keeps the mark of a wrong value when another page is reset or its hints change, until the value itself is reset', async () => {
+    await mountOptions('environment.autoRecover')
+    const keep = () => host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
+    await act(async () => { keep().focus(); setInputValue(keep(), '9999'); keep().blur() })
+    await act(async () => { treeItem('environment.network').click() })
+    await act(async () => { footerButton('Reset Page')!.click() })
+    await act(async () => { treeItem('textEditor').click() })
+    await act(async () => { treeItem('textEditor.queryHints').click() })
+    await act(async () => { treeItem('textEditor.queryHints.inline').click() })
+    await act(async () => { footerButton('Reset hint')!.click() })
+    await act(async () => { treeItem('environment.autoRecover').click() })
+    expect([keep().value, keep().getAttribute('aria-invalid')]).toEqual(['9999', 'true'])
+    await act(async () => { footerButton('Reset Page')!.click() })
+    expect([keep().value, keep().getAttribute('aria-invalid')]).toEqual(['7', null])
+    // The old mark does not come back while a new value is typed.
+    await act(async () => { setInputValue(keep(), '9999') })
+    expect(keep().getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it('draws the Object Explorer pages like the other forms: bare switches, and limits with their unit', async () => {
+    await mountOptions('objectExplorer.commands')
+    const memory = host.querySelector<HTMLInputElement>('input[data-setting="objectExplorer.search.memoryLimitMiB"]')!
+    expect(memory.parentElement!.querySelector('.options-hint')?.textContent).toBe('MiB')
+    expect(memory.classList).toContain('options-number')
+    expect(host.querySelectorAll('.options-page [role="switch"]').length).toBeGreaterThan(3)
+    expect(host.querySelectorAll('.switch-state')).toHaveLength(0)
+  })
+
+  it('keeps a tree title in one piece while a search highlights part of it, and the page as wide with a scrollbar as without', async () => {
+    await mountOptions('environment.general')
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'color') })
+    const row = treeItem('environment.fontsAndColors')
+    expect(row.querySelector('mark')?.textContent).toBe('Color')
+    // The row is a flex box with a gap: its icon and its title are its only items.
+    expect([...row.childNodes].map(node => node.textContent)).toEqual(['', 'Fonts and Colors'])
+    expect(stylesheetRules().some(rule => rule.selector === '.varia-split-main.options-page' && rule.declarations.some(item => item.property === 'scrollbar-gutter' && item.value === 'stable'))).toBe(true)
+  })
+
+  it('describes the SQL formatting rule under the pointer in the bottom panel, and the page again once the pointer leaves', async () => {
+    await mountOptions('textEditor.sqlFormatting')
+    const panel = () => host.querySelector('.options-description')!.textContent
+    expect(panel()).toMatch(/^SQL Formatting/)
+    const rule = host.querySelector('[data-rule="maxLineWidth"]')!
+    await act(async () => { rule.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(panel()).toMatch(/^Max line widthLayout rule\. Allowed: 40 to 240 cols\./)
+    await act(async () => { rule.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+    expect(panel()).toMatch(/^SQL Formatting/)
+    const policy = host.querySelector('[data-setting="textEditor.sqlFormatting.parseFailurePolicy"]')!.closest('.options-form-row')!
+    await act(async () => { policy.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(panel()).toMatch(/^Parse failure policy/)
+    await act(async () => { policy.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+
+    // The rule with the focus stays described once the pointer leaves it; a setting under the pointer comes first.
+    await act(async () => { rule.querySelector('input')!.focus() })
+    await act(async () => { rule.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    await act(async () => { rule.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+    expect(panel()).toMatch(/^Max line width/)
+    await act(async () => { policy.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    expect(panel()).toMatch(/^Parse failure policy/)
+    await act(async () => { policy.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: host })) })
+    expect(panel()).toMatch(/^Max line width/)
+    await act(async () => { rule.querySelector('input')!.blur() })
+    expect(panel()).toMatch(/^SQL Formatting/)
+  })
+
+  it('lets the formatting rules and their preview grow with the window', () => {
+    const value = (selector: string, property: string) => stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations.filter(item => item.property === property).map(item => item.value))
+    expect(value('.sql-fmt-workspace', '--sql-fmt-pane')[0]).toContain('100vh')
+    expect(value('.sql-fmt-rules-pane', 'max-height')).toEqual(['var(--sql-fmt-pane)'])
+    expect(value('.sql-fmt-workspace', 'grid-template-rows')[0]).toContain('var(--sql-fmt-pane)')
+  })
+
+  it('names what the footer reset covers on SQL Formatting, whose rules are saved profiles', async () => {
+    await mountOptions('textEditor.sqlFormatting')
+    expect(footerButton('Reset Engine Settings')).toBeDefined()
+    expect(footerButton('Reset Page')).toBeUndefined()
+    await act(async () => { treeItem('environment').click() })
+    expect(footerButton('Reset Page')).toBeDefined()
+  })
+
+  it('wraps the Remote Execution Host cards and gives its path the whole row', () => {
+    const rules = stylesheetRules()
+    const has = (selector: string, property: string, value: string) => rules.some(rule => rule.selector === selector && rule.declarations.some(item => item.property === property && item.value === value))
+    expect(has('.ssis-rhost-mode-card', 'white-space', 'normal')).toBe(true)
+    expect(has('.ssis-rhost-mode-card', 'min-width', '0')).toBe(true)
+    expect(has('.ssis-rhost-mode-head', 'flex-wrap', 'wrap')).toBe(true)
+    expect(has('.ssis-rhost-opts .options-form-row:has(.ssis-rhost-path-input)', 'flex-direction', 'column')).toBe(true)
+    expect(has('.ssis-rhost-path-input', 'min-width', '0')).toBe(true)
+  })
+
+  it('moves through the color theme cards with the arrow keys, from one tab stop', async () => {
+    await mountOptions('environment.general')
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="Color theme mode"] [role="radio"]`)]
+    const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    const at = () => [cards().findIndex(card => card.getAttribute('aria-checked') === 'true'), cards().findIndex(card => card.tabIndex === 0), cards().indexOf(document.activeElement as HTMLButtonElement)]
+    expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
+    cards()[0].focus()
+    await key('ArrowRight')
+    expect(at()).toEqual([1, 1, 1])
+    await key('ArrowUp')
+    await key('ArrowUp')
+    const last = cards().length - 1
+    expect(at()).toEqual([last, last, last])
+    await key('Home')
+    expect(at()).toEqual([0, 0, 0])
+    expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
+  })
+
+  it('moves past the tab style cards without choosing one, so customized values stay until Enter, Space or a click', async () => {
+    await mountOptions('textEditor.editorTabAndStatusBar')
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Active tab emphasis style"] [role="radio"]')]
+    const wash = () => host.querySelector<HTMLInputElement>('input[data-setting="textEditor.editorTab.activeWashOpacity"]')!
+    const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    const chosen = () => cards().findIndex(card => card.getAttribute('aria-checked') === 'true')
+    const stops = () => cards().flatMap((card, index) => card.tabIndex === 0 ? [index] : [])
+    const first = chosen(), next = (first + 1) % cards().length
+    await act(async () => { setInputValue(wash(), '16') })
+    await act(async () => { cards()[first].focus() })
+    await key('ArrowDown')
+    expect([document.activeElement, chosen(), stops(), wash().value]).toEqual([cards()[next], first, [next], '16'])
+    await key('ArrowUp')
+    await key('End')
+    expect([document.activeElement, chosen(), wash().value]).toEqual([cards().at(-1), first, '16'])
+    // Leaving the group returns the tab stop to the chosen card.
+    await act(async () => { wash().focus() })
+    expect(stops()).toEqual([first])
+    await act(async () => { cards()[first].focus() })
+    await key('ArrowDown')
+    await act(async () => { cards()[next].click() })
+    expect([chosen(), stops()]).toEqual([next, [next]])
+  })
+
+  it('gives the focus to what is next when an action of the Remote Execution Host takes its button away or disables it', async () => {
+    const client = (letter: string) => ({ label: letter, thumbprintSha256: letter.repeat(64), expiresAtUtc: '2027-01-01T00:00:00Z' })
+    let pairedClients = [client('a'), client('b')]
+    const policy = { bindAddress: '127.0.0.1', port: 47921, mode: 'userSession', allowLanBind: false, allowRemoteWinForms: false, allowExecuteProcess: false, maxConcurrentRuns: 2, maxRunDurationSeconds: 1800, allowedRoots: ['C:/X', 'C:/Y'] }
+    const status = () => ({ ok: true, value: { supported: true, enabled: false, installed: true, running: false, pairingArmed: false, policy, pairedClients, revokedCount: 0 } })
+    const save = deferred<ReturnType<typeof status>>()
+    vi.stubGlobal('varia', { ssisStudio: {
+      getLocalRemoteHostStatus: async () => status(),
+      updateLocalRemoteHostPolicy: () => save.promise,
+      armLocalRemoteHostPairing: async () => ({ ok: true, value: { pairingUri: 'varia-pair://x', expiresAtUtc: '2027-01-01T00:00:00Z' } }),
+      revokeLocalRemoteHostClient: async (thumbprint: string) => { pairedClients = pairedClients.filter(item => item.thumbprintSha256 !== thumbprint); return status() }
+    } })
+    try {
+      await act(async () => { root.render(createElement(SsisRemoteHostSection, { platform: 'win32' })) })
+      const input = () => host.querySelector<HTMLInputElement>('#ssis-rhost-root-input')!
+      const named = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
+      // Chromium drops the focus from a control that is disabled, and the dialog takes it; happy-dom keeps it there.
+      host.tabIndex = -1
+      const settle = () => { if (document.activeElement!.matches(':disabled')) host.focus() }
+      const press = async (button: HTMLElement) => { await act(async () => { button.focus() }); await act(async () => { button.click(); await Promise.resolve(); settle() }); return document.activeElement }
+      await act(async () => { setInputValue(input(), 'C:/Z') })
+      expect(await press(named('Add Root'))).toBe(input())
+      expect(await press(named('Remove allowed root C:/X'))).toBe(named('Remove allowed root C:/Y'))
+      expect(await press(named('Remove allowed root C:/Z'))).toBe(named('Remove allowed root C:/Y'))
+      expect(await press(named('Remove allowed root C:/Y'))).toBe(input())
+
+      expect(await press(named('Save Policy'))).toBe(host)
+      await act(async () => { save.resolve(status()) })
+      expect(document.activeElement).toBe(named('Save Policy'))
+      expect(await press(named('Refresh Status'))).toBe(named('Refresh Status'))
+      expect(await press(named('Generate Pairing Code'))).toBe(named('Copy Pairing URI'))
+
+      const revoke = (letter: string) => host.querySelector<HTMLButtonElement>(`[data-testid="ssis-rhost-revoke-${letter.repeat(64)}"]`)!
+      expect(await press(revoke('a'))).toBe(named('Cancel'))
+      expect(await press(named('Cancel'))).toBe(revoke('a'))
+      await press(revoke('a'))
+      expect(await press(named('Confirm Revoke'))).toBe(revoke('b'))
+      await press(revoke('b'))
+      expect(await press(named('Confirm Revoke'))).toBe(named('Copy Pairing URI'))
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('chooses the run mode of the Remote Execution Host with the arrow keys, and asks for the account only a service has', async () => {
+    // Without its IPC the section shows the fallback policy, which runs in the user's session.
+    await act(async () => { root.render(createElement(SsisRemoteHostSection, { platform: 'win32' })) })
+    const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Host run mode"] [role="radio"]')]
+    const checked = () => cards().map(card => card.getAttribute('aria-checked'))
+    expect(checked()).toEqual(['true', 'false'])
+    expect(host.querySelector('#ssis-rhost-account')).toBeNull()
+    cards()[0].focus()
+    await act(async () => { cards()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })) })
+    expect(checked()).toEqual(['false', 'true'])
+    expect(document.activeElement).toBe(cards()[1])
+    expect(cards()[1].textContent).toContain('Windows Service')
+    expect(host.querySelector('#ssis-rhost-account')).not.toBeNull()
+  })
+
+  it('keeps the focus near Apply, Revert, Reset and the links between results and a page', async () => {
+    await mountOptions('environment.autoRecover')
+    const field = (name: string) => host.querySelector<HTMLInputElement>(`input[data-setting="environment.autoRecover.${name}"]`)!
+    const press = async (button: HTMLElement) => { await act(async () => { button.focus() }); await act(async () => { button.click() }); return document.activeElement }
+    await act(async () => { setInputValue(field('keepDays'), '9') })
+    expect(await press(footerButton('Apply')!)).toBe(footerButton('OK'))
+    expect(footerButton('Apply')!.disabled).toBe(true)
+    // Its Reset button goes once the row has its default.
+    expect(await press(host.querySelector<HTMLElement>('[aria-label="Reset Keep AutoRecover information for"]')!)).toBe(field('keepDays'))
+
+    await act(async () => { treeItem('environment.general').click() })
+    const recent = host.querySelector<HTMLInputElement>('.options-page input[type="number"]')!
+    await act(async () => { setInputValue(recent, '12') })
+    const pill = host.querySelector<HTMLElement>('.options-modified-pill')!
+    await act(async () => { pill.click() })
+    const reverts = () => [...host.querySelectorAll<HTMLElement>('button[aria-label^="Revert "]')]
+    expect(reverts()).toHaveLength(2)
+    const second = reverts()[1]
+    expect(await press(reverts()[0])).toBe(second)
+    expect(reverts()).toEqual([second])
+    expect(await press(second)).toBe(pill)
+    await act(async () => { pill.click() })
+
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'time-out') })
+    const crumb = () => host.querySelector<HTMLElement>('.options-search-crumb')!
+    const back = await press(crumb()) as HTMLElement
+    expect(back.textContent).toBe('Back to all search results')
+    expect(await press(back)).toBe(crumb())
+  })
+
+  it('gives the focus to the link above a result when the only one is greyed once reset', async () => {
+    await mountOptions('objectExplorer.scripting')
+    const control = <T extends HTMLElement>(name: string) => host.querySelector<T>(`[data-setting="objectExplorer.scripting.${name}"]`)!
+    const match = control<HTMLInputElement>('matchSourceSettings')
+    if (match.checked) await act(async () => { match.click() })
+    const version = control<HTMLSelectElement>('targetServerVersion')
+    await act(async () => { version.value = '130'; version.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { match.click() })
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'Script for server version') })
+    expect([...host.querySelectorAll('.options-page [data-setting]')]).toEqual([control('targetServerVersion')])
+    const reset = host.querySelector<HTMLElement>('[aria-label="Reset Script for server version"]')!
+    await act(async () => { reset.focus() })
+    await act(async () => { reset.click() })
+    expect(document.activeElement).toBe(host.querySelector('.options-search-crumb'))
+  })
+
+  it('gives the focus to the nearest row when the row it resets is greyed', async () => {
+    await mountOptions('objectExplorer.scripting')
+    const control = <T extends HTMLElement>(name: string) => host.querySelector<T>(`[data-setting="objectExplorer.scripting.${name}"]`)!
+    const match = control<HTMLInputElement>('matchSourceSettings')
+    if (match.checked) await act(async () => { match.click() })
+    const version = control<HTMLSelectElement>('targetServerVersion')
+    await act(async () => { version.value = '130'; version.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { match.click() })
+    expect(version.disabled).toBe(true)
+    const reset = host.querySelector<HTMLElement>('[aria-label="Reset Script for server version"]')!
+    await act(async () => { reset.focus() })
+    await act(async () => { reset.click() })
+    expect(version.value).toBe('160')
+    const now = document.activeElement as HTMLInputElement
+    expect(now.closest('.options-form-row')).not.toBeNull()
+    expect(now.disabled).toBe(false)
+  })
+
+  it('says once beside the title what applies to every row, and on the rows where they differ', async () => {
+    await mountOptions('queryExecution.safety')
+    expect([...host.querySelectorAll('.options-page .options-badge')].map(badge => [badge.textContent, badge.parentElement!.className])).toEqual([['Next execution', 'options-heading-row']])
+    const production = host.querySelector<HTMLSelectElement>('select[data-setting="queryExecution.safety.productionPrompt"]')!
+    // The lists are 210 px wide.
+    for (const list of host.querySelectorAll<HTMLSelectElement>('.options-row-controls select')) for (const option of list.options) expect(option.text.length, option.text).toBeLessThan(34)
+    expect(production.selectedOptions[0].text).toBe('Recommended')
+    expect(production.getAttribute('aria-description')).toContain('unscoped DML, destructive DDL, dynamic SQL and statements that could not be parsed')
+    // Search shows rows of several pages, so each says it.
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'Production connections') })
+    expect(host.querySelector('.options-row-title .options-badge')?.textContent).toBe('Next execution')
+  })
+
+  it('takes the applied message away with another page, a search, the Modified filter and an edit', async () => {
+    await mountOptions('environment.autoRecover')
+    const keep = () => host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
+    const search = (text: string) => setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, text)
+    const outcome = () => host.querySelector('.options-outcome')!.textContent
+    const leave: (() => void)[] = [
+      () => treeItem('environment.network').click(),
+      () => search('time-out'),
+      () => host.querySelector<HTMLElement>('.options-modified-pill')!.click(),
+      () => setInputValue(keep(), '3')
+    ]
+    for (const [index, act_] of leave.entries()) {
+      await act(async () => { search('') })
+      if (host.querySelector('.options-modified-pill[aria-pressed="true"]')) await act(async () => { host.querySelector<HTMLElement>('.options-modified-pill')!.click() })
+      await act(async () => { treeItem('environment.autoRecover').click() })
+      await act(async () => { setInputValue(keep(), String(20 + index)) })
+      await act(async () => { footerButton('Apply')!.click() })
+      expect(outcome(), String(index)).toBe('Changes applied')
+      await act(async () => { act_() })
+      expect(outcome(), String(index)).toBe('')
+    }
+  })
+
+  it('marks changes with one color, and keeps text on the page edge, on its line and clear of the line numbers', () => {
+    const rules = stylesheetRules()
+    const values = (selector: string, property: string) => rules.filter(rule => rule.selector.split(/,\s*/).includes(selector)).flatMap(rule => rule.declarations.filter(item => item.property === property).map(item => item.value))
+    const accent = 'var(--varia-button-background)'
+    for (const dot of ['.options-row-dot', '.shortcuts-dot', '.mouse-dot[data-on]', '.options-pages [role="treeitem"][data-modified]::before']) {
+      expect(values(dot, 'background').filter(value => value !== 'CanvasText'), dot).toEqual([accent])
+    }
+    expect(values('.options-sql-preview-code .sql-ln', 'width')).toEqual(['3ch'])
+    expect(values('.options-form .options-note', 'margin-inline')).toEqual(['0'])
+    // The Shortcuts page starts where the page titles do.
+    expect(values('.shortcuts-page', 'padding')).toEqual(['4px var(--varia-space-4) 10px'])
+    for (const heading of ['.options-heading', '.options-heading-row']) expect(values(heading, 'padding')).toEqual(['14px var(--varia-space-4) 8px'])
+    // The badge is beside the title: the path, which may be longer, has a row of its own.
+    expect([values('.options-heading-row > .options-heading', 'display'), values('.options-heading-row', 'grid-template-columns'), values('.options-heading-row .options-crumb', 'grid-column')]).toEqual([['contents'], ['minmax(0, max-content) 1fr'], ['1 / -1']])
+    expect(values('.mouse-view tbody > [data-gesture] > :where(td)', 'vertical-align')).toEqual(['baseline'])
+    // A lock before the source must not set its line.
+    expect(values('.mouse-source', 'align-items')).toEqual(['baseline'])
+    // The global button hover is stronger than a plain class.
+    expect(rules.some(rule => /\.options-theme-card\[aria-checked="true"\].*:hover:not\(:disabled\)/.test(rule.selector) && ['.tab-style-card.is-active', '.ssis-rhost-mode-card.is-selected'].every(card => rule.selector.includes(card))
+      && rule.declarations.some(item => item.property === 'background' && item.value === 'var(--varia-chip-activeBackground)'))).toBe(true)
   })
 
   it('memoizes pageForm and pendingSettingsCount so focus moves do not recompute the form (P13b)', async () => {

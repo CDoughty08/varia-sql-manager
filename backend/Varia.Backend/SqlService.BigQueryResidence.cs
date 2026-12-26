@@ -433,8 +433,9 @@ internal sealed partial class SqlService
             else if (userStopped)
             {
                 status = "cancelled";
-                failure = new("CANCELLED", "Loading into memory was cancelled. The result stays windowed in BigQuery.", 1, 1);
-                messages.Add(failure.Message, MessageKind.Error);
+                failure = new("CANCELLED", "Loading into memory was canceled. The result stays windowed in BigQuery.", 1, 1);
+                // The user's own Stop, with the result whole: a note, so the results stay on screen.
+                messages.Add(failure.Message);
             }
             else
             {

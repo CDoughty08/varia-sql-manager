@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { editor } from 'monaco-editor'
 import { onUnexpectedError } from '../core/errors'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -8,9 +8,10 @@ import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
+import ScrollStrip from '../kit/ScrollStrip'
 import StatusPill from '../kit/StatusPill'
 import { settingsDocumentOptions } from '../services/documents'
-import { ownDiffEditor } from './own-diff-editor'
+import { markWhenItFits, ownDiffEditor } from './own-diff-editor'
 import type { DiffSideState, ObjectDiffView } from './ObjectDiffService'
 
 interface DiffSummary {
@@ -97,7 +98,12 @@ function SideMetadataHeader({ side, roleLabel }: { readonly side: DiffSideState;
   )
 }
 
-function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiffView; readonly onDiffSummary: (summary: DiffSummary | undefined) => void }) {
+function MonacoDiffViewport({ view, onDiffSummary, onSplit }: {
+  readonly view: ObjectDiffView
+  readonly onDiffSummary: (summary: DiffSummary | undefined) => void
+  /** The left editor's width whenever it changes, and undefined once there is no editor. */
+  readonly onSplit: (left: number | undefined) => void
+}) {
   const workbench = useWorkbench()
   const slotRef = useRef<HTMLDivElement>(null)
   const diffRef = useRef<editor.IStandaloneDiffEditor | undefined>(undefined)
@@ -105,6 +111,8 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
   const langsRef = useRef<{ left: string; right: string } | undefined>(undefined)
   const onDiffSummaryRef = useRef(onDiffSummary)
   onDiffSummaryRef.current = onDiffSummary
+  const onSplitRef = useRef(onSplit)
+  onSplitRef.current = onSplit
   const leftLang = queryLanguages[view.left.target.provider]
   const rightLang = queryLanguages[view.right.target.provider]
   const latestRef = useRef({
@@ -151,6 +159,8 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       renderSideBySide: snapshot.sideBySide,
+      // The switch and the headers say which view shows, so a narrow pane keeps the one chosen rather than going inline by itself.
+      useInlineViewWhenSpaceIsLimited: false,
       ignoreTrimWhitespace: snapshot.ignoreWhitespace,
       renderIndicators: true,
       enableSplitViewResizing: true,
@@ -183,6 +193,13 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
     }
     const diffListener = diffEditor.onDidUpdateDiff?.(updateSummary)
 
+    // The headers follow the divider without a render.
+    const original = diffEditor.getOriginalEditor()
+    const followSplit = () => { onSplitRef.current(original.getLayoutInfo().width) }
+    const splitListener = original.onDidLayoutChange(followSplit)
+    followSplit()
+    const overview = markWhenItFits(diffEditor, host)
+
     const unsubOptions = workbench.editorOptions.subscribe(() => {
       if (disposed) return
       const next = workbench.editorOptions.monacoOptions()
@@ -202,6 +219,9 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
     return () => {
       disposed = true
       diffListener?.dispose()
+      splitListener.dispose()
+      overview.dispose()
+      onSplitRef.current(undefined)
       unsubOptions()
       modelsRef.current = undefined
       langsRef.current = undefined
@@ -261,6 +281,11 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
   const { objectDiff } = useWorkbench()
   const view = useServiceSelector(objectDiff, snapshot => snapshot.views[documentId])
   const [summary, setSummary] = useState<DiffSummary | undefined>(undefined)
+  const headersRef = useRef<HTMLDivElement>(null)
+  const followSplit = useCallback((left: number | undefined) => {
+    if (left) headersRef.current?.style.setProperty('--object-diff-left', `${left}px`)
+    else headersRef.current?.style.removeProperty('--object-diff-left')
+  }, [])
 
   useEffect(() => {
     if (view?.status !== 'ready') setSummary(undefined)
@@ -283,10 +308,10 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
 
   return (
     <div className="object-diff-document" data-object-diff={documentId}>
-      <div className="object-diff-toolbar" role="toolbar" aria-label="Object diff actions">
+      <ScrollStrip className="object-diff-toolbar" label="Object diff actions">
         <div className="object-diff-toolbar-status">
           {busy && <StatusPill size="small" tone="running" label={view.refreshing ? 'Refreshing…' : 'Loading…'} />}
-          {!busy && view.status === 'cancelled' && <StatusPill size="small" tone="neutral" label="Cancelled" />}
+          {!busy && view.status === 'cancelled' && <StatusPill size="small" tone="neutral" label="Canceled" />}
           {!busy && view.status === 'error' && <StatusPill size="small" tone="critical" label="Failed" />}
           {!busy && !hasErrorSide && summary && (
             summary.identical
@@ -304,7 +329,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
             aria-label="Swap Sides"
           >
             <Icon name="arrow-swap" />
-            <span>Swap Sides</span>
+            <span className="object-diff-wide">Swap Sides</span>
           </button>
           <button
             type="button"
@@ -315,7 +340,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
             aria-label="Open Left in Query"
           >
             <Icon name="file-code" />
-            <span>Open Left in Query</span>
+            <span><span className="object-diff-wide">Open </span>Left<span className="object-diff-wide"> in Query</span></span>
           </button>
           <button
             type="button"
@@ -326,7 +351,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
             aria-label="Open Right in Query"
           >
             <Icon name="file-code" />
-            <span>Open Right in Query</span>
+            <span><span className="object-diff-wide">Open </span>Right<span className="object-diff-wide"> in Query</span></span>
           </button>
           <span className="object-diff-sep" aria-hidden="true" />
           <button
@@ -338,18 +363,18 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
             aria-label="Ignore Whitespace"
           >
             <Icon name="whitespace" />
-            <span>Ignore Whitespace</span>
+            <span className="object-diff-wide">Ignore Whitespace</span>
           </button>
           <button
             type="button"
-            className="object-diff-btn"
+            className={view.sideBySide ? 'object-diff-btn' : 'object-diff-btn object-diff-btn-active'}
             aria-pressed={!view.sideBySide}
             onClick={() => objectDiff.toggleSideBySide(documentId)}
-            title={view.sideBySide ? 'Switch to inline diff view' : 'Switch to side-by-side diff view'}
-            aria-label={view.sideBySide ? 'Inline View' : 'Side-by-Side View'}
+            title="Show both sides in one column instead of side by side"
+            aria-label="Inline"
           >
-            <Icon name={view.sideBySide ? 'list-flat' : 'split-horizontal'} />
-            <span>{view.sideBySide ? 'Inline' : 'Side-by-Side'}</span>
+            <Icon name="list-flat" />
+            <span className="object-diff-wide">Inline</span>
           </button>
           <span className="object-diff-sep" aria-hidden="true" />
           <button
@@ -361,7 +386,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
             aria-label="Refresh"
           >
             <Icon name="refresh" />
-            <span>Refresh</span>
+            <span className="object-diff-wide">Refresh</span>
           </button>
           <button
             type="button"
@@ -372,12 +397,12 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
             aria-label="Copy Diff"
           >
             <Icon name="copy" />
-            <span>Copy Diff</span>
+            <span className="object-diff-wide">Copy Diff</span>
           </button>
         </div>
-      </div>
+      </ScrollStrip>
 
-      <div className="object-diff-headers">
+      <div className="object-diff-headers" data-layout={view.sideBySide ? 'split' : 'inline'} ref={headersRef}>
         <SideMetadataHeader side={view.left} roleLabel="Left" />
         <SideMetadataHeader side={view.right} roleLabel="Right" />
       </div>
@@ -393,7 +418,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
           <div className="object-diff-empty">
             <EmptyState
               icon="git-compare"
-              title="Cancelled — no bytes billed"
+              title="Canceled — no bytes billed"
               detail="No billed BigQuery queries were executed. You can retry when ready."
               actions={[{ label: 'Retry', primary: true, run: () => void objectDiff.refresh(documentId) }]}
             />
@@ -409,7 +434,7 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
           </div>
         )}
 
-        {hasDiff && <MonacoDiffViewport view={view} onDiffSummary={setSummary} />}
+        {hasDiff && <MonacoDiffViewport view={view} onDiffSummary={setSummary} onSplit={followSplit} />}
       </div>
     </div>
   )

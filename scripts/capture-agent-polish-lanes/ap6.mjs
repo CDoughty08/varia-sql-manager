@@ -208,7 +208,7 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
     // 4. Log File Viewer (Sources rail + Message details split, resize + reopen).
     await documentTab(page, 'Job Activity Monitor - server-a').click()
     await jobCell('Nightly').click()
-    await chooseJamMoreAction(page, jam, 'View history')
+    await chooseJamMoreAction(page, jam, 'View History')
     await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
     const viewer = documentFrame(page, 'Log File Viewer')
     const runs = liveGrid(page, 'Runs')
@@ -224,7 +224,7 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
 
     await closeDocumentButton(page, 'Log File Viewer - server-a').click()
     await documentTab(page, 'Job Activity Monitor - server-a').click()
-    await chooseJamMoreAction(page, jam, 'View history')
+    await chooseJamMoreAction(page, jam, 'View History')
     await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
     await expect(documentFrame(page, 'Log File Viewer').getByRole('separator', { name: 'Resize Select logs', exact: true })).toHaveAttribute('aria-valuenow', '260')
 
@@ -232,7 +232,7 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
     await page.keyboard.press('F1')
     await page.keyboard.type('Manage Schedules')
     await quickInputRows(page).filter({ hasText: 'Manage Schedules' }).first().click()
-    await expect(documentTab(page, 'Schedules')).toHaveAttribute('aria-selected', 'true')
+    await expect(documentTab(page, 'Schedules - server-a')).toHaveAttribute('aria-selected', 'true')
     const schedulesFrame = documentFrame(page, 'Schedules')
     await schedulesFrame.getByRole('table', { name: 'Schedules', exact: true }).getByRole('button', { name: 'Nightly 02:30', exact: true }).click()
     const schedSash = schedulesFrame.getByRole('separator', { name: 'Resize schedule detail', exact: true })
@@ -251,7 +251,7 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
     await page.keyboard.press('F1')
     await page.keyboard.type('Operators and Notifications')
     await quickInputRows(page).filter({ hasText: 'Operators and Notifications' }).first().click()
-    await expect(documentTab(page, 'Operators and Notifications')).toHaveAttribute('aria-selected', 'true')
+    await expect(documentTab(page, 'Operators and Notifications - server-a')).toHaveAttribute('aria-selected', 'true')
     const opsFrame = documentFrame(page, 'Operators and notifications')
     await opsFrame.getByRole('button', { name: 'DBA Team', exact: true }).click()
     const opsSash = opsFrame.getByRole('separator', { name: 'Resize selected operator rail', exact: true })

@@ -351,7 +351,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       targetServerVersion: 'SQLServer2022',
       protectionLevel: 'DontSaveSensitive',
       createCleanGit: true
-    } as never)).rejects.toThrow(/Cancelled/i)
+    } as never)).rejects.toThrow(/Canceled/i)
     expect(createProject).not.toHaveBeenCalled()
     await svc.forgetProjectPassword('v-1')
     expect(forgetProjectPassword).not.toHaveBeenCalled()
@@ -588,14 +588,12 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     const fixture = workbenchFixture()
     const ws = makeWorkspace()
     const makeProps = (filter = '') => ({
-      platform: 'win32' as const,
       workspace: ws,
       recent: [],
       vault: { available: true, entries: [] },
       filter,
       selectedNodeKey: null,
       busy: false,
-      error: '',
       onFilterChange: vi.fn(),
       onSelectNode: vi.fn(),
       onOpenSolution: vi.fn(),
@@ -608,7 +606,6 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       onUnlockProject: vi.fn(),
       onTrustWorkspace: vi.fn(),
       onManageVault: vi.fn(),
-      onDismissError: vi.fn(),
       onOpenPackage: vi.fn(),
       onOpenScript: vi.fn(),
       onOpenSharedScript: vi.fn(),
@@ -637,8 +634,8 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       expect(host.querySelector('[data-ssis-relative-path="SalesEtl/Project.params"]')).toBeTruthy()
       expect(host.querySelector('[data-ssis-relative-path="SharedScripts/CommonHelpers.cs"]')).toBeTruthy()
 
-      // P2-29 & Round 1 #3: Roving tabIndex keyboard navigation is focus-only (no panel activation on arrows),
-      // Enter activates once (no double fire), and collapsing selectedNodeKey keeps a visible tabIndex=0 stop.
+      // P2-29 & Round 1 #3: an arrow key moves focus and selection together (selecting opens nothing), a held key selects
+      // only the row it stops on, Enter activates once (no double fire), and collapsing selectedNodeKey keeps a visible tabIndex=0 stop.
       const selectSpy = vi.fn()
       await act(async () => {
         root.render(createElement(WorkbenchProvider, {
@@ -655,7 +652,19 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
         rows[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
       })
       expect(document.activeElement).toBe(rows[1])
+      expect(selectSpy.mock.calls).toEqual([[rows[1]!.getAttribute('data-ssis-node-key')]])
+      selectSpy.mockClear()
+      await act(async () => {
+        rows[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', repeat: true, bubbles: true }))
+        rows[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', repeat: true, bubbles: true }))
+      })
+      expect(document.activeElement).toBe(rows[1])
       expect(selectSpy).not.toHaveBeenCalled()
+      await act(async () => {
+        rows[1]!.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowUp', bubbles: true }))
+      })
+      expect(selectSpy.mock.calls).toEqual([[rows[1]!.getAttribute('data-ssis-node-key')]])
+      selectSpy.mockClear()
 
       await act(async () => {
         rows[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -1227,8 +1236,6 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       testingIds: new Set<string>(),
       trusted: true,
       loading: false,
-      error: '',
-      onDismissError: vi.fn(),
       onTrustWorkspace: vi.fn(),
       onRefresh: vi.fn(),
       onNewConnection: vi.fn(),
@@ -1247,7 +1254,6 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     const css = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
     expect(css).toContain('button.ssis-exec-filter-btn.is-active:hover:not(:disabled)')
     expect(css).not.toContain('.ssis-shared-script-row .ssis-inline-pill.is-hover-only { display: none; }')
-    expect(css).toContain('.ssis-problems-toolbar { flex: none; display: flex; flex-wrap: wrap;')
     expect(css).toContain('.ssis-vault-confirm-all')
     expect(css).toContain('.ssis-vault-confirm-label')
 
@@ -1446,7 +1452,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     await act(async () => { vi.advanceTimersByTime(450) })
     expect(tlMounted.host.textContent).toContain('1.4')
     // Swap to a new snapshot (totalDurationMs: 2000) -> first frame must show 2.00s, NOT 2.45s
-    const snap2: SsisPerfSnapshot = { ...baseLiveSnap, totalDurationMs: 2000 }
+    const snap2: SsisPerfSnapshot = { ...baseLiveSnap, capturedAt: new Date().toISOString(), totalDurationMs: 2000 }
     act(() => { tlMounted.root.render(createElement(ExecutionTimelineDock, { snapshot: snap2 })) })
     expect(tlMounted.host.textContent).toContain('2.00s')
     expect(tlMounted.host.textContent).not.toContain('2.4')

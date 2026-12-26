@@ -16,7 +16,7 @@ function loadingTarget(sources: Pick<Workbench, 'results' | 'documents' | 'menuT
 }
 
 /**
- * Load Result into Memory: reads a windowed BigQuery result of a finished run into result memory, in place
+ * Load into Memory: reads a windowed BigQuery result of a finished run into result memory, in place
  * (ResultsService.loadIntoMemory). It acts on the menu's grid, else the focused one, else (from the toolbar's ⋯ or the
  * palette) the grid that last had the focus in the named or active query tab. Run while that result loads, it does nothing:
  * the grid's strip offers Stop.
@@ -37,7 +37,7 @@ export function loadIntoMemoryContribution({ commands, results, documents, menuT
 
 /**
  * Load Sample…: opens Load sample's dialog (docs/bigquery.md, Load a sample) for a windowed BigQuery result of a finished run,
- * the same target Load Result into Memory takes. Its grid's strip offers it too when the result is too large to load.
+ * the same target Load into Memory takes. Its grid's strip offers it too when the result is too large to load.
  */
 export function loadSampleContribution({ commands, results, documents, menuTargets, sampleDialog }: Pick<Workbench, 'commands' | 'results' | 'documents' | 'menuTargets' | 'sampleDialog'>): Disposable {
   const { targetOf, targetState } = loadingTarget({ results, documents, menuTargets }, (tabId, key) => results.canLoadSample(tabId, key))

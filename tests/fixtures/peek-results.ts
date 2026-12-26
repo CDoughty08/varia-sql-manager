@@ -23,7 +23,7 @@ export function fakeResults() {
   return results
 }
 
-/** A Top rows run's summary: one result set (`resultId` 7 unless given), or none. */
+/** A Preview Rows run's summary: one result set (`resultId` 7 unless given), or none. */
 export function summary(_key: string, sets = 1, resultId = 7): QueryResult {
   const descriptor = { generation: 1, resultId, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [], rowsRead: 2, rowsStored: 2, rowsAvailable: 2, bytesStored: 8,
     truncatedCells: 0, state: 'complete', incomplete: false } satisfies ResultDescriptor

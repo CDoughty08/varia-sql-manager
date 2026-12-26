@@ -7,8 +7,8 @@ import { peekDefinitionParamsSchema, peekDependenciesParamsSchema, peekParamsSch
 import { requestSchemas } from '../src/main/validation'
 import { methodPolicies } from '../src/shared/ipc/methods'
 import { cancellableRequests } from '../src/main/backend/renderer-requests'
-import { definitionLoading, PeekBoundary, PeekListView, Properties } from '../src/renderer/src/explorer/PeekCard'
-import { formatPeekValue, peekListTable, peekPropertiesText, placePeek, cardWidth } from '../src/renderer/src/explorer/peek-format'
+import { definitionLoading, PeekBoundary, PeekListView, peekRoom, Properties } from '../src/renderer/src/explorer/PeekCard'
+import { formatPeekValue, peekListTable, peekPropertiesText, placePeek, placePeekAt, cardWidth } from '../src/renderer/src/explorer/peek-format'
 import { copyableDefinition, PeekService, type PeekChange } from '../src/renderer/src/explorer/PeekService'
 import { maxClipboardText, type ApiResult, type ExplorerChildrenResult, type QueryResult } from '../src/shared/contracts'
 import { fakeResults, summary } from './fixtures/peek-results'
@@ -136,6 +136,16 @@ describe('Peek card layout and values', () => {
     expect(narrow.top + narrow.height).toBeLessThanOrEqual(600 - 8)
     // A row scrolled out of view keeps the card where it was.
     expect(placePeek(undefined, { left: 0, right: 300 }, view, { left: 308, top: 120 }).top).toBe(120)
+  })
+  it('stops above the status bar, in a window that has one', () => {
+    const windowWith = (bar?: { top: number; height: number }) => ({ innerWidth: 1440, innerHeight: 900, document: { querySelector: (selector: string) => selector === '.status-bar' && bar ? { getBoundingClientRect: () => bar } : null } }) as unknown as Window
+    const low = { top: 850, height: 22 }, pane = { left: 0, right: 278 }
+    const card = placePeek(low, pane, peekRoom(windowWith({ top: 876, height: 24 })))
+    expect(card.top + card.height).toBe(876 - 8)
+    const anchored = placePeekAt({ left: 400, top: 200, bottom: 700 }, peekRoom(windowWith({ top: 876, height: 24 })))
+    expect(anchored.top + anchored.height).toBeLessThanOrEqual(876 - 8)
+    // A popout without one, or a bar that is not shown, leaves the whole window.
+    expect([peekRoom(windowWith()), peekRoom(windowWith({ top: 0, height: 0 }))]).toEqual([{ width: 1440, height: 900 }, { width: 1440, height: 900 }])
   })
 })
 
@@ -470,7 +480,7 @@ describe('PeekService', () => {
     lose()
     expect(api.explorerCancel).toHaveBeenCalledWith(['id-2'])
     expect(view.getSnapshot().open?.definition).toEqual({ status: 'error', message: 'The server is not connected.' })
-    pages[0]!({ ok: false, error: 'The operation was cancelled.' })
+    pages[0]!({ ok: false, error: 'The operation was canceled.' })
     await flush()
     expect(view.getSnapshot().open?.definition).toEqual({ status: 'error', message: 'The server is not connected.' })
     expect(api.explorerPeekDefinition).toHaveBeenCalledTimes(1)
@@ -745,13 +755,13 @@ describe('Peek tabs', () => {
   const flush = () => new Promise(resolve => setImmediate(resolve))
   const facts = (extra: Partial<PeekResult> = {}): ApiResult<PeekResult> => ok({ facts: { schema: 'dbo', modified: '2024-01-02T03:04:05' }, elapsedMs: 1, ...extra })
 
-  it('gives tables and views a Top rows tab and every kind canonical inspector tabs, with no rows request of its own', () => {
+  it('gives tables and views a Preview Rows tab and every kind canonical inspector tabs, with no rows request of its own', () => {
     expect(peekTabsOf('table')).toEqual(['overview', 'definition', 'storage', 'columns', 'tableObjects', 'dependencies', 'rows'])
     expect(peekTabsOf('view')).toEqual(['overview', 'definition', 'columns', 'dependencies', 'rows'])
     expect(peekTabsOf('procedure')).toEqual(['overview', 'definition', 'parameters', 'dependencies'])
     expect([peekTabTitle('table', 'overview'), peekTabTitle('table', 'storage'), peekTabTitle('index', 'usage'), peekTabTitle('table', 'columns'), peekTabTitle('function', 'parameters'), peekTabTitle('view', 'rows')])
-      .toEqual(['Overview', 'Storage & Layout', 'Usage Telemetry', 'Columns', 'Parameters', 'Top rows'])
-    // Top rows runs through query.execute and the results port: explorer.peekRows is gone from main and the backend's catalogue.
+      .toEqual(['Overview', 'Storage & Layout', 'Usage Telemetry', 'Columns', 'Parameters', 'Preview Rows'])
+    // Preview Rows runs through query.execute and the results port: explorer.peekRows is gone from main and the backend's catalogue.
     expect(Object.keys(requestSchemas)).not.toContain('explorer.peekRows')
     expect(Object.keys(methodPolicies)).not.toContain('explorer.peekRows')
     expect(requestSchemas['explorer.peekDependencies']).toBe(peekDependenciesParamsSchema)
@@ -783,7 +793,7 @@ describe('Peek tabs', () => {
     service.selectTab('dependencies')
     expect(api.explorerPeekDependencies).toHaveBeenCalledTimes(2)
   })
-  it('reads Columns or Parameters with the facts, never with a request of their own, and Top rows once its tab is chosen', async () => {
+  it('reads Columns or Parameters with the facts, never with a request of their own, and Preview Rows once its tab is chosen', async () => {
     const { service, api, peeks, executes, results, open } = setup()
     service.peek(node('table'), 'hover')
     expect(api.execute).not.toHaveBeenCalled()
@@ -803,7 +813,7 @@ describe('Peek tabs', () => {
     await flush()
     expect(open().rows).toEqual({ status: 'ready', value: { key: 'id-3' } })
     expect(results.held()).toEqual(['id-3'])
-    // A procedure has no Top rows tab.
+    // A procedure has no Preview Rows tab.
     service.peek(node('procedure', 2), 'menu')
     service.selectTab('rows')
     expect(open().tab).toBe('overview')
@@ -896,7 +906,7 @@ describe('Peek kinds beyond modules', () => {
       type: ['overview', 'definition', 'dependencies'],
       tableType: ['overview', 'definition', 'columns', 'dependencies']
     })
-    // A synonym has no Top rows, a sequence no Parameters, a database or a login no Dependencies.
+    // A synonym has no Preview Rows, a sequence no Parameters, a database or a login no Dependencies.
     expect([peekHas('synonym', 'rows'), peekHas('sequence', 'parameters'), peekHas('database', 'dependencies'), peekHas('login', 'dependencies'), peekHas('key', 'dependencies'), peekHas('constraint', 'dependencies')]).toEqual([false, false, false, false, false, false])
     for (const kind of peekKinds) expect(peekTabsOf(kind).slice(0, 2), kind).toEqual(['overview', 'definition'])
     // Columns, Indexes & Keys, Key columns and Parameters are lists, read with the facts: the backend's catalogue names them for the kinds that show them.

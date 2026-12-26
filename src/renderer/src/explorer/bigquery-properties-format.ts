@@ -1,8 +1,8 @@
 import { formatBytes } from '../../../shared/bigquery/cost'
 import { bigQueryPath, isBigQueryName } from '../../../shared/bigquery/names'
-import type {
-  BigQueryLayoutInfo, BigQueryProperties, BigQueryPropertyKind, BigQueryRoutineArgument,
-  BigQuerySchemaField, BigQueryStorageInfo
+import {
+  bigQueryTablePropertyKinds, type BigQueryLayoutInfo, type BigQueryProperties, type BigQueryPropertyKind, type BigQueryRoutineArgument,
+  type BigQuerySchemaField, type BigQueryStorageInfo
 } from '../../../shared/bigquery/objects'
 import { kindSpecs, type NodeSubtype } from '../../../shared/explorer/catalog'
 import type { ObjectRef } from '../../../shared/explorer/refs'
@@ -231,6 +231,17 @@ export function bigQueryHeaderPills(kind: BigQueryPropertyKind, value?: BigQuery
   return pills
 }
 
+/** The figures each kind usually has, held in the header while its first read is under way so the tabs below stay where they are. */
+const kpisAwaited: Readonly<Record<BigQueryPropertyKind, readonly (readonly [id: string, label: string])[]>> = {
+  bqTable: [['rows', 'Rows'], ['logical', 'Logical'], ['physical', 'Physical'], ['columns', 'Columns'], ['location', 'Location']],
+  bqView: [['columns', 'Columns'], ['location', 'Location']],
+  bqMaterializedView: [['columns', 'Columns'], ['location', 'Location']],
+  bqExternalTable: [['columns', 'Columns'], ['location', 'Location']],
+  bqRoutine: [['language', 'Language']],
+  bqDataset: [['location', 'Location']]
+}
+export const awaitedBigQueryKpis = (kind: BigQueryPropertyKind): readonly InspectorKpi[] => kpisAwaited[kind].map(([id, label]) => ({ id, label, value: '', pending: true }))
+
 /** Hero KPI strip items for Full view; omits metrics that do not apply (e.g. storage on views). */
 export function bigQueryKpis(value?: BigQueryProperties): readonly InspectorKpi[] {
   if (!value) return []
@@ -320,13 +331,18 @@ export function supportsPreviewTab(kind: BigQueryPropertyKind): boolean {
   return kind === 'bqTable'
 }
 
-/** Whether a given canonical tab id is currently available for this object and properties payload. */
+/** Whether Storage & Layout stands before Columns: only where the kind always has it. Another kind's is known only once it is
+ *  read, so it comes after Columns, which then stays where it is. */
+export const storageLeads = (kind: BigQueryPropertyKind): boolean => kind === 'bqTable'
+
+/** Whether a given canonical tab id is currently available for this object and properties payload. Before the first read answers, the
+ *  tabs its kind always has are. */
 export function isBigQueryTabAvailable(tab: BigQueryPropertiesTabId, kind: BigQueryPropertyKind, value?: BigQueryProperties): boolean {
   switch (tab) {
     case 'overview': return true
     case 'definition': return hasDefinitionTab(kind)
-    case 'storage': return hasStorageOrLayout(value)
-    case 'columns': return hasColumnsTab(value)
+    case 'storage': return value ? hasStorageOrLayout(value) : storageLeads(kind)
+    case 'columns': return value ? hasColumnsTab(value) : (bigQueryTablePropertyKinds as readonly string[]).includes(kind)
     case 'parameters': return hasParametersTab(value)
     case 'labels': return !!(value?.labels && value.labels.length > 0)
     case 'preview': return supportsPreviewTab(kind)

@@ -31,7 +31,7 @@ describe('Resource Waits and Data File I/O panes', () => {
   })
   it('give Resource Waits a status line by category or type, with what is hidden and why it is short', () => {
     expect(waitsStatus(waits(), facts({ rows: undefined }))).toBe('Waiting for the first sample…')
-    expect(waitsStatus(waits(), facts({ rows: undefined, waiting: 'paused' }))).toBe('Paused: rows arrive when sampling resumes.')
+    expect(waitsStatus(waits(), facts({ rows: undefined, waiting: 'paused' }))).toBe('Paused')
     expect(waitsStatus(waits(), facts({ rows: undefined, refused: true }))).toBe('Wait statistics cannot be read on this server.')
     expect(waitsStatus(waits(), facts({ rows: 0 }))).toBe('No waits in the interval.')
     expect(waitsStatus(waits(), facts({ rows: 0, live: false }))).toBe('No waits in the last sample.')
@@ -42,7 +42,7 @@ describe('Resource Waits and Data File I/O panes', () => {
   })
   it('give Data File I/O a status line with its view and thresholds, an error threshold below the warning one acting as it', () => {
     expect(filesStatus(files(), facts({ rows: undefined, refused: true }))).toBe('File I/O statistics cannot be read on this server.')
-    expect(filesStatus(files(), facts({ rows: undefined, waiting: 'stopped' }))).toBe('No rows: the monitor stopped sampling.')
+    expect(filesStatus(files(), facts({ rows: undefined, waiting: 'stopped' }))).toBe('Stopped')
     expect(filesStatus(files(), facts({ rows: 4 }))).toBe('4 files · warning at 20 ms, error at 50 ms')
     expect(filesStatus(files({ view: 'log', warningMs: 30, errorMs: 10 }), facts({ rows: 1 }))).toBe('1 file · Log only · warning at 30 ms, error at 30 ms')
     expect(filesStatus(files({ view: 'overThreshold' }), facts({ rows: 0 }))).toBe('No file over the latency threshold · warning at 20 ms, error at 50 ms')

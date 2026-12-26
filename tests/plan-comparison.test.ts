@@ -193,6 +193,8 @@ describe('immutable comparison inputs', () => {
     expect(new Set(choices.map(choice => choice.label)).size).toBe(2)
     expect(choices.map(choice => /\+(\d{3}) ms/.exec(choice.label)?.[1]).sort()).toEqual(['123', '456'])
     expect(choices[0].detail).toContain('master')
+    // The day and a 24-hour time, whatever the system's own format is.
+    for (const { label, detail } of choices) for (const text of [label, detail]) { expect(text).toMatch(/ 2023-11-1\d \d{2}:\d{2}:\d{2}( |$)/); expect(text).not.toMatch(/ [AP]M\b/i) }
   })
   it('freezes edited document XML and revision across save, further edits and source close', async () => {
     let xml = '<original/>', revision = 3
@@ -211,7 +213,7 @@ describe('immutable comparison inputs', () => {
     [{ key: 'source', label: 'Plan', captureType: 'estimated', batchNumber: 2, iteration: 3, incomplete: true, read: async () => ({ text: '<original/>', truncated: true }) }])
     const input = snapshotInput(history.getSnapshot().entries[0])
     history.clear(true); history.dispose()
-    expect(input.provenance).toContain('Estimated · Query session · cancelled · Partial execution · Incomplete document · Truncated XML · Batch 2, repetition 3')
+    expect(input.provenance).toContain('Estimated · Query session · canceled · Partial execution · Incomplete document · Truncated XML · Batch 2, repetition 3')
     expect(await input.source.read(new AbortController().signal)).toBe('<original/>')
     expect(input.source.key).toBe('source')
   })

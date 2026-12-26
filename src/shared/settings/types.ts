@@ -82,7 +82,7 @@ export interface SettingPage {
   readonly id: string
   readonly title: string
   readonly parent?: string
-  readonly layout?: 'form' | 'propertyGrid' | 'shortcuts'
+  readonly layout?: 'form' | 'shortcuts'
   readonly provider?: 'theme'
   /** The engines its settings apply to; absent, SQL Server only (src/shared/providers.ts). Not `provider`, which draws rows. */
   readonly providers?: readonly ProviderId[]

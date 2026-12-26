@@ -12,9 +12,9 @@ import { gunzipSync } from 'node:zlib'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
-  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, resultGrid,
-  resultsToolsMenu, statusBar, submitConnect, toastStack, toolbarButton
+  columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
+  placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
 const project = 'varia-emulator'
@@ -72,6 +72,7 @@ const dynamicJobs = new Map()
 const copyJobs = new Set()
 const profileJobs = new Set()
 let allowCopyDone = false
+let refuseJobs = false
 let copyStarted = Promise.withResolvers()
 let profileStarted = Promise.withResolvers()
 let profileGate = Promise.withResolvers()
@@ -101,6 +102,11 @@ const querySchema = {
 const queryRows = Array.from({ length: 200 }, (_, i) => ({
   f: [{ v: String(i + 1) }, { v: i % 2 === 0 ? 'APAC' : 'US' }]
 }))
+/** What a job says of a transaction statement: its type, and the session it runs in. */
+const transactionOf = sql => {
+  const type = /^(BEGIN|ROLLBACK) TRANSACTION/.exec(sql)?.[1]
+  return type && { statistics: { creationTime: String(Date.now()), startTime: String(Date.now()), endTime: String(Date.now() + 1), sessionInfo: { sessionId: 'smoke_session_1' }, query: { statementType: `${type}_TRANSACTION`, totalBytesProcessed: '0', totalBytesBilled: '0' } } }
+}
 const futureExpiry = String(Date.now() + 12 * 60 * 60 * 1000)
 
 const server = createServer((request, response) => {
@@ -166,11 +172,13 @@ const server = createServer((request, response) => {
           creationTime: String(Date.now()), startTime: String(Date.now()), endTime: String(Date.now() + 1),
           totalBytesProcessed: '8192',
           query: { statementType: 'SELECT', totalBytesProcessed: '8192', totalBytesBilled: '10485760', totalSlotMs: '640', cacheHit: false, queryPlan: queryPlanStages, timeline: queryTimeline }
-        }
+        },
+        ...transactionOf(sql)
       })
     }
     if (request.method === 'GET' && url.pathname === `${base}/jobs`) {
       if (url.searchParams.get('allUsers') === 'true') return denied(`Access Denied: Project ${project}: User does not have bigquery.jobs.list permission in project ${project}.`)
+      if (refuseJobs) return send(400, { error: { code: 400, message: 'Listing jobs failed.', errors: [{ message: 'Listing jobs failed.', reason: 'backendError' }] } })
       if (url.searchParams.get('parentJobId') === 'script_1') return send(200, { kind: 'bigquery#jobList', jobs: children.map(child => listed(url, resource(child.id, child, 'script_1'))) })
       return send(200, { kind: 'bigquery#jobList', jobs: [...jobs].map(([id, job]) => listed(url, resource(id, job))) })
     }
@@ -250,7 +258,8 @@ const server = createServer((request, response) => {
             statistics: {
               totalBytesProcessed: '8192',
               query: { statementType: 'SELECT', totalBytesProcessed: '8192', totalBytesBilled: '10485760', totalSlotMs: '640', cacheHit: false, queryPlan: queryPlanStages, timeline: queryTimeline }
-            }
+            },
+            ...transactionOf(dyn.sql)
           })
         }
       }
@@ -337,7 +346,7 @@ try {
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await toolbarButton(page, 'Connect').click()
   const { window: connectWindow, dialog } = await connectDialogWindow(app)
-  await dialog.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
+  await serverTypeChoice(dialog, 'BigQuery').click()
   await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
   await dialog.getByLabel('Project', { exact: true }).fill(project)
   await submitConnect(connectWindow, dialog, { timeout: 30000 })
@@ -347,7 +356,7 @@ try {
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
   await expect(frame()).toBeVisible()
   await expect.poll(async () => (await rows()).map(row => `${row.state} ${row.job} ${row.tone}`), { timeout: 20000 })
-    .toEqual(['Running varia_running running', 'Done ▸ script_1 none', 'Failed failed_1 error', 'Cancelled cancelled_1 muted'])
+    .toEqual(['Running varia_running running', 'Done ▸ script_1 none', 'Failed failed_1 error', 'Canceled cancelled_1 muted'])
   const first = listings()[0]
   expect(first.query.get('projection')).toBe('full')
   expect(first.query.get('maxResults')).toBe('1000')
@@ -358,30 +367,30 @@ try {
 
   step = 'cancel'
   // Cancel Job from the grid's menu asks first; Keep running sends nothing, Cancel Job posts jobs.cancel in the job's location.
-  // The menu greys what the selected row's cells rule out, read after the row is selected and weighed as the menu opens (until
-  // then every item is offered): open it again until that read has landed.
+  // The open menu greys what the row's cells rule out once they are read (until then every item is offered).
   const menu = page.getByRole('menu', { name: 'Job History', exact: true })
+  const jobsGrid = () => frame().getByRole('grid', { name: /^Jobs/ })
   await jobCell('varia_running').click()
-  await expect(async () => {
-    if (await menu.isVisible()) await page.keyboard.press('Escape')
-    await expect(menu).toHaveCount(0)
-    await jobCell('varia_running').click({ button: 'right' })
-    await expect(menu.getByRole('menuitem', { name: 'Open Results', exact: true })).toBeDisabled({ timeout: 1000 })
-  }).toPass({ timeout: 15000 })
+  await jobCell('varia_running').click({ button: 'right' })
+  await expect(menu.getByRole('menuitem', { name: 'Open Results', exact: true })).toBeDisabled({ timeout: 15000 })
   await menu.getByRole('menuitem', { name: 'Cancel Job…', exact: true }).click()
-  const question = frame().getByRole('alertdialog', { name: 'Cancel Job', exact: true })
-  await expect(question).toContainText(/^Cancel job varia_running .*ago\?/)
+  const question = page.getByRole('alertdialog', { name: 'Cancel Job', exact: true })
+  await expect(question).toContainText(/^Cancel job varia_running, started .*ago\?/)
   await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(question).toHaveCount(0)
   expect(requests.filter(request => request.method === 'POST')).toEqual([])
-  await frame().getByRole('button', { name: 'Cancel Job', exact: true }).click()
-  await question.getByRole('button', { name: 'Cancel Job', exact: true }).click()
-  await expect(frame().getByRole('status').filter({ hasText: 'Cancel sent for job varia_running.' })).toBeVisible()
+  await expect(jobsGrid()).toBeFocused()
+  // Neither the question nor what came of it moves the jobs.
+  expect(await placesDuring(jobsGrid(), async () => {
+    await frame().getByRole('button', { name: 'Cancel Job', exact: true }).click()
+    await question.getByRole('button', { name: 'Cancel Job', exact: true }).click()
+    await seeToast(page, 'Cancel sent for job varia_running.')
+  })).toHaveLength(1)
   const cancels = requests.filter(request => request.method === 'POST')
   expect(cancels.map(request => [request.path, request.query.get('location')])).toEqual([[`/bigquery/v2/projects/${project}/jobs/varia_running/cancel`, 'US']])
-  await expect.poll(async () => (await rows()).find(row => row.job === 'varia_running')).toMatchObject({ state: 'Cancelled', tone: 'muted' })
-  console.log('Cancel passed: Cancel Job asks, posts jobs.cancel once, and the row turns Cancelled.')
+  await expect.poll(async () => (await rows()).find(row => row.job === 'varia_running')).toMatchObject({ state: 'Canceled', tone: 'muted' })
+  console.log('Cancel passed: Cancel Job asks, posts jobs.cancel once, and the row turns Canceled.')
 
   step = 'details'
   // Enter opens the details pane on the selected script: its SQL and statements; Show statements in grid lists them under it.
@@ -397,12 +406,20 @@ try {
   expect(childListings.map(request => request.query.get('projection'))).toEqual(childListings.map(() => 'full'))
   await details.getByRole('button', { name: 'Close details', exact: true }).click()
   await expect(details).toHaveCount(0)
+  await expect(frame().getByRole('grid', { name: /^Jobs/ })).toBeFocused()
   console.log('Details passed: Enter shows the script\'s SQL and statements, which then show under it.')
 
   step = 'all users'
   // BigQuery refuses All users here: the toggle turns back to My jobs and says why.
-  await frame().getByRole('radio', { name: 'All users', exact: true }).click()
-  await expect(frame().getByRole('status').filter({ hasText: 'BigQuery refused listing every user\'s jobs' })).toBeVisible({ timeout: 20000 })
+  // The arrow key only moves to it, since each scope is a listing of its own; Enter picks.
+  await frame().getByRole('radio', { name: 'My jobs', exact: true }).press('ArrowRight')
+  await expect(frame().getByRole('radio', { name: 'All users', exact: true })).toBeFocused()
+  await expect(frame().getByRole('radio', { name: 'My jobs', exact: true })).toHaveAttribute('aria-checked', 'true')
+  expect(listings().some(request => request.query.get('allUsers') === 'true')).toBe(false)
+  expect(await placesDuring(jobsGrid(), async () => {
+    await page.keyboard.press('Enter')
+    await seeToast(page, 'BigQuery refused listing every user\'s jobs', { timeout: 20000 })
+  })).toHaveLength(1)
   await expect(frame().getByRole('radio', { name: 'My jobs', exact: true })).toHaveAttribute('aria-checked', 'true')
   expect(listings().some(request => request.query.get('allUsers') === 'true')).toBe(true)
   // A change of scope folds the scripts again: My jobs lists its four top-level jobs anew.
@@ -417,7 +434,45 @@ try {
   await expect.poll(() => listings().slice(before).filter(request => request.query.has('maxCreationTime') && !request.query.has('pageToken')).length, { timeout: 20000 }).toBe(13)
   await expect(frame().getByRole('status').filter({ hasText: /^4 jobs/ })).toBeVisible({ timeout: 20000 })
   await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
-  console.log('Range passed: Last 14 days lists only the 13 older days, keeping the rows held.')
+  // Custom… opens From and To over the page, so neither the filters nor the jobs move; the status line names the range.
+  const range = page.getByRole('dialog', { name: 'Custom range', exact: true })
+  expect(await placesDuring(jobsGrid(), async () => {
+    await frame().getByLabel('Range', { exact: true }).selectOption({ label: 'Custom…' })
+    await expect(range.getByLabel('From', { exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(range).toHaveCount(0)
+    await expect(frame().getByRole('status').filter({ hasText: /^\d{4}-\d\d-\d\d \d\d:\d\d to .* · 4 jobs/ })).toBeVisible({ timeout: 20000 })
+  })).toHaveLength(1)
+  await frame().getByLabel('Range', { exact: true }).selectOption({ label: 'Last 14 days' })
+  await expect.poll(async () => (await rows()).map(row => row.job), { timeout: 20000 }).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
+  console.log('Range passed: Last 14 days lists only the 13 older days, keeping the rows held, and Custom… moves nothing.')
+
+  step = 'failed refresh'
+  // At the smallest window a failed refresh's chip has room of its own beside the scope, the stale badge and the verbs.
+  const jobsSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  // The scope and the verbs stay put as the stale badge comes and goes, at the left end of a row of their own and at the right end of a wide header.
+  const places = () => Promise.all([frame().getByRole('radio', { name: 'My jobs', exact: true }), ...['Cancel Job', 'Details', 'Refresh', 'Pause'].map(name => frame().getByRole('group', { name: 'Job History actions', exact: true }).getByRole('button', { name, exact: true }))]
+    .map(async control => { const box = await control.boundingBox(); return [Math.round(box.x), Math.round(box.y)] }))
+  const placed = await places()
+  refuseJobs = true
+  await frame().getByRole('button', { name: 'Refresh', exact: true }).click()
+  const unread = frame().getByRole('button', { name: 'Jobs not read', exact: true })
+  await expect(unread).toBeVisible({ timeout: 20000 })
+  const scope = await frame().getByRole('radio', { name: 'My jobs', exact: true }).boundingBox(), chip = await unread.boundingBox()
+  expect(chip.x + chip.width <= scope.x || chip.y + chip.height <= scope.y).toBe(true)
+  await expect(frame().getByText(/^Stale since /)).toBeVisible()
+  expect(await places()).toEqual(placed)
+  await resizeContent(app, page, ...jobsSize)
+  const wide = await places()
+  await unread.click()
+  refuseJobs = false
+  await page.getByRole('dialog', { name: 'Jobs', exact: true }).getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(unread).toHaveCount(0, { timeout: 20000 })
+  await expect.poll(async () => (await rows()).map(row => row.job), { timeout: 20000 }).toEqual(['varia_running', '▸ script_1', 'failed_1', 'cancelled_1'])
+  await expect(frame().getByText(/^Stale since /)).toHaveCount(0)
+  expect(await places()).toEqual(wide)
+  console.log('Failed refresh passed: the header names it beside the scope at the smallest window, and Retry reads the jobs again.')
 
   step = 'view plan'
   // View Query Plan from the Job History context menu opens the standalone Query Plan tab (script_1 -> child statement script_1_b stage DAG & inspector)
@@ -434,6 +489,8 @@ try {
   await expect(documentTab(page, planTabName)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 })
   const planToolbar = page.getByRole('toolbar', { name: 'BigQuery query plan toolbar', exact: true })
   await expect(planToolbar).toBeVisible({ timeout: 15000 })
+  // The plan takes the tab's whole width.
+  await expect.poll(() => planToolbar.evaluate(bar => Math.round(bar.closest('[data-bq-plan-tab]').getBoundingClientRect().right - bar.getBoundingClientRect().right))).toBe(0)
   const firstChildBtn = page.getByRole('button', { name: /DECLARE\s+DECLARE x/ })
   await expect(firstChildBtn).toBeFocused({ timeout: 15000 })
   const childSelectBtn = page.getByRole('button', { name: /SELECT\s+SELECT x/ })
@@ -477,6 +534,77 @@ try {
   await toolbarButton(page, 'New query').click()
   await editorTextbox(page).focus()
   await page.keyboard.insertText('SELECT order_id, region FROM sales.orders')
+  // At minimum size the scope label's room gives way before the estimate beside it does.
+  const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  await expect.poll(() => queryEstimateWhole(page)).toBe(true)
+  // An open transaction's chip keeps its width there, and in the narrower bar beside a wider Object Explorer: the estimate gives way.
+  const setQuery = async sql => {
+    await editorTextbox(page).focus()
+    await page.keyboard.press('Control+A')
+    await page.keyboard.insertText(sql)
+  }
+  // The emulator's own estimate. A number is what the last run processed, which leaves by itself once the text changes.
+  const estimated = () => expect(queryBar(page).getByRole('status', { name: 'Estimate: No estimate', exact: true })).toBeVisible({ timeout: 20000 })
+  await setQuery('BEGIN TRANSACTION')
+  await page.keyboard.press('F5')
+  await expect(queryTransactionChip(page)).toBeVisible({ timeout: 20000 })
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  expect(await queryTransactionChipGap(page)).toBeGreaterThan(0)
+  for (const wider of [20, 60]) {
+    const divider = await dockPanelSash(page).boundingBox(), y = divider.y + divider.height / 2
+    await page.mouse.move(divider.x + divider.width / 2, y)
+    await page.mouse.down()
+    await page.mouse.move(divider.x + wider, y, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(async () => (await dockPanelSash(page).boundingBox()).x).toBeGreaterThan(divider.x + wider / 2)
+    await expect.poll(() => queryTransactionChipGap(page), { message: `chip beside the estimate, Object Explorer ${wider}px wider` }).toBeGreaterThan(0)
+  }
+  // Beside the Parameters button a bar over 860px has the label's room, a narrower one none: neither moves the button as a transaction starts.
+  const parameterQuery = 'SELECT order_id, region FROM sales.orders WHERE region = @region'
+  const wideStarts = async () => {
+    await setQuery(parameterQuery)
+    await expect(queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ })).toBeVisible({ timeout: 20000 })
+    await expect(queryBar(page).getByRole('status', { name: /^Estimate: Set parameters/ })).toBeVisible({ timeout: 20000 })
+    if (!await queryTransactionChip(page).count()) expect(await queryEstimateCutWidths(page, '≈ 10.00 MiB · < $0.01', [760, 1200])).toEqual([])
+    const starts = []
+    for (const width of [1120, 1240]) {
+      await resizeContent(app, page, width, 700)
+      const bar = (await queryBar(page).boundingBox()).width
+      expect(bar).toBeGreaterThan(700)
+      expect(bar).toBeLessThan(900)
+      starts.push(await queryBarButtonStarts(page))
+    }
+    await resizeContent(app, page, 1024, 700)
+    return starts
+  }
+  const roomyStarts = await wideStarts()
+  // The estimate has a room of its own: no button moves as one comes or goes (the Parameters button does).
+  await resizeContent(app, page, 1240, 700)
+  await setQuery(' ')
+  await expect(queryBar(page).getByRole('status', { name: /^Estimate/ })).toHaveCount(0, { timeout: 20000 })
+  const emptyStarts = await queryBarButtonStarts(page)
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  expect(await queryBarButtonStarts(page)).toEqual(emptyStarts)
+  await resizeContent(app, page, 1024, 700)
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  // This bar is too narrow for the scope label, so the chip and the estimate come after the buttons: none moves as the transaction ends.
+  expect((await queryBar(page).boundingBox()).width).toBeLessThanOrEqual(700)
+  const buttonStarts = await queryBarButtonStarts(page)
+  await setQuery('ROLLBACK TRANSACTION')
+  await page.keyboard.press('F5')
+  await expect(queryTransactionChip(page)).toHaveCount(0, { timeout: 20000 })
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  await expect.poll(() => queryBarButtonStarts(page)).toEqual(buttonStarts)
+  expect(await wideStarts()).toEqual(roomyStarts)
+  await setQuery('SELECT order_id, region FROM sales.orders')
+  await estimated()
+  await resizeContent(app, page, ...initialSize)
+  await editorTextbox(page).focus()
   await page.keyboard.press('F5')
   await expect(outputStatus(page)).toContainText(/^Completed · /, { timeout: 30000 })
   const result = resultGrid(page, 'Result 1')
@@ -490,7 +618,6 @@ try {
   await expect(timeline).toContainText('Last sample: 200 ms')
   await expect(timelineToggle).toHaveAttribute('aria-expanded', 'false')
   // At minimum size the plan toolbar wraps. The full toggle must remain above the status bar.
-  const initialSize = await page.evaluate(() => [innerWidth, innerHeight])
   await resizeContent(app, page, 1024, 700)
   await expect(timelineToggle).toBeInViewport({ ratio: 1 })
   await timelineToggle.click()
@@ -512,6 +639,17 @@ try {
   const zoomReset = planToolbar.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
   await expect(zoomReset).toBeVisible()
   expect((await zoomReset.boundingBox()).height).toBe((await planToolbar.getByRole('button', { name: 'Zoom in', exact: true }).boundingBox()).height)
+  // In the smallest window Job details show under the jobs' own bar, which stays, and closing them brings the card's header back.
+  await resizeContent(app, page, 1024, 700)
+  await outputView(page, /^Messages/).click()
+  const jobCard = page.getByRole('region', { name: /^BigQuery job / }), jobsBar = page.getByRole('button', { name: /^BigQuery job\b/ })
+  await jobCard.getByRole('button', { name: 'Job details' }).click()
+  await expect(jobCard.getByText('Job ID', { exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  await jobCard.getByRole('button', { name: 'Hide job info' }).click()
+  await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
+  await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  await resizeContent(app, page, ...initialSize)
   console.log('Output Execution plan passed: running a query renders BigQueryPlanViewer toolbar and inspector in OutputPane.')
 
   step = 'save to table'
@@ -543,7 +681,8 @@ try {
   await page.keyboard.press('Escape')
   await expect(saveDialog).toHaveCount(0)
   allowCopyDone = true
-  await expect(toastStack(page)).toContainText('Overwrote BigQuery table varia-emulator.sales.saved_orders', { timeout: 20000 })
+  // Dismissed, since it would lie over Run Profile below until it went by itself.
+  await seeToast(page, 'Overwrote BigQuery table varia-emulator.sales.saved_orders', { timeout: 20000 })
   console.log('Save to Table passed: WRITE_TRUNCATE confirmation gated OK, Escape mid-copy delivered completion toast.')
 
   step = 'windowed profile'
@@ -553,7 +692,7 @@ try {
   await resultsToolsMenu(page).getByRole('menuitemcheckbox', { name: 'Column Profile', exact: true }).click()
   const profilePanel = columnProfile(page)
   await expect(profilePanel).toBeVisible({ timeout: 15000 })
-  const runProfileBtn = profilePanel.getByRole('button', { name: 'Run Push-Down Profile', exact: true })
+  const runProfileBtn = profilePanel.getByRole('button', { name: 'Run Profile', exact: true })
   await expect(runProfileBtn).toBeEnabled({ timeout: 20000 })
   await runProfileBtn.click()
   const profileJobId = await profileStarted.promise

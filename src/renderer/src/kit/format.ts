@@ -33,6 +33,12 @@ export function formatClock(time: number | Date): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
+/** The day and time on the local clock, as the grids write theirs: "2026-11-09 22:44:03". */
+export function formatDateClock(time: number): string {
+  const date = new Date(time)
+  return Number.isNaN(date.getTime()) ? 'time unavailable' : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${formatClock(date)}`
+}
+
 /**
  * What a live view is doing: the live layer's subscription status (D-live §6.1, `LiveSnapshot.status`), plus `slowed`,
  * which is `live` while the server asks for a longer interval than the one chosen.

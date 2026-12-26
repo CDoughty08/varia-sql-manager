@@ -1,4 +1,8 @@
+// @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateRequest } from '../src/main/validation'
 import { restoreStepTitles, type BackupSetRow, type RestoreModel, type RestoreServerFacts } from '../src/shared/actions/restore'
@@ -6,11 +10,15 @@ import type { RestoreRequest } from '../src/shared/actions/restore-schema'
 import type { ActionDescribeResult, ActionExecuteResult, ActionProgress, ActionScriptResult } from '../src/shared/actions/schema'
 import type { ApiResult } from '../src/shared/contracts'
 import { longRunMessages } from '../src/shared/long-runs'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import RestoreDatabase from '../src/renderer/src/restore/RestoreDatabase'
 import { restoreServiceMessages } from '../src/renderer/src/restore/RestoreService'
 import { closesConnections, draftProblems, sameDatabase } from '../src/renderer/src/restore/model'
 import { confirmLines, confirmTabNames, outcomeOf, overallPercent, plannedSteps, restoredText, runSteps, sectionSummaries, setWhere, stopQuestion } from '../src/renderer/src/restore/run'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
 const settled = async () => { for (let turn = 0; turn < 12; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -64,6 +72,73 @@ async function opened(options: { readonly facts?: () => RestoreServerFacts | und
   const keys = () => { const values = fixture.context.getState(); return { runnable: values.restoreRunnable, running: values.restoreRunning, refreshable: values.restoreRefreshable, active: values.activeDocumentIsRestore } }
   return { ...fixture, id, state, sent, pending, progress, keys, reconcile }
 }
+
+function mount(fixture: Awaited<ReturnType<typeof opened>>): HTMLElement {
+  const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+  act(() => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) })) })
+  cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
+  return container
+}
+
+describe('Restore Database\'s page while it checks', () => {
+  it('gives focus back to the field the user was in when the check ends without a run, not one taken elsewhere meanwhile', async () => {
+    const fixture = await opened(), page = mount(fixture)
+    const field = () => page.querySelector<HTMLElement>('[data-restore-section] input:not(:disabled)')!
+    /** A check that fails; the lock blurs the field, as the browser does with an inert one. */
+    const check = async (meanwhile?: () => void) => {
+      const held = deferred<ApiResult<ActionDescribeResult>>()
+      fixture.api.describeObject.mockImplementation(() => held.promise)
+      field().focus()
+      await act(async () => { void fixture.restore.run(fixture.id); await settled() })
+      expect(fixture.state().run?.phase).toBe('checking')
+      field().blur()
+      meanwhile?.()
+      await act(async () => { held.resolve({ ok: false, error: 'The server could not be read.' }); await settled() })
+      expect(fixture.state().run?.phase).not.toBe('checking')
+      expect(fixture.state().run?.phase).not.toBe('running')
+      return document.activeElement
+    }
+    expect(await check()).toBe(field())
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    cleanups.push(() => elsewhere.remove())
+    expect(await check(() => elsewhere.focus())).toBe(elsewhere)
+  })
+  it('keeps its fields on screen, locked, and shows the summaries only once the restore runs', async () => {
+    const fixture = await opened()
+    const markup = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) }))
+    const before = markup()
+    expect(before).not.toContain('inert')
+    const held = deferred<ApiResult<ActionDescribeResult>>()
+    fixture.api.describeObject.mockImplementation(() => held.promise)
+    void fixture.restore.run(fixture.id)
+    await settled()
+    expect(fixture.state().run?.phase).toBe('checking')
+    const checking = markup()
+    expect(checking).not.toContain('restore-summary')
+    expect(checking.match(/ inert=""/g)).toHaveLength(3)
+    expect(checking.match(/<input/g)).toHaveLength(before.match(/<input/g)!.length)
+  })
+  it.each(['files', 'options'])('goes back to %s, which the list still marks, once the sections are whole again after a run', async marked => {
+    const fixture = await opened(), { restore, id, state, pending } = fixture
+    restore.updateDraft(id, { closeConnections: false })
+    const page = mount(fixture), column = page.querySelector<HTMLElement>('.document-sections')!
+    // happy-dom lays nothing out: whole sections are 600 px each in a 500 px column, and lines all fit it.
+    const brief = () => !!page.querySelector('.restore-summary'), order = ['general', 'files', 'options']
+    for (const [index, name] of order.entries()) Object.defineProperty(page.querySelector(`.document-section[data-section="${name}"]`)!, 'offsetTop', { configurable: true, get: () => index * (brief() ? 50 : 600) })
+    Object.defineProperties(column, { clientHeight: { get: () => 500 }, scrollHeight: { get: () => brief() ? 500 : 1800 } })
+    const scrollTo = async (top: number) => { await act(async () => { column.scrollTop = top; column.dispatchEvent(new Event('scroll')); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))) }) }
+    const current = () => page.querySelector<HTMLElement>('.document-nav [aria-current]')?.dataset.section
+    await scrollTo(order.indexOf(marked) * 600)
+    expect(current()).toBe(marked)
+    await act(async () => { void restore.run(id); await settled() })
+    expect([state().run?.phase, brief()]).toEqual(['running', true])
+    // The browser clamps the short column to its top and says it scrolled.
+    await scrollTo(0)
+    expect(current()).toBe(marked)
+    await act(async () => { pending.resolve(reply({ steps: [{ status: 'failed', title: restoreStepTitles.full }], error: { code: 'SQL_ERROR', message: 'The database is in use.', retryable: true } })); await settled() })
+    expect([state().run?.phase, current(), column.scrollTop]).toEqual(['failed', marked, order.indexOf(marked) * 600])
+  })
+})
 
 describe('Restore Database\'s run, pure', () => {
   const request = (patch: Partial<RestoreRequest['restore']> = {}, identity = true): RestoreRequest => ({
@@ -257,7 +332,7 @@ describe('Restore Database\'s run and Stop', () => {
     expect(state().run).toMatchObject({ stopping: true })
     pending.resolve(reply({
       steps: [{ status: 'done', title: restoreStepTitles.full }, { status: 'cancelled', title: restoreStepTitles.differential, progress: 40 }, { status: 'done', title: restoreStepTitles.remove, compensates: true }],
-      error: { code: 'CANCELLED', message: `The action was stopped at "${restoreStepTitles.differential}"; SQL Server cancelled that statement.`, retryable: true }
+      error: { code: 'CANCELLED', message: `The action was stopped at "${restoreStepTitles.differential}"; SQL Server canceled that statement.`, retryable: true }
     }))
     await settled()
     expect(state().run).toMatchObject({ phase: 'stopped', error: { code: 'CANCELLED' } })
@@ -269,7 +344,7 @@ describe('Restore Database\'s run and Stop', () => {
     expect(keys()).toMatchObject({ running: false, runnable: true, refreshable: true })
   })
   it('asks before stopping over a database that existed, Keep restoring leaving it running (critic A11c)', async () => {
-    const { restore, id, state, sent, pending, api, reconcile } = await opened()
+    const fixture = await opened(), { restore, id, state, sent, pending, api, reconcile } = fixture
     restore.updateDraft(id, { closeConnections: false })
     void restore.run(id)
     await settled()
@@ -286,6 +361,11 @@ describe('Restore Database\'s run and Stop', () => {
     pending.resolve(reply({ steps: [{ status: 'done', title: restoreStepTitles.tailLog }, { status: 'cancelled', title: restoreStepTitles.full }], error: { code: 'CANCELLED', message: 'Stopped.', retryable: true }, restored: { state: 1, userAccess: 0 } }))
     await settled()
     expect(state().run).toMatchObject({ phase: 'stopped', restored: { state: 1, userAccess: 0 } })
+    // Stopped, not failed: the stop icon at the panel's title, beside its message and in the header's pill.
+    const page = mount(fixture), icons = (selector: string) => [...page.querySelectorAll(`${selector} .codicon-stop-circle`)].length
+    expect([icons('.restore-run-head'), icons('.restore-run-warning'), icons('.status-pill[data-tone="warning"]')]).toEqual([1, 1, 1])
+    expect(page.querySelector('.status-pill[data-tone="warning"]')?.textContent).toBe('Stopped')
+    expect(page.querySelector('[role="alert"]')).toBeNull()
     expect(restoredText('Sales', state().run!.restored, state().run!.steps)).toBe('Sales is restoring and cannot be used until a restore finishes.')
     expect(reconcile).toHaveBeenCalledWith(2, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } })
   })

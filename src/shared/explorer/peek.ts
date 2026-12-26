@@ -79,7 +79,7 @@ export const peekLists: { readonly [L in PeekListId]: PeekListSpec } = {
  * (indexes: Usage Telemetry with Seeks/Scans vs. Updates meter), the kind's lists (`peekLists`: Columns or Parameters among
  * them, read with the facts), `dependencies` (what the object uses and what uses it, `explorer.peekDependencies`), and `rows`
  * (its first rows via Select Top N Rows in the results grid).
- * Dependencies and Top rows are read the first time their tab is chosen, never with the facts: Dependencies stays its own
+ * Dependencies and Preview Rows are read the first time their tab is chosen, never with the facts: Dependencies stays its own
  * request so that a login refused sys.sql_expression_dependencies still sees the properties.
  */
 export const peekTabs = ['overview', 'definition', 'storage', 'usage', 'dependencies', 'rows', ...peekListIds] as const
@@ -184,7 +184,7 @@ export const peekSpecs: { readonly [K in PeekKind]: PeekKindSpec } = {
   // offline or restoring still peeks.
   database: {
     kind: 'database', definition: 'script', tabs: ['overview', 'definition', 'files'], groups: [
-      { id: 'general', title: 'General', facts: [fact('status', 'Status', 'code'), fact('owner', 'Owner', 'text'), fact('created', 'Date created', 'date'), fact('size', 'Size', 'kb'),
+      { id: 'general', title: 'General', facts: [fact('status', 'Status', 'code'), fact('owner', 'Owner', 'text'), fact('created', 'Created', 'date'), fact('size', 'Size', 'kb'),
         fact('dataSize', 'Data files', 'kb'), fact('logSize', 'Log files', 'kb'), fact('userAccess', 'Restrict access', 'code'), fact('readOnly', 'Read only', 'bool')] },
       { id: 'options', title: 'Options', facts: [fact('recoveryModel', 'Recovery model', 'code'), fact('compatibilityLevel', 'Compatibility level', 'count'), fact('collation', 'Collation', 'text'),
         fact('containment', 'Containment type', 'code'), fact('pageVerify', 'Page verify', 'text'), fact('autoClose', 'Auto close', 'bool'), fact('autoShrink', 'Auto shrink', 'bool'),
@@ -246,7 +246,7 @@ export const peekListsOf = (kind: PeekKind): readonly PeekListId[] => peekSpecs[
 export const peekTabTitle = (_kind: PeekKind, tab: PeekTab): string =>
   tab === 'overview' ? 'Overview' : tab === 'definition' ? 'Definition'
     : tab === 'storage' ? 'Storage & Layout' : tab === 'usage' ? 'Usage Telemetry'
-      : tab === 'dependencies' ? 'Dependencies' : tab === 'rows' ? 'Top rows'
+      : tab === 'dependencies' ? 'Dependencies' : tab === 'rows' ? 'Preview Rows'
         : peekLists[tab].title
 
 /** A kind's facts in reply-column order. */
@@ -290,7 +290,7 @@ export const peekLimits = {
   backgroundScripts: 2,
   /** Objects listed each way on the Dependencies tab; more are marked `usesTruncated` or `usedByTruncated`. */
   dependencies: 200,
-  /** Rows the Top rows tab reads: Select Top N Rows' script with this N, in no order, as SSMS's Select Top rows. */
+  /** Rows the Preview Rows tab reads: Select Top N Rows' script with this N, in no order, as SSMS's Select Top rows. */
   rows: 10,
   /** Cards Back remembers when dependencies are followed one after another. */
   backSteps: 16,

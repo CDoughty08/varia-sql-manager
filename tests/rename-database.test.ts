@@ -151,7 +151,7 @@ describe('Rename of a database (D3c)', () => {
     commands.clearError()
     actions.stopJobs([requestId])
     expect(api.cancelObjectActions).toHaveBeenCalledWith([requestId])
-    asked.resolve({ ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+    asked.resolve({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
     await first
     // Stopped before anything ran: nothing more is sent, and nothing is reported.
     expect(api.confirmAction).not.toHaveBeenCalled()

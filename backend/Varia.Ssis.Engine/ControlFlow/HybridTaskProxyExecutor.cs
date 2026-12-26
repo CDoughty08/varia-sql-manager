@@ -314,7 +314,7 @@ public static partial class HybridTaskProxyExecutor
         if (result.Cancelled || cancellationToken.IsCancellationRequested)
         {
             return new HybridLeafExecutionOutcome(
-                Outcome: SsisTaskExecutionOutcome.Failure(result.ErrorMessage ?? $"Remote leaf task '{exec.ObjectName}' was cancelled."),
+                Outcome: SsisTaskExecutionOutcome.Failure(result.ErrorMessage ?? $"Remote leaf task '{exec.ObjectName}' was canceled."),
                 HostOrigin: effectiveOrigin,
                 Cancelled: true);
         }

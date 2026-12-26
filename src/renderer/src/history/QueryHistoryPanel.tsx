@@ -1,17 +1,19 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { environmentTag } from '../../../shared/environments'
 import { groupHistoryEntries, type QueryHistoryDialect, type QueryHistoryEntry, type QueryHistoryStatus } from '../../../shared/query-history'
 import { typeScale } from '../../../shared/theme/metrics'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, windowOf } from '../core/windows'
-import { ownDiffEditor } from '../diff/own-diff-editor'
+import { markWhenItFits, ownDiffEditor } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
 import ResizableSplit from '../kit/ResizableSplit'
 import StateChipPopover from '../kit/StateChipPopover'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`
@@ -128,6 +130,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   const modelsRef = useRef<ReturnType<typeof ownDiffEditor> | null>(null)
   const initialRef = useRef({ original, modified, language: dialect === 'bigquery' ? 'googlesql' : 'sql' })
   const [sideBySide, setSideBySide] = useState(true)
+  const layoutId = useId()
   const language = dialect === 'bigquery' ? 'googlesql' : 'sql'
   const canUseMonacoDiff = !!monaco?.editor && typeof monaco.editor.createDiffEditor === 'function'
 
@@ -138,7 +141,9 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
     const diff = monaco.editor.createDiffEditor(container, {
       readOnly: true,
       renderSideBySide: sideBySide,
-      automaticLayout: false,
+      // The switch says which view shows, so a narrow pane keeps the one chosen rather than going inline by itself.
+      useInlineViewWhenSpaceIsLimited: false,
+      automaticLayout: true,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       contextmenu: false,
@@ -154,17 +159,14 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
     )
     modelsRef.current = models
     diffRef.current = diff
+    const overview = markWhenItFits(diff, container)
     const unsubOptions = editorOptions.subscribe(() => {
       const next = editorOptions.getSnapshot()
       diff.updateOptions({ fontSize: next.fontSize ?? typeScale.md.size })
     })
-    const resize = observeResize(container, () => { diff.layout?.() })
-    const view = windowOf(container)
-    const raf = typeof view.requestAnimationFrame === 'function' ? view.requestAnimationFrame(() => diff.layout?.()) : null
     return () => {
-      if (raf !== null && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(raf)
-      resize.dispose()
       unsubOptions()
+      overview.dispose()
       models.dispose()
       diffRef.current = null
       modelsRef.current = null
@@ -189,10 +191,8 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   return <div className="qh-diff-wrap">
     <div className="qh-diff-bar">
       <span className="qh-diff-label">History entry vs. <strong>{activeTabName}</strong></span>
-      <div className="chip-group dense" role="group" aria-label="Diff layout">
-        <button type="button" className="chip" aria-pressed={sideBySide} onClick={() => setSideBySide(true)}>Side by side</button>
-        <button type="button" className="chip" aria-pressed={!sideBySide} onClick={() => setSideBySide(false)}>Inline</button>
-      </div>
+      <Segmented id={layoutId} label="Diff layout" value={sideBySide ? 'split' : 'inline'} onChange={value => setSideBySide(value === 'split')}
+        segments={[{ value: 'split', label: 'Side by side' }, { value: 'inline', label: 'Inline' }]} />
     </div>
     {canUseMonacoDiff
       ? <div className="qh-monaco-host" ref={hostRef} />
@@ -250,7 +250,7 @@ const HistoryRow = memo(function HistoryRow({
           </span>
           <span className="qh-item-metrics">
             {entry.status === 'failed' && <span className="status-pill" data-tone="critical">Failed</span>}
-            {entry.status === 'cancelled' && <span className="status-pill" data-tone="warning">Cancelled</span>}
+            {entry.status === 'cancelled' && <span className="status-pill" data-tone="warning">Canceled</span>}
             {entry.status === 'detached' && <span className="status-pill" data-tone="info">Left running</span>}
             <span>{formatDuration(entry.durationMs)}</span>
             {entry.rowCount !== undefined && <span>· {entry.rowCount.toLocaleString()} {entry.rowCount === 1 ? 'row' : 'rows'}</span>}
@@ -432,25 +432,16 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
   const handleSearchChange = (value: string) => {
     setSearchInput(value)
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+    if (!value) { queryHistory.setFilter({ search: '' }); return }
     searchTimerRef.current = setTimeout(() => {
       queryHistory.setFilter({ search: value })
     }, 150)
-  }
-
-  const clearSearch = () => {
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
-    setSearchInput('')
-    queryHistory.setFilter({ search: '' })
   }
 
   const resetFilters = () => {
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
     setSearchInput('')
     queryHistory.resetFilters()
-  }
-
-  const toggleDialect = (dialect: QueryHistoryDialect | undefined) => {
-    queryHistory.setFilter({ dialect })
   }
 
   const toggleStatus = (status: QueryHistoryStatus | undefined) => {
@@ -502,24 +493,21 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       <div className="qh-header-actions">
         <button
           type="button"
-          className="ui-button"
-          data-control-variant="secondary"
+          className="document-verb"
           aria-pressed={!state.recordingEnabled}
           onClick={() => void queryHistory.toggleRecording()}
           title={state.recordingEnabled ? 'Pause recording new query executions' : 'Resume recording query executions'}
         >
           <Icon name={state.recordingEnabled ? 'debug-pause' : 'play'} />
-          <span>{state.recordingEnabled ? 'Pause Recording' : 'Resume Recording'}</span>
+          <span className="document-verb-label">{state.recordingEnabled ? 'Pause Recording' : 'Resume Recording'}</span>
         </button>
         <button
           type="button"
-          className="ui-button icon-button"
-          data-control-variant="secondary"
-          aria-label="Refresh history"
+          className="document-verb"
           title="Refresh history"
           onClick={() => void queryHistory.refresh()}
         >
-          <Icon name="refresh" />
+          <Icon name="refresh" /><span className="document-verb-label">Refresh</span>
         </button>
         {/* M1: Clear History confirmation uses StateChipPopover for Escape, outside-click, viewport clamping, and Cancel-first focus. */}
         <StateChipPopover
@@ -529,22 +517,15 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
           placement="below"
           align="end"
           autoFocusPopover
-          triggerButton={{ variant: 'secondary' }}
+          triggerButton="verb"
+          triggerTitle="Clear History"
           triggerDisabled={!statusInfo || statusInfo.entryCount === 0}
-          triggerContent={<><Icon name="trash" /><span>Clear History</span></>}
+          triggerContent={<><Icon name="trash" /><span className="document-verb-label">Clear History</span></>}
           popoverClassName="qh-clear-popover"
           popoverAriaLabel="Confirm clear query history"
         >
           <p className="qh-clear-copy">Remove recorded queries from local history? This cannot be undone.</p>
           <div className="qh-clear-buttons">
-            <button
-              type="button"
-              className="ui-button"
-              data-control-variant="secondary"
-              onClick={() => setClearConfirmOpen(false)}
-            >
-              Cancel
-            </button>
             {(statusInfo?.pinnedCount ?? 0) > 0 && (
               <button
                 type="button"
@@ -562,46 +543,47 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
             >
               Clear All
             </button>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              data-autofocus=""
+              onClick={() => setClearConfirmOpen(false)}
+            >
+              Cancel
+            </button>
           </div>
         </StateChipPopover>
       </div>
     </header>
 
     <ScrollStrip className="qh-filters" label="Query History filters">
-      <div className="qh-search-box">
-        <Icon name="search" />
-        <input
-          ref={searchInputRef}
-          type="text"
-          className="qh-search-input"
-          data-query-history-search=""
-          aria-label="Filter query history"
-          placeholder="Filter SQL, server, database…"
-          value={searchInput}
-          onChange={event => handleSearchChange(event.target.value)}
-        />
-        <button
-          type="button"
-          className="qh-search-clear"
-          aria-label="Clear search"
-          disabled={!searchInput}
-          onClick={clearSearch}
-        >
-          <Icon name="close" />
-        </button>
-      </div>
+      <SearchField
+        className="qh-search-box"
+        inputRef={searchInputRef}
+        data-query-history-search=""
+        label="Filter query history"
+        placeholder="Filter SQL, server, database…"
+        value={searchInput}
+        onChange={handleSearchChange}
+      />
 
-      <div className="chip-group dense" role="group" aria-label="Filter by provider">
-        <button type="button" className="chip" aria-pressed={!state.filters.dialect} onClick={() => toggleDialect(undefined)}>All Engines</button>
-        <button type="button" className="chip" aria-pressed={state.filters.dialect === 'sqlserver'} onClick={() => toggleDialect('sqlserver')}>SQL Server</button>
-        <button type="button" className="chip" aria-pressed={state.filters.dialect === 'bigquery'} onClick={() => toggleDialect('bigquery')}>BigQuery</button>
-      </div>
+      <select
+        className="qh-filter-select"
+        aria-label="Filter by engine"
+        value={state.filters.dialect ?? ''}
+        onChange={event => queryHistory.setFilter({ dialect: (event.target.value || undefined) as QueryHistoryDialect | undefined })}
+      >
+        <option value="">All engines</option>
+        <option value="sqlserver">SQL Server</option>
+        <option value="bigquery">BigQuery</option>
+      </select>
 
       <div className="chip-group dense" role="group" aria-label="Filter by status">
         <button type="button" className="chip" aria-pressed={!state.filters.status} onClick={() => toggleStatus(undefined)}>Any Status</button>
         <button type="button" className="chip" aria-pressed={state.filters.status === 'succeeded'} onClick={() => toggleStatus('succeeded')}>Succeeded</button>
         <button type="button" className="chip" aria-pressed={state.filters.status === 'failed'} onClick={() => toggleStatus('failed')}>Failed</button>
-        <button type="button" className="chip" aria-pressed={state.filters.status === 'cancelled'} onClick={() => toggleStatus('cancelled')}>Cancelled</button>
+        <button type="button" className="chip" aria-pressed={state.filters.status === 'cancelled'} onClick={() => toggleStatus('cancelled')}>Canceled</button>
         <button type="button" className="chip" aria-pressed={state.filters.status === 'detached'} onClick={() => toggleStatus('detached')}>Left running</button>
       </div>
 
@@ -619,6 +601,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         className="qh-filter-select"
         aria-label="Filter by server"
         disabled={state.servers.length === 0}
+        title={state.filters.server}
         value={state.filters.server ?? ''}
         onChange={event => queryHistory.setFilter({ server: event.target.value || undefined })}
       >
@@ -630,6 +613,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         className="qh-filter-select"
         aria-label="Filter by environment"
         disabled={state.environments.length === 0}
+        title={state.filters.environment}
         value={state.filters.environment ?? ''}
         onChange={event => queryHistory.setFilter({ environment: event.target.value || undefined })}
       >
@@ -717,7 +701,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       >
         <div className="qh-detail-pane">
           {!selectedEntry ? (
-            <EmptyState icon="file-code" title="Select a history entry" detail="Choose an executed query on the left to inspect, open, insert, copy, or diff its SQL." />
+            <EmptyState icon="file-code" title="No history entry selected" detail="Choose an executed query on the left to inspect, open, insert, copy, or diff its SQL." />
           ) : (
             <>
               <ScrollStrip className="qh-detail-toolbar" label="Query History actions">
@@ -767,7 +751,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
               </ScrollStrip>
 
               <ScrollStrip className="qh-detail-meta" label="Query History details" role="group">
-                <span><strong>{selectedEntry.server}</strong>{selectedEntry.database ? ` · ${selectedEntry.database}` : ''}</span>
+                <span className="qh-detail-target"><strong title={selectedEntry.server}>{selectedEntry.server}</strong>{selectedEntry.database && <> · <span title={selectedEntry.database}>{selectedEntry.database}</span></>}</span>
                 <span>{selectedEntry.dialect === 'bigquery' ? 'BigQuery (GoogleSQL)' : 'SQL Server (T-SQL)'}</span>
                 <span>{formatDateTime(selectedEntry.executedAt)}</span>
                 <span>{formatDuration(selectedEntry.durationMs)}</span>

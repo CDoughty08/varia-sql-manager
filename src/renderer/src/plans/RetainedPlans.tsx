@@ -1,6 +1,9 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EmptyState from '../kit/EmptyState'
+import { formatDateClock } from '../kit/format'
+import Summary from '../kit/Summary'
+import { runStatusWords } from '../results/status'
 import { documentOwner } from '../live/LiveService'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
@@ -18,7 +21,7 @@ function useOptionalSelector<T, R>(store: ExternalStore<T> | undefined, select: 
 const types = { actual: 'Actual', estimated: 'Estimated', 'query-returned': 'SQL-returned (capture type unspecified)' } as const
 const size = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MiB`
 const position = (entry: RetainedPlan) => `${entry.batchNumber ? `Batch ${entry.batchNumber}` : 'Batch unavailable'}, repetition ${entry.iteration}`
-const description = (entry: RetainedPlan) => `${entry.label} · ${position(entry)} · ${entry.context.name} · ${new Date(entry.context.startedAt).toLocaleString()}${entry.pinned ? ' · Pinned' : ''}`
+const description = (entry: RetainedPlan) => `${entry.label} · ${position(entry)} · ${entry.context.name} · ${formatDateClock(entry.context.startedAt)}${entry.pinned ? ' · Pinned' : ''}`
 
 /** Dockview unmounts background tabs. Also release the viewers if the editor, SQL workspace or main window hides. */
 export function PlanHistoryDocument({ documentId }: { documentId: string }) {
@@ -53,7 +56,7 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
   if (picks) return <PlanComparison active={active} close={() => planHistory.endComparison()} />
   return <section className="retained-plans" aria-label="Retained plans" data-retained-plans="">
     <div className="retained-plan-controls">
-      <label>Snapshot <select aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => planHistory.select(event.target.value)}>
+      <label>Snapshot <select className="ui-field" aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => planHistory.select(event.target.value)}>
         {!entry && <option value="">No retained plans</option>}
         {history.entries.map(item => <option key={item.id} value={item.id}>{description(item)}</option>)}
       </select></label>
@@ -70,10 +73,10 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
     {history.notice && <div className="retained-plan-notice" role="status">{history.notice}</div>}
     {entry ? <>
       <details className="retained-plan-metadata" key={'metadata:' + entry.id}>
-        <summary>{types[entry.captureType]}{entry.context.estimateMode ? ` · ${entry.context.estimateMode === 'session' ? 'Query session' : 'Isolated'}` : ''} · {entry.outcome.status}{entry.partialExecution ? ' · Partial execution' : ''}{entry.incomplete ? ' · Incomplete document' : ''}{entry.xmlTruncated ? ' · Truncated XML' : ''} · {entry.context.server ?? 'Server unavailable'} / {entry.context.database}</summary>
+        <Summary>{types[entry.captureType]}{entry.context.estimateMode ? ` · ${entry.context.estimateMode === 'session' ? 'Query session' : 'Isolated'}` : ''} · {runStatusWords[entry.outcome.status]}{entry.partialExecution ? ' · Partial execution' : ''}{entry.incomplete ? ' · Incomplete document' : ''}{entry.xmlTruncated ? ' · Truncated XML' : ''} · {entry.context.server ?? 'Server unavailable'} / {entry.context.database}</Summary>
         <dl>
           <dt>Source</dt><dd>{entry.context.file ?? entry.context.name}</dd>
-          <dt>Execution</dt><dd>{entry.context.executionId} · {new Date(entry.context.startedAt).toLocaleString()} → {new Date(entry.outcome.endedAt).toLocaleString()}{entry.outcome.elapsedMs !== undefined ? ` · ${entry.outcome.elapsedMs} ms` : ''}</dd>
+          <dt>Execution</dt><dd>{entry.context.executionId} · {formatDateClock(entry.context.startedAt)} → {formatDateClock(entry.outcome.endedAt)}{entry.outcome.elapsedMs !== undefined ? ` · ${entry.outcome.elapsedMs} ms` : ''}</dd>
           <dt>SQL context</dt><dd>{entry.context.sqlScope === 'selection' ? 'Selected SQL' : 'SQL document'}, starting at line {entry.context.startLine}; requested database {entry.context.database}{entry.outcome.database ? `; final database ${entry.outcome.database}` : ''}</dd>
           <dt>Plan source</dt><dd>{entry.sourceKey} · {position(entry)}{entry.row !== undefined ? `, row ${entry.row + 1}` : ''}</dd>
           <dt>Session</dt><dd>{entry.outcome.spid !== undefined ? `SPID ${entry.outcome.spid}` : 'SPID unavailable'}{entry.outcome.login ? ` · ${entry.outcome.login}` : ''}</dd>

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult, ExplorerChildrenResult, ExplorerNode, VariaApi } from '../src/shared/contracts'
-import { folderSpecs, kindSpecs, type FolderId } from '../src/shared/explorer/catalog'
+import { folderSpecs, kindSpecs, schemaGroupList, type FolderId } from '../src/shared/explorer/catalog'
 import type { ExplorerChildrenParams, ObjectRef } from '../src/shared/explorer/refs'
 import { explorerChildrenParamsSchema } from '../src/shared/explorer/schema'
 import { EventBus } from '../src/renderer/src/core/events'
@@ -17,7 +17,7 @@ const object = (value: ObjectRef, label: string, hasChildren = true): ExplorerNo
 const ok = (nodes: ExplorerNode[]): ApiResult<ExplorerChildrenResult> => ({ ok: true, value: { nodes, elapsedMs: 1, total: nodes.length } })
 
 /**
- * A backend that groups as the real one does: AppData has dbo.Orders, hr.People and the database trigger audit. Grouped,
+ * A backend that groups as the real one does: AppData has dbo.Orders, hr.People, dbo.Ship and the database trigger audit. Grouped,
  * the database keeps Programmability (Database Triggers only) and lists its schemas; a schema row has Tables and
  * Programmability (Stored Procedures), and its Tables lists that schema's tables by name alone.
  */
@@ -46,6 +46,7 @@ function fakeBackend() {
       }
       case 'programmability': return ok(owner.kind === 'schema' ? [folder(owner, 'storedProcedures')]
         : params.groupBySchema ? [folder(owner, 'databaseTriggers')] : [folder(owner, 'storedProcedures'), folder(owner, 'databaseTriggers')])
+      case 'storedProcedures': return ok([object({ kind: 'procedure', database: 'AppData', schema: 'dbo', name: 'Ship' }, 'dbo.Ship')])
       case 'databaseTriggers': return ok([object({ kind: 'databaseTrigger', database: 'AppData', name: 'audit' }, 'audit', false)])
       default: return ok([])
     }
@@ -137,8 +138,139 @@ describe('Object Explorer: Group by Schema', () => {
     await settle()
     await settle()
     expect(f.explorer.context.getSnapshot().explorerGroupBySchema).toBe(false)
-    expect(f.labels().slice(3)).toEqual(['      Tables', '      Programmability'])
+    expect(f.labels().slice(3)).toEqual(['      Tables', '        dbo.Orders', '        hr.People', '      Programmability'])
     expect(f.sent.at(-1)!.groupBySchema).toBeUndefined()
+  })
+
+  it('gives each arrangement back its open folders and selected row when the setting returns', async () => {
+    const f = fixture(), selected = () => { const { selected } = f.explorer.getSnapshot(); return f.explorer.node(selected!)!.label }
+    const regroup = async (value: boolean) => { f.toggle(value); for (let turn = 0; turn < 4; turn++) await settle() }
+    await f.open('a.example', 'Databases', 'AppData', 'Tables')
+    await f.open('a.example', 'Databases', 'AppData', 'Programmability', 'Stored Procedures')
+    f.explorer.select(f.find('hr.People'))
+    const flat = f.labels()
+    // Programmability is in both arrangements: its own open folders come back too.
+    expect(flat).toContain('          dbo.Ship')
+    await regroup(true)
+    expect(selected()).toBe('AppData')
+    await f.open('a.example', 'Databases', 'AppData', 'hr', 'Tables')
+    f.explorer.select(f.find('People'))
+    const grouped = f.labels(), reveals = f.explorer.getSnapshot().reveal
+    await regroup(false)
+    expect(f.labels()).toEqual(flat)
+    expect(selected()).toBe('hr.People')
+    expect(f.explorer.getSnapshot().reveal).not.toBe(reveals)
+    await regroup(true)
+    expect(f.labels()).toEqual(grouped)
+    expect(selected()).toBe('People')
+    // A row that is in both arrangements, or outside the database, was the user's last choice and stays selected.
+    const rowOf = (label: string) => Array.from(f.explorer.getSnapshot().rows.ids).find(id => f.explorer.node(id)?.label === label)!
+    for (const label of ['Programmability', 'AppData', 'a.example']) {
+      f.explorer.select(rowOf(label))
+      await regroup(false)
+      expect(selected()).toBe(label)
+      await regroup(true)
+      expect(selected()).toBe(label)
+    }
+  })
+
+  it('leaves a database row selected that the user picks while its rows are on their way back', async () => {
+    const f = fixture()
+    await f.open('a.example', 'Databases', 'AppData', 'Tables')
+    f.explorer.select(f.find('hr.People'))
+    f.toggle(true)
+    for (let turn = 0; turn < 4; turn++) await settle()
+    // The selection fell back to AppData; picking that same row makes it the user's.
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('AppData'))
+    f.toggle(false)
+    f.explorer.select(f.find('AppData'))
+    for (let turn = 0; turn < 4; turn++) await settle()
+    expect(f.labels().slice(3)).toEqual(['      Tables', '        dbo.Orders', '        hr.People', '      Programmability'])
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('AppData'))
+  })
+
+  it('keeps the place through a switch back before the database has listed again, and forgets what the user closes', async () => {
+    const f = fixture()
+    await f.open('a.example', 'Databases', 'AppData', 'Tables')
+    f.explorer.select(f.find('Tables'))
+    const flat = f.labels()
+    f.toggle(true)
+    f.toggle(false)
+    for (let turn = 0; turn < 4; turn++) await settle()
+    expect(f.labels()).toEqual(flat)
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('Tables'))
+    // The overtaken switch left nothing behind for the grouped arrangement.
+    f.explorer.collapse(f.find('Tables'))
+    f.toggle(true)
+    for (let turn = 0; turn < 4; turn++) await settle()
+    expect(f.labels().slice(3)).toEqual(['      Programmability', '      dbo', '      hr'])
+    f.toggle(false)
+    for (let turn = 0; turn < 4; turn++) await settle()
+    expect(f.labels().slice(3)).toEqual(['      Tables', '      Programmability'])
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('Tables'))
+  })
+
+  /** Lists AppData's last schema, hr, on a second page of its own; `hold` keeps that page back. */
+  const pageSchemas = (f: ReturnType<typeof fixture>, hold?: Promise<void>) => {
+    const answer = f.api.explorerChildren.getMockImplementation()!
+    f.api.explorerChildren.mockImplementation(async params => {
+      const whole = await answer(params)
+      if (!whole.ok || !params.groupBySchema || params.node.type !== 'object') return whole
+      if (!params.cursor) return { ok: true, value: { ...whole.value, nodes: whole.value.nodes.slice(0, -1), cursor: `v1.${schemaGroupList}.page2` } }
+      await hold
+      return { ok: true, value: { ...whole.value, nodes: whole.value.nodes.slice(-1) } }
+    })
+  }
+  const settled = async () => { for (let turn = 0; turn < 8; turn++) await settle() }
+
+  it('waits for a database\'s last page before it selects again, when the row selected now goes with that page', async () => {
+    const f = fixture(true)
+    await f.open('a.example', 'Databases', 'AppData', 'dbo')
+    f.explorer.select(f.find('dbo'))
+    f.toggle(false)
+    await settled()
+    f.explorer.select(f.find('Tables'))
+    pageSchemas(f)
+    f.toggle(true)
+    await settled()
+    expect(f.labels().slice(3)).toEqual(['      Programmability', '      dbo', '        Tables', '        Programmability', '      hr'])
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('dbo'))
+  })
+
+  it('opens and selects nothing more in a database whose server the user collapses while its rows are on their way back', async () => {
+    const f = fixture(true)
+    await f.open('a.example', 'Databases', 'AppData', 'hr', 'Tables')
+    f.explorer.select(f.find('People'))
+    f.toggle(false)
+    await settled()
+    let release = () => {}
+    pageSchemas(f, new Promise<void>(resolve => { release = resolve }))
+    f.toggle(true)
+    await settled()
+    const server = f.find('a.example'), database = f.find('AppData')
+    f.explorer.close(server)
+    release()
+    await settled()
+    f.explorer.open(server)
+    f.explorer.continueLoading(database)
+    await settled()
+    expect(f.labels().slice(3)).toEqual(['      Programmability', '      dbo', '      hr'])
+    expect(f.explorer.getSnapshot().selected).toBe(server)
+  })
+
+  it('opens a database collapsed meanwhile as it was, without moving the selection to it', async () => {
+    const f = fixture()
+    await f.open('a.example', 'Databases', 'AppData', 'Tables')
+    f.explorer.select(f.find('Tables'))
+    f.toggle(true)
+    for (let turn = 0; turn < 4; turn++) await settle()
+    f.explorer.collapse(f.find('AppData'))
+    f.toggle(false)
+    await settle()
+    await f.open('a.example', 'Databases', 'AppData')
+    for (let turn = 0; turn < 4; turn++) await settle()
+    expect(f.labels().slice(3)).toEqual(['      Tables', '        dbo.Orders', '        hr.People', '      Programmability'])
+    expect(f.explorer.getSnapshot().selected).toBe(f.find('AppData'))
   })
 
   it('reveals an object below its schema row, and a database-scoped one below the database', async () => {

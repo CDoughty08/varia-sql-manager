@@ -12,9 +12,9 @@ export const monacoAdvancedSettings = [
   },
   {
     ...base, key: 'textEditor.monaco.selectedTextMatchMode', group: 'Highlights & Selection', label: 'Selection highlight & match mode', type: 'enum', presentation: 'radio', default: 'caseInsensitive',
-    values: [{ value: 'caseInsensitive', label: 'Case-insensitive' }, { value: 'caseSensitive', label: 'Case-sensitive' }, { value: 'findOptions', label: 'Follow Find' }],
+    values: [{ value: 'caseInsensitive', label: 'Ignore case' }, { value: 'caseSensitive', label: 'Match case' }, { value: 'findOptions', label: 'Like Find' }],
     keywords: ['selection', 'highlight', 'case', 'insensitive', 'sensitive', 'match', 'sql'],
-    description: 'Controls how matching selections and Add Selection To Next Find Match compare text. Case-insensitive is the default so SQL identifiers match regardless of casing.'
+    description: 'Controls how matching selections and Add Selection To Next Find Match compare text. Ignore case is the default so SQL identifiers match regardless of casing. Like Find follows Match Case and Match Whole Word in the Find box.'
   },
   {
     ...base, key: 'textEditor.monaco.selectionHighlightMultiline', group: 'Highlights & Selection', label: 'Highlight multi-line selections', type: 'boolean', default: false,
@@ -41,7 +41,7 @@ export const monacoAdvancedSettings = [
   },
   {
     ...base, key: 'textEditor.monaco.lineHighlightStyle', group: 'Highlights & Selection', label: 'Current line highlight scope', type: 'enum', presentation: 'radio', default: 'line',
-    values: [{ value: 'line', label: 'Line' }, { value: 'gutter', label: 'Gutter' }, { value: 'all', label: 'Line + Gutter' }, { value: 'none', label: 'None' }],
+    values: [{ value: 'line', label: 'Line' }, { value: 'gutter', label: 'Gutter' }, { value: 'all', label: 'Both' }, { value: 'none', label: 'None' }],
     keywords: ['current line', 'highlight', 'gutter', 'active line'],
     description: 'Controls where the current-line highlight appears while Text Editor › General › Highlight current line is enabled.'
   },

@@ -64,7 +64,7 @@ function mount() {
   return { host, render }
 }
 afterAll(async () => { await act(async () => { for (const entry of mounted) entry.unmount() }); for (const entry of mounted) entry.host.remove(); cache.dispose(); vi.unstubAllGlobals() })
-const button = (host: Element, text: string) => Array.from(host.querySelectorAll('button')).find(entry => entry.textContent === text)!
+const button = (host: Element, text: string) => Array.from(host.querySelectorAll('button')).find(entry => (entry.getAttribute('aria-label') ?? entry.textContent) === text)!
 /** happy-dom has no layout: give the outline a 320px viewport (ten rows) and a real scroll offset. */
 function viewport(tree: HTMLElement) {
   let top = 0
@@ -169,4 +169,20 @@ it('clears a linked selection through selectOperator and echoes between two view
   await act(async () => { controllers[1].current?.selectOperator(''); controllers[1].current?.selectOperator('') })
   expect(controllers.map(entry => entry.current?.getSelectedOperator())).toEqual(['', ''])
   expect(events).toEqual([['n0', '', 'n3', ''], ['n0', '', 'n3', '']])
+})
+
+it('starts an outline row\'s second line with the table and index, and keeps the full name in its tooltip', async () => {
+  const { host, render } = mount(), object = '[Sales].[dbo].[Orders].[IX_Status]'
+  await render({ prepared: { statements: [statement('s1', [{ ...operator('n1', null, 'Index Seek'), object }])], notices: [] } })
+  const row = host.querySelector('[role="treeitem"]')!
+  expect(row.querySelector('small')!.textContent).toMatch(/^Orders\.IX_Status · /)
+  expect(row.getAttribute('title')).toContain(object)
+})
+
+it('says in words and with an icon which outline rows have a warning', async () => {
+  const { host, render } = mount()
+  await render({ prepared: { statements: [statement('s1', [{ ...operator('n1', null, 'Sort'), warnings: ['Spill'] as never[] }, operator('n2', 'n1', 'Table Scan')])], notices: [] } })
+  const rows = [...host.querySelectorAll('[role="treeitem"] .plan-operator-row')]
+  expect(rows.map(row => row.textContent!.includes('Warning'))).toEqual([true, false])
+  expect(rows.map(row => !!row.querySelector('.plan-operator-warning'))).toEqual([true, false])
 })

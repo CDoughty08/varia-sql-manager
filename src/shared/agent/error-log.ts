@@ -122,7 +122,7 @@ export interface ErrorLogCommandEntry {
   readonly title: string
   readonly category: 'SQL Server Agent' | 'Object Explorer'
   readonly providerContext?: 'own'
-  readonly icon: 'output' | 'refresh'
+  readonly icon: 'output' | 'archive'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -143,7 +143,7 @@ export function errorLogCommandEntries(): { readonly [K in ErrorLogCommandId]: E
       menus: [{ menu: 'explorer.context', group: '1_monitor', order: 3, mnemonic: 'g', when: onErrorLogs }]
     },
     'agent.recycleErrorLog': {
-      title: 'Recycle Agent Error Log…', category: 'SQL Server Agent', icon: 'refresh', keywords: ['agent', 'error', 'log', 'errorlog', 'recycle', 'cycle', 'new', 'archive'],
+      title: 'Recycle Agent Error Log…', category: 'SQL Server Agent', icon: 'archive', keywords: ['agent', 'error', 'log', 'errorlog', 'recycle', 'cycle', 'new', 'archive'],
       precondition: 'backendReady && hasConnection', unavailableHint: 'Connect to a SQL Server as sysadmin first.',
       // Managed Instance manages its log itself: Recycle is offered on SQL Server (box) alone.
       menus: [{ menu: 'explorer.context', group: '1_monitor', order: 4, title: 'Recycle', mnemonic: 'y', when: `${onErrorLogs} && explorerServerEngine == 'box'` }]
@@ -154,7 +154,7 @@ export function errorLogCommandEntries(): { readonly [K in ErrorLogCommandId]: E
       menus: [{ menu: 'explorer.context', group: '1_monitor', order: 3, mnemonic: 'g', when: onServerLogs }]
     },
     'server.recycleErrorLog': {
-      title: 'Recycle SQL Server Error Log…', category: 'Object Explorer', providerContext: 'own', icon: 'refresh', keywords: ['sql', 'server', 'error', 'log', 'errorlog', 'management', 'recycle', 'cycle', 'new', 'archive'],
+      title: 'Recycle SQL Server Error Log…', category: 'Object Explorer', providerContext: 'own', icon: 'archive', keywords: ['sql', 'server', 'error', 'log', 'errorlog', 'management', 'recycle', 'cycle', 'new', 'archive'],
       precondition: 'backendReady && hasConnection', unavailableHint: 'Connect to a SQL Server as sysadmin first.',
       // Managed Instance manages its log itself: Recycle is offered on SQL Server (box) alone.
       menus: [{ menu: 'explorer.context', group: '1_monitor', order: 4, title: 'Recycle', mnemonic: 'y', when: `${onServerLogs} && explorerServerEngine == 'box'` }]

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult, ResultDescriptor } from '../src/shared/contracts'
 import { bigQueryStatusChipKinds, statusChipKinds } from '../src/shared/explorer/catalog'
-import { agentChips, agentXpsSublabel, bigQueryChips, databaseChips, serverChips, statusChipDocs } from '../src/shared/explorer/status'
+import { agentChips, agentJobChips, agentXpsSublabel, bigQueryChips, databaseChips, loginChips, queryStoreChips, serverChips, ssisCatalogChips, ssisContainerChips, ssisPackageChips, statusChipDocs } from '../src/shared/explorer/status'
 import { liveProbes, liveSources } from '../src/shared/live/catalog'
 import type { LiveEnd, LiveEvent, LiveSubscribeParams, LiveTick } from '../src/shared/live/schema'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import { explorerContribution } from '../src/renderer/src/contributions/explorer'
+import { toneIcons } from '../src/renderer/src/kit/StatusPill'
 import { ExplorerStatusService, onlineStatus, rowStatus, statusKey } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { LiveService, liveServiceLimits, type PageVisibility } from '../src/renderer/src/live/LiveService'
 import type { LivePatch, LiveStream, ResultHandle, RowWindow } from '../src/renderer/src/results/ResultClient'
@@ -53,14 +54,30 @@ describe('Object Explorer status chips', () => {
     expect(databaseChips(row({ state: 1 }))[0].value).toBeUndefined()
     expect(serverChips(1200, [{ name: 'AG1', health: 2, role: 1 }]).map(chip => chip.value)).toEqual(['1,200', undefined])
   })
+  it('gives every chip a glyph, which is all a narrow row shows of it', () => {
+    const progress = { name: 'Sales', command: 'RESTORE DATABASE', percent: 42 }
+    const job = (status: string | null, lastOutcome: string | null = null) => agentJobChips({ enabled: 'Yes', status, step: null, lastOutcome }, true).chips
+    const ssisPackage = (status: number, lastFailed = false) => ssisPackageChips({ folder: 'F', project: 'P', package: 'A.dtsx', status, executionId: 1, tasksDone: 0, tasksTotal: 0, lastFailed })
+    const groups: ReturnType<typeof databaseChips>[] = [
+      ...[1, 2, 3, 4, 5, 6, 7, 10, 42].flatMap(state => [databaseChips(row({ state })), databaseChips(row({ state }), progress)]),
+      databaseChips(row(), progress), databaseChips(row({ readOnly: true, userAccess: 1 })), databaseChips(row({ standby: true, userAccess: 2 })),
+      ...[0, 1, 2].map(health => serverChips(1, [{ name: 'AG1', health, role: 1 }], 1)), bigQueryChips(1),
+      ...[1, 2, 3, 5, 6, 7].map(state => [...agentChips({ xps: 1, state }, 1).chips]),
+      ...['Executing', 'Waiting for worker thread', 'Performing completion actions', 'Between retries', 'Suspended'].map(status => [...job(status)]), [...job('Idle', 'Failed')],
+      ssisCatalogChips(1, 1), ssisContainerChips(1, 0, 'F'), ssisContainerChips(0, 1, 'F'), ...[2, 5, 8].map(status => ssisPackage(status)), ssisPackage(0, true),
+      loginChips('noAccess'), loginChips('disabled'), ...['Enabled', 'Read-only database', 'Off'].map(queryStoreChips)
+    ]
+    expect(groups.filter(chips => !chips.length)).toEqual([])
+    expect(groups.flat().filter(chip => !(chip.icon ?? toneIcons[chip.tone])).map(chip => chip.label)).toEqual([])
+  })
   it('gives a BigQuery connection\'s node a chip for the principal\'s running jobs, none while none runs', () => {
     expect(bigQueryChips(undefined)).toEqual([])
     expect(bigQueryChips(null)).toEqual([])
     expect(bigQueryChips(0)).toEqual([])
-    expect(bigQueryChips(1)).toEqual([{ id: 'jobs', tone: 'running', label: '1 job running', value: '1', words: 'BigQuery: 1 job running', title: 'BigQuery: 1 job running in the billing project, started by this account.', icon: 'agent-job' }])
-    expect(bigQueryChips(1200)[0]).toMatchObject({ label: '1,200 jobs running', value: '1,200' })
-    expect(bigQueryChips(10_000, true)[0]).toMatchObject({ label: '10,000+ jobs running', value: '10,000+' })
-    expect(statusChipDocs.filter(doc => doc.kind === 'BigQuery server').map(doc => doc.chip)).toEqual(['n jobs running'])
+    expect(bigQueryChips(1)).toEqual([{ id: 'jobs', tone: 'running', label: '1 job', value: '1', words: 'BigQuery: 1 job running', title: 'BigQuery: 1 job running in the billing project, started by this account.', icon: 'agent-job' }])
+    expect(bigQueryChips(1200)[0]).toMatchObject({ label: '1,200 jobs', value: '1,200' })
+    expect(bigQueryChips(10_000, true)[0]).toMatchObject({ label: '10,000+ jobs', value: '10,000+' })
+    expect(statusChipDocs.filter(doc => doc.kind === 'BigQuery server').map(doc => doc.chip)).toEqual(['n jobs'])
     expect(bigQueryStatusChipKinds.server).toEqual(liveSources['bigquery.explorer'].probes)
   })
 
@@ -68,11 +85,11 @@ describe('Object Explorer status chips', () => {
     expect(serverChips(undefined, undefined)).toEqual([])
     expect(serverChips(0, [])).toEqual([])
     expect(serverChips(null, undefined)).toEqual([])
-    expect(serverChips(1, undefined)).toEqual([expect.objectContaining({ id: 'jobs', tone: 'running', label: '1 Agent job running', words: 'SQL Server Agent: 1 job running' })])
-    expect(serverChips(1200, undefined)[0].label).toBe('1,200 Agent jobs running')
+    expect(serverChips(1, undefined)).toEqual([expect.objectContaining({ id: 'jobs', tone: 'running', label: '1 Agent job', words: 'SQL Server Agent: 1 job running' })])
+    expect(serverChips(1200, undefined)[0].label).toBe('1,200 Agent jobs')
     expect(serverChips(undefined, [{ name: 'AG1', health: 2, role: 1 }])).toEqual([expect.objectContaining({ id: 'availability', tone: 'success', label: 'AG1 healthy', icon: 'pass', title: 'Availability groups\nAG1: healthy, primary' })])
     const mixed = serverChips(2, [{ name: 'AG1', health: 2, role: 1 }, { name: 'AG2', health: 1, role: 2 }, { name: 'AG3', health: 1, role: 0 }])
-    expect(mixed.map(chip => [chip.label, chip.tone])).toEqual([['2 Agent jobs running', 'running'], ['2 AGs partially healthy', 'warning']])
+    expect(mixed.map(chip => [chip.label, chip.tone])).toEqual([['2 Agent jobs', 'running'], ['2 AGs partially healthy', 'warning']])
     expect(mixed[1].title).toBe('Availability groups\nAG1: healthy, primary\nAG2: partially healthy, secondary\nAG3: partially healthy, resolving')
     expect(serverChips(0, [{ name: 'AG1', health: 0, role: 2 }])[0]).toMatchObject({ label: 'AG1 not healthy', tone: 'critical' })
     const many = serverChips(0, Array.from({ length: 12 }, (_, at) => ({ name: 'AG' + at, health: 2, role: 1 })))[0]
@@ -88,9 +105,9 @@ describe('Object Explorer status chips', () => {
     expect(agentChips({ xps: 0, state: 1 }, undefined)).toEqual({ chips: [expect.objectContaining({ id: 'service', label: 'STOPPED', tone: 'warning', words: 'Stopped' })], sublabel: agentXpsSublabel })
     expect(agentChips({ xps: 1, state: 2 }, undefined).chips.map(chip => chip.label)).toEqual(['STARTING'])
     expect(agentChips({ xps: 1, state: 7 }, undefined).chips[0]).toMatchObject({ label: 'PAUSED', tone: 'warning' })
-    expect(agentChips({ xps: 1, state: 4 }, 2).chips).toEqual([expect.objectContaining({ id: 'jobs', tone: 'running', label: '2 jobs running', words: '2 jobs running' })])
-    expect(agentChips({ xps: 1, state: 4 }, 1).chips[0].label).toBe('1 job running')
-    expect(statusChipDocs.filter(doc => doc.kind === 'agent').map(doc => doc.chip)).toEqual(['STOPPED', 'STARTING', 'STOPPING', 'RESUMING', 'PAUSING', 'PAUSED', 'n jobs running'])
+    expect(agentChips({ xps: 1, state: 4 }, 2).chips).toEqual([expect.objectContaining({ id: 'jobs', tone: 'running', label: '2 jobs', words: '2 jobs running' })])
+    expect(agentChips({ xps: 1, state: 4 }, 1).chips[0].label).toBe('1 job')
+    expect(statusChipDocs.filter(doc => doc.kind === 'agent').map(doc => doc.chip)).toEqual(['STOPPED', 'STARTING', 'STOPPING', 'RESUMING', 'PAUSING', 'PAUSED', 'n jobs'])
   })
   it('declares its kinds and probes in the explorer catalogue, from the explorer live source, and documents every chip', () => {
     expect(Object.keys(statusChipKinds)).toEqual(['server', 'database', 'agent'])
@@ -248,7 +265,7 @@ describe('ExplorerStatusService', () => {
     ]), 10)
     await settle()
     const server = status.server(first)!
-    expect(server.server?.chips.map(chip => chip.label)).toEqual(['3 Agent jobs running', 'AG1 healthy'])
+    expect(server.server?.chips.map(chip => chip.label)).toEqual(['3 Agent jobs', 'AG1 healthy'])
     expect(server.server?.words).toBe('SQL Server Agent: 3 jobs running, Availability groups: AG1 healthy')
     expect(server.databases?.get('Restored')).toMatchObject({ live: true, words: 'Restoring 42 %', state: 'unavailable' })
     expect(server.databases?.get('Archive')).toMatchObject({ words: 'Read-only', state: 'readOnly' })
@@ -275,7 +292,7 @@ describe('ExplorerStatusService', () => {
     fake.onEvent(tick([{ probe: 'explorer.agent', costMs: 1, effectiveIntervalMs: 10_000, metrics: [1] }], [{ probe: 'explorer.databases', code: 'BLOCKED', message: 'Another session held a lock this view needed for more than a second. It tries again.', retryInMs: 5000, terminal: false }]), 10)
     await settle()
     expect(status.server(first)).toMatchObject({ databases: undefined })
-    expect(status.server(first)!.server?.chips.map(chip => chip.label)).toEqual(['1 Agent job running', 'AG1 healthy'])
+    expect(status.server(first)!.server?.chips.map(chip => chip.label)).toEqual(['1 Agent job', 'AG1 healthy'])
   })
 
   it('gives a peek at a database\'s last sampled runtime state, dated by the tick that sampled it (D3a)', async () => {
@@ -419,13 +436,13 @@ describe('ExplorerStatusService', () => {
     expect(rowStatus(status.server(first), root)).toBeUndefined()
     fake.onEvent(tick([jobs(3)]), 10)
     await settle()
-    expect(rowStatus(status.server(first), root)).toMatchObject({ words: 'BigQuery: 3 jobs running', chips: [{ id: 'jobs', tone: 'running', label: '3 jobs running' }] })
+    expect(rowStatus(status.server(first), root)).toMatchObject({ words: 'BigQuery: 3 jobs running', chips: [{ id: 'jobs', tone: 'running', label: '3 jobs' }] })
     // A dataset row has no chip.
     expect(rowStatus(status.server(first), { parent: 2, kind: 'database', ref: { type: 'object', object: { kind: 'bqDataset', name: 'sales' } } } as never)).toBeUndefined()
     // A count stopped at its cap reads "n+".
     fake.onEvent(tick([jobs(10_000, 1)]), 10)
     await settle()
-    expect(rowStatus(status.server(first), root)?.chips[0].label).toBe('10,000+ jobs running')
+    expect(rowStatus(status.server(first), root)?.chips[0].label).toBe('10,000+ jobs')
     // A probe that failed for good says nothing.
     fake.onEvent(tick([], [{ probe: 'explorer.bigquery', code: 'PERMISSION_DENIED', message: 'Denied.', retryInMs: 0, terminal: true }]), 10)
     await settle()

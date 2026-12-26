@@ -5,12 +5,18 @@ import type { IconId } from '../../../shared/icons'
 import {
   formatDeltaPercent,
   formatPerfDuration,
+  formatPerfTick,
   formatRowsPerSec,
   type SsisPerfNodeMetricView,
   type SsisPerfSnapshot,
   type SsisPerfSpanView
 } from '../../../shared/ssis-studio/perf'
+import { ssisRunStatusLabels, type SsisExecutionStatus } from '../../../shared/ssis-studio/execution'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
+import ReservedLabel from '../kit/ReservedLabel'
+import { allRunStatusLabels, runStatusChip, type RunStatusChip } from './run-status-labels'
+import ToolbarOverflow, { overflowFigure, overflowItem } from './ToolbarOverflow'
 
 export interface ExecutionTimelineDockProps {
   readonly snapshot: SsisPerfSnapshot | null
@@ -153,13 +159,19 @@ export function buildTimelineRows(
     }
   }
 
+  // Run order. Times are whole milliseconds, so tasks that started in the same one go by the end of their first run (the
+  // last run of a loop's tasks says nothing about their order), then by which was recorded first; what has no span of its
+  // own keeps its place in the metrics.
+  const recorded = new Map([...spansByNode.keys()].map((key, index) => [key, index]))
+  const recordedAt = (m: SsisPerfNodeMetricView) => recorded.get(m.nodeId.toLowerCase()) ?? recorded.size
+  const firstEnd = (m: SsisPerfNodeMetricView) => {
+    const spans = spansByNode.get(m.nodeId.toLowerCase())
+    return spans ? spans.reduce((first, span) => span.startedAtMs < first.startedAtMs ? span : first).endedAtMs : m.maxEndMs
+  }
   const sortSiblings = (list: SsisPerfNodeMetricView[]) =>
-    list.sort((a, b) =>
-      a.minStartMs - b.minStartMs
-      || b.totalDurationMs - a.totalDurationMs
-      || a.executableName.localeCompare(b.executableName)
-    )
+    list.sort((a, b) => a.minStartMs - b.minStartMs || firstEnds.get(a)! - firstEnds.get(b)! || recordedAt(a) - recordedAt(b))
 
+  const firstEnds = new Map(allMetrics.map(metric => [metric, firstEnd(metric)]))
   sortSiblings(roots)
   for (const bucket of childrenByParent.values()) sortSiblings(bucket)
 
@@ -246,6 +258,13 @@ function statusPillTone(status: string): string {
   return 'neutral'
 }
 
+/** Looks like the Run Bar's chip for a run of this app; an imported run has SSISDB's own states. */
+function statusChip({ source, status }: SsisPerfSnapshot): Omit<RunStatusChip, 'label'> {
+  if (source === 'local' && status in ssisRunStatusLabels) return runStatusChip(status as SsisExecutionStatus)
+  const tone = statusPillTone(status)
+  return { tone, icon: tone === 'ok' ? 'pass' : tone === 'err' ? 'error' : tone === 'accent' ? 'pulse' : 'circle-slash' }
+}
+
 export default function ExecutionTimelineDock({
   snapshot,
   selectedNodeId,
@@ -258,13 +277,13 @@ export default function ExecutionTimelineDock({
   const [criticalOnly, setCriticalOnly] = useState(false)
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const isLive = snapshot?.isLive === true
-  const shouldTick = isLive && snapshot?.status !== 'paused'
+  // From when the snapshot was taken, not from when it was shown: a paused run or a long task sends no other for long.
+  const sinceTaken = (snap: SsisPerfSnapshot | null) => snap?.isLive ? Math.max(0, Date.now() - (Date.parse(snap.capturedAt) || Date.now())) : 0
   // Tie elapsed tick delta to the snapshot reference so new live snapshots render at +0ms on their very first frame.
-  const [liveClock, setLiveClock] = useState<{ readonly snap: SsisPerfSnapshot | null; readonly extraMs: number }>({
+  const [liveClock, setLiveClock] = useState<{ readonly snap: SsisPerfSnapshot | null; readonly extraMs: number }>(() => ({
     snap: snapshot,
-    extraMs: 0
-  })
-  const anchorMsRef = useRef(Date.now())
+    extraMs: sinceTaken(snapshot)
+  }))
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
 
@@ -274,20 +293,19 @@ export default function ExecutionTimelineDock({
   }, [runKey])
 
   useEffect(() => {
-    anchorMsRef.current = Date.now()
-    setLiveClock({ snap: snapshot, extraMs: 0 })
+    setLiveClock({ snap: snapshot, extraMs: sinceTaken(snapshot) })
   }, [snapshot])
 
   useEffect(() => {
-    if (!shouldTick) {
+    if (!isLive) {
       setLiveClock({ snap: snapshotRef.current, extraMs: 0 })
       return
     }
     const handle = setInterval(() => {
-      setLiveClock({ snap: snapshotRef.current, extraMs: Math.max(0, Date.now() - anchorMsRef.current) })
+      setLiveClock({ snap: snapshotRef.current, extraMs: sinceTaken(snapshotRef.current) })
     }, 100)
     return () => clearInterval(handle)
-  }, [shouldTick])
+  }, [isLive])
 
   const rows = useMemo(
     () => (snapshot ? buildTimelineRows(snapshot, criticalOnly, collapsedKeys) : []),
@@ -295,27 +313,17 @@ export default function ExecutionTimelineDock({
   )
 
   if (!snapshot) {
-    return <div className="ssis-gantt-empty" role="region" aria-label="Execution Timeline">
-      <div className="ssis-gantt-empty-copy">
-        <Icon name="graph" />
-        <div>
-          <strong>No execution timeline loaded</strong>
-          <span>Run this package locally to capture sub-50ms coalesce-safe spans, or import a historical SSISDB execution run.</span>
-        </div>
-      </div>
-      {onOpenImportSsisDb && <button
-        type="button"
-        className="ui-button"
-        data-control-variant="secondary"
-        onClick={onOpenImportSsisDb}
-      >
-        <Icon name="history" />
-        <span>Import SSISDB Run</span>
-      </button>}
+    return <div className="ssis-gantt-dock" role="region" aria-label="Execution Timeline">
+      <EmptyState
+        icon="graph"
+        title="No timeline yet"
+        detail="Run this package, or import a past run from SSISDB, to see when each task ran and for how long."
+        actions={onOpenImportSsisDb ? [{ label: 'Import SSISDB Run', run: onOpenImportSsisDb }] : []}
+      />
     </div>
   }
 
-  const tickDeltaMs = shouldTick && liveClock.snap === snapshot ? liveClock.extraMs : 0
+  const tickDeltaMs = isLive && liveClock.snap === snapshot ? liveClock.extraMs : 0
   const effectiveTotalDurationMs = snapshot.totalDurationMs + tickDeltaMs
   const hasRunningCriticalSpan = isLive && snapshot.spans.some(s => s.status === 'running' && s.isCriticalPath)
   const effectiveCriticalPathMs = hasRunningCriticalSpan
@@ -341,7 +349,7 @@ export default function ExecutionTimelineDock({
     effectiveTotalDurationMs,
     ...rowComputed.map(r => r.maxEndMs)
   )
-  const ticks = [0, 0.25, 0.5, 0.75, 1]
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(frac => ({ frac, label: formatPerfTick(axisMaxMs * frac, axisMaxMs) }))
   const critPercent = effectiveTotalDurationMs > 0
     ? Math.min(100, Math.round((effectiveCriticalPathMs / effectiveTotalDurationMs) * 100))
     : 0
@@ -364,8 +372,17 @@ export default function ExecutionTimelineDock({
       ? 'Hybrid Split'
       : 'Local Run'
 
+  const chip = statusChip(snapshot)
+  // A narrow bar drops its last figures, so what always stays names them all.
+  const figures = [
+    `Total: ${formatPerfDuration(effectiveTotalDurationMs)}`,
+    `Critical Path: ${formatPerfDuration(effectiveCriticalPathMs)} (${critPercent}%)`,
+    `Peak Parallelism: ${snapshot.peakParallelism}x`,
+    ...(snapshot.totalRowsProcessed > 0 ? [`Rows: ${snapshot.totalRowsProcessed.toLocaleString()}`] : [])
+  ].join('\n')
+
   return <div className={`ssis-gantt-dock${hasHybridSpans ? ' is-hybrid' : ''}`} role="region" aria-label="Execution Timeline">
-    <div className="ssis-gantt-summary">
+    <div className="ssis-gantt-summary" role="toolbar" aria-label="Timeline controls">
       <span
         className={`ssis-pill ${snapshot.source === 'ssisdb' ? 'info' : 'accent'} ssis-gantt-source-badge`}
         title={snapshot.source === 'ssisdb'
@@ -375,45 +392,39 @@ export default function ExecutionTimelineDock({
             : `Local execution run ${snapshot.runId ?? ''}`}
       >
         <Icon name={snapshot.source === 'ssisdb' ? 'database' : hasHybridSpans ? 'arrow-swap' : 'play'} />
-        <span>{sourceLabel}</span>
+        <span className="ssis-gantt-source-label">{sourceLabel}</span>
       </span>
 
-      {isLive && <span
-        className="ssis-pill accent ssis-gantt-live-badge"
-        data-testid="ssis-gantt-live-badge"
-        title="Streaming live execution spans and heat map metrics"
-      >
-        <Icon name="pulse" />
-        <span>Live</span>
-      </span>}
-
-      <span className={`ssis-pill ${statusPillTone(snapshot.status)}`}>
-        {snapshot.statusLabel}
+      <span className={`ssis-pill ${chip.tone}`} data-testid="ssis-gantt-status" title={isLive ? `The timeline follows the run while it lasts\n${figures}` : figures}>
+        <Icon name={chip.icon} spin={chip.spin} />
+        {snapshot.source === 'local' ? <ReservedLabel text={snapshot.statusLabel} options={allRunStatusLabels} /> : <span>{snapshot.statusLabel}</span>}
       </span>
 
-      <span className="ssis-gantt-kpi" title="Total execution wall time">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title={`Total execution wall time\n${figures}`}>
         <Icon name="watch" />
-        <span>Total: <strong>{formatPerfDuration(effectiveTotalDurationMs)}</strong></span>
+        <span><span className="ssis-gantt-figure-label">Total: </span><strong className="is-duration">{formatPerfDuration(effectiveTotalDurationMs)}</strong></span>
       </span>
 
-      <span className="ssis-gantt-kpi is-critical" title="Longest blocking chain across sequential and parallel containers">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title="Critical path: longest blocking chain across sequential and parallel containers">
         <Icon name="pulse" />
-        <span>Critical Path: <strong>{formatPerfDuration(effectiveCriticalPathMs)}</strong> ({critPercent}%)</span>
+        <span><span className="ssis-gantt-figure-label">Critical Path: </span><span className="ssis-gantt-share"><strong>{formatPerfDuration(effectiveCriticalPathMs)}</strong> ({critPercent}%)</span></span>
       </span>
 
-      <span className="ssis-gantt-kpi" title="Maximum concurrent tasks executing simultaneously">
+      <span {...overflowFigure} className="ssis-gantt-kpi" title="Peak parallelism: maximum concurrent tasks executing simultaneously">
         <Icon name="layers" />
-        <span>Peak Parallelism: <strong>{snapshot.peakParallelism}x</strong></span>
+        <span><span className="ssis-gantt-figure-label">Peak Parallelism: </span><strong>{snapshot.peakParallelism}x</strong></span>
       </span>
 
-      {snapshot.totalRowsProcessed > 0 && <span className="ssis-gantt-kpi" title="Total Data Flow rows processed">
+      {snapshot.totalRowsProcessed > 0 && <span {...overflowFigure} className="ssis-gantt-kpi" title="Total Data Flow rows processed">
         <Icon name="ssis-dataflow" />
         <span><strong>{snapshot.totalRowsProcessed.toLocaleString()}</strong> rows</span>
       </span>}
 
+      {/* The note under the rows says it too, so it may give way like a figure. */}
       {snapshot.spansTruncated && <span
-        className="ssis-pill warn"
-        title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans; timeline displays the bounded limit while node totals remain exact.`}
+        {...overflowFigure}
+        className="ssis-pill warn ssis-gantt-kpi"
+        title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans. The timeline draws only the first ones${snapshot.warnings.length > 0 ? '; the note below says what the counts cover' : ''}.`}
       >
         <Icon name="warning" />
         <span>Spans Truncated</span>
@@ -423,38 +434,45 @@ export default function ExecutionTimelineDock({
 
       <button
         type="button"
+        {...overflowItem}
         className={`ssis-exec-filter-btn${criticalOnly ? ' is-active' : ''}`}
         aria-pressed={criticalOnly}
+        aria-label="Critical Path"
         title="Show only tasks and containers on the critical path"
         onClick={() => setCriticalOnly(v => !v)}
       >
         <Icon name="pulse" />
-        <span>Critical Path</span>
+        <span className="ssis-gantt-filter-label">Critical Path</span>
       </button>
 
       {onToggleHeatMap && <button
         type="button"
+        {...overflowItem}
         className={`ssis-exec-filter-btn${heatMapEnabled ? ' is-active' : ''}`}
         aria-pressed={heatMapEnabled}
+        aria-label="Heat Map"
         title="Toggle canvas performance heat map overlay"
         onClick={onToggleHeatMap}
       >
         <Icon name="graph-line" />
-        <span>Heat Map</span>
+        <span className="ssis-gantt-wide-label">Heat Map</span>
       </button>}
 
       {onOpenImportSsisDb && <button
         type="button"
+        {...overflowItem}
         className="ssis-exec-filter-btn"
+        aria-label="Import SSISDB Run"
         title="Import another historical SSISDB execution run"
         onClick={onOpenImportSsisDb}
       >
         <Icon name="history" />
-        <span>Import</span>
+        <span className="ssis-gantt-wide-label">Import</span>
       </button>}
 
       {onClear && <button
         type="button"
+        {...overflowItem}
         className="ui-button icon-button"
         title="Clear performance telemetry"
         aria-label="Clear performance telemetry"
@@ -462,37 +480,29 @@ export default function ExecutionTimelineDock({
       >
         <Icon name="clear-all" />
       </button>}
+      <ToolbarOverflow />
     </div>
-
-    {snapshot.warnings.length > 0 && <div className="ssis-gantt-warning-strip" role="status">
-      <Icon name="info" />
-      <div className="ssis-gantt-warning-list">
-        {snapshot.warnings.map((warning, idx) => <span key={idx}>{warning}</span>)}
-      </div>
-    </div>}
 
     <div className="ssis-gantt-ruler-row">
       <div className="ssis-gantt-label-col ssis-gantt-ruler-title">Executable / Container</div>
-      <div className="ssis-gantt-track-col ssis-gantt-ruler-track" aria-hidden="true">
-        {ticks.map((frac, idx) => <span
+      <div className={`ssis-gantt-track-col ssis-gantt-ruler-track${ticks.some(({ label }) => label.length > 6) ? ' has-long-ticks' : ''}`} aria-hidden="true">
+        {ticks.map(({ frac, label }, idx) => <span
           key={idx}
           className={`ssis-gantt-tick${idx === ticks.length - 1 ? ' is-end' : ''}`}
           style={{ left: `${frac * 100}%` }}
         >
-          {formatPerfDuration(Math.round(axisMaxMs * frac))}
+          {label}
         </span>)}
       </div>
       <div className="ssis-gantt-meta-col ssis-gantt-ruler-title">Duration / Delta</div>
     </div>
 
-    <div className="ssis-gantt-rows" role="tree" aria-label="Execution timeline hierarchy">
-      {rowComputed.length === 0 ? <div className="ssis-exec-output-empty">
-        {criticalOnly
-          ? 'No spans matched the critical-path filter.'
-          : isLive
-            ? 'Execution started — streaming live task spans as executables begin…'
-            : 'No completed task spans were recorded for this execution.'}
-      </div> : rowComputed.map(({ row, rowIsRunning, maxEndMs, totalDurationMs }) => {
+    {rowComputed.length === 0 ? <EmptyState
+      icon="graph"
+      title={criticalOnly ? 'Nothing on the critical path' : isLive ? 'Waiting for the first task…' : 'No tasks in this run'}
+      detail={criticalOnly ? 'Turn off Critical Path to see every task.' : isLive ? 'Tasks appear here as they start.' : 'The run recorded no task times.'}
+    /> : <div className="ssis-gantt-rows" role="tree" aria-label="Execution timeline hierarchy">
+      {rowComputed.map(({ row, rowIsRunning, maxEndMs, totalDurationMs }) => {
         const collapsed = collapsedKeys.has(row.key)
         const isSelected = !!selectedNodeId && (
           selectedNodeId.toLowerCase() === row.targetNodeId.toLowerCase()
@@ -624,6 +634,14 @@ export default function ExecutionTimelineDock({
           </div>
         </div>
       })}
-    </div>
+    </div>}
+
+    {/* Under the rows: it comes and goes with a run, which must not move them. */}
+    {snapshot.warnings.length > 0 && <div className="ssis-gantt-warning-strip" role="status">
+      <Icon name="info" />
+      <div className="ssis-gantt-warning-list">
+        {snapshot.warnings.map((warning, idx) => <span key={idx}>{warning}</span>)}
+      </div>
+    </div>}
   </div>
 }

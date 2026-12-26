@@ -13,10 +13,10 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
 import { scrollbarSize } from '../src/renderer/src/grid/ResultsStack'
-import ResultsTabs, { groupView, revealLeft, selectedEntry, tabsFold, tabsLeast, tabsNeed, tabWindow, topItems } from '../src/renderer/src/grid/ResultsTabs'
+import ResultsTabs, { groupView, selectedEntry, tabsFold, tabsLeast, tabsNeed, tabWindow, topItems } from '../src/renderer/src/grid/ResultsTabs'
 import { comparisonSideChars, comparisonTabLabel, filterRows, jumpResult, pickerRequests, pickerRows, pickerScroll, pickerSummary, pickerWindow, shortenDistinct, shortenMiddle, stackReveals, stepResult, stepView } from '../src/renderer/src/grid/result-picker'
 import { pickerRowHeight, pickerRowsShown } from '../src/renderer/src/grid/ResultsPicker'
-import { minGridHeight } from '../src/renderer/src/grid/stack'
+import { minGridHeight, revealLeft } from '../src/renderer/src/grid/stack'
 import { comparedNames, comparisonName, distinctName, ResultsService } from '../src/renderer/src/results/ResultsService'
 import type { TabSearch } from '../src/renderer/src/results/search'
 import { PivotService } from '../src/renderer/src/results/PivotService'
@@ -978,6 +978,9 @@ describe('moving through the results as tabs', () => {
     expect(all('.rt-views')).toHaveLength(1)
     expect(all('.rt-results .rt-inline-right')).toHaveLength(0)
     expect(viewTabs().map(t => t.textContent)).toEqual(['Table'])
+    // The facts and filters share the part of the row that is cut off for want of room; Save comes after it.
+    expect(all('.rt-views > .result-about > :is(.rt-facts, .rs-filters)')).toHaveLength(2)
+    expect(all('.rt-views > .result-about ~ .rt-save')).toHaveLength(1)
     expect(document.getElementById(all('[role="tabpanel"]')[0].getAttribute('aria-labelledby')!)?.textContent).toBe('Table')
     // Removing the last filter chip collapses .rt-views back to 2-bar mode and rescues focus to Result 1 tab.
     const remove = all<HTMLButtonElement>('.rs-filter-remove')[0]

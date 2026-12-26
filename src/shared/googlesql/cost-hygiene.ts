@@ -29,6 +29,8 @@ export interface CostHygieneHint {
   readonly severity: 'info' | 'hint'
   readonly message: string
   readonly detail: string
+  /** What to do in the editor, said only there: the badge's list has a button for it. */
+  readonly editorDetail?: string
   readonly span: TextSpan
   readonly tableName: string
   readonly column?: string
@@ -1099,7 +1101,8 @@ export async function analyzeBigQueryCostHygieneResult(
           code: 'select-star-wide',
           severity: 'hint',
           message: `\`${starExpr}\` on wide table \`${meta.displayName}\` (${meta.topLevelColumnCount} columns, ${formatBytes(bytes)}).`,
-          detail: 'BigQuery stores data by column. Selecting only the columns you need reduces bytes scanned — use Quick Fix to expand.',
+          detail: 'BigQuery stores data by column. Selecting only the columns you need reduces bytes scanned.',
+          editorDetail: 'Use Quick Fix to expand.',
           span: star.span,
           tableName: meta.displayName,
           starLabel: star.label,

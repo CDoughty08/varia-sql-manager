@@ -11,6 +11,7 @@ import {
   type SqlFormatStyleOverrides
 } from './schema'
 import { deepEqual, resolveProfile, stripNoOpOverrides } from './profiles'
+import { describeRuleValue } from './studio-catalog'
 
 export const DETECTED_PROFILE_ID = 'detected-from-source'
 export const DETECTED_PROFILE_NAME = 'Detected from Source'
@@ -703,8 +704,8 @@ export function detectStyleFromSql(sql: string, dialect: SqlFormatDialect): Dete
   }
 
   const summary = evidence.length === 0
-    ? 'No strong style signals were detected in the provided SQL.'
-    : `Detected ${evidence.length} style signal${evidence.length === 1 ? '' : 's'}: ${evidence.slice(0, 4).map(item => `${item.rule}=${String(item.value)}`).join(', ')}${evidence.length > 4 ? ` (+${evidence.length - 4} more)` : ''}.`
+    ? 'No clear style was detected in this SQL.'
+    : `Detected ${evidence.length} style rule${evidence.length === 1 ? '' : 's'}: ${evidence.slice(0, 4).map(item => describeRuleValue(item.rule, item.value)).join(', ')}${evidence.length > 4 ? ` (+${evidence.length - 4} more)` : ''}.`
 
   return {
     dialect,

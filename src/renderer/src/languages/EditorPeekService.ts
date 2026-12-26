@@ -17,6 +17,9 @@ import type { SqlLanguageService } from './SqlLanguageService'
 
 const googleSqlReserved: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
 
+/** Tells one name in the text from another, and from the same one after an edit. */
+const nameKey = (place: EditorPlace, startColumn: number): string => `${place.model.uri.toString()}\n${place.model.getVersionId()}\n${place.position.lineNumber}\n${startColumn}`
+
 /** A name in a SQL editor: the editor, its model and a position in the name. */
 export interface EditorPlace {
   readonly editor: Pick<Monaco.editor.ICodeEditor, 'getDomNode' | 'getScrolledVisiblePosition' | 'getLayoutInfo' | 'onDidScrollChange' | 'onDidLayoutChange' | 'onDidChangeModelContent' | 'onDidChangeModel' | 'onDidDispose' | 'focus' | 'getModel'>
@@ -262,25 +265,33 @@ export class EditorPeekService {
   /**
    * The pointer rests on `position` with Peek on Hover's modifier held: the card opens there after the hover delay (the
    * Peek service's timer, which releasing the modifier or another key cancels). Keywords and the name the card already
-   * shows ask nothing.
+   * shows ask nothing. `opened` runs once the card is there.
    */
-  hover(place: EditorPlace): void {
+  hover(place: EditorPlace, opened?: () => void): void {
     const peek = this.options.peek
     if (!peek) return
     const word = place.model.getWordAtPosition(place.position)
     const reserved = place.model.getLanguageId() === googleSqlLanguageId ? googleSqlReserved : reservedKeywords
     if (!word || reserved.has(word.word.toUpperCase())) { peek.cancelHover(); return }
-    const key = `${place.model.uri.toString()}\n${place.model.getVersionId()}\n${place.position.lineNumber}\n${word.startColumn}`
+    const key = nameKey(place, word.startColumn)
     const open = peek.getSnapshot().open
-    if ((open?.anchor && this.shown?.key === key && this.shown.id === open.id) || (this.pending?.key === key && this.pending.wanted())) return
+    if (this.shows(place) || (this.pending?.key === key && this.pending.wanted())) return
     // A card the keyboard opened has focus: a pointer passing over names with the modifier held leaves it alone, as in Object Explorer.
     if (open && open.source !== 'hover') return
     peek.hoverAt(key, wanted => {
       const pending = this.pending = { key, wanted }
-      void this.run('card', place, 'hover', wanted).then(opened => {
-        if (opened) this.shown = { key, id: peek.getSnapshot().open?.id }
+      void this.run('card', place, 'hover', wanted).then(done => {
+        if (!done) return
+        this.shown = { key, id: peek.getSnapshot().open?.id }
+        opened?.()
       }).finally(() => { if (this.pending === pending) this.pending = undefined })
     })
+  }
+
+  /** Whether the open card is the one a hover opened on the name at `place`. */
+  shows(place: EditorPlace): boolean {
+    const open = this.options.peek?.getSnapshot().open, word = open?.anchor && this.shown?.id === open.id ? place.model.getWordAtPosition(place.position) : undefined
+    return !!word && this.shown!.key === nameKey(place, word.startColumn)
   }
 
   /** The pointer left the name, moved without the modifier, or pressed: a card not yet open stays closed. */

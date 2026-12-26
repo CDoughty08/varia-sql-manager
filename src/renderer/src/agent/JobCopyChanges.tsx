@@ -2,7 +2,7 @@
 // differs from the source in one place. Replace across the copy with its preview, the job's name, owner and Enable when saved, each step's
 // key fields (with Edit command and Set it now on Steps), and each source schedule's Share, Copy or Leave out; then what else is copied
 // and what is not. Compare with source is drawn by CopyCompare. JobDocumentService keeps every state; this only draws it.
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { agentJobText, uncategorizedCategory, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobProblem } from '../../../shared/actions/agent-job.ts'
 import { jobScheduleText } from '../../../shared/actions/agent-schedule.ts'
 import { agentLimits, subsystems } from '../../../shared/agent/catalog.ts'
@@ -17,8 +17,10 @@ import { stepTypeShort, type AgentStepDraft } from '../../../shared/agent/steps.
 import Icon from '../Icon'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
+import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import Summary from '../kit/Summary'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
 interface Props {
@@ -397,8 +399,8 @@ export default function JobCopyChanges(props: Props) {
     <JobFields {...props} />
     {draft.steps.steps.length === 0 ? <p className="field-note">{createFromText.noSteps}</p> : draft.steps.steps.map((step, at) => <StepKeys key={step.key} {...props} step={step} at={at} />)}
     <Schedules {...props} />
-    <details className="agent-copy-more"><summary>{createFromText.alsoCopied}</summary><p>{alsoCopiedText(source, { update: isUpdate }) || createFromText.none}</p></details>
-    <details className="agent-copy-more"><summary>{isUpdate ? 'Kept on destination' : createFromText.notCopied}</summary><p>{isUpdate ? `owner, enabled state, schedules, notifications · ${createFromText.notCopiedText(alerts)}` : createFromText.notCopiedText(alerts)}</p></details>
+    <details className="agent-copy-more"><Summary>{createFromText.alsoCopied}</Summary><p>{alsoCopiedText(source, { update: isUpdate }) || createFromText.none}</p></details>
+    <details className="agent-copy-more"><Summary>{isUpdate ? 'Kept on destination' : createFromText.notCopied}</Summary><p>{isUpdate ? `owner, enabled state, schedules, notifications · ${createFromText.notCopiedText(alerts)}` : createFromText.notCopiedText(alerts)}</p></details>
     {source.model.stepsTruncated && <p className="property-field-error" role="alert"><Icon name="error" />{createFromText.stepsTruncated}</p>}
     <p className="field-note">{isUpdate ? 'Nothing changes on the destination server until you save.' : agentJobText.newHint}</p>
     {!state.row && !state.promote && <p className="agent-copy-inline agent-copy-several">
@@ -408,13 +410,19 @@ export default function JobCopyChanges(props: Props) {
   </div>
 }
 
-/** Compare with source: every field the copy differs in, beside the source's value. */
-export function CopyCompare({ state, service }: Pick<Props, 'state' | 'service'>) {
+/** Every field the copy differs in, beside the source's value. Mounted with the popover, so a closed one compares nothing as the copy is edited. */
+function CompareTable({ state, service }: Pick<Props, 'state' | 'service'>) {
   const rows = service.compareRows(state.id)
-  return <div role="group" className="agent-copy-compare" aria-label={createFromText.compare}>
-    {rows.length === 0 ? <p className="field-note">{createFromText.compareNone}</p> : <table className="agent-table" aria-label={createFromText.compare}>
-      <thead><tr><th scope="col">Where</th><th scope="col">Field</th><th scope="col">Source ({state.source!.base.name})</th><th scope="col">This job</th></tr></thead>
-      <tbody>{rows.map((row, index) => <tr key={`${row.group}:${row.field}:${index}`}><td>{row.group}</td><th scope="row">{row.field}</th><td>{row.source}</td><td>{row.copy}</td></tr>)}</tbody>
-    </table>}
-  </div>
+  return rows.length === 0 ? <p className="field-note">{createFromText.compareNone}</p> : <table className="agent-table" aria-label={createFromText.compare}>
+    <thead><tr><th scope="col">Where</th><th scope="col">Field</th><th scope="col">Source ({state.source!.base.name})</th><th scope="col">This job</th></tr></thead>
+    <tbody>{rows.map((row, index) => <tr key={`${row.group}:${row.field}:${index}`}><td>{row.group}</td><th scope="row">{row.field}</th><td>{row.source}</td><td>{row.copy}</td></tr>)}</tbody>
+  </table>
+}
+/** Compare with source, in a popover beside its button. */
+export function CopyCompare({ state, service }: Pick<Props, 'state' | 'service'>) {
+  const [open, setOpen] = useState(false)
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone="info" placement="below" align="end" autoFocusOnKeyboard triggerButton={{ size: 'dense', variant: 'secondary' }}
+    popoverClassName="agent-copy-compare" popoverAriaLabel={createFromText.compare} triggerContent={<><Icon name="git-compare" />{createFromText.compare}</>}>
+    <CompareTable state={state} service={service} />
+  </StateChipPopover>
 }

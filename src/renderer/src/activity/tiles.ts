@@ -1,14 +1,16 @@
 // What the Activity Monitor's tiles and charts show, from the overview probe's ring (docs/activity-monitor.md, Tiles):
 // each tile's value in its own unit, its secondary figures, and the threshold it has crossed. Pure, so the words and
 // tones are tested once; the view only draws them.
-import { activityEditions, seriesSpecs, tileSpecs, unavailableMessage, type SeriesSpec, type ThresholdSpec, type TileSpec } from '../../../shared/activity/catalog'
-import { liveProbes, type LiveUnit } from '../../../shared/live/catalog'
+import { activityEditions, probeSpecs, seriesSpecs, tileSpecs, unavailableMessage, type SeriesSpec, type ThresholdSpec, type TileSpec } from '../../../shared/activity/catalog'
+import { liveProbes, type LiveProbeId, type LiveUnit } from '../../../shared/live/catalog'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { TileTone } from '../../../shared/theme/tones'
+import { formatClock } from '../kit/format'
 import type { ChartScale } from '../live/ChartView'
 import { formatNumber } from '../live/chart-format'
 import type { LiveSnapshot } from '../live/LiveService'
 import type { RingReader } from '../live/ring'
+import { lateProbeEntries } from '../live/status'
 
 export const overviewProbe = 'activity.overview' as const
 const overviewIds: readonly string[] = (liveProbes[overviewProbe].series ?? []).map(series => series.id)
@@ -26,6 +28,7 @@ export function latestValue(ring: RingReader | undefined, id: string): number {
 const unitText: Readonly<Record<SeriesSpec['unit'], string>> = {
   '': '', id: '', count: '', tasks: 'tasks', 'per scheduler': 'per scheduler', ms: 'ms', 'ms/s': 'ms/s', s: 's', KB: 'KB', MB: 'MB', 'MB/s': 'MB/s', '/s': '/s', '/min': '/min', '%': '%'
 }
+const drawnUnits: Partial<Record<SeriesSpec['unit'], string>> = { 'per scheduler': '/CPU' }
 /** A value as a tile shows it, NaN as undefined (the tile then shows a dash). */
 export function formatTileValue(value: number): string | undefined {
   return Number.isFinite(value) ? formatNumber(value) : undefined
@@ -62,9 +65,32 @@ export interface TileReading {
   readonly caption: string
   readonly value?: string
   readonly unit: string
+  /** The unit as the tile draws it, where the whole one is too long for a narrow tile ("/CPU"). */
+  readonly drawnUnit?: string
   /** The secondary figures: "Scheduler delay 12 ms/s", "Read latency 3 ms · Write latency 5 ms". */
   readonly context?: string
+  /** The one figure drawn on the tile, its number first and short, so a narrow tile cuts at most its word ("41 s longest").
+   *  `context` stays whole in the tooltip and the name. */
+  readonly brief?: string
   readonly tone?: TileTone
+}
+// The word each secondary figure has on a tile, after its number.
+const briefWords: Readonly<Record<string, string>> = {
+  schedulerDelay: 'delay', readLatency: 'read', writeLatency: 'write', compilations: 'compiles', longestBlock: 'longest', userSessions: 'sessions', workQueue: 'queued', pageLifeExpectancy: 'page life'
+}
+const thousands = (value: number) => value >= 999_950 ? `${formatNumber(value / 1e6)}M` : value >= 9_999.5 ? `${formatNumber(value / 1_000)}K` : formatNumber(value)
+/** Milliseconds or seconds in the unit that keeps the number short: "12 ms", "41.2 s", "14 min", "3.1 h". */
+function briefDuration(ms: number): string {
+  const [size, unit] = ms < 1_000 ? [1, 'ms'] : ms < 60_000 ? [1_000, 's'] : ms < 3_600_000 ? [60_000, 'min'] : [3_600_000, 'h']
+  return `${formatNumber(ms / size)} ${unit}`
+}
+/** The figure a tile draws under its value: its first one, or the worse of a read and a write latency. */
+export function tileBrief(tile: TileSpec, value: (id: string) => number): string | undefined {
+  const [first, second] = tile.secondary.filter(id => Number.isFinite(value(id)) && briefWords[id])
+  if (!first) return undefined
+  const id = first === 'readLatency' && second && value(second) > value(first) ? second : first, unit = seriesSpecs[id]!.unit, now = value(id)
+  const figure = unit === 'ms' ? briefDuration(now) : unit === 's' ? briefDuration(now * 1_000) : unit === 'ms/s' ? `${briefDuration(now)}/s` : withUnit(thousands(now), unitText[unit])
+  return `${figure} ${briefWords[id]}`
 }
 /** A tile as it reads now. */
 export function tileReading(tile: TileSpec, ring: RingReader | undefined, settings: Partial<SettingsValues>): TileReading {
@@ -74,8 +100,8 @@ export function tileReading(tile: TileSpec, ring: RingReader | undefined, settin
     const spec = seriesSpecs[id]!, text = formatTileValue(value(id))
     return text === undefined ? [] : [`${spec.label} ${withUnit(text, unitText[spec.unit])}`]
   })
-  const reading = formatTileValue(value(tile.series)), tone = tileTone(tile, value, settings)
-  return { caption: tile.caption, unit: unitText[main.unit], ...reading !== undefined ? { value: reading } : {}, ...secondary.length ? { context: secondary.join(' · ') } : {}, ...tone ? { tone } : {} }
+  const brief = tileBrief(tile, value), reading = formatTileValue(value(tile.series)), tone = tileTone(tile, value, settings)
+  return { caption: tile.caption, unit: unitText[main.unit], ...drawnUnits[main.unit] ? { drawnUnit: drawnUnits[main.unit] } : {}, ...reading !== undefined ? { value: reading } : {}, ...secondary.length ? { context: secondary.join(' · ') } : {}, ...brief ? { brief } : {}, ...tone ? { tone } : {} }
 }
 export const tileReadings = (ring: RingReader | undefined, settings: Partial<SettingsValues>): TileReading[] => tileSpecs.map(tile => tileReading(tile, ring, settings))
 
@@ -105,21 +131,40 @@ export function chartScaleOf(id: string): { readonly scale: ChartScale; readonly
 
 /**
  * What the document says about the overview, above the tiles (never a modal): the login lacks the server-state permission
- * (the probe opened unavailable, or found out later and stopped for good), the server is of a kind the monitor does not
- * cover, or the last sample failed (the tiles keep the last good values, the probe retries by itself, and this says why).
+ * (the probe opened unavailable, or found out later and stopped for good), or the server is of a kind the monitor does not
+ * cover. A sample that failed is not one: the probe retries by itself, and the header's Stale chip says why (`lateProbes`).
  * Nothing while the view is not running: the pill and the lost or ended banner speak for it then.
  */
 export type OverviewNotice =
   | { readonly kind: 'permission' }
   | { readonly kind: 'unavailable'; readonly message: string }
-  | { readonly kind: 'failing'; readonly code: string; readonly message: string }
 export function overviewNotice(snapshot: LiveSnapshot): OverviewNotice | undefined {
   const probe = snapshot.probes[overviewProbe]
   if (!probe) return undefined
   if (probe.state === 'unavailable') return probe.reason === 'PERMISSION_DENIED' ? { kind: 'permission' } : { kind: 'unavailable', message: probe.reason === 'NOT_SUPPORTED' ? unavailableMessage : probe.note ?? unavailableMessage }
   if (probe.error?.code === 'PERMISSION_DENIED' && probe.error.terminal) return { kind: 'permission' }
-  if (probe.state === 'failing' && probe.error) return { kind: 'failing', code: probe.error.code, message: probe.error.message }
   return undefined
+}
+
+/** A shown probe whose data is out of date, and why: its last sample failed, or it is only late (no reason yet). `stopped`: the
+ *  backend samples it no more until a refresh. */
+export interface LateProbe { readonly id: string; readonly title: string; readonly code?: string; readonly message: string; readonly stopped?: true }
+export function lateProbes(snapshot: LiveSnapshot, shown?: readonly LiveProbeId[]): LateProbe[] {
+  return lateProbeEntries(snapshot, shown).map(([id, { error, state, lastSampleAt }]) => ({
+    id, title: probeSpecs[id as keyof typeof probeSpecs]?.title ?? id,
+    ...error ? { code: error.code, message: error.message, ...error.terminal ? { stopped: true as const } : {} }
+      : { message: state === 'paused' ? `The last sample is from ${formatClock(lastSampleAt!)}.` : 'No new sample has arrived in time.' }
+  }))
+}
+/** Whether new data will come by itself, under the reasons: only a running view tries again, and not a probe that stopped for good. */
+export function lateNote(late: readonly LateProbe[], status: LiveSnapshot['status']): string {
+  const old = 'What is shown is from the last good sample.'
+  if (status !== 'live' && status !== 'connecting') return status === 'paused' ? `${old} Sampling is paused.` : old
+  const names = (probes: readonly LateProbe[]) => probes.map(probe => probe.title).join(', ')
+  const stopped = late.filter(probe => probe.stopped), trying = late.filter(probe => !probe.stopped)
+  if (!stopped.length) return `${old} Activity Monitor keeps trying.`
+  const until = `Sampling has stopped${trying.length ? ` for ${names(stopped)}` : ''} until you choose Refresh Now.`
+  return trying.length ? `${old} Activity Monitor keeps trying ${names(trying)}. ${until}` : `${old} ${until}`
 }
 
 /**

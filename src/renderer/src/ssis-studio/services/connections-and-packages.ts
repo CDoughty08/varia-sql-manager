@@ -51,17 +51,29 @@ import type {
   SsisSaveProjectPropertiesInput,
   SsisSaveProjectPropertiesResult
 } from '../../../../shared/ssis-studio/properties'
+import { PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
-import { activeWorkspacesFromSnapshot } from './workspace-collection'
+import { activeWorkspacesFromSnapshot, connectionViewFor } from './workspace-collection'
 
 /**
  * Handles package CRUD, package/dataflow graph persistence, connection manager operations,
  * and Project.params / package variables / expressions across all open solutions.
  */
 export class SsisConnectionsAndPackagesController {
-  private connectionsRefreshSeq = 0
+  private connectionsSeq = 0
+  /** The newest listing of each project: an older one that ends later must not overwrite it. */
+  private readonly newestConnectionsLoad = new Map<string, number>()
+  private connectionLoads = 0
+  private readonly changes: PackageChangeGuard
 
-  constructor(private readonly host: SsisServiceHost) {}
+  constructor(private readonly host: SsisServiceHost) {
+    this.changes = new PackageChangeGuard(host, projectId => { void this.refreshConnections(projectId) })
+  }
+
+  checkExternalChanges(...args: Parameters<PackageChangeGuard['check']>): Promise<void> { return this.changes.check(...args) }
+
+  /** Runs a native editor of a package, whose save main makes. */
+  nativeEditor: PackageChangeGuard['native'] = (packageId, run) => this.changes.native(packageId, run)
 
   async refreshProject(projectId: string): Promise<void> {
     const ssis = this.host.api.ssisStudio
@@ -179,20 +191,7 @@ export class SsisConnectionsAndPackagesController {
   }
 
   async resolveConnectionView(projectId: string, connectionSummaryId: string): Promise<SsisConnectionManagerView | undefined> {
-    const matchFromList = (list: readonly SsisConnectionManagerView[]): SsisConnectionManagerView | undefined => {
-      const direct = list.find(c => c.id === connectionSummaryId)
-      if (direct) return direct
-      const project = this.host.projectById(projectId)
-      const summary = project?.connectionManagers.find(c => c.id === connectionSummaryId)
-      if (!summary) return undefined
-      const relLower = summary.relativePath.replaceAll('\\', '/').toLowerCase()
-      return list.find(c =>
-        c.scope === 'project' && (
-          (c.relativePath && c.relativePath.replaceAll('\\', '/').toLowerCase() === relLower)
-          || c.name.toLowerCase() === summary.name.toLowerCase()
-        )
-      )
-    }
+    const matchFromList = (list: readonly SsisConnectionManagerView[]) => connectionViewFor(list, this.host.projectById(projectId), connectionSummaryId)
     const existing = this.host.getSnapshot().connectionsByProject[projectId]
     if (existing) {
       const found = matchFromList(existing)
@@ -240,34 +239,36 @@ export class SsisConnectionsAndPackagesController {
       : this.collectAllConnectionTargetIds(activeWorkspacesFromSnapshot(this.host.getSnapshot()))
     if (targetIds.length === 0) return
 
-    const seq = ++this.connectionsRefreshSeq
-    this.host.patch({ connectionsLoading: true })
-    try {
-      const results = await Promise.all(targetIds.map(async id => ({ id, res: await ssis.listConnections!(id) })))
-      if (this.host.isDisposed() || seq !== this.connectionsRefreshSeq) return
-      const fetched: Record<string, readonly SsisConnectionManagerView[]> = {}
-      for (const { id, res } of results) {
-        if (res.ok) fetched[id] = res.value
-      }
-      this.host.patch({ connectionsByProject: { ...this.host.getSnapshot().connectionsByProject, ...fetched } })
-    } finally {
-      if (!this.host.isDisposed() && seq === this.connectionsRefreshSeq) this.host.patch({ connectionsLoading: false })
-    }
+    await this.loadConnections(targetIds)
   }
 
   async refreshConnectionsForWorkspaces(workspaces: readonly SsisWorkspaceSnapshot[]): Promise<void> {
-    const ssis = this.host.api.ssisStudio
-    if (!ssis?.listConnections || this.host.isDisposed()) return
-    const ids = this.collectAllConnectionTargetIds(workspaces)
+    if (!this.host.api.ssisStudio?.listConnections || this.host.isDisposed()) return
+    await this.loadConnections(this.collectAllConnectionTargetIds(workspaces), id =>
+      this.collectAllConnectionTargetIds(activeWorkspacesFromSnapshot(this.host.getSnapshot())).includes(id))
+  }
+
+  private async loadConnections(ids: readonly string[], stillOpen: (id: string) => boolean = () => true): Promise<void> {
     if (ids.length === 0) return
-    const seq = ++this.connectionsRefreshSeq
-    const results = await Promise.all(ids.map(async id => ({ id, res: await ssis.listConnections!(id) })))
-    if (this.host.isDisposed() || seq !== this.connectionsRefreshSeq) return
-    const nextMap: Record<string, readonly SsisConnectionManagerView[]> = {}
-    for (const { id, res } of results) {
-      if (res.ok) nextMap[id] = res.value
+    const seq = ++this.connectionsSeq
+    for (const id of ids) this.newestConnectionsLoad.set(id, seq)
+    this.connectionLoads += 1
+    this.host.patch({ connectionsLoading: true })
+    try {
+      const results = await Promise.all(ids.map(async id => ({ id, res: await this.host.api.ssisStudio!.listConnections!(id) })))
+      if (this.host.isDisposed()) return
+      const fetched: Record<string, readonly SsisConnectionManagerView[]> = {}
+      for (const { id, res } of results) {
+        if (!res.ok || this.newestConnectionsLoad.get(id) !== seq || !stillOpen(id)) continue
+        fetched[id] = res.value
+        for (const connection of res.value) this.changes.give(connection.packageId, connection.fileSha256)
+      }
+      this.host.patch({ connectionsByProject: { ...this.host.getSnapshot().connectionsByProject, ...fetched } })
+    } finally {
+      this.connectionLoads -= 1
+      for (const id of ids) if (this.newestConnectionsLoad.get(id) === seq) this.newestConnectionsLoad.delete(id)
+      if (!this.host.isDisposed()) this.host.patch({ connectionsLoading: this.connectionLoads > 0 })
     }
-    this.host.patch({ connectionsByProject: nextMap })
   }
 
   async discardDraftConnectionSecret(projectId: string, ownerId: string): Promise<void> {
@@ -294,7 +295,7 @@ export class SsisConnectionsAndPackagesController {
         value: pendingPassword
       }))
     }
-    const saved = unwrap(await ssis.saveConnection(input))
+    const saved = await this.changes.saveConnection(input, next => ssis.saveConnection!(next), () => this.closeConnectionEditor())
     if (!this.host.isDisposed()) {
       await this.refreshConnections(input.projectId)
       this.host.patch({ notice: `Saved connection manager "${saved.name}".` })
@@ -403,10 +404,11 @@ export class SsisConnectionsAndPackagesController {
         retainSameConnection: conn.retainSameConnection,
         connectionString: conn.sanitizedConnectionString,
         secretSlotOwnerId: conn.secretSlotOwnerId,
-        propertyExpressions: nextExpressions
+        propertyExpressions: nextExpressions,
+        ...(conn.fileSha256 ? { baseSha256: conn.fileSha256 } : {})
       })
     } catch (error) {
-      if (!this.host.isDisposed()) {
+      if (!this.host.isDisposed() && !(error instanceof SsisSaveDeclinedError)) {
         this.host.patch({ error: error instanceof Error ? error.message : 'Failed to save connection expression.' })
       }
     }
@@ -427,6 +429,7 @@ export class SsisConnectionsAndPackagesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     const loaded = unwrap(await ssis.loadPackageGraph(packageId))
+    this.changes.give(packageId, loaded.fileSha256)
     if (!this.host.isDisposed()) {
       this.host.indexPackageExecutablesMeta(packageId, loaded)
     }
@@ -436,7 +439,7 @@ export class SsisConnectionsAndPackagesController {
   async savePackageGraph(input: SsisSavePackageGraphInput): Promise<SsisSavePackageGraphResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
-    const saved = unwrap(await ssis.savePackageGraph(input))
+    const saved = await this.changes.save(input, next => ssis.savePackageGraph(next))
     if (!this.host.isDisposed()) {
       this.host.indexPackageExecutablesMeta(input.packageId, { executables: input.executables })
       this.host.markValidationStale(input.packageId)
@@ -453,13 +456,15 @@ export class SsisConnectionsAndPackagesController {
   async loadDataFlow(input: SsisLoadDataFlowInput): Promise<SsisDataFlowGraphDto> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.loadDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
-    return unwrap(await ssis.loadDataFlow(input))
+    const loaded = unwrap(await ssis.loadDataFlow(input))
+    this.changes.give(input.packageId, loaded.fileSha256)
+    return loaded
   }
 
   async saveDataFlow(input: SsisSaveDataFlowInput): Promise<SsisSaveDataFlowResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.saveDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
-    const saved = unwrap(await ssis.saveDataFlow(input))
+    const saved = await this.changes.save(input, next => ssis.saveDataFlow!(next))
     if (!this.host.isDisposed()) this.host.markValidationStale(input.packageId)
     return saved
   }
@@ -503,13 +508,15 @@ export class SsisConnectionsAndPackagesController {
   async getPackageVariables(projectId: string | undefined, packageId: string): Promise<SsisPackageVariablesSnapshot> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
-    return unwrap(await ssis.getPackageVariables({ ...(projectId ? { projectId } : {}), packageId }))
+    const loaded = unwrap(await ssis.getPackageVariables({ ...(projectId ? { projectId } : {}), packageId }))
+    this.changes.give(packageId, loaded.fileSha256)
+    return loaded
   }
 
   async savePackageVariables(input: SsisSavePackageVariablesInput): Promise<SsisPackageVariablesSnapshot> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
-    return unwrap(await ssis.savePackageVariables(input))
+    return this.changes.save(input, next => ssis.savePackageVariables(next))
   }
 
   async evaluateExpression(input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> {
@@ -551,7 +558,9 @@ export class SsisConnectionsAndPackagesController {
   async getPackageProperties(packageId: string): Promise<SsisPackagePropertiesSnapshot> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.getPackageProperties) throw new Error('SSIS Studio IPC is unavailable.')
-    return unwrap(await ssis.getPackageProperties(packageId))
+    const loaded = unwrap(await ssis.getPackageProperties(packageId))
+    this.changes.give(packageId, loaded.fileSha256)
+    return loaded
   }
 
   /**
@@ -566,7 +575,7 @@ export class SsisConnectionsAndPackagesController {
     if (open || this.host.dirtyMap.has(`pkg:${input.packageId}`)) {
       throw new Error(`${open?.name ?? 'This package'} is open in a designer. Edit its properties there and save the package with Ctrl+S.`)
     }
-    return unwrap(await ssis.savePackageProperties(input))
+    return this.changes.save(input, next => ssis.savePackageProperties!(next))
   }
 
   /** Asks open designers of a project's packages to reload after a cascade rewrote their files. */

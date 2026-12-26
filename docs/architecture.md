@@ -89,7 +89,8 @@ only when a summary line stops being true.
     for the routes first (`usesNetworkRoutes`, `NetworkProxy.ensure`).
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
-    replies; Script writes `<password>`.
+    replies; Script writes `<password>`. A lost connection clears the slot and the fields: a dialog that resumes on the
+    new connection keeps the rest of its draft and asks for the password again.
   - **Local Query Execution History** ([query-history.md](query-history.md)). Main owns a dedicated 32-byte key in
     `query-history-key.json` (`src/main/query-history-key.ts`, atomic, `0600`, reusing `SecretCipher`'s fail-closed
     availability checks without sharing `search-index-key.ts`'s quarantine/reset lifecycle, and honoring
@@ -224,27 +225,33 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
   noninteractive pass on demand for Explorer targets with resume intent while keeping the no-auto-rerun-after-restart
   invariant. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
-  intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without
+  intent attach on the automatic pass, never custom-document sampling; a pass the user asked for (Reconnect, Reconnect All,
+  Connect Folder) also attaches the custom documents bound to that exact target. Document tasks pause admission and defer adoption/attachment without
   spending eligibility. Manual Connect preempts unaccepted work (others resume after) and supersedes its target even if
   it fails; accepted targets finish attachment unless cancelled. Every capture/checkpoint includes the target workspace
   (target-only sessions too) and revalidates it after async writes before final close/reload; main's
   `ConnectionSessionCheckpoint` checks the authentication pins' revision around the write and final close, credential
   settlement drains before approval, and no admission races an approved close. A renderer-only checkpoint comparison
   cannot prove that main's saved credential revision stayed current.
-- **Disconnect** lives in `services/disconnect.ts` behind `DisconnectHost` (`disconnect-workbench.ts` adapts services and
-  owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts). Save and
-  transaction choices finish before cancellation, session completion or teardown; revisions, associations, management
-  blockers and generations are revalidated at mutation boundaries. A failed save, cancel, commit or disconnect closes no
-  tab, and completed session changes are reported, not called undone. Close Query Tabs closes only after successful
-  teardown, through normal close events; Keep Tabs keeps output and immutable `QueryState.provenance`. Custom providers
-  bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget` identity, reject replies from replaced
-  handles, and keep drafts with dependent operations disabled. A failed native disconnect restores the prior resume
-  preference. New work needs a connected lifecycle; a disconnecting handle may be inspected for transaction teardown, and
-  cached database lists stay for rollback without new metadata reads.
+- **Disconnect** lives in `services/disconnect.ts` behind `DisconnectHost` (`disconnect-workbench.ts` adapts services
+  and owns no connection state; App mounts one prompt service and coordinator for Explorer, palette and popouts).
+  Several targets (`disconnectMany`) are one review: every question is asked once for all of them, and none disconnects
+  before the last answer. Save and transaction choices finish before cancellation, session completion or teardown;
+  revisions, associations, management blockers and generations are revalidated until the last answer. From then on only
+  a new execution, a blocker or a changed connection stops it, since a session that ended cannot come back; a query
+  edited since keeps its server's tabs open instead of closing them (what its own canceled run leaves in it, a database
+  or a session notice, is no edit). Connects still running (a target's own, Connect Folder's) are canceled inside the
+  document task, before the first teardown: one that has answered is adopted as soon as the task ends. A failed save,
+  cancel, commit or disconnect closes no tab, and completed session changes are reported, not called undone. Close Query
+  Tabs closes only after successful teardown, through normal close events; Keep Tabs keeps output and immutable
+  `QueryState.provenance`. Custom providers bind through `CustomDocumentTargets`, accept only explicit `canFollowTarget`
+  identity, reject replies from replaced handles, and keep drafts with dependent operations disabled. A failed native
+  disconnect restores the prior resume preference. New work needs a connected lifecycle; a disconnecting handle may be
+  inspected for transaction teardown, and cached database lists stay for rollback without new metadata reads.
 
 ## Query editor and language services
 
-- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are cancelled before their text models are released.
+- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are canceled before their text models are released. A diff shows the layout its switch names at any width (`useInlineViewWhenSpaceIsLimited: false`), follows its host's height (`observeResize` with a `layout` given the host's size; `automaticLayout` only in a document that stays in the main window, since its observer never fires in a popout), and hides the overview's slider while everything fits (`markWhenItFits`); `tests/diff-editor-lint.test.ts` holds every diff editor to this.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
@@ -432,7 +439,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 - **Rows stay in the backend** (never on disk) under the result budget. Main forwards DATA pages undecoded as exact-size
   ArrayBuffers (`toExactArrayBuffer`); only the results worker decodes them (`decodePage`). Results-port messages from
-  the renderer are validated with `portRequestSchema`, ownership and the current generation. Peek's Top rows are no
+  the renderer are validated with `portRequestSchema`, ownership and the current generation. Peek's Preview Rows are no
   exception: Select Top Rows' script with N = 10 through `query.execute`, in Peek's own session and results entry
   (`PeekService`), released when its card or tab closes, moves on or refreshes, and on backend loss.
 - **A windowed BigQuery result keeps its rows in BigQuery** (docs/bigquery.md, Residence): its set holds no pages, only a
@@ -590,6 +597,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - A transposed grid copies and saves as drawn, storing nothing: the request says `transposed` (and the header column),
     parts stay in result coordinates (`transposedCopyPlan`), and `ResultTextWriter`'s column-major mode writes a line per
     column for the rows drawn, counting the rest in `capped` (docs/ipc.md, Copy and Save Results As).
+  - A grid sizes its columns once, from the first rows it can read (a stopped view's are gone, so the next result's). Only a live list's grow
+    after that, for wider values, and never shrink (`growColumns`). A list whose later rows are longer declares its longest texts
+    (`widest`, by column, for `LiveGridPane` and `LocalGrid`), and a catalog list read again under one kept state is a `GrownGrid` (`grid/LocalGrid.tsx`),
+    which a filter, in memory or by reading again (`part`), never widens or narrows.
+    A column of long names before the one that matters declares the most its first width takes, which growing keeps to (`startMost`),
+    and the room it leaves that one in a narrower grid.
   - Live tables show through `LiveGrid` (`src/renderer/src/live/`), which swaps each revision into its `GridView`; the
     row tone column (catalogue `role: 'tone'`, last) is hidden and left out of Copy and Save (`ResultJobs`).
   - **Local tables** show through `LocalGrid` (`grid/LocalGrid.tsx`): a small read-only table the renderer already holds (a
@@ -773,7 +786,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   only changed grids, highlights unbind), and `addSet` releases a derived result whose source has gone. A comparison
   outlives a closed input; a Pivot does not outlive its Table. Closing never changes the run's status, summary or row
   total (the query's own rows); closing the last entry sets `TabResults.emptied`, which keeps the Results view
-  (`hasResultsView`, `OutputPane.tsx`). `hasResults` (`ResultsService.context`) holds while the run keeps a set or a
+  (`hasResultsView`, `output-view.ts`). A re-run holds the views its tab showed (`TabResults.heldViews`) until it ends, so
+  the toolbar never unmounts at Execute, and its grids start at the widths and row count `drop` kept (`keepWidths`).
+  Focus on a tool that the wait disables moves to More results tools at once (`useDisabledFocus`); when the run ends
+  without a set, focus in the held tab or toolbar moves to the selected output tab (`useFocusLost`).
+  `hasResults` (`ResultsService.context`) holds while the run keeps a set or a
   captured plan (Close Results stays); `hasResultSets` (`ResultsService.resultSets`) only while a grid shows a set (rows, a Pivot, a
   plan set or a comparison), and gates Find, Find Next/Previous and Save Results As.
 - **Entry keys.** A result is an entry of its run, named everywhere by the opaque `EntryKey` `ResultsService` mints (the
@@ -1150,14 +1167,26 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     shares, NT device paths, ADS, Windows reserved device names, and `.git`. External sibling `.dtproj` paths require explicit
     user authorization and open Untrusted. `.ispac` unpacking enforces per-entry Zip-Slip containment, allowlisted extensions,
     `.git` refusal, and a 256 MiB streaming uncompressed cap.
+  - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
+    editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
+    file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
+    behind Varia's own writes through. In the renderer every such save goes through `saveUnlessChanged`; a new editor of a
+    package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on `onDidReloadPackage`. An
+    Overwrite answer covers only the versions editors held when it was given, so every load reports its version to
+    `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only through `savePackageXml`
+    (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer opens them through
+    `nativeEditor`, so their answers count for the package's other editors too. The check on focus leaves out a package
+    whose save (or native editor) is still running and comes back to it when that ends.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
-    `profilePathsRefused(smokeProfile)`. Newly opened workspaces default to Restricted Mode, blocking script builds, Test
-    Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms editors. `SsisProjectVault`
-    (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses `SecretCipher` (async `safeStorage`,
-    honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an authenticated SHA-256 `sealCheck` (`timingSafeEqual`)
-    inside the ciphertext; decrypted `Project.params` / connection secrets never reach the renderer (write-only
-    `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse` wire-frame zeroing).
+    `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the
+    folder it named, so no renderer call or stray click trusts one alone. Newly opened workspaces default to Restricted
+    Mode, blocking script builds, Test Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms
+    editors. `SsisProjectVault` (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses
+    `SecretCipher` (async `safeStorage`, honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an
+    authenticated SHA-256 `sealCheck` (`timingSafeEqual`) inside the ciphertext; decrypted `Project.params` / connection
+    secrets never reach the renderer (write-only `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse`
+    wire-frame zeroing).
   - **SQL Folder Trust (`sql-format-trust.json`).** Kept explicitly separate from `SsisWorkspaceTrustStore`:
     `SqlFormatTrustStore` (`src/main/sql-format-trust.ts`) and `varia-format-config.ts` default every folder to untrusted
     (ignoring `.varia-format.json` only, never restricting user profiles or Rewrite rules). Main resolves script paths
@@ -1260,10 +1289,13 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     closed on un-decrypted `<EncryptedData>`), emitting a dynamic `[DtsPipelineComponent]` subclass via `TypeBuilder` that
     resolves columns through `BufferManager.FindColumnByLineageID`. Pause/Resume/Step/Detach waits on
     `WaitHandle.WaitAny([resumeOrStep, detach, cancelToken])` so Stop or close never deadlocks. `execution.viewerBatch`
-    events chunk under `192 KiB` serialized bytes with dual-side `sensitive: true` wire zeroing (`RequestContext`/
+    events chunk under `192 KiB` serialized bytes and `MaxBatchRows` rows (main rejects a larger batch; the rows of a rejected
+    or dropped one are counted into `viewerOmitted` and named under the grid) with dual-side `sensitive: true` wire zeroing (`RequestContext`/
     `ProtocolHost.SendEvent` and Main's `SsisHostConnection.sensitiveEventIds`), capped at 512 columns / 50,000 rows /
     32 MiB, exported through dedicated Main IPC (`varia:ssis-studio-viewer-export` using `src/shared/results/text-writer.ts`),
     and scrubbed on close, run start, solution close, and `resetRendererState`.
+    A viewer that a failure or Stop cuts short ends with a `released` status and its final counts, never `detached`, which is only the
+    user's Detach; main compares those counts with the rows it delivered, and does so once more for every viewer as a run ends.
   - **Solution Search, Multi-Server Env Matrix & Offline Linter / On-Demand Validate.** `SsisSolutionSearchEngine` maintains
     a bounded cached per-session snapshot invalidated on mutations, enforces `RegexOptions.NonBacktracking` + `250 ms`
     timeouts, excludes all sensitive parameters, variables, encrypted properties, and secret connection-string keys, and
@@ -1324,6 +1356,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 
 ## UI structure
 
+- **Workspace of a button.** A component's commands are judged in the workspace it belongs to (`WorkspaceScope`), not in the
+  active window's: `useCommandEnabled` and the other hooks of `useCommand.ts` do so, and a component that calls
+  `commands.isEnabled` or `isToggled` itself while it draws passes `scoped(args, useWorkspaceScope())`
+  (`tests/window-workspace-scope.test.ts`).
 - **Provider gating.** Commands, submenus, Explorer kinds, object actions, live sources, settings pages and Script As
   kinds have `providers`, SQL Server only when absent. Commands (object and server actions' commands take their spec's)
   are gated at run time, and submenus in Object Explorer's menu: `CommandService.isEnabled` checks a command against `activeDocumentProvider`, or
@@ -1345,14 +1381,15 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   own editor); an added rule outranks Monaco's defaults, so its clause steps aside for each Monaco widget that takes Escape
   (`monacoEscapeContextKeys`, pinned by `tests/monaco-keybindings.test.ts`). User shortcuts reach the
   renderer only through `ShortcutsService` (`src/renderer/src/core/ShortcutsService.ts`), which hands `effectiveRules`
-  to `KeybindingService.setRules` and the file's gestures to `GestureService.setModifiers`; the Shortcuts page records
+  to `KeybindingService.setRules` and the file's gestures to `GestureService.setModifiers`. A new default whose key an older command already had in the same
+  places goes in `olderDefaults` (`effective.ts`), so a shortcut the user saved on that key before still works. The Shortcuts page records
   keys only through `KeybindingService.capture`. Peek's Ctrl state, and the column profile's (`ProfilePeekService`), comes from
   `KeybindingService`'s `keyDown`, `keyUp` and `blur` hooks (`PeekService.keyDown`), never a listener of its own; its cursor is CSS (`data-peek-armed`). Monaco's defaults (the modules `start.tsx` imports, all platforms) are
   generated into `src/shared/commands/monaco-keys.generated.ts` by `tests/fixtures/monaco-runtime.ts`.
 - **Output ownership.** Each SQL query's `DocumentPanel` puts its Query Bar and `QuerySplit` around the
   editor, including the two dialect editors in Cross-Engine. The query modifier and output slot clip overflow.
   The split excludes the sash from the percentage base. At least 485 px are needed for Right. Reserve one
-  toolbar row, two below 400 px. An inactive tab reserves exactly the same bar, sash and shown output space
+  toolbar row, two below 400 px, where the run's status is in the first while the results tools have the second. An inactive tab reserves exactly the same bar, sash and shown output space
   for the first editor measure. Only the visible tab mounts viewers, and a tab shown again mounts its output
   in a task after the editor's (`useDeferredValue` in `QuerySplit`): closing or switching a tab must not do
   both in one. Code that needs the output's elements right after an activation waits for them, as
@@ -1363,11 +1400,14 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     navigation can activate a document and raise its owner. Execution and passive restore cannot. A restored
     job stays passive through completion. Job History identifies a requested attachment by project, job
     and tab, then follows the matching execution ID. Closing a query disposes its slot.
-  - The slot keeps explicit choices across runs for result layout, white space, text sort mode, Row size,
+  - The slot keeps explicit choices across runs for result layout, white space, text sort mode, Row Size,
     Column Profile, Selected Columns Only, Cell Preview and both panel widths. Untouched choices follow
     Options. Resetting a panel width removes that override. Dock sides stay shared. It also keeps the height given to the
     open Messages strip (`stripHeight`), which has no default in Options. Clamp it only when drawing (`stripRoom`), so a
-    short pane never replaces the choice, and never let it change when the strip opens or closes. Resolve layout by query
+    short pane never replaces the choice, and never let it change when the strip opens or closes. While a narrow pane folds
+    its side panels into buttons (`FoldedPanels`), the slot also holds which one is open over the grid (`folded`). Pressed
+    buttons, menu checks and context keys for a side panel read `panelShown` or `usePanelShown`, never the setting alone: a
+    folded panel that is on but not open is not shown. Resolve layout by query
     for navigation, Summary and Pivot follow. A text sort mode change re-sorts only affected in-memory
     grids. Never reissue a billed windowed BigQuery sort in response to a mode change.
   - An ordinary run reveals on start and finish, subject to Close Results. An estimate reveals only at
@@ -1385,7 +1425,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   hidden elsewhere, where it still serves role keys. macOS context menus (`src/main/context-menu.ts`) open only in the
   focused window or within 1 s of input there, and send back a token and an id. Menu targets
   (`src/renderer/src/menus/targets.ts`, `useMenuTarget`) never cross IPC. `MenuService` is the only `contextmenu`
-  listener, and only `.menu-layer` reaches z-index 30000. A closed shortcut popover leaves its visible invoker as menu
+  listener, and only `.menu-layer` reaches z-index 30000. The wheel outside an open menu closes it, and so does a scroll that
+  moves what a context menu was opened on; a list that scrolls itself elsewhere leaves it open. A closed shortcut popover leaves its visible invoker as menu
   anchor and focus destination; deferred Connect focus yields to newer input recorded by `WindowRegistry` (popouts too). Pinned server shortcuts use the
   same canonical connection target as ordinary rows.
 - **Settings** live only in `src/shared/settings/` (pages in `pages.ts`, definitions per area aggregated by `catalog.ts`;
@@ -1416,8 +1457,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `FactGrid` (click-to-copy via `window.varia.writeClipboardText` with polite status announcements) and proportion meters
   through `RatioBar`, upholding the zero scroll-within-a-scroll invariant: flow panes scroll as one page with
   natural-height `LocalGrid` tables (`maxRows={Infinity}`), while fill panes host one edge-to-edge scrolling grid or
-  Monaco editor. Editable property sheets keep `FieldHintStrip` in a zero-height overlay dock cleared via
-  `<FieldHints resetKey={...}>` on tab or section switch.
+  Monaco editor. Editable property sheets keep `FieldHintStrip` in a fixed-height place of its own between
+  the content and the Script drawer, so a description never moves or covers a field; `<FieldHints resetKey={...}>` clears
+  it on tab or section switch.
 - **Getting Started** uses `src/shared/help/catalog.ts` and lazy JSX guide modules with matching stable IDs; references
   resolve through the live command, setting, effective shortcut and gesture catalogues. Lesson focus is explicit, so Help
   focus does not erase editor or results bindings. The singleton custom document has no text model, SQL session,
@@ -1447,19 +1489,32 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Tier 1 (Transient outcomes, one-shot errors & warnings):** Route through `NotificationService` (`src/renderer/src/core/notifications.ts`)
     into the floating `<Toasts />` overlay (`src/renderer/src/kit/Toasts.tsx`), styled with crisp 1 px semantic borders
     and mild soft outer glow (never thick left-edge accent stripes or `backdrop-filter: blur()`). Toasts are
-    key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `priority` and `autoHide`; no actions, whose callbacks may
-    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, show a stack header with the count and Clear all once more than one is
+    key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `whole`, `priority` and `autoHide`; no actions, whose callbacks may
+    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, cut a long sentence on the card but keep it for the tooltip and Copy details (`notificationLimits`), or show it whole on a scrolling card (`whole`, a script's warnings), show a stack header with the count and Clear all once more than one is
     open (Clear All Notifications in the palette does the same), support `priority: 'high'` preemption and explicit
-    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
+    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; pressed, the stack stays put until the click; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+    A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.
+    SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
+  - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
+    its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
+  - A dialog asks about unsaved changes in its footer (`DialogFooter`'s `confirm`), never in a banner above the form. Discard comes
+    first, as a danger button, and Keep Editing last, filled and focused. Focus returns to where it was when the question is
+    dismissed.
   - **Tier 2 (Persistent active states):** Surface as a compact semantic chip inside an already-mounted fixed-height bar
     (persistent fixed-slot `AppStatusBar`, `RunBar`, or `EditorStatus`) paired with `StateChipPopover`
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
-    presses, modals, menus, and `CloseWatcher`.
+    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A popover whose trigger is in a
+    query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
+    press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
+    popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
+    document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
+    Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and
+    offers Refresh for every failure but a missing catalog.
   - **A question one document must answer before its work goes on** (a query's safety confirmation, Run Mode prompt or
     BigQuery cost prompt: `QueryPrompts` in `query-prompts.tsx`): draw it in that document, absolutely over its editor and
     output (`SubDialog` `inline` or `MultiExecuteDialogModal` `inline`, `.document-prompt-layer` in `.query-split-host`),
@@ -1477,6 +1532,34 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     go into its window's one live region (`promptStatusOf`); popovers
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
+  - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
+    and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query
+    Bar's buttons. Such a press sends no `mousedown` and moves no focus by itself, so what closes at an outside press listens
+    for `pointerdown`; what closes or commits on blur (the quick input, a menu, a text box) is blurred for it, and focus goes
+    back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
+    (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
+    Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
+    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
+    appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
+    BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
+    hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow
+    keys follow the order drawn. A label that does not fit beside the chip wraps out of sight, so it is whole or gone, and
+    no rule may shrink the room below the chip: a BigQuery estimate gives way first, and where the chip comes after the
+    buttons so does the estimate. The room is a container of its own, so a width rule for what is in it names the
+    container it means (`query-bar`, `query-scope`). Wherever the scope label may be hidden, a ring on Execute
+    (`data-selection`) says that only the selection runs, and every group's bar reads its own editor's selection
+    (`EditorSelectionService`), not the active one's. In a status bar the transaction chip appears on the side of the
+    facts that has room; its popover's actions hold their place while one runs and after it fails, and an action that
+    ends with the session gone gives focus to the query. Select All never reaches Chromium's page-wide command, which
+    highlights the window's labels (`KeybindingService.claimSelectAll` takes its key before a dialog or a query's prompt
+    can stop it, except from the surfaces `handlesSelectAll` names, which have a handler for it): from a bar, or with
+    nothing focused, it takes the active query (`focusOnChrome`), from a pane of read-only text (`readOnlyText`: release
+    notes, a message) that text, and from any other pane that has none of its own, nothing. A refused run moves the
+    caret to the statement it refused only while the user is still with that query (`QueryService.followUser`, asked as
+    the run starts): in it, or idle since, wherever Execute left the focus. Until a run is sent, while it is checked or
+    waits at a question, it shows no running color or time (`useUnsentRunWaiting`, from `RunningQuery.gated`); one
+    update ends the gate and starts its time. What gives focus back after a wait (a commit) does so only in the window
+    the user is in, or as they return to it, and raises none.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

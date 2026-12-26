@@ -57,6 +57,10 @@ describe('a Search Objects result\'s context menu', () => {
     expect(menu(procedure, { subtype: 'clr' })).not.toContain('Modify')
     // A login has no schema, so Copy offers its name and bracketed name only; it never offers Rename or Delete here.
     expect(menu(login)).toEqual(['Reveal in Object Explorer', '---', 'Script Login as >', '  CREATE To >', '  DROP To >', '  DROP And CREATE To >', 'Compare With…', '---', 'Copy >', '  Name', '  ---', '  Bracketed Name'])
+    // A job is compared with Compare Job…, so its result offers no Compare With… that would only be greyed.
+    const job = menu({ kind: 'agentJob', name: 'Nightly' })
+    expect(job).toContain('  CREATE To >')
+    expect(job.filter(line => line.startsWith('Compare'))).toEqual([])
   })
 
   it('offers a BigQuery result Script As and its backtick-quoted full name, not a bracketed one', async () => {

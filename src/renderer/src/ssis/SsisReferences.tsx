@@ -3,12 +3,14 @@ import { displayText } from '../../../shared/explorer/refs.ts'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import type { SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { LocalGrid } from '../grid/LocalGrid'
+import { GrownGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import InlineError from '../kit/InlineError'
+import SearchField from '../kit/SearchField'
 import type { LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount } from '../results/status'
+import { CatalogQuestion, freshEnterOnly, usePanelFocus } from './CatalogPanel'
 import { alreadyReferenced, bindingName, environmentKey, lostByRemoving, referenceName, referenceTree, sameChoice, suppliedBy, suppliedByReference, unsupplied, type ReferenceChoice } from './references'
 import { idleReferences } from './SsisPropertiesService'
 
@@ -75,20 +77,21 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     can: action => latest.current.canEdit && (action === 'addReference' || latest.current.selected !== undefined),
     run: action => { if (action === 'addReference') service.openAddReference(documentId); else if (action === 'removeReference') service.askRemoveReference(documentId) }
   }), [service, documentId])
-  // Closing the Add panel or the Remove question unmounts what had focus: it goes back to the toolbar, and to Add reference once
-  // a write that disabled it has ended, so the keyboard never lands on the page's body.
-  const barRef = useRef<HTMLDivElement>(null), addRef = useRef<HTMLButtonElement>(null)
+  // Closing the Add panel or the Remove question unmounts what had focus: it goes back to the button that
+  // opened it, or to the toolbar and then Add reference once a write that disabled them has ended, so the keyboard never lands on the page's body.
+  const barRef = useRef<HTMLDivElement>(null), addRef = useRef<HTMLButtonElement>(null), removeRef = useRef<HTMLButtonElement>(null)
   // The Remove question shows only while its reference is in the model (a refresh may drop it).
   const open = editor.adding || model.references.some(reference => reference.id === editor.removing)
-  const wasOpen = useRef(open)
+  const wasOpen = useRef(open), wasRemoving = useRef(false)
   useEffect(() => {
     const doc = barRef.current?.ownerDocument ?? addRef.current?.ownerDocument ?? window.document
     const active = doc.activeElement
     const lost = !active || active === doc.body || !active.isConnected
-    if (wasOpen.current && !open && lost) (canEdit ? addRef.current : barRef.current)?.focus()
+    if (wasOpen.current && !open && lost) (!canEdit ? barRef.current : wasRemoving.current && removeRef.current && !removeRef.current.disabled ? removeRef.current : addRef.current)?.focus()
     else if (canEdit && active === barRef.current) addRef.current?.focus()
     wasOpen.current = open
-  }, [open, canEdit])
+    wasRemoving.current = editor.removing !== undefined
+  }, [open, canEdit, editor.removing])
   return <div className="ssis-references">
     {editor.writing && <div className="ssis-notice" role="status"><Icon name="loading" spin /><span className="ssis-notice-text">{editor.writing.text}…</span></div>}
     {editor.notice?.tone === 'success' && <div className="ssis-notice" role="status"><Icon name="check" /><span className="ssis-notice-text">{editor.notice.text}</span>
@@ -101,16 +104,16 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
         : missing.length ? <span className="ssis-references-missing">{referencesText.unsupplied(missing.length)} {missing.map(binding => <code key={bindingName(binding)} className="ssis-chip warning" title={bindingName(binding)}>{displayText(binding.variable)}</code>)}</span>
         : <span>{referencesText.allSupplied}</span>}
     </p>}
-    <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef}>
+    <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
       <button type="button" ref={addRef} disabled={!canEdit} onClick={() => service.openAddReference(documentId)}><Icon name="add" />{referencesText.add}</button>
-      <button type="button" disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
+      <button type="button" ref={removeRef} className="danger" disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
     {editor.adding && <AddPanel documentId={documentId} model={model} />}
     {editor.removing !== undefined && <RemoveQuestion documentId={documentId} model={model} referenceId={editor.removing} />}
     {model.references.length === 0 ? <p className="ssis-properties-note">{referencesText.empty}</p>
       : <div className="ssis-properties-grid">
-        <LocalGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
+        <GrownGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
           onActiveRow={row => service.selectReference(documentId, row === undefined ? undefined : model.references[row]?.id)} />
       </div>}
   </div>
@@ -124,7 +127,7 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
   const groups = useMemo(() => referenceTree(model, editor.filter), [model, editor.filter])
   const items = groups.flatMap(group => group.items.filter(item => !item.taken))
   const filterRef = useRef<HTMLInputElement>(null)
-  useEffect(() => { filterRef.current?.focus(); filterRef.current?.closest('.ssis-references')?.scrollIntoView?.({ block: 'nearest' }) }, [])
+  const panelRef = usePanelFocus(documentId, editor.opened)
   const choice = editor.choice
   // Ids by position: names may hold any character, and two folder/environment pairs can spell the same text.
   const ids = useMemo(() => new Map(groups.flatMap((group, at) => group.items.map((item, index) => [choiceKey(item.choice), `${documentId}-ref-${at}-${index}`] as const))), [groups, documentId])
@@ -142,19 +145,18 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
   const keys = (event: KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); move(event.key === 'ArrowDown' ? 1 : -1) }
     else if (event.key === 'Enter' && choice && !taken) { event.preventDefault(); void service.confirmAddReference(documentId) }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) }
   }
   const supplied = choice ? suppliedBy(model, choice.folder, choice.environment) : []
   const covers = choice ? unsupplied(model, model.references).filter(binding => supplied.includes(binding)) : []
   const listId = `${documentId}-ref-list`
-  return <div className="ssis-references-panel" role="group" aria-label="Add reference" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
+  return <div ref={element => { panelRef.current = element }} className="ssis-references-panel" data-catalog-panel role="group" aria-label="Add reference" {...freshEnterOnly} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
     <h3>Add reference</h3>
     <div className="ssis-references-field">
       <label htmlFor={`${documentId}-ref-filter`}>Environment</label>
       <div className="ssis-references-picker">
-        <input ref={filterRef} id={`${documentId}-ref-filter`} type="search" placeholder="Filter environments" value={editor.filter} role="combobox" aria-expanded="true" aria-controls={listId}
+        <SearchField inputRef={filterRef} id={`${documentId}-ref-filter`} label="Environment" placeholder="Filter environments" value={editor.filter} role="combobox" aria-expanded="true" aria-controls={listId}
           aria-activedescendant={choice ? optionId(choice) : undefined} aria-autocomplete="list" autoComplete="off" spellCheck={false}
-          onChange={event => service.setReferenceFilter(documentId, event.target.value.slice(0, 256))} onKeyDown={keys} />
+          onChange={text => service.setReferenceFilter(documentId, text.slice(0, 256))} onKeyDown={keys} />
         <div id={listId} role="listbox" aria-label="Environments" className="ssis-references-options">
           {groups.length === 0 && <div className="ssis-references-empty">{referencesText.noMatch}</div>}
           {groups.map(group => group.items.length === 0
@@ -186,8 +188,8 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
         {choice && model.truncated && <div className="ssis-properties-note">{referencesText.partial}</div>}</div>
     </div>
     <div className="ssis-references-actions">
-      <button type="button" onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
       <button type="button" className="primary" disabled={!choice || taken || !service.canEditReferences(documentId)} onClick={() => void service.confirmAddReference(documentId)}>Add reference</button>
+      <button type="button" onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
     </div>
   </div>
 }
@@ -195,22 +197,16 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
 /** Remove's question, in the section: what the removal leaves unsupplied. The safe answer has focus, so a stray Enter removes nothing. */
 function RemoveQuestion({ documentId, model, referenceId }: { readonly documentId: string; readonly model: SsisProjectModel; readonly referenceId: number }) {
   const { ssisProperties: service } = useWorkbench()
+  const { documents } = useServiceSnapshot(service)
   const reference = model.references.find(item => item.id === referenceId)
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => { cancelRef.current?.focus() }, [referenceId])
   if (!reference) return null
   const lost = lostByRemoving(model, referenceId)
-  const textId = `${documentId}-ref-remove`
-  return <div className="ssis-confirm ssis-references-remove" role="alertdialog" aria-label="Remove reference" aria-describedby={textId}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
-    <div id={textId}>
-      <p><strong>{referencesText.removeQuestion(displayText(referenceName(reference)))}</strong></p>
-      {lost.length ? <><p>{referencesText.removeLoses(lost.length)}</p><ul>{lost.map(binding => <li key={bindingName(binding)}><bdi>{displayText(bindingName(binding))}</bdi> (variable <code>{displayText(binding.variable)}</code>)</li>)}</ul><p>{referencesText.removeKeeps}</p></>
-        : <p>{referencesText.removeSafe}</p>}
-      {model.truncated && <p>{referencesText.partial}</p>}
-      <p>{referencesText.jobSteps}</p>
-    </div>
-    <button type="button" ref={cancelRef} onClick={() => service.closeReferencePanels(documentId)}>Cancel</button>
-    <button type="button" className="danger" disabled={!service.canEditReferences(documentId)} onClick={() => void service.confirmRemoveReference(documentId)}>Remove reference</button>
-  </div>
+  return <CatalogQuestion documentId={documentId} label="Remove reference" opened={documents[documentId]?.references.opened} onClose={() => service.closeReferencePanels(documentId)}
+    onSubmit={() => void service.confirmRemoveReference(documentId)} submitLabel="Remove reference" submitDisabled={!service.canEditReferences(documentId)}>
+    <p><strong>{referencesText.removeQuestion(displayText(referenceName(reference)))}</strong></p>
+    {lost.length ? <><p>{referencesText.removeLoses(lost.length)}</p><ul>{lost.map(binding => <li key={bindingName(binding)}><bdi>{displayText(bindingName(binding))}</bdi> (variable <code>{displayText(binding.variable)}</code>)</li>)}</ul><p>{referencesText.removeKeeps}</p></>
+      : <p>{referencesText.removeSafe}</p>}
+    {model.truncated && <p>{referencesText.partial}</p>}
+    <p>{referencesText.jobSteps}</p>
+  </CatalogQuestion>
 }

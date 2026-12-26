@@ -168,6 +168,7 @@ function didComponentChange(before: SsisDataFlowComponentDto, after: SsisDataFlo
   if (before === after) return false
   if (before.name !== after.name) return true
   if ((before.description ?? '') !== (after.description ?? '')) return true
+  if (before.inputDetails !== after.inputDetails || before.outputDetails !== after.outputDetails) return true
   const beforeProps = before.properties ?? []
   const afterProps = after.properties ?? []
   if (beforeProps.length !== afterProps.length) return true

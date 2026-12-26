@@ -148,6 +148,18 @@ internal static class BigQueryCopyChecks
             if (destDs == "slow_ds") lastSlowJobId = jobId;
             if (destTbl == "deadline_tbl") job11a = jobId;
             if (destTbl == "cancelled_tbl") job11b = jobId;
+            if (destTbl == "taken_tbl")
+            {
+                return new(200, new JsonObject
+                {
+                    ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = jobId, ["location"] = "US" },
+                    ["status"] = new JsonObject
+                    {
+                        ["state"] = "DONE",
+                        ["errorResult"] = new JsonObject { ["reason"] = "duplicate", ["message"] = "Already Exists: Table varia-emulator:analytics_us.taken_tbl" }
+                    }
+                }.ToJsonString());
+            }
             if (destDs == "denied_ds")
             {
                 return new(200, new JsonObject
@@ -280,6 +292,17 @@ internal static class BigQueryCopyChecks
             denied = true;
         }
         check(denied, "bigquery.copyToTable maps BigQuery accessDenied errors to clear PERMISSION_DENIED naming bigquery.tables.create and bigquery.tables.updateData");
+
+        // 5b. A table that is already there: the message names the dialog's choices, not the API's values
+        var taken = "";
+        try
+        {
+            await service.CopyToTableAsync(conn, null, "US", new(connInfo.Id, new("varia-emulator", "analytics_us", "taken_tbl"), "WRITE_EMPTY", JobId: "job_ok", Location: "US"), CancellationToken.None);
+        }
+        catch (RequestException ex) { taken = ex.Message; }
+        check(taken.Contains("already exists", StringComparison.Ordinal) && taken.Contains("Append rows to table", StringComparison.Ordinal)
+            && taken.Contains("Overwrite table", StringComparison.Ordinal) && !taken.Contains("WRITE_", StringComparison.Ordinal),
+            $"bigquery.copyToTable names the dialog's own choices when the destination table already exists [got {taken}]");
 
         // 6. Read-Only tab enforcement uses args.ReadOnly (not connection.Options.ReadOnly so unlocked tabs can save!)
         var roInfo = await service.ConnectAsync(new("bigquery", "varia-emulator", "gcloud", Location: "US", Credential: new("anonymous"), ReadOnly: true), CancellationToken.None);

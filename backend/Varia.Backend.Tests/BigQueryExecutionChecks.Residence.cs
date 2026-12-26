@@ -1634,6 +1634,8 @@ internal static partial class BigQueryExecutionChecks
             var set = result?.ResultSets.Single();
             check(held && cancel == "ok" && code == "ok" && result?.Status == "cancelled" && set is { Residence: "remote", Revision: 2 } && harness.Service.Results.Find(id)?.IsRemote == true,
                 $"Stop during a load leaves the result windowed: {held} {cancel} {code} {message} {result?.Status} {set?.Residence} {set?.Revision}");
+            check(result?.Messages is [.., { Kind: QueryMessages.Info, Text: "Loading into memory was canceled. The result stays windowed in BigQuery." }] && result.Messages.All(entry => entry.Kind != QueryMessages.Error),
+                $"Stop during a load is a note, never an error: {string.Join(" | ", result?.Messages.Select(entry => entry.Kind + " " + entry.Text) ?? [])}");
         }
     }
 
@@ -1745,7 +1747,7 @@ internal static partial class BigQueryExecutionChecks
         var (code, result, _, message) = await Run(harness, "results.remoteQuery", Load(id));
         harness.Jobs.DenyPages = false;
         var set = harness.Service.Results.Find(id);
-        check(code == "ok" && result is { Status: "failed", Error.Code: "PERMISSION_DENIED" } && !Says(result, "was cancelled") && set is { IsRemote: true },
+        check(code == "ok" && result is { Status: "failed", Error.Code: "PERMISSION_DENIED" } && !Says(result, "was canceled") && set is { IsRemote: true },
             $"a load BigQuery refuses part way fails with BigQuery's error and stays windowed: {code} {message} {result?.Status} {result?.Error?.Code} {set?.IsRemote}");
 
         // A load after the destination table expired says so, as a windowed read does, not to check the project.

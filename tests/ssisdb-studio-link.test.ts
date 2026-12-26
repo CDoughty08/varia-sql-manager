@@ -528,7 +528,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     expect(bridge.getSnapshot().prompt?.target).toEqual(targetB)
 
     // Now the stale first picker rejects: it must NOT clear prompt B!
-    rejectPicker(new Error('Cancelled'))
+    rejectPicker(new Error('Canceled'))
     await locatePromise
     expect(bridge.getSnapshot().prompt?.target).toEqual(targetB)
     bridge.dispose()
@@ -822,7 +822,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         if (change === 'generation') connection.generation++
         quickInput.accept(0)
         if (change === 'unchanged' || change === 'preview') {
-          expect(openCompare).toHaveBeenCalledWith('handle-1', 48210, 48213)
+          expect(openCompare).toHaveBeenCalledWith('handle-1', 48210, 48213, source.id)
           expect(focusActive).toHaveBeenCalledOnce()
         } else {
           expect(openCompare).not.toHaveBeenCalled()
@@ -837,6 +837,37 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
       }
     }
   )
+
+  it('compares two runs picked one after the other, or typed as a pair, for the tab that asked', async () => {
+    const commands = new CommandService()
+    const quickInput = new QuickInputService({ capture: () => undefined, restore: () => {} })
+    const connection = { id: 'handle-1', targetId: 'finance', generation: 1 }, openCompare = vi.fn()
+    const disposable = ssisContribution({
+      commands, quickInput,
+      documents: { getSnapshot: () => ({ activeId: 'runs-tab' }), focusActive: vi.fn() },
+      connections: { isLiveSqlServer: () => true, get: () => connection },
+      operations: {
+        get: (id?: string) => id === 'runs-tab' ? { id, connectionId: connection.id } : undefined, connected: () => true,
+        place: () => ({ kind: 'package', key: 'package-1' }), actionPlace: () => ({ kind: 'package', key: 'package-1' }), openCompare
+      },
+      ssisPlaces: { package: () => ({ model: { runs: [{ id: 48213, status: 4 }, { id: 48210, status: 7 }] } }) }
+    } as never)
+    try {
+      await commands.run('ssis.compareExecutions', { tabId: 'runs-tab' })
+      quickInput.accept(1)
+      expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['48213'])
+      quickInput.accept(0)
+      expect(openCompare.mock.calls).toEqual([['handle-1', 48210, 48213, 'runs-tab']])
+      await commands.run('ssis.compareExecutions', { tabId: 'runs-tab' })
+      quickInput.setValue('48209 48213', 'end')
+      quickInput.accept(0)
+      expect(openCompare.mock.calls.at(-1)).toEqual(['handle-1', 48209, 48213, 'runs-tab'])
+    } finally {
+      disposable.dispose()
+      quickInput.dispose()
+      commands.dispose()
+    }
+  })
 
   it('caps nodeMetrics at ssisPerfLimits.maxNodeMetrics (2,000) and records a truncation warning at the caps', () => {
     const tasks: SsisExecutionTask[] = Array.from({ length: 1000 }, (_, i) => ({

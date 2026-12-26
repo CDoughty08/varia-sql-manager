@@ -16,6 +16,7 @@ import {
   ssisValidatePackageSchema,
   type SsisDiagnosticItem
 } from '../src/shared/ssis-studio/diagnostics'
+import type { SsisPerfSnapshot } from '../src/shared/ssis-studio/perf'
 import { ssisHostMethodPolicies, ssisHostSensitiveMethods } from '../src/shared/ssis-host/methods'
 import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
 import ProblemsPanel from '../src/renderer/src/ssis-studio/ProblemsPanel'
@@ -418,6 +419,18 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
       onToggleProblems
     }))
 
+    // The worst count shows; the tooltip has them all.
+    const count = el.querySelector('[aria-label="Problems"] .ssis-sub-tab-count')!
+    expect([count.textContent, count.className, count.getAttribute('title')]).toEqual(['1', 'ssis-sub-tab-count is-err', '1 error, 1 warning, 1 info'])
+    expect(el.querySelector('[aria-label="Build & Execution Output"] .ssis-sub-tab-count')).toBeNull()
+    // Over the corner of an icon, a longer number would cover the label.
+    const many = mountUi(createElement(RunBar, {
+      status: 'idle', selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 100, warningCount: 0, problemErrorCount: 99,
+      onRunPackage: () => {}, onRunSelected: () => {}, onTogglePauseAtStart: () => {}, onStop: () => {}, onToggleOutput: () => {}, onToggleProblems
+    }))
+    const shown = (label: string) => { const badge = many.querySelector(`[aria-label="${label}"] .ssis-sub-tab-count`)!; return [badge.textContent, badge.getAttribute('title')] }
+    expect([shown('Problems'), shown('Build & Execution Output')]).toEqual([['99', '99 errors'], ['99+', '100 errors']])
+
     // Validate Package must NEVER auto-run on mount!
     expect(onValidate).not.toHaveBeenCalled()
 
@@ -431,6 +444,38 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     expect(problemsBtn).toBeTruthy()
     act(() => { problemsBtn?.click() })
     expect(onToggleProblems).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts the messages of a package that has only info ones on the Problems tab', () => {
+    const info = (code: string) => ({ code, severity: 'info', source: 'linter', message: 'A note.' }) as unknown as SsisDiagnosticItem
+    const noop = () => {}
+    const el = mountUi(createElement(ExecutionOutputDock, {
+      open: true, activeTab: 'output', status: 'idle', packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, linterDiagnostics: [info('SSIS001'), info('SSIS002')], validationDiagnostics: [info('SSIS003')], onClear: noop, onClose: noop
+    }))
+    const count = [...el.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.includes('Problems'))!.querySelector('.ssis-sub-tab-count')
+    expect(count?.textContent).toBe('3')
+    expect(count?.getAttribute('title')).toBe('3 info')
+  })
+
+  it('counts all the spans of a run in the tooltip of the Timeline tab, with only a dot over its icon while the run is live', () => {
+    const noop = () => {}
+    const timeline = (snapshot: Partial<SsisPerfSnapshot> | null, kept = 0) => {
+      const el = mountUi(createElement(ExecutionOutputDock, {
+        open: true, activeTab: 'output', status: 'running', packageName: 'Load', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: noop, onClose: noop,
+        perfSnapshot: snapshot && { nodeMetrics: [], dataFlowPaths: [], spansTruncated: false, totalSpanCount: kept, spans: Array.from({ length: kept }, () => ({})), ...snapshot } as unknown as SsisPerfSnapshot
+      }))
+      const tab = [...el.querySelectorAll('[role="tab"]')].find(item => item.textContent?.includes('Timeline'))!
+      return [tab.textContent, tab.getAttribute('title'), tab.querySelector('.ssis-corner-count > .live-dot') !== null]
+    }
+    expect(timeline(null)).toEqual(['Timeline', 'Timeline', false])
+    expect(timeline({ isLive: true })).toEqual(['Timeline', 'Timeline', true])
+    expect(timeline({ isLive: true }, 1)).toEqual(['Timeline', 'Timeline (1 span so far)', true])
+    expect(timeline({ isLive: false }, 2_000)).toEqual(['Timeline', 'Timeline (2,000 spans)', false])
+    // The snapshot keeps only the first spans of a long run.
+    expect(timeline({ isLive: true, spansTruncated: true, totalSpanCount: 41_494 }, 2_000)).toEqual(['Timeline', 'Timeline (41,494 spans so far)', true])
+    expect(timeline({ isLive: false, spansTruncated: true, totalSpanCount: 943_902 }, 2_000)).toEqual(['Timeline', 'Timeline (943,902 spans)', false])
+    // An imported run is cut off before its spans are counted.
+    expect(timeline({ isLive: false, spansTruncated: true }, 1_000)).toEqual(['Timeline', 'Timeline (more than 1,000 spans)', false])
   })
 
   it('renders unified ProblemsPanel inside ExecutionOutputDock with severity/source filters and click-to-jump', () => {
@@ -476,13 +521,13 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     expect(onJump).toHaveBeenCalledWith(sampleValidate[0])
 
     // Filter by Linter source only -> hides validation error, keeps 2 linter rows.
-    const linterTab = [...el.querySelectorAll('[role="tab"]')].find(t => t.textContent?.includes('Linter (2)'))
+    const linterTab = [...el.querySelectorAll('[role="radio"]')].find(t => t.textContent?.includes('Linter (2)'))
     expect(linterTab).toBeTruthy()
     act(() => { (linterTab as HTMLButtonElement).click() })
     expect(el.querySelectorAll('[role="listitem"]').length).toBe(2)
 
     // Filter by Warnings severity -> keeps SSIS001 only.
-    const warningsTab = [...el.querySelectorAll('[role="tab"]')].find(t => t.textContent?.includes('Warnings (1)'))
+    const warningsTab = [...el.querySelectorAll('[role="radio"]')].find(t => t.textContent?.includes('Warnings (1)'))
     expect(warningsTab).toBeTruthy()
     act(() => { (warningsTab as HTMLButtonElement).click() })
     const filteredRows = [...el.querySelectorAll('[role="listitem"]')]

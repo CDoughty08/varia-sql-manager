@@ -109,7 +109,7 @@ internal sealed partial class ActionService
                 {
                     Add("cancelled", step);
                     var done = Done();
-                    failure = Error("CANCELLED", "The action was stopped at \"" + step.Title + "\"; SQL Server cancelled that statement."
+                    failure = Error("CANCELLED", "The action was stopped at \"" + step.Title + "\"; SQL Server canceled that statement."
                         + (done.Count == 0 ? "" : " Completed before Stop: " + string.Join(", ", done) + "."));
                 }
                 catch (StepRefusedException refusal)

@@ -1,26 +1,42 @@
-// The Details flyout (docs/activity-monitor.md, Session actions): a nonmodal panel beside the monitor for one session,
+// The Details flyout (docs/activity-monitor.md, Session actions): a nonmodal panel over the monitor's right side for one session,
 // showing the catalogue's sections (Identity and Now, the three texts, waits, transactions, tempdb, and locks on request),
-// with Refresh, Copy and Close. The monitor goes on sampling beside it; Escape or Close cancels a read still running.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+// with Refresh, Copy and Close. The monitor goes on sampling under it; Escape anywhere in the monitor (its page handles the key) or Close
+// cancels a read still running, and a focus that was in here goes back where it was, on the session's row.
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { DetailsSection } from '../../../shared/activity/catalog'
 import type { ActivityDetailsResult } from '../../../shared/activity/schema'
+import { isElement, returnFocusTo } from '../core/focus'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
+import { useFocusLost } from '../kit/focus-lost'
 import InlineError from '../kit/InlineError'
 import Skeleton from '../kit/Skeleton'
+import { formatClock } from '../kit/format'
 import { formatCount } from '../results/status'
 import type { DetailsPanel } from './ActivityMonitorService'
+import { planIcon } from './panes/PlanTools'
 import { detailsJob, detailsState, detailsText, detailsTextOf, locksTable, sectionTitle, sessionRows, textNote, transactionsTable, waitsTable } from './session-actions'
 
 export default function SessionDetails({ monitorId, details, planBusy = false }: { readonly monitorId: string; readonly details: DetailsPanel; readonly planBusy?: boolean }) {
   const { activity } = useWorkbench()
+  const why = activity.offlineReason(monitorId), whyLine = why ? `\n${why}` : ''
   const [copied, setCopied] = useState<boolean>()
-  const panel = useRef<HTMLElement>(null)
+  const from = useRef<HTMLElement | null>(null)
+  const panel = useFocusLost<HTMLElement>(() => {
+    // The pane it was opened from may show another table by now, with a grid of its own.
+    if (from.current?.isConnected) returnFocusTo(from.current, undefined, { raise: false })
+    else activity.focusView(monitorId)
+  })
   const { session, status, result, error } = details
   const titleId = `activity-${monitorId}-details-title`
   // Focus moves into the flyout when it opens on a session, so Escape and Tab work from there.
-  useEffect(() => { panel.current?.focus() }, [session.sessionId, session.loginTime])
+  useEffect(() => {
+    const node = panel.current, active = node?.ownerDocument.activeElement
+    // Mounted again by a tab switch, it finds the focus on the tab of another document: only the monitor's own is a way back.
+    if (isElement(active) && !node?.contains(active) && node?.closest('[data-activity-monitor]')?.contains(active)) from.current = active
+    node?.focus()
+  }, [session.sessionId, session.loginTime]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setCopied(undefined), [details.read])
   // A control that had focus may go as a read settles (Load locks becomes the locks table, Retry the sections): focus
   // stays in the flyout, so Escape and Tab still work from where the person was.
@@ -32,20 +48,14 @@ export default function SessionDetails({ monitorId, details, planBusy = false }:
     if (!active || active === owner.body) node.focus()
   }, [status, details.locks])
   const close = () => activity.closeDetails(monitorId)
-  const keyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    event.preventDefault()
-    event.stopPropagation()
-    close()
-  }
   const shown = result && detailsState(result)
   const copy = () => { if (result) void window.varia.writeClipboardText(detailsText(result, session.job)).then(answer => setCopied(answer.ok), () => setCopied(false)) }
-  return <aside ref={panel} className="activity-details" role="dialog" aria-modal="false" aria-labelledby={titleId} tabIndex={-1} onKeyDown={keyDown} data-activity-details={session.sessionId}>
+  return <aside ref={panel} className="activity-details" role="dialog" aria-modal="false" aria-labelledby={titleId} tabIndex={-1} data-activity-details={session.sessionId}>
     <div className="activity-details-head">
       <h2 id={titleId} className="activity-details-title">Session {session.sessionId}{session.login && <span className="activity-details-login"> · {session.login}</span>}</h2>
-      <button type="button" className="activity-tool icon-only" aria-label="View live plan" title="View Live Plan (sys.dm_exec_query_statistics_xml)" disabled={shown?.kind !== 'present' || planBusy} onClick={() => void activity.viewSessionPlan(monitorId, session, 'live')}><Icon name="execution-plan" /></button>
-      <button type="button" className="activity-tool icon-only" aria-label="View cached plan" title="View Cached Plan (sys.dm_exec_query_plan)" disabled={shown?.kind !== 'present' || planBusy} onClick={() => void activity.viewSessionPlan(monitorId, session, 'cached')}><Icon name="file-code" /></button>
-      <button type="button" className="activity-tool icon-only" aria-label="Refresh details" title="Read the session again" disabled={status === 'loading'} onClick={() => activity.refreshDetails(monitorId)}><Icon name="refresh" /></button>
+      <button type="button" className="activity-tool icon-only" aria-label="View live plan" title={`View Live Plan (sys.dm_exec_query_statistics_xml)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'live')}><Icon name={planIcon('viewLivePlan')} /></button>
+      <button type="button" className="activity-tool icon-only" aria-label="View cached plan" title={`View Cached Plan (sys.dm_exec_query_plan)${whyLine}`} disabled={shown?.kind !== 'present' || planBusy || !!why} onClick={() => void activity.viewSessionPlan(monitorId, session, 'cached')}><Icon name={planIcon('viewCachedPlan')} /></button>
+      <button type="button" className="activity-tool icon-only" aria-label="Refresh details" title={`Read the session again${whyLine}`} disabled={status === 'loading' || !!why} onClick={() => activity.refreshDetails(monitorId)}><Icon name="refresh" /></button>
       <button type="button" className="activity-tool icon-only" aria-label="Copy details" title="Copy every section as text" disabled={shown?.kind !== 'present'} onClick={copy}><Icon name="copy" /></button>
       <button type="button" className="activity-tool icon-only" aria-label="Close details" title="Close (Escape)" onClick={close}><Icon name="close" /></button>
     </div>
@@ -58,13 +68,14 @@ export default function SessionDetails({ monitorId, details, planBusy = false }:
       {result && shown?.kind === 'present' && <Sections monitorId={monitorId} details={details} result={result} />}
     </div>
     {result && <p className="activity-details-foot activity-note">
-      {status === 'loading' ? 'Reading again…' : `Read ${result.readAt ? `at ${new Date(result.readAt).toLocaleTimeString()} ` : ''}in ${formatCount(Math.round(result.elapsedMs))} ms`}
+      {status === 'loading' ? 'Reading again…' : `Read ${result.readAt ? `at ${formatClock(new Date(result.readAt))} ` : ''}in ${formatCount(Math.round(result.elapsedMs))} ms`}
     </p>}
   </aside>
 }
 
 function Sections({ monitorId, details, result }: { readonly monitorId: string; readonly details: DetailsPanel; readonly result: ActivityDetailsResult }) {
   const { activity, commands } = useWorkbench()
+  const offline = activity.offlineReason(monitorId)
   const problem = (section: DetailsSection) => result.sectionErrors?.find(item => item.section === section)
   const section = (id: DetailsSection, content: ReactNode, empty?: string) => {
     const failed = problem(id)
@@ -113,7 +124,7 @@ function Sections({ monitorId, details, result }: { readonly monitorId: string; 
       </>
       : <div className="activity-details-load">
         <p className="activity-note">Reading locks is costly on a busy server, so they load only when asked.</p>
-        <button type="button" disabled={details.locks === 'loading'} onClick={() => activity.loadLocks(monitorId)}>{details.locks === 'loading' ? 'Loading locks…' : 'Load locks'}</button>
+        <button type="button" disabled={details.locks === 'loading' || !!offline} title={offline} onClick={() => activity.loadLocks(monitorId)}>{details.locks === 'loading' ? 'Loading locks…' : 'Load locks'}</button>
       </div>)}
   </>
 }

@@ -5,12 +5,13 @@ import type { ObjectSearchHit } from '../src/shared/explorer/search'
 import type { ScriptingOptions } from '../src/shared/scripting/options'
 import { PeekService } from '../src/renderer/src/explorer/PeekService'
 import { detailsDrag, detailsKey, scriptable, searchDetailsLimits, SearchDetailsService } from '../src/renderer/src/search/SearchDetailsService'
+import { stylesheetRules } from './fixtures/css-rules'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { peekSpecs } from '../src/shared/explorer/peek'
 import { googleSqlLanguage } from '../src/renderer/src/languages/googlesql'
-import { Columns, sqlScopeOf, colouredEnd, shownChars, shownText, hitKindSpec, hitProperties, matchedLine, Properties, scrollKey } from '../src/renderer/src/search/SearchDetails'
-import { agentJobStepFacts, agentJobStepsTable, agentOperatorDetails, sensitiveMask, ssisModelFacts, ssisParametersTable, ssisReferencesTable, ssisRunsTable, ssisVariablesTable } from '../src/renderer/src/search/agent-ssis-details'
+import { Columns, sqlScopeOf, colouredEnd, shownChars, shownText, hitKindSpec, hitNameEnds, hitProperties, matchedLine, Properties, scrollKey } from '../src/renderer/src/search/SearchDetails'
+import { agentAlertDetails, agentJobFacts, agentScheduleDetails, agentJobStepFacts, agentJobStepsTable, agentOperatorDetails, sensitiveMask, ssisModelFacts, ssisParametersTable, ssisReferencesTable, ssisRunsTable, ssisVariablesTable } from '../src/renderer/src/search/agent-ssis-details'
 
 const ok = <T>(value: T): ApiResult<T> => ({ ok: true, value })
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -270,7 +271,33 @@ describe('Search Objects details pane', () => {
     expect(matchedLine(module.replaceAll('42', '41'), hit, true)).toBeUndefined()
   })
 
+  it('sets the pane in the UI\'s text size: the document area around it has none of its own', () => {
+    expect(stylesheetRules().find(rule => rule.selector === '.search-details' && !rule.at.length)?.declarations).toContainEqual({ property: 'font', value: 'var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui)' })
+  })
+  it('writes the dates of Agent and SSIS hits as those of tables: Last modified, year first, to the minute', () => {
+    const modified = '2025-10-21T12:52:20', shown = '2025-10-21 12:52'
+    const job = { id: 'j', name: 'Load', enabled: true, category: '', owner: 'sa', modified, lastRun: modified }
+    const fact = (facts: readonly { label: string; value?: unknown }[], label: string) => facts.find(item => item.label === label)?.value
+    const jobFacts = agentJobFacts({ job, steps: [] } as unknown as Parameters<typeof agentJobFacts>[0])
+    expect([fact(jobFacts, 'Last modified'), fact(jobFacts, 'Last run')]).toEqual([shown, shown])
+    const schedule = { id: 1, name: 'Nightly', enabled: true, owner: 'sa', jobCount: 0, modified, freqType: 1, freqInterval: 0, freqSubdayType: 0, freqSubdayInterval: 0, freqRelativeInterval: 0, freqRecurrenceFactor: 0, activeStartDate: 20260101, activeEndDate: 99991231, activeStartTime: 0, activeEndTime: 235959 }
+    expect(fact(agentScheduleDetails({ schedules: [schedule] } as unknown as Parameters<typeof agentScheduleDetails>[0], 'Nightly').facts, 'Last modified')).toBe(shown)
+    const alert = { enabled: true, kind: 'event', messageId: 1, severity: 0, occurrences: 1, lastOccurred: modified }
+    expect(fact(agentAlertDetails({ alert, notifications: [] } as unknown as Parameters<typeof agentAlertDetails>[0]).facts, 'Last occurred')).toBe(shown)
+    // A time with an offset (SSISDB's) shows in this computer's time, in the same format.
+    const local = new Date(2025, 9, 21, 12, 52, 20)
+    const folder = { view: 'folder', createdBy: 'sa', created: local.toISOString(), projects: 0, environments: 0 } as unknown as Parameters<typeof ssisModelFacts>[0]
+    expect(fact(ssisModelFacts(folder, { object: { kind: 'ssisFolder', name: 'Finance' }, folder: 'ssisCatalog', label: 'Finance' } as unknown as ObjectSearchHit), 'Created')).toBe(shown)
+  })
   it('lists a hit\'s type and place before anything is read', () => {
+    // In the header a long parent gives way, so the column that was searched for stays; a table has nothing to give way for.
+    expect(hitNameEnds(column)).toEqual({ start: 'dbo.Orders.', end: 'Id' })
+    expect(hitNameEnds(trigger)).toEqual({ start: 'dbo.Orders.', end: 'trg_Audit' })
+    expect(hitNameEnds(table)).toEqual({ start: 'dbo.Orders', end: '' })
+    // A BigQuery column names its table apart, and a job step its job.
+    const bigQueryColumn: ObjectSearchHit = { object: { kind: 'bqColumn', project: 'p', dataset: 'sales', table: 'orders', name: 'amount' }, folder: 'bqColumns', label: 'sales.orders.amount' } as unknown as ObjectSearchHit
+    expect(hitNameEnds(bigQueryColumn)).toEqual({ start: 'sales.orders.', end: 'amount' })
+    expect(hitNameEnds({ object: { kind: 'agentJobStep', schema: 'Nightly', name: 'Load' }, label: 'Nightly.Load' })).toEqual({ start: 'Nightly.', end: 'Load' })
     expect(hitProperties(table)).toEqual([{ label: 'Type', value: 'Table' }, { label: 'Database', value: 'Sales' }, { label: 'Schema', value: 'dbo' }])
     expect(hitProperties(trigger)).toEqual([{ label: 'Type', value: 'Trigger' }, { label: 'Database', value: 'Sales' }, { label: 'Schema', value: 'dbo' }, { label: 'Table', value: 'Orders' }])
     expect(hitProperties({ object: { kind: 'login', name: 'app_reader' }, folder: 'logins', label: 'app_reader' })).toEqual([{ label: 'Type', value: 'Login' }])
@@ -376,13 +403,15 @@ describe('Agent and SSISDB search details', () => {
     // Operator details filter jobs to those notifying the selected operator only.
     const opDetails = agentOperatorDetails({
       login: 'sa', sysadmin: true, platform: 'windows', mail: { checked: true, sysadmin: true }, alerts: [], notifications: [],
-      operator: { id: 1, name: 'DBA Team', enabled: true, email: 'dba@example.test', pager: '', netSend: '', pagerDays: 0, weekday: { start: 0, end: 0 }, saturday: { start: 0, end: 0 }, sunday: { start: 0, end: 0 } },
+      operator: { id: 1, name: 'DBA Team', enabled: true, email: 'dba@example.test', pager: '', netSend: '', pagerDays: 0, weekday: { start: 0, end: 0 }, saturday: { start: 0, end: 0 }, sunday: { start: 0, end: 0 }, lastEmail: '2026-11-25T18:14:01' },
       jobs: [
         { id: 'j1', name: 'Nightly', email: 'DBA Team', page: 'dba team', netSend: '' },
         { id: 'j2', name: 'OtherJob', email: 'On Call', page: '', netSend: '' }
       ]
     })
     expect(opDetails.jobsTable?.rows).toEqual([['Nightly', 'E-mail, Pager']])
+    // The operator's own tab calls it the same.
+    expect(opDetails.facts.at(-1)).toMatchObject({ label: 'Last e-mail', value: '2026-11-25 18:14' })
 
     // Numeric table columns carry kind: 'number' and SSIS references format validation status.
     expect(agentJobStepsTable({ login: 'sa', sysadmin: true, platform: 'windows', categories: [], alertsEditable: true, mail: { checked: false, sysadmin: true }, steps: [] }).columns[0]).toEqual({ name: '#', kind: 'number' })

@@ -43,7 +43,7 @@ export type SampleEstimate = { readonly state: 'estimating' } | { readonly state
 /** The dialog's note: what the sample costs to make (nothing for the first rows; the estimate for a random one), and the
  *  result memory it needs beside what is free. */
 export function sampleNote(o: { method: SampleMethod; rows: number | undefined; rowBytes: number | undefined; freeBytes: number | undefined; estimate?: SampleEstimate; prices: boolean }): string {
-  const cost = o.method === 'first' ? 'The first rows are free: tabledata.list reads them, and no job runs.'
+  const cost = o.method === 'first' ? 'The first rows are free: no query runs.'
     : o.rows === undefined ? 'The random sample is estimated once the rows are a number in range.'
       : !o.estimate || o.estimate.state === 'estimating' ? 'Estimating what the random sample processes…'
       : o.estimate.state === 'failed' ? `The random sample could not be estimated: ${o.estimate.reason}`
@@ -53,10 +53,10 @@ export function sampleNote(o: { method: SampleMethod; rows: number | undefined; 
   return `${cost} The sample needs about ${formatBytes(need)} of result memory${o.freeBytes === undefined ? '.' : `, of ${formatBytes(o.freeBytes)} free.`}`
 }
 
-/** The line beside Load and Cancel: the result the first rows make, by name, or what a random sample makes (its rows are
- *  BigQuery's pick, so up to the rows asked). */
+/** The line beside Load and Cancel: how much of the result the sample holds (a random one's rows are BigQuery's pick, so up
+ *  to the rows asked). Short, so that nine-digit counts still fit there. */
 export const sampleStatus = (method: SampleMethod, rows: number, total: number): string =>
-  method === 'first' ? `Creates “${sampleName(Math.min(rows, total), total)}”` : `Creates a sample of up to ${formatCount(Math.min(rows, total))} of ${formatCount(total)} rows`
+  `${method === 'first' ? 'First' : 'Up to'} ${formatCount(Math.min(rows, total))} of ${formatCount(total)} ${total === 1 ? 'row' : 'rows'}`
 
 /** Whether the sample would not fit in the result memory free: it would be cut short there, so the dialog says so. */
 export const sampleTooLarge = (rows: number | undefined, rowBytes: number | undefined, freeBytes: number | undefined): boolean =>

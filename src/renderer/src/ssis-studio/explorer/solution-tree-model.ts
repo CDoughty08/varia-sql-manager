@@ -18,6 +18,8 @@ export interface FilteredSolutionEntry {
   readonly standaloneMatches: boolean
   readonly filteredProjects: readonly FilteredProjectEntry[]
   readonly visible: boolean
+  /** Its shared scripts and blueprints, which come first in the tree, are still being listed. */
+  readonly loading: boolean
 }
 
 function matchesQuery(query: string, ...fields: readonly (string | undefined)[]): boolean {
@@ -31,7 +33,8 @@ export function buildFilteredSolutions(
   blueprintsBySol: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>>,
   fallbackShared: readonly SsisSharedScriptIndexEntry[],
   fallbackBlueprints: readonly SsisBlueprintSummaryView[],
-  query: string
+  query: string,
+  librariesLoading: readonly string[] = []
 ): readonly FilteredSolutionEntry[] {
   return openWorkspaces.map((ws, idx) => {
     const rootId = ws.solutionId ?? `workspace-${idx}`
@@ -91,7 +94,8 @@ export function buildFilteredSolutions(
       filteredBlueprints,
       standaloneMatches,
       filteredProjects,
-      visible: !query || solutionMatches || hasVisibleChild
+      visible: !query || solutionMatches || hasVisibleChild,
+      loading: ws.solutionId !== undefined && librariesLoading.includes(ws.solutionId)
     }
   }).filter(entry => entry.visible)
 }
@@ -106,7 +110,7 @@ export function collectVisibleRowKeys(
     const solKey = `solution:${sol.rootId}`
     keys.push(solKey)
     const solExpanded = query ? true : (expanded[solKey] ?? true)
-    if (!solExpanded) continue
+    if (!solExpanded || sol.loading) continue
     if (sol.filteredSharedScripts.length > 0) {
       const sharedKey = `folder:${sol.rootId}:shared-scripts`
       keys.push(sharedKey)

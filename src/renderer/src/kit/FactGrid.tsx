@@ -88,15 +88,14 @@ export default function FactGrid({ facts, compact = false, className, ariaLabel,
         const canCopy = fact.copyable !== false && copyText !== ''
         const isCopied = copiedId === rowKey
         const display = fact.content ?? (empty ? '—' : raw)
+        const value = fact.onLink && !empty
+          ? <button type="button" className="fact-grid-link" aria-label={fact.linkLabel} onClick={fact.onLink}>{display}</button>
+          : display
         const valueClass = ['fact-grid-val', fact.mono && 'mono', empty && 'muted'].filter(Boolean).join(' ')
         return <div key={rowKey} className="fact-grid-row">
           <dt>{fact.label}</dt>
           <dd title={fact.title ?? (empty ? undefined : raw || undefined)}>
-            <span className={valueClass}>
-              {fact.onLink && !empty
-                ? <button type="button" className="fact-grid-link" aria-label={fact.linkLabel} onClick={fact.onLink}>{display}</button>
-                : display}
-            </span>
+            <span className={valueClass}>{fact.mono ? <span>{value}</span> : value}</span>
             {canCopy && <button type="button" className={isCopied ? 'fact-grid-copy copied' : 'fact-grid-copy'}
               aria-label={isCopied ? `Copied ${fact.label}` : `Copy ${fact.label}`} title={isCopied ? 'Copied' : `Copy ${fact.label}`}
               onClick={() => copy(rowKey, fact.label, copyText)}>

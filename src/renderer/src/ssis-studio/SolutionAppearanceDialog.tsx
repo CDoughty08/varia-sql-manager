@@ -5,6 +5,7 @@ import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench, useServiceSnapshot } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import { isBackdropPress } from '../kit/backdrop'
 import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
 import type { SsisSolutionAppearanceTarget } from './services/types'
@@ -130,7 +131,7 @@ export default function SolutionAppearanceDialog({
   return <div
     className="modal-backdrop"
     role="presentation"
-    onMouseDown={event => { if (event.target === event.currentTarget && !disabled) close() }}
+    onMouseDown={event => { if (isBackdropPress(event) && !disabled) close() }}
   >
     <form
       ref={formRef}
@@ -186,14 +187,14 @@ export default function SolutionAppearanceDialog({
                 return <button
                   key={label}
                   type="button"
-                  className={`connect-swatch-btn${selected ? ' is-selected' : ''}${!swatchBg ? ' is-default' : ''}`}
+                  className={`connect-swatch-btn${!swatchBg ? ' is-default' : ''}`}
                   aria-label={`${label} solution color`}
                   aria-pressed={selected}
                   title={label}
                   disabled={disabled}
                   style={swatchBg ? { backgroundColor: swatchBg } : undefined}
                   onClick={() => { setColor(stored); setError('') }}
-                />
+                >{selected && <Icon name="check" />}</button>
               })}
               <input
                 id="ssis-solution-color-custom"

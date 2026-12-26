@@ -1,9 +1,15 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
-import type { DialogPageSpec } from '../src/shared/actions/catalog'
-import { framePages, narrowFrameQuery, PageList, pageForKey, StepsPanel } from '../src/renderer/src/dialogs/ObjectDialog'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { dialogSpecs, type DialogPageSpec } from '../src/shared/actions/catalog'
+import { framePages, narrowFrameQuery, PageList, pageForKey, shownSteps, StepsPanel } from '../src/renderer/src/dialogs/ObjectDialog'
+import DatabaseStatePage from '../src/renderer/src/dialogs/pages/DatabaseStatePage'
+import type { PageProps } from '../src/renderer/src/dialogs/ObjectDialog'
+import type { OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
 import StepList, { clampPercent, stepIcons, stepWords } from '../src/renderer/src/kit/StepList'
+import { workbenchFixture } from './fixtures/workbench'
 
 const pages: DialogPageSpec[] = [
   { id: 'general', title: 'General', icon: 'settings-gear' },
@@ -56,8 +62,15 @@ describe('object dialog frame', () => {
     // The dialog is min(820 px, viewport - 48 px) wide, so it is under 720 px below a 768 px viewport.
     expect(narrowFrameQuery).toBe('(max-width: 767px)')
   })
-  it('lists a run\'s steps with their state in words, and nothing before the run reports any', () => {
+  it('lists a run\'s steps with their state in words, from the start of the run', () => {
+    // A run of one step has no list: the page's Status and the message bar say how it went.
     expect(html(createElement(StepsPanel, { steps: [] }))).toBe('')
+    expect(html(createElement(StepsPanel, { steps: [{ status: 'done', title: 'Drop the object' }] }))).toBe('')
+    const planned = [{ title: 'Close existing connections' }, { title: 'Drop the database' }]
+    expect(shownSteps({ phase: 'executing', planned }).map(step => step.status)).toEqual(['pending', 'pending'])
+    expect(shownSteps({ phase: 'executing', planned, steps: [{ status: 'done', title: 'Drop the database' }] })).toEqual([{ status: 'done', title: 'Drop the database' }])
+    // A run that ended without an answer has no steps to show.
+    expect(shownSteps({ phase: 'failed', planned })).toEqual([])
     const panel = html(createElement(StepsPanel, { steps: [{ status: 'done', title: 'Close connections' }, { status: 'failed', title: 'Take database offline', message: 'Msg 5070: Database state cannot be changed while other users are using the database' }, { status: 'skipped', title: 'Restore access' }] }))
     // A step a transaction's rollback undid is never shown as done (Unlock's, after its second statement failed).
     const undone = html(createElement(StepsPanel, { steps: [{ status: 'rolledBack', title: 'Turn off the password policy' }, { status: 'failed', title: 'Turn the password policy back on' }, { status: 'skipped', title: 'Commit' }] }))
@@ -115,6 +128,7 @@ describe('Take Database Offline and Bring Database Online page', () => {
       .toEqual(['Ready', 'Not ready', 'Loading', 'Checking', 'In progress', 'Success', 'Error', 'Error', 'Stopped'])
     expect(databaseStateStatus({ phase: 'succeeded', model: undefined }, false).tone).toBe('success')
     expect(databaseStateStatus({ phase: 'ready', model: undefined }, true).tone).toBe('warning')
+    expect(databaseStateStatus({ phase: 'stopped', model: undefined }, false)).toEqual({ tone: 'warning', icon: 'stop-circle', label: 'Stopped' })
   })
   it('offers Script before OK and after a failure or Stop, never while it runs or once a dialog that stays open has succeeded', async () => {
     const { scriptAvailable } = await import('../src/renderer/src/dialogs/ObjectDialog')
@@ -137,9 +151,28 @@ describe('Take Database Offline and Bring Database Online page', () => {
     expect(buttons('failed')).toEqual(['ok OK', 'cancel Cancel'])
     expect(buttons('disconnected')).toEqual(['ok OK (disabled)', 'cancel Close'])
     expect(buttons('succeeded')).toEqual(['close Close'])
+    // Delete Object's OK is drawn as danger; the Close it leaves is not. Every other dialog's OK stays the primary button.
+    const first = (phase: 'ready' | 'succeeded', destructive?: boolean) => {
+      const element = DialogButtons({ phase, busy: false, blocked: undefined, destructive, closeRef: null, stopRef: null, onClose: () => {}, onStop: () => {} }) as unknown as { props: { className?: string; children: { props: { className?: string } }[] } }
+      return element.props.className ?? element.props.children[0].props.className
+    }
+    expect([first('ready', true), first('succeeded', true), first('ready')]).toEqual(['danger', 'primary', 'primary'])
+    expect(Object.entries(dialogSpecs).filter(([, spec]) => spec.destructive).map(([id]) => id)).toEqual(['deleteObject'])
     // A read-only dialog (SQL Server Agent Properties below sysadmin) has only Close.
     expect(buttons('ready', false, true)).toEqual(['close Close'])
     expect(buttons('loading', true, true)).toEqual(['close Close'])
+  })
+  it('lists the sessions and what dropping them rolls back until the database is offline, then only the outcome', async () => {
+    const fixture = workbenchFixture()
+    onTestFinished(fixture.dispose)
+    const model = { name: 'AppData', state: 0, sessions: 1, withTransaction: 1, sessionList: [{ sessionId: 61, openTransactions: 1 }], sessionsTruncated: false, warnings: [] }
+    const page = (phase: OpenObjectDialog['phase']) => html(createElement(WorkbenchProvider, {
+      workbench: fixture as unknown as Workbench,
+      children: createElement(DatabaseStatePage, { open: { dialog: 'takeOffline', phase, model, draft: { dropConnections: true }, target: { kind: 'database', name: 'AppData' }, label: 'AppData' } as unknown as OpenObjectDialog, editable: false } as unknown as PageProps)
+    }))
+    for (const phase of ['ready', 'executing', 'failed', 'stopped'] as const) expect(page(phase)).toMatch(/Sessions in .*rolls back the open transaction of 1 session\./)
+    expect(page('succeeded')).toContain('The database is offline.')
+    expect(page('succeeded')).not.toMatch(/Sessions in|rolls back/)
   })
   it('says after Stop that the count read before OK no longer holds', async () => {
     const { stoppedMessage } = await import('../src/renderer/src/dialogs/pages/DatabaseStatePage')

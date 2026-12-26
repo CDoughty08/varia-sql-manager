@@ -16,7 +16,7 @@ export const integrationServicesSettings = [
   {
     key: 'integrationServices.treeLive', page: 'integrationServices.general', group: 'Object Explorer', label: 'Update the SSIS Catalog in Object Explorer as it changes', type: 'boolean', default: true,
     keywords: ['ssis', 'ssisdb', 'catalog', 'live', 'refresh', 'deploy', 'object explorer', 'tree'],
-    description: 'While a connection\'s SSISDB node is open in Object Explorer, Varia checks the catalog for changes made elsewhere, such as a deployment or a new folder, project or environment, and updates only the folders that changed, keeping what is expanded and selected. The check is one small query that pauses while Object Explorer is hidden. While it is False, the tree changes only on Refresh (F5) and after Varia\'s own changes.'
+    description: 'While a connection\'s SSISDB node is open in Object Explorer, Varia checks the catalog for changes made elsewhere, such as a deployment or a new folder, project or environment, and updates only the folders that changed, keeping what is expanded and selected. The check is one small query that pauses while Object Explorer is hidden. While it is off, the tree changes only on Refresh (F5) and after Varia\'s own changes.'
   },
   {
     key: 'integrationServices.treeRefreshSeconds', page: 'integrationServices.general', group: 'Object Explorer', label: 'Check the catalog for changes every', type: 'integer',
@@ -45,7 +45,7 @@ export const integrationServicesSettings = [
   {
     key: 'integrationServices.confirmStop', page: 'integrationServices.general', group: 'Operations', label: 'Ask before Stop Operation', type: 'boolean', default: true,
     keywords: ['ssis', 'stop', 'operation', 'confirm', 'cancel', 'package'],
-    description: 'Asks before Stop Operation ends a running package or validation. The package stops after its current work; the catalog then lists it as Stopping, and Canceled once it has ended. While it is False, Stop Operation stops at once.'
+    description: 'Asks before Stop Operation ends a running package or validation. The package stops after its current work; the catalog then lists it as Stopping, and Canceled once it has ended. While it is off, Stop Operation stops at once.'
   },
   {
     key: 'integrationServices.runHistoryRuns', page: 'integrationServices.general', group: 'Run history', label: 'Runs a package\'s run history shows', type: 'enum',

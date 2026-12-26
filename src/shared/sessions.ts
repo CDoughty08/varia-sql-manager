@@ -133,8 +133,8 @@ export function sessionPrompt({ action, tabs, location }: SessionPromptRequest, 
   if (jobs.length && !tabs.some(tab => !tab.job && !tab.running && mayBeOpen(tab))) return jobPrompt(action, jobs, tabs.filter(tab => tab.running && !tab.job), closeRunningJob, prices)
   const open = tabs.filter(tab => !tab.running && !tab.job && mayBeOpen(tab)), running = tabs.filter(tab => tab.running)
   if (!open.length && !running.length) return undefined
-  const runningNote = running.length === 1 ? 'The executing query is cancelled, and anything it left uncommitted is rolled back.'
-    : running.length ? 'The executing queries are cancelled, and anything they left uncommitted is rolled back.' : ''
+  const runningNote = running.length === 1 ? 'The executing query is canceled, and anything it left uncommitted is rolled back.'
+    : running.length ? 'The executing queries are canceled, and anything they left uncommitted is rolled back.' : ''
   if (open.length) {
     const one = open.length === 1, phrase = phrases[action][one ? 0 : 1]
     // A session that could not be checked may have one: asking costs a click, not asking could lose work.
@@ -182,7 +182,7 @@ const jobNote = (action: SessionAction, prices: boolean) => (tab: SessionTab) =>
   return ` (${parts.join(', ')})${action !== 'exit' ? '' : job.jobIds?.length ? `: ${job.jobIds.join(', ')}${job.moreJobIds ? ` and ${job.moreJobIds} more` : ''}` : ': no job id reported yet'}`
 }
 // A job's cancel goes through its session's end, which reports an unconfirmed stop as a note rather than failing.
-const disconnectNote = 'If Varia cannot confirm a cancelled job stopped, the disconnect goes on and says the outcome is unknown.'
+const disconnectNote = 'If Varia cannot confirm a canceled job stopped, the disconnect goes on and says the outcome is unknown.'
 const leaveNote = 'Leave it running lets the job finish in BigQuery, where its job history lists it; Varia stops following it. If a transaction is open in its session, it stays open until the session ends, and other transactions that modify its tables fail meanwhile (reads, appends and DML outside transactions still run). The session ends after 24 hours idle, and its temporary tables are billed as storage until then.'
 /** A remembered answer (queryExecution.bigQuery.closeRunningJob) for a box that would ask only about BigQuery jobs. */
 export function rememberedJobAnswer({ action, tabs, location }: SessionPromptRequest, closeRunningJob: CloseRunningJob): SessionAnswer | undefined {
@@ -196,7 +196,7 @@ export function rememberedJobAnswer({ action, tabs, location }: SessionPromptReq
  * Server's buttons and the BigQuery choice is its checkbox, "Leave BigQuery jobs running", which remembers nothing.
  */
 function jobPrompt(action: SessionAction, jobs: readonly SessionTab[], running: readonly SessionTab[], closeRunningJob: CloseRunningJob, prices: boolean): SessionPrompt {
-  const cancelNote = 'Cancel the job stops it in BigQuery and rolls back any transaction in its session; cancelling does not undo work already committed.'
+  const cancelNote = 'Cancel the job stops it in BigQuery and rolls back any transaction in its session; canceling does not undo work already committed.'
   const quitNote = action === 'exit' ? 'No tab keeps a job left running after Varia SQL Manager closes: note its job id to find it later.' : ''
   if (running.length) {
     // Job tabs first: a quit's box names their job ids, which a long list must not push into "… and N more".

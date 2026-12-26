@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
+  aimGuide, backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
   part, primaryAction, expectDialogSpacing, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -111,20 +111,6 @@ async function done() { await page.getByRole('button', { name: 'Done', exact: tr
 async function menu(id) { await application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id) }
 async function windowPane(id) { await menu('window.' + id) }
 const x = async id => (await pane(id).boundingBox()).x
-async function aimGuide(source, destination, position, scope = 'panel') {
-  // Dockview finishes laying out a moved or redocked panel over the next frames; the drag starts where its tab ends up.
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-  const headerBox = await source.boundingBox(), target = await pane(destination).boundingBox()
-  await page.mouse.move(headerBox.x + 20, headerBox.y + headerBox.height / 2); await page.mouse.down()
-  await page.mouse.move(target.x + target.width / 2 + 95, target.y + target.height / 2, { steps: 5 })
-  await expect(page.locator(part.dockingGuides)).toBeVisible()
-  await expect(page.locator(part.dockingGuideCell)).toHaveCount(9)
-  const guide = await page.locator(`[data-guide-position="${position}"][data-guide-scope="${scope}"]`).boundingBox()
-  await page.mouse.move(guide.x + guide.width / 2, guide.y + guide.height / 2, { steps: 3 })
-  await expect(page.locator(part.dockingPreview)).toBeVisible()
-  await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', position)
-}
-
 try {
   await ready()
   expect(await x('explorer')).toBeGreaterThan(await x('editor'))
@@ -211,12 +197,25 @@ try {
   const resizedWidth = (await pane('explorer').boundingBox()).width
 
   await manage()
-  await expectDialogSpacing(page.getByRole('dialog', { name: 'Workspace layouts' }))
+  const layoutDialog = page.getByRole('dialog', { name: 'Workspace layouts' })
+  await expectDialogSpacing(layoutDialog)
+  const layoutBox = await layoutDialog.boundingBox()
   await page.getByLabel('Layout name', { exact: true }).fill('Analysis')
   const sashBox = await vertical.boundingBox()
   expect(await page.evaluate(({ x, y, backdrop }) => !!document.elementFromPoint(x, y)?.closest(backdrop), { x: sashBox.x + sashBox.width / 2, y: sashBox.y + sashBox.height / 2, backdrop: part.modalBackdrop })).toBe(true)
-  await page.getByRole('button', { name: 'Save layout', exact: true }).click()
+  await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Layout saved.')
+  // From the button too: it keeps the keyboard while the layout is saved, and the dialog never takes it.
+  await page.evaluate(() => { globalThis.layoutFocus = []; document.addEventListener('focusin', event => globalThis.layoutFocus.push(event.target.getAttribute('role') ?? event.target.textContent), true) })
+  const saveLayout = layoutDialog.getByRole('button', { name: 'Save layout', exact: true })
+  await saveLayout.focus()
+  await page.keyboard.press('Enter')
+  await expect(layoutDialog.getByRole('status')).toContainText('Layout saved.')
+  await expect(saveLayout).toBeFocused()
+  expect(await page.evaluate(() => globalThis.layoutFocus)).toEqual(['Save layout'])
+  // The name is now a saved one and the outcome shows; neither note moves a control.
+  await expect(layoutDialog).toContainText('Saving replaces the layout with this name.')
+  expect(await layoutDialog.boundingBox()).toEqual(layoutBox)
   const exportedPath = resolve('artifacts', 'analysis.varia-layout.json')
   await dialogs({ savePath: exportedPath })
   await page.getByRole('button', { name: 'Export current layout…', exact: true }).click()
@@ -235,11 +234,58 @@ try {
   await menu('window.togglePanelTabs')
   await expect(paneTab(page, 'explorer')).toBeVisible()
   await expect.poll(() => application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('window.togglePanelTabs').checked)).toBe(true)
+  const explorerWidth = async () => (await pane('explorer').boundingBox())?.width
+  // A tab let go on its own header, or the editor's outside the window, which it cannot leave, moves nothing and resizes nothing.
+  const paneWidths = async () => [await explorerWidth(), (await pane('editor').boundingBox()).width]
+  const widths = await paneWidths()
+  for (const [id, to] of [['explorer', tab => [tab.x + 40, tab.y + tab.height / 2]], ['editor', tab => [tab.x + 40, tab.y + tab.height / 2]], ['editor', tab => [tab.x + 40, -40]]]) {
+    const tab = await paneTab(page, id).boundingBox()
+    await page.mouse.move(tab.x + 20, tab.y + tab.height / 2); await page.mouse.down()
+    await page.mouse.move(...to(tab), { steps: 6 })
+    await expect(page.locator(part.tabGhost)).toHaveCount(1)
+    await page.mouse.up()
+    await expect(page.locator(part.tabGhost)).toHaveCount(0)
+    // Dockview and the guides finish a drop over the next frames.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    expect(await paneWidths(), `the ${id} tab let go at ${to(tab)}`).toEqual(widths)
+  }
+  // A panel closed and opened again, or docked elsewhere and back, keeps its width and leaves the rest to the editor.
+  await closePaneButton(page, 'explorer').click()
+  await expect(pane('explorer')).toBeHidden()
+  await windowPane('explorer')
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  for (const side of ['right', 'bottom', 'left']) {
+    await movePane(page, 'explorer', side)
+    if (side === 'bottom') await expect.poll(explorerWidth).toBeGreaterThan(resizedWidth * 2)
+    else await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  }
+  await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
+  // So does one that was tabbed with the editor, or that had the whole window to itself once the editor closed.
+  await movePane(page, 'explorer', 'tab:editor')
+  await expect(pane('editor')).toBeHidden()
+  await movePane(page, 'explorer', 'left')
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  await closePaneButton(page, 'editor').click()
+  await expect.poll(explorerWidth).toBeGreaterThan(resizedWidth * 2)
+  await closePaneButton(page, 'explorer').click()
+  await expect(pane('explorer')).toBeHidden()
+  await windowPane('results')
+  await expect(pane('editor')).toBeVisible()
+  await windowPane('explorer')
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
+  console.log('Layout checks: a panel keeps its width when it closes and opens, docks elsewhere and back, or was tabbed or alone.')
   // Real pointer docking, followed by a keyboard-accessible move action.
-  await aimGuide(paneTab(page, 'explorer'), 'editor', 'right')
+  await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'right')
   await page.screenshot({ path: resolve('artifacts', 'docking-guides.png') })
+  // The compass shows and gives the panel the width it keeps, not half of the editor.
+  await expect.poll(async () => (await page.locator(part.dockingPreview).filter({ visible: true }).boundingBox()).width).toBeCloseTo(resizedWidth, 0)
+  // Dockview's own highlight, there but half of the editor wide, does not show with it.
+  await expect(page.locator(part.dropHighlight)).toHaveCount(1)
+  await expect(page.locator(part.dropHighlight)).toBeHidden()
   await page.mouse.up()
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
   await expect(page.locator(part.dockingGuides)).toBeHidden()
   console.log('Layout checks: pointer docking passed.')
 
@@ -259,12 +305,14 @@ try {
   await done()
   console.log('Layout checks: import and invalid-file recovery passed.')
 
-  await aimGuide(paneTab(page, 'explorer'), 'editor', 'center')
+  await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'center')
   await page.mouse.up()
   await expect.poll(() => page.locator('.dv-groupview').filter({ has: paneTab(page, 'explorer') }).locator(paneTab(page, 'editor')).count()).toBe(1)
   await manage()
+  await expect(page.getByLabel('Saved layouts', { exact: true })).toBeFocused()
+  await expect(page.getByLabel('Layout name', { exact: true })).toHaveValue('')
   await page.getByLabel('Saved layouts', { exact: true }).selectOption({ label: 'Analysis' })
-  await page.getByRole('button', { name: 'Load layout', exact: true }).click()
+  await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Layout loaded.')
   await done()
   await expect(pane('explorer')).toBeVisible()
@@ -297,7 +345,7 @@ try {
   await expect.poll(text).toBe(typed)
   await expect(paneTab(page, 'explorer').locator('[title^="Drag to dock"]')).toHaveAttribute('title', 'Drag to dock')
   // Outer cells split the entire workspace, not just the hovered destination.
-  await aimGuide(paneTab(page, 'explorer'), 'editor', 'left', 'workspace')
+  await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'left', 'workspace')
   await page.mouse.up()
   // Relative to the workspace rather than a pixel height: Windows shrinks the window to fit small displays (1024x768 on CI).
   await expect.poll(async () => (await page.locator(part.workbench).boundingBox()).height - (await pane('explorer').boundingBox()).height).toBeLessThan(40)
@@ -364,7 +412,7 @@ try {
   // A window-level release or interrupted workspace drag must restore the nested editor's pointer input.
   for (const signal of ['pointerup', 'pointercancel', 'blur', 'Escape', 'missed-release']) {
     const before = [await x('explorer'), await x('editor')]
-    await aimGuide(paneTab(page, 'explorer'), 'editor', 'right')
+    await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'right')
     await expect(page.locator(part.editorArea)).toHaveCSS('pointer-events', 'none')
     const box = await page.locator(part.activeDockingGuideCell).boundingBox()
     if (signal === 'Escape') await page.keyboard.press('Escape')
@@ -392,11 +440,11 @@ try {
   expect((await preferences()).current.panels).toEqual({})
   application = await electron.launch(launchOptions)
   await ready(false)
-  await expect(page.getByText('All panels are closed.', { exact: true })).toBeVisible()
+  await expect(page.getByText('All panels are closed', { exact: true })).toBeVisible()
   // The closed-panels view is the states kit's empty state: a glyph, the title, a line, and an outlined (not filled) action.
   const closedPanels = emptyState(dockEmpty(page))
   await expect(emptyStateIcon(closedPanels)).toHaveAttribute('data-icon', 'layout')
-  await expect(emptyStateTitle(closedPanels)).toHaveText('All panels are closed.')
+  await expect(emptyStateTitle(closedPanels)).toHaveText('All panels are closed')
   await expect(emptyStateDetail(closedPanels)).toHaveText('Open a panel from the Window menu.')
   await expect(closedPanels.getByRole('button', { name: 'Open Query editor', exact: true })).toBeVisible()
   await expect(primaryAction(closedPanels)).toHaveCount(0)
@@ -419,7 +467,7 @@ try {
   }, layoutReply)
   await page.reload()
   await expect.poll(() => application.evaluate(() => [globalThis.variaLayoutRead.held, globalThis.variaLayoutRead.commandsReady])).toEqual([true, true])
-  await expect(page.getByText('All panels are closed.', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('All panels are closed', { exact: true })).toHaveCount(0)
   await windowPane('explorer')
   await expect(pane('explorer')).toBeHidden()
   await application.evaluate(() => globalThis.variaLayoutRead.release())

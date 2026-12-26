@@ -1284,19 +1284,19 @@ internal sealed class ValidateHandler : ISsisHostHandler
                 RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
 
             if (token.IsCancellationRequested)
-                return ("cancelled", "SSIS package validation was cancelled before starting.", null);
+                return ("cancelled", "SSIS package validation was canceled before starting.", null);
 
             collector.IndexLoadedPackage(loadedPackage);
 
             var dtsResult = InvokeValidate(loadedPackage, eventsProxy);
             if (token.IsCancellationRequested)
-                return ("cancelled", "SSIS package validation was cancelled.", null);
+                return ("cancelled", "SSIS package validation was canceled.", null);
 
             var outcome = InterpretDtsExecResult(dtsResult);
             return outcome switch
             {
                 "succeeded" => ("succeeded", "Package validation succeeded with no errors.", null),
-                "cancelled" => ("cancelled", "SSIS package validation was cancelled.", null),
+                "cancelled" => ("cancelled", "SSIS package validation was canceled.", null),
                 _ => ("failed", "Package validation reported errors. Review the Problems panel.", "VALIDATION_FAILED")
             };
         }
@@ -1304,7 +1304,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
         {
             var inner = tie.InnerException ?? tie;
             if (inner is OperationCanceledException || token.IsCancellationRequested)
-                return ("cancelled", "SSIS package validation was cancelled.", null);
+                return ("cancelled", "SSIS package validation was canceled.", null);
             return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, collector.GetErrorDiagnostics(), secrets), "VALIDATION_FAILED");
         }
         catch (RequestException)
@@ -1313,7 +1313,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
         }
         catch (OperationCanceledException)
         {
-            return ("cancelled", "SSIS package validation was cancelled.", null);
+            return ("cancelled", "SSIS package validation was canceled.", null);
         }
         catch (Exception ex)
         {

@@ -1,5 +1,6 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { VariaApi } from '../../../shared/contracts'
+import { luminance } from '../../../shared/theme/color'
 import { connectionAccent } from '../../../shared/theme/connection-colors'
 import { defaultThemePreference } from '../../../shared/theme/format'
 import { toMonacoTheme } from '../../../shared/theme/monaco'
@@ -23,7 +24,9 @@ export interface ThemeServiceOptions {
   timeout?: number
   prefersDark?: () => boolean
 }
-type MonacoThemes = { editor: Pick<typeof Monaco.editor, 'defineTheme' | 'setTheme'> }
+type MonacoThemes = { editor: Pick<typeof Monaco.editor, 'defineTheme' | 'setTheme'> & { getEditors(): readonly { getModel(): unknown }[] } }
+/** Monaco's own per-line tokenizer, which its public types leave out. */
+type TokenizedModel = { readonly tokenization?: { forceTokenization?(line: number): void } } | null
 
 const types: readonly ThemeType[] = ['dark', 'light']
 const builtinSummaries: ThemeSummary[] = types.map(type => ({ ...builtinThemes[type], source: 'builtin', types: [type], usable: true, errors: 0, warnings: 0 }))
@@ -181,23 +184,66 @@ export class ThemeService extends SnapshotStore<ThemeState> implements Disposabl
   }
 }
 
+/** The background forced colors paint (`Canvas`), as computed CSS: `rgb(…)`. It need not match the theme's mode. */
+function systemCanvas(): string {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'display: none; forced-color-adjust: none; background-color: Canvas'
+  document.body.append(probe)
+  const color = getComputedStyle(probe).backgroundColor
+  probe.remove()
+  return color
+}
+/** Monaco's high-contrast palette for a computed background color, dark when it cannot be read. */
+export function highContrastBase(canvas: string): 'hc-light' | 'hc-black' {
+  const [r, g, b] = (canvas.match(/[\d.]+/g) ?? []).map(Number)
+  return b !== undefined && luminance({ r, g, b, a: 255 }) > 0.18 ? 'hc-light' : 'hc-black'
+}
+
+export interface ThemeEnvironment {
+  readonly forcedColors: MediaQueryList
+  /** Chromium flips it with the forced palette, so a switch from a dark contrast theme to a light one is seen too. */
+  readonly darkScheme: MediaQueryList
+  readonly canvas: () => string
+}
+const browserEnvironment = (): ThemeEnvironment => ({ forcedColors: matchMedia('(forced-colors: active)'), darkScheme: matchMedia('(prefers-color-scheme: dark)'), canvas: systemCanvas })
+
 /** Applies themes to the document root (CSSOM only) and to Monaco's `varia` theme. */
-export function domThemeTarget(monaco: MonacoThemes, root: HTMLElement = document.documentElement, forcedColors: MediaQueryList = matchMedia('(forced-colors: active)')): ThemeTarget {
-  // Monaco switches to vs-dark when forced colors end instead of restoring the custom theme.
-  const restore = () => { if (!forcedColors.matches) monaco.editor.setTheme('varia') }
-  forcedColors.addEventListener('change', restore)
+export function domThemeTarget(monaco: MonacoThemes, root: HTMLElement = document.documentElement, { forcedColors, darkScheme, canvas }: ThemeEnvironment = browserEnvironment()): ThemeTarget {
+  let current: ResolvedTheme | undefined
+  // Every editor asks for `varia` when it opens, so in forced colors that name holds the high-contrast palette: an editor
+  // opened then would otherwise bring the theme's own colors back.
+  const define = (theme: ResolvedTheme) => monaco.editor.defineTheme('varia', forcedColors.matches ? { base: highContrastBase(canvas()), inherit: true, rules: [], colors: {} } : toMonacoTheme(theme))
+  // Monaco drops every token when the theme changes and tokenizes the lines in view again at once, except where line 1 is the
+  // only one: that waits for idle time, so a one-line query would be drawn in plain text first.
+  const show = () => {
+    monaco.editor.setTheme('varia')
+    for (const editor of monaco.editor.getEditors()) (editor.getModel() as TokenizedModel)?.tokenization?.forceTokenization?.(1)
+  }
+  // Monaco itself switches to a built-in theme when forced colors begin or end, by its last theme's mode instead of the system's.
+  const systemChanged = () => {
+    if (!current) return
+    try { define(current) } catch (error) { onUnexpectedError(error); return }
+    show()
+  }
+  const schemeChanged = () => { if (forcedColors.matches) systemChanged() }
+  forcedColors.addEventListener('change', systemChanged)
+  darkScheme.addEventListener('change', schemeChanged)
   return {
     apply(theme) {
       // Variable names come from the registry, never from the payload.
       for (const key of colorKeys) root.style.setProperty(cssVariable(key), theme.colors[key])
       root.style.colorScheme = theme.type
       root.dataset.themeType = theme.type
-      try { monaco.editor.defineTheme('varia', toMonacoTheme(theme)) } catch (error) {
+      current = theme
+      try { define(theme) } catch (error) {
         onUnexpectedError(error)
         return 'The SQL editor could not use this theme and keeps its previous colors.'
       }
-      if (!forcedColors.matches) monaco.editor.setTheme('varia')
+      show()
     },
-    dispose() { forcedColors.removeEventListener('change', restore) }
+    dispose() {
+      forcedColors.removeEventListener('change', systemChanged)
+      darkScheme.removeEventListener('change', schemeChanged)
+    }
   }
 }

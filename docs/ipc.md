@@ -345,9 +345,9 @@ noted where it matters.
 | `ssisStudio.scripts.detach` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Copies a linked shared script into a collision-safe package-local folder (`scripts/<Package>/<Task>/`) with a fresh `VSTAProjectName`, local `varia.script.json` (`isShared: false`), and local `*.g.cs` wrappers, clearing `IsLinked` on only that package. |
 | `ssisStudio.getProjectParams` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads `Project.params` and `.dtproj` protection level; **never** returns decrypted `SSIS:Sensitive="1"` values (`{ hasValue, sensitive: true, value: null }` only). |
 | `ssisStudio.saveProjectParams` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Saves `Project.params` (and optional `.dtproj` protection level), preserving unchanged secrets in backend memory and consuming write-only edits from `ssisStudio.setSecret` (refuses non-null `value` on sensitive items). |
-| `ssisStudio.getPackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads scoped package variables (Package, Container, Data Flow, Event Handler), read-only `System::` metadata, redacted parameter refs, and live evaluated previews. |
+| `ssisStudio.getPackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads scoped package variables (Package, Container, Data Flow, Event Handler), read-only `System::` metadata, redacted parameter refs, and live evaluated previews. Each scope also carries the DTSID of its container (`dtsId`, null when the file has none), which tells it from others after a rename or a move that is not saved yet. |
 | `ssisStudio.savePackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Persists scoped package variables canonically in `.dtsx`, refusing `System::` writes and sensitive plaintext payloads. |
-| `ssisStudio.evaluateExpression` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Lexes, parses, type-checks, and evaluates an SSIS expression (`Varia.Ssis.Core.Expressions`) with optional temporary test overrides, token spans, and diagnostics; sensitive items without overrides are masked. |
+| `ssisStudio.evaluateExpression` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Lexes, parses, type-checks, and evaluates an SSIS expression (`Varia.Ssis.Core.Expressions`) with optional temporary test overrides, token spans, and diagnostics; sensitive items without overrides are masked. An assignment such as `@[User::X] = 1` is an error unless `allowAssignment` is set, as for an Expression Task and a For Loop's initial and assign expressions. `scopeId` names a scope of the saved package whose variables the expression sees, with those of the containers around it. `parentScopeIds` gives these containers as the open designer has them now, innermost first (at most 128), in place of the saved ones; the package itself always counts. A scope the saved package does not have is refused with `INVALID_PARAMS`. |
 | `ssisStudio.listConnections` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Lists project `.conmgr` and package `<DTS:ConnectionManagers>` with scrubbed connection strings, `hasPassword` flags only, and `PropertyExpression` metadata. |
 | `ssisStudio.saveConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Saves a project `.conmgr` or package connection manager, merging any staged `connectionPassword` write-only secret slot in backend memory under the project's `ProtectionLevel`. |
 | `ssisStudio.deleteConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Deletes a project `.conmgr` or package connection manager and scrubs its session secret slot. |
@@ -355,6 +355,7 @@ noted where it matters.
 | `ssisStudio.testConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 45 s. Workspace-Trust-gated (`trusted: true` required in main & backend); SQL Server only when `connectionId` is supplied (`Providers.cs`); tests SQL Server cross-platform via `Microsoft.Data.SqlClient` with credential-scrubbed diagnostics and signals non-SQL providers for Windows `Varia.SsisHost`. |
 | `ssisStudio.loadPackageGraph` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Parses Control Flow executables, nested containers, precedence constraints, event handlers, and `.varia/<Package>.dtsx.varia.json` geometry (seeding once from `<DTS:DesignTimeProperties>` without writing). |
 | `ssisStudio.savePackageGraph` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Merges logical Control Flow & Event Handler mutations into canonical deterministic `.dtsx` XML preserving unknown `<DTS:ObjectData>`, variables, and pipelines (re-encrypting password-protected packages), and optionally updates `.varia.json`. |
+| `ssisStudio.checkPackageFiles` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Compares the SHA-256 versions open editors hold (at most 256 files, 256 versions each) with the packages or `.conmgr` files on disk and returns `unchanged`, `changed` (outside Varia), `missing` or `unreadable` for each; reads only. The package and connection saves and `applyPackageXml` take the same version as `baseSha256` and fail with `SSIS_FILE_CHANGED` when another program replaced it. |
 | `ssisStudio.savePackageLayout` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Clean-Git geometry-only save writing strictly to `.varia/<Package>.dtsx.varia.json` (positions, sizes, pan/zoom, collapsed container state) without touching `.dtsx`. |
 | `ssisStudio.readPackageXml` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s, sensitive response (wire frame zeroed after writing/decoding). Reads decrypted logical package XML in memory for Windows WinForms `IDtsTaskUI`/`IDtsComponentUI` editing; fails closed on locked password-protected packages and on `UserKey` (DPAPI) packages unless `allowUserKeyForLocalHost` (local Windows `Varia.SsisHost`) or `allowUserKeyForRemoteApp` (Tier 2B verified Windows Server RDS RemoteApp) is explicitly set. |
 | `ssisStudio.applyPackageXml` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s, sensitive. Re-parses modified XML returned in memory from `Varia.SsisHost` (plain or gzip+base64 with 32 MiB cap) through `Varia.Ssis.Core`, writes canonical `.dtsx` preserving Clean Git Mode and DPAPI `<EncryptedData>` when `allowUserKeyForLocalHost` or `allowUserKeyForRemoteApp` is set, and fails closed on `UserKey` or password encryption downgrades. |
@@ -1105,7 +1106,7 @@ server changes, or it is lost.
 | `completed` | Every batch ran without an error | "Query executed successfully." |
 | `completedWithErrors` | Every batch ran, at least one raised an error; `error` (`SQL_ERROR`) holds the first 20 errors and the first batch and repetition that raised one | "Query completed with errors." |
 | `failed` | An error stopped the script: opening the session or changing its database, a batch with `stopOnError`, an error that closed the session, or an unexpected failure (`BACKEND_ERROR`) | "Query failed." |
-| `cancelled` | `query.cancel`, a closed tab, a disconnect, or a CANCEL frame other than main's backstop | "Query was cancelled." |
+| `cancelled` | `query.cancel`, a closed tab, a disconnect, or a CANCEL frame other than main's backstop | "Query was canceled." |
 | `timedOut` | `timeoutSeconds` passed, or main's backstop cancelled the request | "Query timed out." |
 
 `completedBatches` counts finished batch executions, erroring ones included (also a batch whose output a severity 17–19
@@ -1152,7 +1153,7 @@ With `'commit'`:
 | Deadline or cancel interrupts the commit | `TIMEOUT` / `CANCELLED`; stays open, outcome remembered as unknown |
 | Lost before the commit was sent | `SESSION_LOST` "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." |
 | Lost while committing | `SESSION_LOST` "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." |
-| Found lost after an unfinished commit | `SESSION_LOST` "The SQL session was lost after a commit that did not finish (it was cancelled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
+| Found lost after an unfinished commit | `SESSION_LOST` "The SQL session was lost after a commit that did not finish (it was canceled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
 
 A severity 20 error counts the session lost even while its connection still reads open.
 
@@ -1191,7 +1192,9 @@ gets Cancel.
 - Running queries are asked first, in a box of their own, **Cancel Query and Close** or **Keep Running** (default and
   Escape); transaction prompts follow only after Cancel Query and Close. Nothing is cancelled
   until all prompts are answered. A running query is cancelled (up to 15 s), never committed. (A request mixing both lists the
-  running queries under "Still executing" and defaults to Cancel.) Then `query.session.close` runs with the chosen
+  running queries under "Still executing" and defaults to Cancel.) A run still in its checks or prompts has sent nothing, so
+  it is stopped without this box and its session is read like an idle one's; if it is sent before the answers are in, the
+  questions start again and count it as running. Then `query.session.close` runs with the chosen
   `transaction`; a failed commit stops the flow. Close All and Disconnect All Queries leave running queries alone; one
   that finished after the prompt opened is read then, and if it may hold a transaction it stays open and is reported. A
   run that settles after its tab closed still has its results released. Wording details: `src/shared/sessions.ts`.
@@ -1608,7 +1611,7 @@ entry gets one added by the renderer.
 - **Error:** every severity 11+ error in SSMS's form, `Msg {n}, Level {l}, State {s}, Line {k}` (line within the whole
   script or selection) or `Msg …, Procedure {p}, Line {k}` (the procedure's line), a line feed, then the message. Errors
   arriving with an exception are added unless InfoMessage already delivered them (matched by number, state, line and
-  text over the last 20). A cancel adds "The script was cancelled. Remaining batches were not executed.", a timeout "The
+  text over the last 20). A cancel adds "The script was canceled. Remaining batches were not executed.", a timeout "The
   script exceeded its execution timeout. Remaining batches were not executed.", an unexpected stop "Execution stopped
   unexpectedly: …". The summary's `error` keeps the first 20 errors (16,384 characters).
 - **`completedAt`** is the backend's local time, `yyyy-MM-ddTHH:mm:ss.fffffffzzz`, for SSMS's "Completion time:" line.
@@ -2584,16 +2587,17 @@ behaviour.
   NaN missing): `liveData.historyMinutes` at the probe's interval, at most 7,200 samples, fitted to 4 MiB a view and 32 MiB in
   all. Renderer memory only, so it survives a backend restart.
 - **Charts.** `ChartView` (`live/ChartView.ts`, imperative like `GridView`) draws one probe's ring on a canvas; `LiveChart`
-  (`live/LiveChart.tsx`) adds the legend and "View as table". It draws at most once an animation frame, only when something
+  (`live/LiveChart.tsx`) adds the legend and "View as table" (`ChartTableToggle`, which a card may put in its title row). It draws at most once an animation frame, only when something
   it shows changed and the canvas is on screen and the page visible; each series is reduced to min and max per device pixel
   column (stacked bands to each column's mean), so a draw is O(samples in window); a gap flag or a missing value breaks a
   line, and a series index the ring lacks reads as no value. Colours come only from the theme's `charts.*` keys and the surface the chart sits on (`chartSurfaces`; forced colours: `CanvasText`,
   `Canvas`, `GrayText`); at most 12 series (`chartLimits.series`). The canvas is `role="img"` with a name updated at most
   every 5 s, keyboard crosshair keys and a polite status region; text is Text nodes, never markup. Times read "now" only
-  while the probe is `fresh` or `limited` and its newest sample is within twice its effective interval. `scaledRing(ring,
-  factor)` shows a series in another unit.
+  while the probe is `fresh` or `limited` and its newest sample is within twice its effective interval (`lateAfterMs` when set). `scaledRing(ring,
+  factor)` shows a series in another unit. A value axis shows its top, middle and bottom exactly, in the top's unit (`axisLabels`),
+  and `scaleCeiling` picks a top whose half is a short number too.
 - **State.** Status `connecting`, `live`, `paused` (`hidden` or `user`), `dormant`, `lost`, `ended`; probe state `fresh`,
-  `stale` (nothing for twice the effective interval; the one timer a view keeps), `failing`, `limited`, `unavailable`,
+  `stale` (nothing for twice the effective interval, a shorter one counting from when it was chosen, `lateAfterMs`; the one timer a view keeps), `failing`, `limited`, `unavailable`,
   `paused`. `liveIndicator`, `pillStatus` and `freshness` (`live/status.ts`) derive the pill and badge text;
   `live.peek(source)` reads open views without subscribing.
 - **Tables.** `handle.table(probe, index)` is the latest result as a `ResultHandle` with revision, diff and departed rows, or
@@ -2617,6 +2621,13 @@ and the "n new rows" button.
   with `track` (sent only when the list changes), `linger` counting the selected keys, and maps rows to where the backend says their keys went; an unanswered
   selected key stays pinned until a revision places it. A view at the very top stays at the top. Departed rows are muted for
   their one revision. A disposed grid sends an empty list.
+- **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors). No first cell is selected on its own. A
+  revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
+  there: one that left, muted or not, leaves the selection instead of passing it to a neighbor. A refused read is tried again, and a
+  revision gone before its keys were read is skipped, so neither unpicks a row; a newer revision waits for the one being read. A
+  remount places them the same way before it builds the grid. When the grid gets shorter (a form or drawer opens under it), the view
+  moves up to keep the active row in it, and back once the room returns, unless it was scrolled meanwhile.
+- **Column widths.** Columns the user has not sized widen when rows come with longer values (`GridViewOptions.growColumns`); they never shrink.
 - **Tones.** Each row takes `tone-error`, `tone-warning`, `tone-running` or `tone-muted` (theme keys
   `resultsGrid.row{Error,Warning,Running,Muted}{Background,Foreground}`); `toneLabel` names tones for screen readers.
 - **Append segments.** At the last row the view follows; scrolled up it stays and counts new rows ("n new rows · Jump to
@@ -2806,7 +2817,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   (`ENOENT`, `EACCES`) and incompatible builds fail at once. In development a missing `Varia.Backend.dll` is a spawn
   failure (checked before every launch, else `dotnet` would read as a crash loop).
 - **Silence.** Main sends PING every 5 s; any frame counts as liveness. After 15 s without one the state is
-  `unresponsive` and a banner offers **Restart now**; only a frame returns it to `ready`. A silent backend is never
+  `unresponsive`, the status bar and its dot take the warning color, and a banner offers **Restart now**; only a frame returns it to `ready`. A silent backend is never
   killed automatically (a restart rolls back open transactions). The watchdog ticks every second; a tick more than 2 s
   late (main stalled) restarts the silence window, and every silence decision first yields one turn for frames already
   in the pipe. `powerMonitor` suspend pauses silence decisions entirely; resume restarts the window.
@@ -2827,8 +2838,16 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
   Closing the last window starts no new backend unless the app keeps running (macOS).
 - **Reconnect.** A lost connection stays in Object Explorer as "{server} — connection lost" with **Reconnect…** and
   **Remove**. [Reconnecting the server](connections-explorer.md#disconnect-reconnect-and-remove) reattaches its query
-  tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended
-  when the SQL backend restarted, so its SET options, temporary tables, and open transaction no longer exist."
+  tabs. Their first execution starts with "This query opened a new SQL session. The previous session ended when the SQL
+  backend restarted, so its SET options, temporary tables, and open transaction no longer exist." After the user's own
+  Disconnect it says "…ended when you disconnected, so its SET options and temporary tables no longer exist." instead,
+  and in BigQuery "This query started a new BigQuery session because you disconnected. Temp tables and variables from
+  the earlier session are not in it." A run says only why its own session is new: when a Disconnect or a crash ends that
+  session while it runs, the next one says so, and a run that got no session leaves the reason to the next. A **Fresh
+  each run** query says nothing. Once every connection a restart took is live again or removed, its banner closes; the
+  status bar chip keeps the report, with "These connections no longer need reconnecting.", until **Dismiss**. When a
+  banner's button goes away, or its **Reconnect…** has connected, focus returns to the document, or in SSIS Studio to
+  where it was there.
 
 ## Limits
 
@@ -2954,7 +2973,7 @@ terminal for live probes. Display login text is never identity proof.
 
 | Origin | Codes |
 | --- | --- |
-| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `ALREADY_EXISTS`, `NOT_IMPLEMENTED`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured, or while another process holds it), `SSIS_PATH_VIOLATION`, `SSIS_INVALID_PASSWORD`, `SSIS_UNTRUSTED_WORKSPACE`, `SSIS_XML_SECURITY_VIOLATION`, `SSIS_XML_DEPTH_EXCEEDED`, `SSIS_XML_TOO_LARGE`, `SSIS_INVALID_XML`, `SSIS_INVALID_FORMAT`, `SSIS_UNSUPPORTED_PROTECTION_LEVEL`, `SSIS_INVALID_ENCRYPTED_PAYLOAD`, `SSIS_UNSUPPORTED_ALGORITHM`, `SSIS_INVALID_SALT`, `SSIS_INVALID_IV`, `SSIS_LOCKED_PROJECT`, `SSIS_ARCHIVE_TOO_LARGE`, `SSIS_ARCHIVE_DUPLICATE_ENTRY`, `SSIS_ARCHIVE_DISALLOWED_ENTRY`, `NOT_SUPPORTED`, `WINDOWS_AUTH_REQUIRED` (SSIS Studio local workspace, path guard, XML parser, password protection, `.ispac` archive validation, and SSISDB deploy/import preflight) |
+| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `ALREADY_EXISTS`, `NOT_IMPLEMENTED`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured, or while another process holds it), `SSIS_PATH_VIOLATION`, `SSIS_INVALID_PASSWORD`, `SSIS_UNTRUSTED_WORKSPACE`, `SSIS_XML_SECURITY_VIOLATION`, `SSIS_XML_DEPTH_EXCEEDED`, `SSIS_XML_TOO_LARGE`, `SSIS_INVALID_XML`, `SSIS_INVALID_FORMAT`, `SSIS_UNSUPPORTED_PROTECTION_LEVEL`, `SSIS_INVALID_ENCRYPTED_PAYLOAD`, `SSIS_UNSUPPORTED_ALGORITHM`, `SSIS_INVALID_SALT`, `SSIS_INVALID_IV`, `SSIS_LOCKED_PROJECT`, `SSIS_ARCHIVE_TOO_LARGE`, `SSIS_ARCHIVE_DUPLICATE_ENTRY`, `SSIS_ARCHIVE_DISALLOWED_ENTRY`, `SSIS_FILE_CHANGED` (an SSIS Studio save based on a version of the file another program has replaced since), `NOT_SUPPORTED`, `WINDOWS_AUTH_REQUIRED` (SSIS Studio local workspace, path guard, XML parser, password protection, `.ispac` archive validation, and SSISDB deploy/import preflight) |
 | GOAWAY | `PROTOCOL_ERROR`, `PROTOCOL_UNSUPPORTED`, `BACKEND_CRASH` |
 | Main | `BACKEND_LOST`, `BACKEND_UNAVAILABLE`, `CONNECTION_LOST`, `SESSION_LOST` (`query.session.state` of an ended generation or with no backend), `RESULT_UNAVAILABLE`, `TOO_MANY_REQUESTS`, `STREAM_PROTOCOL`, `PORT_CLOSED`, `TIMEOUT`, `CANCELLED` and `DUPLICATE_REQUEST` (Object Explorer loads, scripting, object actions and SSIS requests), `JOB_BUSY`, `TOO_LARGE` and `INVALID_REQUEST` (results jobs), `STALE` (a shortcuts save based on an older revision), `UNSUPPORTED_PROVIDER` (refused before sending), `DUPLICATE_REQUEST` and `NOT_FOUND` (live streams of the results port); an unknown backend code becomes `BACKEND_ERROR` |
 | Renderer | `PAGE_INVALID`, `RESULT_DECODER_FAILED` |
@@ -2964,7 +2983,7 @@ terminal for live probes. Display login text is never identity proof.
 | `BACKEND_LOST` | "The SQL backend stopped before answering. The request was not retried." |
 | `BACKEND_LOST` (`results.remoteQuery`) | "The SQL backend stopped during a query over a BigQuery result (Load into memory, a sort, a filter, a value list, a sample or a re-run). It was not re-run, and the result is gone with the backend." |
 | `BACKEND_LOST` (BigQuery `query.execute`, `query.attach`) | "The SQL backend stopped while this BigQuery query was running. A job still running carries on in BigQuery and is re-attached once the tab reconnects; a transaction open in its session stays open until the session ends." |
-| `BACKEND_LOST` (BigQuery `query.executeMulti`) | "The SQL backend stopped while this multi-server BigQuery query was running. It was not re-run; running BigQuery jobs carry on in BigQuery until cancelled, and any open transaction stays open until its session ends." |
+| `BACKEND_LOST` (BigQuery `query.executeMulti`) | "The SQL backend stopped while this multi-server BigQuery query was running. It was not re-run; running BigQuery jobs carry on in BigQuery until canceled, and any open transaction stays open until its session ends." |
 | `BACKEND_LOST` (Cross-engine `query.executeMulti`) | "The SQL backend stopped while this cross-engine query was running. It was not re-run; SQL Server rolls back any open transaction when it detects the closed connection, while running BigQuery jobs carry on in BigQuery." |
 | `BACKEND_LOST` (`query.execute`) | "The SQL backend stopped while this script was running. It was not re-run. Statements that finished before the failure may have taken effect; SQL Server rolls back the session's open transaction when it detects the closed connection." |
 | `BACKEND_LOST` (reload) | "The workbench was reloaded." |
@@ -2972,14 +2991,14 @@ terminal for live probes. Display login text is never identity proof.
 | `BACKEND_UNAVAILABLE` | "The SQL backend is not running. Use Restart SQL Backend from the command palette."; while closing, "The application is closing."; for a failed start, the spawn or incompatible sentence below |
 | `RESULT_UNAVAILABLE` | "These results are no longer available because the SQL backend restarted." |
 | `SESSION_LOST` (main, `query.session.state` of an ended generation or with no backend) | "The SQL session ended with the SQL backend, so SQL Server rolled back its transaction." |
-| `TIMEOUT` (main) | "The SQL backend did not answer within {n} seconds. The request was cancelled." |
+| `TIMEOUT` (main) | "The SQL backend did not answer within {n} seconds. The request was canceled." |
 | `TIMEOUT` (backend) | "The operation exceeded its time limit of {n} seconds." ("…its time limit." for the backend's own limits) |
 | `TOO_LARGE` (main) | "The request is too large to send to the backend. Execute a smaller script or selection." |
 | `TOO_MANY_REQUESTS` | "Too many pending backend requests."; for a 17th live stream on the results port, "Too many live views are open in this window. Close one and retry." |
 | `DUPLICATE_REQUEST` (results port, live) | "This live view is already open." |
 | `UNSUPPORTED_PROVIDER` (main) | "This command is not available for this kind of connection." |
 | `NOT_FOUND` (results port, live update) | "This live view has ended." |
-| `STREAM_PROTOCOL` | "The SQL backend sent an invalid response. The request was cancelled." |
+| `STREAM_PROTOCOL` | "The SQL backend sent an invalid response. The request was canceled." |
 | `RESPONSE_TOO_LARGE` | "The backend result is too large to return (limit 16 MB)." |
 | `TOO_LARGE` (copy, main's cap) | "The selection is too large to copy (more than 64 MB). Use Save Results As instead." |
 | `JOB_BUSY` | "Another Save Results As is in progress. Wait for it to finish or cancel it." |
@@ -2993,14 +3012,14 @@ terminal for live probes. Display login text is never identity proof.
 | --- | --- |
 | Status bar | "Starting SQL backend…", "Ready" (tooltip: runtime, SMO and SqlClient versions), "SQL backend not responding…", "Restarting SQL backend…", "SQL backend unavailable" |
 | Banner: not responding | "The SQL backend is not responding. You can keep waiting, or restart it; restarting closes all connections and rolls back uncommitted transactions." **Restart now** |
-| Banner: unexpected restart | "The SQL backend stopped unexpectedly and was restarted. {n} connection(s) were lost and {m} running query(ies) were stopped; nothing was re-run." ({m} counts scripts and BigQuery loads into memory) **Reconnect…** **Copy details** **Dismiss** |
-| Banner: manual restart | "The SQL backend was restarted. {n} connection(s) were closed." **Reconnect…** **Dismiss** |
+| Banner: unexpected restart | "The SQL backend stopped unexpectedly and was restarted. {n} connection(s) were lost and {m} running query(ies) were stopped; nothing was re-run." ({m} counts scripts and BigQuery loads into memory; losses not dismissed add up until every connection is back, and the next one counts anew.) Once every connection it took is live again or removed, the status bar chip's report ends with "These connections no longer need reconnecting." ("This connection no longer needs reconnecting." for one) **Reconnect…** **Copy details** **Dismiss** |
+| Banner: manual restart | "The SQL backend was restarted. {n} connection(s) were closed." The chip's report gets the same ending. **Reconnect…** **Dismiss** |
 | Banner: crash loop | "The SQL backend stopped repeatedly and was not restarted again." **Restart SQL Backend** **Copy details** |
 | Banner: cannot start | Development: "Could not start the .NET backend. Install .NET 11 and run npm run backend:build." Packaged: "Could not start the SQL backend. Reinstall Varia SQL Manager." |
 | Banner: different build | "The SQL backend is from a different build (protocol {x}, expected 2{; missing: method}). Run npm run backend:build, then restart." (packaged: "Reinstall Varia SQL Manager.") |
 | `NOT_READY` | `explorer.indexStore.clear` before main has configured the store: "The saved search indexes cannot be cleared yet: Varia is still waiting for the system key store or its settings. Nothing was deleted." While another process holds the store's lock (Varia waiting for it or running without saving): "The saved search indexes cannot be cleared now: another process is using them (another Varia, or a tool opened on their folder). Nothing was deleted." |
 | `SESSION_LIMIT` | "This query was not executed: 1,000 query tabs already hold SQL sessions, the most Varia SQL Manager keeps open. Close query tabs you no longer need, or disconnect idle ones (Query > Connection > Disconnect), then execute again." |
-| `SESSION_LOST` (commit) | "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." While the commit ran: "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." After a commit that never answered (state read too): "The SQL session was lost after a commit that did not finish (it was cancelled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
+| `SESSION_LOST` (commit) | "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." While the commit ran: "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." After a commit that never answered (state read too): "The SQL session was lost after a commit that did not finish (it was canceled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
 | Execute hint, lost connection | "This query's connection was lost when the SQL backend restarted. Reconnect to run queries." |
 | Running placeholder | "Your query is running… {n} rows" |
 
@@ -3159,7 +3178,7 @@ and reports that block skipped.
 | `ssisHost.metadata.refresh` | 60 s | yes | Workspace-Trust-gated (`trusted: true`) in-memory `Application.LoadFromXml` + `ReinitializeMetaData` via runtime reflection (≤ 2 MiB inline base64 or committed `StageStore` snapshot; zero plaintext temp files; fails closed on `UserKey` or locked password-encrypted packages) |
 | `ssisHost.exec.run` | none (`0`) | yes (`sensitiveEvents: true`) | Workspace-Trust-gated (`trusted: true`) in-memory local package/container/subset execution (`Application.LoadFromXml` / `Project.OpenProject(MemoryStream)`, zero plaintext temp files, dynamically emitted `IDTSEvents` proxy, bounded event/row-count batcher carrying coalesce-safe `startedAtMs`/`endedAtMs` on terminal `NodeStatusItem`s, bounded completed `spans` (`<= 2,000`, `spansTruncated`, `totalSpanCount`) and per-node `nodeStats` (`minStartMs`, `maxEndMs`, `totalDurationMs`, `executionCount`, `rowsProcessed`, `rowsPerSec`) returned in `BuildOutcome`, optional `pauseAtStart` PID gate, optional `dataViewers` in-memory XML/`.ispac` tap splicing emitting `<= 192 KiB` `sensitive: true` `execution.viewerBatch` chunks zeroed on both sides via `ProtocolHost.SendEvent` and `SsisHostConnection.sensitiveEventIds`) |
 | `ssisHost.exec.resume` | 10 s | no | Releases an active `pauseAtStart` gate inside `Varia.SsisHost` for `runId` |
-| `ssisHost.exec.stop` | 10 s | no | Cancels an active or paused local SSIS execution for `runId` (triggers `OnQueryCancel` and unblocks pause/viewer backpressure gates in `< 100 ms`) |
+| `ssisHost.exec.stop` | 10 s | no | Cancels an active or paused local SSIS execution for `runId` (triggers `OnQueryCancel` and unblocks pause/viewer backpressure gates in `< 100 ms`). The run then answers `ssisHost.exec.run` with its status and final totals. Main sends CANCEL for the run only when that answer takes over a second or the host does not know the run |
 | `ssisHost.exec.viewerControl` | 10 s | no | Controls an attached live Data Viewer session (`pause`, `resume`, `stepBuffer`, `detach`) for `(runId, viewerId)` with deadlock-proof `WaitHandle.WaitAny` backpressure. Renderer ↔ Main Data Viewer channels: `varia:ssis-studio-viewer-control`, `varia:ssis-studio-viewer-scrub`, and dedicated `varia:ssis-studio-viewer-export` (`src/shared/results/text-writer.ts`, up to 512 cols / 50k rows / CSV, TSV, JSON + transposed) |
 | `ssisHost.exec.validate` | 60 s | yes | Explicit on-demand Workspace-Trust-gated (`trusted: true`) in-memory `Executable.Validate(Connections, Variables, IDTSEvents, IDTSLogging)` without executing tasks; supports `kind: 'package' | 'project'` (`Project.OpenProject(MemoryStream, AccessMode.Read)` / `TryLoadFromXml`), fails closed on DPAPI UserKey (`1`/`4`) on both standalone `.dtsx` and `.ispac` `@Project.manifest`/target `.dtsx`, and captures up to 2,000 diagnostics into a non-droppable `ValidationEventsCollector` |
 | `ssisHost.extensions.list` | 30 s | no | Dynamically discovers installed 3rd-party / Feature Pack / extended SSIS Control Flow tasks (`TaskInfos`), Data Flow components (`PipelineComponentInfos`), and Connection Managers (`ConnectionInfos`) via runtime `ManagedDTS` reflection (capped at 500 per category; never leaks filesystem paths) |
@@ -3476,7 +3495,8 @@ Notes on the figures:
   faster than three views a frame.
 - Long tasks over the whole run are report only (only the longest has a floor); `results-smoke.mjs` holds each measured
   segment to no task with 50 ms of CPU time on Linux (100 ms elsewhere) and none of 250 ms by the clock (one retry), read
-  from a renderer trace.
+  from a renderer trace. Opening a 2 MB value may take up to twice that CPU time where a plain block of layout, timed in
+  the same run, shows that the runner is slow.
 - Jumps across many columns miss their 50 ms target: each rewrites every cell in view, and styling, layout and paint of
   most of a 300 bit-column grid's ~1,800 elements takes 40 to 90 ms on these CPUs. Continuous scrolling of wide results
   misses 60 frames a second: every frame writes the cells of the rows that scrolled in (about 1,800 elements for 300 bit

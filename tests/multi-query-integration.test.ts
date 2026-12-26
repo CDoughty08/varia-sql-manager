@@ -627,6 +627,16 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     })
     queries.refuseReadOnly(doc.id, [{ line: 1, column: 1, message: 'Write blocked', dialect: 'sqlserver' }])
     expect(selectedViews).toContainEqual({ tabId: doc.id, view: 'messages' })
+    // The caret goes to the first refused statement, in its own pane, unless the user has gone on to something else.
+    const reveal = vi.spyOn(wb.documents, 'revealLine').mockReturnValue(true)
+    const refused = [{ line: 7, column: 1, message: 'Write blocked', dialect: 'bigquery' as const }, { line: 2, column: 1, message: 'Write blocked', dialect: 'sqlserver' as const }]
+    for (const withUser of [true, false]) {
+      reveal.mockClear()
+      queries.followUser = id => () => id === doc.id && withUser
+      queries.refuseReadOnly(doc.id, refused)
+      expect(results.getSnapshot()[doc.id]!.messages.map(message => message.line)).toEqual([7, 2])
+      expect(reveal.mock.calls).toEqual(withUser ? [[doc.id, 7, wb.documents.revision(doc.id), 'bigquery']] : [])
+    }
     sub.dispose()
 
     outContrib.dispose()

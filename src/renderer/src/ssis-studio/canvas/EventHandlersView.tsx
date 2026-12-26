@@ -11,7 +11,7 @@ import {
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
 import ToolbarOverflow, { overflowItem } from '../ToolbarOverflow'
-import type { Camera } from '../../plans/geometry'
+import type { CanvasCamera } from './canvas-overlays'
 import { listEventHandlerTargets, type DragReparentTarget, type Point } from './ControlFlowGraph'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 
@@ -28,6 +28,7 @@ export interface EventHandlersViewProps {
   readonly selectedConstraints: ReadonlySet<string>
   readonly interactionMode: 'select' | 'pan'
   readonly showMinimap: boolean
+  readonly onMinimapFits?: (fits: boolean) => void
   readonly active?: boolean
   readonly onSelectTargetId: (targetId: string) => void
   readonly onSelectEventName: (eventName: string) => void
@@ -44,9 +45,9 @@ export interface EventHandlersViewProps {
   readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
-  readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
-  readonly getInitialCamera?: (scopeKey: string) => Camera | undefined
-  readonly onCameraLiveChanged?: (camera: Camera, scopeKey: string) => void
+  readonly onViewportChanged: (camera: CanvasCamera, scopeKey: string) => void
+  readonly getInitialCamera?: (scopeKey: string) => CanvasCamera | undefined
+  readonly onCameraLiveChanged?: (camera: CanvasCamera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly renamingNodeId?: string | null
   readonly onCommitRename?: (nodeId: string, nextName: string) => void
@@ -69,6 +70,7 @@ export default function EventHandlersView({
   selectedConstraints,
   interactionMode,
   showMinimap,
+  onMinimapFits,
   active = true,
   onSelectTargetId,
   onSelectEventName,
@@ -109,6 +111,9 @@ export default function EventHandlersView({
     [activeTarget.eventHandlers]
   )
 
+  const targetText = (target: typeof activeTarget) => `${target.label}${target.eventHandlers.length > 0 ? ` (${target.eventHandlers.length})` : ''}`
+  const eventText = (name: string) => existingEventNames.has(name) ? `${name} (active)` : name
+
   const eventOptions = useMemo(() => {
     const all = new Set<string>(ssisStandardEventTypes)
     for (const eh of activeTarget.eventHandlers) all.add(eh.eventName)
@@ -133,17 +138,20 @@ export default function EventHandlersView({
     if (activeHandler && !canvasEverMounted) setCanvasEverMounted(true)
   }, [activeHandler, canvasEverMounted])
 
+  const taskCount = activeHandler?.executables.length ?? 0, taskUnit = taskCount === 1 ? 'task' : 'tasks'
+
   return <div className="ssis-eh-view">
     <div className="ssis-eh-bar" role="toolbar" aria-label="Event handler scope">
       <label className="ssis-eh-field">
         <span>Executable</span>
         <select
+          title={targetText(activeTarget)}
           aria-label="Event handler executable target"
           value={activeTarget.targetId}
           onChange={event => onSelectTargetId(event.target.value)}
         >
           {targets.map(target => <option key={target.targetId} value={target.targetId}>
-            {`${'  '.repeat(target.depth)}${target.label}${target.eventHandlers.length > 0 ? ` (${target.eventHandlers.length})` : ''}`}
+            {`${'  '.repeat(target.depth)}${targetText(target)}`}
           </option>)}
         </select>
       </label>
@@ -151,20 +159,21 @@ export default function EventHandlersView({
       <label className="ssis-eh-field">
         <span>Event handler</span>
         <select
+          title={eventText(selectedEventName)}
           aria-label="Event handler type"
           value={selectedEventName}
           onChange={event => onSelectEventName(event.target.value)}
         >
           {eventOptions.map(name => <option key={name} value={name}>
-            {existingEventNames.has(name) ? `${name} (active)` : name}
+            {eventText(name)}
           </option>)}
         </select>
       </label>
 
       {activeHandler ? <>
-        <span className="ssis-pill accent">
+        <span className="ssis-pill accent" title={`${taskCount} ${taskUnit}`}>
           <Icon name="zap" />
-          <span>{activeHandler.executables.length} {activeHandler.executables.length === 1 ? 'task' : 'tasks'}</span>
+          <span>{taskCount}<span className="ssis-eh-count-unit"> {taskUnit}</span></span>
         </span>
         <button
           type="button"
@@ -179,11 +188,12 @@ export default function EventHandlersView({
         </button>
       </> : <button
         type="button"
-        className="ui-button primary"
+        className="ui-button primary ssis-eh-create"
+        title={`Create ${selectedEventName} event handler`}
         onClick={() => onCreateHandler(activeTarget.targetId, activeTarget.targetRefId, selectedEventName)}
       >
         <Icon name="add" />
-        <span>Create {selectedEventName} Handler</span>
+        <span>Create Handler</span>
       </button>}
       <ToolbarOverflow />
     </div>
@@ -202,6 +212,7 @@ export default function EventHandlersView({
         selectedConstraints={selectedConstraints}
         interactionMode={interactionMode}
         showMinimap={showMinimap}
+        onMinimapFits={onMinimapFits}
         active={active && !!activeHandler}
         onInteractionModeChange={onInteractionModeChange}
         onSelectNodes={onSelectNodes}
@@ -241,7 +252,7 @@ export default function EventHandlersView({
           onClick={() => onCreateHandler(activeTarget.targetId, activeTarget.targetRefId, selectedEventName)}
         >
           <Icon name="add" />
-          <span>Create {selectedEventName} Event Handler</span>
+          <span>Create <span className="ssis-eh-empty-event">{selectedEventName} Event </span>Handler</span>
         </button>
       </div>
     </div>}

@@ -146,11 +146,14 @@ public static class SsisAtomicFile
             }
         }
 
+        var tracked = SsisFileRevisions.Tracks(targetPath);
+        var replaced = tracked ? SsisFileRevisions.HashFile(targetPath) : null;
         var tempPath = CreateTempSiblingPath(targetPath);
         try
         {
             File.WriteAllText(tempPath, content, Utf8NoBom);
             ReplaceFile(tempPath, targetPath);
+            if (tracked) SsisFileRevisions.RecordWrite(targetPath, replaced, SsisFileRevisions.HashText(content));
         }
         finally
         {

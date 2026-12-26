@@ -42,11 +42,11 @@ export const queryHistorySettings = [
   {
     key: 'environment.queryHistory.recordFailedQueries',
     page: 'environment.queryHistory',
-    label: 'Record failed and cancelled queries',
+    label: 'Record failed and canceled queries',
     type: 'boolean',
     default: true,
     enabledBy: 'environment.queryHistory.enabled',
     keywords: ['history', 'failed', 'cancelled', 'error', 'record'],
-    description: 'Includes queries that ended with an error or were cancelled in local query history alongside succeeded executions.'
+    description: 'Includes queries that ended with an error or were canceled in local query history alongside succeeded executions.'
   }
 ] as const satisfies readonly SettingDef[]

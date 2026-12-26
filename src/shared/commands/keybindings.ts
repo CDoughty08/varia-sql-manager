@@ -164,7 +164,8 @@ export function toAccelerator(chords: readonly string[], platform: Platform): st
   return [...order.filter(([modifier]) => pressed.has(modifier)).map(([, label]) => label), name].join('+')
 }
 
-/** A keybinding resolved for one platform. Native rules are never dispatched by the workbench. */
+/** A keybinding resolved for one platform. The workbench dispatches no native rule but Select All's, where the browser would
+ *  select the whole window (`KeybindingService.claimSelectAll`). */
 export interface ResolvedRule {
   readonly command: CommandId
   readonly chords: readonly string[]
@@ -232,8 +233,9 @@ export const nativeChordPrefixes = (platform: Platform, rules: readonly Resolved
 
 /**
  * Workbench (non-native) one-chord rules by chord: the dispatcher's lookup table, where the first rule whose `when`
- * holds wins. Narrower scopes (`scopeOfWhen`'s rank) come first, so a narrower scope shadows a Global shortcut, the only
- * overlap `validateShortcut` allows; otherwise each list keeps the order of `rules`.
+ * holds wins. Scopes with a higher rank (`scopeOfWhen`) come first, so a narrower scope shadows a Global shortcut, and
+ * either of them the query output's own key: the only overlaps `validateShortcut` allows. Otherwise each list keeps the
+ * order of `rules`.
  */
 export function workbenchRules(rules: readonly ResolvedRule[]): ReadonlyMap<string, readonly ResolvedRule[]> {
   const table = new Map<string, ResolvedRule[]>()

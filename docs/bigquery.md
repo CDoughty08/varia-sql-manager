@@ -35,8 +35,9 @@ See [query hints](language-services.md#query-hints) for result navigation and wh
 ## Connect dialog
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
-last (across both libraries; SQL Server when there is none). Switching keeps each type's fields, and the note under it
-offers **Undo** back to the previous type. Choosing a history row switches to its type. BigQuery has no Connection String
+last (across both libraries; SQL Server when there is none). The arrow keys only move between the two types; Enter, Space or a
+click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and a note above the
+footer offers **Undo** back to the previous type until the first edit, Reset, attempt or switch back. Choosing a history row switches to its type. BigQuery has no Connection String
 tab, no Encrypt, TLS or SqlClient options and no Register server.
 
 | Field | What it does |
@@ -47,12 +48,15 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 | Project | The billing project, typed or picked: the combo and **Browse** (in the sources pane) list `bigquery.projects`, up to 10 pages (10,000 projects). |
 | Location | Automatic (from the default dataset) or a BigQuery location. |
 | Default dataset | Typed or picked from the project's datasets (`connections.databases`, below), loaded when the box is focused or with its button; a dataset in another location is noted. |
-| Advanced tab | Inline properties with a modified-count badge: Maximum bytes billed (MiB, GiB or TiB, binary), Impersonate service account, Ask before running a query over the cost threshold (cleared by "Don't ask again"), and **Prompt above**, the connection's own threshold in whole GiB (empty, its placeholder naming Options' value, follows Options'; Cost, below). |
+| Advanced tab | Inline properties with a modified-count badge: Maximum bytes billed (MiB, GiB or TiB, binary), Impersonate service account, Ask before running a query over the cost threshold (cleared by "Don't ask again"), and **Prompt above**, the connection's own threshold in whole GiB (empty, its placeholder naming Options' value, follows Options'; Cost, below). A value that cannot be used says why under its field, in the error color. |
 
 **Test Connection** loads the datasets with the dialog's options (it proves sign-in and the project without creating a
 job); **Connect** opens the connection through main's connection owner like SQL Server's (receipts, reuse, the target's
 principal pin), with Labels & Custom Properties (name, colour, environment) and Auto reconnect as for SQL Server. Password fields
-and Remember password do not exist for BigQuery: Varia keeps no BigQuery secret.
+and Remember password do not exist for BigQuery: Varia keeps no BigQuery secret. Typing a saved connection's project,
+dataset and sign-in fills in its Location and Maximum bytes billed unless you set them in the form; settings that name no
+other saved connection show the ones the form began with. Connect and Test Connection always use the values shown. Save from a
+dialog opened for an existing connection keeps a saved Location or cap that connection lacks, and then shows it.
 
 A federation configuration whose `credential_source` is a file: when it is picked, the dialog asks **Use
 this token file?**, naming the token file; a file source main cannot show as one full local path is refused. **Use It** records the confirmation (`connections-confirm-source`); main
@@ -251,7 +255,8 @@ not re-attached yet only attaches, so that job's session and results come back f
   path, **Query in New Tab** opens a pre-filled `SELECT * FROM … LIMIT 1000;` tab, and **Insert** inserts the table
   reference into the active query editor. Inside the Results pane's compact bottom Messages strip, the card degrades to
   lean inline Job ID and table-link rows. For the current run, the full log and the strip remember which
-  job details and child tables you expanded. Switching tabs also keeps the height of the jobs pane in
+  job details and child tables you expanded. One job's card is whole even in a short pane, and open details take the
+  pane's height but for a few lines of the log, unless you set the height with the splitter. Switching tabs also keeps the height of the jobs pane in
   the full log. The Results status shows the bytes processed beside the row count
   ("1.24 GiB processed · < $0.01"). Each job's start and end also go to the renderer as a `query.job` event
   (docs/ipc.md, Query events).
@@ -330,11 +335,11 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   or `<no default dataset>` when Varia sends none) with **Reset**, which runs `SET @@dataset_project_id = NULL` and
   `SET @@dataset_id = NULL` in the session and reads them back
   (`bigquery.resetSessionDefaults`; also BigQuery: Reset Session Default Project and Dataset in the palette); the status
-  bar's Dataset segment follows. The **Session chip** beside the estimate counts what the session holds that a fresh run
-  would not (another project, a dataset, each temp table, an open or unknown transaction); its popover lists them, holds
-  the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped run can set the defaults
-  without Varia reading them. Reset after a stopped run first waits for the stopped job to finish, as the next Execute
-  would.
+  bar's Dataset segment follows. The **Session chip** beside the estimate counts, in place of its icon, what the session
+  holds that a fresh run would not (another project, a dataset, each temp table, an open or unknown transaction); its
+  popover lists them, holds the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped
+  run can set the defaults without Varia reading them. Reset after a stopped run first waits for the stopped job to
+  finish, as the next Execute would.
 - **Fresh each run.** A tab in this mode sends `noSession` with each Execute and Preview Rows: the job runs with no session id and creates
   none, so its SET, temp tables, variables and transaction last for that run only, as in the BigQuery console; its dry
   runs go without the session too. Switching a tab to it (the Session chip, or BigQuery: Toggle Session Mode) ends the
@@ -436,7 +441,8 @@ In the workbench:
   principal's job, one Stop cancelled or one whose results are gone is dropped. Each job is tried once per connection.
 - **The prompt.** Closing a tab, Change Connection, Disconnect, a location switch or quitting asks about a tab that
   holds a job it runs, follows or left running, naming how long it ran and its estimate (with dollars unless Show cost as
-  is Bytes only): Cancel the job, Leave it running, or Don't close (the default). It never
+  is Bytes only): Cancel the job, Leave it running, or Don't close (the default). Object Explorer's Disconnect asks about
+  its query tabs first, and says there that this choice comes next, or what a remembered one does. It never
   asks about that tab's transaction: Cancel the job rolls it back, and Leave it running keeps it open in the session.
   When the tab's jobs run outside its session (restored ones not re-attached) and the session itself may hold a
   transaction, Leave it running is followed by the transaction prompt for that session, with Commit available only on an unlocked tab.
@@ -539,15 +545,17 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   after a few tries show Retry (a screen reader hears their cells as not loaded); a block only read ahead stops where the cache is full, never evicting the rows on screen,
   and read-ahead counts blocks at the widest their rows have come out.
 - **Load into memory.** A windowed result of a finished run offers Load into memory on its grid's strip and in the results
-  toolbar's ⋯ menu (Load Result into Memory in the palette) while its projection (the descriptor's `projectedBytes`, its
+  toolbar's ⋯ menu (and in the palette; the menu lists it only for a query that can return BigQuery results) while its projection (the descriptor's `projectedBytes`, its
   measured row cost times its rows) fits the result memory free at that point; otherwise the strip says it is too large to
   load now, offers Load sample… (below) and says to close other results to make room. It runs `results.remoteQuery` kind `load`, which reads the whole
   table into memory under the budget (REST, or Storage Read when it qualifies; a script statement's rows always through
   REST, which keeps their order), so the in-memory features work on it. Under Maximum rows on an unordered query, Storage
   Read may load a different N-row subset than the windowed grid's block cache showed (Messages notes when this happens);
-  add an `ORDER BY` to keep a fixed order. While it runs the strip counts the rows read and
-  offers Stop, and the grid keeps the rows it showed and its place, drawing those not yet read as loading. A refusal part
-  way, a failure or Stop leaves the result windowed, whole, with an empty cache that reads its rows from BigQuery again
+  add an `ORDER BY` to keep a fixed order. The strip's windowed and loading notes have the description color; the warning
+  color means rows are missing. While it runs the strip counts the rows read and
+  offers Stop, and the grid keeps the rows it showed and its place, drawing those not yet read as loading (a placeholder
+  bar in each cell, after 300 ms). A refusal part
+  way, a failure or Stop (a note in Messages, which stays closed) leaves the result windowed, whole, with an empty cache that reads its rows from BigQuery again
   (Messages says whether it did not fit or the computer was low on memory); a load after BigQuery's temporary
   result table expired fails with `REMOTE_EXPIRED`. A second load of a result already loading is refused, and so is a load while
   another result of the same query loads (they share its budget) or while its query still runs.
@@ -680,7 +688,9 @@ Messages).
   BigQuery has ended is dropped from the dry run, which runs once more without it. A query tab shows it in a chip
   beside Execute ("≈ 1.24 GiB · < $0.01"): neutral, amber above the cost-prompt threshold (its tooltip says whether
   Execute asks on this connection), and after a run what the job processed and cost, unless the text changed while it
-  ran. Its tooltip says the estimate is free and on demand, and why it may be low.
+  ran. Its tooltip says the estimate is free and on demand, and why it may be low. While a new estimate is on its way the
+  last figure stays, dimmed with a spinner. The chip and its Cost hygiene badge keep one width, so the buttons after them
+  stay in place whatever it says.
 - **Diagnostics.** After a 1 s pause in editing, a dry run (one in flight per tab; the latest text wins) marks the error
   BigQuery reports at its `[line:column]` (owner `varia.googlesql.dryRun`, so Alt+F8 reaches it) and updates the chip; the
   status bar reads "BigQuery: 1 error" or "BigQuery: no issues". A dry run carries no session id, so it never waits
@@ -741,7 +751,7 @@ Messages).
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
   Compare With… for tables and external tables, and Search Objects' details and billed index build (`BigQueryCostService.prompts`).
   The one exception is opt-in push-down column profiling ([Windowed Push-Down Quick Profiling](#windowed-push-down-quick-profiling)),
-  where the panel's free dry-run estimate and explicit **Run Push-Down Profile** button serve as the approval instead of
+  where the panel's free dry-run estimate and explicit **Run Profile** button serve as the approval instead of
   the connection's Prompt-above threshold.
 
   <a id="where-the-prompt-shows"></a>**Where the prompt shows.** A query tab's prompt (Execute, Job History's Re-run in the tab it opens, a
@@ -753,13 +763,13 @@ Messages).
   (`QueryCostPrompt` in `.query-split-host`). An editor command from the menu bar or the palette (Format, Quick Find,
   Make Uppercase, Undo, Redo, Toggle Bookmark, moving between bookmarks, from this query or onto it from another, a snippet
   picked after it appeared) and a
-  Query Output command for it (Go to Result, Next Result, Columns, Compare) or a Window menu pane command for it (Show
+  Query Output command for it (Go to Result, Next Result, Choose Columns, Compare Results) or a Window menu pane command for it (Show
   Results Pane, Ctrl+R; Switch Between Query and Results, F6; Toggle Output Position; Results, Messages) go to the
   prompt instead. While a windowed result's sort, filter, value list or sample asks, Execute (F5 or the Query Bar),
   Execute Current Statement, Inspect Query Hints and Preview CTE at Caret also focus the prompt. This keeps a second run
   from waiting behind a question with the same title. Show in editor, Expand SELECT \* on the Query Bar and Query History's
-  Insert at Caret leave the waiting query alone. Clear Bookmarks still applies to all queries. A popover the query's output opened (a column's filter, Compare, Pin as Baseline, Go to Result,
-  Columns, Output progress) or a hover its editor showed is hidden until the answer, then comes back as it was, whatever
+  Insert at Caret leave the waiting query alone. Clear Bookmarks still applies to all queries. A popover the query's output opened (a column's filter, Compare Results, Pin as Baseline, Go to Result,
+  Choose Columns, Output progress) or a hover its editor showed is hidden until the answer, then comes back as it was, whatever
   the user does elsewhere meanwhile, while the query stays in view (hiding its tab or moving it to another window closes
   its output's popovers, as at any time; a column's value list that was asking answers Cancel); a Peek card opened from
   its editor closes (or, while its own Load definition asks its cost, is set aside with it until this prompt is answered). A
@@ -806,12 +816,12 @@ Messages).
   script `DECLARE` variables are referenced bare without `@`, so `@x` is always treated as a query parameter) or
   positional `?` placeholders, a **`Parameters (N)`** chip appears in the query bar (or open it from the Command Palette
   with **BigQuery: Open Query Parameters**). In narrow panes the Parameters and Session chips show icons to leave
-  room for the project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
+  room for the estimate, project and dataset. Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
   `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
-  `ARRAY<T>` lists (requiring at least one item or an explicit empty-array `[]` confirmation), an explicit empty string
-  (`''`), or `NULL`. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
-  array) before running. If a value is missing or invalid, Execute opens the popover and scrolls to the first field
-  that blocks the selection, statement or full query being run. The other fields remain available for editing.
+  `ARRAY<T>` lists (requiring at least one item or an explicit **Empty array**), an explicit **Empty string**
+  (**Empty bytes** for `BYTES`), or `NULL`; pressing either again takes it back. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
+  array) before running; the chip's tooltip says how many still are, and none is an error yet. If a value is missing or invalid, Execute opens the popover, marks the first field
+  that blocks the selection, statement or full query being run in the error color, and scrolls to it. The other fields remain available for editing.
   Mixing `@param` and `?` in the same query is blocked before any dry run or job is sent. Live
   background extraction pauses above 250,000 characters, while opening the popover or a blocked Execute extracts on
   demand. The popover shows up to 128 parameters at a time. If a selection needs a later parameter, the popover
@@ -835,7 +845,8 @@ Messages).
   Existing cached indexes saved prior to this update (and tables read only via the billed bulk `INFORMATION_SCHEMA` path
   without a table metadata refresh) require refreshing the dataset or rebuilding the index before `"requires a partition
   filter"` hints appear for those tables.
-  Hints appear as editor markers and an adjacent summary badge beside the estimate chip for:
+  Hints appear as editor markers and an adjacent summary badge beside the estimate chip, amber when a partition filter is
+  missing and in the accent color for advice alone, for:
   1. **Unfiltered partitioned tables** (tables that require a partition filter, or partitioned tables `≥ 100 MiB` missing
      a filter on the partition column, `_PARTITIONDATE`, `_PARTITIONTIME`, or `_TABLE_SUFFIX` in `WHERE`, `JOIN ON`,
      `MERGE ON`/`WHEN`, or an outer `WHERE` over a CTE/subquery),
@@ -844,9 +855,10 @@ Messages).
   3. **Non-leading clustering column filters** (filtering a secondary clustering column without filtering the first
      clustering column).
 - **Today's Spend Counter.** BigQuery query tabs show a clickable status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
-  **Show cost as: Bytes only**) tracking billed bytes and on-demand estimates **since Varia started today (resets on
+  **Show cost as: Bytes only**; its icon alone in a narrow bar, with the amount in its
+  tooltip) tracking billed bytes and on-demand estimates **since Varia started today (resets on
   reload)** (and resets automatically at local midnight, or via **Reset Today** in the popover / **BigQuery: Reset
-  Today's Spend** in the Command Palette). It counts only top-level BigQuery jobs started by Varia since startup/reload
+  Today's Spend** in the Command Palette, available once something has been counted). It counts only top-level BigQuery jobs started by Varia since startup/reload
   across single-tab queries, multi-server BigQuery targets, remote grid sorts/filters/value lists/samples/reruns, and
   cancelled, timed-out, or detached jobs once BigQuery reports their final billed bytes—deduplicated by BigQuery job
   identity (`project`, `jobId`) and excluding script child jobs so multi-statement scripts are never double-counted.
@@ -901,7 +913,7 @@ listers; nothing in it runs a job.
   punctuation (300 characters, STRUCT fields up to 15 deep). They hold on BigQuery's branches of the zod schemas and C#
   only; SQL Server's names keep their 128 characters.
 - **Copy and drag.** A node inserts its backtick-quoted path (`` `project.dataset.table` ``; a column each part quoted).
-- **Running jobs.** The connection node's status chip, "N jobs running", counts the connection principal's own pending and
+- **Running jobs.** The connection node's status chip, "N jobs", counts the connection principal's own pending and
   running jobs in the billing project: jobs.list with `stateFilter` pending and running, without `allUsers`, projection
   minimal, top-level jobs only (a running script counts once), through the rate limiter above. It is a free API call, never a
   query. Jobs other principals run in the project, and jobs in starred or session projects, are not counted; Job History's All users
@@ -916,7 +928,7 @@ Preview Rows (Object Explorer's context menu on a table, snapshot or clone) open
 `SELECT * … LIMIT 1000` it stands for, then fills its results from `tabledata.list`, which is free and runs no job, so no cost
 prompt appears. It rides on `query.execute` with a `preview` target: the tab's earlier results are released, and Stop, Close
 Results and tab close behave as for a query. It reads at most 1,000 rows through the query results' converter and budget; the
-rows past them are counted, not read; when the result budget or the computer's low memory stops it early, Messages says
+rows past them are counted, not read, which the line under the grid says; when the result budget or the computer's low memory stops it early, Messages says
 which. Views, materialized views and external tables have no stored rows to list, so the menu
 does not offer it (Script As › SELECT queries them, billed). A table with row access policies answers `ROW_ACCESS`, since
 `tabledata.list` cannot apply them. A refusal names the table and the permission refused: `bigquery.tables.get` when the
@@ -966,7 +978,10 @@ on the **Definition** tab for a view, materialized view or routine; F12 opens th
 ([Go To Definition](language-services.md#go-to-definition) has the rules). The name resolves through the connection's
 Search Objects index, as completion does, so a name the index has not read yet finds nothing.
 
-Sections appear in canonical order, omitting tabs that do not apply to the object:
+Sections appear in canonical order, omitting tabs that do not apply to the object. The ones its kind always has (Storage &
+Layout for a native table, Columns for any table or view) and the figures' row are there while the metadata is read, and a
+tab known only once it is read comes after them (Storage & Layout follows Columns on a view, materialized view or external
+table, and Labels is last), so no tab moves as it arrives:
 
 - **Overview** (`flow`): Identity & Lifecycle facts (`FactGrid` with click-to-copy, plus clickable Dataset and Base table
   jump-links in Peek), signal-first Capabilities & Flags (`CapabilityChips` with `Notable (n/m) ↔ All`), and Description.
@@ -978,7 +993,8 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   truncation if over 1,000,000 characters). Native, external, snapshot and clone tables (and routines with no stored body,
   such as remote functions) never run billed SQL automatically; instead they show an explicit **Load DDL** prompt that runs
   a free dry-run estimate of `INFORMATION_SCHEMA.TABLES` / `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts
-  before reading the CREATE statement.
+  before reading the CREATE statement. Refresh clears the loaded statement; a reconnect, and Retry after a failed
+  read, keep it unless the object was modified since its metadata was last read.
 - **Storage & Layout** (`flow`, when storage, layout or snapshot/clone metadata is present): Active vs. Long-Term logical
   storage `RatioBar` and storage/layout facts (rows, logical, active, long-term, physical, compression ratio, partitioning,
   require partition filter, clustering, base table and snapshot time).
@@ -987,7 +1003,6 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   nested fields auto-expand while filtering), and a truncation note when `schemaTruncated` is set.
 - **Parameters** (`fill`, routines with arguments): Filterable full-bleed `LocalGrid` showing each argument's name, type,
   mode and kind (up to 256 arguments, with a truncation notice when capped).
-- **Labels** (`flow`, when labels are present on tables or datasets): Key-value label chips with per-label copy and **Copy all**.
 - **Preview Rows** (`fill`, native tables, snapshots and clones only): Lazy-loaded only when the tab is selected (never on
   open and never while arrowing past tabs), using the free `tabledata.list` preview path in `ResultsStack` with zero billed
   queries. A read that keeps no rows (a refused `bigquery.tables.getData`, row access policies, a timeout, full result memory) shows its error
@@ -995,6 +1010,8 @@ Sections appear in canonical order, omitting tabs that do not apply to the objec
   schema from metadata on the Columns tab; a read that stopped after keeping rows shows them under a notice saying why it stopped, in place of the grid's own incomplete line.
   When the object's metadata cannot be read at all, the inspector's banner shows that refusal at once with Retry, and
   Definition says only that the definition cannot be shown (its source chip reads **Metadata unavailable**).
+- **Labels** (`flow`, last, when labels are present on tables or datasets): Key-value label chips with per-label copy and
+  **Copy all**.
 
 Alongside the formatted `groups` and Search Objects' flattened `columns` (`columnsCut`, up to 1,000 path rows),
 `bigquery.properties` returns bounded structured fields from the single free metadata call (`src/shared/bigquery/objects.ts`,
@@ -1043,7 +1060,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Scope.** My jobs (the default) lists the principal's jobs. All users lists the project's (`allUsers`): it needs
   `bigquery.jobs.list` (BigQuery User), and without `bigquery.jobs.listAll` BigQuery leaves out other users' configuration,
   so such a row says "Details hidden by BigQuery" in place of its SQL. A refused All users listing turns the toggle back
-  to My jobs, says why, and keeps it off for the connection; a VPC Service Controls refusal is no missing permission and
+  to My jobs, says why in a notification, and keeps it off for the connection; a VPC Service Controls refusal is no missing permission and
   fails the listing with its own error, as it fails a pinned job's or a script's children's read instead of leaving them
   out. In All users a second, minimal listing without `allUsers`
   marks the principal's own jobs (never an email comparison).
@@ -1075,18 +1092,20 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   pending and every 60 s otherwise (its `idleIntervalMs`, [docs/live.md](live.md)), and the load guard leaves it alone: its
   cost is network and quota waits, which a longer interval would not ease. Pinned jobs (a link, the dialog) are read by id
   and shown whatever the filters say (pinning clears the search); a hidden document pauses, and Refresh (F5) and
-  Pause are in its header. The status line counts the jobs and open jobs, says how far a loading range has come and when
-  the range holds more than the view keeps, and names locations BigQuery could not read.
-- **Columns.** State (Running, Pending, Done, Failed, Cancelled, with row tones: failed and cancelled are DONE jobs with an
+  Pause are in its header. The status line says "Reading jobs…" until a new scope or range has been read, and the list is
+  called empty only then; paused before that, it says so and offers Resume, over the jobs read last if there are any. After that the line counts the jobs and open jobs, says how far a loading range has come and when
+  the range holds more than the view keeps, and names locations BigQuery could not read. A failed refresh keeps the jobs
+  shown and adds a **Jobs not read** chip with Retry to the header, whose buttons show only their icons in a narrower tab and take a row of their own in the narrowest; with no jobs yet, the list's own area says what failed.
+- **Columns.** State (Running, Pending, Done, Failed, Canceled, with row tones: failed and canceled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
   Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
   Varia (jobs with the `varia_client` label), Destination, Error and SQL. Each row also carries the identity columns the
   actions read (the job's full reference, its parent script, whether it is the principal's, whether BigQuery hid its details
   and its children's count): hidden columns ([docs/live.md](live.md)), never shown, copied or saved, though Search still
-  matches the job reference. A script shows ▸; "Show statements in grid" in the details pane lists up to
+  matches the job reference. What a job does not have, such as a load's statement, is an empty cell. A script shows ▸; "Show statements in grid" in the details pane lists up to
   1,000 of its statements (the newest, when it has more) under it in statement order (at most 4 scripts at once), read again only while it runs.
 - **Filters.** State and Type chips (every chip on is no filter), Range (last hour, 24 hours, 7 days, 14 days, or Custom…
-  with From and To, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
+  with From and To in a popover, reopened with the pencil beside Range and shown in the status line; Tab walks each date's parts and past the last one closes it, a window of at most 14 days anywhere in BigQuery's 180-day retention; moving one end past 14 days
   moves the other with it), Statements (statement types such as
   `SELECT, MERGE`), Started from Varia, and Search over job id, user, destination and the SQL preview. Clear filters keeps
   the scope and the search. State, Type, Statements, Started from Varia and Search filter the jobs held, so a change is
@@ -1096,12 +1115,12 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Details** (Enter, or the header's Details) reads the selected job with `bigquery.jobs.get`: its facts (times, bytes
   processed, bytes billed with their cost, slot time, cache hit, rows affected, default dataset, destination, maximum bytes billed, whether it ran
   in a session, labels), its error with its position, its whole SQL with GoogleSQL highlighting (up to 1,000,000
-  characters), and a script's statements. Another user's job without `bigquery.jobs.get` is refused once, remembered for
+  characters), and a script's statements. Dates and durations read as they do in the grid. Another user's job without `bigquery.jobs.get` is refused once, remembered for
   the connection, and shown as hidden from then on.
 - **Actions** (the grid's context menu, the details pane, and Cancel Job in the header), each greyed with its reason where
   it does not apply. A menu opened on a row other than the active one (a right-click inside a multi-row selection, which
-  keeps the selection) acts on the row pressed: every action is offered, and one that does not apply to that job says why
-  when chosen.
+  keeps the selection), or on a row before its job was read, acts on the row pressed: every action is offered until the job is read, a moment later, and the open
+  menu then grays those that do not apply. One chosen before that, or in a native menu, says why it does not apply.
   - **Open Results** on a finished query job of the principal's opens a query tab on the connection that re-attaches to the
     job ([Re-attaching to jobs](#re-attaching-to-jobs)) without taking over its session, which is free. The tab holds the
     job's SQL (from `jobs.get`, free, with its default dataset when it is in the billing project; empty when BigQuery hid or
@@ -1116,8 +1135,8 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
     or CREATE OR REPLACE TABLE, a script, or a statement BigQuery did not name) and when another user ran it (it runs as you); the cost prompts name the job too
     ("Re-run this job?"). Re-run and Cancel Job are not in the palette, where their words would outrank Execute and
     Cancel Executing Query.
-  - **Cancel Job…** on a running or pending job asks first ("Cancel job … started by … 12 minutes ago?"), then calls
-    `bigquery.jobs.cancel`. Cancelling another user's job needs `bigquery.jobs.update`; a refusal greys it for the
+  - **Cancel Job…** on a running or pending job asks first ("Cancel job …, started 12 minutes ago?", or who started another user's), beside its button, then calls
+    `bigquery.jobs.cancel`; a notification says what came of it. Canceling another user's job needs `bigquery.jobs.update`; a refusal grays it for the
     connection, with the reason.
   - **Copy Job ID** copies `project:LOCATION.job_id`, and **Copy Console Link** the job's address in the BigQuery console
     as text (Varia opens no browser; Google does not document the address, so a test pins the form the console uses).
@@ -1145,7 +1164,7 @@ it or recover a plan that has left the cache, choose **Check BigQuery plan** aga
 Moving the caret, switching tabs, closing the plan tab or disconnecting while the plan loads cancels navigation.
 
 - **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
-- **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
+- **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time (the header's statistics carry each line's color) alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
 - **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart and sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to view** to resume automatic fitting.
 - **Entry points** include the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History and **Check BigQuery plan** in the editor.
 
@@ -1153,11 +1172,11 @@ Moving the caret, switching tabs, closing the plan tab or disconnecting while th
 
 - **`bigquery.copyToTable` (metadata lane, free copy job):** Materializes an unexpired BigQuery query result directly into a permanent table using `jobs.insert` (`configuration.copy`) without re-running the query or billing query bytes. The renderer passes only an owned windowed result (`resultId` + `generation`, verified by main) or a completed `jobId` (including in-memory `SCRIPT` child results resolved from `childTables`, resolved authoritatively via `jobs.get`); arbitrary raw source table paths are never accepted. When the grid only kept a subset of rows (`MaxRows < TotalRows`), the dialog notes that the copy operates on the full query destination table.
 - **Hard guards & polling:** Enforces the tab's Read-Only lock (`readOnly` → `READ_ONLY_VIOLATION`, so an explicitly unlocked tab on a default-Read-Only connection can still save), verifies the anonymous destination table has not expired (`REMOTE_EXPIRED`), rejects top-level multi-statement `SCRIPT` jobs lacking a single destination table, and verifies via `datasets.get` that the destination dataset's location matches the source result's location (`LOCATION_MISMATCH`) before inserting the copy job. Polls `jobs.get` with `fields=status,jobReference` and exponential backoff (`250 ms` up to `3 s`), stopping inside the request deadline margin without cancelling a slow copy job (returning `TIMEOUT` naming the copy `jobId` so the user can check Job History; ambiguous insert failures and `CopyInsertTimeout` likewise name `jobId`). Maps permission errors clearly to `bigquery.tables.create` and `bigquery.tables.updateData`.
-- **Overwrite confirmation & notifications:** Choosing `WRITE_TRUNCATE` requires explicit destructive-overwrite confirmation bound to the exact destination (resetting if project, dataset, or table changes), with an extra Production banner requiring the qualified destination `project.dataset.table` on `Production`-tagged connections. Copy execution lives in `SaveToTableService`, so closing the dialog mid-copy with Cancel or Escape still delivers the final completion or error notification.
+- **Overwrite confirmation & notifications:** Choosing **Overwrite table** (`WRITE_TRUNCATE`) requires explicit destructive-overwrite confirmation bound to the exact destination (resetting if project, dataset, or table changes), with an extra Production banner requiring the qualified destination `project.dataset.table` on `Production`-tagged connections. Copy execution lives in `SaveToTableService`, so closing the dialog mid-copy with Cancel or Escape still delivers the final completion or error notification.
 
 ## Time Travel Helper (`FOR SYSTEM_TIME AS OF`)
 
-- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`, freezing each clicked preset timestamp to match the SQL preview verbatim while re-validating against the live clock on Open) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, generated `SELECT * ... LIMIT 1000` queries include a comment noting that `LIMIT` does not reduce bytes billed in BigQuery, and the SQL opens in a new BigQuery query tab connected to that project and dataset.
+- Right-click any BigQuery table in Object Explorer for **Query at Point in Time…** (`15 min ago`, `1 hr ago`, `24 hr ago`, or a custom UTC timestamp validated against BigQuery's time-travel window up to 7 days / dataset `max_time_travel_hours`, freezing each clicked preset timestamp to match the SQL preview verbatim while re-validating against the live clock on Open) or **Restore / Clone at Time…** (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). All identifiers are individually backtick-quoted via `quoteBigQuery`, generated `SELECT * ... LIMIT 1000` queries include a comment noting that `LIMIT` does not reduce bytes billed in BigQuery, and the SQL opens in a new BigQuery query tab connected to that project and dataset. The dialog keeps its top edge, a line for errors and a preview of fixed height that scrolls, so nothing moves while a time is typed.
 
 ## Windowed Push-Down Quick Profiling
 
@@ -1165,7 +1184,7 @@ The profile summary shows bytes scanned and, when reported, bytes billed for the
 
 - **`bigquery.windowedProfile` (query lane, cancellable via `varia:bigquery-profile-cancel`):** Opening **Column profile** on a windowed BigQuery result (`residence === 'remote'`) replaces the in-memory `results.profile` scan with a two-step opt-in push-down flow over the full unexpired query destination table (disclosed when `MaxRows < TotalRows`):
   1. **Free `dryRun` estimate (`dryRun: true`, 30 s deadline):** Debounced by 350 ms and skips `tables.get` (missing/expired tables still map to `REMOTE_EXPIRED`). Reports estimated bytes processed (and cost when pricing is enabled), the column count (strictly capped at `limits.profile.maxColumns = 32`), and any complex columns whose stats are skipped.
-  2. **Explicit billed execution (`dryRun: false`, no metadata deadline; honors `timeoutSeconds`):** Runs only after the user explicitly clicks **Run Push-Down Profile** (the visible byte/cost estimate and explicit button act as opt-in cost approval; **Re-run** re-estimates first, so the connection's Prompt-above threshold does not apply). The billed query is pinned to `approvedMaxBytesBilled` (dry-run estimate + 5%, minimum 10 MiB) and capped by the connection or query `MaximumBytesBilled` limit (`min(policyCap, approvedMaxBytesBilled)`). Quotes all identifiers via `BqNames`, runs `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`), supports **Stop** (and cancels automatically on result release, re-execute, or tab close), and survives pane switches both while running and once finished (caching the paid result across pane switches and narrowing column selections, reporting failures or cancellations via notifications when the pane is hidden or showing different columns, and showing an info notice if a billed run finishes while the panel is visible on wider or different columns). If a billed run fails after `jobs.insert` or with `BigQueryJobMayExist`, the backend dispatches a best-effort `jobs.cancel`, includes `(BigQuery job <id>)` in the error, and still records billed bytes in **Today's Spend** via `JobSettled` (completed runs record directly in **Today's Spend**).
+  2. **Explicit billed execution (`dryRun: false`, no metadata deadline; honors `timeoutSeconds`):** Runs only after the user explicitly clicks **Run Profile** (the visible byte/cost estimate and explicit button act as opt-in cost approval; **Re-run** re-estimates first, so the connection's Prompt-above threshold does not apply). The billed query is pinned to `approvedMaxBytesBilled` (dry-run estimate + 5%, minimum 10 MiB) and capped by the connection or query `MaximumBytesBilled` limit (`min(policyCap, approvedMaxBytesBilled)`). Quotes all identifiers via `BqNames`, runs `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`), supports **Stop** (and cancels automatically on result release, re-execute, or tab close), and survives pane switches both while running and once finished (caching the paid result across pane switches and narrowing column selections, reporting failures or cancellations via notifications when the pane is hidden or showing different columns, and showing an info notice if a billed run finishes while the panel is visible on wider or different columns). If a billed run fails after `jobs.insert` or with `BigQueryJobMayExist`, the backend dispatches a best-effort `jobs.cancel`, includes `(BigQuery job <id>)` in the error, and still records billed bytes in **Today's Spend** via `JobSettled` (completed runs record directly in **Today's Spend**).
 
 ## Errors
 

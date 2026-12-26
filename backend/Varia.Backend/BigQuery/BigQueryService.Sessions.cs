@@ -949,7 +949,7 @@ internal sealed partial class BigQueryService
                 if (error is RequestException req) throw req;
                 var mapped = BigQueryErrors.Map(error, project) as RequestException
                     ?? (HasDisposed(error) ? new RequestException("NOT_CONNECTED", "The connection was closed.")
-                    : error is OperationCanceledException ? new RequestException("CANCELLED", "The transaction action was cancelled; check whether it completed in BigQuery.")
+                    : error is OperationCanceledException ? new RequestException("CANCELLED", "The transaction action was canceled; check whether it completed in BigQuery.")
                     : new RequestException("SQL_ERROR", "BigQuery refused the transaction action."));
                 throw mapped;
             }
@@ -1281,10 +1281,10 @@ internal sealed partial class BigQueryService
         catch (Exception error) when (token.IsCancellationRequested)
         {
             if (!maySent)
-                return new(new(MultiCommitOutcome.CancelledBeforeSend, new MultiTargetError("CANCELLED", "The transaction commit was cancelled before it was sent to BigQuery.")), jobId, RawError: error, Cancelled: true);
+                return new(new(MultiCommitOutcome.CancelledBeforeSend, new MultiTargetError("CANCELLED", "The transaction commit was canceled before it was sent to BigQuery.")), jobId, RawError: error, Cancelled: true);
             // Main's deadline or caller cancellation won after send may have started: the COMMIT may still run, so the session is aborted only once it is DONE.
             Unknown(session, jobId, location);
-            return new(new(MultiCommitOutcome.InDoubt, new MultiTargetError("CANCELLED", "The transaction commit was cancelled after submission started; outcome is unknown (job " + jobId + ").")), jobId, RawError: error, Cancelled: true);
+            return new(new(MultiCommitOutcome.InDoubt, new MultiTargetError("CANCELLED", "The transaction commit was canceled after submission started; outcome is unknown (job " + jobId + ").")), jobId, RawError: error, Cancelled: true);
         }
         if (BigQueryJobException.Of(done) is not { } failed)
         {

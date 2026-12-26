@@ -8,6 +8,7 @@ import { monoFontFamily } from '../fonts'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, wrappedCells, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
+import { hideContentHover } from './content-hover'
 import { queryHintTag, queryHintViews } from './query-hint-target'
 
 export interface QueryHintView extends Disposable {
@@ -193,9 +194,7 @@ export function renderQueryHints(
     owner.cancelHover()
     // Capturing the pointer here means the pinned Monaco controller cannot see the pointer leave
     // the preceding token. Cancel both its sticky-hover scheduler and its pending provider request.
-    const controller = editor.getContribution<Disposable & { _cancelScheduler?(): void, hideContentHover?(): void }>('editor.contrib.contentHover')
-    controller?._cancelScheduler?.()
-    controller?.hideContentHover?.()
+    hideContentHover(editor)
     if (actions.contains(node)) return
     if (event.type === 'mousedown') event.preventDefault()
     event.stopPropagation()
@@ -334,6 +333,7 @@ export function renderQueryHints(
     for (const { range } of surface.inline) {
       if (!firstInjection.has(range.startLineNumber)) firstInjection.set(range.startLineNumber, range.startColumn)
     }
+    const hashComments = model!.getLanguageId() === googleSqlLanguageId
     const rows = hintRows(hints, appearance, {
       ranges: editor.getVisibleRanges(), width, spaceWidth, wrappingColumn, hiddenLine: hidden(),
       text: line => model!.getLineContent(line),
@@ -360,7 +360,7 @@ export function renderQueryHints(
         if (/\S/.test(text.charAt(column - 1))) cells -= Math.ceil(contentFor(labels.at(-1)!).leading / spaceWidth)
         return cells * spaceWidth
       },
-      hashComments: model!.getLanguageId() === googleSqlLanguageId
+      hashComments
     })
     const decorations: Monaco.editor.IModelDeltaDecoration[] = []
     const rectangle = columnView(editor)?.getCursorColumnSelectData?.()
@@ -383,12 +383,12 @@ export function renderQueryHints(
       // A projection on a wrapping line may only spend the remaining cells. Avoid creating new visual lines.
       let cells = wrappingColumn < 0 ? Infinity : wrappingColumn - wrappedCells(text, tabSize, wide)
       const lastTab = wrappingColumn < 0 ? -1 : text.lastIndexOf('\t')
-      // In compact SQL like SELECT 1,2 or SELECT 1 AS [n]UNION, leave space after an open
+      // In compact SQL like SELECT 1,--n or SELECT 1 AS [n]UNION, leave space after an open
       // label. Only the last label drawn at that anchor needs it, even when others overflow.
       const separators = new Map<number, { after: { content: string }, cells: number }>()
       let gap = row.gap
       for (const [index, item] of row.labels.entries()) {
-        const column = hintColumn(text, item)
+        const column = hintColumn(text, item, hashComments)
         // Uneven injections before a rectangle would move different rows by different
         // amounts on the next arrow key. Keep that space clear until the gesture ends.
         if (right >= 0 && editor.getVisibleColumnFromPosition({ lineNumber: line, column }) - 1 <= right) {

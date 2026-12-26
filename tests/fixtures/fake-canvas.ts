@@ -3,7 +3,7 @@
 import type { ChartEnvironment, SystemColors } from '../../src/renderer/src/live/ChartView'
 
 export interface Stroke { readonly style: string; readonly vertices: number; readonly moves: number; readonly dash: readonly number[]; readonly width: number; readonly points: readonly (readonly [number, number])[] }
-export interface Fill { readonly style: string; readonly alpha: number; readonly vertices: number }
+export interface Fill { readonly style: string; readonly alpha: number; readonly vertices: number; /** A rectangle's place across. */ readonly x?: number; readonly width?: number }
 
 /** Records paths: each stroke or fill keeps the path's vertices (moveTo and lineTo calls) and the style it used. */
 export class FakeContext {
@@ -33,7 +33,7 @@ export class FakeContext {
   set strokeStyle(value: string) { this.strokeValue = value; this.styles.push(value) }
   setTransform(): void { this.calls++ }
   clearRect(): void { this.calls++ }
-  fillRect(): void { this.calls++; this.fills.push({ style: this.fillValue, alpha: this.globalAlpha, vertices: 4 }) }
+  fillRect(x: number, _y: number, width: number): void { this.calls++; this.fills.push({ style: this.fillValue, alpha: this.globalAlpha, vertices: 4, x, width }) }
   strokeRect(): void { this.calls++; this.strokes.push({ style: this.strokeValue, vertices: 4, moves: 1, dash: this.dash, width: this.lineWidth, points: [] }) }
   setLineDash(dash: number[]): void { this.calls++; this.dash = [...dash] }
   beginPath(): void { this.calls++; this.path = []; this.moves = 0; this.count = 0 }
@@ -104,6 +104,8 @@ export class FakeChartEnvironment implements ChartEnvironment {
   /** What the DOM resolves the system colors to under forced colors: a Night sky palette until a test changes it. */
   palette: SystemColors = { text: 'rgb(255, 255, 255)', canvas: 'rgb(0, 0, 0)', gray: 'rgb(166, 166, 166)' }
   ratio = 1
+  /** What the page shows over and under the chart: nothing until a test gives it room. */
+  around = { over: 0, under: 0 }
   timers: { at: number; callback: () => void; id: number }[] = []
   visibility?: (visible: boolean) => void
   size?: () => void
@@ -115,6 +117,7 @@ export class FakeChartEnvironment implements ChartEnvironment {
   observeSize(_element: Element, listener: () => void): () => void { this.size = listener; return () => { this.size = undefined } }
   forcedColors(): boolean { return this.forced }
   systemColors(): SystemColors { return this.palette }
+  room(): { over: number; under: number } { return this.around }
   observeForcedColors(listener: () => void): () => void { this.forcedListener = listener; return () => { this.forcedListener = undefined } }
   observeDevicePixelRatio(listener: () => void): () => void { this.ratioListener = listener; return () => { this.ratioListener = undefined } }
   devicePixelRatio(): number { return this.ratio }

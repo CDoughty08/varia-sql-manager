@@ -39,7 +39,7 @@ describe('closing across startup reconnect', () => {
       const first = value.close(), second = value.close()
       expect(value.files.windowClosing).toBe(true)
       expect(value.api.cancelConnectionRequests).toHaveBeenCalledTimes(1)
-      reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
+      reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
       await Promise.resolve()
       await Promise.resolve()
       expect(value.documents.getSnapshot().busy).toBe(false)
@@ -60,7 +60,7 @@ describe('closing across startup reconnect', () => {
       expect(value.api.connect).toHaveBeenCalledTimes(1)
       expect(value.host.layoutCloseCancelled).not.toHaveBeenCalled()
       expect(value.api.execute).not.toHaveBeenCalled()
-    } finally { reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' }); drained.resolve({ ok: true, value: { cancelled: 1 } }); written.resolve(); value.dispose() }
+    } finally { reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }); drained.resolve({ ok: true, value: { cancelled: 1 } }); written.resolve(); value.dispose() }
   })
 
   it.each(['refusal', 'cancel', 'write-error'] as const)('resumes interrupted reconnect intent when close ends with %s', async outcome => {
@@ -73,7 +73,7 @@ describe('closing across startup reconnect', () => {
       value.start()
       await expect.poll(() => value.api.connect.mock.calls.length).toBe(1)
       const closing = value.close()
-      reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
+      reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' })
       await closing
       await value.startupReconnect.whenIdle()
       expect(value.files.exiting).toBe(false)
@@ -84,7 +84,7 @@ describe('closing across startup reconnect', () => {
       expect(value.documents.get(value.query.id)).toMatchObject({ targetId: id(1), database: 'Sales', attachWanted: true })
       expect(value.host.layoutCloseCancelled).toHaveBeenCalledTimes(1)
       expect(value.api.execute).not.toHaveBeenCalled()
-    } finally { reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' }); value.dispose() }
+    } finally { reply.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }); value.dispose() }
   })
 
   it('finishes an accepted canonical handoff outside the close task before keeping its query affinity', async () => {

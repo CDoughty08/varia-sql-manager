@@ -765,15 +765,17 @@ function searchAnnouncementOf(search: Pick<TabSearch, 'text' | 'mode' | 'status'
   return base
 }
 
-/** The search box's count: "3 of 1,204" (values or both), "2 of 40 columns" (columns), "No matches", or nothing before a search. */
+/** The search box's count: "3 of 1,204" (values or both), "2 of 40" (columns, which its
+ *  pressed button and the tooltip say), "No matches", or nothing before a search. The position keeps every digit however
+ *  `format` shortens the total, so each step is seen. */
 export function searchCount(search: TabSearch, format: (n: number) => string): string {
   if (!search.text) return ''
-  if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)} columns`
+  if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)}`
   if (search.status === 'failed') return 'Search failed'
   // A windowed result left unsearched may hold matches: "No matches+" says the count is not the whole story.
   if (search.total === 0) return search.status === 'searching' ? 'Searching…' : search.skipped || !!search.error ? 'No matches+' : 'No matches'
   const more = search.partial || search.skipped || !!search.error || search.status === 'searching' ? '+' : ''
-  return `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)}${more}`
+  return `${search.current >= 0 ? formatCount(search.current + 1) : '–'} of ${format(search.total)}${more}`
 }
 
 /** The tooltip for the search box's count: includes the column/cell breakdown in both mode and any error or skipped note. */
@@ -791,6 +793,6 @@ export function searchCountTitle(search: TabSearch, count: string, format: (n: n
       : search.error
         ? `${count} (cell search failed: ${search.error.replace(/\.$/, '')})`
         : count
-    : count
+    : search.mode === 'columns' ? `${count} columns` : count
   return search.skipped ? `${base}. ${skippedText}` : base
 }

@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { isCommandId, type CommandId } from './catalog'
-import { KeySpecError, parseKeySpec, platforms, type Platform } from './keybindings'
-import { scopeIds, type ScopeId } from './scopes'
+import { KeySpecError, parseKeySpec, platforms, type Platform, type ResolvedRule } from './keybindings'
+import { scopeIds, scopeKinds, type ScopeKind } from './scopes'
+import { sameChords, scopeOfRule } from './shortcut-rules'
 import { boundedRecord } from '../zod-bounds'
 
 /**
@@ -31,8 +32,11 @@ export interface ShortcutBinding {
   readonly command: CommandId
   /** A key spec as `parseKeySpec` reads it, with the platform-neutral `mod` where recording wrote one. */
   readonly key: string
-  /** Additions only; absent is Global. */
-  readonly scope?: ScopeId
+  /**
+   * Where an addition works, one of the presets; absent is Global. On a removal, the scope of the one default it removes, for a
+   * command that has the key in two; absent removes the key wherever the command has it.
+   */
+  readonly scope?: ScopeKind
   /** Removes the catalogue or scheme binding of `command` to `key` instead of adding one. */
   readonly remove?: true
   /** Applies only on this platform; entries for another platform are kept and not applied. */
@@ -59,7 +63,7 @@ const bindingFields = {
   platform: z.enum(platforms).optional()
 }
 const additionSchema = z.strictObject({ ...bindingFields, scope: z.enum(scopeIds).optional() })
-const removalSchema = z.strictObject({ ...bindingFields, remove: z.literal(true) })
+const removalSchema = z.strictObject({ ...bindingFields, scope: z.enum(scopeKinds).optional(), remove: z.literal(true) })
 export const shortcutBindingSchema = z.union([additionSchema, removalSchema])
 const gestureIdPattern = new RegExp(`^[a-z][A-Za-z0-9.]{0,${shortcutLimits.gestureId - 1}}$`)
 /** `Object.prototype`'s names (`constructor`, `toString`, ...) are refused too, so no `in` or `obj.hasOwnProperty` check ever mistakes one for a gesture. */
@@ -334,3 +338,6 @@ export function parseShortcutText(text: string, options: ShortcutReadOptions = {
 
 /** Whether `binding` applies on `platform`. */
 export const bindingApplies = (binding: Pick<ShortcutBinding, 'platform'>, platform: Platform): boolean => binding.platform === undefined || binding.platform === platform
+/** Whether the removal `binding`, whose key parses to `chords`, takes out `rule`. */
+export const removesRule = (binding: Pick<ShortcutBinding, 'command' | 'scope'>, chords: readonly string[], rule: ResolvedRule): boolean =>
+  rule.command === binding.command && sameChords(rule.chords, chords) && (binding.scope === undefined || scopeOfRule(rule).id === binding.scope)

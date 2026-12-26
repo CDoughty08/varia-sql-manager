@@ -1,6 +1,6 @@
 import type { AriaAttributes } from 'react'
 
-interface Props extends Pick<AriaAttributes, 'aria-describedby' | 'aria-invalid'> {
+interface Props extends Pick<AriaAttributes, 'aria-describedby' | 'aria-invalid' | 'aria-errormessage'> {
   readonly id: string
   /** Its value goes here on every change, and nowhere else: React never holds it, so no state or snapshot can carry it. */
   readonly onValue: (value: string) => void

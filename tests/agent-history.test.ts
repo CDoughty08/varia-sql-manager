@@ -14,7 +14,7 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { requestSchemas } from '../src/main/validation'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { deleteOutcome, logViewerText, removedRunDetails, removedRunsText } from '../src/renderer/src/agent/LogViewerService'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, documentToast, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -305,7 +305,7 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)?.message).toEqual({ key: `${nightly}:15`, state: 'ready', text: 'The job failed.' })
   })
   it('deletes the checked jobs\' history behind a confirmation, and keeps a refusal in it', async () => {
-    const { logViewer, handle, api, commands, tick } = viewer()
+    const { logViewer, handle, api, commands, tick, notifications } = viewer()
     api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile: { sysadmin: false, msdbAccess: true, operatorRole: true, purgeHistory: true } as never } })
     const id = logViewer.open('c1', { jobs: [nightly] })
     handle().tables.set('agent.history.list:2', jobsTable([[nightly, 'Nightly', 'sa', 'No', 'Yes'], [backup, 'Backup', 'sa', 'No', 'Yes']]))
@@ -334,7 +334,7 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)?.message).toEqual({ key: `${nightly}:15`, state: 'ready', text: 'The job failed.' })
     expect(api.executeObjectAction).toHaveBeenLastCalledWith(expect.objectContaining({ agentHistory: { jobs: [nightly], olderThan: { count: 2, unit: 2 } } }))
     expect(logViewer.get(id)).not.toHaveProperty('confirm')
-    expect(logViewer.get(id)?.deleted).toBe(`${logViewerText.deletedOlder(1, 2, 2)} 3 history entries purged.`)
+    expect(documentToast(notifications, id)).toContain(`${logViewerText.deletedOlder(1, 2, 2)} 3 history entries purged.`)
     expect(handle().refreshes).toBe(refreshes + 1)
   })
   it('offers no Delete History to a login msdb lets read only', async () => {

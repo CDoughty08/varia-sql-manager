@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { focusInPlace } from './core/focus'
+import { focusFirst, focusInPlace } from './core/focus'
 import { createPortal } from 'react-dom'
+import { focusDocumentAfter } from './kit/focus-lost'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
 import { shellContribution, type ShellHost, type SsisShellHost } from './contributions/shell'
 import { isLiveConnection } from './services/connection-availability'
+import { backendSeverity } from './services/backend'
 import { documentKind, documentProvider, isCustomKind, isQueryDocument, type QueryTab } from './documents'
-import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench, WorkspaceScope } from './core/WorkbenchContext'
 import QueryStatusBar from './QueryStatusBar'
 import EditorStatus from './EditorStatus'
+import { mainWindowDocument } from './services/editor-groups'
 import Icon from './Icon'
 import ExplorerPane from './explorer/ExplorerPane'
 import FilterDialog from './explorer/FilterDialog'
@@ -27,6 +30,7 @@ import SaveToTableDialog from './bigquery/SaveToTableDialog'
 import TimeTravelDialog from './bigquery/TimeTravelDialog'
 import GoToLineDialog from './editor/GoToLineDialog'
 import RecoveryDialog from './RecoveryDialog'
+import UnsavedDocumentsDialog from './UnsavedDocumentsDialog'
 import ScriptingStatus from './scripting/ScriptingStatus'
 import BackendBanner from './BackendBanner'
 import MemoryIndicator from './results/MemoryIndicator'
@@ -40,6 +44,7 @@ import TitleBar from './TitleBar'
 import StandardToolbar, { CommandCentre } from './ShellToolbar'
 import WorkspaceSwitcher from './ssis-studio/WorkspaceSwitcher'
 import SsisStudioShell from './ssis-studio/Shell'
+import { ssisHostStatusText } from './ssis-studio/host-status'
 import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName, solutionForPackage, solutionForProject } from './ssis-studio/services/workspace-collection'
 import { normalizeSsisServerName } from '../../shared/ssis-studio/connections'
 import { setWorkspaceHidden } from './core/pixi-lifecycle'
@@ -47,7 +52,7 @@ import { useCommandEnabled } from './core/useCommand'
 import EditorArea from './editor-groups/EditorArea'
 import DockWorkspace, { type WorkspaceHandle } from './DockWorkspace'
 import ConnectDialog from './ConnectDialog'
-import { busyRequestNotice, nextConnectReconnecting, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
+import { busyRequestNotice, nextConnectReconnecting, planConnectFollowUp, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { QueryRunReview } from './editor/QueryRunReview'
@@ -59,7 +64,8 @@ import { focusWhenDrawn } from './core/modal'
 import { guardModals } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
-import { statusBarAppearance } from './status-bar-appearance'
+import { connectionEdge, statusBarAppearance } from './status-bar-appearance'
+import { useUnsentRunWaiting } from './query-prompts'
 import EnvironmentDialog from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
 import { environmentTag } from '../../shared/environments'
@@ -157,24 +163,27 @@ function AppServiceDialogs() {
   const optionsDialog = useServiceSnapshot(workbench.settings.dialog)
   const editorDialogs = useServiceSnapshot(workbench.editorDialogs)
   const recoveryOpen = useServiceSelector(workbench.recovery, snapshot => snapshot.open)
+  const unsaved = useServiceSnapshot(workbench.unsavedReview)
   return <>
     {filterFolder !== undefined && <FilterDialog key={filterFolder} folderId={filterFolder} />}
     {optionsDialog.open && <OptionsDialog page={optionsDialog.page} setting={optionsDialog.setting} />}
     {editorDialogs.goToLine && <GoToLineDialog key={editorDialogs.goToLineSeq ?? editorDialogs.goToLine.tabId} request={editorDialogs.goToLine} />}
     {recoveryOpen && <RecoveryDialog />}
+    {unsaved && <UnsavedDocumentsDialog documents={unsaved} />}
   </>
+}
+
+/** The document the main window's own bars describe, whichever window is active. */
+function useMainWindowDocument(): string {
+  const { documents, editorGroups } = useWorkbench()
+  const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
+  return useServiceSelector(editorGroups, snapshot => mainWindowDocument(snapshot, activeId))
 }
 
 function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspace: string; readonly ssisEnabled: boolean }) {
   const workbench = useWorkbench()
   const { documents, commands } = workbench
-  const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
-  const mainTitleTabId = useServiceSelector(workbench.editorGroups, snapshot => {
-    if (!snapshot.groups.some(group => !!group.windowId)) return activeId
-    const mainGroups = snapshot.groups.filter(group => !group.windowId)
-    const current = mainGroups.find(group => group.id === snapshot.activeGroup) ?? mainGroups.find(group => group.activeInWindow) ?? mainGroups[0]
-    return current?.active ?? current?.documents[0] ?? ''
-  })
+  const mainTitleTabId = useMainWindowDocument()
   const mainTabTitle = useServiceSelector(documents, snapshot => {
     const tab = mainTitleTabId ? snapshot.documents.find(item => item.id === mainTitleTabId) : undefined
     return tab?.id ? `${tab.dirty ? '* ' : ''}${tab.name}` : ''
@@ -196,16 +205,23 @@ function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspac
     title={windowTitle}
     switcher={ssisEnabled ? <WorkspaceSwitcher /> : undefined}
     center={<CommandCentre />}
-    actions={activeWorkspace === 'ssis' ? ssisHeaderActions : <StandardToolbar />}
+    // SSIS Studio's shorter toolbar lies over the Standard one, which keeps its room: the search box and Connect stay put.
+    actions={<><StandardToolbar covered={activeWorkspace === 'ssis'} />{ssisHeaderActions}</>}
   />
 }
 
+/** The query window status bar around the main editor area. It stays while the setting is on, so going between documents moves nothing. */
 function EditorQueryStatusBar({ versions }: { readonly versions?: string }) {
   const workbench = useWorkbench()
-  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab)
+  const shownId = useMainWindowDocument()
+  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connection = useServiceSelector(workbench.connections, list => active.connectionId ? list.find(value => value.id === active.connectionId) : undefined)
-  if (!active.id || isCustomKind(documentKind(active))) return null
   return <QueryStatusBar tab={active} connection={connection} versions={versions} variant="bar" compact={false} />
+}
+
+/** The open solution's name, cut short before its trust state is. */
+function SolutionStatusText({ name, state }: { readonly name: string; readonly state: string }) {
+  return <span className="ssis-status-label"><span className="ssis-status-solution-name">{name}</span><span className="ssis-status-text">{` · ${state}`}</span></span>
 }
 
 function SsisFooterSegments() {
@@ -226,23 +242,21 @@ function SsisFooterSegments() {
   }, [activeDoc, ssisWorkspace, ssisWorkspaces])
   const accent = useConnectionAccent(activeSolution.kind !== 'none' ? activeSolution.color : undefined)
   const activeLabel = activeSolution.kind !== 'none' ? solutionDisplayName(activeSolution) : ''
-  const ssisHostLabel = workbench.platform === 'win32'
-    ? `Varia.SsisHost · ${ssisWorkspace.hostState.status === 'ready' ? 'Ready' : ssisWorkspace.hostState.status === 'starting' ? 'Starting' : 'Standby'}`
-    : 'Varia.Ssis.Core · Cross-Platform'
+  const host = ssisHostStatusText(workbench.platform, ssisWorkspace.hostState)
 
   useEffect(() => {
     if (activeSolution.kind === 'none' || activeSolution.trusted) setRestrictedOpen(false)
   }, [activeSolution.kind, activeSolution.trusted])
 
   return <>
-    <span className="ssis-status-segment"><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" />{ssisHostLabel}</span>
+    <span className="ssis-status-segment" title={[host.label, host.title].filter(Boolean).join('\n')}><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" /><span className="ssis-status-text">{host.label}</span></span>
     {activeSolution.kind !== 'none' && (activeSolution.trusted
       ? <span
           className="ssis-status-segment ssis-status-solution"
           title={activeSolution.alias ? `${activeSolution.alias} (${activeSolution.name}) — ${activeSolution.displayLocation}` : activeSolution.displayLocation}
         >
           {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
-          <span>{activeLabel} · Trusted</span>
+          <SolutionStatusText name={activeLabel} state="Trusted" />
         </span>
       : <StateChipPopover
           open={restrictedOpen}
@@ -253,11 +267,11 @@ function SsisFooterSegments() {
           dismissOnOutsideClick
           dismissOnModal
           triggerClassName="ssis-status-segment ssis-status-solution ssis-restricted-chip"
-          triggerTitle="Workspace is in Restricted Mode. Click to review trust options."
+          triggerTitle={`${activeLabel} is in Restricted Mode. Click to review trust options.`}
           triggerContent={<>
             {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
             <Icon name="warning" />
-            <span>{activeLabel} · Restricted Mode</span>
+            <SolutionStatusText name={activeLabel} state="Restricted Mode" />
           </>}
           popoverClassName="ssis-restricted-popover"
           popoverRole="dialog"
@@ -277,26 +291,27 @@ function SsisFooterSegments() {
     {ssisWorkspaces.length > 1 && <span className="ssis-status-segment ssis-status-solution-count" data-ssis-solution-count={ssisWorkspaces.length}>
       {ssisWorkspaces.length} solutions
     </span>}
-    <span className="ssis-status-spacer" />
     <ScriptingStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
-    <span className="ssis-status-segment">SSIS Studio</span>
+    <span className="ssis-status-segment ssis-status-product">SSIS Studio</span>
     <UpdateStatus />
   </>
 }
 
-function SqlFooterSegments({ queryStatusBar, queryStatus }: { readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
+function SqlFooterSegments({ active, queryStatusBar, queryStatus }: { readonly active: QueryTab; readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
   return <>
-    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
+    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus />{active.id ? <EditorStatus tab={active} /> : <span className="editor-status" />}<DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
   </>
 }
 
-function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace: string; readonly versions?: string }) {
+function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readonly activeWorkspace: string; readonly versions?: string; readonly onNoticeFocusLost: () => void }) {
   const workbench = useWorkbench()
-  const { state: backendState, notice: backendNotice } = useServiceSnapshot(workbench.backend)
-  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab)
+  const { state: backendState } = useServiceSnapshot(workbench.backend)
+  const shownId = useMainWindowDocument()
+  const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
   const activeRunning = useServiceSelector(workbench.queries, snapshot => !!snapshot[active.id]?.running)
+  const activeWaiting = !!useUnsentRunWaiting(active.id)
   const queryStatusBar = useServiceSelector(workbench.shellOptions, snapshot => snapshot.queryStatusBar)
   const activeKind = documentKind(active), isQuery = activeKind === 'sql', isCustom = isCustomKind(activeKind)
   const connection = connections.find(value => value.id === active.connectionId)
@@ -308,7 +323,7 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
       : (active.multiTargets ?? []).some(target => target.enabled && !!target.connectionId && workbench.connections.isLive(target.connectionId))
     : false
   const activeConnected = active.multiMode ? activeMultiConnected : !!liveConnection
-  const backendDown = backendState.status !== 'ready' && backendState.status !== 'starting'
+  const severity = backendSeverity(backendState)
   const statusAppearance = statusBarAppearance(active, connection, connections, rememberedTargets)
   const accent = useConnectionAccent(statusAppearance.accentColor)
   const ssisWorkspace = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.workspace)
@@ -328,21 +343,21 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
   const statusEnvironmentTag = environmentTag(statusAppearance.environment)
     ? <span className="status-environment"><span className="visually-hidden">Active connection environment: </span><EnvironmentTag environment={statusAppearance.environment} place="status" about={statusAppearance.environmentAbout} /></span>
     : null
-  const compactConnection = backendState.status === 'ready' && !backendNotice && activeConnected && isQuery && !queryStatusBar
+  // With the active query's own state beside it, a ready backend needs no word, and no green light while that state is disconnected.
+  const compactConnection = backendState.status === 'ready' && !!active.id && isQuery && !queryStatusBar
   const queryStatus = active.id && !isCustom ? <QueryStatusBar tab={active} connection={connection} versions={versions} variant={queryStatusBar ? 'bar' : 'segment'} compact={compactConnection} /> : null
   const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
-  const sqlDataState = backendDown ? 'error' : activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready'
+  const sqlDataState = severity ?? (activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready')
 
   return <footer className="status-bar" aria-label="Status bar"
-    data-state={activeWorkspace === 'ssis' ? (backendDown ? 'error' : 'ready') : sqlDataState}
-    data-ssis-accent={activeWorkspace === 'ssis' && ssisAccent ? '' : undefined}
-    style={effectiveAccent ? { borderTop: `2px solid ${effectiveAccent}` } : undefined}>
+    data-state={activeWorkspace === 'ssis' ? (severity ?? 'ready') : sqlDataState}
+    {...connectionEdge(effectiveAccent)}>
     {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
-    <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} tooltip={backendTooltip} />
+    <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} idle={!activeConnected} tooltip={backendTooltip} onFocusLost={onNoticeFocusLost} />
     {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
-    {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
+    {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments active={active} queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
     <ThemeNotice />
-    <NotificationBell />
+    <NotificationBell onFocusLost={onNoticeFocusLost} />
   </footer>
 }
 
@@ -436,6 +451,25 @@ export default function App() {
     document.addEventListener('focusin', trackFocus, true)
     return () => document.removeEventListener('focusin', trackFocus, true)
   }, [])
+  /** Focus back in a workspace: where it last was there, else its query or its solution. */
+  const focusWorkspace = useCallback((workspace: 'sql' | 'ssis') => {
+    const layer = workspace === 'ssis' ? ssisLayerRef.current : sqlLayerRef.current
+    const remembered = lastFocusByWorkspaceRef.current[workspace]
+    // A query waiting at its own prompt gives focus to the prompt; its editor is inert.
+    if (remembered?.isConnected && layer?.contains(remembered)) focusInPlace(remembered)
+    else if (workspace === 'sql') documents.focusActive()
+    // What was remembered may be in a closed panel, and an empty solution has no row to focus.
+    if (workspace === 'ssis' && layer && !layer.contains(document.activeElement)) {
+      // One query for them all would answer in the page's order.
+      const places = ['[data-ssis-solution-explorer] [tabindex="0"]', '[data-ssis-solution-explorer] button:not(:disabled)', 'button:not(:disabled), [tabindex="0"]']
+      focusFirst(places.flatMap(place => [...layer.querySelectorAll<HTMLElement>(place)]))
+    }
+  }, [documents])
+  /** For the backend's notice, whose buttons go away with it: the next key runs the query. */
+  const focusAfterNotice = useCallback(() => {
+    if (workbench.workspace.getSnapshot().active === 'ssis') { focusWorkspace('ssis'); return }
+    focusDocumentAfter(() => sqlLayerRef.current, documents, () => lastFocusByWorkspaceRef.current.sql ?? undefined)
+  }, [documents, focusWorkspace, workbench.workspace])
   useEffect(() => {
     if (prevWorkspaceRef.current === activeWorkspace) return
     prevWorkspaceRef.current = activeWorkspace
@@ -445,19 +479,8 @@ export default function App() {
     if (workbench.workspace.takeReturnFocus()?.()) return
     const current = document.activeElement
     if (current instanceof HTMLElement && activeLayer.contains(current)) return
-    const remembered = lastFocusByWorkspaceRef.current[activeWorkspace]
-    if (remembered && remembered.isConnected && activeLayer.contains(remembered)) {
-      // A query waiting at its own prompt gives focus to the prompt; its editor is inert.
-      focusInPlace(remembered)
-      return
-    }
-    if (activeWorkspace === 'sql') {
-      documents.focusActive()
-    } else {
-      const fallback = activeLayer.querySelector<HTMLElement>('[data-ssis-solution-explorer] [tabindex="0"], [data-ssis-solution-explorer], button:not(:disabled), [tabindex="0"]')
-      fallback?.focus()
-    }
-  }, [activeWorkspace, documents, workbench.workspace])
+    focusWorkspace(activeWorkspace)
+  }, [activeWorkspace, focusWorkspace, workbench.workspace])
   const liveConnectionId = useServiceSelector(workbench.connections, list => {
     const connection = activeConnectionId ? list.find(item => item.id === activeConnectionId) : undefined
     return isLiveConnection(connection) ? connection.id : undefined
@@ -465,6 +488,12 @@ export default function App() {
   const versions = health ? `SMO ${health.smoVersion} / SqlClient ${health.sqlClientVersion}` : undefined
 
   const disconnectServer = useStableCallback((id: string, remove?: boolean) => disconnect(id, remove))
+  /** The connection being made was asked for from the backend's notice, over a document that is still the one in use. */
+  const connectKeepsFocusRef = useRef(false)
+  /** Once connected: the new server in Object Explorer has the focus, or with `keepFocus` the active document. */
+  const focusConnected = useCallback((keepFocus: boolean) => {
+    focusWhenDrawn(nextFrame, () => { if (keepFocus) focusAfterNotice(); else workspaceRef.current?.reveal('explorer', { focus: true }) }, { preserveUserInput: true })
+  }, [focusAfterNotice])
   const triggerConnect = useCallback((trigger: ConnectRequestTrigger, failure?: ReconnectFailure) => {
     const plan = planConnectRequest(showConnectRef.current > 0, !!detailsReviewRef.current, ++connectRequestSeq.current, trigger, connectionDefaults(workbench.platform))
     if (plan.action === 'open') {
@@ -477,6 +506,7 @@ export default function App() {
       setPendingExecuteKind(plan.pendingExecuteKind)
       setPendingMonitor(plan.pendingMonitor)
       pendingBridgeSqlRef.current = plan.pendingBridgeSql
+      connectKeepsFocusRef.current = !!plan.keepFocus
       setIncomingConnect(undefined)
       setShowConnect(1)
       return
@@ -504,7 +534,7 @@ export default function App() {
     manageLayouts: mode => workspaceRef.current?.manage(mode),
     resetLayout: () => workspaceRef.current?.reset(),
     showConnect: () => triggerConnect({ kind: 'open' }),
-    reconnect: async id => {
+    reconnect: async (id, { keepFocus = false } = {}) => {
       const lost = workbench.connections.get(id)
       if (!lost) return
       const tab = documents.active
@@ -515,7 +545,7 @@ export default function App() {
       const target = lost.targetId && workbench.connectionTargets.get(lost.targetId)
       const trigger: ConnectRequestTrigger = {
         kind: 'reconnect', reconnecting: id, targetId: target ? target.id : undefined,
-        options: lost.options, autoReconnect: workbench.connections.details(id)?.autoReconnect
+        options: lost.options, autoReconnect: workbench.connections.details(id)?.autoReconnect, keepFocus
       }
       const state = workbench.backend.getSnapshot().state
       if (target && target.inExplorer && !showConnectRef.current && state.status === 'ready') {
@@ -526,12 +556,14 @@ export default function App() {
           return
         }
         if (result.status === 'cancelled') return
-        if (result.status === 'failed') { setExplorerError(result.failure.error); return }
+        // An object dialog waiting for this server covers Object Explorer, so it shows the failure itself.
+        if (result.status === 'failed') { if (!workbench.dialogs.reconnectFailed(id, result.failure.error)) setExplorerError(result.failure.error); return }
         if (result.status === 'connected') {
           setExplorerError(result.warning ?? '')
-          if (input === windows.inputRevision) {
+          // An open object dialog goes on where it was, and keeps the focus.
+          if (input === windows.inputRevision && !workbench.dialogs.current) {
             selectConnectionRoot(result.connectionId)
-            focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
+            focusConnected(keepFocus)
           }
           return
         }
@@ -552,7 +584,7 @@ export default function App() {
     tabPaneWith: (pane, other) => workspaceRef.current?.tabWith(pane, other),
     movePaneToWindow: pane => workspaceRef.current?.moveToWindow(pane),
     movePaneToMainWindow: pane => workspaceRef.current?.moveToMainWindow(pane)
-  }), [disconnectServer, workbench, triggerConnect, selectConnectionRoot, reviewConnectionDetails])
+  }), [disconnectServer, workbench, triggerConnect, selectConnectionRoot, reviewConnectionDetails, focusConnected])
   // Readiness comes from main's backend state; health only fills the status bar tooltip, once per generation.
   useEffect(() => {
     if (!readyGeneration) return
@@ -668,6 +700,7 @@ export default function App() {
     setPendingExecuteKind(request.pendingExecuteKind)
     setPendingMonitor(!!request.pendingMonitor)
     pendingBridgeSqlRef.current = request.pendingBridgeSql
+    connectKeepsFocusRef.current = !!request.keepFocus
   }, [])
   async function finishConnected(opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel', changedMessage = 'This connection changed while reviewing its details. Select it again to reconnect.'): Promise<boolean> {
     detailsReviewRef.current = undefined
@@ -714,23 +747,18 @@ export default function App() {
         opened.association?.complete()
         return true
       }
-      // When connecting from SSIS Studio (e.g. for Deploy / Import / Perf Import), keep focus in SSIS Studio and do not
-      // spawn a hidden SQL query tab or attempt to focus the inert Object Explorer (P2-31).
       const bridgeSql = pendingBridgeSqlRef.current
       pendingBridgeSqlRef.current = undefined
-      if (workbench.workspace.active === 'ssis' && !bridgeSql) {
-        opened.association?.complete()
-        return true
-      }
+      const next = planConnectFollowUp({ workspace: workbench.workspace.active, bridge: !!bridgeSql, reused: !!opened.reused, connection: info, dialog: workbench.dialogs.current })
       // A provisional root can appear while Connect still holds focus. Transfer it only after the picker has unmounted.
-      focusWhenDrawn(nextFrame, () => workspaceRef.current?.reveal('explorer', { focus: true }), { preserveUserInput: true })
+      if (next.focusExplorer) focusConnected(connectKeepsFocusRef.current)
       if (bridgeSql) {
         documents.newQuery(bridgeSql.sql, undefined, info.id, bridgeSql.database || info.database)
         opened.association?.complete()
         return true
       }
       // Ordinary reuse only selects the existing root. New Query remains an explicit independent command.
-      if (opened.reused) { opened.association?.complete(); return true }
+      if (!next.document) { opened.association?.complete(); return true }
       const tab = documents.active
       // Connecting a second server must not silently retarget an existing query or hijack a multi-target tab, and a value's document never connects.
       if (tab && !tab.multiMode && !tab.connectionId && !tab.targetId && isQueryDocument(tab) && !queries.isRunning(tab.id)) await targets.changeConnection(tab.id, info.id)
@@ -766,7 +794,7 @@ export default function App() {
     [queryStatusBar, statusTop, versions]
   )
   return <div className="app" ref={appRef}>
-    <AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} />
+    <WorkspaceScope workspace={activeWorkspace}><AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} /></WorkspaceScope>
     <div className="workspace-stack">
       <div
         ref={sqlLayerRef}
@@ -777,7 +805,7 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'sql' || undefined}
         inert={activeWorkspace !== 'sql'}
       >
-        <DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={explorerSlot} editor={editorSlot} />
+        <WorkspaceScope workspace="sql"><DockWorkspace ref={workspaceRef} hidden={activeWorkspace !== 'sql'} explorer={explorerSlot} editor={editorSlot} /></WorkspaceScope>
       </div>
       {ssisEnabled && <div
         ref={ssisLayerRef}
@@ -788,18 +816,19 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'ssis' || undefined}
         inert={activeWorkspace !== 'ssis'}
       >
-        <SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} />
+        <WorkspaceScope workspace="ssis"><SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} /></WorkspaceScope>
       </div>}
     </div>
-    {/* Neutral until work runs: tinted while the active query executes, or while the backend is down. */}
-    <AppStatusBar activeWorkspace={activeWorkspace} versions={versions} />
+    {/* Neutral until work runs: tinted while the active query executes, or while the backend is down or not responding. */}
+    <WorkspaceScope workspace={activeWorkspace}><AppStatusBar activeWorkspace={activeWorkspace} versions={versions} onNoticeFocusLost={focusAfterNotice} /></WorkspaceScope>
+    {/* First of the dialogs: the ones it can lead to (Connect after its Reconnect, a file picker) cover it when they draw in this window. */}
+    <ObjectDialog />
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}
     {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnecting && workbench.connectionTargets.get(workbench.connections.get(reconnecting)?.targetId ?? '') ? workbench.connections.get(reconnecting)?.targetId : undefined} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect : undefined} initialEngine={connectEngine} onConnected={connected} onClose={() => { pendingBridgeSqlRef.current = undefined; detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setConnectEngine(undefined); setPendingExecute(undefined); setPendingExecuteKind(undefined); setPendingMonitor(false) }} />}
     {showConnect === 0 && detailsReview && <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} />}
     <DisconnectDialog service={workbench.disconnectPrompts} />
     <QueryRunReview service={workbench.queryHints.runReview} />
     <AppServiceDialogs />
-    <ObjectDialog />
     <CreateCatalogDialog />
     <SsisStudioLinkDialog />
     <DependenciesDialog />

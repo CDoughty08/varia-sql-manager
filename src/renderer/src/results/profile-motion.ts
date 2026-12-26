@@ -73,11 +73,12 @@ export function playCardMoves(o: { readonly before: ReadonlyMap<number, CardPlac
 }
 
 /** Scrolls the scroller as little as it takes to show `card` (by its layout place, which a running move's transform does not
- *  change), smoothly while the theme has motion. */
+ *  change), smoothly while the theme has motion. One too tall for the scroller shows from its top, and stays there when it
+ *  is revealed again. */
 export function revealCard(card: HTMLElement, scroller: HTMLElement, gap = 6): void {
   const top = card.offsetTop - gap, bottom = card.offsetTop + card.offsetHeight + gap
-  const to = top < scroller.scrollTop ? top : bottom > scroller.scrollTop + scroller.clientHeight ? bottom - scroller.clientHeight : undefined
-  if (to === undefined) return
+  const to = top < scroller.scrollTop ? top : bottom > scroller.scrollTop + scroller.clientHeight ? Math.min(top, bottom - scroller.clientHeight) : undefined
+  if (to === undefined || to === scroller.scrollTop) return
   if (typeof scroller.scrollTo === 'function') scroller.scrollTo({ top: to, behavior: moveDuration(scroller) > 0 ? 'smooth' : 'auto' })
   else scroller.scrollTop = to
 }

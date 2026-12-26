@@ -10,7 +10,7 @@ import type { ActionDescribeResult, ActionExecuteResult, ActionScriptResult } fr
 import type { ApiResult } from '../src/shared/contracts'
 import { setScriptOpen } from '../src/renderer/src/kit/document-frame'
 import {
-  filesConfirmLines, filesDestinationNote, filesGridRows, filesMoveRows, filesProblems, filesRestoringText, filesRowLabel, filesRunNote, filesSectionSummaries, filesSetCells, filesSetColumns, filesStopQuestion,
+  filesConfirmLines, filesDestinationNote, filesGridRows, filesMoveRows, filesProblems, filesToCheck, filesRestoringText, filesRowLabel, filesRunNote, filesSectionSummaries, filesSetCells, filesSetColumns, filesStopQuestion,
   logBackupPossible, plannedFileSteps, primaryRefused, restoreFilesRequest, stateLabel, toggleFile
 } from '../src/renderer/src/restore/files'
 import { restoredText } from '../src/renderer/src/restore/run'
@@ -150,7 +150,9 @@ describe('Restore Files and Filegroups as a document', () => {
     ])
     expect(filesSetColumns(false)).toEqual(['Restore', 'Name', 'File Type', 'Type', 'Server', 'File Logical Name', 'Database', 'Start Date', 'Finish Date', 'Size', 'User Name'])
     expect(filesSetCells(rows[0])).toEqual(['fg2', 'Rows Data', 'File Full', 'SQLHOST', 'Sales_2', 'Sales', '2026-10-29 21:07:00', '2026-10-29 21:07:00', '2.00 MB', 'CONTOSO\\dba'])
-    expect(filesProblems(draft(), state().facts).general).toEqual([restoreMessages.noFiles])
+    // Nothing checked yet is no mistake: a hint asks for it, and Restore stays off.
+    expect(filesProblems(draft(), state().facts).general).toEqual([])
+    expect(filesToCheck(draft(), state().facts)).toBe(true)
     expect(restoreFilesRequest(draft(), state().facts, { connectionId: conn, requestId: uuid(9) })).toEqual({ problem: restoreMessages.noFiles })
     expect(rows.map(filesRowLabel)).toEqual(['Restore Sales_2 from fg2 (2026-10-29 21:07:00)', 'Restore Sales_3 from fg2 (2026-10-29 21:07:00)', 'Restore Sales from full (2026-10-29 21:05:00)',
       'Restore Sales_2 from full (2026-10-29 21:05:00)', 'Restore Sales_3 from full (2026-10-29 21:05:00)', 'Restore log2 (2026-10-29 21:08:00)'])
@@ -168,6 +170,13 @@ describe('Restore Files and Filegroups as a document', () => {
     const html = renderToStaticMarkup(createElement(FilesGeneralSection, { state: state(), draft: state().draft!, facts: state().facts, service: restore, problems: [], browse: async () => undefined }))
     expect(html).toContain('aria-label="Specify backup devices" title="Specify backup devices"')
     expect(html).not.toContain('Select backup devices')
+  })
+  it('says to check files, and keeps the line\'s room once some are checked', async () => {
+    const { state, restore, check } = await opened()
+    const hint = () => renderToStaticMarkup(createElement(FilesGeneralSection, { state: state(), draft: state().draft!, facts: state().facts, service: restore, problems: [], browse: async () => undefined })).match(/<p class="field-note restore-files-hint"[^>]*>[^<]*/)?.[0]
+    expect(hint()).toBe(`<p class="field-note restore-files-hint">${restoreMessages.noFiles}`)
+    check(uuid(2), 'Sales_2')
+    expect(hint()).toBe(`<p class="field-note restore-files-hint" data-answered="true">${restoreMessages.noFiles}`)
   })
   it('restores the checked files from one backup set and its logs, starting again from another set\'s row, and scripts the request through actions.script', async () => {
     const { restore, id, state, draft, check, request, scripts } = await opened()

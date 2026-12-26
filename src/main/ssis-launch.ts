@@ -27,7 +27,7 @@ export function ssisLaunch(method: string, params: unknown) {
       if (!(error instanceof BackendError)) return refused('INVALID_PARAMS', 'Check the package execution settings and parameter values.')
       switch (error.code) {
         case 'TOO_LARGE': return refused('INVALID_PARAMS', 'The execution request is too large. Reduce the size of the parameter values or property overrides.')
-        case 'CANCELLED': return refused('CANCELLED', 'The start request was cancelled before it was sent.', true)
+        case 'CANCELLED': return refused('CANCELLED', 'The start request was canceled before it was sent.', true)
         case 'TOO_MANY_REQUESTS': return refused('BUSY', sentences.tooMany, true)
         case 'CONNECTION_LOST': return refused('CONNECTION_LOST', sentences.connectionLost, true)
         default: return refused('BACKEND_ERROR', 'The start request could not be sent. Check the SQL backend and connection.')

@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { RunHistoryChart, shouldPlaceRunCardBelow } from '../src/renderer/src/ssis/RunHistory'
-import type { RunHistory } from '../src/renderer/src/ssis/run-page'
+import { Legend, RunHistoryChart, shouldPlaceRunCardBelow } from '../src/renderer/src/ssis/RunHistory'
+import { runHistory, type RunHistory } from '../src/renderer/src/ssis/run-page'
+import { stylesheetRules } from './fixtures/css-rules'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -13,6 +15,50 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   document.body.innerHTML = ''
   vi.restoreAllMocks()
+})
+
+it('gives every run its whole column to point at, and a failure a bar no short run is', () => {
+  const height = 112
+  const ran = (id: number, status: number, seconds: number) => ({ id, status, started: '2026-12-10T01:00:00Z', ended: new Date(Date.parse('2026-12-10T01:00:00Z') + seconds * 1000).toISOString() })
+  const history = runHistory([ran(1, 7, 7200), ran(2, 7, 1), ran(3, 4, 1), ran(4, 6, 1)], 1)
+  // As text: the test's DOM drops a max() height.
+  const chart = renderToStaticMarkup(createElement(RunHistoryChart, { history, height, label: 'Runs', onOpen: vi.fn() }))
+  const least = (id: number) => new RegExp(`<button[^>]*data-run="${id}"[^>]*max\\((\\d+)px`).exec(chart)?.[1]
+  expect([least(2), least(3), least(4)]).toEqual(['3', '8', '8'])
+  expect(chart).toContain(`--ssis-history-height:${height}px`)
+  const area = stylesheetRules().find(rule => rule.selector === '.ssis-history-bar::before')!.declarations
+  expect(area).toContainEqual({ property: 'height', value: 'var(--ssis-history-plot)' })
+  expect(stylesheetRules().find(rule => rule.selector === '.ssis-history-chart')!.declarations).toContainEqual({ property: '--ssis-history-plot', value: 'calc(var(--ssis-history-height) - 19px)' })
+})
+
+it('writes nothing over the bars: This run, and the numbers of the runs picked to compare, stand in the row over the plot', () => {
+  const ran = (id: number, seconds: number) => ({ id, status: 7, started: '2026-12-10T01:00:00Z', ended: new Date(Date.parse('2026-12-10T01:00:00Z') + seconds * 1000).toISOString() })
+  const history = runHistory([ran(3, 60), ran(2, 60), ran(1, 60)], 3)
+  document.body.innerHTML = renderToStaticMarkup(createElement(RunHistoryChart, { history, height: 112, label: 'Runs', compareSelection: [2, 1], onOpen: vi.fn() }))
+  expect([...document.querySelectorAll('.ssis-history-bar')].map(bar => bar.textContent)).toEqual(['1', '2', 'This run'])
+  // The median is a line; its value is in the legend.
+  expect(document.querySelector('.ssis-history-median')!.textContent).toBe('')
+  const css = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
+  expect(css('.ssis-history-mark')).toMatchObject({ position: 'absolute', bottom: 'var(--ssis-history-plot)' })
+  expect(css('.ssis-history-chart')['margin-top']).toBe('calc(var(--varia-line-xs) + var(--varia-space-1))')
+  // Over bars narrower than a digit the two numbers grow apart, with a gap: never 12.
+  expect(css('.ssis-history-bar[data-compare-selected] > .ssis-history-mark')).toEqual({ 'padding-inline': 'var(--varia-space-0)' })
+  expect(css('.ssis-history-bar[data-compare-selected="right"] > .ssis-history-mark')).toEqual({ right: 'auto', left: '0' })
+  // A picked run is outlined inside its bar, the grid's run around it.
+  // The outline is at most 2px and at most 15% of a bar, whose width is the plot's over their number: a thin bar still shows its colour.
+  expect(css('.ssis-history-plot > .ssis-history-bar[data-compare-selected]')['box-shadow']).toBe('inset 0 0 0 min(2px, 15cqi / var(--ssis-history-bars)) var(--varia-foreground)')
+  expect(document.querySelector('.ssis-history-chart')!.getAttribute('style')).toContain('--ssis-history-bars:3')
+})
+
+it('names the median in the legend with its value, and not at all while no run succeeded', () => {
+  const ran = (id: number, status: number) => ({ id, status, started: '2026-12-10T01:00:00Z', ended: '2026-12-10T01:01:00Z' })
+  const legend = (status: number) => {
+    document.body.innerHTML = renderToStaticMarkup(createElement(Legend, { history: runHistory([ran(3, status), ran(2, status), ran(1, status)], 3) }))
+    return document.body.textContent
+  }
+  expect(legend(7)).toContain('Median 00:01:00')
+  expect(legend(4)).toContain('Failed')
+  expect(legend(4)).not.toContain('Median')
 })
 
 describe('RunHistory card placement regression coverage', () => {

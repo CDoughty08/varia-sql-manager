@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   formatSha256Fingerprint,
   type SsisLocalRemoteHostPairingCode,
@@ -6,6 +7,7 @@ import {
   type SsisRemoteHostMode
 } from '../../../shared/ssis-studio/remote-hosts'
 import Icon from '../Icon'
+import RadioCards from '../kit/RadioCards'
 import Switch from '../kit/Switch'
 
 interface SsisRemoteHostSectionProps {
@@ -54,6 +56,24 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const page = useRef<HTMLDivElement>(null)
+  const rootInput = useRef<HTMLInputElement>(null)
+  const acted = useRef<{ readonly from: HTMLElement; readonly otherwise?: () => HTMLElement | null | undefined } | null>(null)
+  const working = busy || refreshing
+
+  /** Before the page is disabled for an action: what has the focus gets it back afterwards, or `otherwise` once it is gone. */
+  const keepFocus = (otherwise?: () => HTMLElement | null | undefined) => {
+    const from = page.current?.ownerDocument.activeElement as HTMLElement | null | undefined
+    acted.current = from && page.current?.contains(from) ? { from, otherwise } : null
+  }
+  useEffect(() => {
+    if (working || !acted.current) return
+    const { from, otherwise } = acted.current
+    acted.current = null
+    // Whoever moved on to another control meanwhile stays there.
+    if (from.ownerDocument.activeElement?.matches('button, input, select, textarea, [tabindex="0"]')) return
+    ;(from.isConnected && !from.matches(':disabled') ? from : otherwise?.())?.focus()
+  }, [working])
 
   useEffect(() => {
     mountedRef.current = true
@@ -162,6 +182,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       return
     }
     const seq = ++requestSeqRef.current
+    keepFocus()
     setBusy(true)
     setError('')
     setNotice('')
@@ -199,6 +220,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     const fn = window.varia?.ssisStudio?.pickLocalRemoteHostExecutable
     if (!fn) return
     const seq = ++requestSeqRef.current
+    keepFocus()
     setBusy(true)
     setError('')
     setNotice('')
@@ -231,6 +253,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     }
     const seq = ++requestSeqRef.current
     setEnabled(nextEnabled)
+    keepFocus()
     setBusy(true)
     setError('')
     setNotice('')
@@ -263,6 +286,8 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     const fn = window.varia?.ssisStudio?.armLocalRemoteHostPairing
     if (!fn) return
     const seq = ++requestSeqRef.current
+    // The first code replaces the button that made it.
+    keepFocus(() => page.current?.querySelector('.ssis-rhost-pairing-box .ui-button.primary'))
     setBusy(true)
     setError('')
     setNotice('')
@@ -290,6 +315,10 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     const fn = window.varia?.ssisStudio?.revokeLocalRemoteHostClient
     if (!fn) return
     const seq = ++requestSeqRef.current
+    // Its question goes: the client's own Revoke when it is still paired, else the nearest client's, else the button that pairs one.
+    const rows = () => [...page.current?.querySelectorAll<HTMLElement>('.ssis-rhost-client-row') ?? []]
+    const at = rows().findIndex(row => row.contains(row.ownerDocument.activeElement))
+    keepFocus(() => (rows()[at] ?? rows().at(-1) ?? page.current?.querySelector('.ssis-rhost-pairing-box'))?.querySelector<HTMLElement>('.ui-button:not(:disabled)'))
     setConfirmRevokeThumbprint(null)
     setBusy(true)
     setError('')
@@ -335,12 +364,26 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       setAllowedRoots(prev => [...prev, trimmed])
     }
     setNewRoot('')
+    // Add Root is disabled again without a path, so the field for the next one has the focus.
+    rootInput.current?.focus()
+  }
+  /** The button goes with its row: the next root's has the focus, else the one before, else the field. */
+  const removeAllowedRoot = (root: string, button: HTMLElement) => {
+    const buttons = [...button.closest('ul')?.querySelectorAll('button') ?? []], at = buttons.indexOf(button as HTMLButtonElement)
+    ;(buttons[at + 1] ?? buttons[at - 1] ?? rootInput.current)?.focus()
+    setAllowedRoots(prev => prev.filter(r => r !== root))
+  }
+  /** Revoke and its question take each other's place: the last button there now (Cancel, or Revoke again) has the focus. */
+  const askRevoke = (thumbprint: string | null, button: HTMLElement) => {
+    const row = button.closest('.ssis-rhost-client-row')
+    flushSync(() => setConfirmRevokeThumbprint(thumbprint))
+    ;[...row?.querySelectorAll('button') ?? []].at(-1)?.focus()
   }
 
   if (loading) {
     return <div className="ssis-rhost-opts-loading" role="status">
       <Icon name="loading" spin />
-      <span>Checking local Varia.SsisRemoteHost status...</span>
+      <span>Checking local Varia.SsisRemoteHost status…</span>
     </div>
   }
 
@@ -358,7 +401,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
 
   const activeFingerprint = pairingCode?.serverFingerprintSha256 ?? status.serverFingerprintSha256 ?? ''
 
-  return <div className="ssis-rhost-opts" data-testid="ssis-remote-host-options">
+  return <div ref={page} className="ssis-rhost-opts" data-testid="ssis-remote-host-options">
     {error && <p className="connect-error" role="alert">{error}</p>}
     {notice && <div className="ssis-rhost-banner is-ok" role="status"><Icon name="pass" /><span>{notice}</span></div>}
 
@@ -392,39 +435,24 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         </div>
       </div>
 
-      <div className="ssis-rhost-mode-group" role="radiogroup" aria-label="Host run mode">
-        <button
-          type="button"
-          role="radio"
-          aria-checked={mode === 'userSession'}
-          className={`ssis-rhost-mode-card${mode === 'userSession' ? ' is-selected' : ''}`}
-          disabled={busy}
-          onClick={() => setMode('userSession')}
-        >
+      <RadioCards label="Host run mode" className="ssis-rhost-mode-group" value={mode} disabled={busy} onChange={setMode} cards={[
+        { value: 'userSession', className: `ssis-rhost-mode-card${mode === 'userSession' ? ' is-selected' : ''}`, content: <>
           <div className="ssis-rhost-mode-head">
             <Icon name="person" />
             <strong>User-Session Auto-Start</strong>
             <span className="options-badge">Personal Dev Box</span>
           </div>
           <p>Runs under your logged-in Windows account (HKCU logon task). Preserves 1-hop Windows Auth / Kerberos, user shares, and interactive desktop access.</p>
-        </button>
-
-        <button
-          type="button"
-          role="radio"
-          aria-checked={mode === 'windowsService'}
-          className={`ssis-rhost-mode-card${mode === 'windowsService' ? ' is-selected' : ''}`}
-          disabled={busy}
-          onClick={() => setMode('windowsService')}
-        >
+        </> },
+        { value: 'windowsService', className: `ssis-rhost-mode-card${mode === 'windowsService' ? ' is-selected' : ''}`, content: <>
           <div className="ssis-rhost-mode-head">
             <Icon name="server" />
             <strong>Windows Service (Unattended)</strong>
             <span className="options-badge">Shared Runner</span>
           </div>
           <p>Runs unattended under an explicit user account or gMSA (Session 0). Hard-refuses NT AUTHORITY\SYSTEM at startup.</p>
-        </button>
-      </div>
+        </> }
+      ]} />
 
       {mode === 'windowsService' && <div className="options-form-row">
         <div className="options-row-meta">
@@ -563,6 +591,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         <div className="ssis-rhost-root-add">
           <input
             id="ssis-rhost-root-input"
+            ref={rootInput}
             type="text"
             className="ui-field"
             placeholder="C:\ETL\Staging"
@@ -579,7 +608,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         {allowedRoots.length > 0 && <ul className="ssis-rhost-root-list">
           {allowedRoots.map(root => <li key={root}>
             <code>{root}</code>
-            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove allowed root ${root}`} onClick={() => setAllowedRoots(prev => prev.filter(r => r !== root))}>
+            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove allowed root ${root}`} onClick={event => removeAllowedRoot(root, event.currentTarget)}>
               <Icon name="close" />
             </button>
           </li>)}
@@ -591,7 +620,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
           <Icon name="save" />
           <span>Save Policy</span>
         </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy || refreshing} onClick={() => void loadStatus()}>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy || refreshing} onClick={() => { keepFocus(); void loadStatus() }}>
           <Icon name={refreshing ? 'loading' : 'refresh'} spin={refreshing} />
           <span>Refresh Status</span>
         </button>
@@ -681,7 +710,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
               data-control-variant="secondary"
               data-control-size="dense"
               disabled={busy}
-              onClick={() => setConfirmRevokeThumbprint(null)}
+              onClick={event => askRevoke(null, event.currentTarget)}
             >
               Cancel
             </button>
@@ -692,7 +721,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
             data-control-size="dense"
             disabled={busy}
             data-testid={`ssis-rhost-revoke-${client.thumbprintSha256}`}
-            onClick={() => setConfirmRevokeThumbprint(client.thumbprintSha256)}
+            onClick={event => askRevoke(client.thumbprintSha256, event.currentTarget)}
           >
             <Icon name="circle-slash" />
             <span>Revoke</span>

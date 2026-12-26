@@ -203,6 +203,8 @@ function writtenProblem(path: string, facts: RestoreFacts): string | undefined {
   return /\.(mdf|ndf|ldf)$/i.test(key) ? 'Choose a file without a database file\'s extension (.mdf, .ndf or .ldf).' : undefined
 }
 
+/** Whether the grid lists backups to check: checking none yet is no mistake, so a hint asks for it instead of a problem. */
+export const filesToCheck = (draft: RestoreDraft, facts: RestoreFacts): boolean => facts.sets.length > 0 && filesBaseSets(draft, facts).length > 0
 /** The problems that keep Script from writing the file restore, by the section that shows them. */
 export interface FilesProblems { readonly general: readonly string[]; readonly options: readonly string[] }
 export function filesProblems(draft: RestoreDraft, facts: RestoreFacts): FilesProblems {
@@ -214,7 +216,6 @@ export function filesProblems(draft: RestoreDraft, facts: RestoreFacts): FilesPr
   if (target) general.push(target)
   if (draft.source === 'device' && draft.devices.length === 0) general.push('Add the backup files to restore from.')
   if (facts.sets.length > 0 && filesBaseSets(draft, facts).length === 0) general.push(restoreMessages.noFileBase)
-  else if (facts.sets.length > 0 && !draft.files?.chosen.length) general.push(restoreMessages.noFiles)
   const base = filesBase(draft, facts)
   if (base && draft.files?.set === base.id && !(facts.setFiles && Object.hasOwn(facts.setFiles, base.id))) general.push(restoreMessages.filesNotRead)
   if (primaryRefused(draft, facts) && restoredFiles(draft, facts).some(primary)) general.push(restoreMessages.primaryOnline)
@@ -237,7 +238,7 @@ export function filesProblems(draft: RestoreDraft, facts: RestoreFacts): FilesPr
 /** The file restore actions.script and actions.execute take, or why there is none yet. */
 export function restoreFilesRequest(draft: RestoreDraft, facts: RestoreFacts, ids: { readonly connectionId: string; readonly requestId: string }): RestoreFilesRequest | { readonly problem: string } {
   const problems = filesProblems(draft, facts)
-  const first = [...problems.general, ...problems.options][0]
+  const first = [...problems.general, ...filesToCheck(draft, facts) && !draft.files?.chosen.length ? [restoreMessages.noFiles] : [], ...problems.options][0]
   if (first) return { problem: first }
   if (facts.sets.length === 0) return { problem: draft.source === 'device' ? restoreMessages.noSets : restoreMessages.noHistory }
   const destination = filesDestination(draft, facts), base = filesBase(draft, facts), files = draft.files

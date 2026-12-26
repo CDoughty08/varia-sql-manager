@@ -5,7 +5,7 @@ import { environmentPreset } from '../environments.ts'
 import type { ProviderId } from '../providers.ts'
 import { localTableLimits } from '../results/local-table.ts'
 import { agentLimits, agentPlatform, type AgentPlatform } from './catalog.ts'
-import type { AgentAvailability, AgentBulkVerb, AgentJobView } from './jobs.ts'
+import { inEitherMonitor, refreshMonitorKey, type AgentAvailability, type AgentBulkVerb, type AgentJobView } from './jobs.ts'
 
 /**
  * Budget-protecting Fleet live-subscription bounds: caps active servers at 16 (max 24) out of
@@ -90,6 +90,9 @@ export function isFleetEligibleConnection(connection: FleetCandidateConnection):
   return evaluateFleetEligibility(connection).eligible
 }
 
+/** What an Object Explorer selection scopes Fleet by: the durable target, since a reconnect replaces the connection id. */
+export const fleetScopeId = (connection: Pick<FleetCandidateConnection, 'id' | 'targetId'>): string => connection.targetId ?? connection.id
+
 export interface FleetPartition<T extends FleetCandidateConnection> {
   /** Active servers subscribed in Fleet JAM (bounded by `maxServers`). */
   readonly active: readonly T[]
@@ -101,7 +104,7 @@ export interface FleetPartition<T extends FleetCandidateConnection> {
 
 /**
  * Filters candidate connections through `agentPlatform()` and caps concurrent active subscriptions to `maxServers`.
- * When `preferredIds` is provided (e.g. Object Explorer multi-select), those eligible connections are prioritized first.
+ * When `preferredIds` (`fleetScopeId`) is provided (e.g. Object Explorer multi-select), those eligible connections are prioritized first.
  * When `scopedToPreferred` is true, only eligible connections in `preferredIds` enter `active`/`overflow`.
  */
 export function partitionFleetTargets<T extends FleetCandidateConnection>(
@@ -131,14 +134,14 @@ export function partitionFleetTargets<T extends FleetCandidateConnection>(
       excluded.push({ connection, reason: check.reason! })
       continue
     }
-    if (options.scopedToPreferred && preferredOrder.size > 0 && !preferredOrder.has(connection.id)) continue
+    if (options.scopedToPreferred && preferredOrder.size > 0 && !preferredOrder.has(fleetScopeId(connection))) continue
     eligible.push(connection)
   }
 
   if (preferredOrder.size > 0) {
     eligible.sort((a, b) => {
-      const ia = preferredOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER
-      const ib = preferredOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER
+      const ia = preferredOrder.get(fleetScopeId(a)) ?? Number.MAX_SAFE_INTEGER
+      const ib = preferredOrder.get(fleetScopeId(b)) ?? Number.MAX_SAFE_INTEGER
       return ia - ib
     })
   }
@@ -407,14 +410,16 @@ export function fleetJobActivityCommandEntries(): { readonly [K in FleetJobActiv
       icon: 'refresh',
       keywords: ['agent', 'fleet', 'jobs', 'activity', 'reload', 'now'],
       precondition: 'backendReady && activeDocumentIsFleetJobActivity',
-      unavailableHint: 'Open Fleet Job Activity Monitor first (SQL Server Agent: Fleet Job Activity Monitor).'
+      unavailableHint: 'Open Fleet Job Activity Monitor first (SQL Server Agent: Fleet Job Activity Monitor).',
+      keybindings: [refreshMonitorKey('activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity')],
+      menus: [{ menu: 'agent.jobs.context', group: '9_view', order: 2, title: 'Refresh', mnemonic: 'f', when: 'activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity' }]
     },
     'agent.suspendJobs': {
       title: 'Suspend Jobs…',
       category: 'SQL Server Agent',
       icon: 'circle-slash',
       keywords: ['agent', 'job', 'jobs', 'suspend', 'maintenance', 'snapshot', 'disable', 'restore'],
-      precondition: 'backendReady && activeDocumentIsJobActivity',
+      precondition: inEitherMonitor,
       unavailableHint: 'Select jobs in Job Activity Monitor first.',
       menus: [{ menu: 'agent.jobs.context', group: '3_state', order: 4, title: 'Suspend Jobs…', mnemonic: 'u' }]
     },

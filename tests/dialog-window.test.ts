@@ -544,7 +544,7 @@ describe('DialogWindow', () => {
           onCancelRequest: vi.fn(async () => {}),
           onClose: vi.fn()
         }),
-        expectedSelector: '.ssis-mode-tab[aria-checked="true"]'
+        expectedSelector: '.segmented-option[aria-checked="true"]'
       }
     ]
 

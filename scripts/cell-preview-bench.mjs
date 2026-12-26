@@ -17,7 +17,8 @@ const screenshot = process.argv.includes('--screenshot') ? join('artifacts', 'ce
 // and distinguish the two XML cells by their line numbers, even if the old selection is still painted.
 async function filledXml(page, large) {
   const drawer = cellPreview(page)
-  await expect(drawer.getByRole('button', { name: 'Pretty', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout })
+  await expect(drawer.getByRole('radio', { name: 'Pretty', exact: true })).toHaveAttribute('aria-checked', 'true', { timeout })
+  await expect(drawer.getByRole('radio', { name: 'Pretty', exact: true })).toBeEnabled({ timeout })
   const editor = page.locator(part.previewEditor)
   const textbox = editor.getByRole('textbox')
   await expect(editor).toBeVisible({ timeout })

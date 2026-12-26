@@ -894,7 +894,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(openModalBtn).toBeTruthy()
       act(() => { openModalBtn!.click() })
       await flushMicrotasks(2)
-      const applyReadyBtn = [...second.host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Ready')) as HTMLButtonElement | undefined
+      const applyReadyBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Ready')) as HTMLButtonElement | undefined
       expect(applyReadyBtn).toBeTruthy()
       act(() => { applyReadyBtn!.click() })
       await flushMicrotasks(2)
@@ -1144,6 +1144,10 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(store.isDirty('pkg-1')).toBe(true)
       expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Other.dtsx' })).toBe(false)
       expect(store.boundTarget?.packageId).toBe('pkg-1')
+      // The name of a package other than the open one stands out and says why it stays.
+      expect(first.host.querySelector('.ssis-dock-pkg-name.warn')).toBeNull()
+      // A pill in both states, so standing out does not push the toolbar aside.
+      expect(first.host.querySelector('.ssis-dock-pkg-name')?.className).toBe('ssis-pill ssis-dock-pkg-name')
 
       // Unmount VariablesDock -> drafts & dirty callback survive!
       first.unmount()
@@ -1154,6 +1158,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         projectId: 'proj-1',
         packageId: 'pkg-1',
         packageName: 'Main.dtsx',
+        activePackageName: 'Other.dtsx',
         sessionStore: store,
         loadVariables,
         saveVariables,
@@ -1161,6 +1166,9 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         onClose: vi.fn()
       }))
       await flushMicrotasks(4)
+      const heldName = second.host.querySelector('.ssis-dock-pkg-name.warn')
+      expect(heldName?.textContent).toBe('Main.dtsx')
+      expect(heldName?.getAttribute('title')).toContain('Other.dtsx')
       expect(loadVariables).toHaveBeenCalledTimes(1)
       const remountedInput = second.host.querySelector('input[aria-label="Value for RowCount"]') as HTMLInputElement
       expect(remountedInput.value).toBe('250')
@@ -1171,9 +1179,13 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(saveVariables).toHaveBeenCalledTimes(1)
       expect(store.isDirty('pkg-1')).toBe(false)
 
-      // Now clean -> followActivePackage smoothly follows pkg-2
-      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Other.dtsx' })).toBe(true)
+      // Saved, so the pane shows the package that became active meanwhile without another tab change.
       expect(store.boundTarget?.packageId).toBe('pkg-2')
+
+      // The designer may save the package while the pane is elsewhere, so coming back reads it again.
+      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Main.dtsx' })).toBe(true)
+      expect(store.get('pkg-1')?.loaded).toBe(false)
+      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Other.dtsx' })).toBe(true)
 
       // Explicit dispose cleans up
       store.disposePackage('pkg-1')
@@ -1226,6 +1238,36 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       resolveConfirm(true)
       expect(await slowBind).toBe(false)
       expect(store.boundTarget?.packageId).toBe('pkg-3')
+    })
+
+    it.each(['save', 'discard', 'cancel', 'switch'] as const)('shows the package asked for over the open one that unsaved edits held back (%s)', async answer => {
+      const studio = createStudio()
+      const target = (packageId: string) => ({ projectId: 'proj-1', packageId, packageName: `${packageId}.dtsx` })
+      const read = vi.fn(async () => ({
+        packageId: '', packageName: '', protectionLevel: 'DontSaveSensitive' as const, scopes: [{ id: 'Package', name: 'Package', path: 'Package', kind: 'package' as const }],
+        systemVariables: [], projectParameters: [], packageParameters: [], variables: []
+      }))
+      const store: VariablesSessionStore = new VariablesSessionStore({
+        loadVariables: read, saveVariables: read, registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave), markDocumentClean: id => studio.markDocumentClean(id),
+        confirmDirtyDocument: async () => {
+          if (answer === 'cancel') return false
+          if (answer === 'switch') store.followActivePackage(target('D'))
+          return answer === 'discard' || store.save('A')
+        }
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+      store.followActivePackage(target('A'))
+      await store.load('proj-1', 'A', 'A.dtsx')
+      store.addVariable('A')
+      expect(store.followActivePackage(target('B'))).toBe(false)
+
+      const shown = { save: 'C', discard: 'C', cancel: 'A', switch: 'D' }[answer]
+      expect(await store.bindTarget(target('C'))).toBe(shown === 'C')
+      expect(store.boundTarget?.packageId).toBe(shown)
+      if (answer !== 'cancel') return
+      // The question put nothing aside for good: once the edits are saved, the pane follows the open package.
+      await store.save('A')
+      expect(store.boundTarget?.packageId).toBe('B')
     })
   })
 

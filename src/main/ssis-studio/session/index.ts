@@ -2,7 +2,7 @@ export { SsisStudioSessionService } from './session-service'
 export { SsisSecretStagingManager } from './secret-staging'
 export { SsisSolutionLoader } from './solution-loader'
 export { SsisProjectHydrator } from './project-hydration'
-export { SsisProjectLifecycle } from './project-lifecycle'
+export { SsisProjectLifecycle, type SsisTrustRequest } from './project-lifecycle'
 export { SsisBackendRequestTracker } from './request-tracker'
 export { SsisPackageOps } from './package-ops'
 export {

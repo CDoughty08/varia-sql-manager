@@ -1,16 +1,16 @@
 import { useCallback, useRef, type FocusEvent } from 'react'
 import { stateJobsText } from '../actions/ObjectActionService'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
 
 /**
  * The status bar's Object Explorer segment: "Renaming dbo.Orders to Orders2…" (or another state job: "Disabling AppUser…")
  * with Stop once it has run for 300 ms (DDL waits for locks without a timeout, so Stop is how it ends), then "Scripting dbo.Orders…" with Cancel once
- * a request has run for 300 ms, else the latest notice (copied, saved, cancelled, or a warning). One polite live region
- * holds them, so each is announced. A warning is a button that shows every warning in the command banner, as a warning,
- * so its full text is not only a mouse tooltip.
+ * a request has run for 300 ms, one spinner before them, else the latest notice (copied, saved or cancelled). One polite live region holds them, so each is
+ * announced. A script's warnings are a toast instead (ScriptingService `warn`).
  */
 export default function ScriptingStatus() {
-  const { scripting, actions, commands, documents } = useWorkbench()
+  const { scripting, actions, documents } = useWorkbench()
   const { jobs, notice } = useServiceSnapshot(scripting)
   const { jobs: stateJobs } = useServiceSnapshot(actions)
   const shown = jobs.filter(job => job.visible)
@@ -31,6 +31,7 @@ export default function ScriptingStatus() {
     }
   }, [documents])
   return <span className="status-scripting" role="status" onFocus={entered}>
+    {(first || shown.length > 0) && <Icon name="loading" spin />}
     {first && <>
       <span className="status-scripting-text">{first.text}</span>
       {running.length > 1 && <span className="status-scripting-more">(+{running.length - 1} more)</span>}
@@ -40,9 +41,6 @@ export default function ScriptingStatus() {
       <span className="status-scripting-text">Scripting {shown[0].label}…</span>
       {shown.length > 1 && <span className="status-scripting-more">(+{shown.length - 1} more)</span>}
       <button type="button" ref={leaves} aria-label="Cancel scripting" onClick={() => scripting.cancel(shown.map(job => job.id))}>Cancel</button>
-    </> : notice?.kind === 'warning' && notice.title
-      ? <button key={notice.id} type="button" ref={leaves} className="status-scripting-text status-scripting-notice" title={notice.title}
-        onClick={() => commands.reportWarning(notice.title!)}>{notice.text}</button>
-      : notice ? <span key={notice.id} className="status-scripting-text" title={notice.title}>{notice.text}</span> : null}
+    </> : notice ? <span key={notice.id} className="status-scripting-text">{notice.text}</span> : null}
   </span>
 }

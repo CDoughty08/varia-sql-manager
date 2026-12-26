@@ -5,7 +5,7 @@ import { pivotOutOfDate } from '../results/ResultsService'
 import { captureTool, outputRun } from './output-target'
 
 /**
- * Pivot… (PivotService): opens the pivot builder on the group of the menu's grid, else the focused one, else (from the
+ * Pivot Results… (PivotService): opens the pivot builder on the group of the menu's grid, else the focused one, else (from the
  * results toolbar or the palette) on the group the builder follows in the named or active query tab. It is offered once
  * the run has ended: for a grid, when it shows a group's Table or its Pivot (which edits that Pivot: it is always read from
  * the Table); from the toolbar or the palette, while some group can be pivoted. Never for a comparison, a plan set or a

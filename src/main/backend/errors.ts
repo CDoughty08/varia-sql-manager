@@ -20,7 +20,7 @@ export const sentences = {
   lost: 'The SQL backend stopped before answering. The request was not retried.',
   lostQuery: "The SQL backend stopped while this script was running. It was not re-run. Statements that finished before the failure may have taken effect; SQL Server rolls back the session's open transaction when it detects the closed connection.",
   lostBigQuery: 'The SQL backend stopped while this BigQuery query was running. A job still running carries on in BigQuery and is re-attached once the tab reconnects; a transaction open in its session stays open until the session ends.',
-  lostMultiBigQuery: 'The SQL backend stopped while this multi-server BigQuery query was running. It was not re-run; running BigQuery jobs carry on in BigQuery until cancelled, and any open transaction stays open until its session ends.',
+  lostMultiBigQuery: 'The SQL backend stopped while this multi-server BigQuery query was running. It was not re-run; running BigQuery jobs carry on in BigQuery until canceled, and any open transaction stays open until its session ends.',
   lostMultiMixed: 'The SQL backend stopped while this cross-engine query was running. It was not re-run; SQL Server rolls back any open transaction when it detects the closed connection, while running BigQuery jobs carry on in BigQuery.',
   lostLoad: 'The SQL backend stopped during a query over a BigQuery result (Load into memory, a sort, a filter, a value list, a sample or a re-run). It was not re-run, and the result is gone with the backend.',
   closing: 'The application is closing.',
@@ -39,11 +39,11 @@ export const sentences = {
   liveTooMany: 'Too many live views are open in this window. Close one and retry.',
   liveDuplicate: 'This live view is already open.',
   liveEnded: 'This live view has ended.',
-  invalid: 'The SQL backend sent an invalid response. The request was cancelled.',
+  invalid: 'The SQL backend sent an invalid response. The request was canceled.',
   spawnDevelopment: 'Could not start the .NET backend. Install .NET 11 and run npm run backend:build.',
   spawnPackaged: 'Could not start the SQL backend. Reinstall Varia SQL Manager.',
   incompatible: (detail: string, packaged: boolean) => `The SQL backend is from a different build (${detail}). ${packaged ? 'Reinstall Varia SQL Manager.' : 'Run npm run backend:build, then restart.'}`,
-  timeout: (seconds: number) => `The SQL backend did not answer within ${seconds} seconds. The request was cancelled.`
+  timeout: (seconds: number) => `The SQL backend did not answer within ${seconds} seconds. The request was canceled.`
 } as const
 
 /** Why a generation that ended this way never served anything, or undefined for an ordinary loss. */

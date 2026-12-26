@@ -493,7 +493,7 @@ describe('PR 6 — Multi-Solution Main Process, Scoped Teardown & Band Contentio
     const projBId = snapB.projects[0]!.id
 
     // Independent Workspace Trust: trust SolA only; SolB remains untrusted.
-    await session.trustWorkspace(undefined, solAId)
+    await session.trustWorkspace((await session.trustTarget(undefined, solAId)).folder)
     expect((await session.getSolutionSnapshot(solAId))?.trusted).toBe(true)
     expect((await session.getSolutionSnapshot(solBId))?.trusted).toBe(false)
 
@@ -734,7 +734,7 @@ describe('PR 6 — Multi-Solution Main Process, Scoped Teardown & Band Contentio
     expect(bpB.blueprints.map(b => b.name)).toEqual(['Beta Blueprint'])
 
     // 3. Plugins: workspace trust evaluated strictly against target solutionId's canonical root.
-    await session.trustWorkspace(undefined, solAId)
+    await session.trustWorkspace((await session.trustTarget(undefined, solAId)).folder)
     const pluginBackendCalls: Record<string, unknown>[] = []
     const plugins = new SsisPluginsService({
       session: {

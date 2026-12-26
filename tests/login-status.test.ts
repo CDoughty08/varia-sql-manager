@@ -15,7 +15,7 @@ describe('Logins listing (D4a)', () => {
     expect(loginStatusOf(true, true)).toBe('disabled')
     // Each is a status with its own badge, so the two never look alike again.
     expect(nodeStatuses).toEqual(expect.arrayContaining(['disabled', 'noAccess']))
-    expect(statusBadges.disabled).not.toBe(statusBadges.noAccess)
+    expect(new Set([statusBadges.disabled, statusBadges.noAccess, statusBadges.unavailable]).size).toBe(3)
   })
   it('names a login\'s kind, state and password policy in its detail', () => {
     expect(loginDetail('S ', { ...none, policyChecked: true, expirationChecked: true })).toBe('SQL Server authentication · Password policy enforced · Password expiration enforced')

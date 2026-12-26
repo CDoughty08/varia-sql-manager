@@ -145,4 +145,11 @@ describe('menu resolution', () => {
     const unknown: SubmenuId = 'query.connection'
     expect(resolveMenu('editor.context', options({ model: menu => menu === 'editor.context' ? [{ kind: 'submenu', id: unknown, nativeId: unknown, title: 'Connection' }] : [] }))).toEqual([])
   })
+  it('offers Pivot on a result\'s cells, and never as a dimmed submenu on a column header', () => {
+    // No Pivot is out of date, so Update Pivot is disabled.
+    const pivot = (outputGridHeader: boolean) => (['win32', 'linux', 'darwin'] as const).map(platform => resolveMenu('output.context', options({ platform, disabled: ['output.updatePivot'],
+      target: { outputView: 'grid', outputGridHeader } })).find(item => item.key === 'output.pivotMenu'))
+    for (const item of pivot(false)) expect(item).toMatchObject({ kind: 'submenu', title: 'Pivot', enabled: true, items: [{ id: 'output.pivot', enabled: true }, { id: 'output.updatePivot', enabled: false }] })
+    expect(pivot(true)).toEqual([undefined, undefined, undefined])
+  })
 })

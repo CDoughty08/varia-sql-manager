@@ -106,7 +106,8 @@ function fixture(columns = 40, shown: string | null = 'e1', name?: string, deriv
   const setSnapshot = (next: typeof snapshot) => act(() => { snapshot = next; for (const listener of listeners) listener() })
   const card = (name: string) => container.querySelector(`section[aria-label="${name}"]`)
   const nulls = (name: string) => [...card(name)?.querySelectorAll('dl > div') ?? []].find(item => item.querySelector('dt')?.textContent === 'NULLs')?.querySelector('dd')?.textContent
-  const facts = () => container.querySelector('.profile-facts')?.textContent
+  // The line is cut in a narrow panel, so its tooltip always has the whole of it.
+  const facts = () => { const line = container.querySelector<HTMLElement>('.profile-facts'); expect(line?.title).toBe(line?.textContent); return line?.textContent }
   const subject = () => container.querySelector('.profile-subject')?.textContent
   const cards = () => [...container.querySelectorAll<HTMLElement>('.profile-cards > section')]
   const strip = () => container.querySelector('.profile-strip')?.textContent
@@ -667,7 +668,7 @@ describe('column profile panel', () => {
     if (outcome === 'cancel') {
       act(() => { view.timers.advance(300); view.results.operations.cancel('t') })
       expect(view.asked[0].signal?.aborted).toBe(true)
-      await act(async () => { view.asked[0].reject(new Error('Cancelled')) })
+      await act(async () => { view.asked[0].reject(new Error('Canceled')) })
     } else {
       await act(async () => { view.asked[0].reject(new ResultError('TIMEOUT', 'Timed out')) })
       expect(view.container.textContent).toContain('Timed out')
@@ -676,7 +677,7 @@ describe('column profile panel', () => {
     view.render(true)
     expect(view.asked).toHaveLength(1)
     expect(view.container.textContent).not.toContain('Profiling…')
-    expect(view.container.textContent).toContain(outcome === 'cancel' ? 'Cancelled' : 'Unavailable')
+    expect(view.container.textContent).toContain(outcome === 'cancel' ? 'Canceled' : 'Unavailable')
     toggle()
     expect(view.container.textContent).not.toContain('Timed out')
     toggle()
@@ -765,8 +766,8 @@ describe('column profile panel', () => {
     act(() => { view.results.operations.cancel('t') })
     expect(view.asked[1].signal?.aborted).toBe(true)
     // The client rejects a request its signal stopped.
-    await act(async () => { view.asked[1].reject(new Error('Cancelled')) })
-    expect(ops()).toMatchObject({ items: [], notice: 'Profile cancelled.' })
+    await act(async () => { view.asked[1].reject(new Error('Canceled')) })
+    expect(ops()).toMatchObject({ items: [], notice: 'Profile canceled.' })
     expect(view.nulls('c0')).toBe('100 (10%)')
     view.render(false)
     view.render(true)
@@ -796,6 +797,57 @@ describe('column profile selection peek', () => {
     view.unmount()
   })
 
+  it('brings the active column\'s card back into view as the first figures arrive, unless the list was moved, and not later', async () => {
+    const reveal = vi.spyOn(profileMotion, 'revealCard')
+    const shown = () => { const cards = reveal.mock.calls.map(([card]) => card.getAttribute('aria-label')); reveal.mockClear(); return cards }
+    try {
+      const view = fixture(40, 'e1', undefined, undefined, undefined, false)
+      view.panel.select(columns('e1', 35, 35))
+      view.render(true)
+      expect(shown()).toEqual(['c35'])
+      // 40 columns are asked for in two requests: the cards of each grow as it answers.
+      await view.answer(0, 1000, 100)
+      expect(shown()).toContain('c35')
+      await view.answer(1, 1000, 100)
+      expect(shown()).toContain('c35')
+      // More rows: the list stays where it is read.
+      view.setSnapshot({ state: 'complete', rowsAvailable: 2000 })
+      await view.answer(2, 2000, 100)
+      expect(shown()).toEqual([])
+      view.unmount()
+      // The wheel, a press (on the scroll bar too) and a key each say that the user moved it.
+      for (const event of [new WheelEvent('wheel', { bubbles: true }), new PointerEvent('pointerdown', { bubbles: true }), new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true })]) {
+        const moved = fixture(40, 'e1', undefined, undefined, undefined, false)
+        moved.panel.select(columns('e1', 35, 35))
+        moved.render(true)
+        shown()
+        act(() => { moved.container.querySelector('.profile-cards')!.dispatchEvent(event) })
+        await moved.answer(0, 1000, 100)
+        expect(shown(), event.type).toEqual([])
+        moved.unmount()
+      }
+    } finally { reveal.mockRestore() }
+  })
+
+  it('shows a card as little scrolled as it takes, a card too tall from its top, and scrolls nothing already in place', () => {
+    const scroller = document.createElement('div'), card = document.createElement('div')
+    const scrolls: number[] = []
+    let at = 0
+    Object.defineProperties(scroller, { clientHeight: { value: 100 }, scrollTop: { get: () => at, set: (top: number) => { scrolls.push(at = top) } }, scrollTo: { value: undefined } })
+    const place = (top: number, height: number) => Object.defineProperties(card, { offsetTop: { value: top, configurable: true }, offsetHeight: { value: height, configurable: true } })
+    const reveal = () => { scrolls.length = 0; profileMotion.revealCard(card, scroller); return [...scrolls] }
+    place(206, 50)
+    expect(reveal()).toEqual([162])
+    expect(reveal()).toEqual([])
+    place(206, 120)
+    expect(reveal()).toEqual([200])
+    expect(reveal()).toEqual([])
+    // The first card of a short pane.
+    at = 0
+    place(6, 94)
+    expect(reveal()).toEqual([])
+  })
+
   it('lists only the selected columns with Selected Columns Only, follows the selection there, and Show all turns it off', async () => {
     const view = fixture(6)
     view.panel.select(columns('e1', 1, 2))
@@ -813,10 +865,40 @@ describe('column profile selection peek', () => {
     expect(view.asked.length).toBe(1)
     view.panel.select(undefined)
     expect(view.cards()).toEqual([])
-    expect(view.container.textContent).toContain('Select cells or columns in the grid to see their profiles here.')
+    const empty = view.container.querySelector('.column-profile > .empty-state')!
+    expect([empty.querySelector('.empty-state-title')?.textContent, empty.querySelector('.empty-state-detail')?.textContent])
+      .toEqual(['No columns selected', 'Select cells or columns in the grid to see their profiles here.'])
+    // The empty list takes no room, so the message stands in the middle of the panel.
+    expect(view.container.querySelector<HTMLElement>('.profile-cards')!.hidden).toBe(true)
     await act(async () => { view.container.querySelector<HTMLButtonElement>('.profile-strip-action')!.click() })
     expect(view.cards()).toHaveLength(6)
+    expect(view.container.querySelector<HTMLElement>('.profile-cards')!.hidden).toBe(false)
     expect(view.strip()).toBeUndefined()
+    view.unmount()
+  })
+
+  it('keeps one line over the cards, whatever the list shows, so the cards stay in place', async () => {
+    const view = fixture(6)
+    const outline = () => [...view.container.querySelector('.column-profile')!.children].map(child => child.className)
+    const line = () => view.container.querySelector('.profile-line')
+    const kept = line(), before = outline()
+    expect(kept).not.toBeNull()
+    expect(kept!.nextElementSibling).toBe(view.container.querySelector('.profile-cards'))
+    // Blank until the first figures are read, then a line whose tooltip has the whole of it.
+    expect(kept!.textContent).toBe('')
+    await view.answer(0, 1000, 100)
+    const text = kept!.querySelector<HTMLElement>('.profile-line-text')!
+    expect(text.textContent).not.toBe('')
+    expect(text.title).toBe(text.textContent)
+    view.panel.select(columns('e1', 1, 2))
+    view.panel.setOnly(true)
+    expect([line() === kept, outline()]).toEqual([true, before])
+    expect(kept!.querySelector('.profile-strip')).not.toBeNull()
+    view.panel.setOnly(false)
+    view.panel.peek(true)
+    expect([line() === kept, outline()]).toEqual([true, before])
+    view.panel.peek(false)
+    expect([line() === kept, outline()]).toEqual([true, before])
     view.unmount()
   })
 

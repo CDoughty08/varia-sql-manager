@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   activityBands, activityCapabilities, activityCatalogJson, activityEditions, activityIntervalDefaults, activityIntervalsSeconds, activityLimits, activityLiveUnits, activityLoadGuard, activityPanes, activityPoolSuffix, activityProbes,
   activitySource, activityTables, benignWaits, blockerLabels, defaultPanes, paneSpecs, probeIntervalMs, probeSeries, probeSpecs, rankChips, rowTones, seriesSpecs, tableSpecs,
-  tileSpecs, variaSessionKinds, viewChips, viewChipTitles, waitCategories, waitCategoryIds, waitExceptions, waitsChartSeries, waitToggles
+  tileSpecs, variaSessionKinds, viewChips, viewChipTitles, waitCategories, waitCategoryIds, waitExceptions, waitToggles
 } from '../src/shared/activity/catalog'
 import { copyKeys, documentCommands, renderActivityMonitorDocs } from '../src/shared/activity/docs'
 import { commandDescriptor, commandIds, type CommandId } from '../src/shared/commands/catalog'
@@ -131,8 +131,6 @@ describe('activity monitor catalogue', () => {
     }
     for (const probe of activityProbes) for (const series of probeSeries(probe)) expect(seriesSpecs[series] ?? (series.startsWith('wait.') && waitCategoryIds.includes(series.slice(5))), `${probe} ${series}`).toBeTruthy()
     expect(probeSeries('activity.resources')).toHaveLength(waitCategories.length + 1)
-    // Five categorical hues and Other in gray: status colours never carry a series.
-    expect(waitsChartSeries).toBe(5)
   })
   it('maps Query Store\'s 24 categories in its order, with prefixes only and each name in one place', () => {
     expect(waitCategories.map(category => [category.value, category.label])).toEqual([

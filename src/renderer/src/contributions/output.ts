@@ -18,7 +18,7 @@ import { columnPickerRequests } from '../grid/ColumnPickerPopover'
 import { focusHeld } from '../core/modal'
 import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { cellPreviewRequests, previewSource } from '../results/cell-preview'
-import { gridSetting, type GridFlag } from '../services/query-output'
+import { gridSetting, panelShown, type GridFlag } from '../services/query-output'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
@@ -272,7 +272,8 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       return {
         activeDocumentIsQuery: isQueryDocument(documents.get(id)), resultsTabs: tabs(id),
         resultsSortTextChars: sortText === 'chars', resultsSortTextBytes: sortText === 'bytes',
-        resultsColumnProfile: gridSetting(state, values, 'columnProfile'), resultsCellPreview: gridSetting(state, values, 'cellPreview'),
+        resultsColumnProfile: panelShown(state.folded, 'profile', gridSetting(state, values, 'columnProfile')),
+        resultsCellPreview: panelShown(state.folded, 'preview', gridSetting(state, values, 'cellPreview')),
         resultsProfileSelectedOnly: gridSetting(state, values, 'columnProfileSelectedOnly'), resultsRowSize: gridSetting(state, values, 'rowSize')
       }
     }
@@ -282,12 +283,13 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     run: (args?: CommandArgs) => {
       const tabId = gridOwner(args)
       if (!tabId) return
-      const enabled = !close && !gridSetting(output.get(tabId), settings.getSnapshot().values, flag)
+      const state = output.get(tabId), on = gridSetting(state, settings.getSnapshot().values, flag)
+      const panel = flag === 'columnProfile' ? 'profile' : flag === 'cellPreview' ? 'preview' : undefined
       const queryId = results.getSnapshot()[tabId]?.queryId
-      output.setGridSetting(tabId, flag, enabled)
-      if (enabled && queryId && !focusHeld() && (flag === 'columnProfile' || flag === 'cellPreview')) {
-        results.panelRequests.emit({ tabId, queryId, panel: flag === 'columnProfile' ? 'profile' : 'preview' })
-      }
+      // A panel that is on but folded away opens over the grid, rather than being turned off unseen.
+      const enabled = !close && (!on || !!panel && !panelShown(state.folded, panel, on))
+      if (enabled !== on || close) output.setGridSetting(tabId, flag, enabled)
+      if (enabled && queryId && !focusHeld() && panel) results.panelRequests.emit({ tabId, queryId, panel })
     }
   })
   const sortTextCommand = (mode: 'chars' | 'bytes') => ({

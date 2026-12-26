@@ -27,7 +27,7 @@ import { localDescriptor } from '../src/renderer/src/grid/local-source'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import type { FakeLiveHandle } from './fixtures/live-handle'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, documentToast, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -178,8 +178,14 @@ describe('Unified LogFileViewer (SQL Server, Agent, Job History & Express)', () 
     expect(boxes.map(box => [box.checked, box.disabled])).toEqual([[true, false], [false, true], [false, true]])
     expect(host.querySelector('[aria-label="SQL Server error logs"]')).not.toBeNull()
     expect(host.querySelector('[aria-label="SQL Server error log"]')).not.toBeNull()
-    // Header exposes Recycle SQL Server Log… on Express box, not Delete History….
-    expect(host.querySelector('.document-header')?.textContent).toContain('Recycle SQL Server Log…')
+    // Express runs no Agent: the Recycle menu still shows, its Agent item saying why it waits, and Delete History… does not.
+    await act(async () => host.querySelector<HTMLButtonElement>('.document-header button[aria-label="Recycle"]')!.click())
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Recycle"] [role="menuitem"]')]
+    expect(items.map(item => [item.textContent, item.disabled, item.title])).toEqual([
+      ['Agent log…', true, 'SQL Server Agent does not run on this server.'], ['SQL Server log…', false, serverRecycleText.title]])
+    await act(async () => items[1]!.click())
+    expect(fixture.logViewer.get(id)?.serverRecycle).toEqual({ running: false })
+    await act(async () => fixture.logViewer.cancelServerRecycle(id))
     expect(host.querySelector('.document-header')?.textContent).not.toContain('Delete History…')
 
     // Selecting a SQL Server log entry shows ProcessInfo and message in details.
@@ -209,7 +215,7 @@ describe('Unified LogFileViewer (SQL Server, Agent, Job History & Express)', () 
       action: 'recycleServerErrorLog', connectionId: 'exp1', target: { kind: 'server' }
     }))
     expect(fixture.logViewerServerRecycled).toHaveBeenCalledWith('exp1')
-    expect(fixture.logViewer.get(id)?.recycled).toBe(serverRecycleText.done)
+    expect(documentToast(fixture.notifications, id)).toContain(serverRecycleText.done)
   })
 
   it('merges checked SQL Server and Agent error logs newest-first into one unified grid with one details pane and shares filters with Job History', async () => {

@@ -11,8 +11,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import EditorStatus from '../src/renderer/src/EditorStatus'
-import { displayColumn, EditorStatusService } from '../src/renderer/src/services/editor-status'
-import type { EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
+import { displayColumn, EditorSelectionService, EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { querySizeWarning, saveLimitWarningRatio } from '../src/renderer/src/editor/size-warning'
 import { documentMaxChars, maxScriptCharacters } from '../src/shared/files/session'
 import { fakeInputMode } from './fixtures/workbench'
@@ -41,7 +40,7 @@ describe('display columns', () => {
 
 describe('the editor status service', () => {
   /** An editor stand-in: a caret on a line, a model's tab size and line ending, and Monaco's events. */
-  function editor() {
+  function editor(uri = 'varia-sql://query/a') {
     const listeners = new Map<string, Set<() => void>>()
     const on = (name: string) => (listener: () => void) => {
       const set = listeners.get(name) ?? new Set(); set.add(listener); listeners.set(name, set)
@@ -50,7 +49,7 @@ describe('the editor status service', () => {
     const state = { line: 'SELECT\t1', lineNumber: 3, column: 8, tabSize: 4, eol: '\r\n', model: true,
       selection: null as null | { startLineNumber: number; endLineNumber: number; endColumn: number; isEmpty(): boolean } }
     const instance = {
-      getModel: () => state.model ? { uri: { toString: () => 'varia-sql://query/a' }, getLineContent: () => state.line, getOptions: () => ({ tabSize: state.tabSize }), getEOL: () => state.eol } : null,
+      getModel: () => state.model ? { uri: { toString: () => uri }, getLineContent: () => state.line, getOptions: () => ({ tabSize: state.tabSize }), getEOL: () => state.eol } : null,
       getPosition: () => ({ lineNumber: state.lineNumber, column: state.column }),
       getSelection: () => state.selection, onDidChangeCursorSelection: on('selection'),
       onDidChangeCursorPosition: on('cursor'), onDidChangeModel: on('model'), onDidChangeModelContent: on('content'), onDidChangeModelOptions: on('options')
@@ -105,6 +104,31 @@ describe('the editor status service', () => {
     fire('selection')
     expect(service.getSnapshot()?.selection).toBeUndefined()
     binding.dispose(); service.dispose()
+  })
+  it('keeps the selected lines of every editor on screen by document, once a frame and only when a range changed', () => {
+    const frames: (() => void)[] = [], frame = () => frames.splice(0).forEach(callback => callback())
+    const service = new EditorSelectionService(callback => { frames.push(callback) }), left = editor(), right = editor('varia-sql://query/b')
+    let published = 0
+    service.subscribe(() => published++)
+    const lines = (startLineNumber: number, endLineNumber: number, endColumn = 4) => ({ startLineNumber, endLineNumber, endColumn, isEmpty: () => false })
+    const bindings = [left, right].map(item => service.bindEditor(item.instance))
+    frame()
+    expect([service.getSnapshot().size, published]).toEqual([0, 0])
+    left.state.selection = lines(2, 5, 1); left.fire('selection'); left.fire('selection')
+    expect(frames).toHaveLength(1)
+    frame()
+    // The other editor's selection joins it; neither depends on which one has the focus.
+    right.state.selection = lines(7, 7); right.fire('selection'); frame()
+    expect([...service.getSnapshot().values()]).toEqual([{ uri: 'varia-sql://query/a', startLine: 2, endLine: 4 }, { uri: 'varia-sql://query/b', startLine: 7, endLine: 7 }])
+    expect(published).toBe(2)
+    right.state.selection = lines(7, 7, 9); right.fire('selection'); frame()
+    expect(published).toBe(2)
+    left.state.selection = null; left.fire('selection'); frame()
+    bindings[1].dispose(); frame()
+    expect([service.getSnapshot().size, published]).toEqual([0, 4])
+    bindings[0].dispose()
+    expect([left, right].every(item => [...item.listeners.values()].every(set => set.size === 0))).toBe(true)
+    service.dispose()
   })
 })
 
@@ -251,21 +275,15 @@ describe('query editor size warnings', () => {
     service.dispose()
   })
 
-  it('mounts QuerySizeWarning inside its own editor-status-group, handles !caret queries, and deduplicates popped-out tabs reactively', async () => {
+  it('mounts QuerySizeWarning inside its own editor-status-group, and handles !caret queries', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const docLen = 1_250_000
     const editorStatus = new EditorStatusService(cb => cb())
-    class MutableStore<T> extends SnapshotStore<T> { set(next: T) { this.publish(next) } }
-    const editorGroups = new MutableStore<EditorGroupSnapshot>({
-      groups: [{ id: 'main:1', documents: ['tab-1'], active: 'tab-1', activeInWindow: true }],
-      activeGroup: 'main:1'
-    })
     const noopStore = <T,>(value: T) => new SnapshotStore(value)
     const docSnapshot = { documents: [{ id: 'tab-1', name: 'SQLQuery1.sql', dirty: true, savedVersionId: 1, database: 'master' }], activeId: 'tab-1', busy: false }
     const workbench = {
       editorStatus,
-      editorGroups,
       inputMode: noopStore({ mode: 'insert' as const, available: true }),
       documents: {
         getSnapshot: () => docSnapshot,
@@ -297,15 +315,5 @@ describe('query editor size warnings', () => {
     expect(host.querySelector('.editor-status-file .editor-status-size-warning')).toBeNull()
     expect(document.body.querySelector('.query-size-warning')).not.toBeNull()
     expect(host.querySelector('[role="status"][aria-live="polite"]')?.textContent).toContain('execute limit')
-
-    // Moving tab-1 into a popout window reactively suppresses auto-open and duplicate announcement in Main EditorStatus.
-    await act(async () => {
-      editorGroups.set({
-        groups: [{ id: 'pop-1:1', documents: ['tab-1'], active: 'tab-1', windowId: 'pop-1', activeInWindow: true }],
-        activeGroup: 'pop-1:1'
-      })
-    })
-    expect(document.body.querySelector('.query-size-warning')).toBeNull()
-    expect(host.querySelector('[role="status"][aria-live="polite"]')).toBeNull()
   })
 })

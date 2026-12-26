@@ -16,6 +16,7 @@ import { measureCards, playCardMoves, revealCard, type CardPlace } from './profi
 import { formatCount, plural } from './status'
 import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { diffKeyFlags } from '../grid/diff-gutter'
+import EmptyState from '../kit/EmptyState'
 import { SplitSash } from '../kit/ResizableSplit'
 import { clampSplitWidth } from '../kit/resizable-split'
 import { cellPreviewWidthBounds } from './cell-preview'
@@ -62,7 +63,7 @@ const ProfileCard = memo(function ProfileCard({ column, name, type, profile, row
   const histogram = statistics ? profile?.histogram : undefined
   return <section ref={cardRef} className={'profile-card' + (selected ? ' selected' : '') + (current ? ' current' : '')} aria-label={isKey ? `${name}, key column` : name}
     aria-current={current || undefined} aria-describedby={hint} data-column={column} tabIndex={tabStop ? 0 : -1} onClick={() => onPick(column)}>
-    <div className="profile-card-title"><b>{name}{isKey && <span className="profile-key" aria-hidden="true" title="Key column" />}</b>{selected && <span className="visually-hidden">Selected</span>}<span>{type}</span></div>
+    <div className="profile-card-title"><b>{name}{isKey && <span className="profile-key" aria-hidden="true" title="Key column" />}</b>{selected && <span className="visually-hidden">Selected</span>}<span className="profile-type" title={type}>{type}</span></div>
     {changes && <>
       <div className="profile-changes" aria-hidden="true">
         {columnChangeShares(changes).map(({ kind, share }) => <i key={kind} className={kind} style={{ width: share + '%' }} />)}
@@ -326,7 +327,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   // profile", then "Differences: Result 1 → Result 3"), and the facts beside the title keep only the rows.
   const subject = entry?.descriptor.kind === 'diff' ? name : undefined
   const facts = shown?.rows === undefined ? '' : `${formatCount(shown.rows)} ${plural(shown.rows, 'row')}${shown.complete ? '' : ' so far'}`
-  const sizes = rowSizeText(shown?.rowBytes)
+  const headFacts = [subject ? '' : name, facts].filter(Boolean).join(' · ')
 
   // The grid's selection: its columns' cards are highlighted, its active cell's column's card is kept in view, and Selected
   // Columns Only lists just them. A peek (the gesture's modifier held over the panel) shows the other list while held.
@@ -344,6 +345,11 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   useServiceSnapshot(gestures)
   const list = profileList(held ? columns : [], selected, selectedOnly, peeking)
   const strip = held ? profileStrip(list, columns.length, peeking) : undefined
+  // One line under the head, there for as long as the result is, so neither a new profile nor a shorter list moves the cards.
+  // Blank while the first figures are read; without row sizes it counts the columns.
+  const sizes = needProfile ? rowSizeText(shown?.rowBytes) : undefined
+  const sizing = needProfile && !isRemoteBigQuery && (!shown || shown.loading)
+  const lineText = sizes ?? (strip || sizing ? '' : `${formatCount(columns.length)} ${plural(columns.length, 'column')}`)
   const tabStop = active !== undefined && list.columns.includes(active) ? active : list.columns[0]
 
   // Motion: the cards' places are read before a change to the list reaches the page (here, while rendering: the page
@@ -408,6 +414,18 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     const card = active === undefined ? undefined : cardEls.current.get(active)
     if (paneVisible && card && scroller.current) revealCard(card, scroller.current)
   }, [active, entry?.key, motionKey, paneVisible])
+  // The cards are short until the entry's first figures arrive, and then push the active one out of view: it is brought back
+  // until those have all arrived, unless the user has moved the list. Later figures leave the list where it is read.
+  const arriving = useRef<EntryKey | undefined>(undefined)
+  useLayoutEffect(() => { arriving.current = entry?.key }, [entry?.key])
+  const figures = shown?.columns, loading = !!shown?.loading
+  useLayoutEffect(() => {
+    if (!paneVisible || !figures?.size || arriving.current === undefined || arriving.current !== entry?.key) return
+    const card = active === undefined ? undefined : cardEls.current.get(active)
+    if (card && scroller.current) revealCard(card, scroller.current)
+    if (!loading) arriving.current = undefined
+  }, [figures, loading, paneVisible])
+  const moved = () => { arriving.current = undefined }
   // Said once when the list narrows or widens, not at every selection move (the grid reads out the selection itself).
   const [said, setSaid] = useState('')
   const count = useRef(list.columns.length)
@@ -450,12 +468,14 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     onDragPreview={setDragWidth}
     onCommit={next => output.setGridSetting(tabId, 'columnProfileWidth', next)}
     onReset={() => output.setGridSetting(tabId, 'columnProfileWidth', undefined)} />
+  const nothingSelected = !!held && list.only && list.columns.length === 0
+  const noColumns = <EmptyState icon="graph" title="No columns selected" detail="Select cells or columns in the grid to see their profiles here." />
   return <aside ref={panelRef} className={'profile-panel column-profile' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={enabled && shown?.loading || undefined}
     onPointerMove={event => profilePeek.pointer(tabId, gestures.matches('output.profilePeekHover', event))} onPointerLeave={() => profilePeek.pointer(undefined)}>
     {!docksLeft && sash}
     <div className={'profile-head' + (subject ? ' with-subject' : '')}>
       <span className="profile-title">Column profile</span>
-      <span className="profile-facts">{[subject ? '' : name, facts].filter(Boolean).join(' · ')}</span>
+      <span className="profile-facts" title={headFacts}>{headFacts}</span>
       <button type="button" className="icon-button" aria-label={'Move to ' + moveTo} title={`Move Column Profile to the ${moveTo}`}
         onClick={() => void commands.execute('output.toggleProfileLeft', undefined, 'toolbar')}><Icon name={docksLeft ? 'dock-right' : 'dock-left'} /></button>
       <button type="button" className="icon-button" aria-label="Selected Columns Only" title={toggleTitle} aria-pressed={selectedOnly}
@@ -464,18 +484,20 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
         onClick={() => void commands.execute('output.closeColumnProfile', { tabId, outputQueryId: tab.queryId }, 'toolbar')}><Icon name="close" /></button>
     </div>
     {subject && <div className="profile-subject" title={subject}>{subject}</div>}
-    {strip && <div className={'profile-strip' + (peeking ? ' peek' : '')}>
-      {peeking && <Icon name="eye" />}<span>{strip}</span>
-      {!peeking && <button type="button" className="profile-strip-action" onClick={() => void commands.execute('output.toggleProfileSelectedColumns', { tabId, outputQueryId: tab.queryId }, 'toolbar')}>Show all</button>}
-    </div>}
     {grid && held && <div className="profile-statistics">
       <button type="button" className="profile-strip-action" aria-pressed={statistics} onClick={toggleStatistics}>Show value statistics</button>
       {statistics && <span>Values shown: new side, old side for removed rows</span>}
     </div>}
-    {sizes && needProfile && <div className="profile-note">{sizes}</div>}
+    {held && <div className="profile-line">
+      {strip && <div className={'profile-strip' + (peeking ? ' peek' : '')}>
+        {peeking && <Icon name="eye" />}<span title={strip}>{strip}</span>
+        {!peeking && <button type="button" className="profile-strip-action" onClick={() => void commands.execute('output.toggleProfileSelectedColumns', { tabId, outputQueryId: tab.queryId }, 'toolbar')}>Show all</button>}
+      </div>}
+      {lineText && <span className="profile-line-text" title={lineText}>{lineText}</span>}
+    </div>}
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
-      : isRemoteBigQuery && entry && handle ? (list.only && list.columns.length === 0
-        ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div>
+      : isRemoteBigQuery && entry && handle ? (nothingSelected
+        ? noColumns
         : paneVisible ? <WindowedProfileView
           key={`${handle.key.generation}:${handle.key.resultId}`}
           connectionId={results.connectionForResult?.(tabId, entry.descriptor.resultId) ?? tabFallbackConnectionId}
@@ -489,8 +511,8 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
           onPickColumn={pick}
         /> : null)
       : needProfile && shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
-      : list.only && list.columns.length === 0 ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div> : null}
-    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}
+      : nothingSelected ? noColumns : null}
+    {!isRemoteBigQuery && <div className="profile-cards" ref={scroller} hidden={nothingSelected} onKeyDown={event => { moved(); cardKeys(event) }} onWheel={moved} onPointerDown={moved}
       onFocus={() => { hadFocus.current = true }}
       onBlur={event => { if (!scroller.current?.contains(event.relatedTarget as Node | null)) hadFocus.current = false }}>
       <div className="profile-ghosts" ref={ghosts} aria-hidden="true" />
@@ -499,7 +521,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
         const profiled = shown?.columns.get(column), diff = diffColumns?.[column]
         return <ProfileCard key={column} column={column} name={info.name || '(No column name)'} type={sqlTypeLabel(info)} profile={profiled?.profile} rows={profiled?.rows ?? 0}
           selected={selected.has(column)} current={column === active} tabStop={column === tabStop} cardRef={cardRef(column)} onPick={pick} hint={hint}
-          {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} statistics={needProfile} pendingText={shown?.cancelled ? 'Cancelled' : shown?.failed ? 'Unavailable' : undefined} />
+          {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} statistics={needProfile} pendingText={shown?.cancelled ? 'Canceled' : shown?.failed ? 'Unavailable' : undefined} />
       })}
     </div>}
     <div className="visually-hidden" role="status">{said}</div>

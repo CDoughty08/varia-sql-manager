@@ -48,12 +48,13 @@ import {
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import { canonicalizeWorkspaceRoot, resolveContainedPath, type ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
 import type { ScriptBuildRunner } from './script-build-runner'
-import type { SsisStudioSessionService } from './session'
+import type { SsisStudioSessionService, SsisTrustRequest } from './session'
 import type { ProviderId } from '../../shared/providers'
 import type { SsisHostMetadataClient } from '../ssis-host/metadata-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import { registerSsisConnectionsIpc, type SsisConnectionsService } from './connections'
 import { registerSsisStudioGraphIpc } from './graph'
+import { registerSsisStudioPackageFilesIpc, type SsisFileChangePrompts } from './package-files'
 import { registerSsisStudioWinFormsIpc, type SsisWinFormsService } from './winforms'
 import { registerSsisStudioDataFlowIpc } from './dataflow'
 import { registerSsisStudioExecutionIpc, type SsisExecutionService } from './execution'
@@ -75,6 +76,11 @@ export interface SsisStudioIpcDeps {
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly getWindow: () => BrowserWindow | null
   readonly session: SsisStudioSessionService
+  /**
+   * Asks before a folder leaves Restricted Mode. Main asks, so no click, menu item or renderer call trusts a folder
+   * alone; without it no folder can be trusted.
+   */
+  readonly confirmTrust?: (request: SsisTrustRequest) => Promise<boolean>
   readonly connections?: SsisConnectionsService
   readonly winforms?: SsisWinFormsService
   readonly execution?: SsisExecutionService
@@ -90,6 +96,7 @@ export interface SsisStudioIpcDeps {
   readonly bundledSdkDir?: string
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'> & Partial<Pick<SsisHostMetadataClient, 'supportsMetadataRefresh'>>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
+  readonly fileChangePrompts?: SsisFileChangePrompts
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
 }
@@ -280,7 +287,9 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
 
   register('varia:ssis-studio-trust-workspace', async arg => {
     const { projectId, solutionId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
-    return session.trustWorkspace(projectId, solutionId)
+    const target = await session.trustTarget(projectId, solutionId)
+    if (!target.trusted && !await deps.confirmTrust?.(target)) return session.getWorkspace()
+    return session.trustWorkspace(target.folder)
   }, 'Could not trust SSIS workspace folder.')
 
   register('varia:ssis-studio-revoke-trust', async arg => {
@@ -585,6 +594,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     registerSsisConnectionsIpc({ register, connections: deps.connections })
   }
   registerSsisStudioGraphIpc(deps)
+  registerSsisStudioPackageFilesIpc(deps)
   if (deps.winforms) {
     registerSsisStudioWinFormsIpc({ ipcMain, trusted, winforms: deps.winforms })
   }

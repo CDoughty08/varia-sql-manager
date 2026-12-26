@@ -8,6 +8,7 @@ import { diffAgentJobs, formatJobDiffSummary, type JobDiffReport } from '../../.
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
 import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -54,6 +55,12 @@ export interface JobDiffView {
 
 export interface JobDiffSnapshot {
   readonly views: Readonly<Record<string, JobDiffView>>
+}
+
+/** Puts the focus in a comparison: on its section's tab, or on a header button while there is nothing to compare. */
+export function focusJobDiff(id: string): void {
+  const root = findInWindows(`[data-agent-job-diff="${CSS.escape(id)}"]`)
+  ;(root?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]:not(:disabled)') ?? root?.querySelector<HTMLElement>('button:not(:disabled)'))?.focus()
 }
 
 export interface JobDiffServiceOptions {
@@ -242,7 +249,7 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
           })
         } else if (sameItems.length === 0 && combined.length > 0) {
           this.o.quickInput.setMessage({
-            text: `No other connected server has a job named "${left.jobName}". Pick any job below to compare.`,
+            text: `No other connected server has a job named "${left.jobName}". Pick any job in the list to compare.`,
             severity: 'info'
           })
         }
@@ -251,7 +258,7 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
       onDidAccept: item => {
         if (!item.connectionId || !item.jobName) return
         try {
-          this.openDiff(left, { connectionId: item.connectionId, jobName: item.jobName })
+          this.focus(this.openDiff(left, { connectionId: item.connectionId, jobName: item.jobName }))
         } catch (error) {
           this.o.notifications?.notify({ severity: 'warning', message: error instanceof Error ? error.message : 'Could not compare jobs.' })
         }
@@ -334,10 +341,10 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
     this.setView(id, { ...view, differencesOnly: !view.differencesOnly })
   }
 
-  toggleSideBySide(id: string): void {
+  setSideBySide(id: string, sideBySide: boolean): void {
     const view = this.view(id)
     if (!view) return
-    this.setView(id, { ...view, sideBySide: !view.sideBySide })
+    this.setView(id, { ...view, sideBySide })
   }
 
   toggleIgnoreWhitespace(id: string): void {

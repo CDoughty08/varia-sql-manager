@@ -46,7 +46,7 @@ describe('followPointerDrag', () => {
     expect(source).not.toContain('setPointerCapture')
     expect(source).not.toMatch(/addEventListener\(['"]mousemove['"]/)
   })
-  it.each(['.table-designer-splitter', '.activity-splitter', '.varia-sash'])('keeps a touch drag on %s from turning into a pan, which would cancel it at once', selector => {
+  it.each(['.table-designer-splitter', '.varia-sash'])('keeps a touch drag on %s from turning into a pan, which would cancel it at once', selector => {
     const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
     const rule = styles.split(/\r?\n/).find(line => line.startsWith(selector + ' {'))
     expect(rule).toContain('touch-action: none')

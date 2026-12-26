@@ -30,6 +30,21 @@ export function groupsOf(json: SerializedDockview, windowId?: string): EditorGro
   return groups
 }
 
+/** The most groups side by side anywhere in Dockview's layout. */
+export function groupColumns(json: SerializedDockview): number {
+  type Node = SerializedDockview['grid']['root']
+  const columns = (node: Node, horizontal: boolean): number => {
+    if (node.type === 'leaf') return 1
+    const children = (node.data as Node[]).map(child => columns(child, !horizontal))
+    return horizontal ? children.reduce((sum, count) => sum + count, 0) : Math.max(1, ...children)
+  }
+  return Math.max(1, columns(json.grid.root, json.grid.orientation === 'HORIZONTAL'))
+}
+
+/** A group's least width: room for a tab's name beside the strip's count and buttons. A pane too narrow for that asks for
+ *  less than an equal share, so the dividers can still move, down to Dockview's own minimum. */
+export const groupMinimumWidth = (paneWidth: number, columns: number): number => Math.min(240, Math.max(100, Math.floor(paneWidth / columns * 0.8)))
+
 type LeafNode = Extract<EditorGroupNode, { type: 'leaf' }>
 
 export function appendViewsToLastLeaf(node: EditorGroupNode, extras: readonly number[]): EditorGroupNode {

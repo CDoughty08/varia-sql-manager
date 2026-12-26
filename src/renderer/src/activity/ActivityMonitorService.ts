@@ -24,6 +24,7 @@ import type { LiveProbeId } from '../../../shared/live/catalog'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { ActivityContextState } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
+import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { AppliedTick, LiveHandle, LiveOwner, LiveSpec } from '../live/LiveService'
@@ -58,20 +59,20 @@ export interface MonitorState {
   readonly processes: ProcessesFilter
   /** Resource Waits: by category or by type, and Hide benign waits (both tables), sent as the source's args. */
   readonly waits: WaitsFilter
-  /** Data File I/O: its view chip, and the latency thresholds (the activityMonitor.fileLatency* settings) that tone rows. */
+  /** Data File I/O: its view, and the latency thresholds (the activityMonitor.fileLatency* settings) that tone rows. */
   readonly files: FilesFilter
   /** TempDB & Memory pane sub-view: live TempDB files, live TempDB sessions, live top 30 memory clerks, or manual one-shot buffer pool snapshot. */
   readonly tempdbMemory: TempDbMemoryView
   /** Manual one-shot buffer pool snapshot state (sys.dm_os_buffer_descriptors — NEVER polled on a live timer). */
   readonly bufferPool: BufferPoolPanel
+  /** The buffer pool snapshot's confirm is open; the panel under it stays as it was. */
+  readonly bufferPoolAsk?: true
   /** A Plan Peek RPC currently in flight (View Live Plan / View Cached Plan). */
   readonly planBusy?: { readonly sessionId: number; readonly mode: SessionPlanMode }
   /** The Details flyout, while it is open (nonmodal: the monitor goes on sampling beside it). */
   readonly details?: DetailsPanel
   /** Kill Process's confirm, while it asks or runs. */
   readonly kill?: KillPanel
-  /** What the last Kill Process or Stop Job answered, until dismissed or the next one: the monitor's one report banner. */
-  readonly killReport?: KillReport & { readonly id: number }
   /** A Stop Job (AG-16) on its way, by job id: a second Stop of the same job waits for it. */
   readonly stopping?: readonly string[]
 }
@@ -103,7 +104,7 @@ export interface FilesFilter {
 }
 export type TempDbMemoryView = 'tempdbSpace' | 'tempdbSessions' | 'memoryClerks' | 'bufferPool'
 export interface BufferPoolPanel {
-  readonly status: 'idle' | 'confirm' | 'loading' | 'ready' | 'failed'
+  readonly status: 'idle' | 'loading' | 'ready' | 'failed'
   readonly result?: ActivityBufferPoolSnapshotResult
   readonly error?: string
   readonly generation: number
@@ -169,11 +170,22 @@ export function mergeFacets(known: Readonly<Record<string, LiveFacet>> | undefin
 export interface ActivityMonitorSnapshot { readonly monitors: Readonly<Record<string, MonitorState>> }
 
 export const splitLimits = { minimum: 0.25, maximum: 0.75, default: 0.55, step: 0.05 } as const
+/** Stacked in split view: neither pane goes below `pane` px (its tabs, toolbar and status line, the grid's header, one row and a `scrollbar` px scroll bar), both together keep `both`, and the charts give way until they have `comfortable`. */
+export const stackedPanes = { pane: 142, scrollbar: 8, both: 392, comfortable: 432, splitter: 5 } as const
+/** `pane` where the system draws a thicker scroll bar (high contrast), so the row above it stays whole. */
+export const paneFloor = (scrollbar: number) => stackedPanes.pane + Math.max(0, scrollbar - stackedPanes.scrollbar)
+/** The shares the splitter can reach: the limits above and, stacked in `height` px, what the pane floor leaves, so its value is always where it is drawn. */
+export function splitRange(height?: number, floor: number = stackedPanes.pane): { readonly minimum: number; readonly maximum: number } {
+  const room = (height ?? 0) - stackedPanes.splitter
+  if (room <= 0) return splitLimits
+  const least = Math.min(0.5, Math.ceil(floor / room * 100) / 100)
+  return { minimum: Math.max(splitLimits.minimum, least), maximum: Math.min(splitLimits.maximum, Math.round((1 - least) * 100) / 100) }
+}
 const clampRatio = (ratio: number) => Number.isFinite(ratio) ? Math.round(Math.min(splitLimits.maximum, Math.max(splitLimits.minimum, ratio)) * 100) / 100 : splitLimits.default
-export const monitorTitle = (server: string) => `${server} - Activity Monitor`
+export const monitorTitle = (server: string) => `Activity Monitor - ${server}`
 
 export interface ActivityMonitorServiceOptions extends CustomDocumentTargetOptions {
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'focusActive'>
   readonly connections: Pick<ConnectionService, 'get'> & Partial<Pick<ConnectionService, 'subscribe'>>
   readonly live: { open(spec: LiveSpec, owner: LiveOwner): LiveHandle }
   /** What a monitor's subscription follows: its tab (documentOwner in the app). */
@@ -190,6 +202,8 @@ export interface ActivityMonitorServiceOptions extends CustomDocumentTargetOptio
   readonly openPlan?: (xml: string, title: string, connectionId: string, database?: string) => void
   /** Routes transient plan-peek outcomes (unavailable, SPID reused, tooLarge, error) to toasts with zero layout shift. */
   readonly notify?: (kind: 'info' | 'warning' | 'error', message: string) => void
+  /** Shows what Kill Process or Stop Job answered (`NotificationService.notify`). */
+  readonly toast?: (toast: ToastInput) => void
   readonly newId?: () => string
 }
 
@@ -247,7 +261,6 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   private readonly planRequests = new Map<string, string>()
   /** Each monitor's manual Buffer Pool Snapshot read in flight, cancelled on close or Cancel click. */
   private readonly bufferPoolRequests = new Map<string, string>()
-  private reports = 0
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
@@ -260,6 +273,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
         if (this.live(id)) continue
         if (this.planRequests.has(id) || this.get(id)?.planBusy) this.cancelPlan(id)
         if (this.bufferPoolRequests.has(id)) this.cancelBufferPoolSnapshot(id)
+        this.cancelBufferPoolConfirm(id)
       }
     })
   }
@@ -292,7 +306,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const table = change.table === 'waitCategories' || change.table === 'waitTypes' ? change.table : state.waits.table
     this.filter(state, { ...state, waits: { table, hideBenign: change.hideBenign ?? state.waits.hideBenign } })
   }
-  /** Data File I/O's view chip, and its thresholds as the settings change them. */
+  /** Data File I/O's view, and its thresholds as the settings change them. */
   setFilesFilter(id: string, change: Partial<FilesFilter>): void {
     const state = this.get(id)
     if (!state) return
@@ -318,6 +332,8 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const state = this.get(id)
     if (state) this.setProcessesFilter(id, { view: 'all', text: '', columnFilters: [] })
   }
+  /** Puts the focus at the start of the monitor's view: for when what held it there went away. */
+  focusView(id: string): void { this.options.focus?.(id) }
   handle(id: string): LiveHandle | undefined { return this.handles.get(id) }
   /** The open monitor of a connection: its document follows the connection, so a reconnect keeps it. */
   monitorOf(connectionId: string): string | undefined {
@@ -484,11 +500,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     // The permission can go while the confirm is open (the next sample says so): say why, rather than doing nothing.
     const offer = this.killOffer(id, session)
     if (!offer.allowed) {
-      this.put({ ...state, kill: undefined, killReport: { ...killReport(session, undefined, offer.reason), id: ++this.reports } })
+      this.put({ ...state, kill: undefined })
+      this.report(state, `kill:${session.sessionId}`, killReport(session, undefined, offer.reason))
       return
     }
     const running = { session, phase: 'running' as const }
-    this.put({ ...state, kill: running, killReport: undefined })
+    this.put({ ...state, kill: running })
     let report: KillReport
     const api = this.options.api
     if (!api || !connectionId || !this.live(id)) report = killReport(session, undefined, 'Kill Process is not available: the monitor has no connection.')
@@ -507,7 +524,8 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
       this.put({ ...now, kill: undefined })
       return
     }
-    this.put({ ...now, kill: undefined, killReport: { ...report, id: ++this.reports } })
+    this.put({ ...now, kill: undefined })
+    this.report(now, `kill:${session.sessionId}`, report)
     // The next sample shows the session gone, or rolling back, without waiting for the interval.
     if (report.tone === 'success') this.refresh(id)
   }
@@ -522,21 +540,21 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     if (verb === 'stop' && this.get(id)?.stopping?.includes(session!.job!.jobId)) return `Stop Job is already stopping ${session!.job!.name}.`
     return undefined
   }
-  /** Open Job, or a click on an Agent Job link: the job's document, focused if open, at its History (its run shown live there).
+  /** Open Job, or a click on an Agent Job link: the job's document at its History (its run shown live there), with the focus.
    *  Returns why it could not, for the caller to report. */
   openJob(id: string, session: SessionRef): string | undefined {
     const why = this.jobUnavailable(id, session, 'open'), connectionId = this.options.documents.get(id)?.connectionId
     if (why || !connectionId) return why ?? 'Reconnect this Activity Monitor before opening a job.'
-    try { this.options.openJob!(connectionId, session.job!.name!) } catch (error) { return error instanceof Error ? error.message : 'The job could not be opened.' }
+    try { this.options.openJob!(connectionId, session.job!.name!); this.options.documents.focusActive() } catch (error) { return error instanceof Error ? error.message : 'The job could not be opened.' }
     return undefined
   }
   /** Stop Job: AG-2's `stopJob` on the session's job, by the id its program name carries (the backend refuses a job since replaced
-   *  under the name), with the job's name for the words. Its answer is the monitor's report; the next sample shows the session gone. */
+   *  under the name), with the job's name for the words. Its answer is a toast; the next sample shows the session gone. */
   async stopJob(id: string, session: SessionRef): Promise<void> {
     const state = this.get(id), connectionId = this.options.documents.get(id)?.connectionId
     const why = this.jobUnavailable(id, session, 'stop')
     if (!state || !connectionId || why) {
-      if (state) this.put({ ...state, killReport: { tone: 'error', title: 'Stop Job did not run.', detail: why ?? 'Reconnect this Activity Monitor first.', id: ++this.reports } })
+      if (state) this.report(state, `stop:${session.job?.jobId ?? session.sessionId}`, { tone: 'error', title: 'Stop Job did not run.', detail: why ?? 'Reconnect this Activity Monitor first.' })
       return
     }
     const job = session.job!, name = job.name!
@@ -554,16 +572,18 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     if (!now) return
     const stopping = (now.stopping ?? []).filter(item => item !== job.jobId)
     const report: KillReport = failure === undefined
-      ? { tone: 'success', title: `Stop requested for job ${name}.`, detail: 'SQL Server Agent stops the job at its current step; the session ends when the step does, and the job\'s history records it as cancelled.' }
+      ? { tone: 'success', title: `Stop requested for job ${name}.`, detail: 'SQL Server Agent stops the job at its current step; the session ends when the step does, and the job\'s history records it as canceled.' }
       : unknown ? { tone: 'error', title: `Whether job ${name} stopped is unknown.`, detail: 'The connection or the SQL backend was lost while the stop ran. The job\'s History shows whether it stopped.' }
       : { tone: 'error', title: `Job ${name} was not stopped.`, detail: failure }
-    this.put({ ...now, ...stopping.length ? { stopping } : { stopping: undefined }, killReport: { ...report, id: ++this.reports } })
+    this.put({ ...now, ...stopping.length ? { stopping } : { stopping: undefined } })
+    this.report(now, `stop:${job.jobId}`, report)
     if (failure === undefined && this.live(id)) this.refresh(id)
   }
 
-  dismissKillReport(id: string): void {
-    const state = this.get(id)
-    if (state?.killReport) this.put({ ...state, killReport: undefined })
+  /** An answer as a toast, naming the server since another tab may show by then; a second one about the same session or job replaces the first. */
+  private report({ id, server }: MonitorState, about: string, { tone, title, detail }: KillReport): void {
+    const connectionId = this.options.documents.get(id)?.connectionId, connection = connectionId ? this.options.connections.get(connectionId) : undefined
+    this.options.toast?.({ key: `activity:${id}:${about}`, severity: tone, message: `${connection?.displayName || connection?.server || server} · ${title} ${detail}` })
   }
 
   // --- Direct Plan Peek (activity.sessionPlan) ------------------------------------------------------------------------
@@ -646,13 +666,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   askBufferPoolSnapshot(id: string): void {
     const state = this.get(id)
     if (!state || state.bufferPool.status === 'loading') return
-    this.put({ ...state, bufferPool: { ...state.bufferPool, status: 'confirm', error: undefined } })
+    if (!state.bufferPoolAsk) this.put({ ...state, bufferPoolAsk: true })
   }
 
   cancelBufferPoolConfirm(id: string): void {
     const state = this.get(id)
-    if (!state || state.bufferPool.status !== 'confirm') return
-    this.put({ ...state, bufferPool: { ...state.bufferPool, status: state.bufferPool.result ? 'ready' : 'idle' } })
+    if (state?.bufferPoolAsk) this.put({ ...state, bufferPoolAsk: undefined })
   }
 
   cancelBufferPoolSnapshot(id: string): void {
@@ -672,7 +691,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const api = this.options.api
     if (!state) return
     if (!api?.activityBufferPoolSnapshot || !connectionId || !this.live(id)) {
-      this.put({ ...state, bufferPool: { ...state.bufferPool, status: 'failed', error: 'Buffer pool snapshot is not available: reconnect this Activity Monitor first.' } })
+      this.put({ ...state, bufferPoolAsk: undefined, bufferPool: { ...state.bufferPool, status: 'failed', error: 'Buffer pool snapshot is not available: reconnect this Activity Monitor first.' } })
       return
     }
     const stillBound = () => {
@@ -686,7 +705,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const current = this.get(id)!
     const generationNum = current.bufferPool.generation + 1
     this.bufferPoolRequests.set(id, requestId)
-    this.put({ ...current, bufferPool: { ...current.bufferPool, status: 'loading', error: undefined, generation: generationNum } })
+    this.put({ ...current, bufferPoolAsk: undefined, bufferPool: { ...current.bufferPool, status: 'loading', error: undefined, generation: generationNum } })
     try {
       const result = await api.activityBufferPoolSnapshot({ requestId, connectionId })
       if (this.bufferPoolRequests.get(id) !== requestId) return
@@ -746,8 +765,9 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     this.put({ ...state, paused })
     this.handles.get(id)?.setUserPaused(paused)
   }
-  togglePause(id: string): void { const state = this.get(id); if (state) this.setPaused(id, !state.paused) }
-  refresh(id: string): void { if (this.live(id) && !this.get(id)?.paused) this.handles.get(id)?.refresh() }
+  /** Pause and Resume are for a monitor that samples: on a stopped one either would only change what the button says. */
+  togglePause(id: string): void { const state = this.get(id); if (state && !this.stoppedReason(id)) this.setPaused(id, !state.paused) }
+  refresh(id: string): void { if (!this.stoppedReason(id) && !this.get(id)?.paused) this.handles.get(id)?.refresh() }
 
   setInterval(id: string, seconds: number): void {
     const state = this.get(id)
@@ -815,6 +835,13 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   canClose(): string | undefined { return undefined }
   revision(): number { return 0 }
   focus(id: string): void { this.options.focus?.(id) }
+  /** What to do first where an action needs the server and the monitor has lost it. */
+  offlineReason(id: string): string | undefined { return this.live(id) ? undefined : 'Reconnect to the server first.' }
+  /** The same for an action on the sampling itself or on its rows, which also end with the view (an error, Retry's case). */
+  stoppedReason(id: string): string | undefined {
+    const status = this.handles.get(id)?.getSnapshot().status
+    return this.offlineReason(id) ?? (status === 'ended' || status === 'lost' ? 'The monitor has stopped sampling.' : undefined)
+  }
   /** Legacy server-name reassociation is refused; reconnect callers must supply durable identity. */
   private live(id: string): boolean {
     const connectionId = this.options.documents.get(id)?.connectionId

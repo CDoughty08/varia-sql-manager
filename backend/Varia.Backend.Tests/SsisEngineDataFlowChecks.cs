@@ -1108,7 +1108,7 @@ internal static class SsisEngineDataFlowChecks
                 },
             }, deadline.Token);
             check(!deadline.IsCancellationRequested && full.Task.IsCompletedSuccessfully && stopped.Status == SsisExecutionStatus.Failed
-                && stopped.Events.Any(e => e.Message.Contains("LeftSource", StringComparison.Ordinal) && e.Message.Contains("cancelled", StringComparison.Ordinal)),
+                && stopped.Events.Any(e => e.Message.Contains("LeftSource", StringComparison.Ordinal) && e.Message.Contains("canceled", StringComparison.Ordinal)),
                 "A self-cancelling Merge source fails the task and releases a sibling waiting on a full channel");
         }
         finally
@@ -1829,12 +1829,82 @@ internal static class SsisEngineDataFlowChecks
                 && sink.PathRowCounts.Any(rc => rc.PathId == "path-tap-1" && rc.Rows == 15),
                 "DataFlowTaskRunner integrates natively into Control Flow with variable write-back and PathRowCountItem telemetry");
 
+            var flowLog = sink.Events.Where(e => e.Source == "DF_Viewer").ToList();
+            check(flowLog.Count == 3
+                && flowLog[0].Message == "Started 'DF_Viewer'."
+                && flowLog[1] is { Level: "rows", Rows: 15, Message: "Src to Cnt: 15 rows" }
+                && flowLog[2].Level == "info" && flowLog[2].Message.StartsWith("Finished 'DF_Viewer' (succeeded, ", StringComparison.Ordinal),
+                "The execution log has a data flow's start, the rows of each path and its finish under the task's name");
+
+            var hybridSink = new CapturingTelemetrySink();
+            await new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions { TelemetrySink = hybridSink, HybridRemoteProxy = new LocalOnlyHybridProxy() });
+            var hybridLog = hybridSink.Events.Where(e => e.Source == "DF_Viewer").ToList();
+            check(hybridLog.Count == 3 && hybridLog.Any(e => e.Level == "rows") && hybridLog.All(e => e.HostOrigin == HybridTaskProxyExecutor.LocalHostOrigin)
+                && flowLog.All(e => e.HostOrigin is null),
+                "In a Hybrid Split a local data flow's path rows name the local host, as its start and finish do");
+
             check(metaEnvelope is not null
                 && batchEnvelopes.Count >= 1
                 && batchEnvelopes.All(b => b.Sensitive && b.SerializedByteSize <= NativeDataViewerSession.MaxBatchWireBytes)
                 && zeroedCount >= batchEnvelopes.Count
                 && allZeroedVerified,
                 "Native Data Viewer emits viewerMeta + sensitive viewerBatch strictly <= 192 KiB with CryptographicOperations.ZeroMemory verified on every buffer");
+
+            // Stop, as the runner does it: the viewer lets go at once and then reports its final counts, which is not a user's Detach.
+            var stopSink = new CapturingTelemetrySink();
+            var stopPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            stopSink.OnViewerEventCallback = env => { if (env.Payload.TryGetValue("state", out var state) && Equals(state, "paused")) stopPaused.TrySetResult(); };
+            using var stopController = new NativeDataViewerController();
+            using var stopCts = new CancellationTokenSource();
+            // Let go, so few rows could all be through before the stop arrives on a busy machine: the batch after the paused one waits for it.
+            stopSink.OnPathRowCountCallback = item => { if (item.Rows > 4) stopCts.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)); };
+            var stopTask = new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions
+            {
+                RunId = "run-dv-stop",
+                TelemetrySink = stopSink,
+                DataViewerController = stopController,
+                DataViewerSpecs = [new DataViewerTapSpec("v-stop", "DF_Viewer", "path-tap-1", "Src->Cnt", StartPaused: true)],
+            }, stopCts.Token);
+            var stopReached = await Task.WhenAny(stopPaused.Task, Task.Delay(TimeSpan.FromSeconds(30))) == stopPaused.Task;
+            stopController.UnblockAll();
+            stopCts.Cancel();
+            try { await stopTask; } catch (OperationCanceledException) { }
+            var stopStates = stopSink.ViewerEvents.Select(e => e.Payload.TryGetValue("state", out var state) ? state?.ToString() : null).OfType<string>().ToList();
+            check(stopReached && stopStates.Count(s => s == "released") == 1 && stopStates[^1] == "released" && !stopStates.Contains("detached"),
+                "Stopping a run releases its Data Viewers with their final counts instead of reporting them as detached");
+
+            // Each path's rows are in the log before the finish of its data flow, however that ended.
+            static bool LogsRowsBeforeFinish(CapturingTelemetrySink captured, string outcome)
+            {
+                var log = captured.Events.Where(e => e.Source == "DF_Viewer").ToList();
+                var rowsAt = log.FindIndex(e => e.Level == "rows" && e.Message.StartsWith("Src to Cnt: ", StringComparison.Ordinal));
+                return rowsAt >= 0 && log.FindIndex(e => e.Message.StartsWith($"Finished 'DF_Viewer' ({outcome}", StringComparison.Ordinal)) > rowsAt;
+            }
+            await File.WriteAllTextAsync(srcCsv, "1,a\r\n2,b\r\n3,c\r\n4,d\r\n5,e\r\nnot a number,f\r\n", Encoding.UTF8);
+            var failSink = new CapturingTelemetrySink();
+            var failRes = await new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions { TelemetrySink = failSink });
+            check(LogsRowsBeforeFinish(stopSink, "canceled"), "The execution log has the rows of each path of a data flow that was stopped");
+            check(!failRes.Succeeded && LogsRowsBeforeFinish(failSink, "failed"), "The execution log has the rows of each path of a data flow that failed");
+
+            // A component that fails after a viewer's path ended releases every viewer; the finished one has nothing to add.
+            List<string> StatesOf(Action<NativeDataViewerSession> act)
+            {
+                var states = new List<string>();
+                var stateSchema = new PipelineSchema([new PipelineColumnDef(0, "Id", "1", 1, SsisDataType.Wstr(10))]);
+                using var session = new NativeDataViewerSession("run-states", new DataViewerTapSpec("v-states", "t1", "p1", "Path"), new DataViewerBudgetTracker(), CancellationToken.None,
+                    env => { if (Equals(env.Payload["type"], "execution.viewerStatus")) states.Add($"{env.Payload["state"]}"); });
+                session.OnPreExecute(stateSchema);
+                act(session);
+                session.Release();
+                session.ReportRelease();
+                session.ReportRelease();
+                return states;
+            }
+            check(StatesOf(_ => { }).SequenceEqual(["released"])
+                && StatesOf(session => session.OnPostExecute()).SequenceEqual(["completed"])
+                && StatesOf(session => session.ApplyControl("detach")).SequenceEqual(["detached"])
+                && StatesOf(session => { session.OnPostExecute(); session.OnPreExecute(new PipelineSchema([])); }).SequenceEqual(["completed", "released"]),
+                "A Data Viewer whose path ended stays completed when another component fails later, until its next iteration");
 
             // Also verify wide-row chunking + 512-column cap directly on NativeDataViewerSession!
             var wideCols = Enumerable.Range(0, 600)
@@ -1868,6 +1938,31 @@ internal static class SsisEngineDataFlowChecks
                 && wideBatches.Count > 1
                 && wideBatches.All(b => b.SerializedByteSize <= NativeDataViewerSession.MaxBatchWireBytes && b.Payload.ContainsKey("wideRow")),
                 "NativeDataViewerSession enforces 512-column cap, 4,000-char cell clamp, and wideRow <= 192 KiB chunking");
+
+            // Rows too narrow for the byte limit: main rejects a batch over MaxBatchRows, so the row limit must split them.
+            const int narrowRows = 10_000;
+            var narrowSchema = new PipelineSchema([new PipelineColumnDef(0, "Id", "1", 1, SsisDataType.Wstr(10))]);
+            var narrowBatch = new PipelineBatch(narrowSchema, narrowRows) { EndOfRowset = true };
+            for (var i = 1; i <= narrowRows; i++)
+            {
+                narrowBatch.Columns[0].SetString(narrowBatch.AllocateRow(), i.ToString(CultureInfo.InvariantCulture));
+            }
+            var narrowChunks = new List<List<object?>>();
+            using (var narrowSession = new NativeDataViewerSession(
+                "run-narrow",
+                new DataViewerTapSpec("v-narrow", "t1", "p1", "NarrowPath"),
+                new DataViewerBudgetTracker(),
+                CancellationToken.None,
+                env => { if (env.Payload.TryGetValue("rows", out var rows) && rows is List<object?> list) narrowChunks.Add(list); }))
+            {
+                narrowSession.OnPreExecute(narrowSchema);
+                narrowSession.OnBatch(narrowBatch);
+            }
+            check(narrowChunks.Sum(c => c.Count) == narrowRows
+                && narrowChunks.Max(c => c.Count) == NativeDataViewerSession.MaxBatchRows
+                && narrowChunks[0][0] is List<object?> firstNarrow
+                && Equals(firstNarrow[0], "1"),
+                "NativeDataViewerSession splits narrow rows at MaxBatchRows and delivers every row from the first");
 
             // Tight 16 KiB wire cap: viewerMeta is also bounded strictly <= 16 KiB with columnsTruncated=true!
             var tightEnvelopes = new List<DataViewerEventEnvelope>();
@@ -3375,6 +3470,13 @@ internal static class SsisEngineDataFlowChecks
         }
     }
 
+    private sealed class LocalOnlyHybridProxy : IHybridRemoteTaskProxy
+    {
+        public string RemoteHostLabel => "WIN-ETL-01";
+        public bool ShouldProxyLeaf(DtsxExecutable executable, SsisExecutionRuntimeState state) => false;
+        public Task<HybridRemoteTaskResult> ExecuteLeafAsync(HybridRemoteTaskRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     private sealed class CapturingTelemetrySink : ISsisExecutionTelemetrySink
     {
         public ConcurrentQueue<PathRowCountItem> PathRowCounts { get; } = new();
@@ -3382,7 +3484,8 @@ internal static class SsisEngineDataFlowChecks
         public Action<DataViewerEventEnvelope>? OnViewerEventCallback { get; set; }
         public Action<PathRowCountItem>? OnPathRowCountCallback { get; set; }
 
-        public void OnEvent(ExecutionEventEntry entry) { }
+        public ConcurrentQueue<ExecutionEventEntry> Events { get; } = new();
+        public void OnEvent(ExecutionEventEntry entry) => Events.Enqueue(entry);
         public void OnNodeState(ExecutionNodeStateUpdate update) { }
         public void OnPerfSpan(ExecutionPerfSpan span) { }
         public void OnPathRowCount(PathRowCountItem item)

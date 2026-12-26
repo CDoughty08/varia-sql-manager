@@ -33,18 +33,18 @@ const errorText = (error: unknown) => error instanceof Error && error.message ? 
  */
 export function themePickerItems(state: Pick<ThemeState, 'preference' | 'themes'>, effectiveType: ThemeType): ThemePickerItem[] {
   const { preference, themes } = state
-  const items: ThemePickerItem[] = modes.map(({ mode, label }) => ({ id: `mode.${mode}`, label, group: 'mode', mode, ...preference.mode === mode ? { description: 'current' } : {} }))
+  const items: ThemePickerItem[] = modes.map(({ mode, label }) => ({ id: `mode.${mode}`, label, group: 'Mode', mode, ...preference.mode === mode ? { description: 'current' } : {} }))
   for (const list of types) {
     for (const theme of themes) {
       if (!theme.usable || !theme.types.includes(list)) continue
       const description = preference[slotOf(list)] !== theme.id ? theme.source === 'user' ? 'user theme' : undefined
         : list === effectiveType ? 'current' : preference.mode === 'system' ? `used when the system is ${list}` : `used in ${list} mode`
-      items.push({ id: `${list}.${theme.id}`, label: theme.name, group: `${list} themes`, theme, list, ...description ? { description } : {} })
+      items.push({ id: `${list}.${theme.id}`, label: theme.name, group: list === 'dark' ? 'Dark themes' : 'Light themes', theme, list, ...description ? { description } : {} })
     }
   }
   for (const theme of themes) {
     if (theme.usable) continue
-    items.push({ id: `unavailable.${theme.id}`, label: theme.name, group: 'unavailable', theme, disabled: true, description: `invalid: ${plural(theme.errors, 'problem', 'problems')}`,
+    items.push({ id: `unavailable.${theme.id}`, label: theme.name, group: 'Unavailable', theme, disabled: true, description: `invalid: ${plural(theme.errors, 'problem', 'problems')}`,
       disabledHint: `This theme has errors. Fix ${theme.id}.json in the themes folder, then reload themes.` })
   }
   return items

@@ -155,7 +155,7 @@ describe('User Mapping\'s draft and request', () => {
   it('names a plan too large for one request before anything is sent', () => {
     const many = { ...model(), databases: Array.from({ length: loginLimits.mappings + 1 }, (_, index) => ({ name: `d${index}`, state: 0, accessible: true, readOnly: false })) }
     const mapped = draft({ defaultDatabase: 'd0', mappings: many.databases.map(database => ({ database: database.name, map: true, user: '', defaultSchema: '', roles: [] })) })
-    expect(newLoginRequest(server, many, mapped, set)).toEqual({ problem: userMappingMessages.mappingsLimit })
+    expect(newLoginRequest(server, many, mapped, set)).toEqual({ problem: userMappingMessages.mappingsLimit, page: 'userMapping' })
     const heavy = draft({ mappings: ['AppData', 'Sales'].map(database => ({ database, map: true, user: '', defaultSchema: '', roles: roles(256) })) })
     expect(newLoginRequest(server, model(), heavy, set)).toEqual({ problem: tooManyStatementsMessage(actionLimits.statements) })
   })

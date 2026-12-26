@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { handlesSelectAll } from '../src/renderer/src/menus/targets'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import RemoteExtensionEditorModal from '../src/renderer/src/ssis-studio/RemoteExtensionEditorModal'
 import RemoteHostsModal from '../src/renderer/src/ssis-studio/RemoteHostsModal'
@@ -191,6 +192,8 @@ describe('RemoteWinFormsModal interactive fixes (P0-17)', () => {
     })
     expect(onSendInput).toHaveBeenCalledTimes(1)
     expect(onSendInput).toHaveBeenCalledWith(expect.objectContaining({ kind: 'textInput', text: '™' }))
+    // Select All's key goes to the remote editor too, not to Varia.
+    expect(handlesSelectAll(canvas)).toBe(true)
   })
 })
 

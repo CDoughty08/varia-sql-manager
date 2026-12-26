@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +14,7 @@ import {
 import {
   buildTimeTravelCloneSql, buildTimeTravelQuerySql, validateCloneDestination, validateTimeTravelTimestamp
 } from '../src/shared/bigquery/time-travel'
+import { cssVariable } from '../src/shared/theme/registry'
 import type { VariaApi } from '../src/shared/contracts'
 import { requestSchemas } from '../src/main/validation'
 import { baselineRequestFor, ownedBigQueryResultFor } from '../src/main/backend/results-port'
@@ -21,7 +23,7 @@ import { bigQueryPlanCanvasColors } from '../src/renderer/src/bigquery/BigQueryP
 import { buildTimelineRing, layoutBigQueryPlan } from '../src/renderer/src/bigquery/BigQueryPlanLayout'
 import BigQueryPlanViewer, {
   bigQueryPlanCacheLimits, clearBigQueryPlanCache, clearBigQueryPlanCacheForConnection,
-  estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount
+  estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount, timelineSeries
 } from '../src/renderer/src/bigquery/BigQueryPlanViewer'
 import { bigQueryPlanCacheKey, writeBigQueryPlanCache } from '../src/renderer/src/bigquery/BigQueryPlanCache'
 import BigQueryPlanDocument from '../src/renderer/src/bigquery/BigQueryPlanDocument'
@@ -225,6 +227,8 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(badges.map(b => b.kind)).toEqual(['skew', 'spill', 'wait'])
     expect(badges[0].label).toBe('Skew 6.2×')
     expect(badges[1].label).toBe('Shuffle Spill')
+    // In the unit of the inspector's own Shuffle spilled figure.
+    expect(badges[1].detail).toBe('Spilled 2.00 MiB of shuffle output to disk.')
     expect(badges[2].label).toBe('Wait Contention')
 
     const shares = stagePhaseShares(sampleStages[0])
@@ -253,6 +257,19 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     }))
     expect(host.textContent).toContain('Last sample: 200 ms')
     expect(host.querySelector('button[aria-label="Reset zoom to 100%"]')?.classList.contains('graph-zoom')).toBe(true)
+  })
+
+  it('names each timeline line beside its statistic, in no color of the phases above', async () => {
+    const { host } = await mount(createElement(BigQueryPlanViewer, { jobId: samplePlan.jobId, initialPlan: samplePlan }))
+    // A short pane starts it collapsed, with no lines to name.
+    expect(host.querySelector('.bq-timeline-key')).toBeNull()
+    await act(async () => host.querySelector<HTMLButtonElement>('.bq-plan-timeline-toggle')!.click())
+    const keys = [...host.querySelectorAll<HTMLElement>('.bq-timeline-key')]
+    expect(keys.map(key => key.parentElement!.textContent!.split(':')[0])).toEqual(['Peak active', 'Peak pending', 'Completed'])
+    expect(keys.map(key => key.style.background)).toEqual(timelineSeries.map(series => `var(${cssVariable(series.color)})`))
+    const colors = resolveBuiltin('dark').colors, { phaseWait, phaseCompute, phaseWrite } = bigQueryPlanCanvasColors(colors)
+    // Blue is Read's too, but the area under Active is unlike a phase bar; the two lines share no color with a phase.
+    for (const series of timelineSeries.slice(1)) expect([phaseWait, phaseCompute, phaseWrite, bigQueryPlanCanvasColors(colors).phaseRead]).not.toContain(colors[series.color])
   })
 
   it('returns focus to the disclosure when resizing automatically hides a focused timeline', async () => {
@@ -356,6 +373,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
         observeDevicePixelRatio: () => () => {},
         devicePixelRatio: () => 1,
         now: () => 0,
+        room: () => ({ over: 0, under: 0 }),
         setTimeout: () => 1,
         clearTimeout: () => {}
       }
@@ -539,7 +557,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
     const documents = planDocuments(), focus = vi.fn()
     const revealDocument = vi.fn((id: string) => expect(documents.getSnapshot().activeId).toBe(id))
-    const bigQueryPlans = new BigQueryPlanService(documents, { api: { bigQueryJobPlan }, focus, revealDocument })
+    const bigQueryPlans = new BigQueryPlanService(documents, { targetIdOf: () => undefined, api: { bigQueryJobPlan }, focus, revealDocument })
     cleanups.push(() => bigQueryPlans.dispose())
     const all = bigQueryPlans.open({ ...job, allUsers: true })
     const own = bigQueryPlans.open(job)
@@ -592,7 +610,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     const { openCustom } = documents
     const bigQueryJobPlan = vi.fn<VariaApi['bigQueryJobPlan']>(async () => ({ ok: true, value: samplePlan }))
     const unavailable = vi.fn()
-    const service = new BigQueryPlanService(documents, { api: { bigQueryJobPlan }, unavailable })
+    const service = new BigQueryPlanService(documents, { targetIdOf: () => undefined, api: { bigQueryJobPlan }, unavailable })
     expect(await service.openOwnPlan(job, 'SELECT', () => false)).toBe(false)
     expect(unavailable).not.toHaveBeenCalled()
     expect(bigQueryJobPlan).not.toHaveBeenCalled()
@@ -644,7 +662,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     const job = { connectionId: crypto.randomUUID(), project: samplePlan.project, jobId: samplePlan.jobId, location: 'US' }
     const documents = planDocuments()
     const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
-    const service = new BigQueryPlanService(documents, { api: { bigQueryJobPlan } })
+    const service = new BigQueryPlanService(documents, { targetIdOf: () => undefined, api: { bigQueryJobPlan } })
     cleanups.push(() => service.dispose())
     const first = service.openOwnPlan({ ...job }, 'SELECT', () => true)
     const second = service.openOwnPlan(job, 'SELECT', () => true)
@@ -660,7 +678,7 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
     const unavailable = vi.fn()
     const revealDocument = vi.fn()
-    const service = new BigQueryPlanService(documents, { api: { bigQueryJobPlan }, focus, unavailable, revealDocument })
+    const service = new BigQueryPlanService(documents, { targetIdOf: () => undefined, api: { bigQueryJobPlan }, focus, unavailable, revealDocument })
     cleanups.push(() => service.dispose())
     const own = service.open(job)
     documents.activate('query')
@@ -681,10 +699,30 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(bigQueryJobPlan).toHaveBeenCalledOnce()
   })
 
+  it('follows its project to a new connection, so its tab reloads there and opens again', () => {
+    const documents = planDocuments(), moved: Record<string, string> = {}
+    const targets: Record<string, string> = { old: 'target-1', next: 'target-1', other: 'target-2' }
+    const service = new BigQueryPlanService({ ...documents, get: id => ({ id, connectionId: moved[id] ?? 'old' }) as never }, { targetIdOf: id => targets[id] })
+    cleanups.push(() => service.dispose())
+    const tab = service.open({ connectionId: 'old', jobId: 'job_1', location: 'US' })
+    expect([service.canFollowTarget(tab, 'target-1'), service.canFollowTarget(tab, 'target-2')]).toEqual([true, false])
+    const move = (connectionId: string) => { moved[tab] = connectionId; documents.activate(tab) }
+    move('other')
+    expect(service.get(tab)?.connectionId).toBe('old')
+    move('next')
+    expect(service.get(tab)?.connectionId).toBe('next')
+    expect(service.open({ connectionId: 'next', jobId: 'job_1', location: 'US' })).toBe(tab)
+    // Its project turned out to be one that is open already: the tab is that target's now.
+    expect([service.coalesceTarget(tab, 'target-2', 'target-3'), service.coalesceTarget(tab, 'target-1', 'target-3')]).toEqual([false, true])
+    expect([service.canFollowTarget(tab, 'target-1'), service.canFollowTarget(tab, 'target-3')]).toEqual([false, true])
+    service.closed(tab)
+    expect(service.canFollowTarget(tab, 'target-3')).toBe(false)
+  })
+
   it('delegates BigQueryPlanService.focus to its focus handler and exposes availableViews / hasBigQueryPlan accurately', () => {
     const focusSpy = vi.fn()
     const documents = planDocuments()
-    const service = new BigQueryPlanService(documents, { focus: focusSpy })
+    const service = new BigQueryPlanService(documents, { targetIdOf: () => undefined, focus: focusSpy })
     const docId = service.open({ connectionId: 'c1', jobId: 'job_1', location: 'US' })
     service.focus(docId)
     expect(focusSpy).toHaveBeenCalledWith(docId, expect.any(Function))
@@ -1171,8 +1209,10 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     await act(async () => { checkbox.click() })
     expect(submitBtn.disabled).toBe(true)
 
-    const prodInput = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
-    expect(prodInput).toBeTruthy()
+    const typedDestination = () => dialog.querySelector<HTMLInputElement>('.bq-truncate-prod-confirm input')!
+    const prodInput = typedDestination()
+    // Its label names the destination; shown in the empty field too, it would look typed already.
+    expect([prodInput.labels?.[0]?.textContent, prodInput.placeholder]).toEqual(['Type the qualified destination varia-alpha.analytics.prod_orders to confirm:', ''])
     // Bare table name is NOT enough on Production
     await act(async () => { setInputValue(prodInput, 'prod_orders') })
     expect(submitBtn.disabled).toBe(true)
@@ -1189,7 +1229,7 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     // Restore dataset, confirm again, then change project -> clears & disables OK
     await act(async () => { setInputValue(dsInput, 'analytics') })
     await act(async () => { checkbox.click() })
-    const prodInputAgain = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
+    const prodInputAgain = typedDestination()
     await act(async () => { setInputValue(prodInputAgain, 'varia-alpha.analytics.prod_orders') })
     expect(submitBtn.disabled).toBe(false)
     await act(async () => { setInputValue(projInput, 'other-proj') })
@@ -1198,7 +1238,7 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     // Restore project, re-confirm qualified destination, and submit
     await act(async () => { setInputValue(projInput, 'varia-alpha') })
     await act(async () => { checkbox.click() })
-    const prodInputFinal = dialog.querySelector<HTMLInputElement>('input[placeholder="varia-alpha.analytics.prod_orders"]')!
+    const prodInputFinal = typedDestination()
     await act(async () => { setInputValue(prodInputFinal, 'varia-alpha.analytics.prod_orders') })
     expect(submitBtn.disabled).toBe(false)
 
@@ -1243,8 +1283,12 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     await flush()
 
     const saveDialog = document.body.querySelector('.bq-save-table-dialog')!
-    expect(saveDialog.textContent).toContain('copies full query destination table')
+    expect(saveDialog.textContent).toContain('copies the whole result')
     expect(saveDialog.textContent).toContain('grid shows 50 of 500 total rows')
+    // The footer says what it costs in words that fit, with its tooltip in case they do not.
+    const footer = saveDialog.querySelector('.sub-dialog-status')!
+    expect([footer.textContent, footer.getAttribute('title')]).toEqual(Array(2).fill('Free: BigQuery copies the result, no query runs.'))
+    expect(saveDialog.textContent).not.toMatch(/WRITE_|requery|destination table/)
 
     const projInput = saveDialog.querySelector<HTMLInputElement>('input[maxlength="128"]')!
     const dsInput = saveDialog.querySelector<HTMLInputElement>('input[placeholder="analytics"]')!
@@ -1638,6 +1682,31 @@ describe('QOL-24 Time Travel helper SQL generation, case sensitivity & live cloc
     expect(dialog.textContent).toContain('7-day')
   })
 
+  it('keeps the timestamp field and the preview in place while the time is typed', async () => {
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0)
+    await mount(createElement(TimeTravelDialogContent, {
+      request: { connectionId: '00000000-0000-4000-8000-000000000001', project: 'varia-alpha', dataset: 'sales', table: 'orders', initialMode: 'clone', maxTimeTravelHours: 168 }, nowMs: now, onOpenSql: vi.fn(), onClose: vi.fn()
+    }))
+    const dialog = document.body.querySelector('.bq-time-travel-dialog')!
+    await act(async () => { [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Custom UTC…')!.click() })
+    const layout = () => [...dialog.querySelector('.property-grid')!.children].map(child => child.className)
+    const input = dialog.querySelector<HTMLInputElement>('input[placeholder="YYYY-MM-DD HH:MM:SS"]')!, valid = layout()
+    const error = document.getElementById(input.getAttribute('aria-describedby')!)!
+    expect(error.textContent).toBe('')
+    await act(async () => { setInputValue(input, '2026-12-1') })
+    expect(error.textContent).toContain('Enter a valid UTC date and time')
+    expect(layout()).toEqual(valid)
+    await act(async () => { setInputValue(input, '2026-12-14 11:00:00'); setInputValue([...dialog.querySelectorAll<HTMLInputElement>('input')].at(-1)!, '') })
+    expect(dialog.textContent).toContain('Enter a valid destination table name.')
+    expect(layout()).toEqual(valid)
+    // The keyboard scrolls the preview, which no longer grows with its text.
+    expect(dialog.querySelector<HTMLElement>('.bq-tt-preview')!.tabIndex).toBe(0)
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/^\.bq-tt-preview \{[^}]*[; ]height: \d+px;[^}]*overflow: auto;/m)
+    expect(css).toMatch(/^\.bq-tt-error \{ min-height: /m)
+    expect(css).toMatch(/\.bq-time-travel-dialog \{[^}]*align-self: start;/)
+  })
+
   it('enables BigQuery time-travel commands in explorerContribution without requiring queries', async () => {
     const expCmds = new CommandService()
     const openTt = vi.fn()
@@ -1751,10 +1820,10 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     await flush()
 
     expect(bigQueryWindowedProfile).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }))
-    expect(host.textContent).toContain('Profiles all 5,000 destination rows (grid displays 100)')
+    expect(host.textContent).toContain('It covers all 5,000 rows (the grid shows 100)')
     expect(host.textContent).toContain('payload_json')
 
-    const runBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn.click() })
     await flush()
 
@@ -1765,6 +1834,9 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     }))
     expect(host.textContent).toContain('order_id')
     expect(host.textContent).toContain('Complex type (JSON): null count only')
+    // A STRUCT's type can be far longer than its card: it is cut there, with the whole of it in its tooltip.
+    expect([...host.querySelectorAll('.profile-type')].map(type => type.getAttribute('title'))).toEqual(['INT64', 'JSON'])
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.profile-card-title > \.profile-type \{[^}]*max-width: 60%; overflow: hidden; text-overflow: ellipsis;/m)
     expect(host.textContent).toContain('Scanned 19.07 MiB · Billed 20.00 MiB (')
     // Today's Spend incremented by billed profile job!
     expect(spend.getSnapshot().totalBytesBilled).toBe(20_971_520)
@@ -1829,14 +1901,14 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(profileRpc).toHaveBeenCalledTimes(1)
 
     // Execute, click Re-run, re-execute, then narrow to [1] -> MUST reuse paid cache with 0 extra calls!
-    const runBtn1 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn1 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn1.click() })
     expect(mounted.host.textContent).toContain('Scanned 4.00 KiB · 2 columns')
     expect(mounted.host.textContent).not.toContain('Billed')
     const rerunBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Re-run')!
     await act(async () => { rerunBtn.click() })
     await act(async () => { vi.advanceTimersByTime(360); await Promise.resolve() })
-    const runBtn2 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn2 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn2.click(); await Promise.resolve() })
     const callsAfterSecondRun = profileRpc.mock.calls.length
 
@@ -1879,7 +1951,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       resultId: 22, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(), api
     }), { bigQuerySpend: spend })
     await flush()
-    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn.click() })
 
     // Change selection to uncovered [0, 1] while billed run for [0] is in flight: Stop MUST stay visible & cancel!
@@ -1992,7 +2064,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       vi.useRealTimers()
       await flush()
 
-      const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement
+      const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement
       expect(runBtn).toBeTruthy()
       await act(async () => { runBtn.click() })
       expect(profileRpc.mock.calls.filter(c => c[0].dryRun === false)).toHaveLength(1)
@@ -2052,7 +2124,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }), { notifications: { notify } as never })
       await flush()
-      const run2 = [...view2.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement
+      const run2 = [...view2.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement
       await act(async () => { run2.click() })
       // Unmount mid-run (0 cancels), then settle with error while unmounted -> NotificationService fires!
       cleanups.pop()!()
@@ -2083,7 +2155,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }))
       await flush()
-      await act(async () => { ([...view3.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view3.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       // Unmount and remount STILL mid-run
       cleanups.pop()!()
       const view3Remounted = await mount(createElement(WindowedProfileView, {
@@ -2118,7 +2190,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }))
       await flush()
-      await act(async () => { ([...view4.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view4.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       cleanups.pop()!()
       expect(cancelSpy).toHaveBeenCalledTimes(0)
       releaseWindowedProfiles([{ generation: 1, resultId: 10 }])
@@ -2133,7 +2205,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }))
       await flush()
-      await act(async () => { ([...view5.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view5.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       const stop5 = [...view5.host.querySelectorAll('button')].find(b => b.textContent === 'Stop') as HTMLButtonElement
       await act(async () => { stop5.click() })
       expect(stop5.textContent).toBe('Stopping…')
@@ -2199,7 +2271,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       }))
       await flush()
       // 1. Run on [0] and let it fail
-      await act(async () => { ([...view6.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view6.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       await flush()
       expect(view6.host.querySelector('[role="alert"]')?.textContent).toContain('Query exceeded limit for bytes billed.')
       // 2. Widen to [0, 1] -> alert clears and [0, 1] estimate renders
@@ -2255,7 +2327,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: changedColsRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }), { notifications: { notify } as never })
       await flush()
-      await act(async () => { ([...view7.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view7.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       // Widen columns mid-run on the same mounted view, then fail the [0] run
       await act(async () => {
         view7.root.render(createElement(WorkbenchProvider, {
@@ -2295,7 +2367,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: remountDiffRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }), { notifications: { notify } as never })
       await flush()
-      await act(async () => { ([...view8.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view8.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       cleanups.pop()!()
       const view8Remounted = await mount(createElement(WindowedProfileView, {
         connectionId: '00000000-0000-4000-8000-000000000001',
@@ -2335,7 +2407,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         api: { bigQueryWindowedProfile: widenedSuccessRpc, cancelBigQueryWindowedProfile: cancelSpy }
       }), { notifications: { notify } as never })
       await flush()
-      await act(async () => { ([...view9.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile') as HTMLButtonElement).click() })
+      await act(async () => { ([...view9.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile') as HTMLButtonElement).click() })
       // Widen columns mid-run to [0, 1] before the [0] billed run finishes
       await act(async () => {
         view9.root.render(createElement(WorkbenchProvider, {
@@ -2479,7 +2551,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
       api: { bigQueryWindowedProfile: profileRpc }
     }))
     await flush()
-    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Profile')!
     await act(async () => { runBtn.click() })
     await flush()
     expect(mounted.host.textContent).toContain('region')

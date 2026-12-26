@@ -4,6 +4,7 @@ import type { BackendStatus, CopyPart, DiffLayout, DiffMatch, IdentityBy, PivotV
 import type { MemoryFeature, MemoryReport, OperationPhase } from '../../../shared/ipc/port-messages'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { LiveEnd, LiveEvent, LiveSubscribeParams, LiveUpdateParams, LiveUpdateResult } from '../../../shared/live/schema'
+import type { FormatRefusal } from './doc-format'
 
 /** A result is named by its backend generation and its id within that generation; `view` names one of its sorted views
  *  (results.view), whose rows are read by view position. */
@@ -121,7 +122,7 @@ export type WorkerResponse =
   | { readonly type: 'prefetched'; readonly id: number }
   | { readonly type: 'window'; readonly id: number; readonly first: number; readonly count: number; readonly colStart: number; readonly colEnd: number; readonly text: string[]; readonly flags: Uint8Array }
   | { readonly type: 'measure'; readonly id: number; readonly rows: number; readonly widths: Uint16Array }
-  | { readonly type: 'cell'; readonly id: number; readonly text: string; readonly isNull: boolean; readonly truncated: boolean; readonly error: boolean; readonly formatted: boolean }
+  | { readonly type: 'cell'; readonly id: number; readonly text: string; readonly isNull: boolean; readonly truncated: boolean; readonly error: boolean; readonly formatted: boolean; readonly refused?: FormatRefusal }
   | { readonly type: 'closed'; readonly id: number; readonly closed: number; readonly usedBytes: number }
   | { readonly type: 'rowBytes'; readonly id: number; readonly firstRow: number; readonly bytes: readonly number[]; readonly rowsAvailable: number; readonly estimated: readonly number[] }
   | { readonly type: 'stats'; readonly id: number; readonly bytes: number; readonly pages: number; readonly wireBytes: number; readonly columns: number }

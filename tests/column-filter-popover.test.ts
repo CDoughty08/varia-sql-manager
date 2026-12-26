@@ -29,7 +29,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function fixture(o: { owner?: HTMLElement; hold?: boolean; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void } = {}) {
+function fixture(o: { owner?: HTMLElement; hold?: boolean; fails?: Error; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void } = {}) {
   const ticks = new Array<boolean>(distinct).fill(true)
   const reads: Read[] = [], tickRequests: Tick[] = []
   let hold = o.hold ?? false
@@ -49,7 +49,7 @@ function fixture(o: { owner?: HTMLElement; hold?: boolean; anchor?: DOMRect; siz
     tick: vi.fn(() => new Promise<ResultsDistinctTickResult>((resolve, reject) => { tickRequests.push({ resolve, reject }) })),
     close: vi.fn(async () => undefined)
   }
-  const results = { columnValues: vi.fn(async () => list), applyColumnFilter: vi.fn(() => true), sortOf: () => undefined }
+  const results = { columnValues: vi.fn(async () => { if (o.fails) throw o.fails; return list }), applyColumnFilter: vi.fn(() => true), sortOf: () => undefined }
   const workbench = { results, gestures: gesturesFor('win32') } as unknown as Workbench
   const grid = document.createElement('div')
   const parent = o.owner ?? document.body
@@ -405,6 +405,81 @@ describe('column filter popover', () => {
   }
   const selectedRows = (view: ReturnType<typeof fixture>) => view.checkboxes().filter(option => option.getAttribute('aria-selected') === 'true').map(option => option.getAttribute('aria-posinset'))
   const tickCalls = (view: ReturnType<typeof fixture>) => vi.mocked(view.list.tick).mock.calls.map(call => call[0])
+
+  it('says that values load or do not match inside the list, and keeps its foot line and its unusable actions in place', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = fixture()
+      const says = () => view.dialog().querySelector('.column-filter-values [role="status"]')?.textContent
+      const foot = () => view.dialog().querySelector('.column-filter-body + .column-filter-note')?.textContent
+      expect([says(), foot()]).toEqual(['Listing values…', ''])
+      await view.settle()
+      expect([says(), foot()]).toEqual(['', '10,000 values in 10,000 rows. 10,000 ticked.'])
+      const search = view.dialog().querySelector('input[type="search"]') as HTMLInputElement
+      const answered = vi.mocked(view.list.read).getMockImplementation()!
+      vi.mocked(view.list.read).mockImplementation(async o => o.search ? { total: 0, offset: 0, values: [], checked: distinct, nullsChecked: true } : answered(o))
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zz'); search.dispatchEvent(new Event('input', { bubbles: true })) })
+      // The counts of the last search stay until this one's are read, also once the search has started.
+      view.hold(true)
+      const release = view.reads.length
+      vi.mocked(view.list.read).mockImplementationOnce(o => new Promise(resolve => { view.reads.push({ o, resolve: () => resolve({ total: 0, offset: 0, values: [], checked: distinct, nullsChecked: true }), reject: () => {} }) }))
+      expect(foot()).toBe('10,000 values in 10,000 rows. 10,000 ticked.')
+      await act(async () => { vi.advanceTimersByTime(250) })
+      expect(view.reads.length).toBe(release + 1)
+      expect(foot()).toBe('10,000 values in 10,000 rows. 10,000 ticked.')
+      await act(async () => { view.reads[release].resolve() })
+      await view.settle()
+      expect([says(), foot()]).toEqual(['No values match.', '0 of 10,000 values match. 10,000 ticked.'])
+      const matches = [...actionsOf(view).querySelectorAll('[role="option"]')].slice(0, 3)
+      expect(matches.map(option => option.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true'])
+      matches.forEach(option => click(option))
+      for (const key of ['Home', 'Enter', 'ArrowDown', 'Enter', 'ArrowDown', ' ']) act(() => { actionsOf(view).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+      // Ticks are sent in turn, after this one ends.
+      await view.settle()
+      expect(tickCalls(view)).toEqual([])
+      expect(foot()).toBe('0 of 10,000 values match. 10,000 ticked.')
+      view.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps the place of the note on the choices of Equals while a search leaves few enough to offer them all', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = fixture()
+      await view.settle()
+      const answered = vi.mocked(view.list.read).getMockImplementation()!
+      vi.mocked(view.list.read).mockImplementation(async o => o.search ? { total: 0, offset: 0, values: [], checked: distinct, nullsChecked: true } : answered(o))
+      const note = () => { const line = view.dialog().querySelector<HTMLElement>('.column-filter-choices'); return line && [line.textContent, line.style.visibility] }
+      const search = view.dialog().querySelector('input[type="search"]') as HTMLInputElement
+      const type = async (text: string) => {
+        await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, text); search.dispatchEvent(new Event('input', { bubbles: true })) })
+        await act(async () => { vi.advanceTimersByTime(250) })
+        await view.settle()
+      }
+      const condition = view.dialog().querySelector<HTMLSelectElement>('select[aria-label="Condition"]')!
+      expect(note()).toBeNull()
+      act(() => { condition.value = 'equals'; condition.dispatchEvent(new Event('change', { bubbles: true })) })
+      // Its place is held from the start, before the choices are read.
+      expect(note()?.[1]).toBe('hidden')
+      await view.settle()
+      const said = expect.stringMatching(/^Choosing among the first [\d,]+ of 10,000 values\./)
+      expect(note()).toEqual([said, ''])
+      await type('zz')
+      expect(note()).toEqual([said, 'hidden'])
+      await type('')
+      expect(note()).toEqual([said, ''])
+      view.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('says inside the list that its values could not be read', async () => {
+    const view = fixture({ fails: new Error('The result was closed.') })
+    await view.settle()
+    const alert = view.dialog().querySelector('.column-filter-values [role="alert"]')
+    expect(alert?.textContent).toBe('The result was closed.')
+    expect(view.dialog().querySelector('.column-filter-values [role="status"]')).toBeNull()
+    view.unmount()
+  })
 
   it('lists actions beside the values by context, each saying how many values it touches, and runs them', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

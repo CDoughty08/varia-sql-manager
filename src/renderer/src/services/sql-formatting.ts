@@ -1056,7 +1056,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (!opts.isAutomatic && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
       if (!opts.confirmRewrite && !this.quickInput) {
         // Fail closed when confirmation UI is unavailable.
-        const message = 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'
+        const message = 'SQL formatting canceled: Rewrite confirmation UI is unavailable.'
         followUnchangedReport()
         this.notifications?.notify({ severity: 'warning', message })
         return { status: 'cancelled', message, report: formatted.report }
@@ -1074,7 +1074,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       const { selectedHunks, otherFormattingChanges, hasAttributedRewrite } = selectRewriteConfirmationHunks(diffLines)
       const cancelRewrite = (): FormatDocumentOutcome => {
         followUnchangedReport()
-        return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
+        return { status: 'cancelled', message: 'SQL formatting canceled (source left unchanged).', report: formatted.report }
       }
       if (opts.confirmRewrite) {
         const confirmed = await opts.confirmRewrite({

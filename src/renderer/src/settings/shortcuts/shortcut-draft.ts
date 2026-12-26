@@ -2,11 +2,11 @@
 // restore, reset, import) as a new `ShortcutFile`. Nothing here saves; OK in Options does (`commitOptions`).
 import { commandDescriptor, commandIds, type Category, type CommandId } from '../../../../shared/commands/catalog'
 import { validateShortcut, type ShortcutVerdict } from '../../../../shared/commands/conflicts'
-import { effectiveRules, type EffectiveShortcuts } from '../../../../shared/commands/effective'
-import { keybindingLabel, KeySpecError, parseKeySpec, splitChord, type KeybindingLabel, type Platform, type ResolvedRule } from '../../../../shared/commands/keybindings'
-import { scopeOfWhen, shortcutScope, type ScopeId, type ScopeKind } from '../../../../shared/commands/scopes'
-import { bindingApplies, shortcutFileSchema, shortcutFileText, shortcutLimits, type ShortcutBinding, type ShortcutFile } from '../../../../shared/commands/shortcut-schema'
-import { sameChords, shortcutLock, type ShortcutLock } from '../../../../shared/commands/shortcut-rules'
+import { effectiveRules, olderDefaults, type EffectiveShortcuts } from '../../../../shared/commands/effective'
+import { defaultRules, keybindingLabel, KeySpecError, parseKeySpec, splitChord, type KeybindingLabel, type Platform, type ResolvedRule } from '../../../../shared/commands/keybindings'
+import type { ScopeId, ScopeKind } from '../../../../shared/commands/scopes'
+import { bindingApplies, removesRule, shortcutFileSchema, shortcutFileText, shortcutLimits, type ShortcutBinding, type ShortcutFile } from '../../../../shared/commands/shortcut-schema'
+import { sameChords, scopeOfRule, shortcutLock, type ShortcutLock } from '../../../../shared/commands/shortcut-rules'
 import { gestureOverrides } from '../../../../shared/commands/gesture-choices'
 import { gestureErrors, validateGestures } from '../../../../shared/commands/gesture-validate'
 
@@ -37,9 +37,12 @@ export interface CommandRow {
   readonly problem: boolean
 }
 
-/** The scope a rule works in: a bridge chord in the query editor, otherwise its `when`'s preset (or Custom). */
-export const ruleScope = (rule: ResolvedRule): ScopeKind => rule.bridge ? 'queryEditor' : scopeOfWhen(rule.whenSource).id
-export const scopeTitle = (scope: ScopeKind): string => scope === 'custom' ? 'Custom' : shortcutScope(scope).title
+export const ruleScope = (rule: ResolvedRule): ScopeKind => scopeOfRule(rule).id
+export const ruleScopeTitle = (rule: ResolvedRule): string => scopeOfRule(rule).title
+
+/** What a row's button calls its key: with the scope when the command has the key in two. */
+export const bindingName = (row: CommandRow, binding: BindingRow): string =>
+  row.bindings.some(other => other !== binding && other.label.text === binding.label.text) ? `${binding.label.text} (${binding.scopeTitle})` : binding.label.text
 
 const platforms: readonly Platform[] = ['win32', 'linux', 'darwin']
 const otherPlatforms = (platform: Platform): Platform[] => platforms.filter(other => other !== platform)
@@ -54,9 +57,16 @@ export function additionIndex(file: ShortcutFile, rule: ResolvedRule, platform: 
   const scope = ruleScope(rule)
   return file.bindings.findIndex(binding => !binding.remove && bindingApplies(binding, platform) && binding.command === rule.command && (binding.scope ?? 'global') === scope && sameChords(parses(binding.key, platform) ?? [], rule.chords))
 }
+const removes = (binding: ShortcutBinding, rule: ResolvedRule, platform: Platform): boolean =>
+  !!binding.remove && binding.command === rule.command && bindingApplies(binding, platform) && removesRule(binding, parses(binding.key, platform) ?? [], rule)
 /** The draft entry that removed a default rule. */
 export function removalIndex(file: ShortcutFile, rule: ResolvedRule, platform: Platform): number {
-  return file.bindings.findIndex(binding => binding.remove && bindingApplies(binding, platform) && binding.command === rule.command && sameChords(parses(binding.key, platform) ?? [], rule.chords))
+  return file.bindings.findIndex(binding => removes(binding, rule, platform))
+}
+/** The scope a removal of `rule` has to name: only when the command has the same key in another scope, which keeps it. */
+function removalScope(rule: ResolvedRule, platform: Platform): { readonly scope?: ScopeKind } {
+  const scope = ruleScope(rule)
+  return defaultRules(platform).some(other => other.command === rule.command && sameChords(other.chords, rule.chords) && ruleScope(other) !== scope) ? { scope } : {}
 }
 
 /**
@@ -69,7 +79,7 @@ export function commandRows(file: ShortcutFile, platform: Platform, effective: E
   const byCommand = new Map<CommandId, BindingRow[]>()
   const push = (rule: ResolvedRule, source: BindingSource, entry?: number) => {
     const scope = ruleScope(rule)
-    const row: BindingRow = { rule, label: keybindingLabel(rule.chords, platform), scope, scopeTitle: scopeTitle(scope), source, ...entry !== undefined && entry >= 0 ? { entry } : {} }
+    const row: BindingRow = { rule, label: keybindingLabel(rule.chords, platform), scope, scopeTitle: ruleScopeTitle(rule), source, ...entry !== undefined && entry >= 0 ? { entry } : {} }
     const list = byCommand.get(rule.command)
     if (list) list.push(row); else byCommand.set(rule.command, [row])
   }
@@ -123,20 +133,35 @@ export function removeRule(file: ShortcutFile, rule: ResolvedRule, platform: Pla
   const added = additionIndex(file, rule, platform)
   if (added >= 0 && isUserRule(effectiveRules(platform, file), rule)) return without(file, [added])
   if (removalIndex(file, rule, platform) >= 0) return file
-  return withBindings(file, [...file.bindings, { command: rule.command, ...storedKey(rule.chords, platform), remove: true }])
+  return withBindings(file, [...file.bindings, { command: rule.command, ...storedKey(rule.chords, platform), ...removalScope(rule, platform), remove: true }])
 }
-/** A removed default back: its removal entry is dropped. */
+/** `file` with `command`'s defaults in force: one that gives way to a shortcut of the user's (`olderDefaults`) comes back with the older command's. */
+function withOlder(file: ShortcutFile, command: CommandId, platform: Platform): ShortcutFile {
+  const older = olderDefaults[command]
+  if (!older) return file
+  const { rules, removed } = effectiveRules(platform, file)
+  const same = (a: ResolvedRule, b: ResolvedRule) => a.command === b.command && sameChords(a.chords, b.chords)
+  const waiting = defaultRules(platform).filter(rule => rule.command === command && ![...rules, ...removed].some(other => same(other, rule)))
+  return waiting.reduce((next, rule) => withBindings(next, next.bindings.filter(binding => !removes(binding, { ...rule, command: older }, platform))), file)
+}
+/** A removed default back: its removal entries are dropped. One that took the key in every scope stays for the other scopes. */
 export function restoreRule(file: ShortcutFile, rule: ResolvedRule, platform: Platform): ShortcutFile {
-  const index = removalIndex(file, rule, platform)
-  return index < 0 ? file : without(file, [index])
+  if (removalIndex(file, rule, platform) < 0) return file
+  const scope = ruleScope(rule)
+  const others = new Set(effectiveRules(platform, file).removed.filter(other => other.command === rule.command && sameChords(other.chords, rule.chords) && ruleScope(other) !== scope).map(ruleScope))
+  return withOlder(withBindings(file, file.bindings.flatMap((binding): ShortcutBinding[] => {
+    if (!removes(binding, rule, platform)) return [binding]
+    const { remove: _remove, ...entry } = binding
+    return binding.scope === undefined ? [...others].map(other => ({ ...entry, scope: other, remove: true })) : []
+  })), rule.command, platform)
 }
-/** A row's Reset: the user's entry behind it is dropped. */
-export function resetRow(file: ShortcutFile, row: BindingRow): ShortcutFile {
-  return row.entry === undefined ? file : without(file, [row.entry])
+/** A row's Reset: the user's addition behind it is dropped, or the default it removed comes back. */
+export function resetRow(file: ShortcutFile, row: BindingRow, platform: Platform): ShortcutFile {
+  return row.entry === undefined ? file : row.source === 'removed' ? restoreRule(file, row.rule, platform) : without(file, [row.entry])
 }
 /** Reset command: every entry of `command` that applies on `platform` is dropped. */
 export function resetCommand(file: ShortcutFile, command: CommandId, platform: Platform): ShortcutFile {
-  return withBindings(file, file.bindings.filter(binding => binding.command !== command || !bindingApplies(binding, platform)))
+  return withOlder(withBindings(file, file.bindings.filter(binding => binding.command !== command || !bindingApplies(binding, platform))), command, platform)
 }
 /** What Reset All would drop on `platform`, and what it keeps for other platforms. */
 export function resetAllCounts(file: ShortcutFile, platform: Platform): { readonly here: number; readonly elsewhere: number; readonly gestures: number } {
@@ -311,7 +336,7 @@ export function importSummary(draft: ShortcutFile, incoming: ShortcutFile, platf
     const chords = parses(binding.key, platform)
     if (!chords) continue
     if (binding.remove) {
-      const known = [...effective.rules, ...effective.removed].some(rule => rule.command === binding.command && sameChords(rule.chords, chords))
+      const known = [...effective.rules, ...effective.removed, ...defaultRules(platform)].some(rule => removesRule(binding, chords, rule))
       if (shortcutLock(binding.command, platform) || !known) ignored++
       continue
     }
@@ -356,7 +381,7 @@ export function mergeImport(draft: ShortcutFile, incoming: ShortcutFile, platfor
       const own = isUserRule(effective, rule) ? additionIndex(draft, rule, platform) : -1
       if (own >= 0) { drop.add(own); continue }
       const stored = storedKey(rule.chords, platform)
-      const removal: ShortcutBinding = { command: rule.command, ...stored, ...binding.platform && !stored.platform ? { platform: binding.platform } : {}, remove: true }
+      const removal: ShortcutBinding = { command: rule.command, ...stored, ...binding.platform && !stored.platform ? { platform: binding.platform } : {}, ...removalScope(rule, platform), remove: true }
       if (removalIndex(draft, rule, platform) < 0 && !have.has(entryKey(removal))) { have.add(entryKey(removal)); removals.push(removal) }
     }
   }

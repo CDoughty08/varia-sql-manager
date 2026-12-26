@@ -9,6 +9,7 @@ import type {
   SsisSaveConnectionManagerInput
 } from '../../../../shared/ssis-studio/connections'
 import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import type { SsisScopeItem } from '../../../../shared/ssis-studio/expression-scope'
 import type {
   SsisPackagePropertiesSnapshot,
   SsisProjectPropertiesDto,
@@ -22,6 +23,7 @@ import type {
 import { SnapshotStore } from '../../core/store'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { SsisSaveDeclinedError } from '../services/changed-files'
 
 /** One entry in the pane's Object Picker. */
 export interface SsisPropertyObjectOption {
@@ -52,6 +54,8 @@ export interface SsisLivePropertySource {
   /** Display name for the target's header and picker (`LoadSales`, `Execute SQL Task`, `Package · OnError`). */
   labelOf(target: SsisPropertyTarget): string
   apply(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): boolean
+  /** Why `apply` would not take this value, in words for the user; null when it would. */
+  valueProblem?(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): string | null
   applyExpression(target: SsisPropertyTarget, expressionName: string, expression: string | undefined): boolean
   /** Whether `target` takes custom XML attributes (package, executable, event handler). */
   supportsCustomAttributes(target: SsisPropertyTarget): boolean
@@ -64,8 +68,10 @@ export interface SsisLivePropertySource {
   save(): Promise<boolean>
   /** Opens the rich editor (double-click equivalent) for the target, when one exists. */
   editRich?(target: SsisPropertyTarget): void
-  /** Optional project id used for `fx` Expression Editor variable scope. */
+  /** The RefId of the package item whose variables an expression on `target` can use; absent for the package itself. */
   readonly expressionScopeId?: (target: SsisPropertyTarget) => string | undefined
+  /** The package items around a RefId as they are now, saved or not. */
+  readonly scopeItems?: (refId: string | undefined) => readonly SsisScopeItem[]
 }
 
 export type SsisPropertySelectOrigin = 'selection' | 'explicit'
@@ -540,12 +546,14 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       try {
         const saved = await this.host.savePackageProperties({
           packageId: target.packageId,
-          packageProperties: pkgDraft.value.properties
+          packageProperties: pkgDraft.value.properties,
+          ...(pkgDraft.value.fileSha256 ? { baseSha256: pkgDraft.value.fileSha256 } : {})
         })
         if (this.disposed) return true
         const nextSnap: SsisPackagePropertiesSnapshot = {
           ...pkgDraft.value,
-          properties: saved.properties
+          properties: saved.properties,
+          ...(saved.fileSha256 ? { fileSha256: saved.fileSha256 } : {})
         }
         this.setDraft<SsisPackagePropertiesSnapshot>({
           targetKey,
@@ -564,6 +572,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
         return true
       } catch (err) {
         if (this.disposed) return false
+        if (err instanceof SsisSaveDeclinedError) return this.keepDraftUnsaved(targetKey)
         const msg = err instanceof Error ? err.message : 'Could not save package properties.'
         const latest = this.draft<SsisPackagePropertiesSnapshot>(targetKey) ?? pkgDraft
         this.setDraft<SsisPackagePropertiesSnapshot>({ ...latest, saving: false, error: msg })
@@ -592,7 +601,8 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
           retainSameConnection: conn.retainSameConnection,
           connectionString: conn.sanitizedConnectionString,
           secretSlotOwnerId: conn.secretSlotOwnerId,
-          propertyExpressions: conn.propertyExpressions
+          propertyExpressions: conn.propertyExpressions,
+          ...(conn.fileSha256 ? { baseSha256: conn.fileSha256 } : {})
         }, pendingPwd)
         this.pendingConnPasswords.delete(targetKey)
         if (this.disposed) return true
@@ -613,6 +623,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
         return true
       } catch (err) {
         if (this.disposed) return false
+        if (err instanceof SsisSaveDeclinedError) return this.keepDraftUnsaved(targetKey)
         const msg = err instanceof Error ? err.message : 'Could not save connection manager.'
         const latest = this.draft<SsisConnectionManagerView>(targetKey) ?? connDraft
         this.setDraft<SsisConnectionManagerView>({ ...latest, saving: false, error: msg })
@@ -622,6 +633,13 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     }
 
     return true
+  }
+
+  /** After a declined save: the draft stays as it was, unless the user chose Reload, which dropped it. */
+  private keepDraftUnsaved(targetKey: string): false {
+    const draft = this.drafts.get(targetKey)
+    if (draft) this.setDraft({ ...draft, saving: false })
+    return false
   }
 
   /**
@@ -715,6 +733,8 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
         id: docId,
         name: draft.label,
         ...(projectId ? { projectId } : {}),
+        // The target may name the connection by Solution Explorer's id for it; the value holds the listed one.
+        ...(draft.target.kind === 'connection' ? { connection: connectionOf(draft.value as SsisConnectionManagerView) } : {}),
         revision: rev
       }, () => this.saveDraft(key))
       this.dirtyDisposers.set(key, { revision: rev, dispose: () => disp.dispose() })
@@ -741,6 +761,10 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     const snap = this.getSnapshot()
     this.publish({ ...snap, draftsRev: snap.draftsRev + 1 })
   }
+}
+
+function connectionOf({ id, packageId }: SsisConnectionManagerView): NonNullable<SsisDirtyDocument['connection']> {
+  return { id, ...(packageId ? { packageId } : {}) }
 }
 
 function splitTargetKey(key: string): readonly [string, string] {

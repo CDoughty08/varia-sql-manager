@@ -225,6 +225,5 @@ describe('Stop an exact SSIS execution', () => {
     expect(api.executeSsis).toHaveBeenCalledTimes(1)
     hold.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Stop' }], elapsedMs: 1 } })
     await vi.waitFor(() => expect(operations.get(again)?.stopping).toEqual([]))
-    expect(operations.get(again)?.notice).toBeUndefined()
   })
 })

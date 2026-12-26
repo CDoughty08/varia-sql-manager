@@ -10,7 +10,7 @@ import { formatCount } from '../results/status'
 import type { GridViewState } from '../results/ResultsService'
 import type { Crumb, Fact, FrameSection } from '../kit/DocumentFrame'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
-import { LocalGrid } from '../grid/LocalGrid'
+import { GrownGrid } from '../grid/LocalGrid'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from './SsisEnvironmentEditor'
 import type { SsisPropertiesModel, SsisPropertiesState } from './SsisPropertiesService'
 import SsisReferences from './SsisReferences'
@@ -89,12 +89,15 @@ export function truncatedNote(state: SsisPropertiesState): string | undefined {
   return `This ${noun} has more ${model.view === 'package' ? 'parameters' : 'variables'} than one read returns: the list shows its first ${first}.`
 }
 
-const monoGeneral = new Set(['Name', 'Identifier', 'Folder', 'Project', 'Version LSN', 'Version', 'Created by', 'Deployed by'])
+/** The facts that are names, in the code font; numbers and words keep the page's own. */
+const monoGeneral = new Set(['Name', 'Folder', 'Project', 'Created by', 'Deployed by',
+  // An execution's Details.
+  'Package', 'Environment', 'Executed as', 'Caller', 'Stopped by', 'Server', 'Machine'])
 
 type Row = readonly [label: string, value: string]
-/** The General section: label and value pairs as click-to-copy FactGrid rows (facts as text, not input boxes). */
-function General({ rows }: { readonly rows: readonly Row[] }) {
-  const facts: FactItem[] = rows.map(([label, value]) => {
+/** Label and value pairs as click-to-copy FactGrid rows (facts as text, not input boxes); an empty value says None. */
+export function factItems(rows: readonly Row[]): FactItem[] {
+  return rows.map(([label, value]) => {
     if (value === '') {
       return {
         id: label,
@@ -115,7 +118,10 @@ function General({ rows }: { readonly rows: readonly Row[] }) {
       ...(monoGeneral.has(label) ? { mono: true } : {})
     }
   })
-  return <FactGrid facts={facts} />
+}
+/** The General section. */
+function General({ rows }: { readonly rows: readonly Row[] }) {
+  return <FactGrid facts={factItems(rows)} />
 }
 
 /** A list's column: its title and a row's value as the page shows it (a sensitive value already masked). */
@@ -144,7 +150,7 @@ export interface SsisListProps {
  */
 export function SsisList({ label, table, empty, suggestedName, state }: SsisListProps) {
   return <div className="ssis-properties-grid">
-    <LocalGrid table={table} label={label} preset="page" fit maxRows={Infinity} empty={empty} suggestedName={suggestedName} state={state} />
+    <GrownGrid table={table} label={label} preset="page" fit maxRows={Infinity} empty={empty} suggestedName={suggestedName} state={state} />
   </div>
 }
 

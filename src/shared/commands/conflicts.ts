@@ -4,7 +4,7 @@ import { intrinsicChords } from './intrinsic'
 import { altGrReason, defaultRules, formatLabel, KeySpecError, parseKeySpec, reservedReason, reservedWhere, splitChord, toAccelerator, workbenchRules, type Platform, type ResolvedRule } from './keybindings'
 import { osKeyVerdict } from './os-keys'
 import { isScopeId, scopeOfWhen, shortcutScope, shortcutScopes, type ScopeId } from './scopes'
-import { resolveShortcut, ruleLock, sameChords, shortcutLock, typesText } from './shortcut-rules'
+import { resolveShortcut, ruleLock, sameChords, scopeOfRule, shortcutLock, typesText } from './shortcut-rules'
 import { menuMayShowChords } from './menus'
 import { compileWhen, evaluateWhen, referencedKeys } from './when'
 
@@ -62,7 +62,7 @@ export const focusSamples: readonly { readonly name: string; readonly keys: Part
 ]
 
 export interface Conflict {
-  /** `shadow`: a narrower preset scope's rule and a Global one share a key; the narrower wins (`workbenchRules` lists it first). */
+  /** `shadow`: rules in scopes of different rank share a key; the higher rank wins (`shadowing`). */
   readonly kind: 'overlap' | 'shadow' | 'reserved' | 'typing' | 'modal'
   readonly chord: string
   readonly commands: readonly CommandId[]
@@ -128,23 +128,23 @@ function findContext(rules: readonly ResolvedRule[], platform: Platform, holds: 
 }
 const active = (rule: ResolvedRule, context: Context) => (!context[inModal] || rule.modal === true) && commandAllowsWorkspace(rule.command, context.activeWorkspace) && (!rule.when || evaluateWhen(rule.when, context))
 /**
- * Whether two overlapping rules are a shadow rather than a conflict: both workbench rules, one Global (with or without
- * the typing guard) and the other in a narrower preset scope, which wins (`workbenchRules` lists it first). Returns the
- * narrower rule.
+ * Whether two overlapping rules are a shadow rather than a conflict: both workbench rules, in scopes of different rank: a
+ * Global one (with or without the typing guard) and one in a narrower preset scope, or either of them and the query output's
+ * own key. The higher rank wins (`workbenchRules` lists it first). Returns the winner.
  */
 function shadowing(a: ResolvedRule, b: ResolvedRule): ResolvedRule | undefined {
   if (a.native || b.native) return undefined
-  const scopeA = scopeOfWhen(a.whenSource).id, scopeB = scopeOfWhen(b.whenSource).id
-  if (scopeA === 'custom' || scopeB === 'custom' || (scopeA === 'global') === (scopeB === 'global')) return undefined
-  return scopeA === 'global' ? b : a
+  const scopeA = scopeOfWhen(a.whenSource), scopeB = scopeOfWhen(b.whenSource)
+  if (scopeA.id === 'custom' || scopeB.id === 'custom' || scopeA.rank === scopeB.rank) return undefined
+  return scopeA.rank > scopeB.rank ? a : b
 }
 
 /**
  * Problems with workbench keybindings on `platform`: two commands that can both match one key press, reserved chords (clipboard and editor keys only where text or the editor can have focus),
  * typing keys that are not limited to `!textInputFocus`, and keys on commands that also run while a modal is open
  * unless the key is marked `modal` (a dialog's own keys must win otherwise), or a `modal` key on a command that does
- * not. A preset scope's rule that overlaps a Global one is a `shadow`, which the narrower wins. Native rules belong to
- * Monaco and are not checked.
+ * not. An overlap of rules in scopes of different rank is a `shadow` (`shadowing`). Native rules belong to Monaco and are
+ * not checked.
  */
 const defaultConflictsByPlatform = new Map<Platform, readonly Conflict[]>()
 
@@ -184,7 +184,7 @@ export function findConflicts(rules: readonly ResolvedRule[], platform: Platform
 }
 
 /**
- * Whether a `findConflicts` result makes a rule set wrong. Shadows are how a narrower scope overrides a Global shortcut,
+ * Whether a `findConflicts` result makes a rule set wrong. Shadows are how one scope overrides another (`shadowing`),
  * and Linux reports AltGr as its own key, so a user's Ctrl+Alt+letter there (which `validateShortcut` only warns about)
  * is allowed; the catalogue itself still keeps those keys free.
  */
@@ -200,7 +200,7 @@ export interface ShortcutShadow { readonly rule: ResolvedRule; readonly override
 /**
  * What assigning a shortcut would do. `refused`: Assign is disabled, for `reason`. `conflict`: the key already runs
  * `conflicts` where the candidate would; the user may reassign it (staging their removal), use one of `narrowerScopes`,
- * or cancel. `shadow`: allowed; a narrower scope and a Global shortcut share the key and the narrower wins there.
+ * or cancel. `shadow`: allowed; the key is shared with a scope of another rank, and the higher rank wins there.
  * `warning`: allowed, with `warnings`. Shadows and warnings are also listed under a worse verdict.
  */
 export interface ShortcutVerdict {
@@ -221,12 +221,11 @@ export interface ShortcutDraft { readonly command: string; readonly key: string;
 // Keys that work a dialog, a list or a text box; a Global shortcut must not take them without Ctrl, Alt or ⌘.
 const navigationKeys = new Set(['enter', 'tab', 'escape', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown', 'insert', 'delete', 'contextmenu', 'pause'])
 const title = (command: CommandId) => commandDescriptor(command).title
-const ruleScopeTitle = (rule: ResolvedRule) => rule.bridge ? shortcutScope('queryEditor').title : scopeOfWhen(rule.whenSource).title
+const ruleScopeTitle = (rule: ResolvedRule) => scopeOfRule(rule).title
 
 /**
  * Whether `candidate` may join `draft` (the effective rules being edited) on `platform`; runs live in the capture box
- * and again in main on save. Never throws. Effective rules keep zero overlap, except a preset scope shadowing a Global
- * shortcut.
+ * and again in main on save. Never throws. Effective rules keep zero overlap, except the shadows `shadowing` allows.
  */
 export function validateShortcut(draft: readonly ResolvedRule[], candidate: ShortcutDraft, platform: Platform, options: { readonly narrowerScopes?: boolean } = {}): ShortcutVerdict {
   return validate(draft, candidate, platform, options.narrowerScopes ?? true)
@@ -257,8 +256,7 @@ function validate(draft: readonly ResolvedRule[], candidate: ShortcutDraft, plat
   if (descriptor.role && (!toAccelerator(chords, platform) || !menuMayShowChords(chords, platform))) return refuse('role', `The menu cannot register ${label} for ${descriptor.title}.`)
 
   // A command's own default key, in its own scope, is never refused: restoring it is always allowed.
-  const ruleScope = (rule: ResolvedRule) => rule.bridge ? 'queryEditor' : scopeOfWhen(rule.whenSource).id
-  const isDefault = defaultRules(platform).some(rule => rule.command === command && sameChords(rule.chords, chords) && ruleScope(rule) === scope)
+  const isDefault = defaultRules(platform).some(rule => rule.command === command && sameChords(rule.chords, chords) && scopeOfRule(rule).id === scope)
   if (chords.length === 1 && !isDefault) {
     const chord = chords[0], { modifiers, key: name } = splitChord(chord)
     const os = osKeyVerdict(chord, platform)
@@ -321,7 +319,7 @@ function validate(draft: readonly ResolvedRule[], candidate: ShortcutDraft, plat
   const done = { ...base, conflicts, narrowerScopes: [] }
   if (shadows.length) {
     const [shadow] = shadows
-    return { ...done, verdict: 'shadow', message: shadow.overrides ? `In the ${scopeTitle} this overrides ${title(shadow.rule.command)} (Global).` : `${title(shadow.rule.command)} overrides this in the ${ruleScopeTitle(shadow.rule)}.` }
+    return { ...done, verdict: 'shadow', message: shadow.overrides ? `${scope === 'global' ? 'This' : `In the ${scopeTitle} this`} overrides ${title(shadow.rule.command)} (${ruleScopeTitle(shadow.rule)}).` : `${title(shadow.rule.command)} overrides this in the ${ruleScopeTitle(shadow.rule)}.` }
   }
   if (warnings.length) return { ...done, verdict: 'warning', message: warnings[0] }
   return { ...done, verdict: 'ok', message: scope === 'global' ? `${label} is not used.` : `${label} is not used in the ${scopeTitle}.` }

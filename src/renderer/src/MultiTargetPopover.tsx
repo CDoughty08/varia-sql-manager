@@ -10,10 +10,13 @@ import { requestFrame, watchModals, windows } from './core/windows'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import EnvironmentTag from './EnvironmentTag'
 import Icon from './Icon'
+import SearchField from './kit/SearchField'
 import { isBigQueryConnection, isLiveConnection } from './services/connection-availability'
 import type { LiveConnection } from './services/connections'
 import type { DatabaseLists } from './services/database-list'
 import { trapFocus } from './trap-focus'
+import { useUnsentRunWaiting } from './query-prompts'
+import { checkingRun } from './results/query-status'
 
 // Chromium handles Escape through close requests, independently of the menu's visual layer.
 declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | undefined
@@ -308,6 +311,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
   const tab = docSnapshot.documents.find(doc => doc.id === tabId)
   const busy = docSnapshot.busy
   const running = !!queryState[tabId]?.running
+  const waiting = useUnsentRunWaiting(tabId)
   const locked = running || busy
 
   const popoverId = useId()
@@ -746,7 +750,6 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
       {sectionRows.length === 0
         ? <div className="multi-target-empty">{`No connected ${isBigQuery ? 'BigQuery projects' : 'SQL Servers'} match.`}</div>
         : sectionRows.map(row => {
-          const swatch = theme.accent(row.color)
           const choices = databaseChoicesFor(row)
           const isLoading = !!(row.connection && loadingIds.has(row.connection.id))
           const checkDisabled = locked || (!row.enabled && !row.detached && !row.target?.enabled && atLimit)
@@ -764,7 +767,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
               aria-label={row.detached ? `Re-attach ${row.name}` : `${row.enabled ? 'Disable' : 'Enable'} ${row.name}`}
               onChange={event => toggleRow(row, event.target.checked)}
             />
-            {swatch && <span className="multi-target-swatch" style={{ background: swatch }} aria-hidden="true" />}
+            <span className="multi-target-swatch" style={{ background: theme.accent(row.color) ?? 'var(--varia-connection-default)' }} aria-hidden="true" />
             <span className="multi-target-name" title={row.host && row.host !== row.name ? `${row.name} (${row.host})` : row.name}>{row.name}</span>
             {row.environment && <EnvironmentTag environment={row.environment} place="list" />}
             {row.live
@@ -821,7 +824,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
   const allBqRows = rows.filter(row => row.provider === 'bigquery')
   const sqlRows = filteredRows.filter(row => row.provider === 'sqlserver')
   const bqRows = filteredRows.filter(row => row.provider === 'bigquery')
-  const visibleSwatches = summary.colors.map(color => theme.accent(color)).filter((color): color is string => !!color).slice(0, 5)
+  const visibleSwatches = summary.colors.slice(0, 5).map(color => theme.accent(color) ?? 'var(--varia-connection-default)')
   const host = open ? trigger.current?.ownerDocument.body : undefined
 
   return <>
@@ -871,19 +874,10 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
           </button>
         </div>
         {showFilter && <div className="multi-target-filter">
-          <Icon name="search" className="multi-target-filter-icon" />
-          <input
-            ref={filterInput}
-            type="text"
-            className="ui-field multi-target-filter-input"
-            aria-label="Filter target servers"
-            placeholder="Filter servers…"
-            value={filter}
-            onChange={event => setFilter(event.target.value)}
-          />
+          <SearchField inputRef={filterInput} label="Filter target servers" placeholder="Filter servers…" value={filter} onChange={setFilter} />
         </div>}
         <div className="multi-target-popover-body">
-          {locked && <div className="multi-target-notice" role="status">Targets are locked while this query is executing.</div>}
+          {locked && <div className="multi-target-notice" role="status">{waiting === checkingRun ? 'Targets are locked while this query is being checked.' : waiting ? 'Targets are locked until you answer the prompt.' : 'Targets are locked while this query is executing.'}</div>}
           {isCross ? <>
             {renderSection('sqlserver', 'SQL Server (Transact-SQL)', sqlRows, allSqlRows)}
             {renderSection('bigquery', 'BigQuery (GoogleSQL)', bqRows, allBqRows)}

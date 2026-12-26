@@ -28,11 +28,13 @@
 //                       deployment elsewhere
 //   crash-next          the next query.execute crashes the backend (GOAWAY BACKEND_CRASH, exit 70); the file is removed
 //   fail-commit         query.session.close with transaction commit fails as SQL Server's would, and the session stays
+//   report-transactions a plain script's summary says whether its session has a transaction open, as SqlService's does
 //   wide-session-ids    session IDs start at 10000, exercising five-digit SQL session badges
 //   ssis/missing        ssis.describe answers NOT_FOUND, as for an object deleted elsewhere
 //   ssis/fail           ssis.describe answers a retryable TIMEOUT
 //   ssis/many           ssis.describe gives the project as many packages, parameters and references as one read returns, and the
 //                       packages view its 5,000-package cap as a truncated list
+//   ssis/required       ssis.describe gives an executed package two required parameters without a value
 //   silent-<generation> that generation stops answering PING, as a hung backend would
 //   ignore-eof          stdin EOF does not end the process, as with a backend too wedged to read it; only a kill does
 //   ignore-eof-<generation>  the same for that generation only
@@ -142,7 +144,7 @@ function handle(frame) {
     cancels.push({ id: frame.id, reason: frame.arg })
     cancelled.add(frame.id)
     if (lives.has(frame.id)) { endLive(lives.get(frame.id), frame.arg === 4 ? 'shutdown' : 'cancelled'); return }
-    if ((mode === 'echo' || mode === 'workbench') && streams.has(frame.id)) { streams.delete(frame.id); fail(frame.id, 'CANCELLED', 'The operation was cancelled.') }
+    if ((mode === 'echo' || mode === 'workbench') && streams.has(frame.id)) { streams.delete(frame.id); fail(frame.id, 'CANCELLED', 'The operation was canceled.') }
     return
   }
   if (frame.kind === FrameKind.CREDIT) { (lives.get(frame.id) ?? streams.get(frame.id))?.grant(frame.arg); return }
@@ -338,7 +340,9 @@ function runInSession({ sessionId, connectionId, sql }) {
   }
 }
 /** The session's SPID and login, which SqlService adds to every summary while the session is open. */
-const probe = sessionId => { const session = sessions.get(sessionId); return session ? { spid: session.spid, login: 'fake' } : {} }
+const probe = sessionId => { const session = sessions.get(sessionId); return session ? { spid: session.spid, login: workbenchConnections.get(session.connectionId)?.login ?? 'fake' } : {} }
+/** What the backend's transaction probe adds to a summary. */
+const transactionsOf = sessionId => { const { transactions } = sessions.get(sessionId); return transactions ? { tranCount: transactions, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() } : { tranCount: 0, tranState: 'none', xactState: 'none' } }
 const workbenchDatabases = [
   { name: 'master', isSystem: true, isSnapshot: false }, { name: 'model', isSystem: true, isSnapshot: false }, { name: 'msdb', isSystem: true, isSnapshot: false },
   { name: 'tempdb', isSystem: true, isSnapshot: false }, { name: 'AppData', isSystem: false, isSnapshot: false }, { name: 'AppData_Snapshot', isSystem: false, isSnapshot: true }
@@ -1382,7 +1386,7 @@ async function exportResults(id, { resultId, path, format, headers, nullText, te
     await rename(temporary, path)
     respond(id, { rows: writer.rows, bytes: writer.bytes, truncatedCells: writer.truncatedCells, partial: false, capped: writer.capped })
   } catch {
-    fail(id, cancelled.has(id) ? 'CANCELLED' : 'EXPORT_FAILED', cancelled.has(id) ? 'The operation was cancelled.' : 'IO')
+    fail(id, cancelled.has(id) ? 'CANCELLED' : 'EXPORT_FAILED', cancelled.has(id) ? 'The operation was canceled.' : 'IO')
   } finally {
     await file.close().catch(() => {})
     await rm(temporary, { force: true }).catch(() => {})
@@ -1432,7 +1436,7 @@ async function runDirective(id, params, directive) {
       const rows = discarded.reduce((sum, set) => sum + set.rows, 0)
       messages.push(info(`Discard results after execution is on: ${discarded.length} result ${discarded.length === 1 ? 'set' : 'sets'} (${rows} ${rows === 1 ? 'row' : 'rows'}) ${discarded.length === 1 ? 'was' : 'were'} read and not kept.`))
     }
-    if (status === 'cancelled') messages.push({ text: 'The script was cancelled. Remaining batches were not executed.', kind: 'error' })
+    if (status === 'cancelled') messages.push({ text: 'The script was canceled. Remaining batches were not executed.', kind: 'error' })
     for (let at = 0; at < messages.length; at += limits.messages.eventCount) {
       write(FrameKind.EVENT, id, 0, { type: 'messages', messages: messages.slice(at, at + limits.messages.eventCount) })
     }
@@ -1443,7 +1447,7 @@ async function runDirective(id, params, directive) {
     respond(id, {
       resultSets: results.map(describe), discardedResultSets: discarded.length, messages, recordsAffected: -1, elapsedMs: 1, status: failed ? 'completedWithErrors' : status,
       ...failed ? { error: { code: 'SQL_ERROR', message: messages.find(message => message.kind === 'error').text, batchNumber: 1, iteration: 1 } } : {},
-      ...status === 'cancelled' ? { error: { code: 'CANCELLED', message: 'The script was cancelled. Remaining batches were not executed.', batchNumber: 1, iteration: 1 } } : {},
+      ...status === 'cancelled' ? { error: { code: 'CANCELLED', message: 'The script was canceled. Remaining batches were not executed.', batchNumber: 1, iteration: 1 } } : {},
       completedBatches: status === 'completed' ? 1 : 0, totalBatches: 1, database: params.database, messagesTruncated: false,
       budget: summaryBudget(), completedAt: new Date().toISOString().replace('Z', '0000+00:00'), ...probe(params.sessionId)
     })
@@ -2182,6 +2186,7 @@ function ssisExecute(params) {
     ssisReferences.splice(at, 1)
     return { steps: [{ status: 'done', title: 'Remove the environment reference' }], elapsedMs: 1 }
   }
+  if (action.verb === 'createEnvironmentVariable') return { steps: [{ status: 'done', title: 'Create the variable' }], elapsedMs: 1 }
   const operationId = params.action.operationId, subject = `Operation ${operationId}`
   const error = (code, message) => ({ steps: [], elapsedMs: 1, error: { code, message, retryable: false } })
   const catalog = ssisCatalogOf(params.connectionId)
@@ -2235,6 +2240,10 @@ const agentJobs = [
   { id: 'a1b2c3d4-0000-4000-8000-000000000002', name: 'Backup', enabled: true, created: '2026-01-03T03:04:05', outcome: 1, lastRun: '2026-11-15 01:00:00', steps: 2, category: 'Database Maintenance' },
   { id: 'a1b2c3d4-0000-4000-8000-000000000003', name: 'Purge', enabled: false, created: '2026-01-04T03:04:05', outcome: 1, lastRun: '2026-11-01 06:00:00', steps: 1, category: '[Uncategorized (Local)]' }
 ]
+/** With the control file agent-many-jobs, the job monitors list 60 more idle jobs after these, more than fit, the first with a name longer than any before it. */
+const agentMoreJobs = Array.from({ length: 60 }, (_, at) => ({ id: `a1b2c3d4-0000-4000-8000-0000000001${String(at + 1).padStart(2, '0')}`, name: `Archive ${String(at + 1).padStart(2, '0')}${at ? '' : ' of the historical sales partitions'}`,
+  enabled: true, created: '2026-01-05T03:04:05', outcome: 1, lastRun: '2026-11-15 03:00:00', steps: 1, category: 'ETL' }))
+const agentListedJobs = () => [...agentJobs, ...controlDirectory && existsSync(join(controlDirectory, 'agent-many-jobs')) ? agentMoreJobs : []]
 const agentRuns = new Map()
 const agentOutcomes = { 0: 'Failed', 1: 'Succeeded', 3: 'Canceled' }
 const agentStamp = text => Number(text.replace(/\D/g, ''))
@@ -2280,7 +2289,7 @@ function agentJobsSample(live, probe) {
   const row = job => [job.name, job.enabled ? 'Yes' : 'No', agentRunning(job) ? 'Executing' : 'Idle', agentRunning(job) ? `1 (Step 1) of ${job.steps}` : null, agentOutcomes[job.outcome] ?? 'Unknown',
     job.lastRun, agentRunning(job) ? '00:00:05' : null, job.enabled ? '2026-11-16 02:30:00' : null, job.category, 'Yes', job.enabled ? 'Yes' : 'No', agentJobDoc(job).owner, job.id.toUpperCase(), job.created, tone(job)]
   const kept = { running: agentRunning, failed: job => job.outcome === 0, disabled: job => !job.enabled }[probe.view] ?? (() => true)
-  const jobs = storeResult({ columns: agentTextColumns(0), rows: agentJobs.filter(kept).map(row) }, 0)
+  const jobs = storeResult({ columns: agentTextColumns(0), rows: agentListedJobs().filter(kept).map(row) }, 0)
   const expanded = agentJobs.find(job => job.id === live.args.expand?.toLowerCase())
   const outcome = expanded && (agentOutcomes[expanded.outcome] ?? 'Unknown'), runTone = expanded?.outcome === 0 ? 'error' : null
   const inspect = (expanded === agentJobs[1] && comparingBackup()) || (expanded === agentJobs[0] && expanded.outcome === 0)
@@ -2294,7 +2303,7 @@ function agentJobsSample(live, probe) {
   for (const resultId of retired) stored.delete(resultId)
   const n = probe.samples
   // Where the rows the grid follows (by Job ID) are in this revision, so its selection stays on the same jobs.
-  const shown = agentJobs.filter(kept), track = probe.tracks.get(0)
+  const shown = agentListedJobs().filter(kept), track = probe.tracks.get(0)
   const tracked = track && { seq: track.seq, rows: track.keys.map(key => shown.findIndex(job => job.id.toUpperCase() === key.toUpperCase())) }
   // The jobs table's facets (status, last outcome, category), sent when their values change, as LiveTables.cs sends them.
   const facets = [['status', 2], ['lastOutcome', 4], ['category', 8]].map(([column, at]) => {
@@ -2838,7 +2847,7 @@ function agentJobVerb(params) {
   return { steps: [{ status: 'done', title: { startJob: 'Start the job', stopJob: 'Stop the job', enable: 'Enable the job', disable: 'Disable the job', changeJobOwner: "Change the job's owner", changeJobCategory: "Change the job's category" }[params.action] ?? 'Done' }], messages: [], elapsedMs: 1 }
 }
 
-// The SSIS Catalog's objects in the explorer fixture, as ssis.describe reads them: the folder Finance, its project Loads (the
+// The SSIS Catalog's objects in the explorer fixture, as ssis.describe reads them: the catalog, the folder Finance, its project Loads (the
 // entry point Daily.dtsx and Child.dtsx) and its environment Test. Times keep the catalog's own offset (+02:00), and a
 // sensitive parameter or variable has no value, as the backend never reads one. ssis/missing makes every object
 // NOT_FOUND, as when it was deleted elsewhere, and ssis/fail fails every read with a retryable TIMEOUT; ssis/many fills the
@@ -2849,6 +2858,13 @@ const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', requir
 /** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
 const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
+  catalog: target => ({
+    view: 'catalog', name: target.name, folders: 1, truncated: false, properties: [{ name: 'SCHEMA_VERSION', value: '8' }, { name: 'RETENTION_WINDOW', value: '365' }],
+    profile: {
+      band: 160, cloud: false, hostPlatform: 'Windows', auth: 'integrated', rcsi: false, roles: { sysadmin: true, admin: true, ssisAdmin: false, ssisLogreader: false },
+      features: { customizedLoggingLevels: true, scaleOut: true, eventMessageGuid: true, executedCount: true, operationLogSize: true, checkSchemaVersion: true }
+    }
+  }),
   packageExecute: target => ({
     view: 'packageExecute', id: 42, folder: target.ssisFolder, project: target.ssisProject, name: target.name,
     entryPoint: true, auth: 'integrated', cloud: false, scaleOutSupported: false,
@@ -2900,13 +2916,14 @@ async function ssisDescribe(id, { view, target }) {
   while (await controlled(join('hold', 'ssis.describe'))) {
     if (cancelled.delete(id)) {
       if (controlDirectory) appendFileSync(join(controlDirectory, 'cancels.jsonl'), JSON.stringify({ method: 'ssis.describe' }) + '\n')
-      return fail(id, 'CANCELLED', 'The operation was cancelled.')
+      return fail(id, 'CANCELLED', 'The operation was canceled.')
     }
     await sleep(25)
   }
   if (await controlled(join('ssis', 'fail'))) return respond(id, { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The SSIS Catalog did not answer in time.', retryable: true } })
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `The ${view} ${target.name} no longer exists in the SSIS Catalog.`, retryable: false } })
   const model = ssisModels[view](target)
+  if (view === 'packageExecute' && await controlled(join('ssis', 'required'))) model.packageParameters = ['Region', 'Ledger'].map(name => ssisParameter(name, { required: true }))
   const many = (view === 'project' || view === 'packages') && await controlled(join('ssis', 'many'))
   return respond(id, { model: !many ? model : view === 'project' ? ssisMany(model) : ssisManyPackages(), ...view === 'packages' ? {} : { revision: 'a'.repeat(64) }, elapsedMs: 1 })
 }
@@ -2934,12 +2951,14 @@ async function ssisExecution(id, { executionId, types, source, summaryOnly, veri
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
   const run = ssisPackageRuns.find(item => item.id === executionId)
-  const runs = summaryOnly ? [] : [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
+  // ssis/running in the control directory: a run the package's history does not hold is still going.
+  const running = !run && await controlled(join('ssis', 'running'))
+  const runs = summaryOnly ? [] : [run ?? { id: executionId, status: running ? 2 : 4, started: '2026-11-15T02:31:00.000Z', ...running ? {} : { ended: '2026-11-15T02:31:05.000Z' } }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
   const newer = summaryOnly ? undefined : ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
   const failed = (run?.status ?? 4) === 4
   const overview = {
-    id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
-    created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z'
+    id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? (running ? 2 : 4),
+    created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ...running ? {} : { ended: run?.ended ?? '2026-11-15T02:31:05.000Z' }, server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z'
   }
   if (verifyStart) return respond(id, { verification: overview, elapsedMs: 1 })
   return respond(id, {
@@ -2971,7 +2990,7 @@ async function entraWait(id, method) {
   while (!cancelled.has(id)) await sleep(25)
   cancelled.delete(id)
   if (controlDirectory) appendFileSync(join(controlDirectory, 'cancels.jsonl'), JSON.stringify({ method }) + '\n')
-  fail(id, 'CANCELLED', 'The operation was cancelled.')
+  fail(id, 'CANCELLED', 'The operation was canceled.')
 }
 
 async function workbench(id, method, params, credit) {
@@ -2993,7 +3012,7 @@ async function workbench(id, method, params, credit) {
   // A directive's `hold` and an export's hold apply later, after their first output.
   const directive = method === 'query.execute' ? parseDirective(params.sql) : undefined
   if (!directive?.hold && method !== 'results.export' && method !== 'ssis.describe' && method !== 'results.view') while (await controlled(join('hold', method))) {
-    if (method === 'connections.connect' && cancelled.delete(id)) return fail(id, 'CANCELLED', 'The operation was cancelled.')
+    if (method === 'connections.connect' && cancelled.delete(id)) return fail(id, 'CANCELLED', 'The operation was canceled.')
     await sleep(25)
   }
   switch (method) {
@@ -3478,7 +3497,7 @@ async function workbench(id, method, params, credit) {
       const expectedPassword = changedPasswords.get(`${params.server}:${params.username ?? ''}`) ?? 'correct-horse-marker'
       if (params.server === 'password-check' && (params.password !== expectedPassword || await controlled('reject-passwords'))) return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: "Login failed for user 'reader'.", details: { number: 18456, state: 8, class: 14, server: params.server } } })
       // The name and colour come back as the backend echoes them; the environment stays in the renderer's options.
-      const login = ['windows', 'entraIntegrated'].includes(params.authentication) ? 'fake-login' : params.username || 'fake-login'
+      const login = ['windows', 'entraIntegrated'].includes(params.authentication) ? 'fake' : params.username || 'fake'
       const account = createHash('sha256').update(JSON.stringify([params.server, params.authentication, login])).digest('hex')
       const principalId = params.authentication?.startsWith('entra')
         ? `entra:00000000-0000-4000-8000-000000000001:${account.slice(0, 8)}-${account.slice(8, 12)}-4${account.slice(13, 16)}-8${account.slice(17, 20)}-${account.slice(20, 32)}`
@@ -3568,7 +3587,7 @@ async function workbench(id, method, params, credit) {
       if (!result) return missing(id, params.resultId)
       // hold/results.view: the sort waits, reporting its phase and a rising figure below 100, until the file goes or a CANCEL stops it.
       for (let percent = 5; await controlled(join('hold', 'results.view')); percent = Math.min(95, percent + 5)) {
-        if (cancelled.delete(id)) return fail(id, 'CANCELLED', 'The operation was cancelled.')
+        if (cancelled.delete(id)) return fail(id, 'CANCELLED', 'The operation was canceled.')
         write(FrameKind.EVENT, id, 0, { type: 'op.progress', phase: percent < 40 ? 'keys' : 'sort', percent })
         await sleep(100)
       }
@@ -4000,7 +4019,7 @@ GO
       if (params.sql.includes('WAIT_FOR_CANCEL')) { waitingScripts.set(params.queryId, { id, database: params.database, sessionId: params.sessionId }); return }
       const fixture = Object.keys(fixtures).find(name => params.sql.includes(name))
       if (fixture) return respond(id, { ...await fixtures[fixture](id, params), ...probe(params.sessionId) })
-      return respond(id, summary(id, params.database, [{ columns: [column('server', 'nvarchar'), column('generation', 'int'), column('database', 'nvarchar')], rows: [[connection.server, String(generation), params.database]] }], probe(params.sessionId)))
+      return respond(id, summary(id, params.database, [{ columns: [column('server', 'nvarchar'), column('generation', 'int'), column('database', 'nvarchar')], rows: [[connection.server, String(generation), params.database]] }], { ...probe(params.sessionId), ...await controlled('report-transactions') ? transactionsOf(params.sessionId) : {} }))
     }
   }
   return fail(id, 'METHOD_NOT_FOUND', 'The fake backend does not know ' + method + '.')

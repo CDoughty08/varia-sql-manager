@@ -46,7 +46,7 @@ export function installScriptingStub({ ipcMain }, { statics }) {
     const [target] = params.targets, label = [target.schema, target.name].filter(Boolean).join('.')
     if (target.name === 'Slow') {
       const cancelled = await new Promise(resolve => { stub.held.set(params.requestId, resolve) })
-      if (cancelled) return { ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' }
+      if (cancelled) return { ok: false, error: 'The operation was canceled.', code: 'CANCELLED' }
     }
     const warnings = target.name === 'Warned' ? [`You do not have VIEW DEFINITION permission on ${label}; parts you cannot see (for example indexes or constraints) may be missing from the script.`] : []
     const result = { database: target.database ?? (target.kind.startsWith('agent') ? 'msdb' : 'master'), warnings, commands: 1, elapsedMs: 1 }

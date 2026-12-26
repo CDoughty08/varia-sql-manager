@@ -11,6 +11,8 @@ export interface ToastInput {
   readonly severity: ToastSeverity
   /** One or two sentences, shown as they are; cut at `notificationLimits.message`. */
   readonly message: string
+  /** Shows the message to `notificationLimits.fullMessage`, its line breaks kept, scrolling where it is long: for text that must be read whole. */
+  readonly whole?: boolean
   /** At most `notificationLimits.actions` buttons, such as "Show results". Running one dismisses the toast. */
   readonly actions?: readonly ToastAction[]
   /** A failure's code and details: an error toast then offers Copy details (`errorDetailsText`). */
@@ -38,6 +40,8 @@ export interface Toast extends ToastInput {
   readonly id: number
   /** How many times this same notice has been raised while it was there (absent for once); see `sameNotice`. */
   readonly count?: number
+  /** The whole sentence where `message` is cut (to `notificationLimits.fullMessage`), for its tooltip and Copy details, or for the card itself (`whole`). */
+  readonly full?: string
 }
 export interface NotificationSnapshot {
   /** The toasts on screen, oldest first; at most `notificationLimits.visible`. */
@@ -55,12 +59,12 @@ export interface NotificationSnapshot {
 
 /**
  * Toasts are bounded: three on screen and twenty waiting (the oldest waiting one goes first), each sentence at most 500
- * characters. A toast that is only information leaves by itself after 8 s, paused while the pointer or focus is on it;
+ * characters (its tooltip and Copy details, or a `whole` toast's card, hold up to 4,500: a script's eight warnings). A toast that is only information leaves by itself after 8 s, paused while the pointer or focus is on it;
  * errors and toasts with actions stay until dismissed, so nobody has to race a timer to act on one.
  */
-export const notificationLimits = { visible: 3, queued: 20, message: 500, actions: 2, autoHideMs: 8000 } as const
+export const notificationLimits = { visible: 3, queued: 20, message: 500, fullMessage: 4500, actions: 2, autoHideMs: 8000 } as const
 
-const bounded = (text: string) => text.length > notificationLimits.message ? text.slice(0, notificationLimits.message - 1) + '…' : text
+const bounded = (text: string, limit: number = notificationLimits.message) => text.length > limit ? text.slice(0, limit - 1) + '…' : text
 const sameReport = (a: ToastInput['report'], b: ToastInput['report']) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b))
 /**
  * Whether an unkeyed toast repeats one already there (same group, severity, sentence, details, priority and autoHide), so a notice raised again
@@ -69,10 +73,10 @@ const sameReport = (a: ToastInput['report'], b: ToastInput['report']) => a === b
  * merging would keep only the newest callbacks; a report's Copy details is not an action, so a repeated error with the same
  * report counts up. A toast with `onDismiss` or `onMount` keeps its own lifecycle.
  */
-const sameNotice = (toast: Toast, input: ToastInput, message: string) => toast.key === undefined && input.key === undefined
+const sameNotice = (toast: Toast, input: ToastInput, message: string, full: string | undefined) => toast.key === undefined && input.key === undefined
   && !toast.actions?.length && !input.actions?.length
   && !toast.onDismiss && !input.onDismiss && !toast.onMount && !input.onMount
-  && toast.group === input.group && toast.severity === input.severity && toast.message === message && toast.priority === input.priority && toast.autoHide === input.autoHide
+  && toast.group === input.group && toast.severity === input.severity && toast.message === message && toast.full === full && toast.whole === input.whole && toast.priority === input.priority && toast.autoHide === input.autoHide
   && sameReport(toast.report, input.report)
 /** Whether a toast leaves by itself. */
 export const autoHides = (toast: ToastInput) => toast.autoHide !== undefined ? toast.autoHide : toast.severity !== 'error' && !toast.actions?.length
@@ -101,13 +105,13 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
   notify(input: ToastInput): number {
     if (this.disposed) return 0
     const previouslyVisible = this.toasts.slice(0, notificationLimits.visible)
-    const message = bounded(input.message)
-    const repeated = input.key === undefined ? this.toasts.findIndex(item => sameNotice(item, input, message)) : -1
+    const message = bounded(input.message), full = message === input.message ? undefined : bounded(input.message, notificationLimits.fullMessage)
+    const repeated = input.key === undefined ? this.toasts.findIndex(item => sameNotice(item, input, message, full)) : -1
     const replaced = repeated >= 0 ? repeated : input.key === undefined ? -1 : this.toasts.findIndex(item => item.key === input.key)
     const id = replaced >= 0 ? this.toasts[replaced].id : this.nextId++
     const count = repeated >= 0 ? (this.toasts[repeated].count ?? 1) + 1 : undefined
     // A repeat keeps the toast's place, as a key does.
-    const toast: Toast = { ...input, id, message, actions: input.actions?.slice(0, notificationLimits.actions), ...count ? { count } : {} }
+    const toast: Toast = { ...input, id, message, actions: input.actions?.slice(0, notificationLimits.actions), ...count ? { count } : {}, ...full ? { full } : {} }
     let dropped: Toast | undefined
     if (replaced >= 0) {
       // Its hold stays (the pointer or focus is still on it); only its time starts over, for the new sentence.

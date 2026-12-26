@@ -21,10 +21,10 @@ export interface ServerFilePick {
   readonly mustExist?: boolean
 }
 
-/** One folder's listing: loading (`slow` once it has taken 300 ms), listed (with optional in-place `refreshing` during a Files of type reload), or failed. */
+/** One folder's listing: loading (`slow` once it has taken 300 ms), listed (in `ms`; `filtered` by Files of type; with optional in-place `refreshing` during a Files of type reload), or failed. */
 export type FolderListing =
   | { readonly status: 'loading'; readonly slow: boolean }
-  | { readonly status: 'ready'; readonly entries: readonly ServerFileEntry[]; readonly truncated: boolean; readonly notice?: ServerFilesListing['notice']; readonly refreshing?: 'pending' | 'slow' }
+  | { readonly status: 'ready'; readonly entries: readonly ServerFileEntry[]; readonly truncated: boolean; readonly ms: number; readonly notice?: ServerFilesListing['notice']; readonly filtered?: true; readonly refreshing?: 'pending' | 'slow' }
   | { readonly status: 'failed'; readonly error: ActionError }
 
 export interface OpenServerFilePicker {
@@ -46,12 +46,16 @@ export interface OpenServerFilePicker {
   readonly expanded: ReadonlySet<string>
   /** The selected row's path: a folder (ending with the separator) or a file. */
   readonly selected?: string
+  /** The folder a path just led to, whose contents the tree brings into view; gone once the user picks a row. A new object each time. */
+  readonly reveal?: { readonly path: string }
   readonly allFiles: boolean
   readonly fileName: string
   /** The message bar. */
   readonly error?: ActionError
-  /** The footer: the last listing's entries and how long it took. */
-  readonly last?: { readonly count: number; readonly ms: number }
+  /** How long the roots took to list. */
+  readonly rootsMs?: number
+  /** The footer's entries and how long they took to list (`listed`). */
+  readonly listed?: { readonly count: number; readonly ms: number }
   /** A typed path or OK is finding its folder. */
   readonly busy?: boolean
   /** Files of type is reloading expanded folders in place while keeping existing rows visible. */
@@ -72,6 +76,8 @@ export type PickerRow =
 
 export const pickerMessages = {
   empty: 'This folder is empty, or the server\'s account cannot list it.',
+  /** Files of type leaves files out, and the listing does not say whether there were any. */
+  filtered: (purpose: ServerFilePurpose) => `No ${serverFilePurposeSpecs[purpose].extensions.map(extension => '*' + extension).join(' or ')} files here. Choose All Files to see everything.`,
   /** Locate Folder lists folders only, so a folder of files shows nothing. */
   noFolders: 'This folder has no subfolders, or the server\'s account cannot list it.',
   legacyEmpty: 'SQL Server 2016 lists folders only to members of sysadmin. Type the path instead.',
@@ -81,7 +87,7 @@ export const pickerMessages = {
   disconnected: 'The server was disconnected.',
   banner: (server: string) => `Paths are on the server ${server}; SQL Server's service account must be able to read them.`,
   notFound: (path: string) => `${path} does not exist, or SQL Server's service account cannot see it.`,
-  cancelled: 'The listing was cancelled.'
+  cancelled: 'The listing was canceled.'
 } as const
 
 /** How long a listing runs before its row shows a spinner and the tree is busy, in ms (the --varia-motion-delay token). */
@@ -115,7 +121,7 @@ export function pickerRows(open: Pick<OpenServerFilePicker, 'separator' | 'roots
       rows.push({ type: 'item', path: child, name: entry.name, label: entry.name, level, directory: entry.directory, entry, expanded: entry.directory && open.expanded.has(folderKey(child, separator)), listing: entry.directory ? open.listings.get(folderKey(child, separator)) : undefined })
       if (entry.directory) add(child, level + 1)
     }
-    if (listing.entries.length === 0) rows.push({ type: 'note', key: path + '\u0000empty', level, text: listing.notice === 'legacyEmpty' ? pickerMessages.legacyEmpty : open.purpose === 'folder' ? pickerMessages.noFolders : pickerMessages.empty, tone: 'info' })
+    if (listing.entries.length === 0) rows.push({ type: 'note', key: path + '\u0000empty', level, text: listing.notice === 'legacyEmpty' ? pickerMessages.legacyEmpty : open.purpose === 'folder' ? pickerMessages.noFolders : listing.filtered ? pickerMessages.filtered(open.purpose) : pickerMessages.empty, tone: 'info' })
     else if (listing.truncated) rows.push({ type: 'note', key: path + '\u0000truncated', level, text: pickerMessages.truncated, tone: 'info' })
   }
   for (const root of open.roots ?? []) {
@@ -125,10 +131,34 @@ export function pickerRows(open: Pick<OpenServerFilePicker, 'separator' | 'roots
   return rows
 }
 
+/**
+ * Where the tree scrolls to for the row at `index` in a view of `height` over `count` rows: as little as shows it, or with `reveal` far
+ * enough that it leads the view, below the row above it, with what it holds under it.
+ */
+export function pickerScrollTop(index: number, view: { readonly top: number; readonly height: number; readonly rowHeight: number; readonly count: number }, reveal: boolean): number {
+  const { top, height, rowHeight, count } = view, rowTop = index * rowHeight
+  if (reveal) return Math.max(0, Math.min(rowTop - rowHeight, count * rowHeight - height))
+  return rowTop < top ? rowTop : rowTop + rowHeight > top + height ? Math.max(0, rowTop + rowHeight - height) : top
+}
+
 /** The folder a selection stands for: the folder itself, or a file's folder. */
 export function selectedFolder(open: OpenServerFilePicker): string | undefined {
   if (!open.selected || !open.separator) return undefined
   return open.selected.endsWith(open.separator) ? open.selected : splitServerPath(open.selected, open.separator).folder
+}
+
+/** What the footer counts: the selected folder's entries or, where it has not been listed, those of the folder that shows it (the
+ *  roots at the top); nothing for one that failed. While a folder lists, what was counted before it stays. */
+function listed(open: OpenServerFilePicker): OpenServerFilePicker['listed'] {
+  const { separator, roots, rootsMs } = open
+  if (!separator || !roots || rootsMs === undefined) return undefined
+  const top = { count: roots.length, ms: rootsMs }, folder = selectedFolder(open)
+  if (!folder) return top
+  const of = (path: string) => open.listings.get(folderKey(path, separator))
+  const root = roots.some(item => sameServerPath(item.path, folder, separator))
+  const listing = of(folder) ?? (root ? undefined : of(splitServerPath(folder.slice(0, -1), separator).folder))
+  if (!listing) return top
+  return listing.status === 'ready' ? { count: listing.entries.length, ms: listing.ms } : listing.status === 'loading' ? open.listed : undefined
 }
 
 /**
@@ -193,12 +223,13 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     const open = this.current
     if (!open?.separator) return
     const file = !path.endsWith(open.separator)
-    this.update(open, { selected: path, fileName: file ? splitServerPath(path, open.separator).name : '', error: undefined })
+    this.update(open, { selected: path, fileName: file ? splitServerPath(path, open.separator).name : '', error: undefined, reveal: undefined })
   }
   /** Expands a collapsed folder (listing it the first time, or again after a failure) or collapses an expanded one. */
   toggle(path: string): void {
     const open = this.current
     if (!open?.separator || open.disconnected) return
+    if (open.reveal) this.update(open, { reveal: undefined })
     const key = folderKey(path, open.separator)
     const expanded = new Set(open.expanded)
     if (expanded.has(key)) {
@@ -239,7 +270,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     const hasExpanded = [...open.expanded].some(key => this.paths.has(key))
     const epoch = ++this.relistEpoch
     this.update(open, {
-      allFiles, listings, selected, fileName: selected === open.selected ? open.fileName : '',
+      allFiles, listings, selected, reveal: undefined, fileName: selected === open.selected ? open.fileName : '',
       refreshing: hasExpanded ? true : undefined, refreshingSlow: undefined
     })
     void this.relist(open, epoch)
@@ -358,7 +389,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     if (!this.live(open)) return
     if ('error' in result) { this.update(open, { roots: [], rootsSlow: undefined, error: result.error }); return }
     const listing = result.listing
-    this.update(open, { separator: listing.separator, roots: listing.roots, rootsSlow: undefined, last: { count: listing.roots.length, ms: Math.round(this.now() - started) } })
+    this.update(open, { separator: listing.separator, roots: listing.roots, rootsSlow: undefined, rootsMs: Math.round(this.now() - started) })
     const now = this.current
     if (!now?.separator) return
     const wanted = initialPath ?? defaultFolder(open.purpose, listing.roots)
@@ -373,7 +404,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     const listed = this.current?.listings.get(folderKey(parent, separator))
     const entry = listed?.status === 'ready' ? listed.entries.find(item => sameServerPath(item.name, name, separator)) : undefined
     if (entry?.directory) await this.navigate(now, parent + entry.name + separator)
-    else this.update(open, entry ? { selected: parent + entry.name, fileName: entry.name } : { fileName: name })
+    else this.update(open, entry ? { selected: parent + entry.name, fileName: entry.name, reveal: undefined } : { fileName: name })
   }
 
   /** Lists each folder from the path's root down to `folder` and selects the deepest one it reached; returns it when it is `folder`. */
@@ -417,7 +448,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     if (!this.live(open) || !state) return undefined
     const expanded = new Set(state.expanded)
     expanded.add(folderKey(folder, separator))
-    this.update(open, { expanded, selected: folder })
+    this.update(open, { expanded, selected: folder, reveal: { path: folder } })
     const listing = await this.load(open, folder)
     if (!this.live(open)) return undefined
     if (listing.status === 'failed' && listing.error.code === 'CANCELLED') return undefined
@@ -466,7 +497,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
       this.timers.delete(timer)
       if (this.loads.get(key) === promise) this.loadRequests.delete(key)
       const listing: FolderListing = 'error' in result ? { status: 'failed', error: result.error }
-        : { status: 'ready', entries: result.listing.entries, truncated: result.listing.truncated, ...(result.listing.notice ? { notice: result.listing.notice } : {}) }
+        : { status: 'ready', entries: result.listing.entries, truncated: result.listing.truncated, ms: Math.round(this.now() - started), ...(result.listing.notice ? { notice: result.listing.notice } : {}), ...(allFiles || open.purpose === 'folder' ? {} : { filtered: true as const }) }
       const state = this.current
       // An answer for a picker that closed, or for the filter before Files of type changed, is dropped.
       if (state?.id !== open.id || this.loads.get(key) !== promise || state.allFiles !== allFiles) return listing
@@ -474,7 +505,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
       this.staleKeys.delete(key)
       const listings = new Map(state.listings)
       listings.set(key, listing)
-      this.update(open, { listings, ...(listing.status === 'ready' ? { last: { count: listing.entries.length, ms: Math.round(this.now() - started) } } : {}) })
+      this.update(open, { listings })
       return listing
     })()
     this.loads.set(key, promise)
@@ -529,7 +560,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     if (this.disposed || current?.id !== open.id) return
     const next = { ...current, ...patch } as OpenServerFilePicker & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
-    this.publish({ open: next })
+    this.publish({ open: { ...next, listed: listed(next) } })
   }
   private after(run: () => void): ReturnType<typeof setTimeout> {
     const timer = setTimeout(() => { this.timers.delete(timer); try { run() } catch (error) { onUnexpectedError(error) } }, slowListingMs)
@@ -609,10 +640,13 @@ export const formatFree = (freeMb: number): string => `${formatSize(freeMb * 102
 export const formatModified = (modified: string): string => modified.slice(0, 16).replace('T', ' ')
 /** A default folder's tags: "default backup folder". */
 export const defaultTags = (root: ServerRoot): string[] => (root.defaults ?? []).map(kind => `default ${kind} folder`)
-/** The footer: "25 items · listed in 10 ms · type a path or a UNC name to go there". */
+/** The footer: "25 items · listed in 10 ms · type a path or a UNC name to go there", or that the selected folder is still listing, once
+ *  that takes a moment (`slowListingMs`), in place of the count of the folder before it. */
 export function pickerStatus(open: OpenServerFilePicker): string {
   const hint = open.separator === '/' ? 'type a path to go there' : 'type a path or a UNC name to go there'
   if (open.refreshingSlow) return `${pickerMessages.refreshing} · ${hint}`
-  if (!open.last) return hint
-  return `${open.last.count.toLocaleString('en-US')} ${open.last.count === 1 ? 'item' : 'items'} · listed in ${open.last.ms.toLocaleString('en-US')} ms · ${hint}`
+  const listing = open.selected && open.separator ? open.listings.get(folderKey(open.selected, open.separator)) : undefined
+  if (listing?.status === 'loading' && listing.slow) return `${pickerMessages.listing} · ${hint}`
+  if (!open.listed) return hint
+  return `${open.listed.count.toLocaleString('en-US')} ${open.listed.count === 1 ? 'item' : 'items'} · listed in ${open.listed.ms.toLocaleString('en-US')} ms · ${hint}`
 }

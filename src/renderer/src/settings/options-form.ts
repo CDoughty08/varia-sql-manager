@@ -5,7 +5,7 @@ import {
   defaultSettings, pageById, settingDefs, settingPages, visibleSettings, type SettingDef, type SettingKey, type SettingPage, type SettingsValues
 } from '../../../shared/settings/catalog'
 import { SettingsConflictError, valueSchema, type SettingsPatch } from '../../../shared/settings/schema'
-import type { GridRow } from './PropertyGrid'
+import { FORMAT_RULE_UI_BY_KEY, FORMAT_RULES, STYLE_CLASS_BADGES, type SqlFormatRuleKey } from '../../../shared/formatting'
 import type { ApiResult } from '../../../shared/contracts'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
 import type { ThemePreference, ThemePreferencePatch } from '../../../shared/theme/types'
@@ -35,7 +35,7 @@ export function saveOptionsRailWidth(width: number): void {
 /** The dialog's edits across every page: typed values, or the text of an integer field that is not a whole number yet. */
 export type OptionsDraft = Readonly<Record<SettingKey, boolean | number | string>>
 export interface OptionChoice { readonly value: string; readonly label: string }
-/** One row: its control's value as text, whether it differs from its default (bold in a property grid), and whether it is greyed. */
+/** One row: its control's value as text, whether it differs from its default (its label is bold and has a dot), and whether it is greyed. */
 export interface SettingRow {
   readonly key: SettingKey
   readonly def: SettingDef
@@ -44,6 +44,12 @@ export interface SettingRow {
   readonly changed: boolean
   readonly disabled: boolean
 }
+/** A label that repeats its group's name ("Output type · Visibility"), split so a row under that heading can leave the repeat out. */
+export function labelParts(def: SettingDef): { readonly prefix: string; readonly own: string } {
+  const prefix = def.group ? `${def.group} · ` : ''
+  return prefix && def.label.startsWith(prefix) ? { prefix, own: def.label.slice(prefix.length) } : { prefix: '', own: def.label }
+}
+
 export interface RowGroup { readonly label?: string; readonly description?: string; readonly rows: readonly SettingRow[] }
 /** A page as it shows: the provider's rows first (Environment › General's theme note), then its settings by group. */
 export interface PageForm { readonly page: SettingPage; readonly provider?: 'theme'; readonly groups: readonly RowGroup[] }
@@ -93,11 +99,6 @@ export function settingRow(def: SettingDef, draft: OptionsDraft): SettingRow {
     ...def.type === 'boolean' ? { choices: booleanChoices } : def.type === 'enum' ? { choices: def.values } : {}
   }
 }
-/** A setting's row in a property grid: booleans as switches, enums as lists, integers number fields. */
-export const settingGridRow = (row: SettingRow): GridRow => ({
-  key: row.key, label: row.def.label, description: row.def.description, control: row.def.type === 'integer' ? 'integer' : row.def.type === 'boolean' ? 'boolean' : row.def.type === 'text' ? 'text' : 'choice', value: row.value,
-  ...row.choices ? { choices: row.choices } : {}, ...row.def.type === 'integer' ? { min: row.def.min, max: row.def.max } : {}, changed: row.changed, disabled: row.disabled
-})
 // Share the same draft and reset behavior on General. Search and Modified still list each setting once under Appearance.
 const onOptionsPage = (def: SettingDef, pageId: string) => def.page === pageId || (pageId === 'textEditor.queryHints.general'
   && (def.key === 'textEditor.queryHints.appearance.align' || def.key === 'textEditor.queryHints.appearance.maxGap'))
@@ -175,6 +176,17 @@ export function themePatchFrom(stored: ThemePreference, draft: ThemePreference):
 }
 
 export interface DraftError { readonly key: SettingKey; readonly page: string; readonly message: string }
+const count = (value: number) => value.toLocaleString('en-US')
+const sentence = (text: string) => text[0].toUpperCase() + text.slice(1) + '.'
+/** Why `value` cannot be saved, or undefined: one row's part of `validateDraft`. It shows on the row, so it does not repeat the label. */
+export function valueProblem(def: SettingDef, value: boolean | number | string): string | undefined {
+  if (valueSchema(def).safeParse(value).success) return undefined
+  if (def.type === 'integer') return `Enter a whole number from ${count(def.min)} to ${count(def.max)}.`
+  if (def.type === 'text') return sentence(typeof value === 'string' && value.length > def.maxLength ? `must be at most ${count(def.maxLength)} characters` : def.patternHint ?? 'this value is not supported')
+  return 'This value is not supported.'
+}
+/** `problem` as it shows beside the field: a number's bounds alone, so the widest fit the hint's narrow place. The description pane has the whole sentence. */
+export const shortProblem = (def: SettingDef, problem: string): string => def.type === 'integer' ? `Use ${count(def.min)} to ${count(def.max)}.` : problem
 /**
  * What OK may save: every value valid. Otherwise the problems in tree order, so the dialog can show the first one's
  * page and focus its field; an integer that is empty, not whole or out of range says its bounds.
@@ -182,11 +194,8 @@ export interface DraftError { readonly key: SettingKey; readonly page: string; r
 export function validateDraft(draft: OptionsDraft, defs: readonly SettingDef[] = settingDefs): { readonly ok: true; readonly values: SettingsValues } | { readonly ok: false; readonly errors: readonly DraftError[] } {
   const pageOrder = (def: SettingDef) => settingPages.findIndex(page => page.id === def.page)
   const errors = [...defs].sort((a, b) => pageOrder(a) - pageOrder(b)).flatMap((def): DraftError[] => {
-    if (valueSchema(def).safeParse(draft[def.key as SettingKey]).success) return []
-    const message = def.type === 'integer' ? `${def.label} must be a whole number from ${def.min.toLocaleString('en-US')} to ${def.max.toLocaleString('en-US')}.`
-      : def.type === 'text' ? `${def.label} ${typeof draft[def.key as SettingKey] === 'string' && (draft[def.key as SettingKey] as string).length > def.maxLength ? `must be at most ${def.maxLength.toLocaleString('en-US')} characters` : def.patternHint ?? 'has a value that is not supported'}.`
-        : `${def.label} has a value that is not supported.`
-    return [{ key: def.key as SettingKey, page: def.page, message }]
+    const message = valueProblem(def, draft[def.key as SettingKey])
+    return message === undefined ? [] : [{ key: def.key as SettingKey, page: def.page, message }]
   })
   return errors.length ? { ok: false, errors } : { ok: true, values: draft as SettingsValues }
 }
@@ -196,9 +205,19 @@ export function patchFrom(stored: SettingsValues, draft: SettingsValues): Settin
   for (const key of Object.keys(stored) as SettingKey[]) if (draft[key] !== stored[key]) patch[key] = draft[key]
   return patch as SettingsPatch
 }
-/** The description pane's notes for a row: when a change applies. */
+const allowed = (min: number, max: number, unit?: string) => `Allowed: ${count(min)} to ${count(max)}${unit ? (unit === '%' ? '' : ' ') + unit : ''}.`
+/** The description pane's notes for a row: the numbers it takes, and when a change applies. */
 export function rowNotes(def: SettingDef): string[] {
-  return [def.applies === 'nextExecution' ? 'Applies to the next execution.' : def.applies === 'newConnections' ? 'Applies to new connections.' : ''].filter(Boolean)
+  return [def.type === 'integer' ? allowed(def.min, def.max, def.unit) : '',
+    def.applies === 'nextExecution' ? 'Applies to the next execution.' : def.applies === 'newConnections' ? 'Applies to new connections.' : ''].filter(Boolean)
+}
+/** What the description pane says of a row: a setting, or a SQL formatting rule. */
+export interface RowDescription { readonly title: string; readonly text: string; readonly notes: readonly string[] }
+export function ruleDescription(key: SqlFormatRuleKey): RowDescription {
+  const ui = FORMAT_RULE_UI_BY_KEY[key], meta = FORMAT_RULES.find(rule => rule.key === key)!
+  return { title: ui.label, text: ui.description, notes: [`${STYLE_CLASS_BADGES[meta.changeClass].label} rule.`,
+    meta.dialects.length > 1 ? '' : meta.dialects[0] === 'tsql' ? 'T-SQL only.' : 'BigQuery only.',
+    ui.min !== undefined && ui.max !== undefined ? allowed(ui.min, ui.max, ui.unit) : ''].filter(Boolean) }
 }
 export const draftFrom = (values: SettingsValues): OptionsDraft => ({ ...defaultSettings, ...values })
 /**

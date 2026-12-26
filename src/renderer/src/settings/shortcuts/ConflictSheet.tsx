@@ -6,10 +6,13 @@ import { shortcutScope, type ScopeId } from '../../../../shared/commands/scopes'
 import { trapFocus } from '../../trap-focus'
 import { KeyCaps } from './CaptureField'
 import { windows } from '../../core/windows'
-import { isElement } from '../../core/focus'
+import { focusNowhere, isElement, returnFocusTo } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import { closesDialogWindow } from '../../popouts/DialogWindow'
-import { ruleScope, scopeTitle } from './shortcut-draft'
+import { ruleScopeTitle } from './shortcut-draft'
+
+/** The id of the "Press shortcut keys" box, which Enter on a table row focuses. */
+export const captureFieldId = 'shortcuts-capture'
 
 interface SheetProps {
   readonly title: string
@@ -18,12 +21,14 @@ interface SheetProps {
   readonly onCancel: () => void
   readonly children: ReactNode
   readonly className?: string
+  /** The id of the control that takes the focus when what the sheet did disables the one that opened it. */
+  readonly fallback?: string
 }
 /**
  * A sheet over the Shortcuts page, inside Options: Tab stays in it, and Escape cancels it without closing Options. Its
  * first button takes focus.
  */
-export function Sheet({ title, role = 'alertdialog', onCancel, children, className }: SheetProps) {
+export function Sheet({ title, role = 'alertdialog', onCancel, children, className, fallback }: SheetProps) {
   const id = useId()
   const platform = useOptionalWorkbench()?.platform ?? 'win32'
   // The element that opened the sheet (read while rendering, before the sheet's autoFocus moves focus) takes focus back
@@ -34,10 +39,11 @@ export function Sheet({ title, role = 'alertdialog', onCancel, children, classNa
     // Only when focus was lost with the sheet: an action that focused something else keeps it, and StrictMode's
     // replayed cleanup (focus still in the sheet) does nothing.
     const doc = opener?.ownerDocument ?? windows.activeDocument() ?? document, active = doc.activeElement
-    if (active && active !== doc.body) return
-    const target = opener?.isConnected ? opener : doc.querySelector<HTMLElement>('.shortcuts-table [data-row][tabindex="0"]')
-    target?.focus()
-  }, [opener])
+    if (!focusNowhere(active, opener ?? doc.body)) return
+    const usable = [opener, fallback ? doc.getElementById(fallback) : undefined].find(item => item?.isConnected && !item.matches(':disabled'))
+    // Options stays inert under the sheet until the sheet has left the page.
+    returnFocusTo(usable ?? doc.querySelector<HTMLElement>('.shortcuts-table [data-row][tabindex="0"]'), undefined, { raise: false })
+  }, [opener, fallback])
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Tab') { trapFocus(event); event.stopPropagation() }
     else if (event.key === 'Escape' || closesDialogWindow(event, platform)) { event.preventDefault(); event.stopPropagation(); onCancel() }
@@ -73,9 +79,9 @@ interface Props {
  * wins, or to cancel. There is no "keep both": effective rules never overlap.
  */
 export default function ConflictSheet({ label, commandTitle: title, scope, verdict, onReassign, onNarrower, onCancel }: Props) {
-  const others = [...new Set(verdict.conflicts.map(rule => `${commandDescriptor(rule.command).title} (${scopeTitle(ruleScope(rule))})`))]
+  const others = [...new Set(verdict.conflicts.map(rule => `${commandDescriptor(rule.command).title} (${ruleScopeTitle(rule)})`))]
   const narrower = verdict.narrowerScopes[0]
-  return <Sheet title={`${label.text} is already used`} onCancel={onCancel}>
+  return <Sheet title={`${label.text} is already used`} onCancel={onCancel} fallback={captureFieldId}>
     <p>{others.join(', ')} {others.length > 1 ? 'use' : 'uses'} <KeyCaps label={label} /> where {title} would ({shortcutScope(scope).title}). In a scope a key does one thing.</p>
     <ul className="shortcuts-sheet-options">
       <li><strong>Reassign</strong>: {title} gets {label.text}; {others.length > 1 ? 'they lose it' : `${commandDescriptor(verdict.conflicts[0].command).title} loses it`} (undone by Reset).</li>

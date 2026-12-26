@@ -1,7 +1,7 @@
 // The Data Type cell's text: "nvarchar(50)", "nvarchar(MAX)", "decimal(18, 0)", "int". Parsing accepts any case, spaces
 // around the parameters and a bare name (the type's defaults); formatting writes SSMS's form: the name lowercase, MAX
 // uppercase, and ", " between precision and scale (not verified).
-import { typeBounds, typeSpec, type SystemTypeSpec } from './catalog.ts'
+import { shownName, typeBounds, typeSpec, type SystemTypeSpec } from './catalog.ts'
 
 /** A column's type: a system type from the catalogue with the parameters its kind takes. */
 export interface DesignType {
@@ -39,7 +39,7 @@ const integer = /^\d{1,6}$/
 /** Why a type cannot be used at version band `band` (17 = SQL Server 2025), or undefined when it can. */
 export function typeProblem(type: DesignType, band = Number.POSITIVE_INFINITY): string | undefined {
   const spec = typeSpec(type.system)
-  if (!spec) return `${type.system} is not a data type the table designer offers.`
+  if (!spec) return `${shownName(type.system)} is not a data type the table designer offers.`
   if (spec.since !== undefined && band < spec.since) return `${spec.name} needs SQL Server 2025 or later.`
   const extra = (keys: readonly (keyof DesignType)[]) => (['length', 'max', 'precision', 'scale', 'dimensions'] as const).some(key => !keys.includes(key) && type[key] !== undefined)
   const whole = (value: number | undefined, min: number, max: number) => value !== undefined && Number.isInteger(value) && value >= min && value <= max
@@ -67,10 +67,10 @@ export function typeProblem(type: DesignType, band = Number.POSITIVE_INFINITY): 
 /** The type the text names, or why it names none. `band` gates json and vector. */
 export function parseTypeText(text: string, band = Number.POSITIVE_INFINITY): { readonly type: DesignType } | { readonly problem: string } {
   const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\s*([^,()]*?)\s*(?:,\s*([^,()]*?)\s*)?\))?\s*$/.exec(text)
-  if (!match) return { problem: `"${text.trim()}" is not a data type.` }
+  if (!match) return { problem: `"${shownName(text.trim())}" is not a data type.` }
   const name = match[1].toLowerCase(), first = match[2], second = match[3]
   const spec = typeSpec(name)
-  if (!spec) return { problem: `${match[1]} is not a data type the table designer offers.` }
+  if (!spec) return { problem: `${shownName(match[1])} is not a data type the table designer offers.` }
   let type: DesignType
   const number = (value: string) => integer.test(value) ? Number(value) : Number.NaN
   if (first === undefined) type = defaultType(spec)

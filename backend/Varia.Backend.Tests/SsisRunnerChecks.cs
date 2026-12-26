@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Varia.Backend.Protocol;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
@@ -646,6 +647,15 @@ static class SsisRunnerChecks
             check(outText.Contains("\"type\":\"summary\"", StringComparison.Ordinal), "CLI --json emits summary NDJSON line");
             check(!outText.Contains(envSecret, StringComparison.Ordinal) && !stderr.ToString().Contains(envSecret, StringComparison.Ordinal),
                 "CLI never logs --env-var secret value to stdout or stderr");
+            var events = outText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(line => JsonNode.Parse(line)!)
+                .Where(line => (string?)line["type"] == "event" && (string?)line["level"] == "info")
+                .Select(line => (Source: (string?)line["source"], Message: (string?)line["message"]))
+                .ToList();
+            var starts = events.Where(line => line.Message == $"Started '{line.Source}'.").Select(line => line.Source).ToList();
+            var finishes = events.Where(line => line.Message!.StartsWith($"Finished '{line.Source}' (succeeded, ", StringComparison.Ordinal)).Select(line => line.Source).ToList();
+            check(starts.Count > 0 && starts.Order().SequenceEqual(finishes.Order()),
+                $"CLI --json prints a start and a finish event for every task and container (starts={string.Join(", ", starts)}; finishes={string.Join(", ", finishes)})");
 
             // 2. Exit 0: password-protected .ispac via --package + --param + --password-stdin (secret redacted!)
             var ispacPath = Path.Combine(tempDir, "SampleProject.ispac");

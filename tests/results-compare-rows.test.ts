@@ -292,7 +292,7 @@ describe('a comparison\'s notices', () => {
     expect(nothing[0].text).toBe('No rows matched by Id, so every row shows as removed or added.')
     // Match by row position is offered only when both sides have as many rows.
     expect(comparisonNotices({ ...base, same: 0, added: 5, removed: 4, rightRows: 5, nothingPaired: true })[0].actions).toEqual(['chooseKeys'])
-    expect(comparisonNotices({ ...base, changed: 1, possible: 1 })[0]).toMatchObject({ kind: 'possible', text: '1 removed and 1 added row look like the same row with a changed key (Id). Counts and colours are unchanged.' })
+    expect(comparisonNotices({ ...base, changed: 1, possible: 1 })[0]).toMatchObject({ kind: 'possible', text: '1 removed and 1 added row look like the same row with a changed key (Id). Counts and colors are unchanged.' })
   })
 
   it('offers nothing when the refused change asked only for All rows, and forgets a pair set back to Automatic', async () => {

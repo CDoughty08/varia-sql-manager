@@ -179,7 +179,7 @@ internal sealed class MultiQueryCoordinator(
                 var isCancelled = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || !deadlineCts.IsCancellationRequested;
                 var cancelStatus = isCancelled ? "cancelled" : "timedOut";
                 var cancelCode = isCancelled ? "CANCELLED" : "TIMEOUT";
-                var cancelMessage = isCancelled ? "The query was cancelled." : TimeoutMessage(usedDefaultTransactionTimeout);
+                var cancelMessage = isCancelled ? "The query was canceled." : TimeoutMessage(usedDefaultTransactionTimeout);
                 var earlyOutcomes = new List<MultiTargetOutcome>(contexts.Length);
                 foreach (var ctx in contexts)
                 {
@@ -233,7 +233,7 @@ internal sealed class MultiQueryCoordinator(
                         : treatCancelAsSkippedWhenPeerAborted ? "skipped" : "cancelled";
                 MultiTargetError? unstartedError = unstartedStatus switch
                 {
-                    "cancelled" => new MultiTargetError("CANCELLED", "The query was cancelled."),
+                    "cancelled" => new MultiTargetError("CANCELLED", "The query was canceled."),
                     "timedOut" => new MultiTargetError("TIMEOUT", TimeoutMessage(usedDefaultTransactionTimeout)),
                     _ => null
                 };
@@ -479,9 +479,9 @@ internal sealed class MultiQueryCoordinator(
                     {
                         allPassed = false;
                         if (prepareShutdown)
-                            messages.Add("The transaction commit was cancelled during shutdown; all targets were rolled back.", MessageKind.Error);
+                            messages.Add("The transaction commit was canceled during shutdown; all targets were rolled back.", MessageKind.Error);
                         else if (prepareCancelledByUser)
-                            messages.Add("The transaction commit was cancelled during preparation; all targets were rolled back.", MessageKind.Error);
+                            messages.Add("The transaction commit was canceled during preparation; all targets were rolled back.", MessageKind.Error);
                         else if (prepareTimedOut)
                             messages.Add("Commit preparation timed out before commit was sent; all targets were rolled back.", MessageKind.Error);
                     }
@@ -552,8 +552,8 @@ internal sealed class MultiQueryCoordinator(
                                         : new MultiTargetError("TIMEOUT", "The commit phase timed out before commit was sent.")),
                                 MultiCommitOutcome.CancelledBeforeSend => new MultiTargetError("CANCELLED",
                                     shutDown
-                                        ? "The transaction commit was cancelled during shutdown before it was sent."
-                                        : commitResult.Error?.Message ?? "The transaction commit was cancelled before it was sent."),
+                                        ? "The transaction commit was canceled during shutdown before it was sent."
+                                        : commitResult.Error?.Message ?? "The transaction commit was canceled before it was sent."),
                                 _ => commitResult.Error is { } err ? ClampError(err) : null
                             };
                             if (committedError is not null)
@@ -1023,7 +1023,7 @@ internal sealed class MultiQueryCoordinator(
         var isCancelled = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || (!deadlineCts.IsCancellationRequested && !preflightTimeoutCts.IsCancellationRequested);
         var status = isCancelled ? "cancelled" : "timedOut";
         var err = isCancelled
-            ? new MultiTargetError("CANCELLED", "The query was cancelled during pre-flight.")
+            ? new MultiTargetError("CANCELLED", "The query was canceled during pre-flight.")
             : new MultiTargetError("TIMEOUT", preflightTimedOut
                 ? PreflightTimeoutMessage
                 : usedDefaultTransactionTimeout ? DefaultTransactionTimeoutMessage : "The query exceeded its execution timeout during pre-flight.");
@@ -1064,7 +1064,7 @@ internal sealed class MultiQueryCoordinator(
             else
             {
                 status = "cancelled";
-                err = new MultiTargetError("CANCELLED", "The query was cancelled.");
+                err = new MultiTargetError("CANCELLED", "The query was canceled.");
                 ctx.Messages.Add(err.Message, MessageKind.Error, targetKey: ctx.Target.TargetKey, dialect: ctx.Provider);
             }
             ctx.Events.TargetState(new MultiQueryTargetStateEvent(

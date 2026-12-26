@@ -18,7 +18,8 @@ export function agentObjectsContribution({ commands, documents, connections, exp
     if (node) return node.lost ? undefined : live(node.connectionId)
     return live(documents.active?.connectionId) ?? live(explorer.menuNode(explorer.getSnapshot().selected)?.connectionId)
   }
-  const report = (run: () => void, fallback: string) => { try { run() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
+  /** Opens a document, which takes the focus on its main control. */
+  const report = (run: () => void, fallback: string) => { try { run(); documents.focusActive() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
   const withServer = (args: CommandArgs | undefined, title: string, then: (connectionId: string) => void) => {
     const connectionId = target(args)
     if (connectionId) return then(connectionId)

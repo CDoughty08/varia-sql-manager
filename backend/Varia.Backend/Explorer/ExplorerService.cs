@@ -51,8 +51,9 @@ internal sealed class ExplorerOptions
     public TimeSpan? TestDelay { get; set; }
     /// <summary>Replaces Peek's budget from the catalogue (timeout checks).</summary>
     public TimeSpan? PeekBudget { get; set; }
-    /// <summary>Replaces User mapping's share of Peek's budget (half of it; deadline checks).</summary>
-    public TimeSpan? PeekMappingBudget { get; set; }
+    /// <summary>Called with each database User mapping reads, once its read has begun, and the source of the mapping's deadline:
+    /// cancelling it is running out of time during that read, however fast the server answers (deadline checks).</summary>
+    public Action<string, CancellationTokenSource>? TestPeekMapping { get; set; }
     /// <summary>Replaces agent.profile's budget from the Agent catalogue (timeout checks).</summary>
     public TimeSpan? AgentProfileBudget { get; set; }
     /// <summary>Replaces the reader the Error Logs listing runs xp_enumerrorlogs through (offline checks).</summary>
@@ -122,7 +123,7 @@ internal sealed partial class ExplorerService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
             return new([], watch.ElapsedMilliseconds, Error: ExplorerErrors.Create("TIMEOUT", Subject(request), request.Database));
         }
         finally { running.Unregister(request.RequestId, entry); }
@@ -162,9 +163,7 @@ internal sealed partial class ExplorerService : IDisposable
         List<string> read = profile.Cloud ? [] : [.. databases.Databases.Take(limits.MappingDatabases)];
         var unread = databases.Total - read.Count;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var budget = Options.PeekMappingBudget ?? TimeSpan.FromMilliseconds(limits.BudgetMs / 2.0);
-        // CancelAfter cancels from a timer even at zero, by when a database may have been read.
-        if (budget > TimeSpan.Zero) deadline.CancelAfter(budget); else deadline.Cancel();
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(limits.BudgetMs / 2.0));
         for (var index = 0; index < read.Count; index++)
         {
             var database = read[index];
@@ -180,7 +179,9 @@ internal sealed partial class ExplorerService : IDisposable
                 Add(command, "@decl", SqlDbType.NVarChar, -1, CatalogSql.Declarations);
                 command.Parameters.AddRange(Bind(values));
                 var found = new List<object?[]>();
-                await using (var reader = await command.ExecuteReaderAsync(deadline.Token))
+                var reading = command.ExecuteReaderAsync(deadline.Token);
+                Options.TestPeekMapping?.Invoke(database, deadline);
+                await using (var reader = await reading)
                 {
                     while (await reader.ReadAsync(deadline.Token))
                     {
@@ -270,7 +271,7 @@ internal sealed partial class ExplorerService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
             return timed(failed(new("TIMEOUT", "Reading " + what + " took longer than "
                 + Math.Ceiling(budget.TotalSeconds).ToString(CultureInfo.InvariantCulture) + " seconds. Retry.", true)), watch.ElapsedMilliseconds);
         }
@@ -638,7 +639,7 @@ internal sealed partial class ExplorerService : IDisposable
         // instead of OperationCanceledException when cancellation races with flushing the RPC packet (seen on Windows LPC).
         catch (InvalidOperationException error) when (token.IsCancellationRequested)
         {
-            throw new OperationCanceledException("The operation was cancelled.", error, token);
+            throw new OperationCanceledException("The operation was canceled.", error, token);
         }
         catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
         {

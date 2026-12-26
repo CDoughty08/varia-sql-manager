@@ -5,6 +5,7 @@ import { keptSession } from '../src/renderer/src/services/session'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
 import { sessionLimits } from '../src/shared/files/session'
 import type { ConnectionInfo } from '../src/shared/contracts'
+import { bigQueryWelcomeQueryText, isWelcomeQuery, mayBeWelcomeQuery, previousWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
 import { documentFixture } from './fixtures/documents'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
@@ -53,6 +54,32 @@ describe('a query document\'s provider and language (docs/googlesql.md)', () => 
     // An unknown handle (a connection already gone) changes nothing.
     documents.update(query.id, { connectionId: 'gone' })
     expect([documents.get(query.id)?.provider, model(query.id).language, setLanguage.mock.calls.length]).toEqual([undefined, 'sql', 2])
+    documents.dispose()
+  })
+
+  it('gives an untouched welcome query its engine\'s own sample silently, and keeps an edited one', () => {
+    const changed = vi.fn(), { documents, model } = documentFixture({ provider: id => providers[id], providerChanged: changed })
+    for (const text of [welcomeQueryText, previousWelcomeQueryText, welcomeQueryText.replaceAll('\n', '\r\n')]) {
+      const query = documents.create('SQLQuery1.sql', text, 'master'), eol = text.includes('\r\n') ? '\r\n' : '\n'
+      const before = documents.get(query.id)!.dirty
+      documents.update(query.id, { connectionId: 'bq', database: '' })
+      expect([model(query.id).getValue(), model(query.id).language, documents.get(query.id)?.dirty]).toEqual([bigQueryWelcomeQueryText.replaceAll('\n', eol), 'googlesql', before])
+      model(query.id).undo()
+      expect(isWelcomeQuery(model(query.id).getValue())).toBe(true)
+      expect(mayBeWelcomeQuery(model(query.id).getValueLength())).toBe(true)
+      documents.update(query.id, { connectionId: 'sql', database: 'master' })
+      expect([model(query.id).getValue(), documents.get(query.id)?.dirty]).toEqual([welcomeQueryText.replaceAll('\n', eol), before])
+      model(query.id).edit(model(query.id).getValue() + 'SELECT 1')
+      expect(documents.get(query.id)?.dirty).toBe(true)
+    }
+    expect(changed).not.toHaveBeenCalled()
+    const multi = documents.create('SQLQuery2.sql', welcomeQueryText, 'master')
+    documents.toMultiServer(multi.id, [{ connectionId: 'bq', provider: 'bigquery', database: '', enabled: true }])
+    expect(model(multi.id).getValue()).toBe(bigQueryWelcomeQueryText)
+    expect(changed).not.toHaveBeenCalled()
+    const edited = documents.create('SQLQuery3.sql', `${welcomeQueryText}SELECT 1`, 'master')
+    documents.update(edited.id, { connectionId: 'bq', database: '' })
+    expect([model(edited.id).getValue(), changed.mock.calls.length]).toEqual([`${welcomeQueryText}SELECT 1`, 1])
     documents.dispose()
   })
 

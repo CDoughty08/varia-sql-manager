@@ -19,7 +19,8 @@ import { CompareService, isCrossEnginePair } from '../src/renderer/src/results/C
 import ComparePopover from '../src/renderer/src/results/ComparePopover'
 import MessagesView from '../src/renderer/src/results/MessagesView'
 import MultiRunSummary, { normalizeMultiEnvironment } from '../src/renderer/src/results/MultiRunSummary'
-import OutputPane, { discardNotice, hasResultsView, outputViewOf, useLayoutFocus } from '../src/renderer/src/results/OutputPane'
+import OutputPane, { discardNotice, hasResultsView, outputViewOf, summaryRoom, useLayoutFocus } from '../src/renderer/src/results/OutputPane'
+import { multiRowsText } from '../src/renderer/src/results/status'
 import { PivotService, pivotable, pivotGroup } from '../src/renderer/src/results/PivotService'
 import ResultsToolbar, { resolveMoreTabIndex } from '../src/renderer/src/results/ResultsToolbar'
 import { entrySecondary, isSummaryActive, numberedName, pivotOutOfDate, ResultsService, resultTitle, slotNamed, summaryEntryKey, turnableKinds, type TabResults } from '../src/renderer/src/results/ResultsService'
@@ -308,6 +309,24 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     expect(f.output.get(doc.id)).toMatchObject({ shown: true, view: 'messages' })
   })
 
+  it('says the same rows in the summary and in the output toolbar, and puts each card\'s state in one place', () => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const doc = f.documents.create('update.sql', 'UPDATE dbo.T SET a = 1', 'SalesDB')
+    f.results.begin(doc.id, 'q1', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets } })
+    void f.results.finish(doc.id, 'q1', { multiSummary: multiSummaryOf(sqlTargets.map((target, index) => multiOutcome(target, { rowsAffected: 10 + index })), []) })
+    const tab = f.results.getSnapshot()[doc.id]!
+    const total = sqlTargets.reduce((sum, _, index) => sum + 10 + index, 0)
+    expect(multiRowsText(tab)).toBe(`${total} rows affected`)
+    const host = mount(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(MultiRunSummary, { tabId: doc.id, tab, active: true }) }))
+    expect(host.querySelector('.multi-banner-facts')?.textContent).toContain(` · ${total} rows affected`)
+    expect(summaryRoom(tab).join('')).toContain(`${total} rows affected`)
+    for (const head of host.querySelectorAll('.multi-target-head')) {
+      expect([...head.children].slice(-2).map(child => child.className)).toEqual(['multi-phase-pill', 'multi-target-tags'])
+      expect(head.querySelector('.multi-target-tags .environment-tag')).not.toBeNull()
+    }
+  })
+
   it('disables grid-only controls, dismisses open menus, and moves tabIndex=0 to .results-more when switching to Summary', async () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
@@ -330,8 +349,8 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
 
     const ws = host.querySelector<HTMLButtonElement>('button[aria-label^="White space:"]')!
     const sortBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Sort text by:"]')!
-    const profileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')!
-    const rowSizeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Row size"]')!
+    const profileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')!
+    const rowSizeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Row Size"]')!
     const moreBtn = host.querySelector<HTMLButtonElement>('.results-more')!
     const searchInput = host.querySelector<HTMLInputElement>('.results-search input')!
 
@@ -382,6 +401,13 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     expect(paneHost.querySelector('[data-multi-summary]')).not.toBeNull()
     expect(paneHost.querySelector('.column-profile')).toBeNull()
     expect(paneHost.querySelector('.results-folded')).toBeNull()
+    // The run summary says when it ended as a time of day, and asks for the room of its servers and rows.
+    const status = paneHost.querySelector<HTMLElement>('.output-status')!
+    expect(status.textContent).toMatch(/ · at 18:30:00$/)
+    const outcome = status.querySelector('.run-outcome')!.textContent!, facts = [...status.querySelectorAll('.run-fact')].map(fact => fact.textContent)
+    const room = status.dataset.room! + status.dataset.roomRows!, needed = outcome + facts[0] + facts[1]
+    expect(facts[1]).toMatch(/rows?$/)
+    expect(room.length).toBeGreaterThanOrEqual(needed.length)
   })
 })
 
@@ -460,6 +486,10 @@ describe('ResultsTabs, ResultsStack, and result-picker', () => {
     }))
     expect(stackHost.querySelector('.rs-multi-summary-toggle')).not.toBeNull()
     expect(stackHost.querySelector('.rs-stmt-strip')).not.toBeNull()
+    // Opened, the summary goes straight to its servers: the line above it says the mode and the outcome.
+    act(() => { stackHost.querySelector<HTMLButtonElement>('.rs-multi-summary-toggle')!.click() })
+    expect(stackHost.querySelectorAll('.multi-target-card')).toHaveLength(sqlTargets.length)
+    expect([stackHost.querySelectorAll('.multi-mode-pill').length, stackHost.querySelectorAll('.multi-outcome-badge').length]).toEqual([1, 1])
 
     // Pure-DDL/DML stack: sets.length === 0 renders full MultiRunSummary.
     f.results.begin('ddl-tab', 'q-ddl', undefined, { multi: { mode: 'transaction', targets: sqlTargets } })
@@ -562,7 +592,7 @@ describe('CompareService & ComparePopover for multi-server & cross-engine runs',
       workbench: manyWorkbench,
       children: createElement('div', { 'data-output-owner': 'many' }, createElement(ComparePopover, { tabId: 'many', tab: manyResults.getSnapshot().many }))
     }))
-    const search = document.querySelector<HTMLInputElement>('input.compare-search')!
+    const search = document.querySelector<HTMLInputElement>('.compare-search input')!
     expect(search).not.toBeNull()
     expect(document.querySelectorAll('.compare-target')).toHaveLength(9)
     act(() => {
@@ -931,7 +961,7 @@ describe('Round 1 adversarial regression checks (Domain 4: Results & CSS)', () =
     }))
 
     // R1-5: Enter in .compare-search prevents submit and moves focus to first visible radio.
-    const search = document.querySelector<HTMLInputElement>('input.compare-search')!
+    const search = document.querySelector<HTMLInputElement>('.compare-search input')!
     search.focus()
     const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
     act(() => { search.dispatchEvent(enterEvent) })
@@ -1454,7 +1484,7 @@ describe('Round 2 adversarial regression checks (Domain 4: Results & CSS)', () =
     }))
 
     // 1. Enter in .compare-search focuses the checked radio first when visible.
-    const search = document.querySelector<HTMLInputElement>('input.compare-search')!
+    const search = document.querySelector<HTMLInputElement>('.compare-search input')!
     search.focus()
     act(() => { search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
     const checkedRadio = document.querySelector<HTMLInputElement>('.compare-targets input[type="radio"]:checked')!
@@ -1486,7 +1516,7 @@ describe('Round 2 adversarial regression checks (Domain 4: Results & CSS)', () =
     // 5. Switching picker.active while popover stays open resets the quick search filter.
     expect(search.value).toBe('node-9')
     act(() => { compare.open('t1', keys[1], 'grid') })
-    expect(document.querySelector<HTMLInputElement>('input.compare-search')!.value).toBe('')
+    expect(document.querySelector<HTMLInputElement>('.compare-search input')!.value).toBe('')
   })
 
   it('R2-8: ResultsTabs recovers focus inside the statement row (stmt tab -> .rt-stmt-select -> top result tab)', () => {
@@ -3178,8 +3208,8 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     const rules = stylesheetRules()
     const stmtFocus = rules.find(rule => rule.selector.split(',').map(part => part.trim()).includes('.rt-stmt-tab:focus-visible'))
     expect(stmtFocus?.declarations).toEqual(expect.arrayContaining([
-      { property: 'outline', value: '1px solid var(--varia-focusBorder)' },
-      { property: 'outline-offset', value: '-1px' }
+      { property: 'outline', value: '2px solid var(--varia-focusBorder)' },
+      { property: 'outline-offset', value: '-2px' }
     ]))
   })
 
@@ -3835,7 +3865,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     expect(results.removeEntry('t1', c1Entry.key)).toBe(true)
     expect(results.getSnapshot().t1.multi?.combineWarnings).toEqual([budgetWarning])
 
-    // #2, #3, #5: CSS compact select padding, .compare-search focus/padding, scoped .multi-target-db, and forced-colors fixes.
+    // #2, #3, #5: CSS compact select padding, scoped .multi-target-db, and forced-colors fixes.
     const rules = stylesheetRules()
     for (const sel of ['.rs-stmt-select', '.rt-stmt-select', '.messages-filter-select']) {
       expect(rules.find(r => r.selector === sel)?.declarations).toEqual(expect.arrayContaining([
@@ -3843,8 +3873,6 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
         { property: 'line-height', value: '20px' }
       ]))
     }
-    expect(rules.find(r => r.selector === '.compare-search')?.declarations).toEqual(expect.arrayContaining([{ property: 'padding', value: '0' }]))
-    expect(rules.find(r => r.selector === '.compare-search:focus-visible')?.declarations).toEqual(expect.arrayContaining([{ property: 'outline', value: 'none' }]))
     expect(rules.find(r => r.selector === '.multi-target-db')).toBeUndefined()
     expect(rules.find(r => r.selector === '.multi-target-row .multi-target-db')).toBeDefined()
     expect(rules.find(r => r.selector === '.multi-target-card .multi-target-db')?.declarations).toEqual(expect.arrayContaining([
@@ -4115,12 +4143,10 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     ]))
     expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector.includes('button.ui-button.cross-engine-view-btn[aria-pressed="true"]:focus-visible'))?.declarations)
       .toEqual(expect.arrayContaining([{ property: 'outline-color', value: 'HighlightText' }]))
-    expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector === '.compare-search-row:focus-within')?.declarations)
-      .toEqual(expect.arrayContaining([{ property: 'border-color', value: 'Highlight' }]))
     for (const sel of ['.multi-target-reconnect', '.multi-target-apply-btn', '.cross-engine-view-btn, .cross-engine-stack-btn']) {
       expect(rules.find(r => r.selector === sel)?.declarations).toEqual(expect.arrayContaining([{ property: 'min-height', value: '0' }]))
     }
-    expect(rules.find(r => r.selector === '.results-search:hover:not(:focus-within, [data-disabled])')).toBeDefined()
+    expect(rules.find(r => r.selector === '.search-field:hover:not(:focus-within, [data-disabled])')).toBeDefined()
   })
 
   it('R15 D4 #1–#5: excludes non-complete/remote sources from combinedTargetCount & stale marking, preserves resultTitle server names, and guards disabled forced-colors/open trigger hover', () => {
@@ -4209,7 +4235,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     expect(rebuildBtn().disabled).toBe(true)
     expect(rebuildBtn().title).toContain('SQL backend restarted')
 
-    // #5: ResultsToolbar swaps Profile/Row size/Pivot/Transposed titles when gridDisabled on Summary.
+    // #5: ResultsToolbar swaps Column Profile/Row Size/Pivot Results/Transposed titles when gridDisabled on Summary.
     const doc = f.documents.create('r16-toolbar.sql', 'SELECT 1;', 'SalesDB')
     f.results.begin(doc.id, 'q2', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets.slice(0, 2) } })
     void f.results.finish(doc.id, 'q2', {
@@ -4219,7 +4245,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
       workbench: f as unknown as Workbench,
       children: createElement(ResultsToolbar, { tabId: doc.id })
     }))
-    expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')?.title).toBe('Column profile: unavailable on Summary')
+    expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')?.title).toBe('Column Profile: unavailable on Summary')
     expect(tbHost.querySelector<HTMLButtonElement>('button[aria-label="Transposed"]')?.title).toBe('Transposed: unavailable on Summary')
 
     // #3 & #4: Open trigger hover rule & forced-colors native disabled buttons.
@@ -4243,7 +4269,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
       { property: 'outline-offset', value: '-2px' }
     ]))
     expect(rules.find(r => r.selector.includes('.rt-stmt-select:focus-visible'))?.declarations).toEqual(expect.arrayContaining([
-      { property: 'outline-offset', value: '-1px' }
+      { property: 'outline-offset', value: '-2px' }
     ]))
     expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector === 'button.messages-filter-pill[aria-pressed="true"] .messages-filter-err')?.declarations)
       .toEqual(expect.arrayContaining([
@@ -4323,7 +4349,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     // #1, #4, #5: CSS inset focus rings, forced-colors pressed outlines, target chip truncation, and guard button min-height: 0.
     const rules = stylesheetRules()
     expect(rules.find(r => r.selector.includes('.rs-stmt-btn:focus-visible') && r.selector.includes('.messages-filter-pill:focus-visible'))?.declarations)
-      .toEqual(expect.arrayContaining([{ property: 'outline-offset', value: '-1px' }]))
+      .toEqual(expect.arrayContaining([{ property: 'outline-offset', value: '-2px' }]))
     expect(rules.find(r => r.at.includes('@media (forced-colors: active)') && r.selector.includes('.rs-stmt-btn[aria-pressed="true"]:focus-visible') && r.selector.includes('.messages-filter-pill[aria-pressed="true"]:focus-visible'))?.declarations)
       .toEqual(expect.arrayContaining([{ property: 'outline-color', value: 'HighlightText' }]))
     expect(rules.find(r => r.selector === '.multi-exec-target-chip')?.declarations).toEqual(expect.arrayContaining([

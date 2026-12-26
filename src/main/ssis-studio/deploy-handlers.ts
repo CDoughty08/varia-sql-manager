@@ -339,7 +339,7 @@ export class SsisDeployCoordinator {
 
     for (const pkg of project.packages) {
       if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
-        throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was cancelled.')
+        throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was canceled.')
       }
       const pkgRelFromRoot = relative(canonicalRoot, join(projectDir, pkg.relativePath)).replace(/\\/g, '/')
       const resolvedPkgPath = await resolveContainedPath(canonicalRoot, pkgRelFromRoot).catch(() => null)
@@ -398,7 +398,7 @@ export class SsisDeployCoordinator {
         }
 
         if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
-          throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was cancelled.')
+          throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was canceled.')
         }
 
         const activeStagingRoot = await ensureStagingRoot()
@@ -424,7 +424,7 @@ export class SsisDeployCoordinator {
           const buildShim = staged.missingReferences.length === 0
           const scriptBuildId = randomUUID()
           if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
-            throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was cancelled.')
+            throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was canceled.')
           }
           const unregisterCancel = requestId
             ? this.deps.session.registerCancelHook?.(requestId, () => { void buildRunner.cancel?.(scriptBuildId) })
@@ -512,7 +512,7 @@ export class SsisDeployCoordinator {
 
           const scriptBuildId = randomUUID()
           if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
-            throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was cancelled.')
+            throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was canceled.')
           }
           const unregisterCancel = requestId
             ? this.deps.session.registerCancelHook?.(requestId, () => { void buildRunner.cancel?.(scriptBuildId) })

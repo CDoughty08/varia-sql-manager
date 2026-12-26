@@ -90,9 +90,9 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
     if (!inline) trapFocus(event)
     if (event.key === 'Escape') { event.preventDefault(); if (!cancelDisabled) onCancel() }
     else if (event.key === 'Enter') {
-      // A button presses itself and a drop-down list opens; a list box (Select Database Owner's) chooses, as OK does.
+      // A button presses itself and a drop-down list opens; a ListBox (Select Database Owner's) chooses, as OK does.
       // A destructive or alert OK runs only from its own button: prevent implicit form submission from inputs/checkboxes.
-      if (isElement(event.target) && (event.target.tagName === 'BUTTON' || (event.target.tagName === 'SELECT' && (event.target as HTMLSelectElement).size <= 1))) return
+      if (isElement(event.target) && (event.target.tagName === 'BUTTON' || event.target.tagName === 'SELECT')) return
       event.preventDefault()
       if (destructive || alert) return
       if (!okDisabled) onOk()
@@ -106,7 +106,7 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
     <div className="connection-heading"><h2 id={titleId}>{labelPrefix && <span className="visually-hidden">{labelPrefix}: </span>}{title}</h2></div>
     <div className="sub-dialog-body" role={scrollLabel ? 'region' : undefined} aria-label={scrollLabel} tabIndex={scrollLabel ? 0 : undefined}>{children}</div>
     <DialogFooter wrap={inline}
-      status={<span className="sub-dialog-status">{status}</span>}
+      status={<span className="sub-dialog-status" title={typeof status === 'string' ? status : undefined}>{status}</span>}
       trailing={<>
         <button className={destructive ? 'danger' : 'primary'} type="submit" disabled={okDisabled}>{okLabel}</button>
         {alternative && <button type="button" onClick={alternative.run}>{alternative.label}</button>}

@@ -6,7 +6,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import PlanComparison from '../src/renderer/src/plans/PlanComparison'
 import type { PlanNavigation, PlanViewerHandle, PlanViewerProps } from '../src/renderer/src/plans/PlanViewer'
-import type { Camera } from '../src/renderer/src/plans/geometry'
+import type { Camera, PlanCamera } from '../src/renderer/src/plans/geometry'
 import { PlanReservation } from '../src/renderer/src/plans/mounted-plans'
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { PlanHistoryService } from '../src/renderer/src/plans/PlanHistoryService'
@@ -23,7 +23,8 @@ const viewers = vi.hoisted(() => ({
   scopes: [] as (string | undefined)[],
   cameras: [undefined, undefined] as [Camera | undefined, Camera | undefined],
   restored: [vi.fn<(camera: Camera) => void>(), vi.fn<(camera: Camera) => void>()] as [ReturnType<typeof vi.fn<(camera: Camera) => void>>, ReturnType<typeof vi.fn<(camera: Camera) => void>>],
-  renders: [0, 0] as [number, number]
+  renders: [0, 0] as [number, number],
+  graphs: [true, true] as [boolean, boolean]
 }))
 vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { pairedView?: PlanViewerProps['pairedView']; navigation?: PlanNavigation; identity: string; scope?: string; controllerRef?: Ref<PlanViewerHandle> }) => {
   const index = props.identity.endsWith(':Left') ? 0 : 1
@@ -35,6 +36,7 @@ vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { pair
     getCamera: () => viewers.cameras[index],
     setCamera: camera => { viewers.cameras[index] = camera },
     restoreCamera: camera => { viewers.cameras[index] = camera; viewers.restored[index](camera) },
+    drawsGraph: () => viewers.graphs[index],
     getSelectedOperator: () => '',
     selectOperator: () => {}
   }), [index])
@@ -75,7 +77,7 @@ beforeEach(() => {
   cache = new PlanPreparationCache(); history = new RetainedPlansService(); close = vi.fn()
   planHistory = new PlanHistoryService(documents, history, cache, vi.fn()); planHistory.beginComparison()
   MatchingWorker.instances = []; viewers.navigation = []; viewers.scopes = []
-  viewers.cameras = [undefined, undefined]; viewers.renders = [0, 0]
+  viewers.cameras = [undefined, undefined]; viewers.renders = [0, 0]; viewers.graphs = [true, true]
   viewers.restored[0].mockClear(); viewers.restored[1].mockClear()
   parse = vi.fn(async () => ({ ok: true, value: model }))
   Object.assign(window, { varia: { parsePlan: parse } })
@@ -111,6 +113,49 @@ it('links only conservative counterparts and camera events, supports independent
   await render(false)
   expect(worker.terminated).toBe(true)
   expect(cache.stats.parsed.entries).toBe(0); expect(cache.stats.layouts.entries).toBe(0)
+})
+
+it('fits only the plan last fitted again when the panes are resized, and shows the same part of the other', async () => {
+  await render(); await click('Compare selected plans')
+  await act(async () => MatchingWorker.instances[0].complete())
+  const changed = (side: number, camera: PlanCamera, resized?: true) => act(async () => { if (resized) viewers.navigation[side]!.cameraChanged!(camera, resized); else viewers.navigation[side]!.cameraChanged!(camera) })
+  const fitted = { id: 'left:s', text: 'SELECT 1' }
+  const forget = () => { viewers.restored[0].mockClear(); viewers.restored[1].mockClear() }
+  // Statement 1 of the left plan is another statement on the right, so the right one gets the place without the mark.
+  await changed(0, { x: 1, y: 2, scale: 0.5, fitted })
+  expect(viewers.restored[1]).toHaveBeenCalledExactlyOnceWith({ x: 1, y: 2, scale: 0.5 })
+  expect(viewers.cameras[1]).not.toHaveProperty('fitted')
+  // Differences opens: whichever pane is resized last, both show the left plan's new fit.
+  const left = { x: 3, y: 4, scale: 0.3 }
+  for (const order of [[0, 1], [1, 0]]) {
+    forget()
+    for (const side of order) await changed(side, side === 0 ? { ...left, fitted } : { x: 9, y: 9, scale: 0.5 }, true)
+    expect(viewers.restored[0]).not.toHaveBeenCalled()
+    expect(viewers.cameras[1]).toEqual(left)
+  }
+  // The left plan shows its Statement SQL: with no graph to fit there, the right one keeps its own middle.
+  forget()
+  viewers.graphs[0] = false
+  await changed(1, { x: 11, y: 12, scale: 0.3 }, true)
+  expect(viewers.restored[1]).not.toHaveBeenCalled()
+  // Its graph is back and fitted to the pane it now has.
+  viewers.graphs[0] = true
+  await changed(0, { ...left, fitted }, true)
+  expect(viewers.restored[1]).toHaveBeenCalledExactlyOnceWith(left)
+  // Moved by hand, neither is fitted: each pane keeps its own middle.
+  await changed(1, { x: 5, y: 6, scale: 1 })
+  expect(viewers.restored[0]).toHaveBeenCalledExactlyOnceWith({ x: 5, y: 6, scale: 1 })
+  forget()
+  await changed(0, { x: 7, y: 8, scale: 1 }, true)
+  await changed(1, { x: 8, y: 9, scale: 1 }, true)
+  expect(viewers.restored[0]).not.toHaveBeenCalled(); expect(viewers.restored[1]).not.toHaveBeenCalled()
+  // Linking again follows the side the person moved last, not the one resized last.
+  const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  await act(async () => checkbox.click())
+  await changed(0, { x: 0, y: 0, scale: 2 }, true)
+  await act(async () => checkbox.click())
+  expect(viewers.restored[0]).toHaveBeenCalledExactlyOnceWith({ x: 8, y: 9, scale: 1 })
+  expect(viewers.restored[1]).not.toHaveBeenCalled()
 })
 
 it('releases pending work when another tab takes over and rebuilds frozen inputs after both sources close', async () => {
@@ -465,4 +510,20 @@ it('tells apart open documents that share a name before either is acquired', asy
     expect(select.getAttribute('aria-description')).toBe('C:\\plans\\before\\query.sqlplan')
     expect(select.options[1].title).toBe('C:\\plans\\after\\query.sqlplan')
   } finally { docState.documents = original }
+})
+
+it('says in words how the run behind each retained snapshot ended', async () => {
+  for (const [status, startedAt] of [['cancelled', 1], ['completedWithErrors', 2]] as const) await history.capture(
+    { executionId: status, tabId: 'a', name: 'query', connectionId: 'connection', database: 'master', sql: 'SELECT 1', startLine: 1, sqlScope: 'document', startedAt, includeActualPlan: false, includeLivePlan: false, estimateMode: 'session' },
+    { status, endedAt: startedAt + 1 }, [{ key: status, label: 'Plan', captureType: 'actual', batchNumber: 1, iteration: 1, read: async () => ({ text: `<${status}/>`, truncated: false }) }])
+  await render()
+  for (const [side, status] of [['Left', 'cancelled'], ['Right', 'completedWithErrors']] as const) {
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${side} comparison input"]`)!
+    const entry = history.getSnapshot().entries.find(({ context }) => context.executionId === status)!
+    await act(async () => { select.value = [...select.options].find(option => option.value.includes(entry.id))!.value; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  }
+  await click('Compare selected plans')
+  const sides = [...host.querySelectorAll('.comparison-provenance > details')]
+  expect(sides.map(side => side.querySelector('summary')!.textContent)).toEqual([expect.stringContaining(' · canceled'), expect.stringContaining(' · completed with errors')])
+  expect(sides.map(side => side.querySelector('dd')!.textContent)).toEqual(['cancelled · canceled', 'completedWithErrors · completed with errors'])
 })

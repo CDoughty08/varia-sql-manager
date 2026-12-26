@@ -5,11 +5,12 @@
 Every command, keybinding, and menu placement is declared in `src/shared/commands/catalog.ts`. A condition after a key
 limits where the key works; for example, `editorFocus` means the query editor has focus. Keys marked * belong to the
 editor, the browser engine, or Electron (zoom, full screen, quit), or are Varia's own editor chords (bridge keybindings),
-which the editor dispatches: menus show them, but Varia's key dispatcher does not.
+which the editor dispatches: menus show them, but Varia's key dispatcher does not run them. The exception is Select
+All, whose key Varia takes where the browser engine would select the text of the whole window.
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (700)
+## Commands (705)
 
 ### File
 
@@ -116,9 +117,9 @@ keys it uses are listed below.
 | Toggle Results Pane | `view.toggleResultsPane` | Ctrl+R | Ctrl+R | ⌘R | `activeDocumentIsQuery`; checked when `outputPaneVisible` | Window › Show Results Pane |
 | Toggle Output Position | `view.toggleOutputPosition` | — | — | — | `activeDocumentIsQuery` | Window › Toggle Output Position |
 | Switch Between Query and Results | `window.switchPane` | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), ⇧F6 (`!activityMonitorFocus`) | `activeDocumentIsQuery` | — |
-| Save Layout… | `layout.save` | — | — | — | Always | View › Save Layout…; Window › Save Window Layout… |
-| Load Layout… | `layout.load` | — | — | — | Always | View › Load Layout…; Window › Load Window Layout… |
-| Reset Layout | `layout.reset` | — | — | — | Always | View › Reset Layout; Window › Reset Window Layout |
+| Save Window Layout… | `layout.save` | — | — | — | Always | View › Save Window Layout…; Window › Save Window Layout… |
+| Load Window Layout… | `layout.load` | — | — | — | Always | View › Load Window Layout…; Window › Load Window Layout… |
+| Reset Window Layout | `layout.reset` | — | — | — | Always | View › Reset Window Layout; Window › Reset Window Layout |
 | Switch to SQL Workbench | `workspace.switchSql` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'sql'` | View › SQL Workbench |
 | Switch to SSIS Studio | `workspace.switchSsis` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'ssis'` | View › SSIS Studio |
 | Toggle SQL Workbench / SSIS Studio | `workspace.toggle` | Ctrl+Shift+W (`ssisStudioEnabled`) | Ctrl+Shift+W (`ssisStudioEnabled`) | ⇧⌘W (`ssisStudioEnabled`) | `ssisStudioEnabled` | — |
@@ -196,6 +197,8 @@ keys it uses are listed below.
 | Move into New Window (not in the palette) | `pane.moveToNewWindow` | — | — | — | Always | Panel tab context menu › Move into New Window; Object Explorer header › More actions › Move into New Window |
 | Move Back into Main Window (not in the palette) | `pane.moveToMainWindow` | — | — | — | Always | Panel tab context menu › Move Back into Main Window; Object Explorer header › More actions › Move Back into Main Window |
 | Close (not in the palette) | `pane.close` | — | — | — | Always | Panel tab context menu › Close; Object Explorer header › More actions › Close |
+| Close Query Editor Panel (not in the palette) | `pane.closeEditor` | — | — | — | Always | Panel tab context menu › Close Query Editor Panel |
+| Close SSIS Editor Panel (not in the palette) | `pane.closeSsisEditor` | — | — | — | Always | Panel tab context menu › Close SSIS Editor Panel |
 | Toggle Panel Tabs | `window.togglePanelTabs` | — | — | — | Always; checked when `panelTabsVisible` | Window › Panel Tabs; Panel tab context menu › Show Panel Tabs; Object Explorer header › More actions › Show Panel Tabs |
 | Show Solution Explorer | `ssisWindow.solutionExplorer` | — | — | — | Always | Window › Solution Explorer |
 | Show Variables | `ssisWindow.variables` | — | — | — | Always | Window › Variables |
@@ -209,7 +212,7 @@ keys it uses are listed below.
 
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
-| Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
+| Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`), F5 (`activePanel == 'output' && !activeDocumentIsSsis && !activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`), F5 (`activePanel == 'output' && !activeDocumentIsSsis && !activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`), F5 (`activePanel == 'output' && !activeDocumentIsSsis && !activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
 | Execute Current Statement | `query.executeStatementAtCaret` | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | ⇧⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && (activeDocumentConnected \|\| backendReady)` | Query › Execute Current Statement; Editor context menu › Execute Current Statement |
 | Cancel Executing Query | `query.cancel` | Alt+Pause | Alt+Pause | — | `queryRunning` | Query › Cancel Executing Query; Editor context menu › Cancel Executing Query |
 | Parse | `query.parse` | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | ⌥⌘F5 (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Parse; Editor context menu › Parse |
@@ -229,7 +232,7 @@ keys it uses are listed below.
 | Describe Output Schema… | `editor.describeOutputSchema` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | — |
 | Copy (not in the palette) | `output.copy` | Ctrl+C (`outputGridFocus`) | Ctrl+C (`outputGridFocus`) | ⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy |
 | Copy with Headers (not in the palette) | `output.copyWithHeaders` | Ctrl+Shift+C (`outputGridFocus`) | Ctrl+Shift+C (`outputGridFocus`) | ⇧⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy with Headers |
-| Copy Raw (not in the palette) | `output.copyRaw` | — | — | — | Always | Query Output context menu › Copy Raw |
+| Copy Raw (not in the palette) | `output.copyRaw` | — | — | — | Always | Query Output context menu › Copy Special › Copy Raw |
 | Copy as Quoted TSV (Excel) (not in the palette) | `output.copyAsQuotedTsv` | — | — | — | Always | Query Output context menu › Copy Special › Copy as Quoted TSV (Excel) |
 | Copy as CSV (not in the palette) | `output.copyAsCsv` | — | — | — | Always | Query Output context menu › Copy Special › Copy as CSV |
 | Copy as JSON (not in the palette) | `output.copyAsJson` | — | — | — | Always | Query Output context menu › Copy Special › Copy as JSON |
@@ -242,15 +245,15 @@ keys it uses are listed below.
 | Save Results As… | `output.saveResultsAs` | Ctrl+S (`outputGridFocus`) | Ctrl+S (`outputGridFocus`) | ⌘S (`outputGridFocus`) | Always | Query Output context menu › Save Results As…; Results toolbar › More results tools › Save Results As… |
 | Close Results | `output.closeResults` | — | — | — | `!documentBusy` | Query Output context menu › Close Results; Results toolbar › More results tools › Close Results |
 | Close Result | `output.closeResult` | — | — | — | `!documentBusy` | Query Output context menu › Close Just This Result |
-| Show Spaces and Tabs in Results | `output.showSpaces` | — | — | — | Always; checked when `resultsWhitespaceSpaces` | Query Output context menu › Show Spaces and Tabs; Results toolbar › More results tools › Show Spaces and Tabs |
-| Show All White Space in Results | `output.showAllWhitespace` | — | — | — | Always; checked when `resultsWhitespaceAll` | Query Output context menu › Show All White Space; Results toolbar › More results tools › Show All White Space |
+| Show Spaces and Tabs in Results | `output.showSpaces` | — | — | — | Always; checked when `resultsWhitespaceSpaces` | Query Output context menu › View › Show Spaces and Tabs; Results toolbar › More results tools › Show Spaces and Tabs |
+| Show All White Space in Results | `output.showAllWhitespace` | — | — | — | Always; checked when `resultsWhitespaceAll` | Query Output context menu › View › Show All White Space; Results toolbar › More results tools › Show All White Space |
 | Sort Ascending (not in the palette) | `output.sortAscending` | — | — | — | Always | Query Output context menu › Sort Ascending |
 | Sort Descending (not in the palette) | `output.sortDescending` | — | — | — | Always | Query Output context menu › Sort Descending |
-| Then Sort Ascending (not in the palette) | `output.thenSortAscending` | — | — | — | Always | Query Output context menu › Then Sort Ascending |
-| Then Sort Descending (not in the palette) | `output.thenSortDescending` | — | — | — | Always | Query Output context menu › Then Sort Descending |
+| Then Sort Ascending (not in the palette) | `output.thenSortAscending` | — | — | — | Always | Query Output context menu › Then Sort › Then Sort Ascending |
+| Then Sort Descending (not in the palette) | `output.thenSortDescending` | — | — | — | Always | Query Output context menu › Then Sort › Then Sort Descending |
 | Clear Sort (not in the palette) | `output.clearSort` | — | — | — | Always | Query Output context menu › Clear Sort |
 | Fit Column (not in the palette) | `output.fitColumn` | — | — | — | Always | Query Output context menu › Fit Column |
-| Choose Columns… | `output.columnPicker` | — | — | — | Always | Query Output context menu › Columns › Choose Columns…; Results toolbar › More results tools › Columns… |
+| Choose Columns… | `output.columnPicker` | — | — | — | Always | Query Output context menu › Columns › Choose Columns…; Results toolbar › More results tools › Choose Columns… |
 | Pin or Unpin Column (not in the palette) | `output.pinColumn` | — | — | — | Always | Query Output context menu › Columns › Pin / Unpin Column |
 | Pin Columns Up to Here (not in the palette) | `output.pinColumnsUpToHere` | — | — | — | Always | Query Output context menu › Columns › Pin Columns Up to Here |
 | Unpin All Columns | `output.unpinAllColumns` | — | — | — | Always | Query Output context menu › Columns › Unpin All Columns |
@@ -269,8 +272,8 @@ keys it uses are listed below.
 | Filter for Duplicate Rows (not in the palette) | `output.filterDuplicateRows` | — | — | — | Always | Query Output context menu › Filter › Filter for Duplicate Rows |
 | Keep Selected Rows (not in the palette) | `output.keepSelectedRows` | — | — | — | Always | Query Output context menu › Filter › Keep Selected Rows |
 | Clear Filters (not in the palette) | `output.clearFilters` | Ctrl+Shift+L (`outputGridFocus`) | Ctrl+Shift+L (`outputGridFocus`) | ⇧⌘L (`outputGridFocus`) | Always | Query Output context menu › Filter › Clear Filters |
-| Sort Text by Length in Characters | `output.sortTextByChars` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextChars` | Results toolbar › More results tools › Sort Text by Characters |
-| Sort Text by Length in Bytes | `output.sortTextByBytes` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextBytes` | Results toolbar › More results tools › Sort Text by Bytes |
+| Sort Text by Length in Characters | `output.sortTextByChars` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextChars` | Results toolbar › More results tools › Sort Text by Length in Characters |
+| Sort Text by Length in Bytes | `output.sortTextByBytes` | — | — | — | `activeDocumentIsQuery`; checked when `resultsSortTextBytes` | Results toolbar › More results tools › Sort Text by Length in Bytes |
 | Highlight Rows (not in the palette) | `output.highlightRows` | Ctrl+Shift+H (`outputGridFocus`) | Ctrl+Shift+H (`outputGridFocus`) | ⇧⌘H (`outputGridFocus`) | Always | — |
 | Highlight Rows Yellow (not in the palette) | `output.highlightYellow` | — | — | — | Always | Query Output context menu › Highlight › Yellow |
 | Highlight Rows Green (not in the palette) | `output.highlightGreen` | — | — | — | Always | Query Output context menu › Highlight › Green |
@@ -280,12 +283,12 @@ keys it uses are listed below.
 | Clear Highlight (not in the palette) | `output.clearHighlight` | — | — | — | Always | Query Output context menu › Highlight › Clear Highlight |
 | Clear All Highlights (not in the palette) | `output.clearAllHighlights` | — | — | — | Always | Query Output context menu › Highlight › Clear All Highlights |
 | Compare with Previous Result | `output.compareWithPrevious` | — | — | — | Always | Query Output context menu › Compare with Previous Result |
-| Compare Results… | `output.compare` | — | — | — | Always | Query Output context menu › Compare…; Results toolbar › More results tools › Compare… |
+| Compare Results… | `output.compare` | — | — | — | Always | Query Output context menu › Compare Results…; Results toolbar › More results tools › Compare Results… |
 | Pin as Baseline… | `output.pinBaseline` | — | — | — | Always | Query Output context menu › Pin as Baseline…; Results toolbar › More results tools › Pin as Baseline… |
-| Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot Results…; Results toolbar › More results tools › Pivot… |
-| Update Pivot | `output.updatePivot` | — | — | — | Always | Query Output context menu › Update Pivot |
+| Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot › Pivot Results…; Results toolbar › More results tools › Pivot Results… |
+| Update Pivot | `output.updatePivot` | — | — | — | Always | Query Output context menu › Pivot › Update Pivot |
 | Transpose Results | `output.transpose` | — | — | — | Always; checked when `resultsGridTransposed` | Query Output context menu › Transpose › Transposed; Results toolbar › More results tools › Transposed |
-| Load Result into Memory | `output.loadIntoMemory` | — | — | — | Always | Results toolbar › More results tools › Load into Memory |
+| Load into Memory | `output.loadIntoMemory` | — | — | — | Always | Results toolbar › More results tools › Load into Memory |
 | Load Sample… | `output.loadSample` | — | — | — | Always | Results toolbar › More results tools › Load Sample… |
 | Transpose Selected Rows | `output.transposeSelectedRows` | — | — | — | Always | Query Output context menu › Transpose › Selected Rows |
 | Transpose Using Column as Headers | `output.transposeWithHeaders` | — | — | — | Always | Query Output context menu › Transpose › Using Column as Headers |
@@ -302,18 +305,18 @@ keys it uses are listed below.
 | Go to Previous Difference | `output.comparePreviousDifference` | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | Shift+Alt+F5 (`outputGridFocus && resultsGridComparison`) | ⌥⇧F5 (`outputGridFocus && resultsGridComparison`) | `resultsGridComparison` | Query Output context menu › Go to Previous Difference; Results toolbar › More results tools › Go to Previous Difference |
 | Go to Possible Match | `output.compareGoToPossibleMatch` | — | — | — | `comparisonRowHasPartner` | Query Output context menu › Go to Possible Match |
 | Preview Cell (not in the palette) | `output.previewCell` | — | — | — | Always | Query Output context menu › Preview Cell |
-| Show Cell Preview | `output.toggleCellPreview` | — | — | — | `activeDocumentIsQuery`; checked when `resultsCellPreview` | Query Output context menu › Cell Preview; Results toolbar › More results tools › Cell Preview |
+| Cell Preview Panel | `output.toggleCellPreview` | — | — | — | `activeDocumentIsQuery`; checked when `resultsCellPreview` | Query Output context menu › View › Cell Preview Panel; Results toolbar › More results tools › Cell Preview Panel |
 | Close Cell Preview (not in the palette) | `output.closeCellPreview` | — | — | — | `activeDocumentIsQuery` | Cell preview context menu › Close Cell Preview |
-| Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview on Left |
+| Cell Preview: Dock on Left | `output.toggleCellPreviewLeft` | — | — | — | Always; checked when `resultsCellPreviewLeft` | Results toolbar › More results tools › Cell Preview: Dock on Left |
 | Cell Preview: Move to Left (not in the palette) | `output.moveCellPreviewLeft` | — | — | — | Always | Cell preview context menu › Move to Left |
 | Cell Preview: Move to Right (not in the palette) | `output.moveCellPreviewRight` | — | — | — | Always | Cell preview context menu › Move to Right |
-| Show Column Profile | `output.toggleColumnProfile` | — | — | — | `activeDocumentIsQuery`; checked when `resultsColumnProfile` | Query Output context menu › Column Profile; Results toolbar › More results tools › Column Profile |
+| Column Profile | `output.toggleColumnProfile` | — | — | — | `activeDocumentIsQuery`; checked when `resultsColumnProfile` | Query Output context menu › View › Column Profile; Results toolbar › More results tools › Column Profile |
 | Close Column Profile (not in the palette) | `output.closeColumnProfile` | — | — | — | `activeDocumentIsQuery` | Column profile context menu › Close Column Profile |
-| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | `activeDocumentIsQuery`; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Profile Selected Columns Only; Column profile context menu › Selected Columns Only |
-| Column Profile: Dock on Left | `output.toggleProfileLeft` | — | — | — | Always; checked when `resultsProfileLeft` | Results toolbar › More results tools › Column Profile on Left |
+| Column Profile: Selected Columns Only | `output.toggleProfileSelectedColumns` | — | — | — | `activeDocumentIsQuery`; checked when `resultsProfileSelectedOnly` | Results toolbar › More results tools › Column Profile: Selected Columns Only; Column profile context menu › Selected Columns Only |
+| Column Profile: Dock on Left | `output.toggleProfileLeft` | — | — | — | Always; checked when `resultsProfileLeft` | Results toolbar › More results tools › Column Profile: Dock on Left |
 | Column Profile: Move to Left (not in the palette) | `output.moveProfileLeft` | — | — | — | Always | Column profile context menu › Move to Left |
 | Column Profile: Move to Right (not in the palette) | `output.moveProfileRight` | — | — | — | Always | Column profile context menu › Move to Right |
-| Show Results as Tabs | `output.toggleResultsTabs` | — | — | — | `activeDocumentIsQuery`; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
+| Results as Tabs | `output.toggleResultsTabs` | — | — | — | `activeDocumentIsQuery`; checked when `resultsTabs` | Window › Results as Tabs; Results toolbar › More results tools › Results as Tabs |
 | Next Result | `output.nextResult` | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | Ctrl+Alt+PageDown, Ctrl+PageDown (`resultsFocus && multipleResults`) | ⌃⌥⇟ | `hasResultSets` | — |
 | Previous Result | `output.previousResult` | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | Ctrl+Alt+PageUp, Ctrl+PageUp (`resultsFocus && multipleResults`) | ⌃⌥⇞ | `hasResultSets` | — |
 | Go to Result 1 | `output.goToResult1` | Ctrl+1 (`resultsFocus && multipleResults`) | Ctrl+1 (`resultsFocus && multipleResults`) | ⌘1 (`resultsFocus && multipleResults`) | `hasResults` | — |
@@ -328,7 +331,7 @@ keys it uses are listed below.
 | Next Result View | `output.nextResultView` | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | Ctrl+Shift+Alt+PageDown (`!textInputFocus`) | ⌃⌥⇧⇟ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
-| Show Row Size in Results | `output.toggleRowSize` | — | — | — | `activeDocumentIsQuery`; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
+| Row Size | `output.toggleRowSize` | — | — | — | `activeDocumentIsQuery`; checked when `resultsRowSize` | Query Output context menu › View › Row Size; Results toolbar › More results tools › Row Size |
 | Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
@@ -591,7 +594,10 @@ keys it uses are listed below.
 | Edit Connection Manager… (not in the palette) | `ssisStudio.editConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Edit… |
 | Test Connection Manager (not in the palette) | `ssisStudio.testConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Test Connection |
 | Open Connection in SQL Workbench (not in the palette) | `ssisStudio.openConnectionInSqlWorkbench` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open in SQL Workbench |
-| Delete Connection Manager (not in the palette) | `ssisStudio.deleteConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete |
+| Delete Connection Manager… (not in the palette) | `ssisStudio.deleteConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete… |
+| Open SSIS Script (not in the palette) | `ssisStudio.openScript` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open |
+| Insert Blueprint into the Open Package… (not in the palette) | `ssisStudio.insertBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Insert… |
+| Delete Blueprint… (not in the palette) | `ssisStudio.deleteBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete… |
 | Open Project.params (not in the palette) | `ssisStudio.openProjectParams` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Project.params |
 | Properties (not in the palette) | `ssisStudio.openProperties` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Properties |
 | Undo Canvas Change | `ssisCanvas.undo` | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | ⌘Z (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
@@ -674,18 +680,18 @@ keys it uses are listed below.
 | --- | --- | --- | --- | --- | --- | --- |
 | Job Activity Monitor | `agent.jobActivity` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Job Activity Monitor; View › Job Activity Monitor |
 | Refresh Jobs | `agent.refreshJobs` | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Refresh |
-| Start Jobs | `agent.startJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Start Job |
-| Stop Jobs | `agent.stopJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Stop Job |
-| Enable Jobs | `agent.enableJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Enable Job |
-| Disable Jobs | `agent.disableJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Disable Job |
-| Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Script Job as CREATE |
-| Change Job Owner… | `agent.changeJobOwner` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
-| Attach Schedule to Jobs… | `agent.attachJobSchedule` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
+| Start Jobs | `agent.startJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Start Job |
+| Stop Jobs | `agent.stopJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Stop Job |
+| Enable Jobs | `agent.enableJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Enable Job |
+| Disable Jobs | `agent.disableJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Disable Job |
+| Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Script Job as CREATE |
+| Change Job Owner… | `agent.changeJobOwner` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | — |
+| Attach Schedule to Jobs… | `agent.attachJobSchedule` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | — |
 | Fleet Job Activity Monitor | `agent.fleetJobActivity` | — | — | — | `backendReady && hasConnection` | View › Fleet Job Activity Monitor; Object Explorer context menu › Open Fleet Job Activity… |
-| Refresh Fleet Jobs | `agent.refreshFleetJobs` | — | — | — | `backendReady && activeDocumentIsFleetJobActivity` | — |
-| Suspend Jobs… | `agent.suspendJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Suspend Jobs… |
+| Refresh Fleet Jobs | `agent.refreshFleetJobs` | F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsFleetJobActivity` | Job Activity Monitor context menu › Refresh |
+| Suspend Jobs… | `agent.suspendJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Suspend Jobs… |
 | Manage Maintenance Suspend Snapshots… | `agent.manageSuspendSnapshots` | — | — | — | `backendReady` | — |
-| Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Change Category… |
+| Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Change Category… |
 | Change Category… (not in the palette) | `explorer.changeJobCategory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Change Category… |
 | Open Job… | `agent.openJob` | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobActivity && liveGridFocus`) | `backendReady && hasConnection` | Job Activity Monitor context menu › Open |
 | New Job… | `agent.newJob` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Job… |
@@ -759,7 +765,7 @@ keys it uses are listed below.
 | Copy Job ID | `bigquery.copyJobId` | — | — | — | `activeDocumentIsJobHistory && jobHistoryJobSelected` | BigQuery Job History context menu › Copy Job ID |
 | Copy Console Link | `bigquery.copyJobLink` | — | — | — | `activeDocumentIsJobHistory && jobHistoryJobSelected` | BigQuery Job History context menu › Copy Console Link |
 | Job Details | `bigquery.jobDetails` | Enter (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobHistory && !activeDocumentIsJobActivity && liveGridFocus`) | `activeDocumentIsJobHistory && jobHistoryJobSelected` | BigQuery Job History context menu › Details |
-| Refresh Job History | `bigquery.refreshJobs` | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobHistory && jobHistoryRefreshable` | BigQuery Job History context menu › Refresh |
+| Refresh Job History | `bigquery.refreshJobs` | F5 (`activeDocumentIsJobHistory && !activeDocumentIsFleetJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsFleetJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobHistory && !activeDocumentIsFleetJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobHistory && jobHistoryRefreshable` | BigQuery Job History context menu › Refresh |
 | Pause Job History | `bigquery.pauseJobs` | — | — | — | `activeDocumentIsJobHistory && jobHistoryPausable`; checked when `jobHistoryPaused` | BigQuery Job History context menu › Pause |
 | Save Results to BigQuery Table… | `bigquery.saveResultsToTable` | — | — | — | `backendReady && hasResults` | Results toolbar › More results tools › Save Results to BigQuery Table… |
 | Star a Project… | `bigquery.starProjectPrompt` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Star a Project… |
@@ -939,9 +945,9 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **Q**uery History | `view.queryHistory` | Always |
 | `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
 | `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
-| `1_layout` | **S**ave Layout… | `layout.save` | Always |
-| `1_layout` | **L**oad Layout… | `layout.load` | Always |
-| `1_layout` | **R**eset Layout | `layout.reset` | Always |
+| `1_layout` | **S**ave Window Layout… | `layout.save` | Always |
+| `1_layout` | **L**oad Window Layout… | `layout.load` | Always |
+| `1_layout` | **R**eset Window Layout | `layout.reset` | Always |
 | `2_monitor` | Activity **M**onitor | `activity.open` | Always |
 | `2_monitor` | I**n**tegration Services Operations | `ssis.allOperations` | Always |
 | `2_monitor` | View Recent Deadloc**k**s… | `deadlocks.recent` | Always |
@@ -1101,7 +1107,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 
 #### Object Explorer context menu (`explorer.context`)
 
-Right-click an Object Explorer node (which selects it) or the empty area below the servers, or press Shift+F10 or the context-menu key in the tree for the selected node. Items act on that node. Script … as names the node's kind (Script Table as, Script View as, …) and greys the verbs it does not support; docs/scripting.md lists them.
+Right-click an Object Explorer node (which selects it) or the empty area below the servers, or press Shift+F10 or the context-menu key in the tree for the selected node. Items act on that node. Script … as names the node's kind (Script Table as, Script View as, …) and grays the verbs it does not support; docs/scripting.md lists them.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1176,7 +1182,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_parameters` | Edit Parameter **B**inding… | `ssis.editParameterBinding` | `(explorerNode == 'ssisProject' \|\| explorerNode == 'ssisPackage') && !explorerServerLost` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
-| `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost` |
+| `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && explorerNode != 'agentJob' && !explorerMultiSelected && !explorerServerLost` |
 | `2_service` | **S**tart | `explorer.startAgent` | `explorerActionStartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | S**t**op | `explorer.stopAgent` | `explorerActionStopAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | R**e**start | `explorer.restartAgent` | `explorerActionRestartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
@@ -1399,43 +1405,37 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `0_session` | View Cached Plan | `activity.viewCachedPlan` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `1_copy` | **C**opy | `output.copy` | Always |
 | `1_copy` | Copy with **H**eaders | `output.copyWithHeaders` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `1_copy` | Copy Raw | `output.copyRaw` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Copy **S**pecial › | Submenu: Query Output context menu › Copy Special | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Cop**y** Column Name | `output.copyColumnName` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare` |
+| `1_preview` | Preview Cell | `output.previewCell` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_select` | Select **A**ll | `output.selectAll` | Always |
 | `2_sort` | S**o**rt Ascending | `output.sortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Sort **D**escending | `output.sortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
-| `2_sort` | **T**hen Sort Ascending | `output.thenSortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
-| `2_sort` | Then Sort Descending | `output.thenSortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
+| `2_sort` | **T**hen Sort › | Submenu: Query Output context menu › Then Sort | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Clea**r** Sort | `output.clearSort` | `outputView == 'grid' \|\| outputLiveSortable` |
 | `2_sort` | Filt**e**r › | Submenu: Query Output context menu › Filter | `outputView == 'grid' \|\| outputLiveFilterable` |
 | `2_sort` | Hi**g**hlight › | Submenu: Query Output context menu › Highlight | `outputView == 'grid'` |
 | `2_sort` | Co**m**pare with Previous Result | `output.compareWithPrevious` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Com**p**are… | `output.compare` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Pin as Baseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | Pivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare` |
-| `2_sort` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
+| `2_sort` | Com**p**are Results… | `output.compare` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+| `2_sort` | Pin as **B**aseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+| `2_sort` | Pivot › | Submenu: Query Output context menu › Pivot | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `2_width` | Columns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_width` | Col**u**mns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_width` | Vie**w** › | Submenu: Query Output context menu › View | `outputView == 'grid' \|\| outputView == 'live'` |
 | `3_compare` | Go to Ne**x**t Difference | `output.compareNextDifference` | `outputGridComparison` |
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
-| `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid' && !outputGridBare` |
-| `4_view` | Show Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare` |
+| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 | `z_close` | Close **J**ust This Result | `output.closeResult` | `outputView == 'grid' && !outputGridBare` |
-| `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare` |
+| `z_close` | C**l**ose Results | `output.closeResults` | `outputView != 'live' && !outputGridBare && !outputGridHeader` |
 
 #### Query Output context menu › Copy Special
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_raw` | Copy **R**aw | `output.copyRaw` | Always |
 | `1_formats` | Copy as **Q**uoted TSV (Excel) | `output.copyAsQuotedTsv` | Always |
 | `1_formats` | **C**opy as CSV | `output.copyAsCsv` | Always |
 | `1_formats` | Copy as **J**SON | `output.copyAsJson` | Always |
@@ -1479,6 +1479,20 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_headers` | Using Column as **H**eaders | `output.transposeWithHeaders` | `outputGridTransposable` |
 | `2_headers` | **C**hoose Headers… | `output.transposeChooseHeaders` | `outputGridTransposable` |
 
+#### Query Output context menu › Then Sort
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_sort` | Then Sort **A**scending | `output.thenSortAscending` | `outputView == 'grid' \|\| outputLiveSortable` |
+| `1_sort` | Then Sort **D**escending | `output.thenSortDescending` | `outputView == 'grid' \|\| outputLiveSortable` |
+
+#### Query Output context menu › Pivot
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_pivot` | **P**ivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+| `1_pivot` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+
 #### Query Output context menu › Columns
 
 | Group | Item | Command | Shown |
@@ -1489,6 +1503,16 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_visibility` | **H**ide Column | `output.hideColumn` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 | `2_visibility` | **S**how All Columns | `output.showAllColumns` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 | `3_picker` | **C**hoose Columns… | `output.columnPicker` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+
+#### Query Output context menu › View
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_text` | Show Spaces and Ta**b**s | `output.showSpaces` | `(outputView == 'grid' \|\| outputView == 'live') && !outputGridHeader` |
+| `1_text` | Show All **W**hite Space | `output.showAllWhitespace` | `(outputView == 'grid' \|\| outputView == 'live') && !outputGridHeader` |
+| `2_show` | **C**ell Preview Panel | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
+| `2_show` | Column Pro**f**ile | `output.toggleColumnProfile` | `outputView == 'grid' && !outputGridBare` |
+| `2_show` | Row Si**z**e | `output.toggleRowSize` | `outputView == 'grid' && !outputGridBare && !outputGridHeader` |
 
 #### Panel tab context menu (`dockTab.context`)
 
@@ -1510,7 +1534,9 @@ Right-click a panel tab or press Shift+F10 or the context-menu key on a focused 
 | `0_tab` | Tab with Column Linea**g**e | `pane.tabWithColumnLineage` | `pane != 'columnLineage'` |
 | `1_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `pane != 'editor' && !panePopout` |
 | `1_dock` | Move B**a**ck into Main Window | `pane.moveToMainWindow` | `panePopout` |
-| `2_close` | **C**lose | `pane.close` | Always |
+| `2_close` | **C**lose | `pane.close` | `pane != 'editor'` |
+| `2_close` | **C**lose Query Editor Panel | `pane.closeEditor` | `pane == 'editor'` |
+| `2_close` | **C**lose SSIS Editor Panel | `pane.closeSsisEditor` | `pane == 'editor'` |
 | `3_tabs` | **S**how Panel Tabs | `window.togglePanelTabs` | Always |
 
 #### Text field context menu (`input.context`)
@@ -1555,6 +1581,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `0_solution` | Set Co**l**or and Alias… | `ssisStudio.setSolutionAppearance` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite'` |
 | `0_solution` | Add to **F**avorites | `ssisStudio.addSolutionFavorite` | `ssisNodeKind == 'solution' && !ssisSolutionFavorite` |
 | `0_solution` | Remove **f**rom Favorites | `ssisStudio.removeSolutionFavorite` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite') && ssisSolutionFavorite` |
+| `1_blueprint` | **I**nsert… | `ssisStudio.insertBlueprint` | `ssisNodeKind == 'blueprint'` |
 | `1_connection` | **E**dit… | `ssisStudio.editConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connection` | **T**est Connection | `ssisStudio.testConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connections` | **N**ew Connection Manager… | `ssisStudio.newConnectionManager` | `ssisNodeKind == 'folder' && ssisFolderKind == 'connections'` |
@@ -1568,6 +1595,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `1_project` | **L**oad Project | `ssisStudio.loadProject` | `ssisNodeKind == 'project' && ssisProjectState == 'unloaded'` |
 | `1_project` | **U**nload Project | `ssisStudio.unloadProject` | `ssisNodeKind == 'project' && ssisProjectState != 'unloaded'` |
 | `1_project` | Unloc**k** Project… | `ssisStudio.unlockProject` | `ssisNodeKind == 'project' && ssisProjectState == 'locked'` |
+| `1_script` | **O**pen | `ssisStudio.openScript` | `ssisNodeKind == 'script'` |
 | `2_bridge` | Open in SQL **W**orkbench | `ssisStudio.openConnectionInSqlWorkbench` | `ssisNodeKind == 'connection'` |
 | `2_edit` | **R**ename… | `ssisStudio.renamePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
 | `2_edit` | D**u**plicate | `ssisStudio.duplicatePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
@@ -1576,7 +1604,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
 | `3_deploy` | Build and **D**eploy… | `ssisStudio.buildDeploy` | `ssisNodeKind == 'solution' \|\| (ssisNodeKind == 'project' && ssisProjectState == 'loaded')` |
 | `3_entry` | Set as **E**ntry Point | `ssisStudio.setEntryPointPackage` | `ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint` |
-| `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection'` |
+| `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection' \|\| (ssisNodeKind == 'script' && ssisProjectState != '')` |
 | `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')` |
 | `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
@@ -1586,7 +1614,8 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `8_tree` | **C**ollapse | `ssisStudio.collapseFolder` | `ssisNodeKind == 'folder' && ssisFolderExpanded` |
 | `8_tree` | **E**xpand | `ssisStudio.expandFolder` | `ssisNodeKind == 'folder' && !ssisFolderExpanded` |
 | `9_close` | **C**lose Solution | `ssisStudio.closeSolution` | `ssisNodeKind == 'solution'` |
-| `9_delete` | **D**elete | `ssisStudio.deleteConnectionManager` | `ssisNodeKind == 'connection'` |
+| `9_delete` | **D**elete… | `ssisStudio.deleteConnectionManager` | `ssisNodeKind == 'connection'` |
+| `9_delete` | **D**elete… | `ssisStudio.deleteBlueprint` | `ssisNodeKind == 'blueprint'` |
 | `z_properties` | **P**roperties | `ssisStudio.openProperties` | `ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'connection'` |
 
 #### SSIS Control Flow canvas context menu (`ssisCanvas.context`)
@@ -1624,7 +1653,7 @@ Right-click a task, container, component, precedence constraint, path, or empty 
 
 #### BigQuery Job History context menu (`bigquery.jobs.context`)
 
-Right-click the BigQuery Job History grid (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the selected job; one that does not apply to it is greyed once the selected row's cells are read, and its reason shows in the details pane.
+Right-click the BigQuery Job History grid (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the selected job; one that does not apply to it is grayed once the selected row's cells are read, and its reason shows in the details pane.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1652,7 +1681,7 @@ Right-click a Search Objects result (in the Search Objects tab or Object Explore
 | `1_query` | Select Top 1000 Ro**w**s | `explorer.selectTopRows` | `explorerActionSelectTop != ''` |
 | `1_query` | Modif**y** | `explorer.modify` | `explorerSelectionModifiable` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != ''` |
-| `2_script` | Co**m**pare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled'` |
+| `2_script` | Co**m**pare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerSelectionKind != 'agentJob'` |
 | `5_copy` | **C**opy › | Submenu: Search Objects result context menu › Copy | Always |
 
 #### Search Objects result context menu › Copy
@@ -1700,24 +1729,24 @@ Click ⋯ (More results tools) on the results toolbar or press Enter or Space on
 | --- | --- | --- | --- |
 | `1_layout` | Results as Ta**b**s | `output.toggleResultsTabs` | Always |
 | `1_layout` | **G**o to Result… | `output.goToResult` | Always |
-| `2_view` | **P**ivot… | `output.pivot` | Always |
-| `2_view` | **C**ompare… | `output.compare` | Always |
+| `2_view` | **P**ivot Results… | `output.pivot` | Always |
+| `2_view` | **C**ompare Results… | `output.compare` | Always |
 | `2_view` | Pin as Baseline… | `output.pinBaseline` | Always |
 | `2_view` | **T**ransposed | `output.transpose` | Always |
 | `2_view` | Choose **H**eaders… | `output.transposeChooseHeaders` | `resultsGridTransposed` |
-| `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | Always |
-| `2_view` | Load Sa**m**ple… | `output.loadSample` | `!resultsGridComparison` |
-| `2_view` | Columns… | `output.columnPicker` | Always |
-| `3_show` | Cell Preview | `output.toggleCellPreview` | Always |
-| `3_show` | Cell Preview on Left | `output.toggleCellPreviewLeft` | Always |
+| `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | `outputToolsBigQuery` |
+| `2_view` | Load Sa**m**ple… | `output.loadSample` | `outputToolsBigQuery && !resultsGridComparison` |
+| `2_view` | Choose Columns… | `output.columnPicker` | Always |
+| `3_show` | Cell Preview Panel | `output.toggleCellPreview` | Always |
+| `3_show` | Cell Preview: Doc**k** on Left | `output.toggleCellPreviewLeft` | Always |
 | `3_show` | Column Pro**f**ile | `output.toggleColumnProfile` | Always |
-| `3_show` | Profile Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
-| `3_show` | Column Profile on Left | `output.toggleProfileLeft` | Always |
+| `3_show` | Column Profile: Selected Columns **O**nly | `output.toggleProfileSelectedColumns` | Always |
+| `3_show` | Column Profile: Dock on Left | `output.toggleProfileLeft` | Always |
 | `3_show` | Row Si**z**e | `output.toggleRowSize` | Always |
 | `4_text` | **S**how Spaces and Tabs | `output.showSpaces` | Always |
 | `4_text` | Show All **W**hite Space | `output.showAllWhitespace` | Always |
-| `4_text` | So**r**t Text by Characters | `output.sortTextByChars` | Always |
-| `4_text` | Sort Text b**y** Bytes | `output.sortTextByBytes` | Always |
+| `4_text` | So**r**t Text by Length in Characters | `output.sortTextByChars` | Always |
+| `4_text` | Sort Text b**y** Length in Bytes | `output.sortTextByBytes` | Always |
 | `5_compare` | **M**atch Rows By… | `output.compareMatch` | `resultsGridComparison` |
 | `5_compare` | Chang**e**s Only | `output.compareChangesOnly` | `resultsGridComparison` |
 | `5_compare` | O**n**e Row per Entry | `output.compareOneRow` | `resultsGridComparison` |
@@ -1729,7 +1758,7 @@ Click ⋯ (More results tools) on the results toolbar or press Enter or Space on
 | `5_compare` | Go to Next Difference | `output.compareNextDifference` | `resultsGridComparison` |
 | `5_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `resultsGridComparison` |
 | `6_export` | Export All Results to Excel… | `output.exportAllExcel` | Always |
-| `6_export` | Save Results to Big**Q**uery Table… | `bigquery.saveResultsToTable` | Always |
+| `6_export` | Save Results to Big**Q**uery Table… | `bigquery.saveResultsToTable` | `outputToolsBigQuery` |
 | `z_close` | C**l**ose Results | `output.closeResults` | Always |
 
 #### Peek Properties context menu (`peek.properties.context`)
@@ -1759,7 +1788,7 @@ Right-click the execution plan's Properties pane, or press Shift+F10 or the cont
 
 #### Job Activity Monitor context menu (`agent.jobs.context`)
 
-Right-click a job in Job Activity Monitor's list (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor's bar runs them, View History on the selected jobs, and Refresh.
+Right-click a job in the list of Job Activity Monitor or Fleet Job Activity Monitor (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor's bar runs them, View History on the selected jobs, and Refresh. In Fleet each job is reached on its own server, and an item that takes the jobs of one server is grayed and says so when more are selected.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1775,7 +1804,8 @@ Right-click a job in Job Activity Monitor's list (a right-click outside the sele
 | `3_state` | S**u**spend Jobs… | `agent.suspendJobs` | Always |
 | `4_script` | Sc**r**ipt Job as CREATE | `agent.scriptJob` | Always |
 | `5_history` | View **H**istory | `agent.viewHistory` | Always |
-| `9_view` | Re**f**resh | `agent.refreshJobs` | Always |
+| `9_view` | Re**f**resh | `agent.refreshJobs` | `activeDocumentIsJobActivity` |
+| `9_view` | Re**f**resh | `agent.refreshFleetJobs` | `activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity` |
 
 #### Job step context menu (Steps › Flow) (`agent.steps.context`)
 
@@ -1839,7 +1869,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (259)
+## Context keys (261)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1979,14 +2009,14 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `resultsWhitespaceAll` | boolean | state | The results grid marks every white space character, line breaks included (Show All White Space in Results). |
 | `resultsSortTextChars` | boolean | state | Sorted results grids order text columns by their length in characters (Sort Text by Length in Characters). |
 | `resultsSortTextBytes` | boolean | state | Sorted results grids order text and binary columns by their length in bytes (Sort Text by Length in Bytes). |
-| `resultsCellPreview` | boolean | state | The cell preview panel shows beside the results (Show Cell Preview). |
-| `resultsCellPreviewLeft` | boolean | state | The cell preview docks on the left of the results (Cell Preview on Left). |
-| `resultsColumnProfile` | boolean | state | The column profile panel shows beside the results (Show Column Profile). |
-| `resultsProfileLeft` | boolean | state | The column profile docks on the left of the results (Column Profile on Left). |
+| `resultsCellPreview` | boolean | state | The cell preview panel shows beside the results (Cell Preview Panel). |
+| `resultsCellPreviewLeft` | boolean | state | The cell preview docks on the left of the results (Cell Preview: Dock on Left). |
+| `resultsColumnProfile` | boolean | state | The column profile panel shows beside the results (Column Profile). |
+| `resultsProfileLeft` | boolean | state | The column profile docks on the left of the results (Column Profile: Dock on Left). |
 | `resultsProfileSelectedOnly` | boolean | state | The column profile lists only the selected columns (Column Profile: Selected Columns Only). |
 | `resultsGridTransposed` | boolean | state | The results grid that last had the focus in the active query is drawn transposed (Transpose Results); in a results grid's own menu, that grid is. |
-| `resultsTabs` | boolean | state | Results show as tabs, one at a time, rather than stacked (Show Results as Tabs). |
-| `resultsRowSize` | boolean | state | A bar behind each row number shows the row's size (Show Row Size in Results). |
+| `resultsTabs` | boolean | state | Results show as tabs, one at a time, rather than stacked (Results as Tabs). |
+| `resultsRowSize` | boolean | state | A bar behind each row number shows the row's size (Row Size). |
 | `hasBookmarks` | boolean | state | An open document has a bookmark. |
 | `activeDocumentHasBookmarks` | boolean | state | The active document has a bookmark. |
 | `anyDocumentDirty` | boolean | state | Some open document has unsaved changes. |
@@ -2102,6 +2132,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisCanvasTargetIsScript` | boolean | target | The SSIS Studio canvas node the context menu is for is a Script Task or Data Flow Script Component. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
+| `outputToolsBigQuery` | boolean | target | The results toolbar's menu is for a query that can return BigQuery results: a BigQuery query, one that also runs on a BigQuery connection, or one whose selected result is windowed in BigQuery. |
+| `outputGridHeader` | boolean | target | The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, Update Pivot, and the commands for the whole result that More results tools also has. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |
 | `comparisonExactText` | boolean | state | That comparison compares text exactly: values that differ only by case or trailing spaces count as changed (its Exact text toggle). |
 | `comparisonOneRow` | boolean | state | That comparison shows one row per entry (its Layout is One row). |

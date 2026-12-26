@@ -11,7 +11,7 @@ import {
   type AgentJobProxy, type AgentJobStepRecord, type AgentStepsDraft, type AgentStepsSave
 } from '../agent/steps.ts'
 import { ident } from '../explorer/schema.ts'
-import { initialJobSchedules, jobScheduleChangeCount, jobScheduleProblems, jobSchedulesSave, jobSchedulesSaveProblems, jobSchedulesSaveSchema, jobSchedulesValue, momentOfText, rebaseJobSchedules,
+import { initialJobSchedules, jobScheduleChangeCount, jobScheduleProblems, jobSchedulesSave, jobSchedulesSaveProblems, jobSchedulesSaveSchema, jobSchedulesValue, momentOfText, rebaseJobSchedules, scheduleNameField,
   type AgentJobSchedulesSave, type AgentScheduleRecord, type JobScheduleEntry } from './agent-schedule.ts'
 
 /** sp_help_job's notify and delete levels: 0 never, 1 on success, 2 on failure, 3 on completion. */
@@ -301,7 +301,7 @@ export function agentJobSaveProblems(save: AgentJobSave, create: boolean): strin
 
 // --- Problems: field, section and header; they warn, and only a missing or too long value stops Save ----------------------
 
-export interface AgentJobProblem { readonly field: AgentJobField; readonly severity: 'error' | 'warning'; readonly message: string }
+export interface AgentJobProblem { readonly field: AgentJobField; readonly severity: 'error' | 'warning'; readonly message: string; /** The empty field of a new object it is about (required.ts). */ readonly required?: string }
 
 export const agentJobText = {
   nameRequired: 'The job needs a name.',
@@ -311,7 +311,6 @@ export const agentJobText = {
   readOnly: (owner: string) => `Read-only. Owned by ${owner}: only its owner and sysadmin can change it.`,
   ownerSysadmin: "Only sysadmin can change the owner. The job's T-SQL steps run as this login unless a step says otherwise.",
   targetLocal: (server: string) => `This server (${server})`,
-  targetLater: 'Multi-server targets (MSX/TSX) come later.',
   startStepElsewhere: 'Changed on Steps',
   noSteps: 'This job has no steps yet, so it does nothing when it runs. Add one on Steps.',
   mailOff: 'Database Mail is off on this server (Database Mail XPs), so e-mail notifications are not sent.',
@@ -384,13 +383,14 @@ export function mailProblem(mail: AgentJobMail, platform: AgentPlatform): string
  *  notifications that would not reach anyone. Nothing else blocks Save. */
 export function agentJobProblems(model: AgentJobDocumentModel, draft: AgentJobDraft, ssis?: ReadonlyMap<string, readonly string[]>): AgentJobProblem[] {
   const problems: AgentJobProblem[] = []
-  if (!draft.name.trim()) problems.push({ field: 'name', severity: 'error', message: agentJobText.nameRequired })
-  if (!draft.owner.trim()) problems.push({ field: 'owner', severity: 'error', message: agentJobText.ownerRequired })
+  const empty = (field: 'name' | 'owner' | 'email' | 'page' | 'netSend', message: string) => problems.push({ field, severity: 'error', message, ...model.job ? {} : { required: field } })
+  if (!draft.name.trim()) empty('name', agentJobText.nameRequired)
+  if (!draft.owner.trim()) empty('owner', agentJobText.ownerRequired)
   if (draft.description.length > agentLimits.descriptionChars) problems.push({ field: 'description', severity: 'error', message: agentJobText.descriptionTooLong })
   const operators = model.operators
   const check = (field: 'email' | 'page' | 'netSend', levelValue: AgentNotifyLevel, name: string) => {
     if (levelValue === 0) return
-    if (!name) { problems.push({ field, severity: 'error', message: agentJobText.operatorRequired }); return }
+    if (!name) { empty(field, agentJobText.operatorRequired); return }
     if (!operators) return
     const operator = operators.find(candidate => candidate.name === name)
     if (!operator) { problems.push({ field, severity: 'warning', message: agentJobText.operatorUnknown(name) }); return }
@@ -415,8 +415,8 @@ export function agentJobProblems(model: AgentJobDocumentModel, draft: AgentJobDr
   }
   const now = model.now ? momentOfText(model.now) : undefined
   for (const { key, problem } of jobScheduleProblems(draft.schedules, now, model.schedules, { platform: model.platform })) {
-    const name = draft.schedules.find(entry => entry.key === key)?.fields.name.trim()
-    problems.push({ field: 'schedules', severity: problem.severity, message: name ? `${name}: ${problem.message}` : problem.message })
+    const entry = draft.schedules.find(item => item.key === key), name = entry?.fields.name.trim()
+    problems.push({ field: 'schedules', severity: problem.severity, message: name ? `${name}: ${problem.message}` : problem.message, ...problem.required && entry?.id === undefined && key ? { required: scheduleNameField(key) } : {} })
   }
   return problems
 }

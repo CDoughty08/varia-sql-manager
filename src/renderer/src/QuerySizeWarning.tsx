@@ -53,8 +53,6 @@ export function useQuerySizeWarning(tabId: string | undefined, status?: EditorSt
 export interface QuerySizeWarningProps {
   readonly tabId: string
   readonly status?: EditorStatusService
-  readonly suppressAutoOpen?: boolean
-  readonly suppressAnnouncement?: boolean
 }
 
 /**
@@ -62,7 +60,7 @@ export interface QuerySizeWarningProps {
  * the 1,000,000-character execute limit or approaches/exceeds the 5,000,000-character save limit. Returns `null` when
  * healthy so no phantom flex gap appears in `EditorStatus`.
  */
-export default function QuerySizeWarning({ tabId, status, suppressAutoOpen = false, suppressAnnouncement = false }: QuerySizeWarningProps) {
+export default function QuerySizeWarning({ tabId, status }: QuerySizeWarningProps) {
   const warning = useQuerySizeWarning(tabId, status)
   const [open, setOpen] = useState(false)
   const seenByTabRef = useRef<Map<string, Set<string>>>(new Map())
@@ -78,10 +76,6 @@ export default function QuerySizeWarning({ tabId, status, suppressAutoOpen = fal
       setOpen(false)
       return
     }
-    if (suppressAutoOpen) {
-      setOpen(false)
-      return
-    }
     let seen = seenByTabRef.current.get(tabId)
     if (!seen) {
       seen = new Set()
@@ -91,7 +85,7 @@ export default function QuerySizeWarning({ tabId, status, suppressAutoOpen = fal
       seen.add(warning.kind)
       setOpen(true)
     }
-  }, [tabId, warning?.kind, suppressAutoOpen])
+  }, [tabId, warning?.kind])
 
   if (!warning) return null
 
@@ -119,6 +113,6 @@ export default function QuerySizeWarning({ tabId, status, suppressAutoOpen = fal
       <Icon name={icon} className="state-chip-popover-icon" />
       <span className="query-size-warning-text">{warning.message}</span>
     </StateChipPopover>
-    {!suppressAnnouncement && <span className="visually-hidden" role="status" aria-live="polite">{warning.announcement}</span>}
+    <span className="visually-hidden" role="status" aria-live="polite">{warning.announcement}</span>
   </span>
 }

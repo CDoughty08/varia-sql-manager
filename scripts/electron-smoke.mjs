@@ -245,22 +245,29 @@ try {
   await expect(queryPlanMenu(page)).toBeVisible()
   await expect(queryPlanOption(page, 'Include Actual Plan')).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(planTrigger).toBeFocused()
+  // A choice leaves the keyboard in the query, so the bar is entered again for the next one.
+  await expect(editorTextbox(page)).toBeFocused()
   await expect(planTrigger).toHaveText('Actual Plan')
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await expect(queryPlanOption(page, 'Include Actual Plan')).toHaveAttribute('aria-checked', 'true')
   await page.keyboard.press('Enter')
   await expect(planTrigger).toHaveText('Plan')
+  await expect(editorTextbox(page)).toBeFocused()
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await expect(queryPlanOption(page, 'Include Live Plan')).toBeFocused()
   await page.keyboard.press('Space')
-  await expect(planTrigger).toBeFocused()
+  await expect(editorTextbox(page)).toBeFocused()
   await expect(planTrigger).toHaveText('Live Plan')
+  await planTrigger.focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Space')
   await expect(planTrigger).toHaveText('Plan')
+  await expect(editorTextbox(page)).toBeFocused()
+  await planTrigger.focus()
   await page.keyboard.press('ArrowLeft')
   await expect(queryBarButton(page, 'Execute')).toBeFocused()
   await page.keyboard.press('ArrowRight')
@@ -378,8 +385,35 @@ try {
   await expect(editorTextbox(page)).toBeFocused()
   await activeDocument(page).focus()
   await page.keyboard.press('Space')
-  // The keyboard focus ring is a 1px inset outline: the strip would clip the default ring, and forced colors drop box shadows.
-  expect(await activeDocument(page).evaluate(element => { const style = getComputedStyle(element); return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.boxShadow] })).toEqual(['solid', '1px', '-1px', 'none'])
+  // The keyboard focus ring is a 2 px inset outline drawn over the tab, whose fill would cover one behind it: the strip would clip the default ring, and forced
+  // colors drop box shadows. On the first tab of the strip it is clear of the divider beside Object Explorer, which paints over the tab's edge.
+  const tabRing = async tab => {
+    const drawn = await tab.evaluate(ringOf)
+    // Nothing paints over the ring's foot either, such as the line under the strip: hit testing misses a pseudo-element without pointer events.
+    const box = await tab.boundingBox(), image = await page.screenshot({ scale: 'css', clip: { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height) - 2, width: 1, height: 2 } })
+    const foot = await page.evaluate(async ([image, color]) => {
+      const context = new OffscreenCanvas(1, 3).getContext('2d')
+      context.drawImage(await createImageBitmap(new Blob([Uint8Array.from(atob(image), char => char.charCodeAt(0))])), 0, 0)
+      context.fillStyle = color
+      context.fillRect(0, 2, 1, 1)
+      const pixels = [0, 1, 2].map(y => [...context.getImageData(0, y, 1, 1).data])
+      return pixels.slice(0, 2).map(pixel => pixel.every((value, index) => Math.abs(value - pixels[2][index]) <= 2))
+    }, [image.toString('base64'), drawn.color])
+    return { ring: drawn.ring, covered: drawn.covered, foot }
+  }
+  const ringOf = tab => {
+    tab.focus()
+    const style = getComputedStyle(tab, '::after'), box = tab.getBoundingClientRect(), left = box.left + parseFloat(style.left) + 1, top = box.top + parseFloat(style.top) + 1
+    const middle = [box.left + box.width / 2, box.top + box.height / 2]
+    const covered = [[left, middle[1]], [box.right - 1, middle[1]], [middle[0], top], [middle[0], box.bottom - 1]].filter(([x, y]) => !tab.contains(document.elementFromPoint(x, y)))
+    return { ring: [style.outlineStyle, style.outlineWidth, style.outlineOffset, getComputedStyle(tab).boxShadow], covered, color: style.outlineColor }
+  }
+  const wholeRing = { ring: ['solid', '2px', '-2px', 'none'], covered: [], foot: [true, true] }
+  const ringed = documentTab(page, await activeDocument(page).getAttribute('aria-label'))
+  expect(await tabRing(documentTabs(page).locator(part.tabByDivider).first())).toEqual(wholeRing)
+  // The focus selects a tab, so this one comes last.
+  expect(await tabRing(ringed)).toEqual(wholeRing)
+  await expect(ringed).toHaveAttribute('aria-selected', 'true')
   await menu('file.save')
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
   const originalName = await activeDocument(page).getAttribute('aria-label')
@@ -445,8 +479,8 @@ try {
   const unicodePath = artifact('unicode-query.sql')
   await writeFile(unicodePath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("SELECT N'日本語';", 'utf16le')]))
   await dialogs({ openPaths: [savedPath, unicodePath] })
-  // A close's tab goes before its file task ends, and Ctrl+O does nothing while a file task runs.
-  await expect(toolbarButton(page, 'New query')).toBeEnabled()
+  // The closed tab goes a moment before its file task ends, and Open does nothing until then.
+  await expect(toolbarButton(page, 'Open')).toBeEnabled()
   await page.keyboard.press('Control+O')
   await expect(documentTabs(page).getByRole('tab')).toHaveCount(3)
   await expect.poll(editorText).toContain('日本語')
@@ -705,14 +739,15 @@ try {
   await expect(messagesStrip(page)).toBeVisible()
   await enlargeOutput(page)
   await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
-  await expect(messages(page)).toContainText('logical reads 2')
-  await expect(messages(page)).toContainText('CPU time = 1 ms')
   // A run with errors stays on Results, with the Messages strip open under them: its error inline in red in SSMS's
   // two-line form; opening the full Messages tab shows every line (Monaco virtualizes off-screen lines in the short strip),
   // including the line saying the next batch still ran, as in SSMS.
   await expect(errorMessages(page).filter({ hasText: 'Msg 137, Level 15, State 2, Line 8' })).toHaveCount(1)
   await expect(errorMessages(page).filter({ hasText: 'Must declare the scalar variable.' })).toHaveCount(1)
   await outputView(page, /^Messages/).click()
+  // The strip starts at the error, so the server's messages from before it are checked here.
+  await expect(messages(page)).toContainText('logical reads 2')
+  await expect(messages(page)).toContainText('CPU time = 1 ms')
   await expect.poll(async () => messageLines(page).evaluateAll(items => items
     .map(item => ({ top: Number.parseFloat(item.style.top) || 0, text: (item.textContent ?? '').replaceAll('\u00a0', ' ') }))
     .sort((a, b) => a.top - b.top)
@@ -896,8 +931,8 @@ try {
     const { actual, expected } = await badgeColor(name, key)
     expect(actual, name).toBe(expected)
   }
-  // M5: beside its chips a login's name stays whole up to 65 % of the row (65cqw: the row is the container), and the chips
-  // give way first; whatever the font, the chips show only once the name has that share, and the row's end stays inside it.
+  // M5: beside its chips a login's name stays whole up to 65 % of the row (65cqw: the row is the container), and more where
+  // the chips leave room, and the chips give way first; whatever the font, the chips show only once the name has that share, and the row's end stays inside it.
   const loginFit = async name => (await login(name)).evaluate((row, part) => {
     const width = element => element.getBoundingClientRect().width
     const unconstrained = element => {
@@ -911,7 +946,7 @@ try {
     const label = row.querySelector(part.explorerLabel), chips = row.querySelector(part.explorerChips), end = row.querySelector(part.explorerEnd), style = getComputedStyle(row)
     const content = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
     return {
-      label: width(label), needed: unconstrained(label), cap: 0.65 * content, chips: width(chips), endInside: end.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5,
+      label: width(label), needed: unconstrained(label), cap: 0.65 * content, chips: chips.getBoundingClientRect().top < row.getBoundingClientRect().bottom - 0.5 ? width(chips) : 0, endInside: end.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5,
       pills: [...chips.querySelectorAll(part.statusPill)].map(pill => ({ shown: width(pill), needed: unconstrained(pill) }))
     }
   }, part)
@@ -921,7 +956,7 @@ try {
     for (const name of ['##MS_PolicyTsqlExecutionLogin##', 'Denied', 'Retired']) {
       const fit = await loginFit(name), share = Math.min(fit.needed, fit.cap)
       const shown = `${name} at ${width ?? 'the default width'}: ${JSON.stringify(fit)}`
-      expect(fit.label, shown).toBeLessThanOrEqual(share + 0.5)
+      expect(fit.label, shown).toBeLessThanOrEqual(fit.needed + 0.5)
       if (fit.chips > 0.5) expect(fit.label, shown).toBeGreaterThanOrEqual(share - 0.5)
       expect(fit.endInside, shown).toBe(true)
       // In a wide pane every name and chip shows whole.
@@ -1030,6 +1065,10 @@ try {
   await selectOpenDocument(page, tabB)
   await expect(queryServer(page).getByRole('option', { selected: true })).toHaveText('server-b Disconnected')
   await expect(queryServer(page).getByRole('option', { selected: true })).toBeDisabled()
+  // The status bar says so once, beside a neutral dot for the backend.
+  await expect.poll(async () => (await queryStatus(page).innerText()).match(/Disconnected/g)?.length).toBe(1)
+  await expect(queryStatus(page)).toContainText('server-b')
+  await expect(backendReady(page, 'fake').locator(part.statusOnlineDot)).toHaveCount(0)
   // A disconnected query's Execute connects it first.
   await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))

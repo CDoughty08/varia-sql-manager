@@ -5,7 +5,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import {
-  defaultTags, formatFree, formatModified, formatSize, pickerMessages, pickerRows, pickerStatus, pickerTreeLabel, selectedFolder, type OpenServerFilePicker, type PickerRow, type ServerFilePickerService
+  defaultTags, formatFree, formatModified, formatSize, pickerMessages, pickerRows, pickerScrollTop, pickerStatus, pickerTreeLabel, selectedFolder, type OpenServerFilePicker, type PickerRow, type ServerFilePickerService
 } from './ServerFilePickerService'
 
 const defaultRowHeight = 22
@@ -58,29 +58,27 @@ function PickerDialog({ open, service }: { open: OpenServerFilePicker; service: 
     return () => observer?.disconnect()
   }, [])
 
+  // The folder already brought into view with its contents: the user's own scrolling stands from then on.
+  const revealed = useRef<OpenServerFilePicker['reveal']>(undefined)
   useEffect(() => {
     if (active < 0) return
-    const rowIndex = items[active].index
-    const rowTop = rowIndex * view.rowHeight
+    const { index, row } = items[active], count = rows.length
+    const reveal = !!open.reveal && open.reveal !== revealed.current && open.reveal.path === row.path
+    // While it lists, there is not yet anything under it to scroll to.
+    if (reveal && row.listing?.status !== 'loading') revealed.current = open.reveal
     const element = treeRef.current
     if (element && element.clientHeight > view.rowHeight) {
-      const viewport = element.clientHeight - view.rowHeight
-      if (rowTop < element.scrollTop) {
-        element.scrollTop = rowTop
-        setView(current => current.top === rowTop ? current : { ...current, top: rowTop })
-      } else if (rowTop + view.rowHeight > element.scrollTop + viewport) {
-        const nextTop = rowTop + view.rowHeight - viewport
-        element.scrollTop = nextTop
-        setView(current => current.top === nextTop ? current : { ...current, top: nextTop })
-      }
+      const top = element.scrollTop, next = pickerScrollTop(index, { top, height: element.clientHeight - view.rowHeight, rowHeight: view.rowHeight, count }, reveal)
+      if (next === top) return
+      element.scrollTop = next
+      setView(current => current.top === next ? current : { ...current, top: next })
     } else {
       setView(current => {
-        if (rowTop < current.top) return { ...current, top: rowTop }
-        if (rowTop + current.rowHeight > current.top + current.height) return { ...current, top: Math.max(0, rowTop + current.rowHeight - current.height) }
-        return current
+        const next = pickerScrollTop(index, { ...current, count }, reveal)
+        return next === current.top ? current : { ...current, top: next }
       })
     }
-  }, [active, items, view.rowHeight])
+  }, [active, items, rows, open.reveal, view.rowHeight])
 
   const scroll = (event: UIEvent<HTMLDivElement>) => {
     const top = event.currentTarget.scrollTop

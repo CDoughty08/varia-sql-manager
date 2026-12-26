@@ -56,7 +56,7 @@ internal sealed record PeekKindSpec(string Kind, string Definition, IReadOnlyLis
 }
 /// <summary>Peek's kinds and limits: module text per reply and the longest Peek reads (UTF-16 code units), the backend's budget for one peek, the dependencies
 /// listed each way, the rows each list keeps, the databases a login's User mapping reads, and the objects one level of View
-/// Dependencies' tree lists (explorer.dependencies). (Its Top rows tab runs Select Top Rows' script through query.execute, not the explorer.)</summary>
+/// Dependencies' tree lists (explorer.dependencies). (Its Preview Rows tab runs Select Top Rows' script through query.execute, not the explorer.)</summary>
 internal sealed record CatalogPeek(IReadOnlyDictionary<string, PeekKindSpec> Kinds, int DefinitionPageChars, int DefinitionMaxChars, int BudgetMs, int Dependencies, int ListRows = 1024, int MappingDatabases = 256,
     int DependencyLevel = 500);
 

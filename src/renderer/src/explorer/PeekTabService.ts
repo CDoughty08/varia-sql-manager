@@ -35,7 +35,7 @@ export function peekTabName(node: ExplorerMenuNode): string {
 /**
  * Peek promoted to a document tab (Ctrl+click on a row, Ctrl+Enter, or the card's Open as Tab): the card's parts with more
  * room, Refresh, Script As and Properties. Each tab has a view of its own (`PeekService.createView`), which owns its reads and
- * its Top rows run, so closing the tab releases them; a tab has nothing to save and never reaches AutoRecover.
+ * its Preview Rows run, so closing the tab releases them; a tab has nothing to save and never reaches AutoRecover.
  */
 export class PeekTabService extends SnapshotStore<PeekTabSnapshot> implements CustomDocumentProvider, Disposable {
   readonly kind = 'peek' as const

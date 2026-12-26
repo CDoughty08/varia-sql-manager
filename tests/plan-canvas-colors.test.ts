@@ -32,4 +32,10 @@ describe('plan canvas colours', () => {
     const theme = { ...dark, 'input.background': dark['panel.background']!, 'list.hoverBackground': '#ffffff1a' }
     expect(planCanvasColors(theme).card).toMatch(/^#[0-9a-f]{6}$/i)
   })
+
+  // A translucent block is painted twice where it covers part of its neighbor, which looked like a mark on the map.
+  it('draws minimap blocks opaque', () => {
+    const theme = { ...resolveBuiltin('dark').colors, descriptionForeground: '#aab0bccc' }
+    expect(planCanvasColors(theme).overview).toMatch(/^#[0-9a-f]{6}$/i)
+  })
 })

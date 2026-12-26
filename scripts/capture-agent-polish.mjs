@@ -171,7 +171,7 @@ async function captureAp1(outDir, profile) {
 
     // 1. Log File Viewer layout (.lfv-* namespace after collision split).
     await jobCell('Nightly').click()
-    await chooseJamMoreAction(page, documentFrame(page, 'Job Activity Monitor'), 'View history')
+    await chooseJamMoreAction(page, documentFrame(page, 'Job Activity Monitor'), 'View History')
     await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
     const viewer = documentFrame(page, 'Log File Viewer')
     const runs = liveGrid(page, 'Runs')
@@ -208,7 +208,7 @@ async function captureAp1(outDir, profile) {
     await page.keyboard.press('F1')
     await page.keyboard.type('Operators and Notifications')
     await quickInputRows(page).filter({ hasText: 'Operators and Notifications' }).first().click()
-    await expect(documentTab(page, 'Operators and Notifications')).toHaveAttribute('aria-selected', 'true')
+    await expect(documentTab(page, 'Operators and Notifications - server-a')).toHaveAttribute('aria-selected', 'true')
     const opsFrame = documentFrame(page, 'Operators and notifications')
     const jobsRegion = opsFrame.getByRole('region', { name: 'Jobs that notify operators', exact: true })
     await expect(jobsRegion).toBeVisible()

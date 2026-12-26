@@ -110,7 +110,7 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     await expect(toggle).toBeDisabled()
     await expect(page.getByRole('button', { name: 'Reset Statistics', exact: true })).toBeDisabled()
     await queryBarButton(page, 'Cancel').click()
-    await expect(page.getByRole('status').filter({ hasText: /^Run 4: cancelled/ })).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: /^Run 4: canceled/ })).toBeVisible()
     await expect(header('Average (2 runs)')).toBeVisible()
   }
   await page.getByRole('button', { name: 'Reset Statistics', exact: true }).click()

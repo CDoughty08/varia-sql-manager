@@ -50,12 +50,13 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   private diffCounter = 1
   private prevSolutionIds = new Set<string>()
   private readonly suppressedAutoOverviewKeys = new Set<string>()
+  private checking: Promise<void> | undefined
   private disposed = false
 
   constructor(private readonly deps: SsisDocumentServiceDeps) {
     super({ documents: [], activeId: '', busy: false })
     const { ssisStudio } = deps
-    const stores = createSsisSessionStores(deps)
+    const stores = createSsisSessionStores(deps, packageId => this.getSnapshot().documents.some(doc => doc.kind === 'package' && doc.packageId === packageId))
     this.packages = stores.packages
     this.scripts = stores.scripts
     this.projectParams = stores.projectParams
@@ -81,10 +82,42 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       const disp = ssisStudio.onDidDiscardDirtyDocument(docId => this.properties.discardByDirtyDocId(docId))
       this.unsubscribers.push(() => disp.dispose())
     }
+    if (ssisStudio.onDidReloadPackage) {
+      const disp = ssisStudio.onDidReloadPackage(packageId => {
+        this.packages.discardEdits(packageId)
+        this.properties.clearDraft(`package:${packageId}`)
+        void this.variables.reload(packageId)
+      })
+      this.unsubscribers.push(() => disp.dispose())
+    }
     if (ssisStudio.registerActivePropertiesTargetProvider) {
       const disp = ssisStudio.registerActivePropertiesTargetProvider(() => this.properties.activeTargetSaveDescriptor())
       this.unsubscribers.push(() => disp.dispose())
     }
+  }
+
+  /** Compares open packages with their files when the window gets focus, one check at a time. */
+  checkExternalChanges(): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    this.checking ??= this.reviewPackageChanges().catch((error: unknown) => {
+      this.deps.notify?.({ key: 'ssis:external-check', severity: 'error', message: error instanceof Error ? error.message : 'The open packages could not be checked for changes.' })
+    }).finally(() => { this.checking = undefined })
+    return this.checking
+  }
+
+  private async reviewPackageChanges(): Promise<void> {
+    const names = new Map(this.getSnapshot().documents.flatMap(doc => doc.kind === 'package' && doc.packageId ? [[doc.packageId, doc.name] as const] : []))
+    for (const packageId of this.variables.listPackageIds()) if (!names.has(packageId)) names.set(packageId, this.variables.get(packageId)!.packageName)
+    const open = [...names].flatMap(([packageId, name]) => {
+      const variables = this.variables.fileVersion(packageId)
+      const known = [...new Set([...this.packages.fileVersions(packageId), ...variables ? [variables] : []])]
+      return known.length ? [{ packageId, name, known }] : []
+    })
+    await this.deps.ssisStudio.checkExternalChanges?.(open, {
+      autoReload: this.deps.autoReload?.() ?? false,
+      again: () => { void Promise.resolve(this.checking).then(() => this.checkExternalChanges()) },
+      deleted: name => this.deps.notify?.({ key: `ssis:deleted:${name}`, severity: 'warning', message: `${name} was deleted or moved outside Varia SQL Manager. Its tab shows the version that was open.` })
+    })
   }
 
   get(id: string): SsisDocument | undefined { return this.getSnapshot().documents.find(doc => doc.id === id) }
@@ -108,13 +141,18 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     if (ownerSolId) {
       this.deps.ssisStudio.setActiveSolution?.(ownerSolId)
     }
-    if (doc.kind === 'package' && doc.packageId) {
-      this.variables.followActivePackage({
-        ...(doc.projectId ? { projectId: doc.projectId } : {}),
-        packageId: doc.packageId,
-        packageName: doc.name
-      })
-    }
+    this.followActivePackage()
+  }
+
+  /** Points the Variables pane at the package whose tab is now active; a pane with unsaved edits stays where it is. */
+  private followActivePackage(): void {
+    const doc = this.active
+    if (doc?.kind !== 'package' || !doc.packageId) return
+    this.variables.followActivePackage({
+      ...(doc.projectId ? { projectId: doc.projectId } : {}),
+      packageId: doc.packageId,
+      packageName: doc.name
+    })
   }
 
   move(id: string, to: number): void {
@@ -188,13 +226,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       ...(input.initialSubTab ? { initialSubTab: input.initialSubTab } : {}),
       ...(input.navigationRequest ? { navigationRequest: input.navigationRequest } : {})
     }, input.activate ?? true)
-    if (input.activate !== false) {
-      this.variables.followActivePackage({
-        ...(input.projectId ? { projectId: input.projectId } : {}),
-        packageId: input.id,
-        packageName: input.name
-      })
-    }
+    if (input.activate !== false) this.followActivePackage()
     return doc
   }
 
@@ -449,16 +481,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       this.deps.ssisStudio.closeSemanticDiff?.()
     }
 
-    if (nextActive) {
-      const activeDoc = nextDocs.find(d => d.id === nextActive)
-      if (activeDoc?.kind === 'package' && activeDoc.packageId) {
-        this.variables.followActivePackage({
-          ...(activeDoc.projectId ? { projectId: activeDoc.projectId } : {}),
-          packageId: activeDoc.packageId,
-          packageName: activeDoc.name
-        })
-      }
-    }
+    this.followActivePackage()
     return true
   }
 
@@ -525,8 +548,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
         }
       }
       this.properties.prune({ projectIds: propertiesProjectIds, packageIds: validPackageIds })
-      const lineagePkg = this.columnLineage.binding?.packageId
-      if (lineagePkg && !validPackageIds.has(lineagePkg)) this.columnLineage.clearPackage(lineagePkg)
+      this.columnLineage.prune(validPackageIds)
     }
 
     const snap = this.getSnapshot()
@@ -550,6 +572,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     } else if (snap.busy !== (this.openingScriptKeys.size > 0)) {
       this.publish({ ...snap, busy: this.openingScriptKeys.size > 0 })
     }
+    if (!this.variables.boundTarget || (nextSnap && nextSnap.activeId !== snap.activeId)) this.followActivePackage()
   }
 
   disposeAllSessions(): void {

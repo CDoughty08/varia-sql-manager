@@ -6,6 +6,7 @@ import type { ObjectRef } from '../explorer/refs.ts'
 import type { ExplorerFilter } from '../explorer/refs.ts'
 import { ident } from '../explorer/schema.ts'
 import type { BulkJobPlan } from './bulk.ts'
+import { inEitherMonitor } from './jobs.ts'
 
 /** The describe that lists the categories (src/shared/actions/catalog.ts factDescribeSpecs). */
 export const jobCategoriesDescribe = 'agentJobCategories' as const
@@ -97,7 +98,7 @@ export function jobCategoryCommandEntries(): { readonly [K in JobCategoryCommand
   return {
     'agent.changeJobCategory': {
       title: 'Change Job Category…', category: 'SQL Server Agent', icon: 'tag', keywords: ['agent', 'job', 'jobs', 'category', 'categories', 'change', 'move', 'bulk'],
-      precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Select jobs in Job Activity Monitor first.',
+      precondition: inEitherMonitor, unavailableHint: 'Select jobs in Job Activity Monitor first.',
       menus: [{ menu: 'agent.jobs.context', group: '3_state', order: 3, title: 'Change Category…', mnemonic: 'g' }]
     },
     'explorer.changeJobCategory': {

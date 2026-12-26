@@ -148,7 +148,7 @@ namespace Varia.Backend.Explorer
             }
             catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
             {
-                if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was cancelled.");
+                if (entry.Forgotten) throw new RequestException("CANCELLED", "The operation was canceled.");
                 return new(null, watch.ElapsedMilliseconds, new("TIMEOUT", "Reading this login's SQL Server Agent role took longer than "
                     + Math.Ceiling(budget.TotalSeconds).ToString(CultureInfo.InvariantCulture) + " seconds.", true));
             }

@@ -6,7 +6,7 @@ import { defaultThemePreference } from '../src/shared/theme/format'
 import { colorKeys, cssVariable } from '../src/shared/theme/registry'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import type { ResolvedTheme, ThemeState, ThemeType } from '../src/shared/theme/types'
-import { domThemeTarget, ThemeService, type ThemeApi, type ThemeTarget } from '../src/renderer/src/services/theme'
+import { domThemeTarget, highContrastBase, ThemeService, type ThemeApi, type ThemeTarget } from '../src/renderer/src/services/theme'
 
 vi.mock('../src/shared/theme/connection-colors', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/shared/theme/connection-colors')>()
@@ -145,8 +145,8 @@ describe('ThemeService', () => {
     const dark = resolveBuiltin('dark'), light = resolveBuiltin('light')
     expect(connectionPickerColor('#e66b73', dark)).toBe(dark.colors['connection.red'])
     expect(connectionPickerColor('#e66b73', light)).toBe(light.colors['connection.red'])
-    expect(connectionPickerColor(undefined, light)).toBe(light.colors['connection.blue'])
-    expect(connectionPickerColor('not a color', dark)).toBe(dark.colors['connection.blue'])
+    expect(connectionPickerColor(undefined, light)).toBe(light.colors['connection.default'])
+    expect(connectionPickerColor('not a color', dark)).toBe(dark.colors['connection.default'])
     expect(connectionPickerColor('#202020', light)).toBe('#202020')
     expect(connectionPickerColor('#e66b7380', light)).toBe('#e66b73')
   })
@@ -169,12 +169,17 @@ describe('ThemeService', () => {
 
 describe('domThemeTarget', () => {
   function fakeDom(forced = false) {
-    const properties = new Map<string, string>(), listeners = new Set<() => void>()
+    const properties = new Map<string, string>(), system = { canvas: 'rgb(0, 0, 0)' }
     const root = { style: { setProperty: vi.fn((name: string, value: string) => { properties.set(name, value) }), colorScheme: '' }, dataset: {} as Record<string, string> }
-    const media = { matches: forced, addEventListener: vi.fn((_: string, listener: () => void) => { listeners.add(listener) }), removeEventListener: vi.fn((_: string, listener: () => void) => { listeners.delete(listener) }) }
-    const monaco = { editor: { defineTheme: vi.fn(), setTheme: vi.fn() } }
-    const target = domThemeTarget(monaco, root as unknown as HTMLElement, media as unknown as MediaQueryList)
-    return { properties, root, media, monaco, target, listeners }
+    const fakeMedia = (matches: boolean) => {
+      const listeners = new Set<() => void>()
+      return { matches, listeners, addEventListener: (_: string, listener: () => void) => { listeners.add(listener) }, removeEventListener: (_: string, listener: () => void) => { listeners.delete(listener) }, change: () => { for (const listener of listeners) listener() } }
+    }
+    const media = fakeMedia(forced), scheme = fakeMedia(false)
+    const forceTokenization = vi.fn(), model = { tokenization: { forceTokenization } }
+    const monaco = { editor: { defineTheme: vi.fn(), setTheme: vi.fn(), getEditors: () => [{ getModel: () => model }, { getModel: () => null }] } }
+    const target = domThemeTarget(monaco, root as unknown as HTMLElement, { forcedColors: media as unknown as MediaQueryList, darkScheme: scheme as unknown as MediaQueryList, canvas: () => system.canvas })
+    return { properties, root, media, scheme, system, monaco, target, forceTokenization }
   }
   it('sets one variable per registry key, never names from the payload', () => {
     const { properties, root, target, monaco } = fakeDom()
@@ -187,16 +192,35 @@ describe('domThemeTarget', () => {
     expect(monaco.editor.defineTheme).toHaveBeenCalledWith('varia', expect.objectContaining({ base: 'vs', inherit: true }))
     expect(monaco.editor.setTheme).toHaveBeenCalledWith('varia')
   })
-  it('leaves Monaco on its high-contrast theme in forced colors and restores varia afterwards', () => {
-    const { media, monaco, target, listeners } = fakeDom(true)
+  it('tokenizes the first line of every open editor right after the switch, so a one-line query never shows without colors', () => {
+    const { monaco, target, forceTokenization } = fakeDom()
+    target.apply(resolveBuiltin('light'))
+    expect(forceTokenization.mock.calls).toEqual([[1]])
+    expect(forceTokenization.mock.invocationCallOrder[0]).toBeGreaterThan(monaco.editor.setTheme.mock.invocationCallOrder[0]!)
+  })
+  it('gives Monaco the high-contrast palette of the system background in forced colors, whatever the theme, and the theme again afterwards', () => {
+    const { media, scheme, system, monaco, target } = fakeDom(true)
+    const last = () => monaco.editor.defineTheme.mock.lastCall as unknown as [string, { base: string; rules: unknown[] }]
+    system.canvas = 'rgb(255, 255, 255)'
     target.apply(resolveBuiltin('dark'))
-    expect(monaco.editor.defineTheme).toHaveBeenCalledOnce()
-    expect(monaco.editor.setTheme).not.toHaveBeenCalled()
+    // Under the name every editor opens with, so none brings the theme's own colors back.
+    expect(last()).toEqual(['varia', { base: 'hc-light', inherit: true, rules: [], colors: {} }])
+    expect(monaco.editor.setTheme).toHaveBeenLastCalledWith('varia')
+    // Another contrast theme flips the color scheme while forced colors stay on.
+    system.canvas = 'rgb(32, 32, 32)'
+    scheme.change()
+    expect(last()[1].base).toBe('hc-black')
     media.matches = false
-    for (const listener of listeners) listener()
-    expect(monaco.editor.setTheme).toHaveBeenCalledWith('varia')
+    media.change()
+    expect(last()).toEqual(['varia', expect.objectContaining({ base: 'vs-dark' })])
+    const calls = monaco.editor.defineTheme.mock.calls.length
+    scheme.change()
+    expect(monaco.editor.defineTheme).toHaveBeenCalledTimes(calls)
     target.dispose?.()
-    expect(listeners.size).toBe(0)
+    expect(media.listeners.size + scheme.listeners.size).toBe(0)
+  })
+  it('reads how light a computed system background is', () => {
+    expect(['rgb(255, 255, 255)', 'rgb(255, 250, 239)', 'rgb(45, 50, 54)', 'rgba(0, 0, 0, 0)', ''].map(highContrastBase)).toEqual(['hc-light', 'hc-light', 'hc-black', 'hc-black', 'hc-black'])
   })
   it('keeps the CSS and reports a notice when Monaco rejects the theme', () => {
     const { properties, monaco, target } = fakeDom()

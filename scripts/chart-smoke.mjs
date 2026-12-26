@@ -141,10 +141,11 @@ try {
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
   await expect(tip).toBeVisible()
   await expect(tip).toHaveText(/^0:0\d\sago · \d+(\.\d+)?\s%$/)
-  // The tooltip sits inside the plot, so it covers nothing outside the chart.
-  const tipBox = await tip.boundingBox()
-  expect(tipBox.y).toBeGreaterThanOrEqual(bounds.y)
-  expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(bounds.y + bounds.height)
+  // The tooltip sits over the plot or under it, clear of the points it reads, and inside the window.
+  const tipBox = await tip.boundingBox(), middle = bounds.y + bounds.height / 2
+  expect(tipBox.y).toBeGreaterThanOrEqual(0)
+  expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(await page.evaluate(() => innerHeight))
+  expect(tipBox.y + tipBox.height <= bounds.y + 14 || tipBox.y >= middle, JSON.stringify({ tipBox, bounds })).toBe(true)
   expect(tipBox.x).toBeGreaterThanOrEqual(bounds.x)
   expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1)
   // A pointer held still keeps the crosshair under it while ticks move the window: the tooltip names a sample as old as
@@ -184,7 +185,8 @@ try {
   step = 'table'
   // View as table is the results grid (LocalGrid, card) in the plot's place: a new table each tick, its selection kept.
   await box.getByRole('button', { name: 'View as table', exact: true }).click()
-  await expect(box.getByRole('button', { name: 'View as table', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  const backToChart = box.getByRole('button', { name: 'View as chart', exact: true })
+  await expect(backToChart).toBeVisible()
   const table = chartTable(box), caption = chartTableCaption(box)
   await expect(caption).toHaveText(/^Synthetic metrics: \d+ samples, newest first$/)
   await expect(table).toHaveAttribute('aria-label', /^Synthetic metrics table, \d+ rows?, 2 columns$/)
@@ -228,10 +230,10 @@ try {
   await expect.poll(async () => (await clipboard()).split(eol).slice(0, 2).join('|')).toMatch(/^Time\tWave\|now\t\d/)
   expect((await clipboard()).split(eol).length).toBeGreaterThan(6)
   // Shift+Tab from the toggle reaches the grid.
-  await box.getByRole('button', { name: 'View as table', exact: true }).focus()
+  await backToChart.focus()
   await page.keyboard.press('Shift+Tab')
   await expect(table).toBeFocused()
-  await box.getByRole('button', { name: 'View as table', exact: true }).click()
+  await backToChart.click()
   await expect(table).toHaveCount(0)
   await expect(canvas).toBeVisible()
   console.log('Table passed: the window\'s samples, newest first, as a results grid in the plot\'s place, a new table each tick with its selection kept, copied with headers.')
@@ -283,7 +285,7 @@ try {
   await expect(gridCell(table, 0, 0)).toHaveText(/^\d\d:\d\d:\d\d$/)
   await live('setUserPaused', id, false)
   await expect(gridCell(table, 0, 0)).toHaveText('now')
-  await box.getByRole('button', { name: 'View as table', exact: true }).click()
+  await backToChart.click()
   await expect.poll(async () => (await chart(key)).label, labelSettles).toMatch(/ over the last 10 seconds$/)
   console.log('Stale passed: paused, the chart names its window by the clock, and says "now" again once samples arrive.')
 

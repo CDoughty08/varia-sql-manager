@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useDomRowCopy } from '../grid/row-copy'
 import {
   isRestoreSystemDatabase, restoreFilesSections, restoreLimits, restoreMessages, restoreDevicePickerTitles, restoreModeTitles, restoreRecoveryLabels, restoreRecoveryStates, restoreSections, restoreTargetProblem, type RestoreRecovery
@@ -8,12 +8,14 @@ import type { CommandId } from '../../../shared/commands/catalog.ts'
 import type { IconId } from '../../../shared/icons.ts'
 import type { StatusTone } from '../../../shared/theme/tones.ts'
 import { useActionProgress } from '../actions/ActionProgressService'
+import { findInWindows } from '../core/focus'
 import { useTicker } from '../core/useTicker'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import DocumentFrame, { type FrameSection, type Verb } from '../kit/DocumentFrame'
 import InlineError from '../kit/InlineError'
+import ListBox from '../kit/ListBox'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
@@ -50,7 +52,7 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
     <Problems problems={problems} />
     <h3 className="properties-group-title" id={`${sourceId}-label`}>Source</h3>
     <div className="restore-source-choice">
-      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} segments={[{ value: 'database', label: 'Database' }, { value: 'device', label: 'Device' }]} value={draft.source}
+      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} manual segments={[{ value: 'database', label: 'Database' }, { value: 'device', label: 'Device' }]} value={draft.source}
         onChange={value => update({ source: value as RestoreDraft['source'] })} />
     </div>
     <div className="properties-fields">
@@ -188,11 +190,9 @@ function SelectBackupDevices({ state, draft, service, browse }: Pick<SectionProp
   return <SubDialog title={restoreDevicePickerTitles[state.mode]} okDisabled={devices.length === 0} onCancel={() => service.openDialog(state.id, undefined)}
     onOk={() => { service.openDialog(state.id, undefined); service.updateDraft(state.id, { source: 'device', devices }) }} initialFocus={listId} className="restore-devices">
     <div className="property-row"><label htmlFor={typeId}>Backup media type:</label><select id={typeId} value="file" onChange={() => {}}><option value="file">File</option></select></div>
-    <label htmlFor={listId}>Backup media:</label>
+    <span id={`${listId}-label`}>Backup media:</span>
     <div className="restore-media">
-      <select id={listId} size={8} value={chosen} onChange={event => setChosen(event.target.value)}>
-        {devices.map(device => <option key={device} value={device} title={device}>{device}</option>)}
-      </select>
+      <ListBox id={listId} labelledBy={`${listId}-label`} rows={8} items={devices.map(device => ({ value: device, label: device }))} selected={chosen ? [chosen] : []} onChange={([device]) => setChosen(device ?? '')} />
       <div className="restore-media-buttons">
         <button type="button" disabled={devices.length >= restoreLimits.backupDevices} onClick={add}>Add</button>
         <button type="button" disabled={!chosen} onClick={() => { setDevices(devices.filter(device => device !== chosen)); setChosen('') }}>Remove</button>
@@ -254,7 +254,7 @@ function StopConfirm({ state, run, service }: { readonly state: RestoreState; re
 }
 
 const outcomeTones: Readonly<Record<RunOutcome, StatusTone>> = { done: 'success', failed: 'critical', stopped: 'warning', unknown: 'warning' }
-const outcomeIcons: Readonly<Record<RunOutcome, IconId>> = { done: 'pass', failed: 'error', stopped: 'debug-stop', unknown: 'warning' }
+const outcomeIcons: Readonly<Record<RunOutcome, IconId>> = { done: 'pass', failed: 'error', stopped: 'stop-circle', unknown: 'warning' }
 
 /**
  * The Run panel at the top of the document once Restore runs (spec 9.1): the restore's title, elapsed time and overall
@@ -297,7 +297,7 @@ function RunPanel({ state, run, service }: { readonly state: RestoreState; reado
     {outcome === 'failed' && run.error && <InlineError message={run.error.message} code={run.error.code} role="alert" context={`${restoreModeTitles[state.mode]} on ${state.server}`} note={left} actions={again} />}
     {/* A Stop is the user's own, and an unknown outcome no failure: a status in the warning tone, not an error. */}
     {(outcome === 'stopped' || outcome === 'unknown') && run.error && <div className="restore-run-outcome restore-run-warning">
-      <Icon name="warning" />
+      <Icon name={outcomeIcons[outcome]} />
       <div className="restore-run-outcome-body">
         <p role="status">{run.error.message}{left && <span className="inline-error-note">{left}</span>}</p>
         {again.length > 0 && <div className="inline-error-actions">{again.map(action => <button key={action.label} type="button" onClick={action.run}>{action.label}</button>)}</div>}
@@ -315,17 +315,35 @@ function RunPill({ run }: { readonly run: RestoreRun }) {
   return <StatusPill tone="running" size="small" label={run.stopping ? 'Stopping' : `Restoring · ${overall}`} value={run.stopping ? undefined : overall} />
 }
 
+/** The check locks the form where it is, which drops focus from its fields: a check that ends without a question or a run gives it back. */
+function useFocusAfterCheck(documentId: string, phase: string | undefined) {
+  const held = useRef<HTMLElement | null>(null), checked = useRef(false)
+  useLayoutEffect(() => {
+    if (phase === 'checking') {
+      const active = findInWindows(`[data-restore="${documentId}"]`)?.ownerDocument.activeElement
+      held.current = active?.closest<HTMLElement>('[data-restore-section]') ? active as HTMLElement : null
+      checked.current = true
+      return
+    }
+    if (!checked.current) return
+    checked.current = false
+    const field = held.current, focused = field?.ownerDocument.activeElement
+    if (phase !== 'running' && phase !== 'confirm' && field?.isConnected && (!focused || focused === field.ownerDocument.body)) field.focus({ preventScroll: true })
+  }, [documentId, phase])
+}
+
 /**
  * Restore Database as a document: General, Files and Options as sections, the Select backup devices and Backup Timeline
  * sub-dialogs, and the Script drawer with the restore's script (D1e). Restore runs it (D1f): the confirm bar first when a
- * fact calls for it, then the Run panel with the steps, Stop and the outcome; while it runs, the sections show their
- * one-line summaries.
+ * fact calls for it, then the Run panel with the steps, Stop and the outcome; while it runs (not during the check before
+ * it), the sections show their one-line summaries.
  */
 export default function RestoreDatabase({ documentId }: { documentId: string }) {
   const workbench = useWorkbench()
   const { restore } = workbench
   const { documents } = useServiceSnapshot(restore)
   const state = documents[documentId]
+  useFocusAfterCheck(documentId, state?.run?.phase)
   if (!state) return <div className="restore-database" />
   const connectionId = workbench.documents.get(state.id)?.connectionId
   const browse: SectionProps['browse'] = (purpose, initialPath, options) => connectionId
@@ -334,8 +352,8 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
   const { draft, facts, run } = state
   const files = state.mode === 'files', title = restoreModeTitles[state.mode]
   const problems: Readonly<Record<'general' | 'files' | 'options', readonly string[]>> = !draft ? { general: [], files: [], options: [] } : files ? { ...filesProblems(draft, facts), files: [] } : draftProblems(draft, facts)
-  const busy = run?.phase === 'running' || run?.phase === 'checking'
-  const summaries: Readonly<Partial<Record<'general' | 'files' | 'options', string>>> | undefined = busy && draft ? files ? filesSectionSummaries(draft, facts) : sectionSummaries(draft, facts) : undefined
+  const checking = run?.phase === 'checking'
+  const summaries: Readonly<Partial<Record<'general' | 'files' | 'options', string>>> | undefined = run?.phase === 'running' && draft ? files ? filesSectionSummaries(draft, facts) : sectionSummaries(draft, facts) : undefined
   const content = (section: 'general' | 'files' | 'options') => {
     if (!draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the backups" /> : <p className="field-note">Nothing to show: the backups could not be read.</p>
     // While it runs, the choices stay as they were sent: each section says them in a line, and the steps stay in view.
@@ -348,8 +366,10 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
       case 'options': return <OptionsSection {...props} />
     }
   }
-  const sections: FrameSection[] = (files ? restoreFilesSections : restoreSections).map(section => ({ id: section.id, title: section.title, problem: !summaries && problems[section.id].length > 0, content: content(section.id) }))
-  const loading = state.phase === 'loading' ? 'Reading the backups…' : state.sets === 'loading' ? 'Reading the backup sets…' : run?.phase === 'checking' ? 'Reading the server before the restore…' : undefined
+  const sections: FrameSection[] = (files ? restoreFilesSections : restoreSections).map(section => ({ id: section.id, title: section.title, problem: !summaries && problems[section.id].length > 0,
+    // Locked as it stands while the server is read before the run, so the page keeps its height and its place.
+    content: <div data-restore-section={section.id} inert={checking}>{content(section.id)}</div> }))
+  const loading = state.phase === 'loading' ? 'Reading the backups…' : state.sets === 'loading' ? 'Reading the backup sets…' : checking ? 'Reading the server before the restore…' : undefined
   const source = draft ? sourceDatabase(draft, facts) : ''
   const args = { tabId: state.id }
   const verbs: Verb[] = run?.phase === 'running'
@@ -357,7 +377,7 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
     : [{ command: 'restoreDatabase.refresh', args }, { command: 'restoreDatabase.run', args, emphasis: 'primary' }]
   const outcome = run && run.phase !== 'running' && run.phase !== 'checking' && run.phase !== 'confirm' ? run.phase : undefined
   const pill = run?.phase === 'running' ? <RunPill run={run} />
-    : outcome ? <StatusPill tone={outcomeTones[outcome]} size="small" label={{ done: 'Restored', failed: 'Failed', stopped: 'Stopped', unknown: 'Unknown' }[outcome]} /> : undefined
+    : outcome ? <StatusPill tone={outcomeTones[outcome]} icon={outcomeIcons[outcome]} size="small" label={{ done: 'Restored', failed: 'Failed', stopped: 'Stopped', unknown: 'Unknown' }[outcome]} /> : undefined
   const banner = <>
     {loading && <p className="document-status" role="status"><Icon name="loading" spin />{loading}</p>}
     {state.error && <InlineError message={state.error.message} code={state.error.code} role="alert" context={`${title} on ${state.server}`} actions={restore.canRefresh(state.id) ? [{ label: 'Refresh', run: () => restore.refresh(state.id) }] : []} />}
@@ -367,7 +387,7 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
     {run && run.phase !== 'checking' && run.phase !== 'confirm' && <RunPanel state={state} run={run} service={restore} />}
   </>
   return <><DocumentFrame id={`restore-${state.id}`} title={draft?.destination ? `${title} - ${draft.destination}` : title} subtitle={source && source !== draft?.destination ? `from ${source}` : undefined}
-    crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]} state={pill} verbs={verbs} banner={banner} sections={sections} frame={state.frame}
+    crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]} state={pill} verbs={verbs} banner={banner} sections={sections} brief={!!summaries} frame={state.frame}
     onFrame={frame => restore.setFrame(state.id, frame)} attributes={{ 'data-restore': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void restore.deliver(state.id, destination) }} />
     {state.dialog === 'devices' && draft && <SelectBackupDevices state={state} draft={draft} service={restore} browse={browse} />}

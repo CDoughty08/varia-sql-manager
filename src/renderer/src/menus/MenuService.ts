@@ -77,6 +77,8 @@ export interface MenuServiceOptions {
   readonly menubarRect?: (id: MenubarId) => Rect | undefined
   /** What context menus are for; without it, no context menu opens. */
   readonly targets?: MenuTargetService
+  /** For a target whose facts are still being read as its menu opens: the target with them, once they are (undefined when they could not be). */
+  readonly settled?: (target: MenuTarget) => Promise<MenuTarget | undefined> | undefined
   /** The query editor's caret line, scrolled into view: a keyboard-opened editor menu opens below it. */
   readonly editorCaret?: () => Rect | undefined
   /** Whether `element` is inside the topmost open dialog, where text fields keep their menu. */
@@ -92,16 +94,23 @@ const hasItems = (items: readonly ResolvedMenuItem[]) => items.some(item => item
 const inside = (target: EventTarget | null, selector: string) => typeof (target as Partial<Element> | null)?.closest === 'function' && !!(target as Element).closest(selector)
 /** The banner's words for a menu item chosen after it stopped being available. */
 const unavailableMessage = (title: string) => `“${title.replace(/…$/, '')}” is no longer available: something changed after the menu opened.`
+/**
+ * A one-line text field, whose own scrolling moves only its text: typing past its end scrolls it, and Chromium scrolls it back
+ * to its start as its menu takes the focus, which is no reason to close that menu.
+ */
+const scrollsOnlyText = (target: EventTarget | null) => (target as Partial<Element> | null)?.tagName === 'INPUT'
 /** The element whose scroll offsets `target` reports: a document's scrolling element for viewport scrolls, or the element itself. */
 function scrollElement(target: EventTarget): Partial<Element> {
   const doc = target as Partial<Document>
   return doc.scrollingElement ?? doc.documentElement ?? (target as Partial<Element>)
 }
-/** How far `element` (and its anchor, e.g. a grid's active cell inside `.rg-scroll`), each element around them, and their document are scrolled, by event target. */
-function scrollPositions(element: Element, anchor?: Element): ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]> {
+/**
+ * How far `element` (what the menu is for), what was pressed in it and its anchor (e.g. a grid's active cell inside `.rg-scroll`),
+ * each element around them, and their document are scrolled, by event target.
+ */
+function scrollPositions(element: Element, ...parts: readonly (Element | undefined)[]): ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]> {
   const positions = new Map<EventTarget, readonly [number | undefined, number | undefined]>()
-  for (let node: Element | null = anchor ?? null; node; node = node.parentElement) positions.set(node, [node.scrollTop, node.scrollLeft])
-  for (let node: Element | null = element; node; node = node.parentElement) if (!positions.has(node)) positions.set(node, [node.scrollTop, node.scrollLeft])
+  for (const part of [element, ...parts]) for (let node: Element | null = part ?? null; node; node = node.parentElement) if (!positions.has(node)) positions.set(node, [node.scrollTop, node.scrollLeft])
   const doc = element.ownerDocument
   const root = doc ? doc.scrollingElement ?? doc.documentElement : null
   if (doc && root) positions.set(doc, [root.scrollTop, root.scrollLeft])
@@ -152,7 +161,8 @@ export class MenuService implements Disposable {
    * How far the open context menu's element and the elements around it were scrolled when it opened. Chromium dispatches
    * a scroll event with the next frame, so a scroll made before the menu opened (a keyboard menu revealing its tree row, a
    * script, or the wheel just before a right-click, on a window that draws few frames) can arrive while the menu shows:
-   * only a scroll that moved one of them since closes it.
+   * only a scroll that moved one of them since closes it. A list that scrolls itself elsewhere leaves the menu open, and a
+   * title-bar menu records nothing, since nothing scrolls its button.
    */
   private scrolled?: ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]>
   private readonly native?: NativeMenuPresenter
@@ -185,7 +195,7 @@ export class MenuService implements Disposable {
     return windows.hasMainWorkspace() ? windows.workspaceOf(windows.main) : undefined
   }
 
-  /** Visible menubar menus for the main window's active workspace: SSIS Studio hides the SQL-only Query menu. */
+  /** The menubar menus that open in the main window's active workspace: SSIS Studio disables the SQL-only Query menu. */
   visibleMenubarIds(): readonly MenubarId[] {
     const mainWs = this.mainWorkspace()
     return this.options.context.getState(mainWs).activeWorkspace === 'ssis'
@@ -313,8 +323,8 @@ export class MenuService implements Disposable {
   }
 
   /**
-   * Window listeners: a press outside the menus closes them, as do scrolling outside a menu, resizing, the window losing
-   * focus, and the page being hidden. Focus is tracked so the menus know where to return it.
+   * Window listeners: a press outside the menus closes them, as do the wheel outside a menu, a scroll that moves what a
+   * context menu is for, resizing, the window losing focus, and the page being hidden. Focus is tracked so the menus know where to return it.
    */
   attach(target: Window): Disposable {
     const options = { capture: true }
@@ -328,10 +338,9 @@ export class MenuService implements Disposable {
       // Items report their own release: a menubar press dragged onto an item activates it there.
       if (!inside(pointer.target, '.menu-layer .menu-item')) this.controller.pointerUp(-1, -1, { x: pointer.clientX, y: pointer.clientY }, pointer.button)
     })
-    const scrolled = (event: Event) => { if (this.controller.view.levels.length && !inside(event.target, '.menu')) this.close('scroll') }
-    const scroll = (event: Event) => guard(() => { if (!this.unmoved(event.target)) scrolled(event) })
+    const scroll = (event: Event) => guard(() => { if (!scrollsOnlyText(event.target) && this.moved(event.target)) this.close('scroll') })
     // Alt with the wheel scrolls faster in the editor; it is not an Alt tap. The wheel is the user scrolling now.
-    const wheel = (event: Event) => guard(() => { this.access.disarm(); scrolled(event) })
+    const wheel = (event: Event) => guard(() => { this.access.disarm(); if (this.controller.view.levels.length && !inside(event.target, '.menu')) this.close('scroll') })
     const resize = () => guard(() => this.close('resize'))
     const blur = () => guard(() => { this.access.disarm(); this.close('blur') })
     const visibility = () => guard(() => { if (target.document.visibilityState === 'hidden') this.close('blur') })
@@ -415,13 +424,14 @@ export class MenuService implements Disposable {
     const target = targets.refresh(hit.target), menu = menuForTarget[target.kind]
     const items = this.resolve(menu, target, hit.element.ownerDocument)
     if (!hasItems(items)) return false
-    const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)
-    if (!this.native) {
-      const positions = scrollPositions(hit.element, hit.anchor)
-      if (!open()) return false
+    const at = anchor ?? this.keyboardAnchor(hit, widget)
+    const open = () => {
+      const positions = scrollPositions(hit.element, element, hit.anchor)
+      if (!this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)) return false
       this.scrolled = positions
       return true
     }
+    if (!this.native) return open()
     this.showNative(this.native, menu, items, at, hit.mark, open)
     return true
   }
@@ -431,6 +441,8 @@ export class MenuService implements Disposable {
     if (this.controller.view.source !== 'context') return false
     if (mark) { mark.setAttribute('data-menu-target', ''); this.marked = mark }
     this.menuFor.set(mark)
+    const { id } = this.controller.view.levels[0]
+    if (target) void this.options.settled?.(target)?.then(read => { if (read) this.controller.refreshContext(id, this.resolve(menu, read, surface)) }).catch(onUnexpectedError)
     return true
   }
   /** Main shows the menu at the pointer, or below what a keyboard-opened menu is for; if it cannot, `fallback` does. */
@@ -471,12 +483,12 @@ export class MenuService implements Disposable {
     const delta = rect.top < top ? rect.top - top : rect.bottom > bottom ? Math.min(rect.bottom - bottom, rect.top - top) : 0
     if (delta) widget.scrollTop += delta
   }
-  /** Whether a scroll event's target is one the open context menu recorded, still where it was when the menu opened. */
-  private unmoved(target: EventTarget | null): boolean {
+  /** Whether a scroll event's target is one the open context menu recorded, and no longer where it was when the menu opened. */
+  private moved(target: EventTarget | null): boolean {
     const at = target ? this.scrolled?.get(target) : undefined
     if (!at || !target) return false
     const scrollable = scrollElement(target)
-    return scrollable.scrollTop === at[0] && scrollable.scrollLeft === at[1]
+    return scrollable.scrollTop !== at[0] || scrollable.scrollLeft !== at[1]
   }
   /** The menus took the keyboard: remember where focus was, unless a menu replaced another one. */
   private ownershipChanged(): void {

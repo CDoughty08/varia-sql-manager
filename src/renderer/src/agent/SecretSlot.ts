@@ -26,6 +26,7 @@ export class SecretSlot {
     if (!entry) return emptySecretFacts
     return { secret: secret ? 'set' : 'empty', matches: secret === (entry.confirm ?? ''), wellFormed: wellFormed(secret), tooLong: secret.length > agentLimits.credentialSecretChars }
   }
+  holds(id: string, field: SecretSlotField): boolean { return this.values.get(id)?.[field] !== undefined }
   /** The secret, for the one request that sends it. */
   value(id: string): string { return this.values.get(id)?.secret ?? '' }
   clear(id: string): void { this.values.delete(id) }

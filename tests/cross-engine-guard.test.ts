@@ -16,7 +16,9 @@ import CrossEngineEditor, {
   crossEngineGuardOwner,
   evaluateCrossEngineGuard,
   formatGuardSummary,
-  toGuardMarkers
+  layoutKeepingCaret,
+  toGuardMarkers,
+  visibleTargetChips
 } from '../src/renderer/src/CrossEngineEditor'
 import MultiTargetPopover, {
   canonicalDatabaseName,
@@ -471,7 +473,7 @@ describe('CrossEngineEditor surface', () => {
     await act(async () => { fileBtn.click() })
     expect(documents.get(tab.id)?.crossView).toBe('file')
     expect(documents.editorOf(tab.id, 'secondary')).toBeUndefined()
-    expect(host.textContent).toContain('Switch to Split view for per-dialect IntelliSense and syntax checking.')
+    expect(host.textContent).toContain('Split view has per-dialect IntelliSense and syntax checking.')
     const fileGuardStrip = host.querySelector<HTMLElement>('.cross-engine-guard-strip[data-guard-scope="file"]')!
     expect(fileGuardStrip).not.toBeNull()
     expect(fileGuardStrip.textContent).toContain('3 blocked')
@@ -480,7 +482,7 @@ describe('CrossEngineEditor surface', () => {
 
 describe('MultiTargetPopover', () => {
   it('portals to body, lists grouped servers + disconnected Reconnect, filters > 8 targets, applies shared SQL database to all, and locks while executing', async () => {
-    const { connections, documents, databaseList, queries, commands, mount } = uiFixture()
+    const { connections, documents, databaseList, queries, commands, safetyPrompts, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'prod-sql-01', { color: 'red', environment: 'Production', database: 'SalesDB' })
     addSqlConnection(connections, 'sql-2', 'stage-sql-01', { color: 'blue', environment: 'Staging', database: 'master' })
     addBqConnection(connections, 'bq-1', 'analytics-prod', { color: 'orange', environment: 'Production', database: 'sales_dw' })
@@ -540,7 +542,7 @@ describe('MultiTargetPopover', () => {
     })
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
     await act(async () => { host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
-    const filterInput = document.body.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const filterInput = document.body.querySelector<HTMLInputElement>('.multi-target-filter input')!
     expect(filterInput).not.toBeNull()
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -557,6 +559,15 @@ describe('MultiTargetPopover', () => {
     for (const cb of openDialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
       expect(cb.disabled).toBe(true)
     }
+    // Nothing runs yet while the query is checked or a prompt waits for its answer: the notice says what unlocks the targets.
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { queryId: 'r1', connectionId: 'sql-1', startedAt: 100, gated: true } } } as never)
+    await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
+    expect(openDialog.querySelector('.multi-target-notice')!.textContent).toBe('Targets are locked while this query is being checked.')
+    const answer = new AbortController()
+    void safetyPrompts.ask({ tabId: tab.id, groups: [{ label: 'sql-1', provider: 'sqlserver', statements: [] }] }, answer.signal)
+    await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
+    expect(openDialog.querySelector('.multi-target-notice')!.textContent).toBe('Targets are locked until you answer the prompt.')
+    answer.abort()
     expect(commands).toBeDefined()
   })
 
@@ -635,6 +646,22 @@ describe('Multi-server QueryBar, DocumentTab & QueryStatusBar', () => {
     expect(view.host.querySelectorAll('.tab-swatch')).toHaveLength(3)
     expect(view.host.querySelector('.environment-tag')?.textContent).toContain('PROD')
     expect(view.host.querySelector('.tab-multi-summary')?.textContent).toContain('3 SQL Servers')
+  })
+
+  it('marks every target with a square swatch, neutral for a server without a color, so none is missing or reads as the online dot', async () => {
+    const { connections, documents, mount } = uiFixture()
+    addSqlConnection(connections, 'sql-1', 'dev-sql-01', { color: 'green' })
+    addSqlConnection(connections, 'sql-2', 'plain-sql-02', {})
+    const tab = documents.openMultiQuery({ mode: 'same', targets: ['sql-1', 'sql-2'].map(connectionId => ({ connectionId, provider: 'sqlserver' as const, database: 'master', enabled: true })) })
+    const api = { id: tab.id, isVisible: true, location: { type: 'grid' }, onDidVisibilityChange: () => ({ dispose: () => {} }) }
+    const drawn = (root: ParentNode, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)].map(swatch => swatch.style.background)
+    const expected = ['var(--varia-connection-green)', 'var(--varia-connection-default)']
+    const header = await mount(createElement(DocumentTab, { api, containerApi: { onDidLayoutChange: () => ({ dispose: () => {} }) } } as unknown as IDockviewPanelHeaderProps))
+    expect(drawn(header.host, '.tab-swatch')).toEqual(expected)
+    const bar = await mount(createElement(MultiTargetPopover, { tabId: tab.id }))
+    expect(drawn(bar.host, '.multi-swatch')).toEqual(expected)
+    await act(async () => { bar.host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
+    expect(drawn(document.body, '.multi-target-popover .multi-target-swatch').sort()).toEqual([...expected].sort())
   })
 
   it('renders multi-server status in QueryStatusBar ("3 SQL Servers (1 PROD) · Ready", "2 of 3 connected", "1 SQL Server + 1 BigQuery · Read-only")', async () => {
@@ -1200,6 +1227,8 @@ describe('Round 1 Editor Surfaces regressions', () => {
     })
     const primarySlot = createRef<HTMLDivElement>()
     const crossView = await mount(createElement(CrossEngineEditor, { tabId: crossTab.id, visible: true, primarySlotRef: primarySlot }))
+    // Servers without a color have a neutral mark, not none.
+    expect([...crossView.host.querySelectorAll<HTMLElement>('.cross-engine-chip-dot')].map(mark => mark.style.background)).toEqual(Array(2).fill('var(--varia-connection-default)'))
     await act(async () => { crossView.host.querySelector<HTMLButtonElement>('button[aria-label="Remove Server 1"]')!.click() })
     expect(documents.get(crossTab.id)!.multiTargets!.map(t => t.connectionId)).toEqual(['sql-2'])
   })
@@ -1376,7 +1405,7 @@ describe('Round 2 Editor Surfaces regressions', () => {
     await act(async () => { trigger.click() })
     const dialog = document.body.querySelector<HTMLElement>('.multi-target-popover')!
     const body = dialog.querySelector<HTMLElement>('.multi-target-popover-body')!
-    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter input')!
 
     // Simulate a popover currently clamped at offsetHeight/scrollHeight=160 while body scrollHeight reflects actual rows.
     let bodyScrollHeight = 80
@@ -1796,7 +1825,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
     await act(async () => { host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
 
     const dialog = document.body.querySelector<HTMLElement>('.multi-target-popover')!
-    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter input')!
     expect(filterInput).not.toBeNull()
     filterInput.focus()
     await act(async () => {
@@ -1813,7 +1842,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
     })
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
 
-    expect(dialog.querySelector('.multi-target-filter-input')).toBeNull()
+    expect(dialog.querySelector('.multi-target-filter input')).toBeNull()
     expect(dialog.querySelectorAll('.multi-target-row')).toHaveLength(7)
     expect(document.activeElement).toBe(dialog)
 
@@ -1823,7 +1852,7 @@ describe('Round 3 Editor Surfaces regressions', () => {
       addSqlConnection(connections, 'sql-9', 'Server 9', { database: 'master' })
     })
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
-    expect(dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!.value).toBe('')
+    expect(dialog.querySelector<HTMLInputElement>('.multi-target-filter input')!.value).toBe('')
     expect(dialog.querySelectorAll('.multi-target-row')).toHaveLength(9)
   })
 
@@ -1851,6 +1880,58 @@ describe('Round 3 Editor Surfaces regressions', () => {
     await act(async () => { stackBtn.click() })
     expect(stackBtn.textContent).toBe('Stack vertically')
     expect(stackBtn.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('keeps a pane\'s targets on one row, folding the ones with no room into a button that names them and opens the picker', async () => {
+    expect([visibleTargetChips([false, false, false], 0), visibleTargetChips([false, false, false], 1200)]).toEqual([3, 3])
+    // A disconnected server's chip needs more room, and one that fits alone needs no room for "+N".
+    expect([visibleTargetChips([false, false, false], 400), visibleTargetChips([true, false, false], 400), visibleTargetChips([false], 212), visibleTargetChips([false], 100)]).toEqual([2, 1, 1, 0])
+    const { connections, documents, mount } = uiFixture(), width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320)
+    const resized = new Set<() => void>()
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { resized.add(callback) } observe() {} unobserve() {} disconnect() {} })
+    cleanups.push(() => { width.mockRestore(); vi.unstubAllGlobals() })
+    for (const [id, name] of [['sql-1', 'SQL One'], ['sql-2', 'SQL Two'], ['sql-3', 'SQL Three']] as const) addSqlConnection(connections, id, name, { database: 'SalesDB' })
+    const tab = documents.openMultiQuery({
+      mode: 'cross', sql: 'SELECT 1;', bigQuerySql: 'SELECT 1;',
+      targets: ['sql-1', 'sql-2', 'sql-3', 'gone'].map(connectionId => ({ connectionId, provider: 'sqlserver' as const, database: 'SalesDB', enabled: true }))
+    })
+    const asked = vi.fn()
+    const { host } = await mount(createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: createRef<HTMLDivElement>(), onActivate: asked }))
+    const pane = host.querySelector<HTMLElement>('.cross-engine-pane[data-cross-dialect="sqlserver"]')!
+    expect([...pane.querySelectorAll('.cross-engine-chip-name')].map(chip => chip.textContent)).toEqual(['SQL One'])
+    const more = pane.querySelector<HTMLButtonElement>('.cross-engine-more-btn')!
+    expect(more.textContent).toBe('+3')
+    for (const said of ['SQL Two · SalesDB', 'SQL Three · SalesDB', '(disconnected)']) expect([more.getAttribute('aria-label'), more.title].map(text => text!.includes(said))).toEqual([true, true])
+    await act(async () => { more.click() })
+    expect(asked).toHaveBeenCalledTimes(1)
+    // A chip with the focus that folds hands it to the picker beside it.
+    const remove = pane.querySelector<HTMLButtonElement>('button[aria-label="Remove SQL One"]')!
+    await act(async () => { remove.focus() })
+    width.mockReturnValue(110)
+    await act(async () => { resized.forEach(callback => callback()) })
+    expect([remove.isConnected, more.textContent]).toEqual([false, '+4'])
+    expect(document.activeElement).toBe(pane.querySelector('.cross-engine-add-btn:not(.cross-engine-more-btn)'))
+  })
+
+  it('keeps the caret\'s line in view when a strip takes the editor\'s last lines, and scrolls for nothing else', () => {
+    const line = 18
+    const editorAt = (caret: number, room: () => number, scrollWidth = 300) => {
+      let height = 180, top = 0
+      const instance = {
+        getPosition: () => ({ lineNumber: caret, column: 1 }), getScrolledVisiblePosition: () => ({ top: (caret - 1) * line - top, left: 0, height: line }),
+        getLayoutInfo: () => ({ height, contentWidth: 300, horizontalScrollbarHeight: 12 }), getScrollWidth: () => scrollWidth, getScrollTop: () => top, setScrollTop: vi.fn((next: number) => { top = next }), layout: () => { height = room() }
+      }
+      layoutKeepingCaret(instance as never)
+      return { top, scrolls: instance.setScrollTop.mock.calls.length }
+    }
+    // Ten lines fit. A 54 px strip leaves seven: the last line's caret is brought just above it.
+    expect(editorAt(10, () => 126)).toEqual({ top: 54, scrolls: 1 })
+    expect(editorAt(3, () => 126)).toEqual({ top: 0, scrolls: 0 })
+    // Over a horizontal scrollbar, where there is one.
+    expect(editorAt(9, () => 126, 900)).toEqual({ top: 48, scrolls: 1 })
+    // Scrolled out of view before the strip came, or the strip going away.
+    expect(editorAt(12, () => 126)).toEqual({ top: 0, scrolls: 0 })
+    expect(editorAt(10, () => 234)).toEqual({ top: 0, scrolls: 0 })
   })
 
   it('Finding 6: moves focus to next/previous chip remove button or add button after removing a chip', async () => {
@@ -1960,7 +2041,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
 
     const prodStatusView = await mountReal(createElement(QueryStatusBar, { tab: prodTab, variant: 'bar' }))
     const prodStatusEl = prodStatusView.host.querySelector<HTMLElement>('.query-status-bar')!
-    expect(prodStatusEl.style.borderTop).toContain('var(--varia-connection-red)')
+    expect(prodStatusEl.style.getPropertyValue('--status-accent')).toBe('var(--varia-connection-red)')
 
     // Cross-Engine fallback (no Production targets) -> var(--varia-connection-purple) on all 3 surfaces.
     const crossTabView = await mountReal(createElement(DocumentTab, makeTabProps(crossTab.id)))
@@ -1975,7 +2056,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
 
     const crossStatusView = await mountReal(createElement(QueryStatusBar, { tab: crossTab, variant: 'bar' }))
     const crossStatusEl = crossStatusView.host.querySelector<HTMLElement>('.query-status-bar')!
-    expect(crossStatusEl.style.borderTop).toContain('var(--varia-connection-purple)')
+    expect(crossStatusEl.style.getPropertyValue('--status-accent')).toBe('var(--varia-connection-purple)')
   })
 
   it('Finding 2: clearDetachedRow deletes the entry from tab.multiTargets so disconnecting the live server never resurrects a ghost Disconnected row', async () => {
@@ -2145,7 +2226,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
       }
     })
     await rerender(createElement(MultiTargetPopover, { tabId: tab.id }))
-    expect(dialog.querySelector('.multi-target-filter-input')).not.toBeNull()
+    expect(dialog.querySelector('.multi-target-filter input')).not.toBeNull()
     expect(document.activeElement).toBe(doneBtn)
 
     // 4. With showFilter active (> 8 rows), requesting 'bigquery' scrolls BQ section into view while focusing filterInput.
@@ -2153,7 +2234,7 @@ describe('Round 4 Editor Surfaces regressions', () => {
     await act(async () => { requestMultiTargetPopover(tab.id, 'bigquery') })
     expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' })
     expect(scrollSpy.mock.instances.at(-1)).toBe(bqSection)
-    expect(document.activeElement).toBe(dialog.querySelector('.multi-target-filter-input'))
+    expect(document.activeElement).toBe(dialog.querySelector('.multi-target-filter input'))
 
     // 5. Deferred pendingOpen preserves requested provider across mount.
     await act(async () => { dialog.querySelector<HTMLButtonElement>('.multi-target-popover-close')!.click() })
@@ -2429,7 +2510,7 @@ describe('Round 6 Editor Surfaces regressions', () => {
 
     const dialog = document.body.querySelector<HTMLElement>('.multi-target-popover')!
     const countEl = () => dialog.querySelector<HTMLElement>('.multi-target-section-count')!
-    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter input')!
     const setFilterText = async (value: string) => {
       await act(async () => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!

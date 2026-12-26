@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ResultsJobProgress, VariaApi } from '../src/shared/contracts'
+import { buildMenuModel } from '../src/shared/commands/menus'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import { EventBus } from '../src/renderer/src/core/events'
 import { colorAt, highlightColors, type RowHighlights } from '../src/renderer/src/grid/highlights'
 import type { GridSelection } from '../src/renderer/src/grid/selection'
@@ -8,6 +10,7 @@ import { HighlightsService, highlightLimits, highlightText, mergeRows, trackedCo
 import { ResultsService } from '../src/renderer/src/results/ResultsService'
 import { descriptor, fakeResultClient, summaryOf, type FakeHandle } from './fixtures/results'
 import { manualTimers } from './fixtures/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 import { keyAt } from './fixtures/entries'
 
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
@@ -38,6 +41,15 @@ function fixture(o: { frame?: (callback: () => void) => void } = {}) {
 }
 
 describe('highlights', () => {
+  it('shows each color beside its name in the Highlight menu, in its own theme color', () => {
+    const icons = buildMenuModel('output.highlight', 'win32').flatMap(entry => entry.kind === 'command' ? [commandDescriptor(entry.id).icon] : [])
+    expect(icons.slice(0, highlightColors.length)).toEqual(highlightColors.map(color => `highlight-${color}`))
+    const chip = (color: string) => stylesheetRules().find(rule => rule.selector === `.icon[data-icon="highlight-${color}"]`)?.declarations
+    for (const color of highlightColors) expect(chip(color), color).toEqual([
+      { property: 'fill', value: `var(--varia-resultsGrid-highlight${color[0].toUpperCase()}${color.slice(1)}Swatch)` },
+      { property: 'stroke', value: `var(--varia-resultsGrid-highlight${color[0].toUpperCase()}${color.slice(1)}Swatch${color === 'yellow' ? 'Border' : ''})` }
+    ])
+  })
   it('finds a row\'s colour by binary search, and merges selected rows into ranges', () => {
     const marks: RowHighlights = { handle: {} as ResultHandle, positions: Float64Array.from([2, 5, 9]), colors: Uint8Array.from([1, 3, 5]) }
     expect([0, 2, 3, 5, 9, 10].map(row => colorAt(marks, row))).toEqual([0, 1, 0, 3, 5, 0])

@@ -53,7 +53,7 @@ export type OperationsCommandId = OperationsPresetSpec['command'] | 'ssis.stopOp
 export interface OperationsCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'pulse' | 'debug-stop' | 'refresh' | 'debug-pause' | 'copy'
+  readonly icon: 'ssis-package' | 'debug-stop' | 'refresh' | 'debug-pause' | 'copy'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly toggled?: string
@@ -71,7 +71,7 @@ export function operationsCommandEntries(): { readonly [K in OperationsCommandId
   const presets = Object.fromEntries(operationsPresets.map((preset, index) => {
     const spec = operationsPresetSpecs[preset]
     const entry: OperationsCommandEntry = {
-      title: spec.title, category: 'Integration Services', icon: 'pulse', keywords: ['ssis', 'ssisdb', 'catalog', 'operations', 'executions', 'monitor', 'live'],
+      title: spec.title, category: 'Integration Services', icon: 'ssis-package', keywords: ['ssis', 'ssisdb', 'catalog', 'operations', 'executions', 'monitor', 'live'],
       precondition: 'backendReady && hasConnection', unavailableHint: 'Connect to a server with an SSIS Catalog first.',
       menus: [
         { menu: 'explorer.context', group: '1_operations', order: index + 1, mnemonic: spec.mnemonic, when: "explorerNode == 'ssisCatalog' && !explorerServerLost" },

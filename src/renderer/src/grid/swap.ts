@@ -1,6 +1,6 @@
 import { gridLimits as g } from './constants'
 import { topRowOf } from './scroll'
-import type { Cell, GridSelection, SelectionBlock } from './selection'
+import { blockRange, type Cell, type GridSelection, type SelectionBlock } from './selection'
 
 // A live grid (LiveGrid) swaps the result it shows for each new revision of its table, and the user keeps their place on
 // the same rows: the selection stays index-based (selection.ts), and only a swap moves it, through where each old row
@@ -66,6 +66,50 @@ export function remapSelection(selection: GridSelection | undefined, mapRow: Row
     if (!seen.has(key)) { seen.add(key); blocks.push(next) }
   }
   return { entry: selection.entry, blocks: blocks.length > 0 ? blocks : [{ kind: 'cells', anchor: active, focus: active }], active }
+}
+
+/**
+ * The selection over the new revision in a grid whose rows are what commands act on (GridView's `pickedRows`): exactly the
+ * rows picked before that are still there, wherever they went. A row that left leaves the selection, and none that came in
+ * between joins it, so a block may come out as several; whole columns and everything stay whole only while the grid holds
+ * the same rows. `before` is the old revision's row count. Undefined when no picked row is left.
+ */
+export function pickedSelection(selection: GridSelection | undefined, mapRow: RowMap, before: number, rows: number, columns: number): GridSelection | undefined {
+  if (!selection || rows <= 0 || columns <= 0) return undefined
+  const column = (cell: Cell) => Math.max(0, Math.min(cell.column, columns - 1))
+  const place = (row: number) => { const at = mapRow(row); return at < rows ? at : -1 }
+  let same: boolean | undefined
+  const sameRows = () => {
+    if (same === undefined) {
+      same = before === rows
+      for (let row = 0; same && row < before; row++) same = place(row) >= 0
+    }
+    return same
+  }
+  const active = place(selection.active.row), blocks: SelectionBlock[] = []
+  for (const block of selection.blocks) {
+    const open = block.kind === 'columns' || block.kind === 'all'
+    if (open && sameRows()) {
+      const row = Math.max(0, active)
+      blocks.push({ kind: block.kind, anchor: { row, column: column(block.anchor) }, focus: { row, column: column(block.focus) } })
+      continue
+    }
+    const range = blockRange(block, before, columns), places: number[] = []
+    for (let row = range.top; row <= range.bottom; row++) { const at = place(row); if (at >= 0) places.push(at) }
+    places.sort((a, b) => a - b)
+    const kind = block.kind === 'all' || block.kind === 'rows' ? 'rows' : 'cells'
+    // Shift goes on from the end the block was extended to.
+    const upwards = !open && block.focus.row < block.anchor.row
+    for (let from = 0, at = 1; at <= places.length; at++) {
+      if (at < places.length && places[at] <= places[at - 1] + 1) continue
+      const top = { row: places[from], column: 0 }, bottom = { row: places[at - 1], column: 0 }, [anchor, focus] = upwards ? [bottom, top] : [top, bottom]
+      blocks.push({ kind, anchor: { ...anchor, column: column(block.anchor) }, focus: { ...focus, column: column(block.focus) } })
+      from = at
+    }
+  }
+  const last = blocks.at(-1)
+  if (!last) return undefined
+  return { entry: selection.entry, blocks, active: active >= 0 ? { row: active, column: column(selection.active) } : last.focus }
 }
 
 /**

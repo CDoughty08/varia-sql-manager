@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../shared/ssis-studio/expression-hook'
+import { openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
+import { expressionVariableRefs } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisVariableTypes,
   type SsisEvaluateExpressionInput,
@@ -11,7 +12,9 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
+import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import {
   VariablesSessionStore,
@@ -22,6 +25,10 @@ export interface VariablesDockProps {
   readonly projectId?: string
   readonly packageId: string
   readonly packageName: string
+  /** Set while another package is the active one, because unsaved edits kept the pane on this package. */
+  readonly activePackageName?: string
+  /** The tab in front beside the pane is this package's, so a narrow bar need not name it. */
+  readonly packageInFront?: boolean
   readonly loadVariables: (projectId: string | undefined, packageId: string) => Promise<SsisPackageVariablesSnapshot>
   readonly saveVariables: (input: {
     readonly projectId?: string
@@ -45,19 +52,12 @@ function scopeKindLabel(kind: SsisScopeKind): string {
   }
 }
 
-function scopeTone(kind: SsisScopeKind): string {
-  switch (kind) {
-    case 'package': return 'info'
-    case 'container': return 'accent'
-    case 'dataFlow': return 'ok'
-    default: return 'neutral'
-  }
-}
-
 export default function VariablesDock({
   projectId,
   packageId,
   packageName,
+  activePackageName,
+  packageInFront,
   loadVariables,
   saveVariables,
   evaluateExpression,
@@ -156,6 +156,15 @@ export default function VariablesDock({
   }, [dirty, dirtyRevision])
 
   const scopes: readonly SsisPackageScopeView[] = snapshot?.scopes ?? []
+  const scopeFilters = [
+    { value: 'all', label: `All Scopes (${scopes.length})` },
+    { value: 'kind:package', label: 'Package Scope' },
+    { value: 'kind:container', label: 'Containers' },
+    { value: 'kind:dataFlow', label: 'Data Flow' },
+    { value: 'kind:task', label: 'Tasks' },
+    { value: 'kind:eventHandler', label: 'Event Handlers' },
+    ...scopes.map(scope => ({ value: scope.id, label: scope.path }))
+  ]
 
   const updateRow = (localKey: string, patch: Partial<EditableVariableRow>) => {
     activeStore.updateRow(packageId, localKey, patch)
@@ -169,86 +178,6 @@ export default function VariablesDock({
     activeStore.removeVariable(packageId, localKey)
   }
 
-  const getVariableRefsForScope = useCallback((targetScopeId: string): readonly SsisExpressionVariableRef[] => {
-    const refs: SsisExpressionVariableRef[] = []
-    if (snapshot) {
-      for (const p of snapshot.projectParameters) {
-        refs.push({
-          scope: '$Project',
-          name: p.name,
-          dataType: p.ssisType,
-          valuePreview: p.sensitive ? '[SENSITIVE]' : (p.previewValue ?? '')
-        })
-      }
-      for (const p of snapshot.packageParameters) {
-        refs.push({
-          scope: '$Package',
-          name: p.name,
-          dataType: p.ssisType,
-          valuePreview: p.sensitive ? '[SENSITIVE]' : (p.previewValue ?? '')
-        })
-      }
-    }
-
-    // Walk ancestor scope chain from targetScopeId up to package root so sibling scopes never leak
-    // and inner scopes properly shadow outer variables with the same Namespace::Name.
-    const scopeById = new Map<string, SsisPackageScopeView>()
-    for (const s of scopes) scopeById.set(s.id.toLowerCase(), s)
-
-    const chain: SsisPackageScopeView[] = []
-    const visited = new Set<string>()
-    let cursor = scopeById.get(targetScopeId.toLowerCase())
-    while (cursor && !visited.has(cursor.id.toLowerCase())) {
-      visited.add(cursor.id.toLowerCase())
-      chain.push(cursor)
-      cursor = cursor.parentScopeId ? scopeById.get(cursor.parentScopeId.toLowerCase()) : undefined
-    }
-    if (chain.length === 0 && scopes.length > 0) {
-      chain.push(scopes[0])
-    } else if (scopes.length > 0 && !visited.has(scopes[0].id.toLowerCase()) && !chain[chain.length - 1]?.parentScopeId) {
-      // Fallback when mocked scopes omit parentScopeId: include package root as ancestor.
-      chain.push(scopes[0])
-    }
-    chain.reverse()
-
-    const depthByScope = new Map<string, number>()
-    chain.forEach((s, idx) => depthByScope.set(s.id.toLowerCase(), idx))
-
-    const scopedVars = new Map<string, { readonly depth: number; readonly ref: SsisExpressionVariableRef }>()
-    for (const v of rows) {
-      const depth = depthByScope.get(v.scopeId.toLowerCase())
-      if (depth === undefined) continue
-      const key = `${v.namespace.toLowerCase()}::${v.name.toLowerCase()}`
-      const existing = scopedVars.get(key)
-      if (!existing || depth >= existing.depth) {
-        scopedVars.set(key, {
-          depth,
-          ref: {
-            scope: v.namespace,
-            name: v.name,
-            dataType: v.ssisType,
-            valuePreview: v.sensitive ? '[SENSITIVE]' : (v.evaluatedPreview ?? v.value ?? '')
-          }
-        })
-      }
-    }
-    for (const entry of scopedVars.values()) {
-      refs.push(entry.ref)
-    }
-
-    if (snapshot) {
-      for (const s of snapshot.systemVariables) {
-        refs.push({
-          scope: 'System',
-          name: s.name,
-          dataType: s.ssisType,
-          valuePreview: s.previewValue
-        })
-      }
-    }
-    return refs
-  }, [rows, scopes, snapshot])
-
   const openFxForRow = async (row: EditableVariableRow) => {
     const result = await openExpressionEditor({
       projectId: projectId ?? '',
@@ -257,7 +186,7 @@ export default function VariablesDock({
       targetLabel: `${row.namespace}::${row.name}`,
       propertyName: row.ssisType,
       initialExpression: row.expression,
-      variables: getVariableRefsForScope(row.scopeId)
+      variables: snapshot ? expressionVariableRefs(snapshot, { scopeId: row.scopeId }, rows) : []
     })
     if (!result.accepted) return
     const trimmed = result.expression.trim()
@@ -337,74 +266,68 @@ export default function VariablesDock({
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
-        <strong className="ssis-dock-title">Package Variables</strong>
+        <strong className="ssis-dock-title" title={packageName}>Package Variables</strong>
         <span className="ssis-pill neutral">{rows.length}</span>
-        <span className="ssis-dock-pkg-name">{packageName}</span>
+        <span
+          className={`ssis-pill ssis-dock-pkg-name${activePackageName ? ' warn' : packageInFront ? ' is-front' : ''}`}
+          title={activePackageName ? `These are the variables of ${packageName}, not of the open package ${activePackageName}. Once you save or discard your changes, the pane shows the open package again.` : packageName}
+        >{packageName}</span>
       </div>
 
-      <label className="ssis-toolbar-field">
-        <span>Scope</span>
-        <select
-          className="ui-field ssis-compact-select"
-          aria-label="Filter variables by scope"
-          value={scopeFilter}
-          onChange={event => activeStore.setScopeFilter(packageId, event.target.value)}
-        >
-          <option value="all">All Scopes ({scopes.length})</option>
-          <option value="kind:package">Package Scope</option>
-          <option value="kind:container">Containers</option>
-          <option value="kind:dataFlow">Data Flow</option>
-          <option value="kind:task">Tasks</option>
-          <option value="kind:eventHandler">Event Handlers</option>
-          {scopes.map(s => <option key={s.id} value={s.id}>{s.path}</option>)}
-        </select>
-      </label>
+      <div className="ssis-vars-filters">
+        <label className="ssis-toolbar-field">
+          <span>Scope</span>
+          <select
+            className="ui-field ssis-compact-select"
+            aria-label="Filter variables by scope"
+            title={scopeFilters.find(option => option.value === scopeFilter)?.label}
+            value={scopeFilter}
+            onChange={event => activeStore.setScopeFilter(packageId, event.target.value)}
+          >
+            {scopeFilters.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </label>
 
-      <div className="ssis-search-box ssis-dock-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={filter}
-          aria-label="Filter package variables"
-          placeholder="Filter variables…"
-          onChange={event => activeStore.setFilter(packageId, event.target.value)}
-        />
+        <SearchField className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
+
+        <label {...overflowItem} className="ssis-sys-toggle">
+          <input
+            type="checkbox"
+            aria-label="Show System variables"
+            checked={showSystem}
+            onChange={event => activeStore.setShowSystem(packageId, event.target.checked)}
+          />
+          <span>System:: vars</span>
+        </label>
       </div>
-
-      <label {...overflowItem} className="ssis-sys-toggle">
-        <input
-          type="checkbox"
-          aria-label="Show System variables"
-          checked={showSystem}
-          onChange={event => activeStore.setShowSystem(packageId, event.target.checked)}
-        />
-        <span>System:: vars</span>
-      </label>
 
       <div className="ssis-toolbar-grow" />
 
-      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" disabled={loading || saving || scopes.length === 0} onClick={addVariable}>
+      <button type="button" className="ui-button" data-control-variant="secondary" title="Add Variable" disabled={loading || saving || scopes.length === 0} onClick={addVariable}>
         <Icon name="add" />
-        <span>Add Variable</span>
+        <span className="ssis-vars-add-label">Add Variable</span>
       </button>
       <button
         type="button"
         className={`ui-button${dirty ? ' primary' : ''}`}
         data-control-variant={dirty ? undefined : 'secondary'}
         disabled={loading || saving || !dirty}
+        title={dirty ? 'Save variables' : 'The variables are saved'}
         onClick={() => { void handleSave() }}
       >
         <Icon name="save" />
-        <span>{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</span>
+        <ReservedLabel text={saving ? 'Saving…' : dirty ? 'Save' : 'Saved'} options={['Saving…', 'Save', 'Saved']} />
       </button>
       <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
-      <ToolbarOverflow />
-      {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
-        <Icon name="close" />
-      </button>}
-      {workbench && <PaneMenuButton workspace="ssis" pane="variables" />}
+      <div className="ssis-dock-window-buttons">
+        <ToolbarOverflow />
+        {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
+          <Icon name="close" />
+        </button>}
+        {workbench && <PaneMenuButton workspace="ssis" pane="variables" />}
+      </div>
     </div>
 
     {error && <div className="ssis-inline-banner is-error" role="alert">
@@ -460,10 +383,10 @@ export default function VariablesDock({
               </td>
               <td>
                 <div className="ssis-scope-cell">
-                  <span className={`ssis-pill ${scopeTone(row.scopeKind)}`}>{scopeKindLabel(row.scopeKind)}</span>
                   <select
                     className="ui-field ssis-grid-select"
                     aria-label={`Scope for ${row.name}`}
+                    title={`${scopeKindLabel(row.scopeKind)} scope: ${scopes.find(s => s.id === row.scopeId)?.path ?? row.scopeName}`}
                     value={row.scopeId}
                     onChange={event => {
                       const nextScope = scopes.find(s => s.id === event.target.value)

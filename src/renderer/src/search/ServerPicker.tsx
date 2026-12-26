@@ -4,6 +4,7 @@ import { useConnectionAccent } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
+import { typeAheadMatch } from '../kit/list-box'
 import type { LiveConnection } from '../services/connections'
 import { serverGroups, type SearchDocumentState } from './ObjectSearchService'
 
@@ -61,17 +62,6 @@ export function serverOptionName(option: ServerOption): string {
   const environment = environmentTag(option.environment)?.description
   const results = option.count === undefined ? undefined : `${numbers.format(option.count)} result${option.count === 1 ? '' : 's'}`
   return [option.label, environment, results, option.pending ? 'searching' : undefined].filter(Boolean).join(', ')
-}
-
-/** The option a type-ahead prefix reaches: the next one after `from` whose name starts with it (one letter typed again cycles). */
-export function typeAheadMatch(options: readonly ServerOption[], prefix: string, from: number): number | undefined {
-  const lower = prefix.toLowerCase(), cycling = [...lower].every(letter => letter === lower[0])
-  const start = cycling ? from + 1 : from
-  for (let step = 0; step < options.length; step++) {
-    const index = (start + step) % options.length, label = options[index]!.label.toLowerCase()
-    if (label.startsWith(lower) || (cycling && label.startsWith(lower[0]!))) return index
-  }
-  return undefined
 }
 
 function Mark({ option }: { readonly option: ServerOption }) {

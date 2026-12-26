@@ -37,7 +37,7 @@ export default function SsisPropertiesObjectPicker({
   onAction
 }: SsisPropertiesObjectPickerProps) {
   const currentKey = target ? propertyTargetKey(target) : ''
-  const hasCurrentInOptions = Boolean(currentKey && options.some(opt => opt.key === currentKey))
+  const current = options.find(opt => opt.key === currentKey)
 
   return <div className="ssis-props-picker">
     <span className="ssis-props-picker-icon" aria-hidden="true">
@@ -46,6 +46,7 @@ export default function SsisPropertiesObjectPicker({
     <select
       className="ui-field ssis-props-picker-select"
       aria-label="Inspected SSIS object"
+      title={current ? `${current.label} (${current.kindLabel})` : target ? `${targetLabel} (${targetKindLabel})` : undefined}
       value={currentKey}
       disabled={options.length === 0 && !target}
       onChange={event => {
@@ -54,7 +55,7 @@ export default function SsisPropertiesObjectPicker({
       }}
     >
       {!target && <option value="">No object selected</option>}
-      {target && !hasCurrentInOptions && <option value={currentKey}>
+      {target && !current && <option value={currentKey}>
         {targetLabel} ({targetKindLabel})
       </option>}
       {options.map(opt => <option key={opt.key} value={opt.key}>

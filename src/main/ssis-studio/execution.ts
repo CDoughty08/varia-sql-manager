@@ -16,6 +16,8 @@ import {
   ssisResumeExecutionSchema,
   ssisStartExecutionSchema,
   ssisStopExecutionSchema,
+  isNumericSsisDataType,
+  ssisBaseType,
   type SsisActiveExecutionSnapshot,
   type SsisDataViewerColumn,
   type SsisDataViewerControlInput,
@@ -83,12 +85,6 @@ interface StoredViewerBuffer {
 
 const MAX_TOMBSTONED_VIEWERS = 2048
 
-const numericSsisTypes = new Set([
-  'DT_I1', 'DT_I2', 'DT_I4', 'DT_I8',
-  'DT_UI1', 'DT_UI2', 'DT_UI4', 'DT_UI8',
-  'DT_R4', 'DT_R8', 'DT_CY', 'DT_DECIMAL', 'DT_NUMERIC'
-])
-
 const EXPORT_PAGE_ROWS = 512
 const TRANSPOSE_PAGE_BYTES = 4 * 1024 * 1024
 
@@ -108,10 +104,10 @@ function asFailure(error: unknown, fallback: string): ApiResult<never> {
 
 function toTextColumns(columns: readonly SsisDataViewerColumn[]): TextColumn[] {
   return columns.map(col => {
-    const dt = col.dataType.toUpperCase()
+    const dt = ssisBaseType(col.dataType)
     const dataType = dt === 'DT_BOOL'
       ? 'bit'
-      : numericSsisTypes.has(dt)
+      : isNumericSsisDataType(dt)
         ? 'decimal'
         : 'nvarchar'
     return { name: col.name, dataType, wire: 'text' }
@@ -463,7 +459,7 @@ export class SsisExecutionService {
             ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
             pauseAtStart: input.pauseAtStart === true,
             workspaceRoot: target.canonicalRoot,
-            ...(activeProvider ? { targetId: activeProvider.targetId } : {}),
+            ...(activeProvider ? { targetId: activeProvider.targetId, targetKind: activeProvider.kind } : {}),
             ...(hybridMode ? { hybridMode } : {}),
             ...(hasViewers ? { dataViewers: input.dataViewers } : {})
           })
@@ -496,7 +492,7 @@ export class SsisExecutionService {
       ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
       pauseAtStart: input.pauseAtStart === true,
       workspaceRoot: target.canonicalRoot,
-      ...(activeProvider ? { targetId: activeProvider.targetId } : {}),
+      ...(activeProvider ? { targetId: activeProvider.targetId, targetKind: activeProvider.kind } : {}),
       ...(hybridMode ? { hybridMode } : {}),
       ...(hasViewers ? { dataViewers: input.dataViewers } : {})
     })

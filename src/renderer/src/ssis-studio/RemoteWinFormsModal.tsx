@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react'
 import type { SsisRemoteWinFormsMode } from '../../../shared/ssis-studio/portability'
 import type {
   SsisRemoteWinFormsClipboardInput,
@@ -14,6 +14,7 @@ import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import Segmented from '../kit/Segmented'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -292,7 +293,7 @@ export function applyRemoteWinFormsEvent(
         status: event.error ? 'error' : 'completed',
         statusMessage: event.changed
           ? 'Changes saved from native WinForms editor.'
-          : event.message ?? (event.cancelled ? 'Native WinForms editor was cancelled.' : 'Native WinForms session finished.'),
+          : event.message ?? (event.cancelled ? 'Native WinForms editor was canceled.' : 'Native WinForms session finished.'),
         ...(event.error ? { errorMessage: event.error } : {})
       }
   }
@@ -332,6 +333,7 @@ export default function RemoteWinFormsModal({
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
+  const modeId = useId()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -730,18 +732,8 @@ export default function RemoteWinFormsModal({
             {session.frameCount} {session.frameCount === 1 ? 'frame' : 'frames'}
           </span>}
         </div>
-        {session.availableModes.length > 1 && onSwitchMode && <div className="ssis-rwf-mode-switch" role="group" aria-label="Remote WinForms transport mode">
-          {session.availableModes.map(mode => <button
-            key={mode}
-            type="button"
-            className={`chip${session.mode === mode ? ' is-selected' : ''}`}
-            aria-pressed={session.mode === mode}
-            disabled={cancelling}
-            onClick={() => onSwitchMode(mode)}
-          >
-            {mode === 'embedded-stream' ? 'Embedded Stream' : 'RDS RemoteApp'}
-          </button>)}
-        </div>}
+        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote WinForms transport mode" manual value={session.mode} busy={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
+          segments={session.availableModes.map(mode => ({ value: mode, label: mode === 'embedded-stream' ? 'Embedded Stream' : 'RDS RemoteApp' }))} />}
       </div>
 
       {session.mode === 'embedded-stream' && <div className="ssis-rwf-warning" role="alert" data-testid="ssis-rwf-desktop-warning">
@@ -801,6 +793,7 @@ export default function RemoteWinFormsModal({
             tabIndex={0}
             aria-label={`Remote WinForms surface for ${session.targetName}`}
             data-testid="ssis-rwf-canvas"
+            data-takes-keys={session.status === 'streaming' ? '' : undefined}
             onMouseMove={handleCanvasMouseMove}
             onMouseDown={handleCanvasMouseDown}
             onMouseUp={handleCanvasMouseUp}
@@ -879,7 +872,7 @@ export default function RemoteWinFormsModal({
             data-testid="ssis-rwf-cancel-btn"
             onClick={() => void handleCancelAndClose()}
           >
-            <span>{cancelling ? 'Cancelling…' : 'Cancel Session'}</span>
+            <span>{cancelling ? 'Canceling…' : 'Cancel Session'}</span>
           </button>}
           {!isActive && <button
             ref={doneBtnRef}

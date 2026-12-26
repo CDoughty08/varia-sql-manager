@@ -114,7 +114,8 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   private stateFor(args: CommandArgs | undefined): ContextKeys {
     const effectiveWorkspace = args?.state?.activeWorkspace ?? this.workspace?.()
     const base = this.state(effectiveWorkspace)
-    const merged = args?.state ? { ...base, ...args.state } : base
+    // Every button names its workspace: only one that stands in more keys needs a copy of them all.
+    const merged = args?.state && Object.keys(args.state).some(key => key !== 'activeWorkspace') ? { ...base, ...args.state } : base
     return effectiveWorkspace && effectiveWorkspace !== merged.activeWorkspace
       ? { ...merged, activeWorkspace: effectiveWorkspace }
       : merged

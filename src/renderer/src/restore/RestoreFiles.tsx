@@ -7,7 +7,7 @@ import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import { fieldId, PathField, Problems, type SectionProps } from './fields'
-import { filesDestination, filesDestinationNote, filesGridRows, filesMoveRows, filesRowLabel, filesSetCells, filesSetColumns, filesWrappedColumns, logBackupPossible, standbyPossible, toggleFile } from './files'
+import { filesDestination, filesDestinationNote, filesGridRows, filesMoveRows, filesRowLabel, filesSetCells, filesSetColumns, filesToCheck, filesWrappedColumns, logBackupPossible, standbyPossible, toggleFile } from './files'
 import { deviceDatabases, sourceDatabase, type RestoreDraft } from './model'
 
 const fileTypeLabel = (type: string) => type === 'log' ? 'Log' : type === 'data' ? 'Rows Data' : type === 'filestream' ? 'FILESTREAM Data' : type === 'fulltext' ? 'Full-text' : 'Other'
@@ -39,7 +39,7 @@ export function FilesGeneralSection({ state, draft, facts, service, problems }: 
     </div>
     <h3 className="properties-group-title" id={`${sourceId}-label`}>Source for restore</h3>
     <div className="restore-source-choice">
-      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} segments={[{ value: 'database', label: 'From database' }, { value: 'device', label: 'From device' }]} value={draft.source}
+      <Segmented id={sourceId} labelledBy={`${sourceId}-label`} manual segments={[{ value: 'database', label: 'From database' }, { value: 'device', label: 'From device' }]} value={draft.source}
         onChange={value => update({ source: value as RestoreDraft['source'], ...value === 'database' ? { database: draft.destination } : {} })} />
     </div>
     {draft.source === 'device' && <div className="properties-fields">
@@ -77,6 +77,7 @@ export function FilesGeneralSection({ state, draft, facts, service, problems }: 
     {state.files === 'loading' && rows.length > 0 && <p className="field-note" role="status">Reading the files of the older backup sets…</p>}
     {facts.setsTruncated && <p className="field-note">Only the newest {restoreLimits.historySets} backup sets are read.</p>}
     <p className="field-note">The files of the newest {restoreLimits.fileSets} full and file backups are listed. {restoreMessages.logsFollow}</p>
+    {filesToCheck(draft, facts) && <p className="field-note restore-files-hint" data-answered={draft.files?.chosen.length ? true : undefined}>{restoreMessages.noFiles}</p>}
   </div>
 }
 

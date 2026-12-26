@@ -23,7 +23,7 @@ import { resolveSsisSessionWrite, validateRestoredSsisDocument, type ResolvedSsi
 import type { SessionWrite } from '../../../shared/files/session'
 import type { SessionRecordSsisDocument } from '../../session-store'
 import { SsisProjectHydrator } from './project-hydration'
-import { SsisProjectLifecycle } from './project-lifecycle'
+import { SsisProjectLifecycle, type SsisTrustRequest } from './project-lifecycle'
 import { SsisBackendRequestTracker } from './request-tracker'
 import {
   activeSolutionOf, buildSingleSolutionSnapshot, buildWorkspaceSnapshot, findOpenSolutionByPath,
@@ -342,7 +342,8 @@ export class SsisStudioSessionService {
   unloadProject(projectId: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.unloadProject(projectId) }
   unlockProject(input: SsisUnlockProjectInput): Promise<SsisUnlockProjectResult> { return this.projectLifecycle.unlockProject(input) }
   setStartupProject(projectId: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.setStartupProject(projectId) }
-  trustWorkspace(projectId?: string, solutionId?: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.trustWorkspace(projectId, solutionId) }
+  trustTarget(projectId?: string, solutionId?: string): Promise<SsisTrustRequest> { return this.projectLifecycle.trustTarget(projectId, solutionId) }
+  trustWorkspace(folder: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.trustWorkspace(folder) }
   revokeTrust(projectId?: string, solutionId?: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.revokeTrust(projectId, solutionId) }
   listVault(): Promise<SsisVaultListResult> { return this.deps.vault.list() }
   forgetProjectPassword(entryId: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.forgetProjectPassword(entryId) }

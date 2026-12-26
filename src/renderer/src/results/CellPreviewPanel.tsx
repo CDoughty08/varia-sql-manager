@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { editor as MonacoEditor } from 'monaco-editor'
+import type { IconId } from '../../../shared/icons'
 import type { PreviewOptions, TargetCell } from './CellPreviews'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isElement } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
+import { lineNumberChars } from '../editor/text-ops'
 import { kindInfo } from '../documents'
 import { peekEditorContextKey } from '../explorer/peek-editor'
 import { gridLimits as g } from '../grid/constants'
@@ -12,16 +14,19 @@ import { sqlTypeLabel } from '../grid/measure'
 import { beginCopy } from '../grid/copy-generation'
 import type { GridSelection } from '../grid/selection'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { SplitSash } from '../kit/ResizableSplit'
+import Segmented from '../kit/Segmented'
+import StateChipPopover from '../kit/StateChipPopover'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
-  detectPreviewLanguage, formatPreviewBytes, formatPreviewContent,
-  inspectPreviewText, previewChunkEnd, previewLineNumberChars, previewSource, previewWorkerThreshold, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
+  detectPreviewLanguage, formatPreviewContent,
+  inspectPreviewText, previewChunkEnd, previewSizeText, previewSource, previewWorkerThreshold, unformattedReason, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
 } from './cell-preview'
 import { PreviewSlot } from './PreviewPool'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
-import { formatCount, plural, truncationLimitFor } from './status'
+import { formatCount, truncationLimitFor } from './status'
 import { useGridSetting } from './useGridSetting'
 
 const languageLabels: Readonly<Record<ResolvedPreviewLanguage, string>> = { json: 'JSON', xml: 'XML', sql: 'SQL', plaintext: 'Plain Text' }
@@ -204,12 +209,16 @@ function usePreviewRoom(panel: { current: HTMLElement | null }, paneVisible: boo
   return room
 }
 
+/** The narrow panel's line number column has room for three digits; a longer value widens it before it fills. */
+const minNumberChars = 3
+
 function usePreviewEditor(enabled: boolean) {
   const workbench = useWorkbench()
   const editorHostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<QueryEditorInstance | undefined>(undefined)
   const modelRef = useRef<MonacoEditor.ITextModel | undefined>(undefined)
   const largeModel = useRef(false)
+  const numberChars = useRef(minNumberChars)
   const lastTextRef = useRef<string | undefined>(undefined)
   const fillCancelRef = useRef<(() => void) | undefined>(undefined)
   const fillDoneRef = useRef(true)
@@ -226,7 +235,7 @@ function usePreviewEditor(enabled: boolean) {
     return () => adopted.dispose()
   }, [])
 
-  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', displayLines: 0, resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false })
+  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false })
 
   const cancelFill = useCallback(() => {
     fillCancelRef.current?.()
@@ -267,9 +276,8 @@ function usePreviewEditor(enabled: boolean) {
       return preserveCRLF ? part : part.replace(/\r\n?/g, '\n')
     }
     model.setValue(chunk(0, first))
-    // Room for the last line's number while only the first chunk is there. A gutter that widens during the fill makes
-    // Monaco wrap every line again, in the same task as a chunk.
-    instance.updateOptions({ lineNumbersMinChars: previewLineNumberChars(localOptionsRef.current.displayLines) })
+    numberChars.current = first < text.length ? lineNumberChars(text, minNumberChars) : minNumberChars
+    instance.updateOptions({ lineNumbersMinChars: numberChars.current })
     if (first < text.length && model.getEOL() !== (preserveCRLF ? '\r\n' : '\n')) model.setEOL(preserveCRLF ? 1 : 0)
     instance.setScrollTop(0)
     instance.setScrollLeft(0)
@@ -318,7 +326,8 @@ function usePreviewEditor(enabled: boolean) {
       ariaLabel: 'Cell preview editor',
       contextKey: peekEditorContextKey,
       inEditorPane: false,
-      definitionLinks: false
+      definitionLinks: false,
+      findAboveText: true
     })
     const applyLocalOptions = () => {
       const cur = localOptionsRef.current
@@ -328,7 +337,7 @@ function usePreviewEditor(enabled: boolean) {
         wordWrap: cur.wordWrap && !hugeSingleLine ? 'on' : 'off',
         renderWhitespace: cur.showWhitespace ? 'all' : 'none',
         folding: true,
-        lineNumbersMinChars: previewLineNumberChars(cur.displayLines),
+        lineNumbersMinChars: numberChars.current,
         ...large ? { guides: { bracketPairs: false } } : {},
         matchBrackets: large ? 'never' : 'always'
       })
@@ -423,6 +432,22 @@ function usePreviewCopy(slot: PreviewSlot) {
   return { copy, copiedNote }
 }
 
+/** A state of the shown value as a chip beside its type, which opens the whole sentence: the editor below never moves. */
+function PreviewChip({ tone, icon, label, text, action }: {
+  readonly tone: 'info' | 'warning'; readonly icon: IconId; readonly label: string; readonly text: string
+  readonly action?: { readonly label: string; run(): void }
+}) {
+  const [open, setOpen] = useState(false)
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone={tone} placement="below" autoFocusOnKeyboard tabCloses
+    triggerClassName="cell-preview-chip" triggerTitle={text} triggerAriaLabel={label} triggerContent={<><Icon name={icon} /><span className="cell-preview-chip-label">{label}</span></>}
+    popoverClassName="cell-preview-popover" popoverAriaLabel={label}>
+    {dismiss => <>
+      <span>{text}</span>
+      {action && <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary" onClick={() => { dismiss(); action.run() }}>{action.label}</button>}
+    </>}
+  </StateChipPopover>
+}
+
 function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   preview: ReturnType<typeof usePreviewTarget>
   profileOpen?: boolean
@@ -502,7 +527,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     if (!format || !currentLoaded || !handle || row === undefined || column === undefined) return
     if (rawText.length <= previewWorkerThreshold) {
       const pretty = formatPreviewContent(rawText, format, false)
-      slot.accept({ ...currentLoaded, pretty: { lang: format, text: pretty.formatted ? pretty.text : '', formatted: pretty.formatted } })
+      slot.accept({ ...currentLoaded, pretty: { lang: format, text: pretty.formatted ? pretty.text : '', formatted: pretty.formatted, refused: pretty.refused } })
       return
     }
     return slot.read(signal => handle.getCell(row, column, { format, signal }), hold, format)
@@ -515,6 +540,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const isFormattingCell = formatPending && formatMode === 'pretty'
   const pretty = currentLoaded?.pretty
   const canFormat = !!pretty?.formatted && pretty.lang === resolvedLang
+  const formatId = useId()
   const showingPretty = canFormat && formatMode === 'pretty'
   const displayText = isFormattingCell ? '' : (showingPretty ? pretty.text : rawText)
   const displayed = useMemo(() => showingPretty ? inspectPreviewText(displayText) : stats, [showingPretty, displayText, stats])
@@ -522,9 +548,10 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const isLoadingCell = !!liveCellKey && !currentLoaded && !paused
   const showEditor = !!currentLoaded && !isFormattingCell && !currentLoaded.error && rawText.length > 0
   const editorVisible = showEditor && paneVisible
+  const noCell = !pinnedMissing && held && (!target || !columnInfo || !rowValid)
 
   // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
-  localOptionsRef.current = { wordWrap, showWhitespace, displayText, displayLines, resolvedLang, editorVisible }
+  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
 
   // Sync text chunk-by-chunk while visible; pause background fills if the panel or Results pane hides so active tabs stay responsive.
   useEffect(() => {
@@ -583,12 +610,20 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     }
   }
 
+  // Its chip goes with the pin, so the focus the popover gave back to it moves to the button that pins again.
+  const pinButton = useRef<HTMLButtonElement>(null)
+  const followSelection = () => {
+    pinButton.current?.focus({ preventScroll: true })
+    unpin()
+  }
+
   const copyRaw = () => {
     if (!currentLoaded || currentLoaded.raw.error) return
     copy(currentLoaded.raw.isNull ? 'NULL' : clipboardRawText(currentLoaded.raw.text))
   }
 
   const truncCap = truncationLimitFor(columnInfo, pinned ? pinned.cellCaps : tab.cellCaps)
+  const truncated = currentLoaded?.raw.truncated ? `Stored value truncated at ${truncCap}; shown unformatted.` : ''
   const canOpenTab = !!entry && !!target && !!columnInfo && !!currentLoaded && !currentLoaded.raw.isNull && !currentLoaded.raw.error
     && !pinnedMissing && (columnInfo.role === 'json' || columnInfo.role === 'xml' || columnInfo.role === 'plan' || resolvedLang === 'json' || resolvedLang === 'xml')
 
@@ -635,6 +670,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     void instance.getAction('actions.find')?.run()
   }
 
+  const sizeText = columnInfo && currentLoaded && !currentLoaded.raw.isNull && !currentLoaded.raw.error ? previewSizeText(columnInfo, currentLoaded.raw, displayLines, stats.bytes) : ''
   const moveTo = docksLeft ? 'Right' : 'Left'
   const findKey = workbench.platform === 'darwin' ? '⌘F' : 'Ctrl+F'
   const columnName = columnInfo ? (columnInfo.name || '(No column name)') : ''
@@ -646,7 +682,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       <span className="profile-facts" title={target && columnInfo ? `${columnName} · Row ${formatCount(target.row + 1)}` : undefined}>
         {target && columnInfo ? <><strong>{columnName}</strong> · Row {formatCount(target.row + 1)}</> : pinnedMissing ? 'Pinned result closed' : 'Select a cell'}
       </span>
-      <button type="button" className="icon-button" aria-label={pinned ? 'Unpin Cell Preview' : 'Pin Cell Preview'} title={pinned ? 'Unpin: follow the active grid cell' : 'Pin: keep showing this cell while navigating the grid'}
+      <button ref={pinButton} type="button" className="icon-button" aria-label={pinned ? 'Unpin Cell Preview' : 'Pin Cell Preview'} title={pinned ? 'Unpin: follow the active grid cell' : 'Pin: keep showing this cell while navigating the grid'}
         aria-pressed={!!pinned} disabled={!canPin}
         onClick={() => pinned ? unpin() : pinCurrent()}><Icon name={pinned ? 'pinned' : 'pin'} /></button>
       <button type="button" className="icon-button" aria-label="Find in Cell Preview" title={`Find in Cell Preview (${findKey})`} disabled={!showEditor}
@@ -660,18 +696,18 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     </div>
 
     {columnInfo && held && rowValid && <div className="cell-preview-subbar">
-      <span className="cell-preview-type" title={sqlTypeLabel(columnInfo)}>{sqlTypeLabel(columnInfo)}</span>
-      {currentLoaded && !currentLoaded.raw.isNull && !currentLoaded.raw.error && <>
-        <span className="cell-preview-stat">{formatCount(displayLines)} {plural(displayLines, 'line')} · {formatPreviewBytes(stats.bytes)}</span>
-        {stats.eol && <span className="cell-preview-eol" title="Line endings stored in this cell">{stats.eol}</span>}
-      </>}
+      <div className="cell-preview-facts">
+        <span className="cell-preview-type" title={sqlTypeLabel(columnInfo)}>{sqlTypeLabel(columnInfo)}</span>
+        {sizeText && <span className="cell-preview-stat" title={sizeText}>{sizeText}</span>}
+        {sizeText && stats.eol && <span className="cell-preview-eol" title="Line endings stored in this cell">{stats.eol}</span>}
+        {truncated && <PreviewChip tone="warning" icon="warning" label="Truncated" text={truncated} />}
+        {pinned && <PreviewChip tone="info" icon="pinned" label="Pinned" text={`Pinned to ${columnName} · Row ${formatCount(pinned.cell.row + 1)}`} action={{ label: 'Follow selection', run: followSelection }} />}
+      </div>
       <div className="cell-preview-actions">
-        <div className="cell-preview-seg" role="group" aria-label="Display format">
-          <button type="button" aria-pressed={showingPretty} disabled={!canFormat} title={canFormat ? 'Pretty-print JSON or XML' : 'Value cannot be pretty-printed'}
-            onClick={() => change({ formatMode: 'pretty' })}>Pretty</button>
-          <button type="button" aria-pressed={!showingPretty} title="Show exact stored characters"
-            onClick={() => change({ formatMode: 'raw' })}>Raw</button>
-        </div>
+        <Segmented id={formatId} label="Display format" value={showingPretty || isFormattingCell ? 'pretty' : 'raw'} onChange={mode => change({ formatMode: mode as 'pretty' | 'raw' })} segments={[
+          { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : currentLoaded ? unformattedReason(currentLoaded.raw, resolvedLang, pretty) : undefined },
+          { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
+        ]} />
         <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
           <option value="auto">Auto ({languageLabels[autoLang]})</option>
           <option value="json">JSON</option>
@@ -690,21 +726,13 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       </div>
     </div>}
 
-    {pinned && <div className="profile-strip peek">
-      <Icon name="pinned" /><span>{columnInfo ? `Pinned to ${columnName} · Row ${formatCount(pinned.cell.row + 1)}` : 'Pinned result was closed'}</span>
-      <button type="button" className="profile-strip-action" onClick={unpin}>Follow selection</button>
-    </div>}
-
-    {currentLoaded && currentLoaded.raw.truncated && <div className="cell-preview-banner warn" role="status">
-      <Icon name="warning" /><span>Stored value truncated at {truncCap}; shown unformatted.</span>
-    </div>}
+    <div className="visually-hidden" role="status">{truncated}</div>
 
     <div className="cell-preview-body">
       <div ref={editorHostRef} className="cell-preview-editor" hidden={!showEditor} />
-      {!showEditor && <div className={'cell-preview-empty' + (paused ? ' paused' : '')}>
+      {!showEditor && (noCell ? <EmptyState icon="eye" title="No cell selected" detail="Select a cell in the grid to preview its contents here." /> : <div className={'cell-preview-empty' + (paused ? ' paused' : '')}>
         {pinnedMissing ? <span>The pinned result set was closed.</span>
           : !held ? <span>{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</span>
-          : !target || !columnInfo || !rowValid ? <span>Select a cell in the grid to preview its contents here.</span>
           : paused ? <><span role="status">Cell Preview paused to free memory. Loading this value may pause another preview.</span>
             <button type="button" className="primary" aria-label="Load Cell Preview" onClick={slot.load}>Load</button></>
           : !currentLoaded ? <span>Loading cell…</span>
@@ -713,7 +741,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
           : currentLoaded.raw.error ? <span className="error">This value could not be read.</span>
           : currentLoaded.raw.isNull ? <><span className="cell-preview-badge">NULL</span><span>This cell holds SQL NULL.</span></>
           : <><span className="cell-preview-badge">&quot;&quot;</span><span>Empty string (0 bytes).</span></>}
-      </div>}
+      </div>)}
     </div>
     {docksLeft && sash}
   </aside>

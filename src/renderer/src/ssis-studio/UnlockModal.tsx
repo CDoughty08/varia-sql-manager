@@ -23,6 +23,11 @@ function vaultUnavailableHint(reason?: 'no-keyring' | 'unknown-backend' | 'unava
   return 'OS encrypted credential storage is unavailable in this session; password will remain in memory only.'
 }
 
+function unlockErrorText(err: unknown): string {
+  if (err instanceof Error && (err as { code?: unknown }).code === 'SSIS_INVALID_PASSWORD') return 'That password did not unlock the project. Check it and try again.'
+  return err instanceof Error ? err.message : 'The project password could not be verified.'
+}
+
 /**
  * Modal dialog to unlock a password-encrypted SSIS project (`EncryptSensitiveWithPassword` / `EncryptAllWithPassword`).
  * Plaintext password lives only in this component's local state until submitted over main-only vault/unlock IPC, then cleared.
@@ -85,7 +90,7 @@ export default function UnlockModal({
       close()
     } catch (err) {
       if (!aliveRef.current) return
-      setError(err instanceof Error ? err.message : 'The project password could not be verified.')
+      setError(unlockErrorText(err))
       setBusy(false)
       inputRef.current?.focus()
       inputRef.current?.select()
@@ -150,7 +155,10 @@ export default function UnlockModal({
               id="ssis-unlock-password"
               type={showPassword ? 'text' : 'password'}
               value={password}
-              disabled={busy}
+              // Read-only, not disabled: a disabled field drops the focus, and a failed try must land back in it.
+              readOnly={busy}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? 'ssis-unlock-error' : undefined}
               autoComplete="off"
               spellCheck={false}
               placeholder="Enter project encryption password"
@@ -196,16 +204,16 @@ export default function UnlockModal({
           </span>
         </label>}
 
-        {error && <p className="connect-error" role="alert">{error}</p>}
+        {error && <p id="ssis-unlock-error" className="connect-error" role="alert">{error}</p>}
       </div>
 
       <DialogFooter
         leading={<button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void unloadInstead()}>Unload Project Instead</button>}
         trailing={<>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>
           <button className="ui-button primary" type="submit" disabled={busy || !password}>
             {busy ? 'Unlocking…' : 'Unlock Project'}
           </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>
         </>}
       />
     </form>

@@ -250,7 +250,7 @@ function effectiveMultiTimeoutSeconds(targets: readonly ResolvedTarget[], defaul
 }
 
 export interface MultiExecuteDeps {
-  readonly documents: Pick<DocumentService, 'get' | 'getExecuteText' | 'getCrossEngineScripts' | 'getSnapshot'> & Partial<Pick<DocumentService, 'revision'>>
+  readonly documents: Pick<DocumentService, 'get' | 'getExecuteText' | 'getCrossEngineScripts' | 'getSnapshot'> & Partial<Pick<DocumentService, 'revision' | 'revealLine'>>
   readonly connections: Pick<ConnectionService, 'get' | 'isLive'>
   /** Optional remembered connection targets so disconnected enabled targets resolve their display name or host. */
   readonly targets?: { getSnapshot(): readonly ConnectionTarget[] }
@@ -259,7 +259,8 @@ export interface MultiExecuteDeps {
     isGated?(id: string): boolean
     executeMulti(tabId: string, request: MultiExecuteRequest & { readonly stopOnError?: boolean }): Promise<void>
     refuseReadOnly(tabId: string, violations: readonly ReadOnlyRefusalItem[]): void
-    setReadOnlyBlocked?(tabId: string, statements: readonly ClassifiedStatement[], summary: string): void
+    setReadOnlyBlocked?(tabId: string, statements: readonly ClassifiedStatement[], summary: string, revealed?: boolean): void
+    followUser?(tabId: string): () => boolean
   }
   readonly settings: { get<K extends SettingKey>(key: K): SettingValue<K> }
   readonly api: Pick<VariaApi, 'bigQueryDryRun'> & Partial<Pick<VariaApi, 'classifySafety'>>
@@ -493,11 +494,11 @@ function validateBeforeDispatch(
   const runningNonGated = deps.queries.isRunning(tabId) && !deps.queries.isGated?.(tabId)
   if (deps.documents.getSnapshot().busy || runningNonGated) return { ok: false, outcome: { status: 'refused', reason: 'busy' } }
   if (options.expectedLock !== undefined && !!current.readOnlyLock !== options.expectedLock) {
-    if (!options.silent) deps.notify('Execution cancelled because the Read-Only lock changed. Review the query and try again.', 'warning')
+    if (!options.silent) deps.notify('Execution canceled because the Read-Only lock changed. Review the query and try again.', 'warning')
     return { ok: false, outcome: { status: 'cancelled' } }
   }
   if (options.capturedRevision !== undefined && deps.documents.revision?.(tabId) !== options.capturedRevision) {
-    if (!options.silent) deps.notify('Execution cancelled because the query text changed before dispatch. Review the query and try again.', 'warning')
+    if (!options.silent) deps.notify('Execution canceled because the query text changed before dispatch. Review the query and try again.', 'warning')
     return { ok: false, outcome: { status: 'refused', reason: 'sqlChanged' } }
   }
   const allLive = resolveLiveTargets(tabId, deps)
@@ -509,7 +510,7 @@ function validateBeforeDispatch(
     if (!options.silent) {
       const names = dropped.slice(0, 3).map(target => target.item.label).join(', ')
       const suffix = dropped.length > 3 ? ` and ${dropped.length - 3} more` : ''
-      deps.notify(`Execution cancelled because target state changed (${names}${suffix} disconnected or disabled). Review the selected targets and try again.`, 'warning')
+      deps.notify(`Execution canceled because target state changed (${names}${suffix} disconnected or disabled). Review the selected targets and try again.`, 'warning')
     }
     return { ok: false, outcome: { status: 'refused', reason: 'targetsChanged' } }
   }
@@ -520,7 +521,7 @@ function validateBeforeDispatch(
       && live.item.dataset === planned.item.dataset
   })
   if (!unchanged) {
-    if (!options.silent) deps.notify('Execution cancelled because the selected targets, databases, or datasets changed before dispatch. Review the selected targets and try again.', 'warning')
+    if (!options.silent) deps.notify('Execution canceled because the selected targets, databases, or datasets changed before dispatch. Review the selected targets and try again.', 'warning')
     return { ok: false, outcome: { status: 'refused', reason: 'targetsChanged' } }
   }
   const disconnected = findDisconnectedEnabledTargets(tabId, deps)
@@ -567,6 +568,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
   }
 
   const capturedRevision = deps.documents.revision?.(tabId)
+  const withUser = deps.queries.followUser?.(tabId) ?? (() => deps.documents.getSnapshot().activeId === tabId)
   const { sql, startLine, startColumn } = deps.documents.getExecuteText(tabId)
   if (!sql.trim()) {
     deps.notify('There is no SQL to execute.', 'warning')
@@ -611,7 +613,10 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     if (blocked.length > 0 || classified.value.hasSyntaxErrors) {
       const items = blocked.length > 0 ? blocked : classified.value.statements
       const summary = items[0]?.readOnlyReason ?? 'Tab is locked in Read-Only mode.'
-      deps.queries.setReadOnlyBlocked?.(tabId, items, summary)
+      // As a single-server refusal does: the caret goes to the first statement, which the chip's popover describes. A user
+      // who went on to something else during the check stays there.
+      const revealed = withUser() && !!items[0] && capturedRevision !== undefined && !!deps.documents.revealLine?.(tabId, items[0].startLine, capturedRevision, provider)
+      deps.queries.setReadOnlyBlocked?.(tabId, items, summary, revealed)
       deps.notify(`Blocked in Read-Only mode: ${summary}`, 'warning')
       return { status: 'refused', reason: 'readOnlyViolation' }
     }
@@ -932,6 +937,7 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
     return list
   }
 
+  const estimated = estimates.flatMap(estimate => estimate && !estimate.faked ? [estimate] : [])
   const isCrossStillValid = () => validateBeforeDispatch(tabId, 'cross', plannedTargets, deps, { signal, capturedRevision, silent: true }).ok
   let flagged = buildFlagged()
   for (let turns = 0; flagged.length > 0 && turns < 16; turns++) {
@@ -944,7 +950,7 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
       projects: snapshotFlagged.map(item => item.entry),
       prices: showPrices,
       totalBytes,
-      totalProjectCount: bqTargets.length,
+      run: { projects: bqTargets.length, estimated: estimated.length, bytes: estimated.reduce((sum, estimate) => sum + estimate.bytesProcessed, 0) },
       ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {},
       tabId
     }, signal, onScreen => {

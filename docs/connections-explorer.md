@@ -20,7 +20,8 @@ password in both versions, remove it in each one. Treat both copies as private w
 
 - Disconnect keeps the server at its position, collapsed and marked Disconnected; its metadata (pending loads included)
   is discarded, and Reconnect reads it afresh. Completed query results stay. Each query keeps its own SQL session, so
-  reconnecting starts a fresh session without the old temporary tables, transactions or SET state.
+  reconnecting starts a fresh session without the old temporary tables, transactions or SET state. The query's next run
+  says so in Messages, with what ended the old session: your Disconnect or a backend restart.
 - Connected roots offer Disconnect and Disconnect and Remove from Explorer; offline roots offer Reconnect and Remove from
   Explorer (toolbar, server menu and palette alike). Removing Explorer membership does not delete profiles, saved
   credentials or query text; a target a query references can stay hidden until explicitly reconnected.
@@ -28,7 +29,8 @@ password in both versions, remove it in each one. Treat both copies as private w
   Varia opens the Connect dialog with the server details filled in.
 - Choose **Reconnect All** (command palette, Object Explorer toolbar/context menu, File menu, or the post-restart
   banner) to reconnect every lost or disconnected Explorer server that still has resume intent and saved noninteractive
-  credentials, two at a time. Servers that were explicitly disconnected, stopped, removed, or require interactive
+  credentials, two at a time. Open pages of those servers (Activity Monitor, Query Store, Properties and the like) come back
+  with them, as after **Reconnect**; comparisons of two objects or two jobs, and SSIS candidate tabs, need opening again. Servers that were explicitly disconnected, stopped, removed, or require interactive
   sign-in are skipped and wait for an explicit **Reconnect**.
 - A server scrolled out of view keeps its full context menu on its pinned shortcut above or below the tree, and in **More
   servers**. Commands act on the server right-clicked, not the selected row or active query. Only server roots are
@@ -64,7 +66,8 @@ password in both versions, remove it in each one. Treat both copies as private w
   Palette) to group connected and offline server roots under their folder headers in Object Explorer.
 - Folder headers show connected/total counts, support drag-to-reorder (for folders and servers between folders), and
   expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
-  **Disconnect Folder** in their context menu. Sticky server headers continue to pin the active server root while
+  **Disconnect Folder** in their context menu. Connect Folder is off while everything in the folder is connected or
+  connecting. Sticky server headers continue to pin the active server root while
   scrolling inside grouped folders.
 - In grouped Object Explorer, a server dropped on a folder's header (which is outlined), or on the lower half of the
   folder's last row (its last server, or that server's last open row), goes last in that folder, even when that row is
@@ -74,7 +77,7 @@ password in both versions, remove it in each one. Treat both copies as private w
   indented inside a folder, full width among the ungrouped servers. A folder dropped on an open folder's header goes
   above it; on a collapsed or empty folder's header, above it from the upper half and below it from the lower half.
   Dropped below a folder's last row it goes after that folder, and among the ungrouped servers or below the tree's last
-  row it goes last.
+  row it goes last. A moved server stays selected and in view: a collapsed folder it is dropped on opens.
 
 ## Server order and expansion
 
@@ -110,9 +113,9 @@ password in both versions, remove it in each one. Treat both copies as private w
   will do: the old and new server, the database, and the server's environment tag. Over the editor, the whole editor is
   the target, with the same details in the middle.
 - Holding Ctrl (⌥ on macOS) over the editor inserts the name at the caret instead, as dragging a table does.
-- Refused drops say why on the card: the query is executing (stop it first; it is never stopped for you), it is already
-  on that server, or the document is not a query (Activity Monitor, Table Designer, Properties and the like keep the
-  server they were opened for).
+- Refused drops say why on the card: the query is executing (stop it first; it is never stopped for you), is being checked
+  or waits for your answer to a safety, Run Mode or cost question, it is already on that server, or the document is not a
+  query (Activity Monitor, Table Designer, Properties and the like keep the server they were opened for).
 - Dropped on a tab strip's empty space, the server opens a new query in that editor group.
 - Dragging a server that is part of Object Explorer's multi-selection drags the whole selection. On a single-server
   query it replaces the query's server with the selected ones, making it a multi-server query; on a tab strip's empty
@@ -146,10 +149,14 @@ String** adds Copy and Parse & Fill Form. Removing a History entry offers inline
 any remembered password was already removed and must be re-entered). The footer keeps Test Connection beside Save,
 Connect and Cancel. When SQL Server returns error `18487` (password expired) or `18488` (password must be changed at
 first login), Connect opens an inline **Change Password** panel showing the current login and server, prompts for the
-new password and confirmation (plus the current password when none is entered or saved), checks empty or mismatched
-entries before submitting, and supports Enter to submit or Escape to dismiss (or Stop while running). Once SQL Server
+new password and confirmation (plus the current password when none is entered or saved), says in one line under the
+fields what is still empty or does not match, and supports Enter to submit or Escape to dismiss (or Stop while running). Once SQL Server
 accepts the new password, Varia updates the remembered password if **Remember password** is checked and connects
 automatically, or keeps Connect open with a clear notice if the follow-up sign-in fails.
+
+What the last action did shows above the footer, and goes when it no longer applies: an edit, Reset, choosing another
+connection or changing a folder clears it. Loading databases clears only a canceled attempt's note, so "Saved to History."
+stays.
 
 Opened from the toolbar, File menu or palette, Connect starts a new connection with the default settings (and the server
 type used last); History holds earlier connections. Reconnect, and Execute on a tab that remembers its connection, open
@@ -177,7 +184,25 @@ but need the new one entered when they next connect, as after Connect with a new
 and saving forgets the saved password, as Connect does. A remembered password belongs to its login settings: saving
 others (authentication, login, Encrypt, Trust server certificate, Host name in certificate, or the Advanced server
 certificate, failover partner or network protocol) forgets it, and Save says so. Without Remember password, Save keeps the settings and says the password was not kept. A line under
-Password says which applies.
+Remember password says which applies. That line, and the one under Database Name, keep room for the longest thing they can
+say at the dialog's width, so typing a password or loading the databases moves no field; only the error of a list that
+could not be loaded may take more lines. BigQuery's project and dataset lines do the same, and its account line keeps
+room for a usual account name.
+
+Typing the settings of a saved connection fills in its labels too (Name, Color, Environment and Open tabs read-only by
+default), as choosing it from the list does, so Connect and Cancel do not ask about labels you never changed. The labels
+follow whichever saved connection the settings name, a chosen one whose database you edit included, and typing another
+server takes them away. A label you set or cleared yourself is for the saved connection the settings named then, or the
+first one they come to name on that server: it stays as you left it for that one and for settings not saved yet, while
+another saved connection shows its own. One set before any server was typed is for the first saved one you type. Cancel
+asks about it, and Connect saves it, as for one set after. Environment is the exception: one chosen before the server
+gives way, without a question, to the saved connection's own (none included), so a server never shows a tag meant for
+another. Save makes the labels that connection's, so nothing set before it follows you to another. Settings that are not in
+History but are those of an open connection show that connection's labels.
+
+An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and, for SQL Server, Register server,
+Load databases and Copy on the Connection String tab. A line above the buttons says which value and what it may be, on every
+tab (on BigQuery's Advanced tab it is under the field itself), and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.
 
 **Test Connection**, beside Reset, signs in with the form as it is (a typed or remembered password included) through
 the same path and limits as Load databases, so like Load databases it signs in to the login's default database first
@@ -213,10 +238,18 @@ choose again from its latest state.
 
 When queries are attached, Disconnect asks to keep their tabs, close query tabs or cancel.
 
+- **Disconnect Folder** and **Disconnect Selected** ask once for all their connections, listing each with its query tabs
+  (a folder's in the order the folder shows them). Every answer (unsaved changes and transactions too) comes before the
+  first connection closes, so Cancel leaves all of them connected and a running Connect Folder connecting. Every Connect
+  Folder still running ends once the folder disconnects. While one of them cannot disconnect, such as during a restore,
+  none does and the reason names it. Should one fail to close, the others still disconnect and the error names it.
+- Typing in a query, or opening one, after the last answer does not stop the disconnect. If a query about to close was
+  edited by then, its server disconnects and that server's query tabs stay open.
 - Closing asks about every unsaved query and transaction before disconnecting or removing any tab; explicit saves stay
   saved if a later choice is cancelled.
-- Running queries need an explicit cancellation choice (completed statements may already have taken effect). An active
-  restore or document Apply must finish or be stopped first.
+- Running queries need an explicit cancellation choice (completed statements may already have taken effect). A running
+  BigQuery job can be left running instead ([The prompt](bigquery.md#re-attaching-to-jobs)). An
+  active restore or document Apply must finish or be stopped first.
 - **Keep Tabs** retains text, dirty state, database, remembered target and available completed results. **Close Query
   Tabs** leaves custom-document drafts open.
 - A query disconnected through its own command keeps its target label but is not reattached by a later server reconnect.
@@ -272,14 +305,18 @@ details confirmation still decides whether an existing target adopts it). Reset 
 
 Right-click any scriptable object in Object Explorer or a Search Objects result and choose **Compare With…** (or run
 `Object Explorer: Compare With…` from the Command Palette) to diff its DDL against another object in an in-workbench
-Monaco Diff Editor tab:
+Monaco Diff Editor tab. A SQL Server Agent job is compared with [**Compare Job…**](sql-server-agent.md) instead, on the
+job in Object Explorer and in the job monitors:
 
 - **Smart Quick-Picker:** Defaults to matching objects with the same name on other connected servers and databases using
   the Search Objects index (`language.lookup`), prioritizing other connected servers first. Type any name to search and
   compare against any other scriptable object across connected servers or databases.
 - **Diff toolbar & headers:** Both sides display their server name, environment tag, database or project/dataset, and
   qualified object name. Toolbar actions offer **Swap Sides**, **Open Left in Query**, **Open Right in Query**,
-  **Ignore Whitespace**, **Side-by-Side / Inline**, **Refresh**, and **Copy Diff** (unified diff to clipboard).
+  **Ignore Whitespace**, **Inline** (off, the two scripts are side by side), **Refresh**, and **Copy Diff** (unified diff to clipboard).
+  Side by side, each heading covers its own script and follows the divider; inline, the two headings are one, a line for
+  each side. The layout you choose stays at any width, and a narrow pane shows the toolbar as icons, with
+  arrows at its ends when even those do not fit.
 - **BigQuery cost protection:** BigQuery views, materialized views, and routines load definitions from free
   `bigquery.properties` metadata (`tables.get` / `routines.get`, 0 bytes billed) and display a **Free metadata** pill.
   BigQuery tables and external tables run a free dry-run estimate first and pass through Varia's shared BigQuery cost

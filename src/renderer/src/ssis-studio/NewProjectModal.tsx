@@ -13,6 +13,7 @@ import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import Segmented from '../kit/Segmented'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -177,30 +178,8 @@ export default function NewProjectModal({
           Scaffold a Clean-Git Integration Services project with canonical XML formatting, externalized scripts, and <code>.varia/</code> sidecar layouts.
         </p>
 
-        {canAddToSolution && <div className="ssis-mode-tabs" role="radiogroup" aria-label="Project destination">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'newSolution'}
-            className={`ssis-mode-tab${mode === 'newSolution' ? ' is-active' : ''}`}
-            disabled={busy}
-            onClick={() => { setMode('newSolution'); setError('') }}
-          >
-            <Icon name="ssis-solution" />
-            <span>New Solution</span>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'addToSolution'}
-            className={`ssis-mode-tab${mode === 'addToSolution' ? ' is-active' : ''}`}
-            disabled={busy}
-            onClick={() => { setMode('addToSolution'); setError('') }}
-          >
-            <Icon name="add" />
-            <span>Add to {openSolutionName || 'Open Solution'}</span>
-          </button>
-        </div>}
+        {canAddToSolution && <Segmented id="ssis-new-project-mode" label="Project destination" value={mode} disabled={busy} onChange={next => { setMode(next as typeof mode); setError('') }}
+          segments={[{ value: 'newSolution', label: 'New Solution' }, { value: 'addToSolution', label: `Add to ${openSolutionName || 'Open Solution'}` }]} />}
 
         <div className="ssis-form-grid">
           {mode === 'newSolution' && <div className="ssis-form-field">
@@ -346,10 +325,10 @@ export default function NewProjectModal({
       </div>
 
       <DialogFooter trailing={<>
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>
         <button className="ui-button primary" type="submit" disabled={busy}>
           {busy ? 'Creating…' : 'Create Project'}
         </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>
       </>} />
     </form>
   </DialogWindow>

@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
-import type { SsisPackageGraphDto, SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
-import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
-import type { SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
+import { ssisGraphLimits, type SsisExecutableDto, type SsisPackageGraphDto, type SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
+import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
+import { buildExecutablePropertyDescriptors, type SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
 import {
   ControlFlowHistory,
   type PackageDesignerModel
@@ -16,6 +16,7 @@ import {
 } from '../src/renderer/src/ssis-studio/properties/package-live-source'
 import {
   liveSourceKeyForDataFlow,
+  liveSourceKeyForPackage,
   propertiesDirtyDocId,
   SsisPropertiesStore,
   type SsisLivePropertySource
@@ -26,6 +27,11 @@ import { SsisConnectionsAndPackagesController } from '../src/renderer/src/ssis-s
 import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
 import { emptySsisWorkspace, initialSsisStudioSnapshot, type DirtyEntry, type SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+
+// The stores behind the package name in the header: no documents are open.
+const never = () => () => {}, noDocumentsSnapshot = { documents: [], activeId: '', busy: false }, noGroupsSnapshot = { groups: [], activeGroup: '' }, noPanesSnapshot = {}
+const noDocuments = { subscribe: never, getSnapshot: () => noDocumentsSnapshot }, noGroups = { subscribe: never, getSnapshot: () => noGroupsSnapshot }
+const noPanes = { subscribe: never, getSnapshot: () => noPanesSnapshot, location: () => 'grid' }
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -233,6 +239,17 @@ describe('SSIS Properties Store & Live Package Source', () => {
     expect(source.addCustomAttribute?.(ehTarget, 'DTS:CustomTag', 'abc')).toBeNull()
     expect(history.current.eventHandlers[0]!.attributes?.['DTS:CustomTag']).toBe('abc')
 
+    // Why a value would not be taken, asked before it is applied.
+    const execTarget = { kind: 'executable' as const, packageId: 'pkg-1', projectId: 'proj-1', executableId: 'exec-1', executableName: '' }
+    history.pushLogical({ ...history.current, executables: history.current.executables.map(item => item.id === 'exec-1' ? { ...item, kind: 'SendMail' as const, creationName: 'Microsoft.SendMailTask' } : item) })
+    expect(source.valueProblem!(execTarget, 'task:MessageSource', 'x'.repeat(ssisGraphLimits.maxObjectDataXmlChars))).toMatch(/^Too long/)
+    expect(source.valueProblem!(execTarget, 'task:MessageSource', 'x')).toBeNull()
+    expect(source.valueProblem!(multiTarget, 'exec:description', 'x')).toBeNull()
+
+    // An expression stands where its item does, by the RefId the backend knows scopes by.
+    expect([{ kind: 'executable', packageId: 'pkg-1', executableId: 'exec-1', executableName: '' } as const, pcTarget, ehTarget, pkgTarget].map(item => source.expressionScopeId!(item)))
+      .toEqual(['Package\\Exec SQL A', 'Package', history.current.eventHandlers[0]!.refId, undefined])
+
     // 5. Object Picker entries include Package, tasks, constraints, event handlers
     const objects = source.objects()
     expect(objects.map(o => o.target.kind)).toEqual(['package', 'executable', 'executable', 'constraint', 'eventHandler'])
@@ -260,6 +277,7 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
       api: { confirmClose: vi.fn(), ssisStudio: { savePackageProperties: savePackagePropertiesApi } },
       dirtyMap,
       isDisposed: () => false,
+      detectExternalChanges: () => true,
       getSnapshot: () => snapshot,
       patch: vi.fn()
     } as unknown as SsisServiceHost
@@ -291,6 +309,48 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
 })
 
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
+  it('edits the expression of an Expression Task as an assignment, and a property expression as a value', async () => {
+    const requests: SsisExpressionEditorRequest[] = [], apply = vi.fn()
+    let accepted = false
+    cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted, expression: '@[User::X] = 2' } }))
+    const executable = {
+      id: 't1', refId: 'Package\\Set', dtsId: '{T1}', objectName: 'Set', creationName: 'Microsoft.ExpressionTask', kind: 'ExpressionTask', isContainer: false, disabled: false, delayValidation: false, hasDataFlow: false,
+      dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: [], objectDataXml: '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>'
+    } satisfies SsisExecutableDto
+    const store = new SsisPropertiesStore(), target = { kind: 'executable' as const, packageId: 'pkg-1', executableId: 't1' }
+    const descriptors = buildExecutablePropertyDescriptors(executable)
+    store.registerLiveSource({
+      key: liveSourceKeyForPackage('pkg-1'), packageId: 'pkg-1', packageName: 'Nightly', revision: () => 1, subscribe: never, describe: () => descriptors, labelOf: () => 'Set', supportsCustomAttributes: () => false,
+      isDirty: () => false, objects: () => [], apply, expressionScopeId: () => 'Package\\Set', valueProblem: () => 'Too long.'
+    } as unknown as SsisLivePropertySource)
+    store.select(target as Parameters<typeof store.select>[0])
+    const snapshot = initialSsisStudioSnapshot()
+    const workbench = {
+      ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+      panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
+      menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
+    }
+    const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+    for (const name of ['Expression', 'Description']) {
+      await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label')?.endsWith(` for ${name}`))!.click(); await Promise.resolve() })
+    }
+    expect(requests.map(request => [request.propertyName, request.allowAssignment, request.scopeId])).toEqual([['Expression', true, 'Package\\Set'], ['Description', undefined, 'Package\\Set']])
+
+    // What the package cannot take is said, however it was typed.
+    accepted = true
+    await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === 'Edit expression for Expression')!.click(); await Promise.resolve() })
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Expression: Too long.')
+    const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Expression"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'longer')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })) })
+    expect(field.value).toBe('@[User::X] = 1')
+    expect(apply).not.toHaveBeenCalled()
+    store.dispose()
+  })
+
   it('loads .dtproj properties, prompts for write-only password when upgrading ProtectionLevel, and cascades on save', async () => {
     const projectDto: SsisProjectPropertiesDto = {
       projectId: 'proj-1',
@@ -348,8 +408,9 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
         registerDirtyDocument,
         markDocumentClean
       },
-      ssisDocuments: { properties: store },
-      ssisPanes: { location: () => 'grid' },
+      ssisDocuments: { properties: store, ...noDocuments },
+      ssisPanes: noPanes,
+      ssisEditorGroups: noGroups,
       panes: { location: () => 'grid' },
       notifications: { notify },
       menuTargets: { register: () => {} },
@@ -759,8 +820,9 @@ describe('PR 2 round-1 review regression guards', () => {
         setActivePanel: vi.fn(),
         getProjectProperties
       },
-      ssisDocuments: { properties: store },
-      ssisPanes: { location: () => 'grid' },
+      ssisDocuments: { properties: store, ...noDocuments },
+      ssisPanes: noPanes,
+      ssisEditorGroups: noGroups,
       panes: { location: () => 'grid' },
       notifications: { notify: vi.fn() },
       menuTargets: { register: () => {} },

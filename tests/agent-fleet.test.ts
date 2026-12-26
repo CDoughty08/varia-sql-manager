@@ -20,6 +20,9 @@ import { fakeLive } from './fixtures/live-handle'
 import { documentFixture } from './fixtures/documents'
 import { PaneService } from '../src/renderer/src/services/panes'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { commandDescriptor } from '../src/shared/commands/catalog'
+import { contextCommandIds } from '../src/shared/commands/menus'
+import { argsFor, contextMenuLabel, menuForTarget } from '../src/renderer/src/menus/targets'
 
 const jobCols = liveProbes[agentJobsProbe].tables![0]!.columns
 
@@ -180,7 +183,7 @@ describe('Fleet Job Activity platform gating and budget caps', () => {
   })
 
   it('partitions 20 eligible + 3 ineligible servers cleanly with overflow reporting', () => {
-    const eligible = Array.from({ length: 20 }, (_, i) => makeCandidate({ id: `sql-${i}`, server: `sql-${i}.corp`, engineEdition: 3 }))
+    const eligible = Array.from({ length: 20 }, (_, i) => makeCandidate({ id: `sql-${i}`, targetId: `target-${i}`, server: `sql-${i}.corp`, engineEdition: 3 }))
     const ineligible = [
       makeCandidate({ id: 'express', server: 'express.corp', engineEdition: 4 }),
       makeCandidate({ id: 'azuresql', server: 'azure.database.windows.net', engineEdition: 5 }),
@@ -196,7 +199,7 @@ describe('Fleet Job Activity platform gating and budget caps', () => {
     expect(raisedPart.overflow).toHaveLength(0)
 
     const scopedPart = partitionFleetTargets([...eligible, ...ineligible], {
-      preferredIds: ['sql-18', 'express', 'sql-19', 'bq'],
+      preferredIds: ['target-18', 'express', 'target-19', 'bq'],
       scopedToPreferred: true
     })
     expect(scopedPart.active.map(c => c.id)).toEqual(['sql-18', 'sql-19'])
@@ -335,6 +338,49 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     service.dispose()
     starts.dispose()
     status.dispose()
+  })
+
+  it('keeps the servers it was opened for through their reconnects and a merge into another target', () => {
+    const { documents } = documentFixture()
+    const server = (id: string, targetId: string) => makeLiveConnection({ id, targetId, server: targetId })
+    const connections = new MutableConnectionsStore([server('a1', 'a'), server('b1', 'b'), server('c1', 'c')])
+    const service = new FleetJobActivityService({ api: { executeObjectAction: vi.fn() }, documents, panes: new PaneService(), live: fakeLive(), connections, staggerWaveMs: 0 })
+    const shown = () => service.getSnapshot().servers.map(item => item.connectionId)
+    try {
+      service.open({ connectionIds: ['b1', 'a1'] })
+      expect(shown()).toEqual(['b1', 'a1'])
+      connections.set([server('c1', 'c')])
+      expect(shown()).toEqual([])
+      connections.set([server('a2', 'a'), server('b2', 'b'), server('c1', 'c')])
+      expect(shown()).toEqual(['b2', 'a2'])
+      // The reconnect found the server already open under another target.
+      connections.set([server('a2', 'a'), server('c1', 'c')])
+      service.coalesceScope('b', 'c')
+      expect(shown()).toEqual(['c1', 'a2'])
+      service.includeAllServers()
+      service.coalesceScope('a', 'c')
+      expect([service.getSnapshot().scopedIds, shown()]).toEqual([undefined, ['a2', 'c1']])
+    } finally { service.dispose() }
+  })
+
+  it('shows the surviving connection once the workbench merges a chosen server into another target', () => {
+    const f = workbenchFixture(), uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const from = uuid(1), to = uuid(2), shown = () => f.fleetJobActivity.getSnapshot().servers.map(item => item.connectionId)
+    const accept = (targetId: string, id: string, generation: number) => {
+      const attempt = f.connections.beginConnect(connectionOptions, generation, targetId)!
+      const authentication = { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } } as const
+      expect(f.connections.accept({ ...connectionInfo(id, generation), engineEdition: 3 }, connectionOptions, targetId, authentication, attempt).status).toBe('accepted')
+    }
+    try {
+      accept(from, uuid(50), 1)
+      f.fleetJobActivity.open({ connectionIds: [uuid(50)] })
+      expect(shown()).toEqual([uuid(50)])
+      f.connections.markLostBefore(2)
+      accept(to, uuid(51), 2)
+      expect(shown()).toEqual([])
+      f.targets.coalesceTarget(from, to, uuid(51))
+      expect(shown()).toEqual([uuid(51)])
+    } finally { f.dispose() }
   })
 
   it('allows all five jobs to start again after a fresh Fleet list and server clock, including displaced jobs', async () => {
@@ -631,6 +677,130 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     } finally {
       fixture.dispose()
     }
+  })
+
+  it('runs the row menu of Job Activity Monitor on the Fleet jobs, each on its own server', async () => {
+    const fixture = workbenchFixture()
+    try {
+      const { api, commands, documents, fleetJobActivity, jobActivity, logViewer, jobDocuments } = fixture
+      api.push(readyBackend())
+      await Promise.resolve()
+      for (const server of ['test', 'prod']) {
+        fixture.connections.add({ ...connectionInfo(server), server, displayName: server, engineEdition: 3, ...server === 'prod' ? { environment: 'Production' } : {} }, connectionOptions)
+      }
+      const tabId = fleetJobActivity.open()
+      const target = { kind: 'jobActivity', tabId, fleet: true } as const, args = argsFor(target)
+      expect(args.tabId).toBe(tabId)
+      expect(contextMenuLabel(menuForTarget[target.kind], target)).toBe('Fleet Job Activity Monitor')
+      const job = (connectionId: string, name: string, at: number) => makeFleetRow({ connectionId, serverLabel: connectionId, name, jobId: `00000000-0000-4000-8000-00000000000${at}`,
+        targetId: fixture.connections.get(connectionId)?.targetId, ...connectionId === 'prod' ? { serverEnvironment: 'Production' } : {} })
+      const nightly = job('test', 'Nightly', 1), backup = job('test', 'Backup', 2), live = job('prod', 'Nightly', 3)
+      // The menu's one Refresh is the Fleet monitor's own, with F5, and Job Activity Monitor's is off here, in the palette too.
+      const items = contextCommandIds('agent.jobs.context').filter(id => id !== 'agent.refreshJobs')
+      expect(commands.isEnabled('agent.refreshJobs')).toBe(false)
+      expect(commands.isEnabled('agent.refreshFleetJobs')).toBe(true)
+      expect(commandDescriptor('agent.refreshFleetJobs').keybindings).toMatchObject([{ key: 'f5' }])
+      expect(items.length).toBeGreaterThan(10)
+      const enabled = () => items.filter(id => commands.isEnabled(id, args))
+      const without = (...ids: string[]) => items.filter(id => !ids.includes(id))
+
+      // Nothing picked: only Refresh runs. One job: every item does.
+      expect(enabled()).toEqual(['agent.refreshFleetJobs'])
+      fleetJobActivity.setSelection([nightly])
+      expect(enabled()).toEqual(items)
+      // Two servers' jobs: what needs one job, or one server, waits, and says why.
+      fleetJobActivity.setSelection([nightly, live])
+      expect(enabled()).toEqual(without('agent.openJob', 'agent.createJobLike', 'agent.copyJobToServer', 'agent.scriptJob', 'agent.changeJobCategory', 'agent.suspendJobs', 'agent.viewHistory'))
+      expect(commands.unavailableReason('agent.viewHistory', args)).toBe('Select jobs from one server to view their history.')
+
+      const openJob = vi.spyOn(jobDocuments, 'openJob').mockReturnValue(''), openLog = vi.spyOn(logViewer, 'open').mockReturnValue('')
+      fleetJobActivity.setSelection([live])
+      await commands.execute('agent.openJob', args, 'menu')
+      expect(openJob).toHaveBeenCalledWith('prod', 'Nightly')
+      await commands.execute('agent.viewHistory', args, 'menu')
+      expect(openLog).toHaveBeenCalledWith('prod', { jobs: [live.jobId] })
+      // What copies, compares or scripts one job reaches that job, not its namesake on the other server.
+      const script = vi.spyOn(fixture.scripting, 'run').mockResolvedValue(undefined), like = vi.spyOn(jobDocuments, 'createLike').mockReturnValue('')
+      const compare = vi.spyOn(fixture.jobDiff, 'pickAndCompare').mockReturnValue(undefined), copy = vi.spyOn(jobDocuments, 'promoteJob').mockReturnValue('')
+      const compareTwo = vi.spyOn(fixture.jobDiff, 'openDiff').mockReturnValue(''), pickers = vi.spyOn(fixture.quickInput, 'show').mockReturnValue(undefined)
+      await commands.execute('agent.scriptJob', args, 'menu')
+      expect(script.mock.calls).toEqual([['create', 'newQuery', expect.objectContaining({ connectionId: 'prod', ref: { type: 'object', object: { kind: 'agentJob', name: 'Nightly' } } })]])
+      await commands.execute('agent.createJobLike', args, 'menu')
+      expect(like.mock.calls).toEqual([['prod', 'Nightly']])
+      await commands.execute('agent.compareJob', args, 'menu')
+      expect(compare.mock.calls).toEqual([[{ connectionId: 'prod', jobName: 'Nightly' }]])
+      expect(pickers).not.toHaveBeenCalled()
+      await commands.execute('agent.copyJobToServer', args, 'menu')
+      const destination = pickers.mock.calls[0]![0], servers = await (destination.items as unknown as (() => readonly { id: string }[]) | readonly { id: string }[])
+      expect((typeof servers === 'function' ? servers() : servers).map(item => item.id)).toEqual(['test'])
+      destination.onDidAccept!({ id: 'test', label: 'test' })
+      expect(copy.mock.calls).toEqual([['prod', 'Nightly', 'test', undefined]])
+      fleetJobActivity.setSelection([nightly, live])
+      await commands.execute('agent.compareJob', args, 'menu')
+      expect(compareTwo.mock.calls).toEqual([[{ connectionId: 'test', jobName: 'Nightly' }, { connectionId: 'prod', jobName: 'Nightly' }]])
+      pickers.mockRestore()
+
+      // As many of one server's jobs as the viewer checks one by one; with more the menu says why, and the palette opens every job.
+      const several = (count: number) => Array.from({ length: count }, (_, at) => ({ ...job('test', `Job ${at}`, 1), jobId: `00000000-0000-4000-9000-${String(at).padStart(12, '0')}`, rowKey: `test|${at}` }))
+      fleetJobActivity.setSelection(several(agentLimits.historyJobs))
+      expect(fleetJobActivity.getSnapshot().selectedRows).toHaveLength(agentLimits.historyJobs)
+      expect(commands.isEnabled('agent.viewHistory', args)).toBe(true)
+      fleetJobActivity.setSelection(several(agentLimits.historyJobs + 1))
+      expect(commands.isEnabled('agent.viewHistory', args)).toBe(false)
+      expect(commands.unavailableReason('agent.viewHistory', args)).toBe('Select at most 64 jobs to view their history.')
+      documents.activate(tabId)
+      await commands.execute('agent.viewHistory', undefined, 'palette')
+      expect(openLog).toHaveBeenLastCalledWith('test', {})
+      fleetJobActivity.setSelection([live])
+
+      // Production is asked about first, and Cancel sends nothing.
+      api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+      await commands.execute('agent.disableJobs', args, 'menu')
+      expect(fleetJobActivity.getSnapshot().request).toMatchObject({ kind: 'bulk', verb: 'disable' })
+      fleetJobActivity.closeRequest(false)
+      expect(fleetJobActivity.getSnapshot().request).toBeUndefined()
+      expect(api.executeObjectAction).not.toHaveBeenCalled()
+      fleetJobActivity.setSelection([nightly, backup])
+      await commands.execute('agent.disableJobs', args, 'menu')
+      expect(api.executeObjectAction.mock.calls.map(([request]) => [request.connectionId, request.action, request.target.name])).toEqual([['test', 'disable', 'Nightly'], ['test', 'disable', 'Backup']])
+      await commands.execute('agent.suspendJobs', args, 'menu')
+      expect(fleetJobActivity.getSnapshot().request).toMatchObject({ kind: 'suspend', group: { connectionId: 'test' }, selected: [{ name: 'Nightly' }, { name: 'Backup' }] })
+      fleetJobActivity.closeRequest(false)
+
+      // Change Category opens its form where Object Explorer's does: the Job Activity Monitor of the jobs' server.
+      const openForm = vi.spyOn(jobActivity, 'openForm').mockResolvedValue(undefined)
+      const focus = vi.spyOn(documents, 'focusActive')
+      await commands.execute('agent.changeJobCategory', args, 'menu')
+      expect(focus).toHaveBeenCalled()
+      focus.mockRestore()
+      expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'test' })
+      expect(openForm).toHaveBeenCalledWith(documents.active!.id, 'changeCategory', [expect.objectContaining({ id: nightly.jobId }), expect.objectContaining({ id: backup.jobId })])
+      // A monitor that cannot open the form now says why, as nothing else would.
+      const reported = vi.spyOn(commands, 'reportError')
+      openForm.mockResolvedValueOnce('Another action runs there.')
+      documents.activate(tabId)
+      await commands.execute('agent.changeJobCategory', args, 'menu')
+      expect(reported.mock.calls).toEqual([['Another action runs there.']])
+
+      // So do Change Job Owner and Attach Schedule, from the palette.
+      for (const [command, verb] of [['agent.changeJobOwner', 'changeOwner'], ['agent.attachJobSchedule', 'attachSchedule']] as const) {
+        documents.activate(tabId)
+        fleetJobActivity.setSelection([nightly, live])
+        expect(commands.isEnabled(command)).toBe(false)
+        expect(commands.unavailableReason(command)).toBe('Select jobs from one server to change them.')
+        fleetJobActivity.setSelection([nightly])
+        expect(commands.isEnabled(command)).toBe(true)
+        await commands.execute(command, undefined, 'palette')
+        expect(openForm).toHaveBeenLastCalledWith(documents.active!.id, verb, [expect.objectContaining({ id: nightly.jobId })])
+      }
+    } finally {
+      fixture.dispose()
+    }
+  })
+
+  it('shows a value a server has none of as NULL, as Job Activity Monitor does', () => {
+    const [cells] = buildBoundedFleetTable([makeFleetRow({ step: '', elapsed: '', nextRun: '' })]).bound.rows
+    expect([cells![4], cells![7], cells![8], cells![15]]).toEqual([null, null, null, ''])
   })
 
   it('explicitly tracks >10,000 merged Fleet rows truncation and surfaces per-server hidden counts without dropping filtered servers', () => {

@@ -3,6 +3,7 @@ import { pagePath, settingDef } from '../../../shared/settings/catalog'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import { isBackdropPress } from '../kit/backdrop'
 import DialogFooter from '../kit/DialogFooter'
 import { DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
@@ -64,7 +65,7 @@ export default function SsisStudioLinkDialog() {
     }
   }
 
-  return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) close() }}>
+  return <div className="modal-backdrop" onMouseDown={event => { if (isBackdropPress(event) && !busy) close() }}>
     <div
       ref={dialogRef}
       className="connection-modal ssis-studio-link-modal"

@@ -22,13 +22,13 @@ Switching tabs while the entry loads cancels navigation, even if you return to t
 In a narrow pane, use the arrows at either end of the filter, action or details row to see the remaining items.
 
 - **Search:** Matches server names, databases/datasets, environment tags, error summaries, and full SQL text (loading individual encrypted payloads lazily on demand).
-- **Filters:** Narrow entries by engine (**SQL Server**, **BigQuery**), execution outcome (**Succeeded**, **Failed**, **Cancelled**, **Left running**), **Pinned** favorites, server, and environment tag.
+- **Filters:** Narrow entries by engine (the **All engines** list: **SQL Server**, **BigQuery**), execution outcome (**Succeeded**, **Failed**, **Canceled**, **Left running**), **Pinned** favorites, server, and environment tag. A long server name is shortened in its list and in the details row; its tooltip has the whole name.
 - **Date grouping:** Entries are grouped into **Today**, **Yesterday**, **This Week**, and **Older**.
 - **Actions on a selected entry:**
   - **Open in New Tab:** Opens the full SQL in a new query tab with the matching dialect and connection target.
   - **Insert at Caret:** Inserts the SQL into the most recently active query at its caret or selection as one undoable edit. Switching tabs or dialect panes, editing the query or closing it while the history entry loads cancels the insert. If no query is open and none opens while you wait, Varia creates a new query even if you switch between tools. Repeated clicks for the same entry and destination while an insert is pending make a single edit. If you choose another query and request the entry again, the latest request wins. A BigQuery query waiting at its cost prompt is left as it is, and the prompt takes the focus ([Where the prompt shows](bigquery.md#where-the-prompt-shows)).
   - **Copy SQL:** Copies the full SQL text to the clipboard.
-  - **Diff with Active Tab:** Compares the selected history entry against the active SQL query tab in a read-only Monaco diff editor (side-by-side or inline).
+  - **Diff with Active Tab:** Compares the selected history entry against the active SQL query tab in a read-only Monaco diff editor, in the layout you choose beside its title (**Side by side** or **Inline**) at any width.
   - **Pin / Unpin:** Protects important queries from ring-buffer eviction.
   - **Delete** and **Clear History** (with optional **Keep Pinned**).
 - **Pause / Resume Recording:** Temporarily pauses or resumes automatic capture without losing existing entries.
@@ -45,5 +45,5 @@ In a narrow pane, use the arrows at either end of the filter, action or details 
     - **Record executed queries** (`environment.queryHistory.enabled`, default `false`)
     - **Maximum history entries** (`environment.queryHistory.maxEntries`, `100`–`5,000`, default `1,000`)
     - **Maximum SQL payload size** (`environment.queryHistory.maxPayloadMiB`, `16`–`256` MiB, default `64` MiB)
-    - **Record failed and cancelled queries** (`environment.queryHistory.recordFailedQueries`, default `true`)
+    - **Record failed and canceled queries** (`environment.queryHistory.recordFailedQueries`, default `true`)
   - Whenever either bound is reached, the oldest **unpinned** entries and their `.bin` files are evicted automatically.

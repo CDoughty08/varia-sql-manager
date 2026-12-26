@@ -3,6 +3,7 @@
 import { agentLimits } from '../../../shared/agent/catalog'
 import type { CommandService } from '../core/commands'
 import type { ObjectDialogService } from '../dialogs/ObjectDialogService'
+import type { DocumentService } from '../services/documents'
 import type { ExplorerService } from '../explorer/ExplorerService'
 import { selectSection } from '../kit/document-frame'
 import type { OperatorsDocumentService } from './AlertOperatorDocumentService'
@@ -14,6 +15,8 @@ import type { SchedulesService } from './SchedulesService'
 export interface AgentOverviewFixDeps {
   readonly jobActivity: Pick<JobActivityService, 'open' | 'setView' | 'openForm'>
   readonly jobDocuments: Pick<JobDocumentService, 'openJob' | 'get' | 'setFrame'>
+  /** Each document a fix opens takes the focus. */
+  readonly documents: Pick<DocumentService, 'focusActive'>
   readonly dialogs: Pick<ObjectDialogService, 'open' | 'setPage'>
   readonly operatorsDocuments: Pick<OperatorsDocumentService, 'open' | 'setAsk'>
   readonly schedules: Pick<SchedulesService, 'open'>
@@ -25,22 +28,24 @@ export interface AgentOverviewFixDeps {
 export const agentOverviewFixText = {
   noAgentNode: 'Expand the server in Object Explorer until its SQL Server Agent node shows, then try again.',
   cannotStart: 'SQL Server Agent cannot be started from Varia now: use the SQL Server Agent node in Object Explorer, which says why.',
-  firstJobs: (shown: number, all: number) => `Change owner… opened for the first ${shown} of ${all} jobs, as each is its own request; check again once they are done.`
+  firstJobs: (shown: number, all: number) => `Change Owner… opened for the first ${shown} of ${all} jobs, as each is its own request; check again once they are done.`
 }
 
 export function createAgentOverviewFixes(deps: AgentOverviewFixDeps): AgentOverviewFixes {
-  const { jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer } = deps
+  const { jobActivity, jobDocuments, documents, dialogs, operatorsDocuments, schedules, explorer } = deps
   const agentNode = (connectionId: string) => {
     const node = explorer.agentNodeOf(connectionId)
     if (!node) throw new Error(agentOverviewFixText.noAgentNode)
     return node
   }
+  const showJobs = (connectionId: string, view: Parameters<JobActivityService['setView']>[1]) => { jobActivity.setView(jobActivity.open(connectionId), view); documents.focusActive() }
   return {
-    failedJobs: connectionId => { const id = jobActivity.open(connectionId); jobActivity.setView(id, 'failed') },
-    jobsView: (connectionId, view) => { const id = jobActivity.open(connectionId); jobActivity.setView(id, view) },
-    alerts: connectionId => { operatorsDocuments.open(connectionId, { kind: 'agent' }) },
+    failedJobs: connectionId => showJobs(connectionId, 'failed'),
+    jobsView: showJobs,
+    alerts: connectionId => { operatorsDocuments.open(connectionId, { kind: 'agent' }); documents.focusActive() },
     changeOwner: async (connectionId, jobs) => {
       const id = jobActivity.open(connectionId), first = jobs.slice(0, agentLimits.startJobs)
+      documents.focusActive()
       const refused = await jobActivity.openForm(id, 'changeOwner', first.map(job => ({ id: job.id, name: job.name, status: '', lastRun: '', owner: job.owner })))
       if (refused) throw new Error(refused)
       if (first.length < jobs.length) throw new Error(agentOverviewFixText.firstJobs(first.length, jobs.length))
@@ -49,10 +54,11 @@ export function createAgentOverviewFixes(deps: AgentOverviewFixDeps): AgentOverv
       const id = jobDocuments.openJob(connectionId, name)
       const state = jobDocuments.get(id)
       if (section && state) jobDocuments.setFrame(id, selectSection(state.frame, jobSections, section))
+      documents.focusActive()
     },
     agentProperties: (connectionId, page) => { dialogs.open('agentProperties', agentNode(connectionId)); if (page) dialogs.setPage(page) },
-    recommendedAlerts: connectionId => { const id = operatorsDocuments.open(connectionId, { kind: 'agent' }); operatorsDocuments.setAsk(id, 'recommended') },
-    schedules: connectionId => { schedules.open(connectionId) },
+    recommendedAlerts: connectionId => { const id = operatorsDocuments.open(connectionId, { kind: 'agent' }); documents.focusActive(); operatorsDocuments.setAsk(id, 'recommended') },
+    schedules: connectionId => { schedules.open(connectionId); documents.focusActive() },
     // Start is the Agent node's own command, with its rules (Varia on Windows, not clustered, not already starting): one it refuses says why.
     startAgent: async connectionId => {
       const commands = deps.commands(), args = { target: { kind: 'explorer' as const, node: agentNode(connectionId) } }

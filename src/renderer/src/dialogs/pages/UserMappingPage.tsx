@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
 import { checkText, useRowCopy, type CopyRows } from '../../grid/row-copy'
 import { actionLimits } from '../../../../shared/actions/catalog.ts'
 import { loginLimits, loginMessages, loginPropertiesMessages, publicRole, userMappingMessages, type NewLoginDatabase, type NewLoginModel } from '../../../../shared/actions/logins.ts'
@@ -7,6 +7,7 @@ import { databaseChips } from '../../../../shared/explorer/status.ts'
 import { defaultDensity, densities } from '../../../../shared/theme/metrics.ts'
 import type { StatusTone } from '../../../../shared/theme/tones.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
+import ListBox from '../../kit/ListBox'
 import StatusPill from '../../kit/StatusPill'
 import { databaseRead, mappingLock, mappedUserOf, type LoginPropertiesModel } from '../login-properties'
 import { loginBlocked, LoginBlockedNote } from './NewLoginPages'
@@ -158,7 +159,7 @@ function UserMappingGrid({ model, draft, editable, onSchema, locked, notRead }: 
   const { first, last } = mappingRange(top, height, count)
   const cellId = (index: number, of: UserMappingColumn) => `user-mapping-${index}-${of}`
 
-  return <div onCopy={copyRow} ref={root} className="user-mapping-grid" role="grid" aria-labelledby="user-mapping-label" aria-rowcount={count + 1} aria-colcount={userMappingColumns.length} tabIndex={0}
+  return <div onCopy={copyRow} ref={root} className="user-mapping-grid" data-scrolls={count > shownRows || undefined} role="grid" aria-labelledby="user-mapping-label" aria-rowcount={count + 1} aria-colcount={userMappingColumns.length} tabIndex={0}
     aria-activedescendant={editing || row < 0 ? undefined : cellId(row, column)} onKeyDown={keyDown}>
     <div className="user-mapping-head" role="row" aria-rowindex={1}>
       {userMappingColumns.map(of => <span key={of} className="user-mapping-cell" role="columnheader">{headers[of]}</span>)}
@@ -203,19 +204,19 @@ function UserMappingGrid({ model, draft, editable, onSchema, locked, notRead }: 
   </div>
 }
 
+const noSchemas: readonly string[] = []
 /** Select Schema: the database's schemas, read with its roles; OK puts the chosen one in Default Schema. */
 function SelectSchema({ database, lookup, current, onOk, onCancel }: { database: string; lookup: DatabaseRolesLookup | undefined; current: string; onOk(schema: string): void; onCancel(): void }) {
-  const schemas = lookup?.state === 'ready' ? lookup.value.schemas : []
-  const [chosen, setChosen] = useState('')
+  const schemas = lookup?.state === 'ready' ? lookup.value.schemas : noSchemas
+  const items = useMemo(() => schemas.map(schema => ({ value: schema, label: displayText(schema) })), [schemas])
+  const [chosen, setChosen] = useState<string>()
   const value = chosen || (schemas.includes(current) ? current : schemas[0] ?? '')
   return <SubDialog title="Select Schema" okDisabled={!value} onOk={() => onOk(value)} onCancel={onCancel} initialFocus="select-schema-list">
-    <label htmlFor="select-schema-list">Schemas in <bdi>{displayText(database)}</bdi>:</label>
+    <span id="select-schema-label">Schemas in <bdi>{displayText(database)}</bdi>:</span>
     {!lookup || lookup.state === 'loading' ? <p className="field-note" role="status">{userMappingMessages.rolesLoading}</p>
       : lookup.state === 'failed' ? <p className="field-note" role="alert">{lookup.error.message}</p>
         : schemas.length === 0 ? <p className="field-note">{userMappingMessages.noSchemas}</p>
-          : <select id="select-schema-list" className="database-owner-list" size={12} value={value} onChange={event => setChosen(event.target.value)} onDoubleClick={() => value && onOk(value)}>
-            {schemas.map(schema => <option key={schema} value={schema}>{displayText(schema)}</option>)}
-          </select>}
+          : <ListBox id="select-schema-list" labelledBy="select-schema-label" items={items} selected={[value]} onChange={([schema]) => setChosen(schema)} onActivate={() => onOk(value)} />}
     {lookup?.state === 'ready' && lookup.value.schemasTruncated && <p className="field-note">{`Only the first ${loginLimits.schemas.toLocaleString('en-US')} schemas are listed.`}</p>}
   </SubDialog>
 }

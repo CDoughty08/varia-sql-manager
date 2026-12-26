@@ -52,7 +52,8 @@ export interface CommandContext {
   readonly cell?: { readonly entry: string; readonly row: number; readonly column: number; readonly capturedPlan?: true; readonly drawn?: ResultHandle }
   /** What the widget a command opens is placed below: the header's search box, for the Search it opens. */
   readonly anchor?: Element
-  /** A command that shows a pane leaves keyboard focus where it is: Search Objects' Reveal, so the arrows keep walking its hits. */
+  /** A command that shows a pane leaves keyboard focus where it is: Search Objects' Reveal, so the arrows keep walking its hits.
+   *  Reconnect from the backend's notice gives it to the document rather than to Object Explorer. */
   readonly keepFocus?: boolean
   /** State keys the menu's target stands in for the workbench's (a Search Objects result's, for the selection's): preconditions
    *  and menu `when` clauses read them over the workbench's own. */

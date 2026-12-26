@@ -191,6 +191,7 @@ export default function DerivedColumnEditor({
     const res = await openExpressionEditor({
       projectId: projectId ?? packageId,
       packageId,
+      scopeId: component.refId,
       targetLabel: config.name || component.name,
       propertyName: row.action === 'replace' ? `Replace ${row.replaceColumnName || row.name}` : row.name || 'Derived Column',
       initialExpression: row.expression,
@@ -442,11 +443,11 @@ export default function DerivedColumnEditor({
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
     </div>
   </div>
 }

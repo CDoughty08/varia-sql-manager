@@ -84,7 +84,7 @@ internal static partial class BigQueryExecutionChecks
             && tableReads.Count > 0 && tableReads[0].StartIndex == 0 && tableReads.All(read => read.MaxResults <= 100)
             && Types(events).Contains("resultSet.opened") && Types(events).Contains("resultSet.closed"),
             $"a first-rows sample reads the table's first rows into a new result in memory, with no job: {code} {message} {result?.Status} {set?.Residence} {set?.RowsStored} {stored?.Derived} inserts={harness.Jobs.InsertedIds.Count - inserts} reads={string.Join(";", tableReads)}");
-        check(Says(result, "The sample holds 100 of 3,000 rows.") && Says(result, "tabledata.list") && result?.Job is null,
+        check(Says(result, "The sample holds 100 of 3,000 rows.") && Says(result, "read free of charge, without a job") && result?.Job is null,
             "a first-rows sample says what it holds and that it ran no job: " + Texts(result?.Messages ?? []));
         // One that does not fit stops only itself: its source's budget keeps running.
         var (big, bigResult, _, bigMessage) = await Run(harness, "results.remoteQuery", Sample(id, 3000, "first"));

@@ -45,7 +45,7 @@ nothing touches the grid's paint path.
   at least 500 ms to avoid flicker (`operationShowDelayMs` and `operationMinShownMs`).
 - **Sort Text By** re-sorts affected in-memory grids in that query tab. The progress panel lists active
   operations separately. A filter chip shows its progress alongside the ring.
-- **Profile**, **Pivot** and **Compare** share the progress panel. Profile and Pivot also use the grid’s bar.
+- **Column Profile**, **Pivot Results** and **Compare Results** share the progress panel. Column Profile and Pivot Results also use the grid’s bar.
   The previous Pivot stays readable while the builder’s fields are unavailable and Build turns into Cancel.
   A new comparison shows progress in place of its rows.
 - **Copy** and **Save** show rows processed in the progress panel. A new Copy replaces a running one.
@@ -62,12 +62,13 @@ While a sort or filter runs, the following controls wait for that grid only.
 
 **Sort Text By** waits for all sorts and filters in its own query tab.
 
-These controls stay focusable with `aria-disabled` and an explanation. A click shows progress immediately and
-explains why the action must wait. It never queues another request. Otherwise the controls dim only after 300 ms.
+These controls stay focusable with `aria-disabled` and an explanation. A click shows progress immediately,
+pulses the **Output progress** button once and explains why the action must wait; a held sort button or funnel says so in its
+tooltip too. It never queues another request. Otherwise the controls dim only after 300 ms.
 
 You can still scroll, select, read, copy the previous view, find values or resize columns. Other results, the editor
-and the Profile panel remain available. Execute and Close Results release the results and cancel their operations.
-The Profile panel updates after a sort or filter completes.
+and the Column Profile panel remain available. Execute and Close Results release the results and cancel their operations.
+The Column Profile panel updates after a sort or filter completes.
 
 `ResultsService` shares the state of each operation with the column header, toolbar, command context keys and panels.
 Cancel and failure release the controls.

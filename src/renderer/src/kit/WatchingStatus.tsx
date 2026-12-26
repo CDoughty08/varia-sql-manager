@@ -59,8 +59,8 @@ function StopAction({ item, target }: { readonly item: Item; readonly target: st
   }
   if (confirmation === 'asking') return <div className="watching-confirm" role="group" aria-label={`Stop ${target}?`}>
     <span>Stop #{executionId} after its current work?</span>
-    <button type="button" className="ui-button" data-control-variant="secondary" autoFocus onClick={() => setConfirmation('cancelled')}>Cancel</button>
     <button type="button" className="ui-button" data-control-variant="secondary" onClick={send} aria-label={`Confirm stop ${target}`}>Stop Operation</button>
+    <button type="button" className="ui-button" data-control-variant="secondary" autoFocus onClick={() => setConfirmation('cancelled')}>Cancel</button>
   </div>
   return <button type="button" className="ui-button" data-control-variant="secondary" autoFocus={confirmation === 'cancelled'} aria-label={`Stop ${target}`} onClick={() => {
     if (executionId !== undefined && settings.getSnapshot().values['integrationServices.confirmStop']) setConfirmation('asking')
@@ -86,6 +86,7 @@ export default function WatchingStatus() {
       if (workspace.active !== 'sql') throw new Error('SQL Workbench is unavailable.')
       if (!connected(entry)) throw new Error('The connection changed. Check activity on the original server.')
       action()
+      documents.focusActive()
     } catch (error) { report(error instanceof Error ? error.message : 'The monitor could not open.') }
   }
   const groups = new Map<string, { title: string; sections: Map<Workload, Item[]> }>()

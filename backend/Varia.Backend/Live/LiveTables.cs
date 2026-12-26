@@ -13,6 +13,9 @@ internal readonly record struct LiveCell(object? Value, string? Text, bool Trunc
 {
     public static readonly LiveCell Null = new(null, null);
 
+    /// <summary>A value that does not apply: sorts as NULL, but the grid shows an empty cell instead of the word.</summary>
+    public static readonly LiveCell Blank = new(null, "");
+
     public bool IsNull => Text is null;
 
     public static LiveCell Of(long value)

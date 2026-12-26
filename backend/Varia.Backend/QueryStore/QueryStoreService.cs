@@ -131,7 +131,7 @@ internal sealed class QueryStoreService : IDisposable
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && source.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (entry.Forgotten) throw new RequestException("CANCELLED", "The Query Store request was cancelled.");
+            if (entry.Forgotten) throw new RequestException("CANCELLED", "The Query Store request was canceled.");
             return Failed(args, watch, "TIMEOUT", "Reading Query Store timed out after " + (int)ReadBudget.TotalSeconds + " seconds.", true);
         }
         catch (SqlException) when (token.IsCancellationRequested)

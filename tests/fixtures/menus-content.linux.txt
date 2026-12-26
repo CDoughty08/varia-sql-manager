@@ -99,13 +99,13 @@ View
   SQL &Workbench [x]  ++++
   SSIS St&udio [ ]  ++++
   ---
-  &Save Layout…  ++++
-  &Load Layout…  ++++
-  &Reset Layout  ++++
+  &Save Window Layout…  ++++
+  &Load Window Layout…  ++++
+  &Reset Window Layout  ++++
   ---
   Activity &Monitor  +++-
   I&ntegration Services Operations  -+++
-  View Recent Deadloc&ks…  +++-
+  View Recent Deadloc&ks…  -++-
   Jo&b Activity Monitor  -+++
   Flee&t Job Activity Monitor  ----
   ---

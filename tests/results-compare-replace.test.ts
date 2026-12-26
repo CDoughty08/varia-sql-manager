@@ -151,7 +151,7 @@ describe('a comparison changed in place', () => {
     compare.cancelChange('t1', key)
     await expect(cancelled).resolves.toBeUndefined()
     expect(slot().entry.descriptor.resultId).toBe(now)
-    expect(compare.getSnapshot().notices.get(key)).toBe('The change was cancelled.')
+    expect(compare.getSnapshot().notices.get(key)).toBe('The change was canceled.')
     expect(compare.getSnapshot().running.t1).toBeUndefined()
     // The same sentence said again is a new announcement, so the live region reads it again.
     const at = compare.getSnapshot().announcements.get(key)!.at
@@ -159,7 +159,7 @@ describe('a comparison changed in place', () => {
     const again = compare.replace('t1', key, { layout: 'unified' })
     compare.cancelChange('t1', key)
     await again
-    expect(compare.getSnapshot().announcements.get(key)).toEqual({ text: 'The change was cancelled.', at: at + 1 })
+    expect(compare.getSnapshot().announcements.get(key)).toEqual({ text: 'The change was canceled.', at: at + 1 })
   })
 
   it('cancels a change when an input closes, and refuses every change while one is closed (D10)', async () => {
@@ -175,7 +175,7 @@ describe('a comparison changed in place', () => {
     results.removeEntry('t1', keys[0])
     expect(asked?.signal?.aborted).toBe(true)
     await expect(change).resolves.toBeUndefined()
-    expect(compare.getSnapshot().notices.get(key)).toBe('Result 1 was closed, so the change was cancelled.')
+    expect(compare.getSnapshot().notices.get(key)).toBe('Result 1 was closed, so the change was canceled.')
     // The comparison stays readable; each control that runs it again is refused with the reason.
     expect(slot().key).toBe(key)
     expect(compare.closedReason('t1', key)).toBe('Result 1 is closed')
@@ -302,7 +302,7 @@ describe('a comparison changed in place', () => {
     compare.cancel('t1', keys[0], keys[1])
     await settle()
     expect(compare.isReplacing('t1', key)).toBe(false)
-    expect(compare.getSnapshot().notices.get(key)).toBe('The change was cancelled.')
+    expect(compare.getSnapshot().notices.get(key)).toBe('The change was canceled.')
     expect(compare.isRunning('t1', keys[0], keys[1])).toBe(false)
     expect(tab().comparisons).toHaveLength(1)
   })

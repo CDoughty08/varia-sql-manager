@@ -12,8 +12,10 @@ import type { ExternalStore } from '../core/types'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import type { DocumentService } from '../services/documents'
+import type { TargetService } from '../services/targets'
 import type { WorkspaceService } from '../services/workspace'
 import { stampOf, type AgentJobStatusService } from './AgentJobStatusService'
+import type { FleetJobActivityService } from './FleetJobActivityService'
 import type { JobActivityService } from './JobActivityService'
 
 type Connections = ExternalStore<readonly LiveConnection[]>
@@ -24,6 +26,8 @@ export function freshStartEvidence(tick: LiveTick, sample: LiveTick['samples'][n
 }
 
 type Result = ApiResult<ActionExecuteResult>
+/** `announced`: a notification named the job, its server and its outcome, so the caller says nothing more. */
+export type SingleStart = Result & { readonly announced?: true }
 interface Job {
   readonly connectionId: string
   readonly id: string
@@ -118,6 +122,16 @@ export function createAgentJobStarts(options: Omit<Options, 'view'>, documents: 
   return new AgentJobStarts({
     ...options,
     view: (connectionId, job) => activity().viewRunActivity(connectionId, job.id, job.name) === documents.active?.id
+  })
+}
+
+/** What Agent keeps by target outside its documents follows a target merged into another: unanswered starts and Fleet's
+ *  chosen servers. The workbench creates Fleet after the starts, so it is read when a merge happens. */
+export function followMergedTargets(targets: Pick<TargetService, 'onCoalesced'>, starts: Pick<AgentJobStarts, 'coalesceTarget'>,
+  fleet: () => Pick<FleetJobActivityService, 'coalesceScope'>): () => void {
+  return targets.onCoalesced((from, to) => {
+    starts.coalesceTarget(from, to)
+    fleet().coalesceScope(from, to)
   })
 }
 
@@ -426,7 +440,7 @@ export class AgentJobStarts extends SnapshotStore<number> {
   }
 
   /** A single request uses the exact step and job ID the caller reviewed. Acknowledgment never replays it. */
-  async start(request: StartJobRequest, lastRun?: string): Promise<Result> {
+  async start(request: StartJobRequest, lastRun?: string): Promise<SingleStart> {
     const id = request.agentIdentity?.jobId, name = request.target.name
     if (!id || !name) return { ok: false, error: 'Refresh the job before starting it.' }
     const connection = this.options.connections.getSnapshot().find(item => item.id === request.connectionId)
@@ -436,12 +450,13 @@ export class AgentJobStarts extends SnapshotStore<number> {
     const { result, outcome } = await this.dispatch(reservation, request.requestId, request)
     const message = outcome.state === 'skipped' ? `Start not sent. ${outcome.message}` : outcome.message
     const stale = 'binding' in reservation && outcome.state === 'unconfirmed' && !this.receipts.has(reservation)
-    if (outcome.activity && !stale) this.options.notifications.notify({
+    const announced = !!outcome.activity && !stale
+    if (announced) this.options.notifications.notify({
       severity: outcome.state === 'done' ? 'info' : 'warning', autoHide: outcome.state === 'done',
-      message: `${name}${server ? ` on ${server}` : ''} — ${message}`, actions: [outcome.activity],
+      message: `${name}${server ? ` on ${server}` : ''} — ${message}`, actions: [outcome.activity!],
       key: outcome.state === 'skipped' && target ? `agent-start-blocked:${jobKey(target, id)}` : `agent-start:${request.requestId}`
     })
-    return outcome.state === 'skipped' ? { ok: false, error: message } : result
+    return { ...outcome.state === 'skipped' ? { ok: false as const, error: message } : result, ...announced ? { announced } : {} }
   }
 
   batch(jobs: readonly Job[]): StartBatch {

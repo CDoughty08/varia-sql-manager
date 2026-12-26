@@ -1,9 +1,9 @@
-// Job Activity Monitor's Change owner, Attach schedule and Change category forms (AG-3b, docs/sql-server-agent.md): below the bulk bar, for the jobs
+// Job Activity Monitor's Change owner, Attach schedule and Change category forms (AG-3b, docs/sql-server-agent.md): under the list, for the jobs
 // selected when the form opened. Change owner takes a login (the logins New Job's describe lists, for a sysadmin); Attach schedule picks
 // a shared schedule as the job document's Schedules section does (search by name or by when, then its sentence, owner, next runs and
 // jobs); Change category picks a job category and lists every job with its current and new category before anything is sent. Change or Attach closes the form and sends one request per job, each with its own result line. JobActivityService keeps every
 // state; this only draws it.
-import { memo, useId, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { agentBulkText } from '../../../shared/agent/bulk'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { agentBulkTitles } from '../../../shared/agent/jobs'
@@ -14,6 +14,7 @@ import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import InlineError from '../kit/InlineError'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
+import SearchField from '../kit/SearchField'
 import { pickRows } from './JobSchedules'
 import type { BulkForm, CategoryForm, JobActivityService } from './JobActivityService'
 
@@ -35,13 +36,16 @@ interface FrameProps {
 /** What both forms share: the title and jobs, the read's state, the value's controls, and Change or Attach with Cancel. Escape cancels. */
 function FormFrame({ id, service, form, title, submit, children }: FrameProps) {
   const why = service.formUnavailable(id)
+  const frame = useRef<HTMLElement>(null)
+  // Where the monitor is shorter than its parts it scrolls: the whole form is brought into view, not only the field that takes the focus.
+  useLayoutEffect(() => { frame.current?.scrollIntoView({ block: 'nearest' }) }, [form.key, form.state])
   const keyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()
     service.closeForm(id)
   }
-  return <section className="agent-bulk agent-bulk-form" aria-label={title} data-bulk-form={form.verb} onKeyDown={keyDown}>
+  return <section ref={frame} className="agent-bulk agent-bulk-form" aria-label={title} data-bulk-form={form.verb} onKeyDown={keyDown}>
     <div className="agent-bulk-head">
       <strong>{title}</strong>
       <span title={form.jobs.map(job => job.name).join('\n')}>{jobNames(form.jobs)}</span>
@@ -86,9 +90,9 @@ function ScheduleFields({ id, service, form }: { readonly id: string; readonly s
   return <PropertyField id={searchId} label="Shared schedule" note={note}>
     <div className="agent-schedules agent-bulk-schedules">
       <div className="agent-schedule-list">
-        <input id={searchId} className="property-input" type="search" placeholder="Search shared schedules" aria-label="Search shared schedules" maxLength={agentLimits.nameChars} autoFocus
+        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} autoFocus
           {...fieldAria(searchId, { note })}
-          value={form.search} onChange={event => service.setFormSearch(id, event.target.value)} />
+          value={form.search} onChange={text => service.setFormSearch(id, text)} />
         {matches.length ? <ul aria-label="Shared schedules">
           {matches.slice(0, pickRows).map(item => <li key={item.id}>
             <button type="button" className="agent-schedule-item" aria-current={form.picked === item.id || undefined} onClick={() => service.pickFormSchedule(id, item.id)}>

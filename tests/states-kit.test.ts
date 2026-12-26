@@ -2,9 +2,9 @@ import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { explorerFault } from '../src/renderer/src/explorer/ExplorerErrorBoundary'
-import { Chip, ChipGroup } from '../src/renderer/src/kit/Chip'
+import { Chip, ChipGroup, ChipTag } from '../src/renderer/src/kit/Chip'
 import EmptyState from '../src/renderer/src/kit/EmptyState'
-import { copyStatus, copyText, errorDetailsText, formatAge, formatClock, formatInterval, liveIcon, liveLabel, maxErrorDetails, staleLabel, updatedLabel, type LiveStatus } from '../src/renderer/src/kit/format'
+import { copyStatus, copyText, errorDetailsText, formatAge, formatClock, formatDateClock, formatInterval, liveIcon, liveLabel, maxErrorDetails, staleLabel, updatedLabel, type LiveStatus } from '../src/renderer/src/kit/format'
 import InlineError from '../src/renderer/src/kit/InlineError'
 import { LivePill, StaleBadge } from '../src/renderer/src/kit/LivePill'
 import Skeleton, { maxSkeletonRows } from '../src/renderer/src/kit/Skeleton'
@@ -33,6 +33,7 @@ describe('states kit words', () => {
       .toEqual(['just now', 'just now', '1 s ago', '12 s ago', '59 s ago', '1 min ago', '59 min ago', '1 h ago', '47 h ago', '2 d ago', 'just now'])
     expect(formatClock(at(22, 44, 3))).toBe('22:44:03')
     expect(formatClock(new Date(2026, 0, 2, 7, 5, 9))).toBe('07:05:09')
+    expect([formatDateClock(new Date(2026, 0, 2, 19, 5, 9).getTime()), formatDateClock(Number.NaN)]).toEqual(['2026-01-02 19:05:09', 'time unavailable'])
   })
   it('labels a live view by what it is doing', () => {
     expect(liveLabel({ state: 'live', intervalMs: 2000 })).toBe('Live · every 2 s')
@@ -102,6 +103,11 @@ describe('states kit components', () => {
     expect(markup).toContain('<button type="button">Retry</button><button type="button">Copy details</button><span class="inline-error-status" role="status"></span>')
     // The outer box is not a live region, so the copy outcome is announced once, by its own status.
     expect(markup.startsWith('<div class="inline-error">')).toBe(true)
+    // What the person stopped is no failure: the stop icon in the warning color, never the error's.
+    const stopped = html(createElement(InlineError, { message: 'The action was stopped.', code: 'CANCELLED', role: 'status', tone: 'warning' }))
+    expect(stopped).toContain('data-tone="warning"')
+    expect(stopped).toContain('codicon-stop-circle')
+    expect(stopped).not.toContain('codicon-error')
     const quiet = html(createElement(InlineError, { message: 'Shown again.', role: 'status', copy: false }))
     expect(quiet).toBe('<div class="inline-error"><span class="codicon codicon-error" data-icon="error" aria-hidden="true"></span><div class="inline-error-body"><p class="inline-error-message" role="status">Shown again.</p></div></div>')
     // A note (why nothing here fixes it) is part of the live sentence, so it is read with it and lines up with it.
@@ -137,7 +143,18 @@ describe('states kit components', () => {
     const off = html(createElement(Chip, { label: 'Blocked', count: 1234, icon: 'lock', pressed: false, onToggle: () => {} }))
     expect(off).toBe('<button type="button" class="chip" aria-pressed="false"><span class="codicon codicon-lock" data-icon="lock" aria-hidden="true"></span><span>Blocked</span><span class="chip-count">1,234</span></button>')
     const on = html(createElement(Chip, { label: 'All', pressed: true, onToggle: () => {} }))
-    expect(on).toBe('<button type="button" class="chip" aria-pressed="true"><span class="codicon codicon-check" data-icon="check" aria-hidden="true"></span><span>All</span></button>')
+    expect(on).toBe('<button type="button" class="chip" data-plain="" aria-pressed="true"><span class="codicon codicon-check" data-icon="check" aria-hidden="true"></span><span>All</span></button>')
+    // On, a chip is as wide as off: the check takes its icon's place, or the room a chip without one keeps.
+    const blocked = html(createElement(Chip, { label: 'Blocked', icon: 'lock', pressed: true, onToggle: () => {} }))
+    expect(blocked.match(/data-icon="[^"]+"/g)).toEqual(['data-icon="check"'])
+    expect(html(createElement(Chip, { label: 'All', pressed: false, onToggle: () => {} }))).toContain(' data-plain=""')
+    const css = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
+    expect(css('.chip[data-plain]')['padding-inline']).toBe('calc(var(--chip-pad, 10px) + (var(--varia-glyph-sm) + var(--varia-space-1)) / 2)')
+    // The check's own box and its gap (glyph-sm + space-1) are taken back by its margins.
+    expect(css('.chip[data-plain] > .codicon:first-child')['margin-inline']).toBe('calc(-1px - var(--varia-glyph-sm)) calc(1px - var(--varia-space-1))')
+    // A tag is no toggle: its one icon takes it off.
+    expect(html(createElement(ChipTag, { label: 'Task: Load', title: 'Show every task', onRemove: () => {} })))
+      .toBe('<button type="button" class="chip chip-tag" title="Show every task"><span>Task: Load</span><span class="codicon codicon-close" data-icon="close" aria-hidden="true"></span></button>')
     expect(html(createElement(ChipGroup, { label: 'Filter sessions', children: 'x' }))).toBe('<div class="chip-group" role="group" aria-label="Filter sessions">x</div>')
   })
   it('draw the live state and the data\'s age', () => {
@@ -185,7 +202,8 @@ describe('states kit styles and colors', () => {
   })
   it('hold placeholders back so a quick load never flashes one, without motion of their own', () => {
     expect(motion.delay.ms).toBe(300)
-    expect(valueOf('.skeleton', 'animation')).toBe('varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both')
+    // The output pane's text while a query that showed results runs again waits as long (OutputPane).
+    for (const placeholder of ['.skeleton', '.output-waiting']) expect(valueOf(placeholder, 'animation'), placeholder).toBe('varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both')
     expect(declarationsOf('.skeleton-row::before').some(({ property }) => property.startsWith('animation'))).toBe(false)
   })
   it('pulse only a collecting live dot, and stop it under reduced motion', () => {
@@ -197,6 +215,7 @@ describe('states kit styles and colors', () => {
   })
   it('keep an on chip filled under the pointer, as the keyboard leaves it', () => {
     expect(specificity('button:hover:not(:disabled)')).toEqual([0, 2, 1])
+    expect(specificity('.a:has(> .b) > input:where(:not(.c, [d]))')).toEqual([0, 2, 1])
     expect(specificity('.chip[aria-pressed="true"]:hover:not(:disabled)')).toEqual([0, 4, 0])
     const rest = computed(onChip), hovered = computed([...onChip, ':hover'])
     expect(rest.get('background-color')).toBe('var(--varia-chip-activeBackground)')
@@ -205,6 +224,35 @@ describe('states kit styles and colors', () => {
     expect(hovered.get('transition')).toBe('none')
     // An off chip still takes the shared hover fill.
     expect(computed(['button', '.chip', ':not(:disabled)', ':hover']).get('background-color')).toBe('var(--varia-button-secondaryHoverBackground)')
+  })
+  it('fills a pressed count tile as an on chip, so only the keyboard focus draws a ring', () => {
+    const button = ['button', '.ssis-tile', ':not(:disabled)'], pressed = [...button, '[aria-pressed="true"]'], critical = ['[data-tone]', '[data-tone="critical"]', '[data-failed]']
+    // One ring, the accent, on a plain count and on failures: the tone's second ring gives way, hovered or pressed.
+    expect(computed(['.tile', ...critical], false, [button]).get('box-shadow')).toBe('inset 0 0 0 1px var(--varia-tile-criticalBorder)')
+    for (const tone of [[], critical]) {
+      for (const around of [pressed, [...pressed, ':hover'], [...button, ':hover']]) {
+        const tile = computed(['.tile', ...tone], false, [around]), name = [...around, ...tone].join('')
+        expect(tile.get('border-color'), name).toBe(computed(onChip).get('border-color'))
+        expect(tile.get('box-shadow'), name).toBe('none')
+        expect(tile.get('background-color'), name).toBe(around.includes('[aria-pressed="true"]') ? computed(onChip).get('background-color') : 'var(--varia-tile-background)')
+      }
+    }
+    expect(computed(['button', '.ssis-tile', '[aria-pressed="true"]', ':focus-visible']).get('outline-color')).toBe('2px solid var(--varia-focusBorder)')
+    // Under forced colors too: a fill, and every word and glyph on it in the system's own colour, whatever the count's tone.
+    for (const around of [pressed, [...pressed, ':hover']]) {
+      for (const tone of [[], critical, ['[data-tone]', '[data-tone="warning"]']]) {
+        const tile = ['.tile', ...tone], style = computed(tile, true, [around]), name = [...around, ...tone].join('')
+        expect(['forced-color-adjust', 'background-color', 'color', 'border-color', 'outline-color'].map(property => style.get(property)), name).toEqual(['none', 'Highlight', 'HighlightText', 'Highlight', undefined])
+        expect(style.get('box-shadow'), name).toBe('none')
+        for (const part of [['.tile-caption'], ['p', '.tile-value'], ['.tile-context']]) expect(computed(part, true, [around, tile]).get('color'), `${part.join('')} ${name}`).toBe('inherit')
+        expect(computed(['.codicon'], true, [around, tile, ['.tile-caption']]).get('color'), `glyph ${name}`).toBe('inherit')
+      }
+    }
+    // The button around that fill draws the focus ring, inside its edge, so the ring takes the text's colour to show on it.
+    for (const state of [[':focus-visible'], [':hover', ':focus-visible']]) {
+      const ring = computed([...pressed, ...state], true)
+      expect([ring.get('outline-color'), ring.get('outline-offset')], state.join('')).toEqual(['HighlightText', '-3px'])
+    }
   })
   it('keep the kit legible under forced colors', () => {
     expect(valueOf('.status-pill, .stale-badge[data-stale], .tile', 'border', forced)).toBe('1px solid CanvasText')
@@ -218,9 +266,9 @@ describe('states kit styles and colors', () => {
       expect(style.get('color'), name).toBe('HighlightText')
       for (const property of ['background-color', 'color', 'border-color', 'outline-color', 'box-shadow']) expect(style.get(property) ?? '', `${property} ${name}`).not.toContain('var(--varia-')
     }
-    expect(computed([...onChip, ':focus-visible'], true).get('outline-color')).toBe('CanvasText')
+    expect(computed([...onChip, ':focus-visible'], true).get('outline-color')).toBe('HighlightText')
     // The live dot opts out too, and its pulse ring is the theme's green, so the dot holds still.
-    expect(valueOf('.live-dot, .skeleton-row::before', 'forced-color-adjust', forced)).toBe('none')
+    expect(valueOf('.live-dot, .skeleton-row::before, .inspector-kpi-wait::before', 'forced-color-adjust', forced)).toBe('none')
     expect(rules.find(rule => rule.at[0] === '@keyframes varia-pulse')?.declarations.some(({ value }) => value.includes('var(--varia-'))).toBe(true)
     expect(valueOf('.live-pill[data-state="live"] .live-dot', 'animation', forced)).toBe('none')
   })

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { GenericSavedLayout } from '../../../shared/dock-layout-schema'
 import DialogFooter from '../kit/DialogFooter'
@@ -40,7 +40,8 @@ export default function LayoutManagerDialog<TLayout>({
   onReset,
   onClose
 }: LayoutManagerDialogProps<TLayout>) {
-  const [name, setName] = useState(() => initialMode === 'save' ? '' : saved[0]?.name ?? '')
+  const loading = initialMode === 'load'
+  const [name, setName] = useState('')
   const [selected, setSelected] = useState(() => saved[0]?.id ?? '')
   const [busy, setBusy] = useState(false)
   const [dialogError, setDialogError] = useState('')
@@ -51,11 +52,28 @@ export default function LayoutManagerDialog<TLayout>({
     if (selected && !saved.some(item => item.id === selected)) setSelected('')
   }, [saved, selected])
 
+  // Deleting a layout leaves nothing chosen, which disables the button that has the focus, and the list too once it is empty.
+  useLayoutEffect(() => {
+    if (!dialog.current?.ownerDocument.activeElement?.matches('.layout-dialog :disabled')) return
+    dialog.current.querySelector<HTMLElement>(saved.length ? '#saved-layout' : '#layout-name')?.focus()
+  }, [selected, saved.length])
+
+  // The buttons are aria-disabled, not disabled, while an action runs: the one that started it keeps the focus.
   async function runAction(work: () => Promise<void>) {
     if (busy) return
     setBusy(true); setDialogError(''); setNotice('')
     try { await work() } catch (error) { setDialogError(errorMessage(error)) } finally { setBusy(false) }
   }
+
+  const submit = (work: () => Promise<void>) => (event: FormEvent) => { event.preventDefault(); void runAction(work) }
+  const save = async () => {
+    const id = await onSave(name.trim())
+    setSelected(id)
+    setNotice('Layout saved.')
+  }
+  const load = async () => { if (await onLoad(selected)) setNotice('Layout loaded.') }
+  const replaces = saved.some(item => item.name.toLowerCase() === name.trim().toLowerCase())
+  const primary = { className: 'ui-button primary' }, secondary = { className: 'ui-button', 'data-control-variant': 'secondary' }
 
   return createPortal(<div className="modal-backdrop">
     <section ref={dialog} className="connection-modal layout-dialog" role="dialog" aria-modal="true" aria-labelledby="layout-title" tabIndex={-1} onKeyDown={event => {
@@ -64,50 +82,48 @@ export default function LayoutManagerDialog<TLayout>({
     }}>
       <DialogHeading id="layout-title" title={title} closeLabel="Close layout manager" disabled={busy} onClose={onClose} />
       <div className="connection-scroll">
-        <p className="field-note">Drag panel headers to dock or tab them together. Splitters resize by dragging their edges. {readOnly ? 'Workspace layouts cannot be saved this session. Restart Varia to retry.' : 'Your current layout is remembered automatically.'}</p>
+        <p className="field-note">Use a panel’s … menu to dock it, or turn on Window › Panel Tabs to drag it. Drag the edges between panels to resize them. {readOnly ? 'Workspace layouts cannot be saved this session. Restart Varia to retry.' : 'Your current layout is remembered automatically.'}</p>
         <label htmlFor="layout-name">Layout name</label>
-        <div className="layout-row">
-          <input className="ui-field" id="layout-name" autoFocus maxLength={64} value={name} placeholder={placeholder} disabled={busy} onChange={event => setName(event.target.value)} />
-          <button className="ui-button primary" disabled={busy || readOnly || !name.trim()} onClick={() => void runAction(async () => {
-            const id = await onSave(name.trim())
-            setSelected(id)
-            setNotice('Layout saved.')
-          })}>Save layout</button>
-        </div>
-        {saved.some(item => item.name.toLowerCase() === name.trim().toLowerCase()) && <p className="field-note">Saving replaces the layout with this name.</p>}
+        <form className="layout-row" onSubmit={submit(save)}>
+          <input className="ui-field" id="layout-name" autoFocus={!loading} maxLength={64} value={name} placeholder={placeholder} readOnly={busy} aria-describedby="layout-replaces" onChange={event => setName(event.target.value)} />
+          <button type="submit" {...loading ? secondary : primary} aria-disabled={busy || undefined} disabled={readOnly || !name.trim()}>Save layout</button>
+        </form>
+        <p className="field-note layout-line" id="layout-replaces">{replaces && 'Saving replaces the layout with this name.'}</p>
         <label htmlFor="saved-layout">Saved layouts</label>
-        <div className="layout-row">
-          <select className="ui-field" id="saved-layout" value={selected} disabled={busy || !saved.length} onChange={event => {
+        <form className="layout-row" onSubmit={submit(load)}>
+          <select className="ui-field" id="saved-layout" autoFocus={loading} value={selected} disabled={!saved.length} onKeyDown={event => {
+            // Enter in a list would open it, not submit its form.
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); if (selected) event.currentTarget.form?.requestSubmit() }
+          }} onChange={event => {
             setSelected(event.target.value)
-            setName(saved.find(item => item.id === event.target.value)?.name ?? '')
+            if (!loading) setName(saved.find(item => item.id === event.target.value)?.name ?? '')
           }}>
             <option value="">Choose a layout</option>
             {saved.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
-          <button className="ui-button" data-control-variant="secondary" disabled={busy || !selected} onClick={() => void runAction(async () => {
-            if (await onLoad(selected)) setNotice('Layout loaded.')
-          })}>Load layout</button>
-          <button className="ui-button" data-control-variant="secondary" disabled={busy || readOnly || !selected} onClick={() => void runAction(async () => {
+          <button type="submit" {...loading ? primary : secondary} aria-disabled={busy || undefined} disabled={!selected}>Load layout</button>
+          <button type="button" className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} disabled={readOnly || !selected} onClick={() => void runAction(async () => {
             await onDelete(selected)
             setSelected('')
             setNotice('Saved layout deleted.')
           })}>Delete</button>
-        </div>
+        </form>
         <div className="layout-file-actions">
-          <button className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void runAction(async () => {
+          <button className="ui-button" data-control-variant="secondary" autoFocus={loading && !saved.length} aria-disabled={busy || undefined} onClick={() => void runAction(async () => {
             if (await onImport()) setNotice('Layout imported. Give it a name to keep a saved copy.')
           })}>Import layout…</button>
-          <button className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void runAction(async () => {
+          <button className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} onClick={() => void runAction(async () => {
             if (await onExport()) setNotice('Current layout exported.')
           })}>Export current layout…</button>
-          <button className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void runAction(async () => {
+          <button className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} onClick={() => void runAction(async () => {
             if (await onReset()) setNotice('Default layout restored.')
           })}>Reset default layout</button>
         </div>
-        {dialogError && <p className="connect-error" role="alert">{dialogError}</p>}
-        {notice && <p className="layout-notice" role="status">{notice}</p>}
       </div>
-      <DialogFooter trailing={<button className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>Done</button>} />
+      <DialogFooter status={<span className="layout-outcome">
+        {dialogError && <span className="layout-error" role="alert">{dialogError}</span>}
+        {notice && <span className="layout-notice" role="status">{notice}</span>}
+      </span>} trailing={<button className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) onClose() }}>Done</button>} />
     </section>
   </div>, document.body)
 }

@@ -19,6 +19,8 @@ export interface TabRenameHost extends ExternalStore<{ readonly id: string }> {
   start(id: string): void
 }
 
+export type TabDialect = 'tsql' | 'bigquery' | 'cross'
+
 /** Generic metadata for one document tab shown in `TabShelves` and `GenericDocumentTab`. */
 export interface TabDocumentItem {
   readonly id: string
@@ -27,6 +29,8 @@ export interface TabDocumentItem {
   readonly pinned?: boolean
   readonly icon: IconId
   readonly iconLabel: string
+  /** A query's language, which tints its icon. */
+  readonly dialect?: TabDialect
   readonly accentColor?: string
   readonly subtitle?: string
   readonly tooltip: string
@@ -44,6 +48,16 @@ export interface TabDocumentItem {
   readonly pinDisabled?: boolean
   readonly closeTitle?: string
   readonly readOnly?: boolean
+}
+
+/** What a tab shows of its connection and its run, for a list row that stands for the tab. */
+export interface TabMarks {
+  readonly environment?: string
+  /** What the environment labels, where that is not the document's own server ("2 Production"). */
+  readonly environmentAbout?: string
+  /** The run's state in words; `waiting` when it waits for an answer. */
+  readonly run?: string
+  readonly waiting?: boolean
 }
 
 export interface TabDocumentSnapshot {
@@ -148,6 +162,8 @@ export interface TabDocumentAdapter {
   renderTab?(id: string, ctx: TabHeaderContext): ReactNode
   /** Optional metadata slot rendered inside `GenericDocumentTab` below the tab title. */
   renderTabContent?(item: TabDocumentItem, ctx: TabHeaderContext): ReactNode
+  /** A hook with the marks a tab outside its strip keeps in the overflow list, beyond those `TabDocumentItem` has. */
+  readonly useTabMarks?: (id: string) => TabMarks
   renderGroupActions?(group: DockviewGroupPanel, windowId?: string): ReactNode
   renderWatermark(ctx: WatermarkContext): ReactNode
   renderPaneOverlay?(root: HTMLDivElement | null, windowId?: string): ReactNode

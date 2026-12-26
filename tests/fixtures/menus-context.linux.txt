@@ -449,7 +449,7 @@ explorer.context, for a pinned table
 explorer.context, for a Pinned Objects folder
   &Clear Pinned Objects  -+++
 explorer.context, for a Connection Folder
-  &Connect Folder  ++++
+  &Connect Folder  -+++
   &Disconnect Folder  -+++
   ---
   Re&fresh  F5  -+++
@@ -528,7 +528,6 @@ explorer.context, for a SQL Server Agent job
       &New Query Editor Window  -++-
       &File…  -++-
       C&lipboard  -+++
-  &Compare With…  -+++
   ---
   Copy N&ame  -+++
   ---
@@ -552,8 +551,9 @@ explorer.context, for an SSIS Catalog folder
 output.context, for a results grid with selected cells
   &Copy  Ctrl+C  ++++
   Copy with &Headers  Ctrl+Shift+C  ++++
-  Copy Raw  ++++
   Copy &Special >
+    Copy &Raw  ++++
+    ---
     Copy as &Quoted TSV (Excel)  ++++
     &Copy as CSV  ++++
     Copy as &JSON  ++++
@@ -571,8 +571,9 @@ output.context, for a results grid with selected cells
   ---
   S&ort Ascending  ++++
   Sort &Descending  ++++
-  &Then Sort Ascending  ++++
-  Then Sort Descending  ++++
+  &Then Sort >
+    Then Sort &Ascending  ++++
+    Then Sort &Descending  ++++
   Clea&r Sort  ----
   Filt&er >
     Filter Column &Values…  Alt+Down  ----
@@ -599,10 +600,11 @@ output.context, for a results grid with selected cells
     &Clear Highlight  ++++
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ++++
-  Com&pare…  ++++
-  Pin as Baseline…  ++++
-  Pivot Results…  ++++
-  &Update Pivot  ----
+  Com&pare Results…  ++++
+  Pin as &Baseline…  ++++
+  Pivot >
+    &Pivot Results…  ++++
+    &Update Pivot  ----
   Tra&nspose >
     &Transposed [ ]  ++++
     &Selected Rows  ++++
@@ -611,7 +613,7 @@ output.context, for a results grid with selected cells
     &Choose Headers…  ++++
   ---
   F&it Column  ----
-  Columns >
+  Col&umns >
     &Pin / Unpin Column  ++++
     Pin Columns &Up to Here  ++++
     Unpin &All Columns  ----
@@ -620,23 +622,25 @@ output.context, for a results grid with selected cells
     &Show All Columns  ----
     ---
     &Choose Columns…  ++++
+  Vie&w >
+    Show Spaces and Ta&bs [ ]  ++++
+    Show All &White Space [ ]  ++++
+    ---
+    &Cell Preview Panel [ ]  ++++
+    Column Pro&file [ ]  ++++
+    Row Si&ze [x]  ++++
   ---
   Sa&ve Results As…  Ctrl+S  ++++
   E&xport All Results to Excel…  ++++
-  ---
-  Show Spaces and Ta&bs [ ]  ++++
-  Show All &White Space [ ]  ++++
-  Cell Preview [ ]  ++++
-  Column Pro&file [ ]  ++++
-  Show Row Si&ze [x]  ++++
   ---
   Close &Just This Result  +++-
   C&lose Results  +++-
 output.context, for a results grid without
   &Copy  Ctrl+C  ----
   Copy with &Headers  Ctrl+Shift+C  ----
-  Copy Raw  ----
   Copy &Special >
+    Copy &Raw  ----
+    ---
     Copy as &Quoted TSV (Excel)  ----
     &Copy as CSV  ----
     Copy as &JSON  ----
@@ -654,8 +658,9 @@ output.context, for a results grid without
   ---
   S&ort Ascending  ----
   Sort &Descending  ----
-  &Then Sort Ascending  ----
-  Then Sort Descending  ----
+  &Then Sort >
+    Then Sort &Ascending  ----
+    Then Sort &Descending  ----
   Clea&r Sort  ----
   Filt&er >
     Filter Column &Values…  Alt+Down  ----
@@ -682,10 +687,11 @@ output.context, for a results grid without
     &Clear Highlight  ++++
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ----
-  Com&pare…  ++++
-  Pin as Baseline…  ++++
-  Pivot Results…  ++++
-  &Update Pivot  ----
+  Com&pare Results…  ++++
+  Pin as &Baseline…  ++++
+  Pivot >
+    &Pivot Results…  ++++
+    &Update Pivot  ----
   Tra&nspose >
     &Transposed [ ]  ++++
     &Selected Rows  ----
@@ -694,7 +700,7 @@ output.context, for a results grid without
     &Choose Headers…  ++++
   ---
   F&it Column  ----
-  Columns >
+  Col&umns >
     &Pin / Unpin Column  ----
     Pin Columns &Up to Here  ----
     Unpin &All Columns  ----
@@ -703,18 +709,92 @@ output.context, for a results grid without
     &Show All Columns  ----
     ---
     &Choose Columns…  ++++
+  Vie&w >
+    Show Spaces and Ta&bs [ ]  ++++
+    Show All &White Space [ ]  ++++
+    ---
+    &Cell Preview Panel [ ]  ++++
+    Column Pro&file [ ]  ++++
+    Row Si&ze [x]  ++++
   ---
   Sa&ve Results As…  Ctrl+S  ++++
   E&xport All Results to Excel…  ++++
   ---
-  Show Spaces and Ta&bs [ ]  ++++
-  Show All &White Space [ ]  ++++
-  Cell Preview [ ]  ++++
-  Column Pro&file [ ]  ++++
-  Show Row Si&ze [x]  ++++
-  ---
   Close &Just This Result  +++-
   C&lose Results  +++-
+output.context, for a results grid's column header
+  &Copy  Ctrl+C  ++++
+  Copy with &Headers  Ctrl+Shift+C  ++++
+  Copy &Special >
+    Copy &Raw  ++++
+    ---
+    Copy as &Quoted TSV (Excel)  ++++
+    &Copy as CSV  ++++
+    Copy as &JSON  ++++
+    ---
+    Copy as SQL &IN  ++++
+    Copy as SQL IN (&Distinct)  ++++
+    Copy as I&NSERT INTO  ++++
+    ---
+    Copy as &Markdown Table  ++++
+  Cop&y Column Name  ++++
+  ---
+  Select &All  Ctrl+A  ++++
+  ---
+  S&ort Ascending  ++++
+  Sort &Descending  ++++
+  &Then Sort >
+    Then Sort &Ascending  ++++
+    Then Sort &Descending  ++++
+  Clea&r Sort  ----
+  Filt&er >
+    Filter Column &Values…  Alt+Down  ----
+    ---
+    Filter for &Selected Values  ++++
+    &Exclude Selected Values  ++++
+    Filter &Between Lowest and Highest Selected  ----
+    ---
+    Exclude &NULLs  ++++
+    ---
+    Filter for &Duplicates in Selected Columns  ++++
+    Filter for Duplicate &Rows  ++++
+    ---
+    &Keep Selected Rows  ++++
+    ---
+    &Clear Filters  Ctrl+Shift+L  ----
+  Hi&ghlight >
+    &Yellow  ++++
+    &Green  ++++
+    &Blue  ++++
+    &Purple  ++++
+    &Red  ++++
+    ---
+    &Clear Highlight  ++++
+    Clear &All Highlights  ----
+  Co&mpare with Previous Result  ++++
+  Tra&nspose >
+    &Transposed [ ]  ++++
+    &Selected Rows  ++++
+    ---
+    Using Column as &Headers  ++++
+    &Choose Headers…  ++++
+  ---
+  F&it Column  ----
+  Col&umns >
+    &Pin / Unpin Column  ++++
+    Pin Columns &Up to Here  ++++
+    Unpin &All Columns  ----
+    ---
+    &Hide Column  ++++
+    &Show All Columns  ----
+    ---
+    &Choose Columns…  ++++
+  Vie&w >
+    Column Pro&file [ ]  ++++
+  ---
+  Sa&ve Results As…  Ctrl+S  ++++
+  ---
+  Close &Just This Result  +++-
 output.context, for Messages with selected text
   &Copy  Ctrl+C  ++++
   ---

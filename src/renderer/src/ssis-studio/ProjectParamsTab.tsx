@@ -7,6 +7,9 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import ReservedLabel from '../kit/ReservedLabel'
+import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
+import SearchField from '../kit/SearchField'
 import {
   ProjectParamsSessionStore,
   type EditableParamRow
@@ -176,6 +179,11 @@ export default function ProjectParamsTab({
     filter,
     envPreset
   } = session
+  const envPresets = [
+    ...(ssisdbEnvName && ssisdbOverrides ? [{ value: 'custom', label: `SSISDB Ref: ${ssisdbEnvName}` }] : []),
+    { value: 'none', label: 'Design Defaults (Local)' },
+    { value: 'simulated', label: 'Preview Env Bindings (Simulated)' }
+  ]
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
@@ -246,21 +254,22 @@ export default function ProjectParamsTab({
 
   return <section className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Project Parameters toolbar">
-      <button type="button" className="ui-button primary" disabled={loading || saving || !!snapshot?.locked} onClick={addRow}>
+      <button type="button" className="ui-button primary" disabled={loading || saving || !!snapshot?.locked} title="Add Parameter" onClick={addRow}>
         <Icon name="add" />
-        <span>Add Parameter</span>
+        <span className="ssis-params-add-label">Add Parameter</span>
       </button>
       <button
         type="button"
         className={`ui-button${dirty ? ' primary' : ''}`}
         data-control-variant={dirty ? undefined : 'secondary'}
         disabled={loading || saving || !dirty || !!snapshot?.locked}
+        title={dirty ? 'Save Project.params' : 'Project.params is saved'}
         onClick={() => { void handleSave() }}
       >
         <Icon name="save" />
-        <span>{saving ? 'Saving…' : dirty ? 'Save Changes' : 'Saved'}</span>
+        <ReservedLabel text={saving ? 'Saving…' : dirty ? 'Save Changes' : 'Saved'} options={['Saving…', 'Save Changes', 'Saved']} />
       </button>
-      <button type="button" className="ui-button icon-button" title="Reload Project.params" aria-label="Reload Project.params" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
+      <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload Project.params" aria-label="Reload Project.params" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
 
@@ -279,7 +288,7 @@ export default function ProjectParamsTab({
         <span>{protectionLevel}</span>
         <Icon name="link-external" />
       </button>
-      <span className={`ssis-pill ${protBadge.tone}`}>{protBadge.label}</span>
+      <span className={`ssis-pill ${protBadge.tone} ssis-protection-kind`}>{protBadge.label}</span>
 
       <div className="ssis-toolbar-grow" />
 
@@ -288,17 +297,17 @@ export default function ProjectParamsTab({
         <select
           className="ui-field ssis-compact-select"
           aria-label="SSISDB Environment Override Preview"
+          title={envPresets.find(preset => preset.value === envPreset)?.label}
           value={envPreset}
           onChange={event => activeStore.setEnvPreset(projectId, event.target.value)}
         >
-          {ssisdbEnvName && ssisdbOverrides && <option value="custom">SSISDB Ref: {ssisdbEnvName}</option>}
-          <option value="none">Design Defaults (Local)</option>
-          <option value="simulated">Preview Env Bindings (Simulated)</option>
+          {envPresets.map(preset => <option key={preset.value} value={preset.value}>{preset.label}</option>)}
         </select>
       </label>
 
       {onOpenEnvMatrix && <button
         type="button"
+        {...overflowItem}
         className="ui-button"
         data-control-variant="secondary"
         onClick={onOpenEnvMatrix}
@@ -307,16 +316,8 @@ export default function ProjectParamsTab({
         <span>Env Matrix</span>
       </button>}
 
-      <div className="ssis-search-box ssis-toolbar-search">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={filter}
-          aria-label="Filter project parameters"
-          placeholder="Filter parameters…"
-          onChange={event => activeStore.setFilter(projectId, event.target.value)}
-        />
-      </div>
+      <SearchField className="ssis-toolbar-search" label="Filter project parameters" placeholder="Filter parameters…" value={filter} onChange={text => activeStore.setFilter(projectId, text)} />
+      <ToolbarOverflow />
     </div>
 
     {error && <div className="ssis-inline-banner is-error" role="alert">

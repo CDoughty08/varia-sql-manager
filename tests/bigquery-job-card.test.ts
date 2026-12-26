@@ -109,11 +109,15 @@ describe('BigQuery job card helpers', () => {
     const job = sampleJob()
     const priced = jobDetailFacts(job, true, 1420)
     expect(priced.find(f => f.label === 'Job ID')?.value).toBe('example-project:US.varia_7f3c91a4b2d84e109c5a2b8e1f4d6a90')
+    expect(priced.find(f => f.label === 'Creation time')?.value).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/)
     expect(priced.find(f => f.label === 'User')?.value).toBe('analyst@example.com')
     expect(priced.find(f => f.label === 'Bytes billed')?.value).toContain('$')
     expect(priced.find(f => f.label === 'Use legacy SQL')?.value).toBe('false (GoogleSQL)')
     expect(priced.find(f => f.label === 'Job priority')?.value).toBe('INTERACTIVE')
     expect(priced.find(f => f.label === 'Session')?.value).toBe('Active tab session')
+    // Monospace is for IDs and table names only.
+    expect(priced.filter(f => f.mono).map(f => f.label)).toEqual(['Job ID', 'Destination table'])
+    expect(priced.find(f => f.label === 'Destination table')).toMatchObject({ lead: 'Temporary table · ', value: expect.stringMatching(/^`.+`$/) })
     const bytesOnly = jobDetailFacts(job, false, 1420)
     expect(bytesOnly.find(f => f.label === 'Bytes billed')?.value).not.toContain('$')
     const noLegacyFlag = jobDetailFacts(sampleJob({ useLegacySql: undefined }), true, 1420)
@@ -241,6 +245,35 @@ describe('BigQueryJobCard in MessagesView', () => {
     expect(details.textContent).toContain('INTERACTIVE')
     expect(details.textContent).toContain('false (GoogleSQL)')
     expect(details.textContent).toContain('varia_client=varia')
+    // Only the ID and the table's name are in the code font; the words before the name are not.
+    const facts = [...details.querySelectorAll('.bq-job-fact')].map(fact => ({ label: fact.querySelector('dt')!.textContent, text: fact.querySelector('dd')!.textContent, mono: fact.querySelector('.bq-job-mono')?.textContent }))
+    expect(facts.filter(fact => fact.mono !== undefined)).toEqual([
+      { label: 'Job ID', text: expect.any(String), mono: facts.find(fact => fact.label === 'Job ID')!.text },
+      { label: 'Destination table', text: `Temporary table · ${destinationSqlRef(job.destination!)}`, mono: destinationSqlRef(job.destination!) }
+    ])
+  })
+
+  it.each([
+    { pane: 'a tall pane, below the header that stays over them', height: 200, scrolls: false, detailsTop: 70 },
+    { pane: 'a pane its wrapped header would fill, at the top as the header scrolls away', height: 70, scrolls: true, detailsTop: 0 }
+  ])('opens Job details in $pane, scrolling only the jobs', ({ height, scrolls, detailsTop }) => {
+    const { host } = setup(sampleJob())
+    const body = host.querySelector<HTMLElement>('.messages')!, head = body.querySelector<HTMLElement>('.bq-job-card-head')!
+    const box = (element: Element, top: () => number, size: number) => { element.getBoundingClientRect = () => new DOMRect(0, top(), 500, size) }
+    // The dock's body starts 600 px down and is scrolled to its end; the card's header is 71 px tall, the details 300.
+    Object.defineProperty(head, 'offsetHeight', { configurable: true, value: 71 })
+    Object.defineProperty(body, 'clientHeight', { configurable: true, value: height })
+    box(body, () => 600, height)
+    box(host.querySelector('.bq-job-card')!, () => 608 - body.scrollTop, 400)
+    const into = vi.spyOn(Element.prototype, 'scrollIntoView'), rect = Element.prototype.getBoundingClientRect
+    cleanups.add(() => { into.mockRestore(); Element.prototype.getBoundingClientRect = rect })
+    Element.prototype.getBoundingClientRect = function () { return this.classList.contains('bq-job-details') ? new DOMRect(0, 780 - body.scrollTop, 500, 300) : rect.call(this) }
+    const toggle = () => act(() => { [...head.querySelectorAll('button')].find(button => /Job details|Hide job info/.test(button.textContent!))!.click() })
+    toggle()
+    expect([head.hasAttribute('data-scrolls'), body.querySelector('.bq-job-details')!.getBoundingClientRect().top - 600, into.mock.calls.length]).toEqual([scrolls, detailsTop, 0])
+    // Closed again, the header is whole.
+    toggle()
+    expect([body.querySelector('.bq-job-details'), body.scrollTop]).toEqual([null, 8])
   })
 
   it('inserts into the secondary GoogleSQL model in Cross-Engine Split mode without mutating the primary T-SQL model', () => {
@@ -604,7 +637,7 @@ describe('BigQueryJobCard in MessagesView', () => {
       ['timedOut', 'Job timed out'],
       ['commitInDoubt', 'Commit in doubt'],
       ['lost', 'Backend stopped'],
-      ['cancelled', 'Job cancelled'],
+      ['cancelled', 'Job canceled'],
       ['rolledBack', 'Rolled back'],
       ['completedWithErrors', 'Completed with errors'],
       ['detached', 'Left running'],
@@ -625,6 +658,7 @@ describe('BigQueryJobCard in MessagesView', () => {
         }))
       })
       expect(host.querySelector('.bq-job-card-identity .bq-job-pill')?.textContent, status).toContain(expectedLabel)
+      expect(host.querySelector('.bq-job-card-identity .bq-job-meta')?.textContent, status).toMatch(/^\S.* processed · Slot: /)
     }
 
     // Closing a failed tab in MessagesView must preserve 'Job failed' via closedFrom.
@@ -680,6 +714,7 @@ describe('BigQueryJobCard in MessagesView', () => {
     const scriptObjects = vi.fn()
     const billedGate = vi.fn()
     const service = new BigQueryPropertiesService({
+      targetIdOf: () => undefined,
       api: { bigQueryProperties, scriptObjects },
       billedGate,
       documents: f.documents

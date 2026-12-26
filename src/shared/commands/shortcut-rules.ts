@@ -1,7 +1,7 @@
 import { commandDescriptor, type CommandId, type RoleName } from './catalog'
 import { compileWhen } from './when'
 import { parseKeySpec, specForPlatform, splitChord, type Platform, type ResolvedRule } from './keybindings'
-import { scopeWhen, shortcutScope, type ScopeId } from './scopes'
+import { scopeOfWhen, scopeWhen, shortcutScope, type ScopeId, type ShortcutScope } from './scopes'
 
 /**
  * Which shortcuts a user may change, and how a user shortcut becomes a rule. Editability is derived from the catalogue:
@@ -65,5 +65,8 @@ export function resolveShortcut(candidate: ShortcutCandidate, platform: Platform
   const whenSource = scopeWhen(scope, typesText(chords[0]) && shortcutScope(scope).typing === 'guard')
   return { ...base, native: false, bridge: false, ...(whenSource === undefined ? {} : { when: compileWhen(whenSource), whenSource }) }
 }
+
+/** The scope a rule works in: a bridge chord in the query editor, otherwise the one its `when` belongs to. */
+export const scopeOfRule = (rule: ResolvedRule): ShortcutScope => rule.bridge ? shortcutScope('queryEditor') : scopeOfWhen(rule.whenSource)
 
 export const sameChords = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((chord, index) => chord === b[index])

@@ -75,7 +75,7 @@ describe('integrated document connection associations', () => {
     f.targets.detached(targetId, { id: oldId, generation: 1 })
     f.accept(targetId, nextId)
     f.targets.attachTarget(targetId, nextId)
-    expect(f.documents.get(query.id)).toMatchObject({ connectionId: nextId, database: 'Sales', sessionNotice: 'restarted' })
+    expect(f.documents.get(query.id)).toMatchObject({ connectionId: nextId, database: 'Sales', sessionNotice: 'disconnected' })
     expect(f.documents.get(draft.id)?.connectionId).toBeUndefined()
     f.targets.attachTarget(targetId, nextId, true)
     expect(f.documents.get(draft.id)?.connectionId).toBe(nextId)

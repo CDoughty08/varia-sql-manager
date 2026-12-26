@@ -2,20 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useDomRowCopy } from '../../grid/row-copy'
 import type { AttachServerFacts } from '../../../../shared/actions/schema.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
-import type { IconId } from '../../../../shared/icons.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
-import { stepIcons } from '../../kit/StepList'
 import {
   addAttachDatabase, attachFileType, attachMessages, attachRowStates, browseAttachFile, checkAttachFile, ownerDefault, removeAttachDatabase, removeAttachFile, selectAttachFile, selectAttachRow,
-  setAttachFilePath, setAttachName, setAttachOwner, type AttachDraft, type AttachHost, type AttachRowState
+  setAttachFilePath, setAttachName, setAttachOwner, type AttachDraft, type AttachHost
 } from '../attach-database'
 import type { PageProps } from '../ObjectDialog'
-
-/** A row's Status as StepList draws a step's state; Rolled Back has an icon of its own. */
-const statusIcons: Readonly<Record<Exclude<AttachRowState['status'], ''>, IconId>> = {
-  'In progress': stepIcons.running, Success: stepIcons.done, Error: stepIcons.failed, Stopped: stepIcons.cancelled, 'Rolled Back': 'discard'
-}
+import RunStatus from './RunStatus'
 
 /** A path whose file name stays visible: the folder gives way first, with an ellipsis, so files in one folder stay apart. */
 function PathText({ path }: { readonly path: string }) {
@@ -66,7 +60,7 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
     <div className="object-dialog-caption" id={`${id}-databases`}>Databases to attach:</div>
     <div className="attach-database-table">
       <table onCopy={copyRow} className="object-dialog-grid attach-database-grid" aria-labelledby={`${id}-databases`}>
-        <colgroup><col className="attach-col-path" /><col /><col /><col /><col className="attach-col-status" /><col /></colgroup>
+        <colgroup><col className="attach-col-file" /><col className="attach-col-name" /><col className="attach-col-as" /><col className="attach-col-owner" /><col className="attach-col-status" /><col /></colgroup>
         <thead><tr><th scope="col">MDF File Location</th><th scope="col">Database Name</th><th scope="col">Attach As</th><th scope="col">Owner</th><th scope="col">Status</th><th scope="col">Message</th></tr></thead>
         <tbody>
           {draft.rows.map((row, index) => {
@@ -81,14 +75,12 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
                 {row.owner !== undefined && !owners.includes(row.owner) && <option value={row.owner}>{displayText(row.owner)}</option>}
                 {owners.map(login => <option key={login} value={login}>{displayText(login)}</option>)}
               </select></td>
-              <td className="attach-database-status" data-status={state?.status || undefined}>
-                {state?.status && <><Icon name={statusIcons[state.status]} className={state.status === 'In progress' ? 'step-list-spinner' : undefined} />{state.status}</>}
-              </td>
+              <td><RunStatus status={state?.status} /></td>
               {/* The whole message wraps here: a Rolled Back row's explanation is shown nowhere else. */}
               <td className="object-dialog-cell-message">{state?.message}</td>
             </tr>
           })}
-          {draft.rows.length === 0 && <tr><td colSpan={6} className="attach-database-empty">{draft.adding ? 'Reading the file…' : 'Add a primary data file (.mdf) to attach its database.'}</td></tr>}
+          {draft.rows.length === 0 && <tr><td colSpan={6} className="attach-database-empty">{draft.adding === 'reading' ? attachMessages.reading : 'Add a primary data file (.mdf) to attach its database.'}</td></tr>}
         </tbody>
       </table>
     </div>
@@ -102,7 +94,7 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
       <div className="object-dialog-caption" id={`${id}-files`}>"<bdi>{displayText(selected.name || selected.databaseName)}</bdi>" database details:</div>
       <div className="attach-database-table">
         <table onCopy={copyRow} className="object-dialog-grid attach-database-grid" aria-labelledby={`${id}-files`}>
-          <colgroup><col /><col className="attach-col-type" /><col className="attach-col-path" /><col className="attach-col-status" /></colgroup>
+          <colgroup><col /><col className="attach-col-type" /><col className="attach-col-path" /><col className="attach-col-note" /></colgroup>
           <thead><tr><th scope="col">Original File Name</th><th scope="col">File Type</th><th scope="col">Current File Path</th><th scope="col">Message</th></tr></thead>
           <tbody>{selected.files.map((item, index) => <tr key={`${selected.key}-${index}`} data-selected={index === draft.selectedFile || undefined} onFocusCapture={() => selectAttachFile(host, index)} onMouseDown={() => selectAttachFile(host, index)}>
             <td title={item.original}><PathText path={item.original} /></td>

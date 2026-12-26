@@ -411,7 +411,7 @@ internal static class SsisCreateLiveChecks
                 // Cancelled at the restore step: the RESTORE itself (the database left restoring), or, when the restore ended just as
                 // RestoreStop passed, its switch to read-write, which then never starts.
                 var cancelled = statuses.SequenceEqual(["cancelled " + Titles[1], "skipped " + Titles[2], cleanup]);
-                var midRestore = cancelled && stopped.Error?.Message.Contains("SQL Server cancelled the restore", StringComparison.Ordinal) == true;
+                var midRestore = cancelled && stopped.Error?.Message.Contains("SQL Server canceled the restore", StringComparison.Ordinal) == true;
                 var endedFirst = statuses.SequenceEqual(["done " + Titles[1], "cancelled " + Titles[2], cleanup]);
                 var named = stopped.Error?.Message.Contains("the " + db + " database is online", StringComparison.Ordinal) == true;
                 var left = await State();
@@ -500,7 +500,7 @@ internal static class SsisCreateLiveChecks
             check(ended, "Stop ends the step's statement while the other session still holds its lock");
             var stopped = await running;
             check(stopped is { Error.Code: "CANCELLED" } && Statuses(stopped).SequenceEqual(["done " + Titles[1], "cancelled " + Titles[2], "done " + SsisCatalog.Current.CleanupStep])
-                && stopped.Error.Message.Contains("SQL Server cancelled that statement", StringComparison.Ordinal) && stopped.Error.Message.Contains("Varia removed what Create Catalog had created", StringComparison.Ordinal)
+                && stopped.Error.Message.Contains("SQL Server canceled that statement", StringComparison.Ordinal) && stopped.Error.Message.Contains("Varia removed what Create Catalog had created", StringComparison.Ordinal)
                 && watch.Elapsed < options.StopGrace && await State() is null && service.SsisActions.ActiveJobs == 0,
                 "Stop while a step after the restore waits for a lock has SQL Server cancel it, removes the database (ending the other session's hold) and answers within the grace ("
                 + watch.ElapsedMilliseconds + " ms): " + Dump(stopped));

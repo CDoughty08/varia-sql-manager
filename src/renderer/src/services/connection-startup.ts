@@ -81,11 +81,11 @@ export function bindStartupReconnect({ api, connections, documents, targets, bac
         }
       }
       if (opened.sourceTargetId && opened.sourceTargetId !== opened.targetId) {
-        targets.coalesceTarget(opened.sourceTargetId, opened.targetId, opened.id, pending.explicit)
+        targets.coalesceTarget(opened.sourceTargetId, opened.targetId, opened.id, pending.requested)
         registry.removeFromExplorer(opened.sourceTargetId)
       }
       targets.rememberConnection(opened.id, opened.targetId)
-      targets.attachTarget(opened.targetId, opened.id, pending.explicit)
+      targets.attachTarget(opened.targetId, opened.id, pending.requested)
       opened.association?.complete()
       return { connectionId: opened.id, warning: result.value.historyWarning }
     } catch (error) {

@@ -12,8 +12,8 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, inactiveGridState, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
-  jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
@@ -27,9 +27,9 @@ const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profi
 delete env.ELECTRON_RUN_AS_NODE
 const linux = process.platform === 'linux', eol = process.platform === 'win32' ? '\r\n' : '\n'
 // Renderer tasks in the measured segments, from a trace of the renderer's main thread: none with 50 ms of CPU time on
-// Linux (100 ms elsewhere), and none of 250 ms by the clock; a segment over either runs once more before it fails. A
-// shared machine stretches short tasks by the clock (a 36 ms task had 7 ms of CPU time), which made clock-only limits
-// flaky; the CPU time is what the grid itself spends.
+// Linux (100 ms elsewhere; up to twice that on a slow runner, where a segment says so in plain blocks), and none of 250 ms
+// by the clock; a segment over either runs once more before it fails. A shared machine stretches short tasks by the clock
+// (a 36 ms task had 7 ms of CPU time), which made clock-only limits flaky; the CPU time is what the grid itself spends.
 const cpuLimit = linux ? 50 : 100, clockLimit = 250
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
 if (process.env.VARIA_TEST_SQL_SERVER && liveUser && process.env.VARIA_TEST_SQL_PASSWORD === undefined) throw new Error('VARIA_TEST_SQL_PASSWORD is required when VARIA_TEST_SQL_USER is set.')
@@ -131,7 +131,11 @@ const loadingInView = (name = 'Result 1') => grid(name).evaluate((root, gridPart
   }).length
 }, gridPart)
 let tracer
-/** Traces the renderer from now on; the returned function stops and gives each main-thread task's clock and CPU ms. */
+/**
+ * Traces the renderer from now on; the returned function stops and gives the main thread's `tasks` (clock and CPU ms, and
+ * what each did), the CPU ms its animation frames took after the page's last `console.timeStamp(mark)` (`framesAfter`), and
+ * the CPU ms between each `mark` and the next `mark end` (`spans`).
+ */
 async function startTrace() {
   if (tracer?.page !== page) tracer = { page, cdp: await page.context().newCDPSession(page) }
   const { cdp } = tracer, events = []
@@ -139,7 +143,7 @@ async function startTrace() {
   cdp.on('Tracing.dataCollected', collect)
   const complete = new Promise(done => cdp.once('Tracing.tracingComplete', done))
   // DevTools' timeline category names the main thread's tasks RunTask, with their thread (CPU) time.
-  await cdp.send('Tracing.start', { traceConfig: { includedCategories: ['toplevel', 'disabled-by-default-devtools.timeline'] }, transferMode: 'ReportEvents' })
+  await cdp.send('Tracing.start', { traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline'] }, transferMode: 'ReportEvents' })
   return async () => {
     await cdp.send('Tracing.end')
     await complete
@@ -150,22 +154,46 @@ async function startTrace() {
     const main = threads.map(tasks).sort((a, b) => b.length - a.length)[0] ?? []
     // A segment runs thousands of tasks: none would mean the trace missed the page, not that the page was idle.
     if (main.length === 0) throw new Error('The trace holds no tasks of the renderer\'s main thread.')
-    return main.map(event => ({ clock: event.dur / 1000, cpu: (event.tdur ?? event.dur) / 1000 }))
+    const { pid, tid } = main[0]
+    // What a task did: the longest of the timeline's own events in it ("EventDispatch keydown", "FireAnimationFrame", "MajorGC").
+    const did = task => {
+      const inside = events.filter(event => event.ph === 'X' && event.pid === pid && event.tid === tid && event.name !== 'RunTask' && event.cat?.includes('devtools.timeline') && event.ts >= task.ts && event.ts + event.dur <= task.ts + task.dur)
+      const longest = inside.sort((a, b) => b.dur - a.dur)[0]
+      return longest ? [longest.name, longest.args?.data?.type].filter(Boolean).join(' ') : 'nothing traced'
+    }
+    const inThread = events.filter(event => event.pid === pid && event.tid === tid).sort((a, b) => a.ts - b.ts)
+    const marks = name => inThread.filter(event => event.name === 'TimeStamp' && event.args?.data?.message === name)
+    return {
+      tasks: main.map(event => ({ clock: event.dur / 1000, cpu: (event.tdur ?? event.dur) / 1000, did: () => did(event) })),
+      framesAfter: mark => {
+        const from = marks(mark).at(-1).ts
+        return inThread.filter(event => event.ph === 'X' && event.name === 'FireAnimationFrame' && event.ts >= from).reduce((sum, event) => sum + (event.tdur ?? event.dur) / 1000, 0)
+      },
+      spans: mark => { const ends = marks(`${mark} end`); return marks(mark).map((start, index) => (ends[index].tts - start.tts) / 1000) }
+    }
   }
 }
 /**
  * Runs `segment` with the renderer traced; a segment over a limit runs once more before it fails. `over` names a
- * segment's own timing limit it went over (its frames' p95, say), or returns '': it gets the same second run.
+ * segment's own timing limit it went over (its frames' p95, say) from its trace, or returns '': it gets the same second
+ * run. `blocks` lets a task have that many plain blocks of CPU time on a runner so slow that they take longer than the CPU
+ * limit, up to twice the limit.
  */
-async function measured(name, segment, over = () => '') {
+async function measured(name, segment, over = () => '', blocks = 0) {
   for (let attempt = 1; ; attempt++) {
     const stop = await startTrace()
     await segment()
-    const tasks = await stop(), long = tasks.filter(task => task.clock >= 50 || task.cpu >= 50)
-    const shown = JSON.stringify(long.map(task => `${Math.round(task.clock)}/${Math.round(task.cpu)}`))
+    const trace = await stop(), { tasks } = trace, long = tasks.filter(task => task.clock >= 50 || task.cpu >= 50)
+    const shown = JSON.stringify(long.map(task => `${Math.round(task.clock)}/${Math.round(task.cpu)} ${task.did()}`))
     console.log(`Results ${name}: of ${tasks.length} tasks, those of 50 ms by the clock / of CPU time: ${shown} (attempt ${attempt}).`)
-    const exceeded = long.some(task => task.cpu >= cpuLimit || task.clock >= clockLimit)
-      ? `renderer tasks ${shown} (limits ${cpuLimit} ms of CPU time, ${clockLimit} ms by the clock)` : await over()
+    let cpu = cpuLimit
+    if (blocks && long.some(task => task.cpu >= cpuLimit)) {
+      const plain = await plainBlock()
+      cpu = Math.round(Math.min(2 * cpuLimit, Math.max(cpuLimit, blocks * plain)))
+      console.log(`Results ${name}: a plain block takes ${plain.toFixed(2)} ms of CPU time here, so a task may take ${cpu} ms.`)
+    }
+    const exceeded = long.some(task => task.cpu >= cpu || task.clock >= clockLimit)
+      ? `renderer tasks ${shown} (limits ${cpu} ms of CPU time, ${clockLimit} ms by the clock)` : await over(trace)
     if (!exceeded) return
     if (attempt === 2) throw new Error(`${name}: ${exceeded}`)
     console.log(`Results ${name}: ${exceeded}; running it once more.`)
@@ -173,6 +201,38 @@ async function measured(name, segment, over = () => '') {
 }
 /** `over` for `measured`: the frames' p95 when it is over `limit` ms on Linux, where the limits apply. */
 const framesOver = (frames, limit) => linux && p95(frames) > limit ? `frames p95 ${p95(frames).toFixed(2)} ms (limit ${limit} ms)` : ''
+/**
+ * The median CPU ms this page takes to build and lay out a plain block of 800 cells: fixed work of the kind the grid and the
+ * editor do, which no product code can slow. A limit in ms fails on a slow runner; one in plain blocks holds on all of them.
+ */
+async function plainBlock() {
+  const stop = await startTrace()
+  await page.evaluate(async () => {
+    for (let round = 0; round < 15; round++) {
+      await new Promise(done => setTimeout(done))
+      console.timeStamp('plain block')
+      const block = document.createElement('div')
+      block.style.cssText = 'position: fixed; left: -5000px; top: 0; width: 2000px; height: 800px'
+      for (let row = 0; row < 40; row++) {
+        const line = block.appendChild(document.createElement('div'))
+        line.style.cssText = `position: absolute; top: ${row * 20}px; width: 2000px; height: 20px`
+        for (let column = 0; column < 20; column++) {
+          const item = line.appendChild(document.createElement('div'))
+          item.style.cssText = `position: absolute; left: ${column * 100}px; width: 100px; height: 20px; overflow: hidden`
+          item.textContent = `${round} ${row} ${column}`
+        }
+      }
+      document.body.append(block)
+      block.getBoundingClientRect()
+      console.timeStamp('plain block end')
+      block.remove()
+    }
+  })
+  const median = (await stop()).spans('plain block').sort((a, b) => a - b)[7]
+  // Every comparison with NaN passes.
+  if (!(median > 0)) throw new Error('The trace holds no CPU time for the plain block.')
+  return median
+}
 /** A theme token's color as computed styles report it, for comparison with an element's computed color. */
 const tokenColor = name => page.evaluate(value => {
   const probe = document.createElement('div')
@@ -338,12 +398,17 @@ try {
   // A sticky element inside a pooled row makes every row slot a composited layer, which made scroll bar jumps long tasks.
   const stickyInRows = () => grid().evaluate((root, row) => [...root.querySelectorAll(`${row}, ${row} *`)].filter(item => getComputedStyle(item).position === 'sticky').length, gridPart.row)
   const last = shapes.X1.row(0)[299]
-  for (const cap of [undefined, 50_000]) {
+  // The limits are on the frames' total CPU time, in plain blocks: the slowest of a dozen frames varies twofold from run to
+  // run, and time by the clock grows on a busy runner. On a quiet, a busy, a two-core and a half-speed machine, healthy runs
+  // took 1.8 to 3.9 with native scrolling and 2.1 to 7 with virtual (mostly 4 to 5.7); one forced layout for each row drawn
+  // takes 14 and 20 at the least.
+  for (const [cap, limit] of [[undefined, 6], [50_000, 9]]) {
+    let block = await plainBlock(), plain, drawn
     await page.evaluate(value => window.__variaGrid.setScrollCap(value), cap)
     await measured(`300 columns (${cap ? 'virtual' : 'native'})`, async () => {
       await run('-- varia-fake: sets=X1*5000')
       await cell(0, 0).click()
-      await page.evaluate(() => window.__variaGrid.reset())
+      await page.evaluate(() => { window.__variaGrid.reset(); console.timeStamp('wide grid') })
       await page.keyboard.press('End')
       await expect.poll(async () => (await active()).text).toBe(last)
       expect(await active()).toMatchObject({ row: 0, column: 299 })
@@ -360,16 +425,21 @@ try {
       await expect.poll(loadingInView).toBe(0)
       expect(await rowHeaderAtLeft()).toBe(true)
       expect(await stickyInRows()).toBe(0)
-      // These 12 to 16 frames are too few for a percentile: their p95 is the slowest one, 21 ms on a busy runner. This catches a
-      // frame far slower than that; bench:grid holds the 16 ms limit over 60 jumps (grid.x1.jumpFrameP95Ms).
-    }, async () => framesOver((await stats()).frames, 40))
+    }, async trace => {
+      // A block timed on each side of the segment follows a runner whose speed changes under it.
+      const after = await plainBlock()
+      plain = (block + after) / 2
+      block = after
+      drawn = trace.framesAfter('wide grid') / plain
+      return linux && drawn > limit ? `frames took ${drawn.toFixed(2)} plain blocks of ${plain.toFixed(2)} ms (limit ${limit})` : ''
+    })
     const wide = await stats()
-    console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}.`)
+    console.log(`Results checks: 300 columns (${cap ? 'virtual' : 'native'} scrolling): ${wide.nodes} grid elements, frames p95 ${p95(wide.frames).toFixed(2)} ms of ${wide.frames.length}, all of them ${drawn.toFixed(2)} plain blocks of ${plain.toFixed(2)} ms.`)
     expect(wide.nodes).toBeLessThanOrEqual(4000)
   }
   await page.evaluate(() => window.__variaGrid.setScrollCap())
 
-  // 3b. Column pinning sticky geometry in Chromium: pin two columns via the Columns picker, scroll right, and verify
+  // 3b. Column pinning sticky geometry in Chromium: pin two columns via the column picker, scroll right, and verify
   // pinned headers and pinned row cells stay aligned to the row-header edge; then unpin all and confirm zero pinned DOM.
   await scroller().evaluate(element => { element.scrollTop = 0; element.scrollLeft = 0 })
   const showGroup = resultsToolbar(page).getByRole('group', { name: 'Show', exact: true })
@@ -379,11 +449,11 @@ try {
       await btn.click()
     } else {
       await moreResultsTools(page).click()
-      await resultsToolsMenu(page).getByRole('menuitem', { name: 'Columns…', exact: true }).click()
+      await resultsToolsMenu(page).getByRole('menuitem', { name: 'Choose Columns…', exact: true }).click()
     }
   }
-  await openColumnsPicker('Columns')
-  const colPicker = page.getByRole('dialog', { name: 'Columns', exact: true })
+  await openColumnsPicker('Choose Columns')
+  const colPicker = page.getByRole('dialog', { name: 'Choose Columns', exact: true })
   await expect(colPicker).toBeVisible()
   await colPicker.getByRole('button', { name: 'Pin c000', exact: true }).click()
   await colPicker.getByRole('button', { name: 'Pin c001', exact: true }).click()
@@ -404,7 +474,7 @@ try {
       pinnedCellsInRow1: pinnedCells.length
     }
   }, gridPart)).toEqual({ headAligned: true, rowAligned: true, pinnedCellsInRow1: 2 })
-  await openColumnsPicker(/^Columns \(/)
+  await openColumnsPicker(/^Choose Columns \(/)
   await expect(colPicker).toBeVisible()
   await colPicker.getByRole('button', { name: 'Unpin All', exact: true }).click()
   await page.keyboard.press('Escape')
@@ -528,8 +598,8 @@ try {
   // with no outer scroll bar; a caption names its set and collapses it; splitters keep to each set's floor; headers show
   // SQL types; the Messages strip opens for PRINT and errors; the Execution plan view lists a run's plans.
   await run('-- varia-fake: sets=N1*3,W1*2000 messages=2')
-  await expect(status()).toHaveText(/^Completed · 2,003 rows · \d+\.\d{3} s · \d\d:\d\d:\d\d$/)
-  await expect(status()).toHaveAttribute('title', 'Query executed successfully. · 00:00:00 · 2,003 rows')
+  await expect(status()).toHaveText(/^Completed · 2,003 rows · \d+\.\d{3} s · at \d\d:\d\d:\d\d$/)
+  await expect(status()).toHaveAttribute('title', /^Query executed successfully\. · 2,003 rows · [\d.]+ s · ended at \d\d:\d\d:\d\d$/)
   await expect(status().locator('[data-icon="pass"]')).toHaveCount(1)
   // PRINT-like messages opened the strip under the grids, with its one line.
   await expect(messagesStrip(page)).toHaveText('Messages · 2 · no errors')
@@ -695,7 +765,7 @@ try {
   await planViewer(page).getByRole('searchbox', { name: 'Find plan operators' }).fill('Customers')
   await expect(planViewer(page).getByRole('treeitem')).toHaveCount(1)
   await planViewer(page).getByRole('searchbox', { name: 'Find plan operators' }).fill('')
-  const planZoom = planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })
+  const planZoom = planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })
   await planZoom.click()
   await expect(planZoom).toHaveText('100%')
   const touch = await page.context().newCDPSession(page)
@@ -731,32 +801,32 @@ try {
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' }).click()
-  await planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true }).click()
-  await planViewer(page).getByRole('button', { name: 'Zoom in plan', exact: true }).click()
-  const documentZoom = await planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true }).innerText()
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
-  await page.getByRole('button', { name: 'Graph', exact: true }).click()
+  await planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).click()
+  await planViewer(page).getByRole('button', { name: 'Zoom in', exact: true }).click()
+  const documentZoom = await planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).innerText()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await expect(planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' })).toHaveAttribute('aria-selected', 'true')
-  await expect(planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })).toHaveText(documentZoom)
+  await expect(planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(documentZoom)
   await page.emulateMedia({ forcedColors: 'active' })
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
-  await page.getByRole('button', { name: 'Graph', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' })).toBeVisible()
   await expect(planViewer(page).getByRole('treeitem').filter({ hasText: 'Index Scan' })).toHaveAttribute('aria-selected', 'true')
   await expect(planViewer(page).getByRole('region', { name: 'Query plan canvas', exact: true, includeHidden: true }).locator('canvas')).toHaveCount(0)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
   await page.emulateMedia({ forcedColors: 'none' })
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-  await expect(planViewer(page).getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })).toHaveText(documentZoom)
+  await expect(planViewer(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true })).toHaveText(documentZoom)
   await queryTabs().first().click()
   await queryTabs().filter({ hasText: 'ExecutionPlan1.sqlplan' }).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 2)
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   await textbox().focus(); await page.keyboard.press('Control+End'); await page.keyboard.insertText('\n<!-- edited while XML is shown -->')
-  await page.getByRole('button', { name: 'Graph', exact: true }).click()
+  await page.getByRole('radio', { name: 'Graph', exact: true }).click()
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   await expect.poll(planParseCalls).toBe(parsesBeforePlan + 3)
   await page.keyboard.press('Control+W')
@@ -1111,6 +1181,11 @@ try {
   await expect.poll(() => widthOf(header('name'))).toBeLessThan(initial / 2)
   await header('name').click({ button: 'right' })
   const columnMenu = page.getByRole('menu', { name: 'Query output', exact: true })
+  // A header's menu is about its column: cells and the whole result have theirs in the cells' menu and the toolbar's.
+  const headerItems = await menuItemNames(columnMenu)
+  for (const item of ['Preview Cell', 'Compare Results…', 'Pivot', 'Export All Results to Excel…', 'Close Results']) expect(headerItems).not.toContain(item)
+  await columnMenu.getByRole('menuitem', { name: 'View', exact: true }).click()
+  expect(await menuItemNames(page.getByRole('menu', { name: 'View', exact: true }))).toEqual(['Column Profile'])
   await columnMenu.getByRole('menuitem', { name: 'Copy Column Name', exact: true }).click()
   expect(await clipboard()).toBe('name')
   await page.keyboard.press('Shift+F10')
@@ -1204,7 +1279,7 @@ try {
   await expect(outputProgress(page)).toHaveCount(0)
   await grid().focus()
   await page.keyboard.press('Escape')
-  await expect(notice).toHaveText('Saving was cancelled. The file was not written.')
+  await expect(notice).toHaveText('Saving was canceled. The file was not written.')
   await expect.poll(files).toEqual(['result2.csv', 'totals1.csv', 'w1.csv', 'w1.json', 'w1.txt'])
   // Running the query again releases the result. The save keeps its progress strip, but its outcome belongs to the old run.
   const toast = toasts(page)
@@ -1426,8 +1501,12 @@ try {
   const localMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   const localItems = await menuItemNames(localMenu)
   for (const item of ['Copy', 'Copy with Headers', 'Select All', 'Sort Ascending', 'Sort Descending', 'Clear Sort', 'Fit Column']) expect(localItems).toContain(item)
-  for (const item of ['Filter', 'Pivot Results…', 'Transpose', 'Column Profile', 'Close Results']) expect(localItems).not.toContain(item)
+  for (const item of ['Filter', 'Pivot', 'Transpose', 'Close Results']) expect(localItems).not.toContain(item)
   expect(await menuItemNames(localMenu, { disabled: true })).toContain('Save Results As…')
+  // Its View menu has the white space marks and none of a query result's panels.
+  await localMenu.getByRole('menuitem', { name: 'View', exact: true }).click()
+  await expect.poll(() => menuItemNames(page.getByRole('menu', { name: 'View', exact: true }))).toEqual(['Show Spaces and Tabs', 'Show All White Space'])
+  await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   // A page saves through main's dialog: the same CSV a results grid writes, in the order shown.
   await mountLocal(localTable, { label: 'Local page', preset: 'page', suggestedName: 'Orders-Columns' })
@@ -1656,7 +1735,7 @@ try {
   expect(await editorLanguage()).toBe('xml')
   await expect(queryStatus(page)).toHaveText('Execution plan')
   await expect(kindIcon(activeDocument(page), 'Execution plan')).toHaveAttribute('data-icon', 'execution-plan')
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('SELECT SUM(Amount)')
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
@@ -1684,7 +1763,7 @@ try {
   await planViewer(page).getByRole('combobox', { name: 'Plan XML source' }).selectOption({ label: 'Plan 2 · Batch 2' })
   await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
   await expect(valueTab('ExecutionPlan4.sqlplan')).toHaveAttribute('aria-selected', 'true')
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('<unavailable-plan')
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
@@ -1721,7 +1800,7 @@ try {
   await expect(planStatement.locator('option:checked')).toHaveText(/^5\. Est\. 31% of batch · SELECT SUM/)
   await expect(planStatement.getByRole('option').first()).toHaveText('1. Est. 31% of batch · SELECT · Batch 1, repetition 2')
   await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
-  await page.getByRole('button', { name: 'XML source', exact: true }).click()
+  await page.getByRole('radio', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('dbo.PickedPlan')
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
@@ -1743,7 +1822,26 @@ try {
   expect((await editorText()).startsWith('{\n  "items": [\n    {\n      "id": 1,\n      "name": "Item 1",\n')).toBe(true)
   await page.keyboard.press('Control+W')
   await expect(queryTabs()).toHaveCount(1)
-  // A 2 MB XML value (about 2.9 million characters formatted) fills in a chunk a frame without blocking the window.
+  // Stepping through a value longer than the panel, forward and back, Find shows each match clear of its box.
+  await cell(0, 1).click()
+  await expect(cellPreview(page)).toContainText('</name>')
+  await cellPreview(page).getByRole('button', { name: 'Find in Cell Preview', exact: true }).click()
+  await page.keyboard.insertText('<name>')
+  await expect(cellPreviewFindCount(page)).toHaveText(/^1 of \d+$/)
+  const matches = Number((await cellPreviewFindCount(page).textContent()).split(' of ')[1])
+  expect(matches).toBeGreaterThan(10)
+  for (let match = 2; match <= matches; match++) {
+    await page.keyboard.press('Enter')
+    await expect.poll(() => cellPreviewMatchShown(page)).toBe(`${match} of ${matches}`)
+  }
+  for (let match = matches - 1; match >= 1; match--) {
+    await page.keyboard.press('Shift+Enter')
+    await expect.poll(() => cellPreviewMatchShown(page)).toBe(`${match} of ${matches}`)
+  }
+  await page.keyboard.press('Escape')
+  // A 2 MB XML value (about 2.9 million characters formatted) fills in a chunk a frame without blocking the window. Closing
+  // it draws the query's tab again in one task, whatever the value's size. That task takes 5 to 10 plain blocks, which came to
+  // 75 ms on a slow runner.
   const items = shapes.L1.row(2)[1].split('<item ').length - 1
   let opened = 0
   await measured('opening a 2 MB value', async () => {
@@ -1755,7 +1853,7 @@ try {
     await expect(unsavedMark(activeDocument(page))).toHaveCount(0)
     await page.keyboard.press('Control+W')
     await expect(queryTabs()).toHaveCount(1)
-  })
+  }, undefined, 12)
   await cellPreview(page).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
   await expect(cellPreview(page)).toHaveCount(0)
   expect(await calls('query.session.close')).toBe(sessionCloses)
@@ -1927,7 +2025,7 @@ try {
   await page.keyboard.press('Tab')
   await expect(stopQuery).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(status()).toContainText(/^Cancelled · /)
+  await expect(status()).toContainText(/^Canceled · /)
   await expect(stopQuery).toHaveCount(0)
   await expect(grid()).toBeFocused()
   await run('-- varia-fake: sets=W1*100 truncated=rowLimit hold', { running: true })
@@ -2053,11 +2151,11 @@ try {
   await expect(memoryDetails).toBeHidden()
   await run('-- varia-fake: sets=W1*10 memory=0.96')
   await expect(memory).toHaveAttribute('data-level', 'critical')
-  // Script As's segment, then the query's facts, give way to a long text; the backend status, the editor's segments (Ln/Col,
-  // INS, EOL, encoding) and the indicator keep their size. Every segment keeps one line (step 17 fits a long server name
+  // Script As's segment, then the query's facts, give way to a long text; the editor's segments (Ln/Col, INS, EOL,
+  // encoding) only after all of them; the backend status, the indicator and the bell keep their size. Every segment keeps one line (step 17 fits a long server name
   // into a small window).
   expect(await statusBar(page).locator(`:scope > :not(${part.statusSegment})`).evaluateAll(parts => parts.map(part => getComputedStyle(part).flexShrink + ' ' + getComputedStyle(part).whiteSpace)))
-    .toEqual(['0 nowrap', '1 nowrap', '0 nowrap', '0 nowrap'])
+    .toEqual(['0 nowrap', '100000 nowrap', '1 nowrap', '0 nowrap', '0 nowrap'])
   // Closing the results releases them; the backend reports the fall before it answers, and the Results ring empties. Run
   // while a grid has focus, it moves focus to the Results tab, which stays, rather than dropping it with the grid.
   await cell(0, 0).click()
@@ -2115,7 +2213,7 @@ try {
   await page.keyboard.press('Shift+F10')
   const outputMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   await expect(outputMenu).toBeVisible()
-  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare Results…', 'Pin as Baseline…', 'Pivot', 'Transpose', 'Fit Column', 'Columns', 'View', 'Save Results As…', 'Export All Results to Excel…', 'Close Just This Result', 'Close Results'])
   await page.keyboard.press('Escape')
   await expect(outputMenu).toHaveCount(0)
   // Shift+F10 right after a click opens at the cell just clicked, though the grid paints it as active only on its next
@@ -2161,12 +2259,24 @@ try {
   await run('-- varia-fake: sets=W1*100')
   await settled()
   const show = name => resultsToolbar(page).getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name, exact: true })
-  await expect(show('Profile')).toHaveAttribute('aria-pressed', 'false')
   // The toolbar fits the output pane at the window's size (the runners' 1024 px included): nothing in it is clipped.
   expect(await resultsToolbar(page).evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-  await show('Profile').click()
+  // A window that narrow folds Show into ⋯, so the checks of its buttons, to the end of Pivot, have a wider one.
+  await resize(Math.max(1280, fullSize[0]), Math.max(800, fullSize[1]))
+  await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
+  // The panel takes its width from the grid, which keeps the cell it had in view.
+  await gridCell(anyResultGrid(page), 0, 0).click()
+  for (let column = 1; column < liveColumns.length; column++) await page.keyboard.press('ArrowRight')
+  const lastCell = gridCell(anyResultGrid(page), 0, liveColumns.length - 1)
+  await expect(lastCell).toHaveAttribute('aria-selected', 'true')
+  await show('Column Profile').click()
   await expect(columnProfile(page)).toBeVisible()
-  await expect(show('Profile')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(async () => {
+    const [panel, box] = [await columnProfile(page).boundingBox(), await lastCell.boundingBox()]
+    return !!box && box.x + box.width <= panel.x + 1
+  }).toBe(true)
+  await anyResultGrid(page).press('Control+Home')
   await expect(columnProfile(page)).toContainText('100 rows')
   await expect.poll(() => profileFigures(profileCard(page, 'id'))).toMatchObject({ NULLs: '0', Distinct: '100 · unique', Min: '0', Max: '99' })
   await expect.poll(() => profileFigures(profileCard(page, 'score'))).toMatchObject({ NULLs: '20 (20%)' })
@@ -2252,24 +2362,26 @@ try {
   // The query keeps the width when the panel closes. Double-clicking the sash restores the Options default.
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
-  await show('Profile').click()
+  await show('Column Profile').click()
   await expect(sash).toHaveAttribute('aria-valuenow', '316')
   await sash.dblclick()
   await expect(sash).toHaveAttribute('aria-valuenow', '300')
   await expect(columnProfile(page)).toContainText('100 rows')
   // Back to the grid's first rows for the row-size checks below.
   await scroller().evaluate(element => { element.scrollTop = 0 })
-  await resize(...fullSize)
+  await resize(Math.max(1280, fullSize[0]), Math.max(800, fullSize[1]))
   await columnProfile(page).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
   await expect(columnProfile(page)).toHaveCount(0)
-  await expect(show('Profile')).toHaveAttribute('aria-pressed', 'false')
-  await expect(show('Row size')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Column Profile')).toHaveAttribute('aria-pressed', 'false')
+  // The Close button that had the focus went with the panel: the grid takes it.
+  await expect(grid()).toBeFocused()
+  await expect(show('Row Size')).toHaveAttribute('aria-pressed', 'true')
   await expect(rowNumber(0)).toHaveAttribute('title', /^Row 1: [\d,]+ bytes/)
   expect(Number(await rowNumber(0).evaluate(element => element.style.getPropertyValue('--rg-rs')))).toBeGreaterThan(0)
-  await show('Row size').click()
-  await expect(show('Row size')).toHaveAttribute('aria-pressed', 'false')
+  await show('Row Size').click()
+  await expect(show('Row Size')).toHaveAttribute('aria-pressed', 'false')
   await expect(rowNumber(0)).not.toHaveAttribute('title', /bytes/)
-  await show('Row size').click()
+  await show('Row Size').click()
   await expect(rowNumber(0)).toHaveAttribute('title', /^Row 1: /)
   console.log('Results checks: the column profile panel shows the figures the backend computes for each column, docks left or right with one resizable width, and the row-size bar shows and hides with its bytes.')
 
@@ -2277,10 +2389,22 @@ try {
   // resizes via its inner sash, and when sharing a side with Column Profile, Column Profile stays closest to the grid.
   await cell(0, 1).dblclick()
   await expect(cellPreview(page)).toBeVisible()
-  await expect(show('Cell Preview')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Cell Preview Panel')).toHaveAttribute('aria-pressed', 'true')
   await expect(cellPreview(page)).toContainText('Row 1')
+  // Find leaves the value it searches in view, with its count.
+  await cellPreview(page).getByRole('button', { name: 'Find in Cell Preview', exact: true }).click()
+  await page.keyboard.insertText('Customer')
+  await expect(cellPreviewFindCount(page)).toBeVisible()
+  await expect(cellPreviewFindCount(page)).toHaveText('1 of 1')
+  await expect.poll(() => cellPreviewFindClear(page)).toBe(true)
+  await page.keyboard.press('Escape')
+  // Also when it opens again.
+  await cellPreview(page).getByRole('button', { name: 'Find in Cell Preview', exact: true }).click()
+  await expect(cellPreviewFindCount(page)).toBeVisible()
+  await expect.poll(() => cellPreviewFindClear(page)).toBe(true)
+  await page.keyboard.press('Escape')
   // Both on right: grid < column profile < cell preview.
-  await show('Profile').click()
+  await show('Column Profile').click()
   await expect(columnProfile(page)).toBeVisible()
   const rightOrder = async () => {
     const [gBox, pBox, cBox] = await Promise.all([grid().boundingBox(), columnProfile(page).boundingBox(), cellPreview(page).boundingBox()])
@@ -2309,11 +2433,11 @@ try {
   // id) with a Count of rows and a Max of id, built in the backend (results.pivot), shows as the group's Pivot, under its
   // Table. The builder names its source and has nothing to pick; from the Pivot's own grid it edits that Pivot, and
   // building again replaces it, so no pivot is made of a pivot and a group never has two.
-  await expect(show('Pivot')).toHaveAttribute('aria-pressed', 'false')
-  await show('Pivot').click()
+  await expect(show('Pivot Results')).toHaveAttribute('aria-pressed', 'false')
+  await show('Pivot Results').click()
   const pivoting = pivotPanel(page)
   await expect(pivoting).toBeVisible()
-  await expect(show('Pivot')).toHaveAttribute('aria-pressed', 'true')
+  await expect(show('Pivot Results')).toHaveAttribute('aria-pressed', 'true')
   await expect(pivotSource(page)).toHaveText('Result 1')
   // The rows its source holds, not the none it had when it opened.
   await expect(pivotFacts(page)).toHaveText('100 rows')
@@ -2339,7 +2463,8 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'results-pivot.png') })
   // The Pivot's own menu opens the builder on its group: the source is still Result 1, and it says what building does.
   await cell(0, 0, pivoted).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Pivot', exact: true }).click()
+  await page.getByRole('menu', { name: 'Pivot', exact: true }).getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
   await expect(pivotSource(page)).toHaveText('Result 1')
   await expect(pivoting).toContainText('Building again replaces Pivot of Result 1 once the new one is built.')
   // A second build, without Max of id, replaces the group's Pivot in place: still one Pivot, in the same slot (its entry
@@ -2404,7 +2529,8 @@ try {
   await filterActive(0, 'Filter for Selected Values')
   await expect(updatePivot).toBeEnabled()
   await (await activeCell(0)).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Update Pivot', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Pivot', exact: true }).click()
+  await page.getByRole('menu', { name: 'Pivot', exact: true }).getByRole('menuitem', { name: 'Update Pivot', exact: true }).click()
   await expect(updatePivot).toHaveCount(0)
   await pivotFilters.getByRole('button', { name: "Remove filter active = '1'", exact: true }).click()
   await expect(updatePivot).toBeVisible()
@@ -2433,9 +2559,25 @@ try {
   await tickActive('0 (66)', '1 (34)')
   await expect(pivotFilters).toContainText("active = '0'")
   await expect(updatePivot).toHaveCount(0)
+  // The Pivot filtered by two of its own columns, for its caption's width below.
+  const ownFilters = outputPane(page).getByRole('group', { name: 'Filters of Pivot of Result 1', exact: true })
+  await pivotToggle.click()
+  for (const [column, count] of [[0, 1], [1, 2]]) {
+    await cell(0, column, pivoted).click()
+    await cell(0, column, pivoted).click({ button: 'right' })
+    await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
+    await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name: 'Filter for Selected Values', exact: true }).click()
+    await expect(ownFilters.getByRole('button', { name: /^Remove filter / })).toHaveCount(count)
+  }
+  await pivotToggle.click()
+  await expect(pivotToggle).toHaveAttribute('aria-expanded', 'false')
   // The filter removed while it is collapsed: marked, and expanding it shows it, so it rebuilds by itself.
   await pivotFilters.getByRole('button', { name: "Remove filter active = '0'", exact: true }).click()
   await expect(updatePivot).toBeVisible()
+  // In a narrow pane its filters are cut off, never Update, Save and Close after them.
+  expect(await captionButtonsCut(pivotToggle, 460)).toEqual([])
+  await ownFilters.getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await expect(ownFilters).toHaveCount(0)
   await pivotToggle.click()
   await expect(strip('Pivot of Result 1')).toContainText('Pivot of Result 1: 100 rows in 2 row groups.')
   await expect(strip('Pivot of Result 1')).not.toContainText('Out of date')
@@ -2450,13 +2592,13 @@ try {
   await expect(resultClose(page, 'Result 1')).toHaveAttribute('title', 'Close Result 1')
   await pivoting.getByRole('button', { name: 'Close Pivot', exact: true }).click()
   await expect(pivotPanel(page)).toHaveCount(0)
-  await expect(show('Pivot')).toHaveAttribute('aria-pressed', 'false')
+  await expect(show('Pivot Results')).toHaveAttribute('aria-pressed', 'false')
   // A pivot past its bounds is refused, not shown in part: 300 ids as column groups say so in the panel, which keeps the
   // draft, and add no result. Running again releases the pivot with the run's other results.
   await run('-- varia-fake: sets=W1*300')
   await settled()
   await expect(anyResultGrid(page)).toHaveCount(1)
-  await show('Pivot').click()
+  await show('Pivot Results').click()
   await expect(pivoting.getByRole('button', { name: 'Remove row group active', exact: true })).toBeVisible()
   await pivoting.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: 'id' })
   await pivoting.getByRole('button', { name: 'Build Pivot', exact: true }).click()
@@ -2464,6 +2606,7 @@ try {
   await expect(pivoting.getByRole('status').filter({ hasText: 'The column group has 300 distinct values, and a pivot can have at most 256 column groups.' })).toBeVisible()
   await expect(anyResultGrid(page)).toHaveCount(1)
   await pivoting.getByRole('button', { name: 'Close Pivot', exact: true }).click()
+  await resize(...fullSize)
   await run('-- varia-fake: sets=W1*100')
   await settled()
   await expect(anyResultGrid(page)).toHaveCount(1)
@@ -2488,16 +2631,17 @@ try {
   await outputMenu.getByRole('menuitem', { name: 'Highlight', exact: true }).click()
   await page.getByRole('menu', { name: 'Highlight', exact: true }).getByRole('menuitem', { name: 'Yellow', exact: true }).click()
   await expect(grid().locator(gridPart.highlightedRow)).toHaveCount(1)
-  // A toolbar too narrow for every tool (Windows CI's display) folds Transposed into ⋯; the grid's menu has it too. Headers
-  // appearing beside it may fold both away once there, so Headers is then chosen from the grid's menu as well.
+  // A toolbar too narrow for every tool (Windows CI's display) folds Transposed into ⋯; the grid's menu has it too. Where
+  // there is no room for Headers beside it, Headers is chosen from the grid's menu as well.
   const headersTool = name => resultsToolbar(page).getByRole('button', { name: `Headers: ${name}`, exact: true })
   const byToolbar = await show('Transposed').isVisible()
   if (byToolbar) {
     await expect(show('Transposed')).toHaveAttribute('aria-pressed', 'false')
     await show('Transposed').click()
-    // Headers shows beside it, or there was no room for it and Transposed and Headers folded into ⋯ (the toolbar still fits).
-    await expect.poll(async () => await headersTool('Row number').isVisible() || /\bview\b/.test((await resultsToolbarFit(page)).fold)).toBe(true)
-    expect((await resultsToolbarFit(page)).fits).toBe(true)
+    // Headers shows beside it where there is room; it never folds Transposed away.
+    await expect(show('Transposed')).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(async () => (await resultsToolbarFit(page)).fits).toBe(true)
+    await expect(show('Transposed')).toBeVisible()
   } else await (await transposeMenu(cell(0, 0), 'Transposed', 'menuitemcheckbox')).click()
   const headersByToolbar = byToolbar && await headersTool('Row number').isVisible()
   await expect(turned()).toHaveCount(1)
@@ -2600,6 +2744,8 @@ try {
   await filterMenu(0, 6, 'Filter for Selected Values')
   await expect(caption).toContainText('34 of 100 rows')
   await expect(filterList).toContainText("active = '1'")
+  // With side panels open a caption can be this narrow: its filter is cut off, and Save and Close stay.
+  expect(await captionButtonsCut(resultToggle(page, 'Result 1'), 200)).toEqual([])
   await filterMenu(0, 7, 'Exclude NULLs')
   await expect(caption).toContainText('27 of 100 rows')
   await expect(filterList).toContainText('score is not NULL')
@@ -2624,6 +2770,14 @@ try {
   await expect(cell(3, 0)).toHaveText('5')
   await expect(caption).toContainText('8 of 100 rows')
   await page.screenshot({ path: resolve('artifacts', 'results-filters.png') })
+  // However narrow the caption, it draws the row count or gives its room to the filters.
+  const narrowing = Array.from({ length: 24 }, (_, at) => 700 - at * 25)
+  const drawnAt = await captionAt(resultToggle(page, 'Result 1'), narrowing)
+  expect(drawnAt.filter(({ blank }) => blank > 1)).toEqual([])
+  expect(drawnAt[0].drawn).toMatch(/^8 of 100 rows · /)
+  expect(drawnAt.at(-1).drawn).toBe('')
+  // Tab scrolls each button of the filters that are cut off into view, and the first filter is back once focus leaves them.
+  expect(await tabThroughFilters(resultToggle(page, 'Result 1'), 250)).toEqual({ hidden: [], scrolled: true, after: 0 })
   await filterList.getByRole('button', { name: 'Clear filters', exact: true }).click()
   await expect(filterList).toHaveCount(0)
   // The focused button went with the filters: focus is on the result's caption, not lost to the page.
@@ -2633,6 +2787,24 @@ try {
   await idInView()
   await expect(cell(1, 0)).toHaveText('1')
   console.log('Results checks: the Filter submenu filters by selected values, NULL, a range and duplicates; the caption counts the rows and removes and clears filters.')
+  // A named result's caption: its filter's words give way before its name, and its number before its row count.
+  await run('-- varia-fake: sets=W1*100 names=Orders%20by%20region')
+  const named = namedResultGrid(page, 'Orders by region', 1), namedToggle = resultToggle(page, 'Orders by region, Result 1')
+  await expect(cell(0, 1, named)).toBeVisible()
+  await cell(0, 1, named).click()
+  await cell(0, 1, named).click({ button: 'right' })
+  await outputMenu.getByRole('menuitem', { name: 'Filter', exact: true }).click()
+  await page.getByRole('menu', { name: 'Filter', exact: true }).getByRole('menuitem', { name: 'Exclude Selected Values', exact: true }).click()
+  await expect(caption).toContainText('99 of 100 rows')
+  const namedAt = await captionAt(namedToggle, narrowing)
+  expect(namedAt.filter(({ nameCut, wordsCut }) => nameCut && !wordsCut)).toEqual([])
+  expect(namedAt.some(({ nameCut, wordsCut }) => wordsCut && !nameCut)).toBe(true)
+  expect(namedAt.filter(({ drawn }) => drawn && !drawn.includes('99 of 100 rows'))).toEqual([])
+  expect(namedAt.some(({ drawn }) => drawn.startsWith('99 of 100 rows'))).toBe(true)
+  await run('-- varia-fake: sets=W1*100')
+  await settled()
+  await expect(anyResultGrid(page)).toHaveCount(1)
+  console.log('Results checks: a narrow caption shortens its filters before the name, keeps the row count longest and leaves no blank room; Tab reaches the filters that are cut off.')
 
   // 13c2. Keep Selected Rows: the rows the selection covers, whatever their values, as one filter whose chip counts them.
   // A sort keeps them, and keeping a selection of the kept rows replaces the filter instead of adding another.
@@ -2861,7 +3033,8 @@ try {
   const whitespaceFolded = !(await whitespaceButton.isVisible())
   const fromGridMenu = async name => {
     await cell(1, 0).click({ button: 'right' })
-    await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitemcheckbox', { name }).click()
+    await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'View', exact: true }).click()
+    await page.getByRole('menuitemcheckbox', { name }).click()
   }
   const cellText = (row, column) => cell(row, column).evaluate(element => element.textContent)
   await expect(whitespaceButton).toHaveAttribute('aria-label', 'White space: Off')
@@ -2896,7 +3069,8 @@ try {
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toBe('😀 astral')
   await page.keyboard.press('Shift+F10')
-  const shownAll = page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitemcheckbox', { name: /^Show All White Space/ })
+  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'View', exact: true }).click()
+  const shownAll = page.getByRole('menuitemcheckbox', { name: /^Show All White Space/ })
   await expect(shownAll).toHaveAttribute('aria-checked', 'true')
   await shownAll.click()
   await expect(whitespaceButton).toHaveAttribute('aria-label', 'White space: Off')
@@ -3022,7 +3196,7 @@ try {
   // Cancellation returns focus to the grid. Reopen its progress details to inspect the final notice.
   await openOutputProgress(page)
   await expect(sorting).toHaveCount(0)
-  await expect(operationNotice(page)).toHaveText('Sort cancelled. The grid kept its previous order.')
+  await expect(operationNotice(page)).toHaveText('Sort canceled. The grid kept its previous order.')
   await page.keyboard.press('Escape')
   await expect(numericHeader).not.toHaveAttribute('aria-sort', /./)
   await resizeNumeric(-112)
@@ -3111,7 +3285,7 @@ try {
   expect(toolsLayout.fits, JSON.stringify(toolsLayout)).toBe(true)
   // Tabs gives way in a narrow window (it stays in the palette and the Window menu), so the rest of the toolbar fits
   // (including Close Results); narrower panes fold Compare and Transposed too (grouped-results-smoke.mjs).
-  await expect(resultsToolbar(page).getByRole('button', { name: 'Tabs', exact: true })).toBeHidden()
+  await expect(resultsToolbar(page).getByRole('button', { name: 'Results as Tabs', exact: true })).toBeHidden()
   await expect(resultsToolbar(page).getByRole('button', { name: 'Close Results', exact: true })).toBeInViewport({ ratio: 1 })
   await cell(0, 0).click()
   await page.keyboard.press('Control+F')
@@ -3176,7 +3350,7 @@ try {
   await expect(searchMode('Columns')).toHaveAttribute('aria-pressed', 'true')
   const columnBox = resultsToolbar(page).getByRole('textbox', { name: 'Search column names', exact: true })
   await columnBox.fill('I')
-  await expect(searchCount).toHaveText('4 of 7 columns')
+  await expect(searchCount).toHaveText('4 of 7')
   expect(await clear()).toBe(true)
   await expect(marked(gridPart.searchColumn)).toHaveCount(4)
   await expect(marked(gridPart.searchDimmedHeader)).toHaveCount(3)
@@ -3237,6 +3411,169 @@ try {
   await enlargeOutput(page)
   console.log('Results checks: Ctrl+F searches every grid in the backend, Enter, Shift+Enter and F3 step through the marked matches (F3 in a grid moving its active cell, an IME Enter doing nothing), the live region says only settled counts, a sort searches again in its order, Columns matches column names, and Escape clears it, then returns to the grid.')
 
+  // 14e2. The toolbar holds still: while a query runs again its tools wait in place, disabled, a text typed in the search
+  // box moves nothing after it. Its two menus work from the keyboard
+  // (a real browser refuses the focus to a menu not placed yet, which the vitest checks cannot show).
+  // The toolbar folds tools into ⋯ when it is narrow (a CI runner's window can be), so the window is made wide enough.
+  await resize(1440, 900)
+  const toolPlaces = () => resultsToolbar(page).getByRole('button').filter({ visible: true }).evaluateAll(buttons => buttons.filter(button => button.getAttribute('aria-label') !== 'Clear search')
+    .map(button => { const box = button.getBoundingClientRect(); return `${button.getAttribute('aria-label')} ${Math.round(box.left)} ${Math.round(box.width)}` }))
+  const pivotTool = resultsToolbar(page).getByRole('button', { name: 'Pivot Results', exact: true })
+  await run('-- varia-fake: sets=W1*2000')
+  await expect(cell(0, 1)).toHaveText(w1(0)[1])
+  await expect(pivotTool).toBeEnabled()
+  const idle = await toolPlaces()
+  const holdExecute = join(control, 'hold', 'query.execute')
+  await writeFile(holdExecute, '')
+  await run('-- varia-fake: sets=W1*2000', { running: true })
+  await expect(pivotTool).toBeDisabled()
+  expect(await toolPlaces()).toEqual(idle)
+  await rm(holdExecute)
+  await expect(status()).toContainText(/^Completed/)
+  await expect(cell(0, 1)).toHaveText(w1(0)[1])
+  expect(await toolPlaces()).toEqual(idle)
+  await searchBox.fill('1')
+  await expect(searchCount).toHaveText(/^1 of /)
+  expect(await toolPlaces()).toEqual(idle)
+  await searchBox.fill('1999')
+  await expect(searchCount).toHaveText(/^1 of \d+$/)
+  expect(await toolPlaces()).toEqual(idle)
+  await searchBox.press('Escape')
+  for (const [name, first, second] of [['White space', 'Off', 'Spaces'], ['Sort text by', 'Value', 'Chars']]) {
+    const trigger = resultsToolbar(page).getByRole('button', { name: new RegExp(`^${name}: `) })
+    const choice = label => page.getByRole('menu', { name, exact: true }).getByRole('menuitemradio', { name: new RegExp(`^${label}`) })
+    for (const key of ['Enter', 'ArrowDown']) {
+      await trigger.focus()
+      await page.keyboard.press(key)
+      await expect(choice(first)).toBeFocused()
+      await page.keyboard.press('ArrowDown')
+      await expect(choice(second)).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('menu', { name, exact: true })).toHaveCount(0)
+      await expect(trigger).toBeFocused()
+    }
+    // Tab and Shift+Tab leave the menu for the control they reach from its button, not for either end of the window.
+    const focused = () => page.evaluate(() => { const element = document.activeElement; return `${element.tagName} ${element.getAttribute('aria-label') ?? element.textContent}` })
+    for (const key of ['Tab', 'Shift+Tab']) {
+      await trigger.focus()
+      await page.keyboard.press(key)
+      const next = await focused()
+      await trigger.focus()
+      await page.keyboard.press('Enter')
+      await expect(choice(first)).toBeFocused()
+      await page.keyboard.press(key)
+      await expect(page.getByRole('menu', { name, exact: true })).toHaveCount(0)
+      expect(await focused()).toBe(next)
+    }
+  }
+  // While a tool group is left to fold, the run's rows stay beside its outcome, "Completed with errors" too, and in a
+  // window of the default size so does the time it takes. A text of eight letters shows whole in the tightened search box.
+  const summaryRoom = async () => ({ fold: (await resultsToolbarFit(page)).fold, shown: (await runSummaryShown(page)).join(' ') })
+  await resize(1440, 900)
+  await writeFile(holdExecute, '')
+  await run('-- varia-fake: sets=W1*60000@20000 hold', { running: true })
+  await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Executing · 60,000 rows · \d\d:\d\d:\d\d/) })
+  await rm(holdExecute)
+  await expect.poll(summaryRoom).toMatchObject({ shown: expect.stringMatching(/^Completed · 60,000 rows · [\d.]+ s/) })
+  await run('-- varia-fake: sets=W1*103299 messages=3 errors=2')
+  for (const width of [1440, 1200]) {
+    await resize(width, 900)
+    await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Completed with errors · 103,299 rows/) })
+  }
+  expect((await resultsToolbarFit(page)).fold).toContain('tight')
+  // Transposed adds the long Headers label: Export and Tabs fold for it, and it is cut short, before the outcome loses a word.
+  const transposeTool = resultsToolbar(page).getByRole('button', { name: 'Transposed', exact: true })
+  await resize(1440, 900)
+  await transposeTool.click()
+  await expect(resultsToolbar(page).getByRole('button', { name: /^Headers/ })).toBeVisible()
+  for (const width of [1440, 1280]) {
+    await resize(width, 900)
+    await expect.poll(summaryRoom).toMatchObject({ fold: expect.not.stringContaining('show'), shown: expect.stringMatching(/^Completed with errors(?!…)/) })
+  }
+  await resize(1440, 900)
+  await transposeTool.click()
+  await expect(transposeTool).toHaveAttribute('aria-pressed', 'false')
+  await resize(1200, 900)
+  await searchBox.fill('customer')
+  await expect(searchCount).toHaveText(/^1 of /)
+  expect(await searchTextFit(page)).toBe(true)
+  await searchBox.press('Escape')
+  // Output progress comes and goes in the summary's room: at no width, however near a fold, does it fold or move a tool.
+  const places = async width => {
+    await resize(width, 900)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width)
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    return [(await resultsToolbarFit(page)).fold, ...await toolPlaces()]
+  }
+  const placesAt = async (at = Array.from({ length: 13 }, (_, step) => 1440 - step * 20)) => { const all = []; for (const width of at) all.push([width, ...await places(width)]); return all }
+  // Of the widths that fold alike, the narrowest has the least room to spare, so a change that folds a tool shows there.
+  const tightest = all => all.filter(([, fold], at) => all[at + 1]?.[1] !== fold)
+  const progressButton = outputPane(page).getByRole('button', { name: 'Output progress', exact: true })
+  await run('-- varia-fake: sets=W1*6000 messages=3')
+  await expect(progressButton).toHaveCount(0)
+  const still = tightest(await placesAt()), widths = still.map(([width]) => width)
+  expect(new Set(still.map(([, fold]) => fold)).size).toBeGreaterThan(1)
+  await writeFile(holdSort, '')
+  await header('name').hover()
+  await sortButton('name').click()
+  await expect(progressButton).toBeVisible()
+  expect(await placesAt(widths)).toEqual(still)
+  await rm(holdSort)
+  await expect(progressButton).toHaveCount(0)
+  expect(await places(widths[0])).toEqual(still[0].slice(1))
+  // So does the label of a tool that is not at its default: showing spaces or pinning a column folds nothing and moves no
+  // tool up to its own button, at any of those widths.
+  const chosen = async change => { await change(); return placesAt(widths) }
+  const upTo = (all, name) => all.map(([width, fold, ...tools]) => { const at = tools.findIndex(tool => tool.startsWith(name)); return [width, fold, tools.length, ...tools.slice(0, Math.max(0, at))] })
+  const spaceTool = resultsToolbar(page).getByRole('button', { name: /^White space: / }), columnsTool = resultsToolbar(page).getByRole('button', { name: /^Choose Columns/ })
+  const chooseSpace = async mode => { await resize(1440, 900); await spaceTool.click(); await page.getByRole('menu', { name: 'White space', exact: true }).getByRole('menuitemradio', { name: new RegExp(`^${mode}`) }).click(); await expect(spaceTool).toHaveAccessibleName(`White space: ${mode}`) }
+  const pinName = async verb => {
+    await resize(1440, 900)
+    await columnsTool.click()
+    const picker = page.getByRole('dialog', { name: 'Choose Columns', exact: true })
+    await picker.getByRole('button', { name: `${verb} name`, exact: true }).click()
+    await page.keyboard.press('Escape')
+    await expect(picker).toHaveCount(0)
+    await expect(columnsTool).toHaveAccessibleName(verb === 'Pin' ? /1 pinned/ : 'Choose Columns')
+  }
+  expect(upTo(await chosen(() => chooseSpace('Spaces')), 'White space')).toEqual(upTo(still, 'White space'))
+  await chooseSpace('Off')
+  expect(upTo(await chosen(() => pinName('Pin')), 'Choose Columns')).toEqual(upTo(still, 'Choose Columns'))
+  // Transposed comes and goes at one place: Headers beside it moves no tool up to it, a pinned column's label among them,
+  // so a second press there turns it off and never lands on another tool.
+  const turnTool = resultsToolbar(page).getByRole('button', { name: 'Transposed', exact: true })
+  const throughTransposed = all => { const at = all.findIndex(tool => tool.startsWith('Transposed ')); return all.slice(1, at + 1) }
+  let turns = 0
+  for (const width of new Set([1440, 1320, ...widths])) {
+    const before = await places(width)
+    if (!await turnTool.isVisible()) continue
+    const box = await turnTool.boundingBox(), press = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await press()
+    await expect(turnTool).toHaveAttribute('aria-pressed', 'true')
+    expect(throughTransposed(await places(width)), `${width} px`).toEqual(throughTransposed(before))
+    expect((await resultsToolbarFit(page)).fits, `${width} px`).toBe(true)
+    await press()
+    await expect(turnTool).toHaveAttribute('aria-pressed', 'false')
+    expect(await places(width)).toEqual(before)
+    turns++
+  }
+  // At 1440 and 1320 px at least, it has a button.
+  expect(turns).toBeGreaterThanOrEqual(2)
+  await pinName('Unpin')
+  expect(await places(widths[0])).toEqual(still[0].slice(1))
+  // A run of a million rows that ended with errors has the longest summary: its tools keep their places through the next run too.
+  const longest = '-- varia-fake: sets=W1*1203299 messages=3 errors=2'
+  await run(longest)
+  const ended = tightest(await placesAt())
+  await writeFile(holdExecute, '')
+  await run(longest, { running: true })
+  await expect(pivotTool).toBeDisabled()
+  expect(await placesAt(ended.map(([width]) => width))).toEqual(ended)
+  await rm(holdExecute)
+  await expect(status()).toContainText(/^Completed with errors/)
+  await resize(...fullSize)
+  console.log('Results checks: the results toolbar keeps every tool in place while a query runs again, while a search counts and while a sort shows its progress, folds none for the label of a tool, its run summary keeps the rows and the elapsed time, and its White space and Sort text by menus work from the keyboard.')
+
   // 14f. Compare with Previous Result: the second result against the first, aligned by ItemId in the backend, adds their
   // diff as a third result, one row per entry by default: the changed price drawn as its old value struck through, an arrow
   // and the new one, named with both for screen readers. Its toolbar's Two rows replaces it in place with the two-row
@@ -3254,6 +3591,10 @@ try {
   await expect(outputAnnouncer(page)).toContainText('Comparison ready: matched by ItemId, 1 changed, 1 added, 1 removed.')
   await expect(cell(4, 0, diff)).toHaveText('5')
   await expect(diff.getByRole('columnheader')).toHaveCount(4)
+  // Nor are the names of its sides: the tools after them fold away first.
+  expect(await comparisonSidesCut(diffTools)).toEqual([])
+  // Sized by the grid, no header is cut: its key or change mark has room beside the name.
+  await expect.poll(() => diff.locator(gridPart.columnHeader).evaluateAll(headers => headers.filter(header => header.scrollWidth > header.clientWidth).map(header => header.textContent))).toEqual([])
   expect(await Promise.all([0, 1, 2, 3, 4].map(row => Promise.all([0, 1, 2].map(column => cell(row, column, diff).textContent()))))).toEqual([
     ['1', 'apple', '1.50\u21921.75'],
     ['2', 'PEAR', '2.00'],
@@ -3454,7 +3795,7 @@ try {
   // the comparison the run has, so Show It goes to it and the popover closes; opened again it offers that choice again, and
   // the other way round makes a second one, whose strip links to its inputs and reads one closed once it is closed.
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   const picker = page.getByRole('dialog', { name: 'Compare', exact: true })
   await expect(picker).toBeVisible()
   // At the top right of Result 1's grid (opened from its menu).
@@ -3471,8 +3812,8 @@ try {
   await expect(picker).toHaveCount(0)
   await expect(grid('Result 1')).toBeFocused()
   // The toolbar folds Compare into ⋯ when it is narrow (a CI runner's window can be), so the window is made wide enough.
-  await resize(1280, 800)
-  const compareTool = resultsToolbar(page).getByRole('button', { name: 'Compare', exact: true })
+  await resize(1440, 800)
+  const compareTool = resultsToolbar(page).getByRole('button', { name: 'Compare Results', exact: true })
   // A hidden window unmounts its result tools. Restore must recreate Compare in its enabled state.
   // Restore native focus as well so subsequent Monaco input reaches this query.
   await focusQueryWindow(application, page)
@@ -3500,7 +3841,7 @@ try {
   await expect(compareTool).toHaveAttribute('aria-expanded', 'false')
   await resize(...fullSize)
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await picker.getByRole('button', { name: 'Swap old and new' }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toContainText('Result 1')
   await picker.getByRole('button', { name: 'Show It', exact: true }).click()
@@ -3508,7 +3849,7 @@ try {
   await expect(picker).toHaveCount(0)
   // Opened again on Result 1 it offers the last choice made there: swapped, Show It.
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toContainText('Result 1')
   await expect(picker.getByRole('button', { name: 'Show It', exact: true })).toBeVisible()
   await picker.getByRole('button', { name: 'Swap old and new' }).click()
@@ -3561,7 +3902,7 @@ try {
   await expect(cell(3, 1, grid('Result 2'))).toHaveText('online')
   await expect(outputAnnouncer(page)).toContainText('Query executed successfully. 2 result sets, 8 rows.')
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toHaveText(/Result 2\s*4 rows$/)
   await expect(picker.getByRole('group', { name: 'New side' })).toHaveText(/Result 1\s*4 rows$/)
   await picker.getByRole('button', { name: 'Compare', exact: true }).click()
@@ -3639,7 +3980,7 @@ try {
   await outputMenu.getByRole('menuitem', { name: 'Close Just This Result', exact: true }).click()
   await expect(grid('Result 3')).toHaveCount(0)
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
-  await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await outputMenu.getByRole('menuitem', { name: 'Compare Results…', exact: true }).click()
   await expect(picker).toContainText('Match rows by: ⚷ high (remembered)')
   await picker.getByRole('button', { name: 'Compare', exact: true }).click()
   await expect(picker).toHaveCount(0)
@@ -3790,7 +4131,7 @@ try {
   await expect(outputTab(/^Results/)).toBeFocused()
   await expect(showOutput(page)).toHaveCount(0)
   await queryBarButton(page, 'Cancel').click()
-  await expect(status()).toContainText(/^Cancelled · /)
+  await expect(status()).toContainText(/^Canceled · /)
   await outputTab(/^Results/).click()
   await expect(strip()).toContainText('This result is incomplete')
   // A grid holds only its rows: the strip (a status, here with no Retry) is outside the table structure.
@@ -3956,7 +4297,7 @@ try {
     await expect(status()).toContainText(/^Executing · /)
     await page.screenshot({ path: resolve('artifacts', 'results-live.png') })
     await queryBarButton(page, 'Cancel').click()
-    await expect(status()).toContainText(/^Cancelled · /, { timeout: 30000 })
+    await expect(status()).toContainText(/^Canceled · /, { timeout: 30000 })
     await outputTab(/^Results/).click()
     await expect(grid()).toHaveAttribute('aria-label', 'Result 1 of 1, 1,000,000 rows, 8 columns')
     await cell(0, 0).click()

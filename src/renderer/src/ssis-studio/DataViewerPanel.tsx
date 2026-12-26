@@ -3,20 +3,29 @@
 // with Pause/Resume/Next Buffer/Detach backpressure controls, in-grid Find bar (Ctrl+F via KeybindingService),
 // Transpose toggle, and dedicated Main-process Export IPC (CSV/TSV/JSON with sensitive-data export notice).
 // Zero inline <svg>, zero Unicode arrow glyphs (tests/icons.test.ts), zero raw HTML DOM sinks (tests/grid-lint.test.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
+  dataViewerIsLive,
+  ssisDataViewerExportFormats,
   ssisDataViewerLimits,
+  ssisDataViewerStates,
+  ssisTerminalSpanStatuses,
   type SsisDataViewerAction,
   type SsisDataViewerAttachSpec,
   type SsisDataViewerColumn,
   type SsisDataViewerExportFormat,
-  type SsisDataViewerExportResult
+  type SsisDataViewerExportResult,
+  type SsisExecutionStatus
 } from '../../../shared/ssis-studio/execution'
-import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
+import ReservedLabel from '../kit/ReservedLabel'
 import ResizableDock from '../kit/ResizableDock'
+import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
+import { runStatusChip, type RunStatusChip } from './run-status-labels'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel, overflowText } from './ToolbarOverflow'
 import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
 
 export interface SsisLiveDataViewerState {
@@ -36,6 +45,8 @@ export interface SsisLiveDataViewerState {
   readonly columnsTruncated: boolean
   readonly rowsCapped: boolean
   readonly bytesCapped: boolean
+  /** Rows of the sample that could not be read, so they are missing from `rows`. */
+  readonly omittedRows: number
   readonly paused: boolean
   readonly endOfRowset: boolean
   readonly lastSeq: number
@@ -47,6 +58,8 @@ export interface DataViewerPanelProps {
   readonly packageName: string
   readonly runId?: string
   readonly executionActive: boolean
+  /** The state of the run `runId`. */
+  readonly runStatus?: SsisExecutionStatus
   readonly attachedSpecs: readonly SsisDataViewerAttachSpec[]
   readonly liveViewers: Readonly<Record<string, SsisLiveDataViewerState>>
   readonly onControl: (runId: string, viewerId: string, action: SsisDataViewerAction) => Promise<void>
@@ -64,13 +77,45 @@ export interface DataViewerPanelProps {
   readonly dockLayout?: DockLayoutControl
 }
 
-function viewerStatusBadge(state: string, paused: boolean): { readonly label: string; readonly tone: string; readonly icon: IconId } {
+const exportFormats = ssisDataViewerExportFormats.map(format => ({ value: format, label: format.toUpperCase() }))
+
+/** `ended`: how the viewer's run ended, which is then the viewer's state too. A path that ends before its run has finished. */
+export function viewerStatusBadge(state: string, paused: boolean, ended?: SsisExecutionStatus): RunStatusChip {
   if (state === 'detached') return { label: 'Detached', tone: 'neutral', icon: 'debug-disconnect' }
-  if (state === 'completed') return { label: 'Completed', tone: 'ok', icon: 'pass' }
+  if (ended) return runStatusChip(ended)
+  // Its Data Flow failed or was stopped, and the run has not ended yet or goes on without it.
+  if (state === 'released') return { label: 'Ended', tone: 'neutral', icon: 'circle-slash' }
+  if (state === 'completed') return { label: 'Finished', tone: 'ok', icon: 'pass' }
   if (state === 'paused' || paused) return { label: 'Paused', tone: 'warn', icon: 'debug-pause' }
   if (state === 'stepping') return { label: 'Stepping', tone: 'info', icon: 'arrow-right' }
   if (state === 'streaming') return { label: 'Streaming', tone: 'accent', icon: 'eye' }
   return { label: 'Ready', tone: 'neutral', icon: 'eye' }
+}
+
+/** Every word the badge can show: it keeps the width of the longest, so a run neither moves nor folds the buttons beside it. */
+const allViewerLabels = [...new Set([
+  ...ssisDataViewerStates.map(state => viewerStatusBadge(state, false).label),
+  ...ssisTerminalSpanStatuses.map(ended => viewerStatusBadge('released', false, ended).label)
+])]
+
+/** What the sample leaves out, for the line under the grid. */
+export function viewerSampleNote(live: SsisLiveDataViewerState): string | undefined {
+  const stripParts: string[] = []
+  if (live.optimizedOutCount > 0) {
+    stripParts.push(`${live.optimizedOutCount} optimized-out unused ${live.optimizedOutCount === 1 ? 'column' : 'columns'} hidden by SSIS engine.`)
+  }
+  if (live.columnsTruncated) {
+    stripParts.push(`Showing first ${ssisDataViewerLimits.maxColumns} columns.`)
+  }
+  if (live.omittedRows) {
+    stripParts.push(`${live.omittedRows.toLocaleString()} ${live.omittedRows === 1 ? 'row' : 'rows'} could not be shown and ${live.omittedRows === 1 ? 'is' : 'are'} missing here and from exports.`)
+  }
+  const kept = live.rows.length + live.omittedRows, more = live.totalRowsSeen > kept
+  // A path of exactly the limit's rows is capped too, but nothing is left out of it.
+  if (live.bytesCapped || (live.rowsCapped && (more || live.state !== 'completed'))) {
+    stripParts.push(`Showing the first ${kept.toLocaleString()}${more ? ` of ${live.totalRowsSeen.toLocaleString()}` : ''} rows${live.bytesCapped ? ', all that fit in the 32 MiB viewer limit' : ''}.`)
+  }
+  return stripParts.length > 0 ? stripParts.join(' ') : undefined
 }
 
 export default function DataViewerPanel({
@@ -79,6 +124,7 @@ export default function DataViewerPanel({
   packageName,
   runId,
   executionActive,
+  runStatus,
   attachedSpecs,
   liveViewers,
   onControl,
@@ -112,6 +158,7 @@ export default function DataViewerPanel({
 
   const [selectedViewerId, setSelectedViewerId] = useState<string>('')
   const [transposed, setTransposed] = useState(false)
+  const exportId = useId()
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findMatchIndex, setFindMatchIndex] = useState(0)
@@ -190,7 +237,7 @@ export default function DataViewerPanel({
 
   const activeLive = activeEntry?.live
   const effectiveRunId = activeLive?.runId ?? runId
-  const canControl = !!effectiveRunId && !!activeEntry && executionActive && activeLive?.state !== 'detached' && activeLive?.state !== 'completed'
+  const canControl = !!effectiveRunId && !!activeEntry && executionActive && dataViewerIsLive(activeLive?.state)
   const isPaused = activeLive?.state === 'paused' || activeLive?.paused === true
   const hasBufferedData = !!activeLive && activeLive.columns.length > 0 && activeLive.rows.length > 0
 
@@ -258,21 +305,8 @@ export default function DataViewerPanel({
 
   if (!open) return null
 
-  const badge = viewerStatusBadge(activeLive?.state ?? 'idle', isPaused)
-  const stripParts: string[] = []
-  if (activeLive?.optimizedOutCount && activeLive.optimizedOutCount > 0) {
-    stripParts.push(`${activeLive.optimizedOutCount} optimized-out unused ${activeLive.optimizedOutCount === 1 ? 'column' : 'columns'} hidden by SSIS engine.`)
-  }
-  if (activeLive?.columnsTruncated) {
-    stripParts.push(`Showing first ${ssisDataViewerLimits.maxColumns} columns.`)
-  }
-  if (activeLive?.rowsCapped) {
-    stripParts.push(`Sample capped at ${ssisDataViewerLimits.maxRowsPerViewer.toLocaleString()} rows.`)
-  }
-  if (activeLive?.bytesCapped) {
-    stripParts.push('Host tap memory cap (32 MiB) reached; pipeline continues streaming unaffected.')
-  }
-  const stripText = stripParts.length > 0 ? stripParts.join(' ') : undefined
+  const badge = viewerStatusBadge(activeLive?.state ?? 'idle', isPaused, activeLive && !executionActive && activeLive.runId === runId ? runStatus : undefined)
+  const stripText = activeLive ? viewerSampleNote(activeLive) : undefined
 
   const displayedMatch = findMatchCount > 0 ? ((findMatchIndex % findMatchCount) + findMatchCount) % findMatchCount + 1 : 0
 
@@ -300,7 +334,8 @@ export default function DataViewerPanel({
     <div ref={barRef} className="ssis-dv-bar" role="toolbar" aria-label="Live Data Viewer controls">
       <span className="ssis-dv-title">
         <Icon name="eye" />
-        <strong>Data Viewers</strong>
+        {/* Without a viewer it has the bar to itself. */}
+        <strong {...(activeEntry ? overflowLabel(1) : {})}>Data Viewers</strong>
       </span>
 
       <div className="ssis-dv-tabs" role="tablist" aria-label="Attached Data Viewers">
@@ -312,48 +347,52 @@ export default function DataViewerPanel({
             type="button"
             role="tab"
             aria-selected={isSelected}
-            className={`ssis-dv-tab${isSelected ? ' is-active' : ''}`}
+            className={`ssis-sub-tab${isSelected ? ' is-active' : ''}`}
             title={`Data Viewer on path ${entry.pathName}`}
             onClick={() => setSelectedViewerId(entry.viewerId)}
           >
-            <span className="ssis-dv-tab-name">{entry.pathName}</span>
-            <span className="ssis-dv-tab-count">{rowsCount.toLocaleString()}</span>
+            <span className="ssis-dv-tab-name tab-label" data-label={entry.pathName}>{entry.pathName}</span>
+            <span className="ssis-sub-tab-count"><ReservedLabel text={rowsCount.toLocaleString()} options={[ssisDataViewerLimits.maxRowsPerViewer.toLocaleString()]} /></span>
           </button>
         })}
       </div>
 
       {activeEntry && <>
-        <span className="ssis-bar-sep" aria-hidden="true" />
+        <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 
-        <span className={`ssis-pill ${badge.tone}`} role="status" aria-live="polite" data-testid="ssis-dv-status">
+        <span className={`ssis-pill ${badge.tone}`} title={badge.label} role="status" aria-live="polite" data-testid="ssis-dv-status">
           <Icon name={badge.icon} />
-          <span>{badge.label}</span>
+          <ReservedLabel text={badge.label} options={allViewerLabels} />
         </span>
 
-        {activeLive && activeLive.iterationIndex > 1 && <span className="ssis-pill info" title="Loop iteration count">
+        {activeLive && activeLive.iterationIndex > 1 && <span {...overflowFigure} className="ssis-pill info ssis-dv-iteration" title="Loop iteration count">
           Iter #{activeLive.iterationIndex}
         </span>}
 
-        {activeLive && <span className="ssis-dv-metrics" data-testid="ssis-dv-metrics">
+        {activeLive && <span {...overflowText} className="ssis-dv-metrics" data-testid="ssis-dv-metrics">
           {activeLive.rows.length.toLocaleString()} shown / {activeLive.totalRowsSeen.toLocaleString()} seen · {activeLive.columns.length} cols
         </span>}
 
-        <span className="ssis-bar-sep" aria-hidden="true" />
+        {/* The counts grow into this space or give way, so the buttons stay where they are while rows arrive. */}
+        <div className="ssis-bar-spacer" />
+        <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 
         <button
           type="button"
-          className={`ui-button ssis-dv-btn${isPaused ? ' primary' : ''}`}
+          className={`ui-button ssis-dv-btn ssis-dv-pause${isPaused ? ' primary' : ''}`}
           data-control-variant={isPaused ? undefined : 'secondary'}
           disabled={!canControl || controlBusy}
           title={isPaused ? 'Resume live buffer streaming' : 'Pause Data Flow pipeline at next buffer'}
+          aria-label={isPaused ? 'Resume' : 'Pause'}
           onClick={() => { void handleControlAction(isPaused ? 'resume' : 'pause') }}
         >
           <Icon name={isPaused ? 'play' : 'debug-pause'} />
-          <span>{isPaused ? 'Resume' : 'Pause'}</span>
+          <span {...overflowLabel(2)}><ReservedLabel text={isPaused ? 'Resume' : 'Pause'} options={['Resume', 'Pause']} /></span>
         </button>
 
         <button
           type="button"
+          {...overflowItem}
           className="ui-button ssis-dv-btn"
           data-control-variant="secondary"
           disabled={!canControl || controlBusy || !isPaused}
@@ -366,6 +405,7 @@ export default function DataViewerPanel({
 
         <button
           type="button"
+          {...overflowItem}
           className="ui-button ssis-dv-btn"
           data-control-variant="secondary"
           disabled={controlBusy || (!canControl && !onDetachAttachedSpec)}
@@ -382,10 +422,11 @@ export default function DataViewerPanel({
           <span>Detach</span>
         </button>
 
-        <span className="ssis-bar-sep" aria-hidden="true" />
+        <span {...overflowLabel(2)} className="ssis-bar-sep" aria-hidden="true" />
 
         <button
           type="button"
+          {...overflowItem}
           className={`ui-button icon-button${findOpen ? ' is-pressed' : ''}`}
           aria-pressed={findOpen}
           title="Find in Data Viewer (Ctrl+F)"
@@ -400,6 +441,7 @@ export default function DataViewerPanel({
 
         <button
           type="button"
+          {...overflowItem}
           className={`ui-button ssis-dv-btn${transposed ? ' is-pressed' : ''}`}
           data-control-variant="secondary"
           aria-pressed={transposed}
@@ -410,32 +452,22 @@ export default function DataViewerPanel({
           <span>Transpose</span>
         </button>
 
-        <div className="ssis-dv-export-group">
-          <select
-            aria-label="Data Viewer export format"
-            className="ssis-dv-format-select"
-            value={exportFormat}
-            onChange={event => setExportFormat(event.target.value as SsisDataViewerExportFormat)}
-          >
-            <option value="csv">CSV</option>
-            <option value="tsv">TSV</option>
-            <option value="json">JSON</option>
-          </select>
-          <button
-            type="button"
-            className="ui-button ssis-dv-btn"
-            data-control-variant="secondary"
-            disabled={!hasBufferedData || exportBusy}
-            title="Export buffered Data Viewer rows via dedicated Main IPC (supports up to 512 cols / 50,000 rows)"
-            onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
-          >
-            <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
-            <span>{exportBusy ? 'Exporting...' : 'Export'}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          {...overflowItem}
+          className="ui-button ssis-dv-btn"
+          data-control-variant="secondary"
+          disabled={!hasBufferedData || exportBusy}
+          title="Export the buffered rows (up to 512 columns and 50,000 rows) to a CSV, TSV or JSON file"
+          onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
+        >
+          <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
+          <ReservedLabel text={exportBusy ? 'Exporting…' : 'Export'} options={['Exporting…', 'Export']} />
+        </button>
       </>}
 
-      <div className="ssis-bar-spacer" />
+      {!activeEntry && <div className="ssis-bar-spacer" />}
+      <ToolbarOverflow />
 
       <button
         type="button"
@@ -454,13 +486,16 @@ export default function DataViewerPanel({
       <span>
         <strong>Sensitive Data Notice:</strong> Buffered Data Viewer rows from <code>{activeEntry.pathName}</code> may contain sensitive pipeline data (PII, tokens, or business secrets). Export writes plaintext {exportFormat.toUpperCase()}{transposed ? ' (transposed)' : ''} to disk.
       </span>
-      <button type="button" className="ui-button primary" onClick={() => { void handleConfirmExport() }}>
-        <Icon name="export" />
-        <span>Choose File &amp; Export</span>
-      </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExportConfirmViewerId(null)}>
-        <span>Cancel</span>
-      </button>
+      <div className="ssis-dv-notice-actions">
+        <Segmented id={`${exportId}-format`} label="Data Viewer export format" value={exportFormat} segments={exportFormats} onChange={next => setExportFormat(next as SsisDataViewerExportFormat)} />
+        <button type="button" className="ui-button primary" onClick={() => { void handleConfirmExport() }}>
+          <Icon name="export" />
+          <span>Choose File &amp; Export</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExportConfirmViewerId(null)}>
+          <span>Cancel</span>
+        </button>
+      </div>
     </div>}
 
     {bannerNotice && <div className={`ssis-dv-notice is-${bannerNotice.kind}`} role={bannerNotice.kind === 'err' ? 'alert' : 'status'}>
@@ -473,20 +508,19 @@ export default function DataViewerPanel({
 
     {/* Inline Calm Pro In-Grid Find Bar (opened via Find button or Ctrl+F via KeybindingService) */}
     {findOpen && <div className="ssis-dv-find-bar" role="search" aria-label="Find in Data Viewer">
-      <Icon name="search" />
-      <input
-        ref={findInputRef}
-        type="search"
+      <SearchField
+        inputRef={findInputRef}
         className="ssis-dv-find-input"
-        aria-label="Find in Data Viewer rows"
-        placeholder="Find in buffered rows..."
+        label="Find in Data Viewer rows"
+        placeholder="Find in buffered rows…"
         value={findQuery}
-        onChange={event => setFindQuery(event.target.value)}
+        onChange={setFindQuery}
         onKeyDown={event => {
           if (event.key === 'Enter' && findMatchCount > 0) {
             event.preventDefault()
             setFindMatchIndex(i => (event.shiftKey ? i - 1 : i + 1))
-          } else if (event.key === 'Escape') {
+          } else if (event.key === 'Escape' && !findQuery) {
+            // With text in it, the box clears itself first.
             event.preventDefault()
             setFindOpen(false)
           }
@@ -553,7 +587,7 @@ export default function DataViewerPanel({
         findMatchIndex={findMatchIndex}
         findCaseSensitive={findCaseSensitive}
         emptyMessage={executionActive
-          ? `Waiting for rows on path "${activeEntry.pathName}"...`
+          ? `Waiting for rows on path "${activeEntry.pathName}"…`
           : `Data Viewer attached to "${activeEntry.pathName}". Run the package locally to stream live rows here.`}
         stripText={stripText}
         onFindMatchCountChange={setFindMatchCount}

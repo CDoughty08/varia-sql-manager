@@ -278,7 +278,7 @@ export type CarryHighlights = (tabId: string, key: EntryKey, o: { readonly prune
  * groups, which the grid shows unified like git: each change as its old row (−) and its new one (+) with the differing
  * cells marked, around them a row of unchanged context. It copied its cells, so it outlives its inputs.
  *
- * Compare… opens a popover (`open`) on a Table: the Table is the new side and the one picked the old, which the popover can
+ * Compare Results… opens a popover (`open`) on a Table: the Table is the new side and the one picked the old, which the popover can
  * swap. Compare with Previous Result compares a Table with the nearest earlier one at once. Both start through
  * `comparePair`: one comparison per pair and exact-text choice at a time (asking again while it runs does nothing), at most
  * `derivedLimits.parallel` at once across the workbench (`DerivedJobs`, shared with Pivot builds, which retries a busy refusal), and
@@ -382,7 +382,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
         // A change cancelled because an input closed says so on the comparison, which stays readable (D10).
         if (item.replaces !== undefined && closed !== undefined && tab && entryOf(tab.sets, item.replaces)) {
           const name = slotOf(tab, item.replaces)?.sources.find(source => source.key === closed)?.name
-          if (name) this.say(item.replaces, `${name} was closed, so the change was cancelled.`)
+          if (name) this.say(item.replaces, `${name} was closed, so the change was canceled.`)
         }
       }
     }
@@ -785,7 +785,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
 
   /** Whether Compare with Previous Result is offered for a grid's set: it has a previous Table. */
   canCompare(tabId: string, key: EntryKey): boolean { return this.previousOf(tabId, key) !== undefined }
-  /** Whether Compare… is offered for a grid's set (or from Summary / Combined in a multi-server run):
+  /** Whether Compare Results… is offered for a grid's set (or from Summary / Combined in a multi-server run):
    *  enabled when comparable against another result in this tab, a pinned baseline, or an open result in another tab. */
   canPick(tabId: string, key?: EntryKey): boolean {
     const tab = this.results.getSnapshot()[tabId]
@@ -1010,7 +1010,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       if ((item.id !== away && (item.old !== old || item.neu !== neu)) || item.abort.signal.aborted) continue
       item.cancelled = true
       item.abort.abort()
-      if (item.replaces !== undefined) this.say(item.replaces, 'The change was cancelled.')
+      if (item.replaces !== undefined) this.say(item.replaces, 'The change was canceled.')
       if (this.shows(tabId, undefined, old, neu, item.options.exact)) this.update(tabId, { cancelled: true })
     }
     this.publishRunning()
@@ -1787,7 +1787,7 @@ export function comparisonNotices(info: CompareInfo): readonly ComparisonNotice[
   }
   if (info.possible > 0) {
     const n = info.possible, rows = `${formatCount(n)} removed and ${formatCount(n)} added ${n === 1 ? 'row' : 'rows'}`
-    const text = keyed ? `${rows} look like the same ${n === 1 ? 'row' : 'rows'} with a changed key (${info.match.columns.join(', ')}). Counts and colours are unchanged.`
+    const text = keyed ? `${rows} look like the same ${n === 1 ? 'row' : 'rows'} with a changed key (${info.match.columns.join(', ')}). Counts and colors are unchanged.`
       : `${rows} look like ${n === 1 ? 'one row' : 'the same rows'} with changed values.`
     // Nothing paired already offers the buttons.
     notices.push({ kind: 'possible', tone: 'info', text, ...info.nothingPaired ? {} : { actions } })

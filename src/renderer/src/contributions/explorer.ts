@@ -43,6 +43,8 @@ export function explorerContribution({ commands, documents, connections, explore
   api: Pick<VariaApi, 'writeClipboardText'> & Partial<Pick<VariaApi, 'bigQueryConnectionProjects' | 'explorerChildren' | 'explorerCancel' | 'loadConnectionLibrary' | 'connect' | 'acceptConnectionRequest' | 'cancelConnectionRequests'>>): Disposable {
   const nodeOf = (args?: CommandArgs): ExplorerMenuNode | undefined => args?.target && args.target.kind !== 'explorerTools' ? explorerNodeOf(args) : explorer.menuNode(explorer.getSnapshot().selected)
   const live = (node: ExplorerMenuNode | undefined): node is ExplorerMenuNode => !!node && !node.lost && connections.isLive(node.connectionId)
+  const comparedNode = (args?: CommandArgs) => args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
+  const isAgentJob = (node: Pick<ExplorerMenuNode, 'kind'> | undefined): boolean => node?.kind === 'agentJob'
   const queryNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && (node.kind === 'server' || node.kind === 'database') ? node : undefined }
   // A BigQuery Search Objects result: New Query opens on its connection.
   const bigQueryHit = (args?: CommandArgs) => {
@@ -65,11 +67,37 @@ export function explorerContribution({ commands, documents, connections, explore
   const filterNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && filterable(node) ? node : undefined }
   let disposed = false
   const folderConnectRuns = new Map<string, { readonly controller: AbortController; readonly inFlight: Set<string> }>()
+  /** The offline servers of Object Explorer each folder's Connect Folder asked to reconnect, however often it ran. */
+  const folderReconnects = new Map<string, readonly string[]>()
   const cancelFolderConnect = (folderId: string) => {
+    // One moved out of the folder since is no longer the folder's to end.
+    const members = new Set(explorer.folderServerNodes(folderId).map(server => server.targetId))
+    for (const id of folderReconnects.get(folderId) ?? []) if (members.has(id) && connections.connectionTargets.get(id)?.lifecycle.state !== 'connected') startupReconnect?.cancel(id)
+    folderReconnects.delete(folderId)
     const run = folderConnectRuns.get(folderId)
     if (!run) return
     folderConnectRuns.delete(folderId)
     run.controller.abort()
+  }
+  /** What Connect Folder has left to connect: the folder's offline servers in Object Explorer, and the members assigned to it
+   *  that are neither there nor connected or connecting elsewhere (their saved profiles are looked up when it runs). */
+  const folderOffline = (folderId: string) => {
+    const servers = explorer.folderServerNodes(folderId)
+    const offlineTargets = servers
+      .filter(server => server.lost && !!server.targetId
+        && (!server.connectionLifecycle || server.connectionLifecycle.state === 'disconnected' || server.connectionLifecycle.state === 'lost'))
+      .map(server => server.targetId!)
+    const existingKeys = new Set(servers.map(server => explorer.folderMemberKeyFor(server.connectionId)).filter((key): key is string => !!key))
+    const inFlightKeys = new Set<string>(folderConnectRuns.get(folderId)?.inFlight ?? [])
+    for (const target of connections.connectionTargets.getSnapshot()) {
+      if (target.lifecycle.state !== 'connecting' && target.lifecycle.state !== 'connected' && target.lifecycle.state !== 'disconnecting') continue
+      const { autoReconnect: _autoReconnect, ...presentation } = target.details
+      const key = connectionFolderMemberKey({ options: { ...target.options, ...presentation }, targetId: target.id })
+      if (key) inFlightKeys.add(key)
+    }
+    const assignments = connectionFolders?.getSnapshot().assignments ?? {}
+    const unopenedKeys = new Set(Object.keys(assignments).filter(key => assignments[key] === folderId && !existingKeys.has(key) && !inFlightKeys.has(key)))
+    return { servers, offlineTargets, unopenedKeys }
   }
   const registrations = [
     // Refresh also samples the server's live status at once, so its chips match the reloaded rows.
@@ -146,7 +174,13 @@ export function explorerContribution({ commands, documents, connections, explore
     commands.register('explorer.connectFolder', {
       when: args => {
         const node = nodeOf(args)
-        return !!node?.connectionFolder && !!node.connectionFolderId
+        if (!node?.connectionFolder || !node.connectionFolderId) return false
+        const { offlineTargets, unopenedKeys } = folderOffline(node.connectionFolderId)
+        return offlineTargets.length > 0 || unopenedKeys.size > 0
+      },
+      unavailable: args => {
+        const folderId = nodeOf(args)?.connectionFolderId
+        return folderId ? explorer.folderServerNodes(folderId).length ? 'Every connection in this folder is already connected or connecting.' : 'This folder has no connections.' : undefined
       },
       run: async args => {
         const node = nodeOf(args)
@@ -154,28 +188,7 @@ export function explorerContribution({ commands, documents, connections, explore
         const folderId = node.connectionFolderId
         const folderState = connectionFolders?.getSnapshot()
         const folderName = folderState?.folders.find(folder => folder.id === folderId)?.name ?? node.label
-        const servers = explorer.folderServerNodes(folderId)
-        const existingKeys = new Set(servers.map(server => explorer.folderMemberKeyFor(server.connectionId)).filter((key): key is string => !!key))
-        const offlineTargets = servers
-          .filter(server => server.lost && !!server.targetId
-            && (!server.connectionLifecycle || server.connectionLifecycle.state === 'disconnected' || server.connectionLifecycle.state === 'lost'))
-          .map(server => server.targetId!)
-
-        // Also resolve saved profiles assigned to this folder that are not yet open as Explorer roots
-        // and not already connecting/connected.
-        const inFlightKeys = new Set<string>(folderConnectRuns.get(folderId)?.inFlight ?? [])
-        for (const target of connections.connectionTargets.getSnapshot()) {
-          if (target.lifecycle.state !== 'connecting' && target.lifecycle.state !== 'connected' && target.lifecycle.state !== 'disconnecting') continue
-          const { autoReconnect: _autoReconnect, ...presentation } = target.details
-          const key = connectionFolderMemberKey({ options: { ...target.options, ...presentation }, targetId: target.id })
-          if (key) inFlightKeys.add(key)
-        }
-        const assignedUnopenedKeys = new Set<string>()
-        if (folderState) {
-          for (const [memberKey, assignedFolder] of Object.entries(folderState.assignments)) {
-            if (assignedFolder === folderId && !existingKeys.has(memberKey) && !inFlightKeys.has(memberKey)) assignedUnopenedKeys.add(memberKey)
-          }
-        }
+        const { servers, offlineTargets, unopenedKeys: assignedUnopenedKeys } = folderOffline(folderId)
         const connectableProfiles: { readonly key: string; readonly entry: SavedProfileConnectTarget }[] = []
         let interactiveProfiles = 0
         if (assignedUnopenedKeys.size > 0 && api.loadConnectionLibrary) {
@@ -226,6 +239,11 @@ export function explorerContribution({ commands, documents, connections, explore
           return
         }
         const startedOffline = offlineTargets.length && startupReconnect ? startupReconnect.reconnectTargets(state.generation, offlineTargets) : 0
+        if (startedOffline) {
+          // One an earlier Connect Folder still has under way is not offline now, but Disconnect Folder ends it too.
+          const pending = (folderReconnects.get(folderId) ?? []).filter(id => { const state = connections.connectionTargets.get(id)?.lifecycle.state; return !!state && state !== 'connected' })
+          folderReconnects.set(folderId, [...new Set([...pending, ...offlineTargets])])
+        }
         const canOpenSaved = connectableProfiles.length > 0 && !!api.connect && !!api.acceptConnectionRequest && !!api.cancelConnectionRequests
         const startedProfiles = canOpenSaved ? connectableProfiles.length : 0
         if (canOpenSaved) {
@@ -301,12 +319,16 @@ export function explorerContribution({ commands, documents, connections, explore
         if (!disconnectCoordinator) return
         const node = nodeOf(args)
         if (!node?.connectionFolderId) return
-        cancelFolderConnect(node.connectionFolderId)
-        const targetIds = explorer.folderServerNodes(node.connectionFolderId)
+        const folderId = node.connectionFolderId
+        const targetIds = explorer.folderServerNodes(folderId)
           .filter(server => !server.lost && !!server.targetId)
           .map(server => server.targetId!)
-        if (!targetIds.length) return
-        const outcomes = await disconnectCoordinator.disconnectMany(targetIds)
+        if (!targetIds.length) { cancelFolderConnect(folderId); return }
+        const outcomes = await disconnectCoordinator.disconnectMany(targetIds, {
+          folder: connectionFolders?.getSnapshot().folders.find(folder => folder.id === folderId)?.name ?? node.label,
+          // Only a Disconnect that goes ahead ends a running Connect Folder: Cancel, a refusal, or a tab that changed during the question disconnects nothing.
+          leaving: () => cancelFolderConnect(folderId)
+        })
         let firstError: string | undefined
         let firstWarning: string | undefined
         for (const outcome of outcomes.values()) {
@@ -370,7 +392,7 @@ export function explorerContribution({ commands, documents, connections, explore
         if (!node || !connection || node.ref.type !== 'object') return
         const { project, dataset, name } = node.ref.object
         if (project === undefined || dataset === undefined || name === undefined) return
-        const sql = `-- Preview Rows read the first ${bigQueryPreviewRows.toLocaleString('en-US')} rows with tabledata.list, which is free and runs no job.\n`
+        const sql = `-- Preview Rows read the first ${bigQueryPreviewRows.toLocaleString('en-US')} rows, which is free and runs no job.\n`
           + `-- Execute runs this query instead, which BigQuery bills.\nSELECT *\nFROM ${bigQueryPath(project, dataset, name)}\nLIMIT ${bigQueryPreviewRows};\n`
         const document = documents.newQuery(sql, undefined, connection.id, project === connection.server ? dataset : connection.database)
         frame(() => documents.boundEditor?.focus())
@@ -403,14 +425,10 @@ export function explorerContribution({ commands, documents, connections, explore
     }),
     // 1-Click Object / Schema Diff across connected servers/databases (QOL-14).
     commands.register('explorer.compareWith', {
-      when: args => {
-        const target = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
-        return !!objectDiff?.canCompare(target)
-      },
-      run: args => {
-        const target = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
-        objectDiff?.pickAndCompare(target)
-      }
+      when: args => !isAgentJob(comparedNode(args)) && !!objectDiff?.canCompare(comparedNode(args)),
+      // A job has a comparison of its own, Compare Job…, so a second entry with the same icon is left out.
+      unavailable: args => isAgentJob(comparedNode(args)) ? 'Choose Compare Job… to compare a SQL Server Agent job.' : undefined,
+      run: args => { objectDiff?.pickAndCompare(comparedNode(args)) }
     }),
     // Star a Project…: lists accessible projects on the BigQuery handle AND accepts typing any valid project ID (e.g. bigquery-public-data).
     commands.register('bigquery.starProjectPrompt', {

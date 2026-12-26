@@ -54,6 +54,56 @@ describe('exact query target associations', () => {
     await targets.changeConnection(query.id, next)
     expect(documents.get(query.id)).toMatchObject({ targetId: id(1), attachWanted: true, database: 'Orders', connectionId: next })
   })
+  it('names what ended the session a query had: the user\'s Disconnect, or a lost backend, whichever came first', async () => {
+    const { documents, targets, handle, registry, connections } = fixture()
+    const [server, query, lost] = ['server', 'query', 'lost'].map(name => documents.create(`${name}.sql`, '', 'Orders', handle))
+    targets.rememberConnection(handle, id(1))
+    const notice = (tab: { id: string }) => documents.get(tab.id)?.sessionNotice
+    documents.update(lost.id, { sessionNotice: 'lost' })
+    await targets.changeConnection(query.id, undefined)
+    expect(notice(query)).toBe('disconnected')
+    registry.completeDisconnect(registry.beginDisconnect(id(1), id(21))!)
+    targets.detached(id(1), { id: handle, generation: 1 })
+    const next = id(11), attempt = connections.beginConnect(connectionOptions, 1, id(1))!
+    connections.accept(connectionInfo(next), connectionOptions, id(1), proof, attempt)
+    targets.attachTarget(id(1), next)
+    await targets.changeConnection(query.id, next)
+    expect([server, query, lost].map(tab => documents.get(tab.id)?.connectionId)).toEqual([next, next, next])
+    expect([server, query, lost].map(notice)).toEqual(['disconnected', 'disconnected', 'lost'])
+    // The backend ended this one, so disconnecting the query from the lost server does not claim it.
+    for (const tab of [server, query, lost]) documents.update(tab.id, { sessionNotice: undefined })
+    connections.markLostBefore(2)
+    await targets.changeConnection(server.id, undefined)
+    expect(notice(server)).toBe('restarted')
+  })
+  it('says the user disconnected a query that Disconnect All Queries detached, once it is back on its server', async () => {
+    const { documents, targets, handle } = fixture()
+    targets.rememberConnection(handle, id(1))
+    const query = documents.create('all.sql', '', 'Orders', handle)
+    expect(documents.get(query.id)?.targetId).toBe(id(1))
+    await targets.disconnectAll()
+    expect(documents.get(query.id)).toMatchObject({ connectionId: undefined, targetId: id(1), attachWanted: false })
+    await targets.changeConnection(query.id, handle)
+    expect(documents.get(query.id)).toMatchObject({ connectionId: handle, sessionNotice: 'disconnected' })
+  })
+  it('still names it when the server comes back merged into an equal one, or on a replaced connection', () => {
+    const { documents, targets, handle } = fixture()
+    const notices = [['disconnected', 'disconnected'], ['lost', 'lost'], [undefined, 'restarted']] as const
+    const merged = notices.map(([sessionNotice]) => {
+      const query = documents.create('merged.sql', '', 'Orders')
+      documents.update(query.id, { targetId: id(2), attachWanted: true, sessionNotice })
+      return query
+    })
+    targets.coalesceTarget(id(2), id(1), handle)
+    expect(merged.map(query => documents.get(query.id))).toEqual(notices.map(([, sessionNotice]) => expect.objectContaining({ targetId: id(1), connectionId: handle, sessionNotice })))
+    const replaced = notices.map(([sessionNotice]) => {
+      const query = documents.create('replaced.sql', '', 'Orders')
+      documents.update(query.id, { connectionId: id(30), sessionNotice })
+      return query
+    })
+    targets.retarget(id(30), handle)
+    expect(replaced.map(query => documents.get(query.id))).toEqual(notices.map(([, sessionNotice]) => expect.objectContaining({ connectionId: handle, sessionNotice })))
+  })
   it('never infers an association or remembered database from a matching legacy server name', async () => {
     const { documents, targets, connections, handle } = fixture()
     const query = documents.create('legacy.sql', '', 'OldDatabase')

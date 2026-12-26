@@ -24,6 +24,7 @@ internal static class ColdSearchChecks
         LanesAndSurfaceValidation(check);
         PreFilterUnitChecks(check);
         await PoolFifoChecksAsync(check);
+        SlowPatternIsNotARefusedOne(check);
         await EndToEndColdSearchAsync(check);
         await EquivalenceAndSpecialCasesAsync(check);
         await MultiSliceStubNamesAndScopeScanAsync(check);
@@ -60,6 +61,20 @@ internal static class ColdSearchChecks
             "T-5: invalid or >48-char surface values are rejected with INVALID_PARAMS");
         check(!Rejects(null) && !Rejects("quick") && !Rejects("explorer") && !Rejects("tab:abc-123") && !Rejects("tab:" + new string('x', 44)),
             "T-5: valid quick, explorer, and <=48-char tab: surfaces are accepted");
+    }
+
+    /// <summary>A valid pattern that takes too long says so of this server alone; one that cannot be searched for is refused for every server.</summary>
+    private static void SlowPatternIsNotARefusedOne(Action<bool, string> check)
+    {
+        using var service = new ObjectSearchService(new FreshnessChecks.ProfileHost(), new ObjectIndexLimits { MatchTimeout = TimeSpan.FromTicks(1) });
+        var connId = Guid.NewGuid().ToString();
+        service.IndexForChecks(connId).Put(BuildSqlUnit(service.Budget, service.Pool, "SalesDb", b =>
+            AddObj(b, "procedure", "storedProcedures", "dbo", "Slow", "CREATE PROC dbo.Slow AS SELECT '" + new string('a', 4_000_000) + "!';"), modules: 1));
+        ObjectSearchResult Find(string text) => service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), text, In: "definitions", Regex: true), CancellationToken.None);
+        var slow = Find("(a+)+$");
+        var refused = Find("(a");
+        check(slow is { Problem: not null, TimedOut: true, Partial: true, Hits.Count: 0 } && refused is { Problem: not null, TimedOut: null },
+            $"a search tells a pattern that timed out from one that is not valid (slow={slow.Problem}, {slow.TimedOut}; refused={refused.TimedOut})");
     }
 
     // ---- 2. UTF-8 Pre-Filter unit checks & boundedInput scratch ----

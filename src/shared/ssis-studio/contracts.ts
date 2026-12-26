@@ -15,6 +15,7 @@ import type { SsisStudioDiffMainMethods } from './diff.ts'
 import type { SsisStudioPerfMainMethods } from './perf.ts'
 import type { SsisPluginEntry, SsisPluginToolProbeGroup } from './plugins.ts'
 import type { SsisStudioPropertiesMainMethods } from './properties.ts'
+import type { SsisStudioPackageFileMainMethods } from './package-files.ts'
 
 import type {
   SsisEventHandlerDto,
@@ -391,7 +392,7 @@ export interface BackendSsisStandaloneResult {
 }
 
 /** Main-only Varia.Backend RPCs on the dedicated `ssisStudio` lane. */
-export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods, SsisStudioDeployMainMethods, SsisStudioDiagnosticsMainMethods, SsisStudioScriptMainMethods, SsisStudioSearchMainMethods, SsisStudioEnvMatrixMainMethods, SsisStudioBlueprintsMainMethods, SsisStudioDiffMainMethods, SsisStudioPerfMainMethods, SsisStudioPropertiesMainMethods {
+export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods, SsisStudioDeployMainMethods, SsisStudioDiagnosticsMainMethods, SsisStudioScriptMainMethods, SsisStudioSearchMainMethods, SsisStudioEnvMatrixMainMethods, SsisStudioBlueprintsMainMethods, SsisStudioDiffMainMethods, SsisStudioPerfMainMethods, SsisStudioPropertiesMainMethods, SsisStudioPackageFileMainMethods {
   'ssisStudio.openSolution': {
     params: { readonly rootPath: string; readonly solutionPath: string }
     result: BackendSsisOpenSolutionResult
@@ -526,6 +527,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
       readonly eventHandlers: readonly SsisEventHandlerDto[]
       readonly layout: SsisLayoutSidecarDto
+      readonly fileSha256?: string
     }
   }
   'ssisStudio.savePackageGraph': {
@@ -540,6 +542,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly eventHandlers: readonly SsisEventHandlerDto[]
       readonly layout?: SsisLayoutSidecarDto
       readonly cleanGitMode?: boolean
+      readonly baseSha256?: string
     }
     result: SsisSavePackageGraphResult
   }

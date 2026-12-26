@@ -1297,7 +1297,7 @@ internal sealed class SqlServerMultiRunner(
             return ("timedOut", new MultiTargetError("TIMEOUT", MultiQueryCoordinator.TimeoutMessage(target.UsedDefaultTransactionTimeout), b, it));
         if (isTransaction && target.IsUserCancelled?.Invoke() == false)
             return ("rolledBack", null);
-        return ("cancelled", new MultiTargetError("CANCELLED", "The query was cancelled.", b, it));
+        return ("cancelled", new MultiTargetError("CANCELLED", "The query was canceled.", b, it));
     }
 
     internal static bool IsSessionLostError(Exception error, SqlConnection? connection) =>
@@ -1722,7 +1722,7 @@ internal sealed class SqlServerMultiRunner(
                     MultiCommitOutcome.CancelledBeforeSend,
                     new MultiTargetError(shutdown ? "CANCELLED" : "TIMEOUT",
                         shutdown
-                            ? "The transaction commit was cancelled during shutdown before it was sent to SQL Server."
+                            ? "The transaction commit was canceled during shutdown before it was sent to SQL Server."
                             : "The commit phase timed out before commit was sent to SQL Server."));
             }
 
@@ -1759,7 +1759,7 @@ internal sealed class SqlServerMultiRunner(
                         MultiCommitOutcome.CancelledBeforeSend,
                         new MultiTargetError(shutdown ? "CANCELLED" : "TIMEOUT",
                             shutdown
-                                ? "The transaction commit was cancelled during shutdown before it was sent to SQL Server."
+                                ? "The transaction commit was canceled during shutdown before it was sent to SQL Server."
                                 : "The commit phase timed out before commit was sent to SQL Server."));
                 }
                 return new MultiCommitResult(
@@ -1781,7 +1781,7 @@ internal sealed class SqlServerMultiRunner(
                             MultiCommitOutcome.CancelledBeforeSend,
                             new MultiTargetError(shutdownPre ? "CANCELLED" : "TIMEOUT",
                                 shutdownPre
-                                    ? "The transaction commit was cancelled during shutdown before it was sent to SQL Server."
+                                    ? "The transaction commit was canceled during shutdown before it was sent to SQL Server."
                                     : "The commit phase timed out before commit was sent to SQL Server."));
                     }
                     return new MultiCommitResult(

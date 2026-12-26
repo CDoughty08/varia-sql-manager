@@ -437,7 +437,7 @@ describe('remembered password requests', () => {
     const salesId = await remembered({ ...options, database: 'Sales' })
     for (const error of [
       new BackendError('SQL_ERROR', 'A network-related error occurred.', { number: 53, state: 0, class: 20 }),
-      new BackendError('TIMEOUT', 'The SQL backend did not answer within 45 seconds. The request was cancelled.'),
+      new BackendError('TIMEOUT', 'The SQL backend did not answer within 45 seconds. The request was canceled.'),
       new BackendError('SQL_ERROR', 'Cannot open database "Sales" requested by the login.', { number: 4060, state: 1, class: 11 }),
       new Error('The SQL backend stopped before answering. The request was not retried.')
     ]) {

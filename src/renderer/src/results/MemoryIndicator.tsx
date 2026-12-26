@@ -6,6 +6,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { modalOpen } from '../core/modal'
 import { watchModals } from '../core/windows'
 import Icon from '../Icon'
+import { useToastClearance } from '../kit/toast-clearance'
 import { memoryLevel, memoryTotalLabel, type MemoryUsage, type MemoryUsageService } from './memory'
 import { anyCompressed, formatBaselineTime, indexNerdMetrics, indexStoreLine, nerdMetrics, panelBytes, resultNames, resultTargets, type BaselineRow, type ResultTarget } from './memory-details'
 import { IndexDetails, NerdDetails, NerdMetrics, PinnedBaselinesSection } from './NerdMetrics'
@@ -266,6 +267,7 @@ export default function MemoryIndicator() {
     trigger.current?.focus({ preventScroll: true })
   }, [])
 
+  useToastClearance(panel, open)
   useLayoutEffect(() => {
     const trigger = group.current, details = panel.current
     if (!open || !trigger || !details) return

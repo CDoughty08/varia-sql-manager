@@ -35,7 +35,7 @@ export async function connectSavedProfile(
   { api, connections, targets, backend, documents, startupReconnect, signal = new AbortController().signal, pauseStartup = true }: ConnectSavedProfileDeps,
   entry: SavedProfileConnectTarget
 ): Promise<ConnectProfileResult> {
-  if (signal.aborted) return { ok: false, error: 'The connection attempt was cancelled.', cancelled: true }
+  if (signal.aborted) return { ok: false, error: 'The connection attempt was canceled.', cancelled: true }
   const options = entry.profile.options
   const wanted = JSON.stringify(entry.kind === 'bigquery' ? bigQueryTargetOptions(entry.profile.options) : connectionTargetOptions(entry.profile.options))
   const registry = connections.connectionTargets
@@ -63,7 +63,7 @@ export async function connectSavedProfile(
   try {
     if (signal.aborted) {
       connections.failAttempt(attempt, 'cancelled')
-      return { ok: false, error: 'The connection attempt was cancelled.', cancelled: true }
+      return { ok: false, error: 'The connection attempt was canceled.', cancelled: true }
     }
     const result = await api.connect(options, {
       targetId: attempt.operation.targetId, mode: 'interactive', credentialPolicy: 'preserve', credentialIntent: 'preserve',
@@ -75,7 +75,7 @@ export async function connectSavedProfile(
     if (signal.aborted) {
       connections.failAttempt(attempt, 'cancelled')
       void api.cancelConnectionRequests([requestId]).catch(() => {})
-      return { ok: false, error: 'The connection attempt was cancelled.', cancelled: true }
+      return { ok: false, error: 'The connection attempt was canceled.', cancelled: true }
     }
     if (!result.ok) {
       connections.failAttempt(attempt, result.code === 'CANCELLED' ? 'cancelled' : result.connectionFailure ?? 'unknown')

@@ -109,19 +109,21 @@ export function resolveExecuteParameter(
   return { source: 'none', displayValue: '', sourceLabel: 'No value', missingRequired: parameter.required }
 }
 
+export interface MissingParameter { readonly objectType: 20 | 30; readonly name: string }
+
 /** Required parameters that still have no resolved value (environment unbound and no override). */
 export function missingRequiredParameters(
   model: Pick<SsisPackageExecuteModel, 'folder' | 'projectParameters' | 'packageParameters' | 'references' | 'environmentVariables'> & { readonly truncated?: boolean },
   referenceId: number | undefined,
   overrides: Readonly<Record<string, string>>
-): readonly string[] {
+): readonly MissingParameter[] {
   const reference = referenceId === undefined ? undefined : model.references.find(item => item.id === referenceId)
-  const missing: string[] = []
+  const missing: MissingParameter[] = []
   const check = (objectType: 20 | 30, list: readonly SsisParameter[]) => {
     for (const parameter of list) {
       if (!parameter.required) continue
       const resolved = resolveExecuteParameter(parameter, overrides[parameterOverrideKey(objectType, parameter.name)], reference, model.folder, model.environmentVariables, model.truncated)
-      if (resolved.missingRequired) missing.push(parameter.name)
+      if (resolved.missingRequired) missing.push({ objectType, name: parameter.name })
     }
   }
   check(20, model.projectParameters)

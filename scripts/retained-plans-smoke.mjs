@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkLargeComparison } from './fixtures/plan-comparison.mjs'
-import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, gridCell, localGrid, openMenus, outputPane, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, estimateChip, gridCell, localGrid, openMenus, outputPane, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 let application, page, queryName
@@ -105,17 +105,17 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   await expect(planCanvas(r).locator('canvas')).toHaveCount(1)
   await l.getByRole('treeitem').first().click()
   await expect(r.getByRole('treeitem', { selected: true })).toHaveCount(1)
-  await l.getByRole('button', { name: 'Zoom in plan', exact: true }).click()
-  const zoom = scope => scope.getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })
+  await l.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  const zoom = scope => scope.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
   await expect.poll(async () => [await zoom(l).textContent(), await zoom(r).textContent()]).toEqual([await zoom(l).textContent(), await zoom(l).textContent()])
   await comparison.getByLabel('Link selection, zoom and pan', { exact: true }).uncheck()
   const prior = await zoom(r).textContent()
-  await l.getByRole('button', { name: 'Zoom in plan', exact: true }).click()
+  await l.getByRole('button', { name: 'Zoom in', exact: true }).click()
   await expect(zoom(r)).toHaveText(prior)
   if (savedFile) {
     // Editing and saving the source after Compare must not mutate either frozen comparison input.
     await selectOpenDocument(page, 'original.sqlplan')
-    await page.getByRole('button', { name: 'XML source', exact: true }).click()
+    await page.getByRole('radio', { name: 'XML source', exact: true }).click()
     await editor().focus(); await page.keyboard.press(`${mod}+End`); await page.keyboard.insertText('\ncomparison source edited after freeze')
     await page.keyboard.press(`${mod}+s`)
     await expect.poll(() => readFile(savedFile, 'utf8')).toContain('comparison source edited after freeze')
@@ -249,6 +249,7 @@ try {
     expect(await snapshots().inputValue()).not.toBe(removed)
     // Mode and returned session identity are retained with a session-aware estimate after history removal.
     await query()
+    await estimateChip(page).click()
     await page.getByRole('button', { name: 'Estimate in query session', exact: true }).click()
     await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
     await showHistory(); await snapshots().selectOption({ index: 0 })
@@ -266,7 +267,7 @@ try {
       await queryBarButton(page, 'Cancel').click()
       await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 30_000 })
       await showHistory(); await snapshots().selectOption({ index: 0 })
-      await expect(history().locator('summary').first()).toContainText('cancelled · Partial execution')
+      await expect(history().locator('summary').first()).toContainText('canceled · Partial execution')
       await compareHistory()
     }
     await history().getByRole('button', { name: 'Clear unpinned', exact: true }).click()

@@ -332,7 +332,7 @@ internal sealed class ProtocolHost
 
     private byte[] CancelledError(RequestContext context) => context.Reason == CancelReason.Expired
         ? Error(context.Id, "TIMEOUT", "The operation exceeded its time limit of " + (context.DeadlineMs + 999) / 1000 + " seconds.")
-        : Error(context.Id, "CANCELLED", "The operation was cancelled.");
+        : Error(context.Id, "CANCELLED", "The operation was canceled.");
 
     private byte[] Failure(RequestContext context, Exception error)
     {

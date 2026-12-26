@@ -645,17 +645,17 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     // Open Apply Sync modal: windowsAuthBlocked PROD plan MUST be excluded from sensitive password inputs
     const applyOpenBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Sync'))!
     act(() => { applyOpenBtn.click() })
-    const applyDialog = host.querySelector<HTMLElement>('.ssis-env-apply-modal')!
+    const applyDialog = document.querySelector<HTMLElement>('.ssis-env-apply-modal')!
     expect(applyDialog).toBeTruthy()
     expect(document.activeElement).toBe(applyDialog)
 
-    expect(host.querySelector('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')).toBeTruthy()
-    expect(host.querySelector('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')).toBeTruthy()
-    expect(host.querySelector('input[aria-label="Secret value for ApiSecret on SQL-PROD Prod"]')).toBeNull()
+    expect(document.querySelector('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')).toBeTruthy()
+    expect(document.querySelector('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')).toBeTruthy()
+    expect(document.querySelector('input[aria-label="Secret value for ApiSecret on SQL-PROD Prod"]')).toBeNull()
 
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    const devSecretInput = host.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')!
-    const qaSecretInput = host.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')!
+    const devSecretInput = document.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')!
+    const qaSecretInput = document.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')!
     act(() => {
       setVal.call(devSecretInput, 'dev-secret-1')
       devSecretInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -674,13 +674,13 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(onLoadMatrix).toHaveBeenCalledTimes(1)
     expect(onLoadMatrix).toHaveBeenCalledWith(expect.objectContaining({ connectionId: devConn }))
     // QA secret was NOT wiped when applying DEV only!
-    const qaSecretAfterDev = host.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')!
+    const qaSecretAfterDev = document.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')!
     expect(qaSecretAfterDev.value).toBe('qa-secret-2')
 
     // Partial failure on multi-server Apply Ready (DEV succeeds + QA fails): DEV still refreshes even though allSucceeded is false!
-    const devCheckAgain = host.querySelector<HTMLInputElement>('input[aria-label="Sync ApiSecret on SQL-DEV Dev"]')!
+    const devCheckAgain = document.querySelector<HTMLInputElement>('input[aria-label="Sync ApiSecret on SQL-DEV Dev"]')!
     act(() => { devCheckAgain.click() })
-    const devSecretAgain = host.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')!
+    const devSecretAgain = document.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')!
     act(() => {
       setVal.call(devSecretAgain, 'dev-secret-partial')
       devSecretAgain.dispatchEvent(new Event('input', { bubbles: true }))
@@ -700,13 +700,13 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(onApplySync).toHaveBeenCalledTimes(2)
     expect(onLoadMatrix).toHaveBeenCalledTimes(1)
     expect(onLoadMatrix).toHaveBeenCalledWith(expect.objectContaining({ connectionId: devConn }))
-    expect(host.textContent).toContain('Permission denied on QA')
+    expect(document.body.textContent).toContain('Permission denied on QA')
 
     // Escape closes Apply modal cleanly
     act(() => {
       applyDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
-    expect(host.querySelector('.ssis-env-apply-modal')).toBeNull()
+    expect(document.querySelector('.ssis-env-apply-modal')).toBeNull()
 
     // Changing projectId resets columns and queued state
     act(() => {
@@ -732,7 +732,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     const qaConn = '22222222-2222-4222-8222-222222222222'
     const connections = [
       { id: devConn, server: 'SQL-DEV', displayName: 'SQL-DEV', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } },
-      { id: qaConn, server: 'SQL-QA', displayName: 'SQL-QA', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-QA', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
+      { id: qaConn, server: 'SQL-QA', displayName: 'SQL-QA', environment: 'PROD', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-QA', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
     ]
 
     const devSpec: SsisEnvServerColumnSpec = { key: makeServerColumnKey(devConn, 'Finance', 'Dev', 'Finance', 'SalesEtl'), connectionId: devConn, serverLabel: 'SQL-DEV', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }
@@ -831,6 +831,10 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       connSelect.dispatchEvent(new Event('change', { bubbles: true }))
       await Promise.resolve()
     })
+    // The bar cuts long names, so each list's tooltip has its choice in full.
+    const pickerLists = [...host.querySelectorAll<HTMLSelectElement>('.ssis-env-picker-bar select')]
+    expect(pickerLists.map(list => list.title)).toEqual(['SQL-QA [PROD]', 'OpsFolder', 'BlueEnv (1)', 'SalesEtl'])
+    expect(pickerLists.map(list => list.selectedOptions[0]!.textContent)).toEqual(pickerLists.map(list => list.title))
     onLoadMatrix.mockClear()
     const addColBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Add Column')!
     await act(async () => { addColBtn.click(); await Promise.resolve() })

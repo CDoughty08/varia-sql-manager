@@ -16,7 +16,7 @@ import type {
   SsisSavePackageLayoutResult
 } from '../../../../shared/ssis-studio/graph'
 import type { Disposable } from '../../core/types'
-import type { Camera } from '../../plans/geometry'
+import type { CanvasCamera } from './canvas-overlays'
 import type { SsisDirtyDocument } from '../../services/files'
 import type { ControlFlowHistory } from './ControlFlowGraph'
 import type { DataFlowHistory } from './DataFlowGraph'
@@ -25,7 +25,7 @@ export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
 
 export type PackageGraphMeta = Pick<
   SsisPackageGraphDto,
-  'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel' | 'packageProperties'
+  'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel' | 'packageProperties' | 'fileSha256'
 >
 
 export interface DataFlowTaskSession {
@@ -38,8 +38,10 @@ export interface DataFlowTaskSession {
   activeLineageId: string | null
   propagationPlan: SsisSchemaPropagationPlanDto | null
   propagationPrevCols: readonly SsisSchemaColumnSnapshotDto[]
-  camera?: Camera
+  camera?: CanvasCamera
   unsavedNewTask: boolean
+  /** The package version this task was read from; a task new in the designer uses the package's own. */
+  fileSha256?: string
 }
 
 export interface PackageDesignerStoreHost {
@@ -71,12 +73,13 @@ export interface PackageDesignerSession {
   selectedNodes: ReadonlySet<string>
   selectedConstraints: ReadonlySet<string>
   interactionMode: 'select' | 'pan'
-  showToolbox: boolean
+  /** The user's choice; null until they make one, and the Toolbox is open while there is room for it (`toolboxFits`). */
+  showToolbox: boolean | null
   showMinimap: boolean
-  dfShowToolbox: boolean
+  dfShowToolbox: boolean | null
   dfShowMinimap: boolean
   dfShowLineagePanel: boolean
-  readonly cameras: Map<string, Camera>
+  readonly cameras: Map<string, CanvasCamera>
   lastReloadSeq: number
   lastDfReloadSeq: number
   saving: boolean
@@ -98,6 +101,21 @@ export interface PackageDesignerSession {
   readonly dfDirtyDisposers: Map<string, { readonly revision: number; readonly dispose: () => void }>
   disposed: boolean
 }
+
+/** Whether a designer this wide opens with its Toolbox; a narrower one leaves the room to the canvas. */
+export const toolboxFits = (width: number | undefined) => width === undefined || width >= 600
+
+/** Whether a designer this wide can show its Toolbox at all, with readable names beside a canvas that keeps its zoom buttons. */
+export const toolboxHasRoom = (width: number | undefined) => width === undefined || width >= 400
+
+/** What a designer's Toolbox button shows and does: off, with the reason, where the designer has no room for it. */
+export const toolboxToggleProps = (name: string, shown: boolean, hasRoom: boolean) => ({
+  className: `ui-button icon-button${shown ? ' is-active' : ''}`,
+  title: hasRoom ? `Toggle ${name}` : `The designer is too narrow for the ${name}`,
+  'aria-label': `Toggle ${name}`,
+  'aria-pressed': shown,
+  disabled: !hasRoom
+})
 
 export const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
 
@@ -124,9 +142,9 @@ export function createPackageDesignerSession(
     selectedNodes: new Set(),
     selectedConstraints: new Set(),
     interactionMode: 'select',
-    showToolbox: true,
+    showToolbox: null,
     showMinimap: true,
-    dfShowToolbox: true,
+    dfShowToolbox: null,
     dfShowMinimap: true,
     dfShowLineagePanel: true,
     cameras: new Map(),

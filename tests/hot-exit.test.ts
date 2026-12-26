@@ -229,7 +229,7 @@ describe('hot exit', () => {
     let said = true
     Object.assign(queries, { restoredCancelsSettled: vi.fn(async () => said) })
     await files.closeWindow(async () => {})
-    expect(files.getSnapshot().error).toContain('stayed open so you can read what became of the cancelled BigQuery jobs')
+    expect(files.getSnapshot().error).toContain('stayed open so you can read what became of the canceled BigQuery jobs')
     expect(api.closeWindow).not.toHaveBeenCalled()
     // The quit waits for cancels still under way before it closes.
     let settled!: (value: boolean) => void

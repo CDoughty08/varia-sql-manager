@@ -14,7 +14,7 @@ export async function checkCaptureRecovery({ application, page, expect, run, agg
     await expect(physical).toHaveCount(1)
     id = (await physical.innerText()).replaceAll('-', '').toLowerCase()
     await outputView(page, /^Execution plan/).click()
-    await expect(planViewer(page).getByRole('button', { name: 'Live', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(planViewer(page).getByRole('radio', { name: 'Live', exact: true })).toHaveAttribute('aria-checked', 'true')
     await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
     await page.keyboard.press(`${mod}+n`)
     await expect(queryPlanButton(page)).toHaveText('Plan')

@@ -3,14 +3,26 @@ import { gridLimits as g } from '../grid/constants'
 // Pretty-printers for XML, JSON and plan values opened from the grid. They run in the results worker on untrusted
 // text, so both are single-pass tokenizers: linear, iterative (no recursion), bounded in nesting and output, and
 // never interpreting anything. XML entities and DTDs are copied, never expanded; JSON numbers and strings are copied
-// verbatim. Anything malformed or over a bound comes back as the raw text with `formatted: false`.
+// verbatim. Anything malformed or over a bound comes back as the raw text with `formatted: false`, and `refused` names the bound.
 
-export interface Formatted { readonly text: string; readonly formatted: boolean }
+/** Why a well-formed value was left as it was: its text, plain or indented, or its nesting is over the bound. */
+export type FormatRefusal = 'size' | 'depth'
+export interface Formatted { readonly text: string; readonly formatted: boolean; readonly refused?: FormatRefusal }
 export interface FormatOptions { readonly maxChars?: number; readonly maxDepth?: number }
 
 class Malformed {}
 const malformed = new Malformed()
-const raw = (text: string): Formatted => ({ text, formatted: false })
+class Refused {
+  readonly by: FormatRefusal
+  constructor(by: FormatRefusal) { this.by = by }
+}
+const raw = (text: string, refused?: FormatRefusal): Formatted => refused ? { text, formatted: false, refused } : { text, formatted: false }
+/** The raw text for what a formatter gave up on; anything else it threw is a fault. */
+function unformatted(text: string, error: unknown): Formatted {
+  if (error === malformed) return raw(text)
+  if (error instanceof Refused) return raw(text, error.by)
+  throw error
+}
 
 class Output {
   private readonly parts: string[] = []
@@ -19,7 +31,7 @@ class Output {
   constructor(max: number) { this.max = max }
   push(part: string): void {
     this.length += part.length
-    if (this.length > this.max) throw malformed
+    if (this.length > this.max) throw new Refused('size')
     this.parts.push(part)
   }
   text(): string { return this.parts.join('') }
@@ -69,7 +81,7 @@ function tagEnd(text: string, from: number, subset: boolean): number {
  */
 export function formatXml(text: string, o: FormatOptions = {}): Formatted {
   const maxChars = o.maxChars ?? g.formattedChars, maxDepth = o.maxDepth ?? g.xmlDepth
-  if (text.length > maxChars) return raw(text)
+  if (text.length > maxChars) return raw(text, 'size')
   try {
     const kinds: number[] = [], starts: number[] = [], ends: number[] = [], match: number[] = [], mixed: boolean[] = [], children: boolean[] = []
     const open: number[] = [], names: string[] = []
@@ -121,7 +133,7 @@ export function formatXml(text: string, o: FormatOptions = {}): Formatted {
       } else {
         const nameStop = nameEnd(text, index + 1), close = tagEnd(text, nameStop, false)
         end = close + 1
-        if (open.length + 1 > maxDepth) throw malformed
+        if (open.length + 1 > maxDepth) throw new Refused('depth')
         child()
         if (text.charCodeAt(close - 1) === SLASH) add(Empty, index, end)
         else { open.push(add(Start, index, end)); names.push(text.slice(index + 1, nameStop)) }
@@ -150,8 +162,7 @@ export function formatXml(text: string, o: FormatOptions = {}): Formatted {
     }
     return { text: out.text(), formatted: true }
   } catch (error) {
-    if (error === malformed) return raw(text)
-    throw error
+    return unformatted(text, error)
   }
 }
 
@@ -203,7 +214,7 @@ function scalarEnd(text: string, from: number): number {
 /** Indents by two spaces, one member or element per line, `"key": value`; `{}` and `[]` stay as they are. */
 export function formatJson(text: string, o: FormatOptions = {}): Formatted {
   const maxChars = o.maxChars ?? g.formattedChars, maxDepth = o.maxDepth ?? g.jsonDepth
-  if (text.length > maxChars) return raw(text)
+  if (text.length > maxChars) return raw(text, 'size')
   try {
     const out = new Output(maxChars), stack: boolean[] = [], n = text.length
     // `stack` holds true for an object, false for an array; `prefix` goes before the next value.
@@ -214,7 +225,7 @@ export function formatJson(text: string, o: FormatOptions = {}): Formatted {
         if (index >= n) throw malformed
         const code = text.charCodeAt(index)
         if (code === OPEN_BRACE || code === OPEN_BRACKET) {
-          if (stack.length >= maxDepth) throw malformed
+          if (stack.length >= maxDepth) throw new Refused('depth')
           const object = code === OPEN_BRACE, next = skipSpace(text, index + 1)
           if (text.charCodeAt(next) === (object ? CLOSE_BRACE : CLOSE_BRACKET)) { out.push(prefix + (object ? '{}' : '[]')); index = next + 1; state = 'after'; continue }
           out.push(prefix + (object ? '{' : '['))
@@ -253,7 +264,6 @@ export function formatJson(text: string, o: FormatOptions = {}): Formatted {
     }
     return { text: out.text(), formatted: true }
   } catch (error) {
-    if (error === malformed) return raw(text)
-    throw error
+    return unformatted(text, error)
   }
 }

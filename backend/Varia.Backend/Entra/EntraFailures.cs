@@ -18,7 +18,7 @@ internal static partial class EntraFailures
 
     internal static class Messages
     {
-        public const string Cancelled = "Sign-in was cancelled in the browser.";
+        public const string Cancelled = "Sign-in was canceled in the browser.";
         public const string BrowserFailed = "Varia SQL Manager could not open your web browser for Microsoft Entra sign-in. Set a default browser (on Linux, install xdg-utils), then connect again.";
         public const string MfaRequired = "This account requires multifactor authentication, which Microsoft Entra Password cannot complete. Use Microsoft Entra MFA.";
         public const string BadPassword = "Microsoft Entra ID rejected the user name or password (AADSTS50126). Check them, then connect again.";

@@ -171,6 +171,6 @@ describe('client statistics report', () => {
     service.begin('a', '3', 'connection', 'master', false); service.finish('a', '3', summary(10, 'cancelled'))
     service.begin('a', '4', 'connection', 'master', false); service.finish('a', '4', summary(20))
     const later = service.getSnapshot().a
-    expect(statisticsTable(later, later[3]).columns[2].name).toBe('Previous (run 3, cancelled)')
+    expect(statisticsTable(later, later[3]).columns[2].name).toBe('Previous (run 3, canceled)')
   })
 })

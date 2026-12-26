@@ -29,7 +29,8 @@ export interface DockPopoutManagerConfig<TPaneId extends string, TPopoutPaneId e
   readonly hosts: Readonly<Record<TPaneId, HTMLElement>>
   readonly parking: () => HTMLElement | null
   readonly attachWindow: (target: Window, scope: WorkspaceId, kind: PopoutWindowKind) => Disposable
-  readonly rememberDock: (id: TPaneId) => void
+  /** Remembers where the panes are docked and closes them there. */
+  readonly undock: (ids: readonly TPaneId[]) => void
   readonly reveal: (id: TPaneId) => void
   readonly onRecordsChanged: (records: readonly DockPopoutRecord<TPopoutPaneId>[]) => void
   readonly onChanged: (source: 'popout') => void
@@ -170,10 +171,7 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
       height: clampSize(box.height, popoutLimits.minHeight)
     }
     const active = panes.find(id => id === shownId) ?? panes[0]
-    for (const id of panes) {
-      this.config.rememberDock(id)
-      api.getPanel(id)?.api.close()
-    }
+    this.config.undock(panes)
     return this.openWindow({ id: crypto.randomUUID(), panes, active, bounds }, false)
   }
 

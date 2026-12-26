@@ -86,6 +86,18 @@ export interface SsisConnectionManagerView {
   readonly propertyExpressions: readonly SsisPropertyExpressionView[]
   readonly isSqlServerTarget: boolean
   readonly relativePath?: string
+  /** The version of the package or `.conmgr` this was read from. */
+  readonly fileSha256?: string
+}
+
+/** The connection a task refers to by id, name or reference path; null for none, or one that is not in the list. */
+export function connectionByReference<T extends Pick<SsisConnectionManagerView, 'id' | 'dtsId' | 'name' | 'scope'>>(reference: string, connections: readonly T[]): T | null {
+  const wanted = reference.trim().toLowerCase().replace(/:external$/, '')
+  if (!wanted) return null
+  const named = (names: (c: T) => readonly string[]) => connections.find(c => names(c).some(name => name.toLowerCase() === wanted))
+  const path = (c: T, scope: SsisConnectionScope) => `${scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
+  // A project and a package connection may share a name, so what names only one of them goes first.
+  return named(c => [c.dtsId, c.id, path(c, c.scope)]) ?? named(c => [c.name, path(c, 'package'), path(c, 'project')]) ?? null
 }
 
 export interface SsisSaveConnectionManagerInput {
@@ -103,6 +115,7 @@ export interface SsisSaveConnectionManagerInput {
   readonly clearPassword?: boolean
   readonly secretSlotOwnerId?: string
   readonly propertyExpressions: readonly SsisPropertyExpressionView[]
+  readonly baseSha256?: string
   readonly requestId?: string
 }
 
@@ -199,6 +212,7 @@ export interface BackendSsisConnectionDetailDto {
   readonly secretSlotOwnerId: string
   readonly propertyExpressions: readonly SsisPropertyExpressionView[]
   readonly relativePath?: string
+  readonly fileSha256?: string
 }
 
 export interface BackendSsisListConnectionsResult {
@@ -260,6 +274,7 @@ export interface SsisStudioConnectionMainMethods {
       readonly clearPassword?: boolean
       readonly secretSlotOwnerId?: string
       readonly propertyExpressions: readonly SsisPropertyExpressionView[]
+      readonly baseSha256?: string
     }
     result: BackendSsisSaveConnectionResult
   }

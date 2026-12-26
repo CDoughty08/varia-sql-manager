@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,9 +14,14 @@ import { ssisHostMethodPolicies, ssisHostMethods, ssisHostSensitiveResponseMetho
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
 import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc, type SsisExecutionServiceDeps } from '../src/main/ssis-studio/execution'
-import { buildDataViewerId, type SsisDataViewerColumn, type SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
+import { buildDataViewerId, ssisDataViewerLimits, ssisExecutionLimits, type SsisDataViewerColumn, type SsisExecutionEvent, type SsisExecutionLogEntry } from '../src/shared/ssis-studio/execution'
+import { sqlTypeLabel } from '../src/renderer/src/grid/measure'
 import { selectAll } from '../src/renderer/src/grid/selection'
-import { buildDataViewerMarks, computeViewerDisplayOrder, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
+import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, dataViewerWidest, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
+import { viewerSampleNote, viewerStatusBadge } from '../src/renderer/src/ssis-studio/DataViewerPanel'
+import { canvasStatusLabels, runStatusChip } from '../src/renderer/src/ssis-studio/run-status-labels'
+import { boundedLog } from '../src/renderer/src/ssis-studio/services/execution-reducer'
+import { buildExecutionOutputGroups } from '../src/renderer/src/ssis-studio/ExecutionOutputLog'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
 function fakeSsisHostProcess() {
@@ -82,6 +88,28 @@ function viewerSample(
 describe('Data Viewer sorting and output', () => {
   const id = { name: 'ID', dataType: 'DT_I8', lineageId: '1' }
   const text = { name: 'Text', dataType: 'DT_WSTR', lineageId: '2' }
+
+  it('shows the SSIS types in the header and keeps numbers numeric, whichever runner sent them', () => {
+    const sent: [Partial<SsisDataViewerColumn> & { dataType: string }, string, string][] = [
+      [{ dataType: 'DT_I4' }, 'i4', 'decimal'],
+      [{ dataType: 'DT_WSTR', length: 50 }, 'wstr(50)', 'nvarchar'],
+      [{ dataType: 'DT_WSTR(50)', length: 50 }, 'wstr(50)', 'nvarchar'],
+      [{ dataType: 'DT_STR(20, 1252)', length: 20 }, 'str(20)', 'nvarchar'],
+      [{ dataType: 'DT_TEXT(1252)' }, 'text', 'nvarchar'],
+      [{ dataType: 'DT_NUMERIC', precision: 18, scale: 2 }, 'numeric(18,2)', 'decimal'],
+      [{ dataType: 'DT_NUMERIC(18, 2)' }, 'numeric(18,2)', 'decimal'],
+      [{ dataType: 'DT_DECIMAL(4)' }, 'decimal(4)', 'decimal'],
+      [{ dataType: 'DT_BOOL' }, 'bool', 'bit'],
+      [{ dataType: 'DT_DBTIMESTAMP2(7)', scale: 7 }, 'dbtimestamp2', 'nvarchar']
+    ]
+    const descriptor = dataViewerDescriptor(sent.map(([column], i) => ({ name: `C${i}`, lineageId: String(i), ...column })), 0)
+    expect(descriptor.columns.map(sqlTypeLabel)).toEqual(sent.map(([, label]) => label))
+    expect(descriptor.columns.map(column => column.dataType)).toEqual(sent.map(([, , type]) => type))
+    // The grid's first widths come from the types, as the first rows of a flow are often its shortest.
+    expect(dataViewerWidest(descriptor.columns).map(text => text?.length)).toEqual([12, 30, 30, 20, undefined, 20, 20, undefined, undefined, undefined])
+    const amount = { name: 'Amount', dataType: 'DT_NUMERIC(18, 2)', lineageId: '3' }
+    expect(computeViewerDisplayOrder([amount], [['10.50'], ['9.75'], ['100.00']], new Map(), [{ column: 0, descending: false }])).toEqual([1, 0, 2])
+  })
 
   it('orders signed and unsigned 64-bit boundaries exactly and exports the displayed order', async () => {
     const keys = [{ column: 0, descending: false }]
@@ -657,7 +685,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     const cols = Array.from({ length: 80 }, (_, i) => ({
       name: i === 0 ? 'Key' : i === 1 ? 'Amount' : `Col_${i}`,
       lineageId: String(i + 1),
-      dataType: i === 1 ? 'DT_NUMERIC' : 'DT_WSTR'
+      dataType: i === 1 ? 'DT_NUMERIC' : i === 3 ? 'DT_NUMERIC(18, 2)' : 'DT_WSTR'
     }))
     service.recordExecutionEvent({
       type: 'viewerMeta',
@@ -683,7 +711,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
       bufferIndex: 1,
       rows: [
         Array.from({ length: 80 }, (_, i) => (i === 0 ? 'RowA' : i === 1 ? '42.50' : `A_${i}`)),
-        Array.from({ length: 80 }, (_, i) => (i === 0 ? 'RowB' : i === 1 ? '99.25' : i === 2 ? null : `B_${i}`))
+        Array.from({ length: 80 }, (_, i) => (i === 0 ? 'RowB' : i === 1 ? '99.25' : i === 2 ? null : i === 3 ? '10.50' : `B_${i}`))
       ],
       totalRowsSeen: 2,
       rowsSampled: 2,
@@ -721,6 +749,7 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(parsedJson[0]!.Key).toBe('RowB')
     expect(parsedJson[0]!.Amount).toBe(99.25)
     expect(parsedJson[0]!.Col_2).toBeNull()
+    expect(parsedJson[0]!.Col_3).toBe(10.5)
     expect(parsedJson[0]!.Col_79).toBe('B_79')
 
     // 2. Transposed CSV export with headerColumn: 0 ("RowA", "RowB").
@@ -858,7 +887,8 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
 
     // 2. Finding #2: dropped middle wideRow chunk is discarded (never emits bogus NULLs),
     //    and stale incomplete wideRow is evicted on newer rowIndex or non-wide batch.
-    const capturedBatches: SsisExecutionEvent[] = []
+    const capturedBatches: SsisExecutionEvent[] = [], omitted: SsisExecutionEvent[] = []
+    let omittedOnReplace = 0
     const hostTransport: SsisHostExecutionTransport = {
       supported: true,
       probe: async () => ({
@@ -909,6 +939,8 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
           paused: false,
           endOfRowset: false
         }, 1)
+        // The row it replaces is counted at once, not only as the run ends.
+        omittedOnReplace = omitted.length
         options?.onEvent?.({
           type: 'execution.viewerBatch',
           runId,
@@ -938,7 +970,10 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
 
     const client = new SsisHostExecutionClient({
       host: hostTransport,
-      onEvent: ev => { if (ev.type === 'viewerBatch') capturedBatches.push(ev) }
+      onEvent: ev => {
+        if (ev.type === 'viewerBatch') capturedBatches.push(ev)
+        if (ev.type === 'viewerOmitted') omitted.push(ev)
+      }
     })
     const started = await client.start({
       trusted: true,
@@ -954,6 +989,9 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(capturedBatches).toHaveLength(1)
     // Incomplete wide row (missing col 1) MUST be discarded -> 0 emitted rows (never ['a', null, 'c'])!
     expect((capturedBatches[0] as Extract<SsisExecutionEvent, { type: 'viewerBatch' }>).rows).toEqual([])
+    // Both wide rows are reported as left out: the superseded one and the one with a hole.
+    expect(omitted.map(ev => ev.type === 'viewerOmitted' && ev.omittedRows)).toEqual([1, 2])
+    expect(omittedOnReplace).toBe(1)
 
     // 3. Finding #3: closing Data Viewers while a viewer is paused sends detach BEFORE scrubbing.
     const controlSpy = vi.fn(async (input: { runId: string; viewerId: string; action: string }) => ({
@@ -1000,5 +1038,232 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(controlSpy).toHaveBeenCalledWith({ runId: 'run-paused', viewerId: idA, action: 'detach' })
     expect(scrubSpy).toHaveBeenCalledWith({ packageId: 'pkg-1' })
     studio.dispose()
+  })
+
+  it('reports the rows of rejected and dropped batches instead of losing them silently', async () => {
+    const limit = ssisDataViewerLimits.maxBatchRows
+    const counters = { totalRowsSeen: 0, rowsSampled: 0, truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false }
+    const narrow = (from: number, count: number) => Array.from({ length: count }, (_, i) => [String(from + i)])
+    const events: SsisExecutionEvent[] = []
+    const client = new SsisHostExecutionClient({
+      host: {
+        supported: true,
+        probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: true, staReady: true, bands: [{ band: '17.0', sqlVersion: '2025', installed: true }] }),
+        stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+        runExecution: async ({ runId }, options) => {
+          const batch = (seq: number, rows: string[][]) => options?.onEvent?.({ ...counters, type: 'execution.viewerBatch', runId, viewerId: 'dv', seq, iterationIndex: 1, bufferIndex: seq, rows }, 1)
+          options?.onEvent?.({ type: 'execution.viewerMeta', runId, viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1', iterationIndex: 1, columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }], optimizedOutCount: 0, columnsTruncated: false, paused: false }, 1)
+          batch(1, narrow(1, limit))
+          batch(2, narrow(1, limit + 1))
+          // The host dropped 7 more on its side, which only its final count shows.
+          options?.onEvent?.({ type: 'execution.viewerStatus', runId, viewerId: 'dv', state: 'completed', iterationIndex: 1, totalRowsSeen: 2 * limit + 8, rowsSampled: 2 * limit + 8 }, 1)
+          return { ok: true, status: 'succeeded', elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'OK' }
+        },
+        resumeExecution: async () => ({ runId: 'r', resumed: false, found: false }),
+        stopExecution: async () => ({ runId: 'r', stopped: true, found: true }),
+        controlDataViewer: async () => ({ runId: 'r', viewerId: 'dv', action: 'detach', applied: true, found: true, state: 'detached' }),
+        cancel: () => {},
+        stop: async () => {}
+      },
+      onEvent: ev => events.push(ev)
+    })
+    await client.start({ trusted: true, packageId: 'pkg', packageName: 'Narrow.dtsx', scope: 'package', targetBand: '17.0', packageXml: '<DTS:Executable />', dataViewers: [{ viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1' }] })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('completed'))
+    expect(events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : [])).toEqual([limit + 1, limit + 8])
+
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    for (const ev of events) studio.applyExecutionEvent(ev)
+    const viewer = () => studio.getSnapshot().liveViewersByPackage['pkg']!['dv']!
+    const live = viewer()
+    expect(live).toMatchObject({ omittedRows: limit + 8, state: 'completed' })
+    expect(live.rows).toHaveLength(limit)
+    // Batches that fit, and further rounds of a loop, keep the count of the rows left out before them.
+    const meta = events.find(ev => ev.type === 'viewerMeta')!, batch = events.find(ev => ev.type === 'viewerBatch')!
+    for (const ev of [batch, { ...meta, iterationIndex: 2 }, { ...batch, iterationIndex: 2 }] as SsisExecutionEvent[]) {
+      studio.applyExecutionEvent(ev)
+      expect(viewer().omittedRows, ev.type).toBe(limit + 8)
+    }
+    studio.dispose()
+
+    expect(viewerSampleNote(live)).toBe('4,104 rows could not be shown and are missing here and from exports.')
+    // The rows left out are among the first ones, so the note counts them as read.
+    const capped = { ...live, rows: live.rows.slice(0, 10), omittedRows: 0, rowsCapped: true, totalRowsSeen: 60_000 }
+    expect(viewerSampleNote(capped)).toBe('Showing the first 10 of 60,000 rows.')
+    expect(viewerSampleNote({ ...capped, omittedRows: 5 })).toMatch(/Showing the first 15 of 60,000 rows\.$/)
+    expect(viewerSampleNote({ ...capped, bytesCapped: true })).toBe('Showing the first 10 of 60,000 rows, all that fit in the 32 MiB viewer limit.')
+    expect(viewerSampleNote({ ...capped, totalRowsSeen: 10 })).toBeUndefined()
+    expect(viewerSampleNote({ ...capped, totalRowsSeen: 10, state: 'streaming' })).toBe('Showing the first 10 rows.')
+  })
+
+  it('counts a wide row once when its last part is malformed', async () => {
+    const events: SsisExecutionEvent[] = [], omitted = () => events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : []), seen: number[][] = []
+    const client = new SsisHostExecutionClient({
+      host: {
+        supported: true,
+        probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: true, staReady: true, bands: [{ band: '17.0', sqlVersion: '2025', installed: true }] }),
+        stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+        runExecution: async ({ runId }, options) => {
+          const batch = (seq: number, sampled: number, more: object) => {
+            options?.onEvent?.({ type: 'execution.viewerBatch', runId, viewerId: 'dv', seq, iterationIndex: 1, bufferIndex: 1, totalRowsSeen: sampled, rowsSampled: sampled, truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false, rows: [], ...more }, 1)
+            seen.push(omitted())
+          }
+          options?.onEvent?.({ type: 'execution.viewerMeta', runId, viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1', iterationIndex: 1, columns: ['A', 'B'].map(name => ({ name, lineageId: name, dataType: 'DT_WSTR' })), optimizedOutCount: 0, columnsTruncated: false, paused: false }, 1)
+          batch(1, 1, { wideRow: { rowIndex: 0, colOffset: 0, totalCols: 2, cells: ['a'], done: false } })
+          batch(2, 1, { wideRow: { rowIndex: 0, colOffset: 1, totalCols: 2, cells: [5], done: true } })
+          batch(3, 2, { rows: [['c', 'd']] })
+          options?.onEvent?.({ type: 'execution.viewerStatus', runId, viewerId: 'dv', state: 'completed', iterationIndex: 1, totalRowsSeen: 2, rowsSampled: 2 }, 1)
+          return { ok: true, status: 'succeeded', elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'OK' }
+        },
+        resumeExecution: async () => ({ runId: 'r', resumed: false, found: false }),
+        stopExecution: async () => ({ runId: 'r', stopped: true, found: true }),
+        controlDataViewer: async () => ({ runId: 'r', viewerId: 'dv', action: 'detach', applied: true, found: true, state: 'detached' }),
+        cancel: () => {},
+        stop: async () => {}
+      },
+      onEvent: ev => events.push(ev)
+    })
+    await client.start({ trusted: true, packageId: 'pkg', packageName: 'Wide.dtsx', scope: 'package', targetBand: '17.0', packageXml: '<DTS:Executable />', dataViewers: [{ viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1' }] })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('completed'))
+    expect(seen).toEqual([[], [1], [1]])
+    expect(omitted()).toEqual([1])
+    expect(events.flatMap(ev => ev.type === 'viewerBatch' ? ev.rows : [])).toEqual([['c', 'd']])
+  })
+
+  it.each(['succeeded', 'cancelled', 'failed', 'lost'] as const)('reports the rows the host dropped as their path ends in a run that is %s', async outcome => {
+    const events: SsisExecutionEvent[] = []
+    let omittedWhileRunning: number[] = []
+    const counters = { truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false }
+    const client = new SsisHostExecutionClient({
+      host: {
+        supported: true,
+        probe: async () => ({ supported: true, arch: 'x64', runtime: '.NET', dpapiAvailable: true, staReady: true, bands: [{ band: '17.0', sqlVersion: '2025', installed: true }] }),
+        stageSnapshot: async () => ({ stageId: 'unused', generation: 1, bytes: 0, sha256: '00' }),
+        runExecution: async ({ runId }, options) => {
+          const meta = (iterationIndex: number) => options?.onEvent?.({ type: 'execution.viewerMeta', runId, viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1', iterationIndex, columns: [{ name: 'Id', lineageId: '1', dataType: 'i4' }], optimizedOutCount: 0, columnsTruncated: false, paused: false }, 1)
+          const batch = (seq: number, sampled: number, rows: number) => options?.onEvent?.({ ...counters, type: 'execution.viewerBatch', runId, viewerId: 'dv', seq, iterationIndex: 1, bufferIndex: seq, totalRowsSeen: sampled, rowsSampled: sampled, rows: Array.from({ length: rows }, () => ['1']) }, 1)
+          meta(1)
+          batch(1, 10, 10)
+          batch(3, 25, 5)
+          if (outcome === 'lost') throw new Error('The host ended.')
+          // A failure in a loop starts a viewer afresh for the next iteration, counting from 0 again.
+          meta(1)
+          batch(1, 4, 4)
+          options?.onEvent?.({ type: 'execution.viewerStatus', runId, viewerId: 'dv', state: outcome === 'succeeded' ? 'completed' : 'released', iterationIndex: 1, totalRowsSeen: 11, rowsSampled: 11 }, 1)
+          omittedWhileRunning = events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : [])
+          return { ok: outcome === 'succeeded', status: outcome, elapsedMs: 5, ssisHostPid: 1234, errorCount: 0, warningCount: 0, droppedEvents: 0, skippedExecutableIds: [], message: 'Ended.' }
+        },
+        resumeExecution: async () => ({ runId: 'r', resumed: false, found: false }),
+        stopExecution: async () => ({ runId: 'r', stopped: true, found: true }),
+        cancel: () => {},
+        stop: async () => {}
+      },
+      onEvent: ev => events.push(ev)
+    })
+    await client.start({ trusted: true, packageId: 'pkg', packageName: 'Drop.dtsx', scope: 'package', targetBand: '17.0', packageXml: '<DTS:Executable />', dataViewers: [{ viewerId: 'dv', taskId: 'DFT', pathId: 'P1', pathName: 'P1' }] })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('completed'))
+    // 10 of the first 25, and 7 of the next 11 where there was a second session.
+    expect(events.flatMap(ev => ev.type === 'viewerOmitted' ? [ev.omittedRows] : [])).toEqual([outcome === 'lost' ? 10 : 17])
+    // Said as the path ends: the rest of the run can go on for long after that.
+    expect(omittedWhileRunning).toEqual(outcome === 'lost' ? [] : [17])
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    for (const ev of events) studio.applyExecutionEvent(ev)
+    const live = studio.getSnapshot().liveViewersByPackage['pkg']!['dv']!
+    studio.dispose()
+    if (outcome === 'cancelled' || outcome === 'failed') expect(viewerStatusBadge(live.state, live.paused, outcome)).toEqual(runStatusChip(outcome))
+    expect(viewerSampleNote(live)).toContain('could not be shown')
+  })
+
+  it('keeps errors and warnings in a full log before the lines of a long loop', () => {
+    const entry = (level: 'info' | 'error' | 'warning', sequence: number, source = 'Loop') => ({ level, source, message: String(sequence), timestampMs: sequence }) as unknown as SsisExecutionLogEntry
+    const messages = (entries: readonly SsisExecutionLogEntry[]) => entries.map(item => Number(item.message))
+    const log = [entry('error', 0), entry('warning', 1), ...Array.from({ length: 200 }, (_, i) => entry('info', i + 2))]
+    expect(boundedLog(log, 202)).toBe(log)
+    const kept = messages(boundedLog(log, 100))
+    expect(kept).toHaveLength(100)
+    expect(kept.slice(0, 3)).toEqual([0, 1, 104])
+    expect(kept.at(-1)).toBe(201)
+    // Only problems left to drop: the oldest go but for the very first, and the newest lines stay whatever they are.
+    const failing = [...Array.from({ length: 200 }, (_, i) => entry('error', i)), entry('info', 200)]
+    expect(messages(boundedLog(failing, 100))).toEqual([0, ...Array.from({ length: 99 }, (_, i) => i + 102)])
+    // The newest quarter stays while errors fill the rest, so the output goes on.
+    const full = Array.from({ length: ssisExecutionLimits.maxLogEntries }, (_, i) => entry('error', i)), quarter = ssisExecutionLimits.maxLogEntries / 4
+    const lines = Array.from({ length: quarter + 100 }, (_, i) => entry('info', i, 'Copy Rows'))
+    expect(boundedLog([...full, ...lines]).slice(-quarter)).toEqual(lines.slice(-quarter))
+    // The one line of a container that is still running stays, whatever the tasks in it write.
+    for (const level of ['info', 'error'] as const) {
+      const started = [entry('info', 0, 'Package'), entry('info', 1, 'Outer Loop'), ...Array.from({ length: 200 }, (_, i) => entry(level, i + 2))]
+      const shown = messages(boundedLog(started, 100))
+      expect(shown).toHaveLength(100)
+      expect(shown.slice(0, 4)).toEqual([0, 1, 2, 105])
+    }
+  })
+
+  it('lists the package, its containers and their tasks in the order they started, also once a trimmed run is stopped', () => {
+    let seq = 0
+    const line = (source: string, message: string): SsisExecutionLogEntry => ({ seq: ++seq, timestamp: '2026-12-06T03:00:01.000Z', level: 'info', source, message })
+    const order = (entries: readonly SsisExecutionLogEntry[]) => buildExecutionOutputGroups({ entries, filter: 'all', search: '', status: 'cancelled', packageName: 'LongLoop' }).groups.map(group => group.label)
+    const names = ['LongLoop', 'Outer Loop', 'Prep', 'Init', 'Score']
+    let log: readonly SsisExecutionLogEntry[] = names.map(name => line(name, `Started '${name}'.`))
+    // An odd number of lines a round, so that either task may have the last word when the log is cut.
+    for (let round = 0; round < 60; round++) {
+      log = boundedLog([...log, ...Array.from({ length: 7 }, (_, i) => line(names[3 + (round + i) % 2]!, 'Finished'))], 40)
+      expect(order(log)).toEqual(names)
+    }
+    log = boundedLog([...log, ...[...names].reverse().map(name => line(name, `Finished '${name}' (canceled).`))], 40)
+    expect(log).toHaveLength(40)
+    expect(order(log)).toEqual(names)
+  })
+
+  it('keeps the first error and the running containers of a run whose log is full, and counts what it left out', () => {
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    const run = { runId: 'r', packageId: 'pkg' }, limit = ssisExecutionLimits.maxLogEntries
+    const log = (from: number, count: number, level: 'info' | 'error', source: string) => studio.applyExecutionEvent({ type: 'log', ...run, entries: Array.from({ length: count }, (_, i) => ({ seq: from + i, timestamp: '2026-12-06T03:00:01.000Z', level, source, message: `${source} ${from + i}` })) })
+    studio.applyExecutionEvent({ type: 'started', ...run, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+    log(1, 1, 'info', 'Outer Loop')
+    log(2, 1, 'error', 'Task')
+    for (let sent = 0; sent < limit * 2; sent += 500) log(3 + sent, 500, 'info', 'Task')
+    const state = studio.getSnapshot().executionsByPackage['pkg']!
+    studio.clearExecutionOutput('pkg')
+    const cleared = studio.getSnapshot().executionsByPackage['pkg']!
+    studio.dispose()
+    expect(cleared).toMatchObject({ logs: [], trimmedCount: 0, errorCount: 0 })
+    expect(state.logs).toHaveLength(limit)
+    expect(state.logs.slice(0, 2).map(entry => entry.message)).toEqual(['Outer Loop 1', 'Task 2'])
+    expect(state.logs.at(-1)!.message).toBe(`Task ${limit * 2 + 2}`)
+    expect(state.trimmedCount).toBe(limit + 2)
+    expect(state.errorCount).toBe(1)
+  })
+
+  it('shows a viewer the run let go of as ended even when its last batch arrives after that', () => {
+    const studio = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+    const batch = (seq: number) => studio.applyExecutionEvent({ ...viewer, type: 'viewerBatch', seq, iterationIndex: 1, bufferIndex: seq, rows: [[String(seq)]], totalRowsSeen: seq, rowsSampled: seq, truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false })
+    studio.applyExecutionEvent({ ...viewer, type: 'viewerMeta', taskId: 'task', pathId: 'path', pathName: 'path', iterationIndex: 1, columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }], optimizedOutCount: 0, columnsTruncated: false, paused: false })
+    batch(1)
+    studio.applyExecutionEvent({ ...viewer, type: 'viewerStatus', state: 'released', iterationIndex: 1, totalRowsSeen: 1, rowsSampled: 1 })
+    batch(2)
+    const live = studio.getSnapshot().liveViewersByPackage[viewer.packageId]![viewer.viewerId]!
+    studio.dispose()
+    expect(live.rows).toEqual([['1'], ['2']])
+    expect(live.state).toBe('released')
+  })
+
+  it('names a viewer\'s state as the Run Bar names the run once the run is over', () => {
+    expect(viewerStatusBadge('completed', false).label).toBe('Finished')
+    expect(viewerStatusBadge('completed', false, 'succeeded')).toEqual(runStatusChip('succeeded'))
+    expect(viewerStatusBadge('streaming', false, 'cancelled').label).toBe('Canceled')
+    expect(viewerStatusBadge('detached', false, 'succeeded').label).toBe('Detached')
+    // A failure or Stop lets go of the viewer; only the user detaches one.
+    expect(viewerStatusBadge('released', false).label).toBe('Ended')
+    expect(viewerStatusBadge('released', false, 'failed')).toEqual(runStatusChip('failed'))
+    expect(viewerStatusBadge('released', false, 'cancelled').label).toBe('Canceled')
+    expect(canvasStatusLabels.cancelled).toBe(runStatusChip('cancelled').label)
+    expect(canvasStatusLabels.failed).toBe(runStatusChip('failed').label)
+  })
+
+  it('has both engines start a new batch at the row limit main accepts', () => {
+    for (const file of ['backend/Varia.Ssis.Engine/DataFlow/DataViewerChannelTap.cs', 'backend/Varia.SsisHost/Execution/DataViewerSession.cs']) {
+      const declared = /const int MaxBatchRows = ([\d_]+);/.exec(readFileSync(file, 'utf8'))?.[1]
+      expect(Number(declared?.replaceAll('_', '')), file).toBe(ssisDataViewerLimits.maxBatchRows)
+    }
   })
 })

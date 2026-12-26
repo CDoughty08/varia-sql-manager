@@ -149,7 +149,7 @@ internal static class LiveResultChecks
 
             var cancelled = await Cancelled(CancelReason.User);
             check(cancelled.Status == "cancelled" && cancelled.Error?.Code == "CANCELLED"
-                && cancelled.Messages.Contains(new MessageEntry("The script was cancelled. Remaining batches were not executed.", "error")), "a user CANCEL frame cancels the script, and Messages say so in red");
+                && cancelled.Messages.Contains(new MessageEntry("The script was canceled. Remaining batches were not executed.", "error")), "a user CANCEL frame cancels the script, and Messages say so in red");
             var expired = await Cancelled(CancelReason.Deadline);
             check(expired.Status == "timedOut" && expired.Error?.Code == "TIMEOUT"
                 && expired.Messages.Contains(new MessageEntry("The script exceeded its execution timeout. Remaining batches were not executed.", "error")), "main's deadline backstop (CANCEL reason 2) times the script out");
@@ -161,7 +161,7 @@ internal static class LiveResultChecks
             var noisyCancel = await Cancelled(CancelReason.User, noisy, 1500);
             var noisyTimeout = (QueryResult)await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
                 new QueryArgs(info.Id, Guid.NewGuid().ToString(), "master", noisy, Guid.NewGuid().ToString(), 1000, 2), json), json);
-            check(noisyCancel.Status == "cancelled" && noisyCancel.Error!.Message.StartsWith("The script was cancelled.") && noisyCancel.Error.Message.Length == 16_385
+            check(noisyCancel.Status == "cancelled" && noisyCancel.Error!.Message.StartsWith("The script was canceled.") && noisyCancel.Error.Message.Length == 16_385
                 && noisyTimeout.Status == "timedOut" && noisyTimeout.Error!.Message.StartsWith("The script exceeded its execution timeout.") && noisyTimeout.Error.Message.Length == 16_385,
                 "a cancelled or timed-out script keeps its error text within 16,385 characters (" + noisyCancel.Error?.Message.Length + ", " + noisyTimeout.Error?.Message.Length + ")");
 

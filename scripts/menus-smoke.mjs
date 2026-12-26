@@ -5,8 +5,9 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/dialog-lifecycle.mjs'
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
-import { activeDocumentName, activeMenuItem, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, activeMenuItem, closeWithoutSaving, unsavedDocuments, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerName, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, notificationBell, notificationCount, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, statusBell, submitConnect, titleBar, titleBarOverlaps, toastStack, toolbarButton, warningBanner, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
 
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
 if (process.env.VARIA_TEST_SQL_SERVER && liveUser && process.env.VARIA_TEST_SQL_PASSWORD === undefined) throw new Error('VARIA_TEST_SQL_PASSWORD is required when VARIA_TEST_SQL_USER is set.')
@@ -277,13 +278,28 @@ try {
   await page.keyboard.type('q')
   await expect(openMenus()).toHaveCount(0)
   await expect.poll(editorText).toBe('xyzq')
-  // With no query open, leaving the menubar has nowhere to take focus back to, so the button lets it go.
+  // Closing several unsaved queries asks once, and Cancel keeps them all.
+  await choose('File', 'New Query')
+  await textbox().focus()
+  await page.keyboard.type('z')
+  const openTabs = await tabs().count()
   await choose('Window', 'Close All Documents')
+  await expect(unsavedDocuments(page).getByRole('checkbox', { name: /^Save / })).toHaveCount(2)
+  await expect(unsavedDocuments(page).getByRole('button', { name: 'Save Selected', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(unsavedDocuments(page)).toHaveCount(0)
+  await expect(tabs()).toHaveCount(openTabs)
+  await expect(textbox()).toBeFocused()
+  await choose('Window', 'Close All Documents')
+  await closeWithoutSaving(page)
   await expect(tabs()).toHaveCount(0)
+  // With no query open the empty editor's first action has the keyboard, and gets it back from the menubar.
+  const emptyNewQuery = page.getByRole('button', { name: 'New query', exact: true }).filter({ hasText: 'New query' })
+  await expect(emptyNewQuery).toBeFocused()
   await page.keyboard.press('F10')
   await expect(menubarItem('File')).toBeFocused()
   await page.keyboard.press('Escape')
-  await expect.poll(() => page.evaluate(() => !document.activeElement?.closest('[role="menubar"]'))).toBe(true)
+  await expect(emptyNewQuery).toBeFocused()
   await choose('File', 'New Query')
   await choose('File', 'New Query')
   await expect(tabs()).toHaveCount(2)
@@ -393,10 +409,63 @@ try {
   await expect(textbox()).toBeFocused()
   await choose('Edit', 'Paste')
   await expect.poll(editorText).toBe('abc')
+  const [wide, high] = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
+  await resizeContent(application, page, 1024, 700)
   await rezoom('View', 'Zoom In')
   await expect.poll(zoomLevel).toBe(0.5)
+  // Past the title bar's content lie the window's own buttons, which page screenshots leave out.
+  const covered = () => page.evaluate(part => {
+    const content = document.querySelector(part.titleBarContent), end = content.getBoundingClientRect().right
+    return [...content.querySelectorAll('button')].filter(button => button.checkVisibility({ visibilityProperty: true }) && button.getBoundingClientRect().right > end).map(button => button.getAttribute('aria-label') ?? button.textContent)
+  }, part)
+  // At the least window size the bars fold to fit instead of widening the page.
+  for (const level of [1, 1.5, 2]) {
+    await rezoom('View', 'Zoom In')
+    await expect.poll(zoomLevel).toBe(level)
+    await expect.poll(covered).toEqual([])
+    await expect.poll(() => titleBarOverlaps(page)).toEqual([])
+  }
+  const fit = () => page.evaluate(() => { const { scrollWidth, scrollHeight } = document.documentElement; return [innerWidth, innerWidth - scrollWidth, innerHeight - scrollHeight] })
+  await expect.poll(async () => (await fit())[0]).toBeLessThan(720)
+  await expect.poll(async () => (await fit()).slice(1)).toEqual([0, 0])
+  await expect.poll(async () => Math.round((await statusBar(page).boundingBox()).width) - (await fit())[0]).toBe(0)
+  // The status bar folds too: its last items stay inside it, whatever is before them.
+  const pushedOut = async () => {
+    const bar = await statusBar(page).boundingBox()
+    const items = await Promise.all([memoryIndicator(page), statusBell(page)].map(item => item.boundingBox()))
+    return items.map(item => Math.max(0, Math.round(item.x + item.width - bar.x - bar.width)))
+  }
+  for (const level of [2.5, 3, 3.5, 4, 4.5, 5]) {
+    await rezoom('View', 'Zoom In')
+    await expect.poll(zoomLevel).toBe(level)
+    await expect.poll(covered).toEqual([])
+    await expect.poll(() => titleBarOverlaps(page)).toEqual([])
+    await expect.poll(pushedOut).toEqual([0, 0])
+    // From here down to the width of the largest zoom.
+    if (level === 2.5) expect(await titleBarOverlaps(page, 410)).toEqual([])
+    // The first buttons stay; the others are in the menus.
+    if (level === 3) {
+      await expect(toolbarButton(page, 'New query')).toBeVisible()
+      await expect(toolbarButton(page, 'Save All')).toBeHidden()
+    }
+  }
+  // Without the workspace switcher the same toolbar has more room, but not for all of it.
+  for (const level of [4.5, 4]) {
+    await rezoom('View', 'Zoom Out')
+    await expect.poll(zoomLevel).toBe(level)
+  }
+  const switcher = on => page.evaluate(on => window.varia.updateSettings({ 'ssisStudio.enabled': on }), on)
+  await switcher(false)
+  await expect(page.getByRole('tablist', { name: 'Workspace Switcher' })).toHaveCount(0)
+  await expect.poll(covered).toEqual([])
+  expect(await titleBarOverlaps(page, 410)).toEqual([])
+  await expect(toolbarButton(page, 'New query')).toBeVisible()
+  await expect(toolbarButton(page, 'Save All')).toBeHidden()
+  await switcher(true)
+  await expect(page.getByRole('tablist', { name: 'Workspace Switcher' })).toBeVisible()
   await rezoom('View', 'Reset Zoom')
   await expect.poll(zoomLevel).toBe(0)
+  await resizeContent(application, page, wide, high)
   // Paste reads the system clipboard, so main runs it only just after a click or key press: the page cannot run it alone.
   await application.evaluate(({ clipboard }) => clipboard.writeText('from another app'))
   await page.waitForTimeout(1500)
@@ -535,7 +604,27 @@ try {
   await expect(queryOutput).toBeVisible()
   await page.keyboard.press('Control+Shift+R')
   await expect(warningBanner(page)).toHaveText('Connect this query before refreshing its IntelliSense cache.')
-  await warningBanner(page).getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+  // It makes room for the Memory panel, and hidden, the bell's count turns into a badge where it is.
+  await memoryIndicator(page).click()
+  const boxes = async (...items) => Promise.all(items.map(item => item.boundingBox()))
+  await expect.poll(async () => { const [toast, panel] = await boxes(toastStack(page), memoryBreakdown(page)); return toast.y + toast.height <= panel.y || toast.x + toast.width <= panel.x }).toBe(true)
+  await memoryIndicator(page).click()
+  await expect(memoryBreakdown(page)).toBeHidden()
+  const [shownBell, shownCount] = await boxes(notificationBell(page), notificationCount(page))
+  await expect(notificationCount(page)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await notificationBell(page).click()
+  await expect(notificationCount(page)).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  expect(await boxes(notificationBell(page), notificationCount(page))).toEqual([shownBell, shownCount])
+  await notificationBell(page).click()
+  await textbox().focus()
+  // The press that closes the panel is also the notification's click: its button does not leave the pointer in between.
+  await memoryIndicator(page).click()
+  await expect(memoryBreakdown(page)).toBeVisible()
+  const dismissToast = warningBanner(page).getByRole('button', { name: 'Dismiss notification', exact: true })
+  await dismissToast.hover()
+  await page.mouse.down()
+  await expect(memoryBreakdown(page)).toBeHidden()
+  await page.mouse.up()
   await expect(warningBanner(page)).toHaveCount(0)
   await settle()
   // Window › Show Results Pane is the same toggle, checked while the pane shows.
@@ -598,7 +687,9 @@ try {
   expect(below.y).toBeLessThanOrEqual(caret.y + caret.height + 30)
   expect(Math.abs(below.x - caret.x)).toBeLessThanOrEqual(30)
   await page.mouse.move(5, 80)
-  await memoryIndicator(page).hover()
+  // By position: on a 768 px high display the menu itself covers the indicator, which hover() would wait out.
+  const indicator = await memoryIndicator(page).boundingBox()
+  await page.mouse.move(indicator.x + indicator.width / 2, indicator.y + indicator.height / 2)
   await expect(memoryBreakdown(page)).toBeHidden()
   await expect(editorMenu).toBeVisible()
   await page.keyboard.press('Escape')
@@ -661,7 +752,7 @@ try {
   const panelMenu = menu('Panel tab'), editorButton = paneMenuButton(page, 'editor'), explorerTab = paneTab(page, 'explorer')
   await expect(editorButton).toHaveAttribute('aria-expanded', 'false')
   await editorButton.click()
-  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Close', 'Show Panel Tabs'])
+  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Close Query Editor Panel', 'Show Panel Tabs'])
   await expect(editorButton).toHaveAttribute('aria-expanded', 'true')
   await expect(activeMenuItem(page)).toHaveCount(0)
   await expect(page.locator(part.menuLayer)).toHaveAttribute('data-mnemonics', 'hidden')
@@ -885,7 +976,7 @@ try {
   const ordersPath = ['server-a', 'Databases', 'AppData', 'Tables', 'dbo.Orders']
   const loads = async folder => (await calls('explorer.children')).filter(params => params.node.type === 'folder' && params.node.folder === folder).length
   // The empty area offers Connect… and Refresh, which needs a server.
-  await page.getByText('Connect to SQL Server to browse databases and objects.', { exact: true }).click({ button: 'right', force: true })
+  await page.getByText('Connect to SQL Server or BigQuery to browse databases and objects.', { exact: true }).click({ button: 'right', force: true })
   await expect(explorerMenu).toBeVisible()
   expect(await labels()).toEqual(['Connect…', 'Refresh'])
   await expect(explorerMenu.getByRole('menuitem', { name: 'Refresh', exact: true })).toHaveAttribute('aria-disabled', 'true')
@@ -1073,7 +1164,7 @@ try {
   await expect(grid.getByRole('columnheader').nth(2)).toContainText('(No column name)')
   // A right-click selects the cell under it first; Copy copies its value.
   await cell(1, 2).click({ button: 'right', force: true })
-  expect(await outputLabels()).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await outputLabels()).toEqual(['Copy', 'Copy with Headers', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare Results…', 'Pin as Baseline…', 'Pivot', 'Transpose', 'Fit Column', 'Columns', 'View', 'Save Results As…', 'Export All Results to Excel…', 'Close Just This Result', 'Close Results'])
   await expect(selected()).toHaveCount(1)
   await expect(cell(1, 2)).toHaveAttribute('aria-selected', 'true')
   await outputMenu.getByRole('menuitem', { name: 'Copy', exact: true }).click()
@@ -1486,7 +1577,7 @@ try {
     await submitConnect(liveConnectWin, connect, { timeout: 30000 })
     const liveServer = serverRows(page).first()
     await expect(liveServer).toBeVisible({ timeout: 30000 })
-    const liveName = await explorerLabel(liveServer).textContent(), wait = { timeout: 30000 }
+    const liveName = await explorerName(liveServer), wait = { timeout: 30000 }
     await expandExplorerPath(page, liveName, 'Databases', 'System Databases', wait)
     const master = await explorerRow(page, liveName, 'Databases', 'System Databases', 'master', wait), masterRow = await master.getAttribute('id')
     const liveTabs = await tabs().count()

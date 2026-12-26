@@ -10,6 +10,7 @@ import { trapFocus } from '../trap-focus'
 import { placePopover } from './ComparePopover'
 import type { ChangeBase } from './CompareService'
 import type { EntryKey } from './ResultsService'
+import SearchField from '../kit/SearchField'
 
 type Mode = DiffMatch['mode']
 /** The match modes, in the menu's order (D3). */
@@ -171,10 +172,8 @@ export default function MatchMenu({ tabId, entryKey, state, anchor, focusBack, o
             <span className="compare-target-name">{choice.label}</span><small>{choice.hint}</small>
           </label>)}
         </fieldset>
-        <div className="compare-match-search">
-          <input type="search" aria-label="Search key columns" placeholder="Search columns" value={search} maxLength={wire.search.maxText} disabled={!columns}
-            onChange={event => { setSearch(event.target.value); setActive(0) }} />
-        </div>
+        <SearchField label="Search key columns" placeholder="Search columns" value={search} maxLength={wire.search.maxText} disabled={!columns}
+          onChange={text => { setSearch(text); setActive(0) }} />
         <div ref={list} className="compare-match-list" role="listbox" aria-multiselectable="true" aria-label="Key columns" aria-disabled={!columns || undefined}
           tabIndex={columns && shown.length > 0 ? 0 : -1} aria-activedescendant={columns && shown[at] !== undefined ? optionId(shown[at]) : undefined} onKeyDown={listKeys}>
           {shown.map((index, row) => {
@@ -192,8 +191,8 @@ export default function MatchMenu({ tabId, entryKey, state, anchor, focusBack, o
       </div>
       <div className="compare-foot">
         <span className="compare-gap" />
-        <button type="button" onClick={dismiss}>Cancel</button>
         <button type="submit" className="primary" disabled={columns && keys.length === 0} title={columns && keys.length === 0 ? 'Tick at least one key column' : undefined}>Apply</button>
+        <button type="button" onClick={dismiss}>Cancel</button>
       </div>
     </form>, host)}
   </>

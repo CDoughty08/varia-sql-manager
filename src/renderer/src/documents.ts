@@ -32,8 +32,8 @@ export interface QueryDocument {
   readonly includeLivePlan?: boolean
   readonly includeClientStatistics?: boolean
   readonly file?: SqlFile
-  /** The query's session ended without the user ending it (a Reconnect after the backend restarted, or a session found
-   *  lost); its next execution says so before its own messages. */
+  /** Why the query's last session ended (the backend restarted, the session was found lost, or the user disconnected);
+   *  its next execution says so before its own messages. */
   readonly sessionNotice?: SessionNotice
   /** Set while the user has renamed the tab (Rename Tab): the name it would show otherwise, its file's name once saved.
    *  `name` is then the user's name, which every prompt and Save As's suggested file name use. */
@@ -72,8 +72,8 @@ export type CustomDocumentKind = Exclude<WorkbenchDocumentKind, DocumentKind>
 // Presentation projection; results are owned by ResultsService.
 export type QueryTab = QueryDocument
 
-/** Why a query's next execution opens a new session: the backend restarted, or its session was lost. */
-export type SessionNotice = 'restarted' | 'lost'
+/** Why a query's next execution opens a new session: the backend restarted, its session was lost, or the user disconnected. */
+export type SessionNotice = 'restarted' | 'lost' | 'disconnected'
 export const documentKind = (document: Pick<QueryDocument, 'kind'> | undefined): WorkbenchDocumentKind => document?.kind ?? 'sql'
 /** A query tab, as opposed to a value opened from the results: only queries connect, execute, and have results. */
 export const isQueryDocument = (document: Pick<QueryDocument, 'kind'> | undefined): boolean => !!document && documentKind(document) === 'sql'
@@ -103,8 +103,8 @@ export const kindInfo: Readonly<Record<WorkbenchDocumentKind, KindInfo>> = {
   xml: { language: 'xml', icon: 'code', label: 'XML document', value: 'XML', blankName: 'XML' },
   json: { language: 'json', icon: 'json', label: 'JSON document', value: 'JSON', blankName: 'JSON' },
   sqlplan: { language: 'xml', icon: 'execution-plan', label: 'Execution plan', value: 'execution plan', blankName: 'PLAN' },
-  xdl: { language: 'xml', icon: 'graph', label: 'Deadlock graph', value: 'deadlock graph', blankName: 'Deadlock' },
-  deadlocks: { language: '', icon: 'graph', label: 'Recent Deadlocks', value: 'recent deadlocks', blankName: 'Recent Deadlocks' },
+  xdl: { language: 'xml', icon: 'deadlock', label: 'Deadlock graph', value: 'deadlock graph', blankName: 'Deadlock' },
+  deadlocks: { language: '', icon: 'deadlock', label: 'Recent Deadlocks', value: 'recent deadlocks', blankName: 'Recent Deadlocks' },
   tableDesigner: { language: '', icon: 'table', label: 'Table Designer', value: 'table', blankName: 'Table Designer' },
   databaseProperties: { language: '', icon: 'settings-gear', label: 'Database Properties', value: 'database properties', blankName: 'Database Properties' },
   tableProperties: { language: '', icon: 'settings-gear', label: 'Table Properties', value: 'table properties', blankName: 'Table Properties' },
@@ -112,8 +112,8 @@ export const kindInfo: Readonly<Record<WorkbenchDocumentKind, KindInfo>> = {
   activityMonitor: { language: '', icon: 'pulse', label: 'Activity Monitor', value: 'activity monitor', blankName: 'Activity Monitor' },
   queryStore: { language: '', icon: 'graph', label: 'Query Store', value: 'query store', blankName: 'Query Store' },
   planComparison: { language: '', icon: 'git-compare', label: 'Plan Comparison', value: 'plan comparison', blankName: 'Plan Comparison' },
-  ssisCandidate: { language: '', icon: 'pulse', label: 'SSIS candidate', value: 'candidate', blankName: 'SSIS candidate' },
-  ssisOperations: { language: '', icon: 'pulse', label: 'Integration Services Operations', value: 'operations', blankName: 'Operations' },
+  ssisCandidate: { language: '', icon: 'output', label: 'SSIS candidate', value: 'candidate', blankName: 'SSIS candidate' },
+  ssisOperations: { language: '', icon: 'ssis-package', label: 'Integration Services Operations', value: 'operations', blankName: 'Operations' },
   ssisExecution: { language: '', icon: 'play', label: 'SSIS execution', value: 'execution', blankName: 'Execution' },
   ssisExecutePackage: { language: '', icon: 'play', label: 'Execute Package', value: 'execute package', blankName: 'Execute Package' },
   agentRun: { language: '', icon: 'agent-activity', label: 'SQL Server Agent run', value: 'agent run', blankName: 'Job run' },
@@ -135,7 +135,7 @@ export const kindInfo: Readonly<Record<WorkbenchDocumentKind, KindInfo>> = {
   objectDiff: { language: '', icon: 'git-compare', label: 'Object Diff', value: 'diff', blankName: 'Object Diff' },
   queryHistory: { language: '', icon: 'history', label: 'Query History', value: 'query history', blankName: 'Query History' },
   peek: { language: '', icon: 'eye', label: 'Peek', value: 'peek', blankName: 'Peek' },
-  bigQueryProperties: { language: '', icon: 'info', label: 'BigQuery Properties', value: 'properties', blankName: 'Properties' },
+  bigQueryProperties: { language: '', icon: 'settings-gear', label: 'BigQuery Properties', value: 'properties', blankName: 'Properties' },
   bigQueryJobs: { language: '', icon: 'history', label: 'BigQuery Job History', value: 'job history', blankName: 'Job History' },
   bigQueryPlan: { language: '', icon: 'execution-plan', label: 'BigQuery Query Plan', value: 'query plan', blankName: 'Query Plan' },
   help: { language: '', icon: 'info', label: 'Getting Started', value: 'guide', blankName: 'Getting Started' },

@@ -64,7 +64,7 @@ function statesEqual(a: TabCostHygieneState | undefined, b: TabCostHygieneState 
   for (let i = 0; i < lenA; i++) {
     const x = a!.hints[i], y = b!.hints[i]
     if (x.code !== y.code || x.severity !== y.severity || x.span.start !== y.span.start || x.span.end !== y.span.end
-      || x.message !== y.message || x.detail !== y.detail || x.tableName !== y.tableName
+      || x.message !== y.message || x.detail !== y.detail || x.editorDetail !== y.editorDetail || x.tableName !== y.tableName
       || x.column !== y.column || x.leadingColumn !== y.leadingColumn || x.starLabel !== y.starLabel
       || x.starSite?.start !== y.starSite?.start || x.starSite?.end !== y.starSite?.end
       || x.starSite?.qualified !== y.starSite?.qualified || x.starSite?.usesDefaults !== y.starSite?.usesDefaults) {
@@ -311,7 +311,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
         startColumn: start.column,
         endLineNumber: end.lineNumber,
         endColumn: end.column,
-        message: `${hint.message} ${hint.detail}`,
+        message: [hint.message, hint.detail, hint.editorDetail].filter(Boolean).join(' '),
         severity: hint.severity === 'info' ? this.deps.monaco.MarkerSeverity.Info : this.deps.monaco.MarkerSeverity.Hint,
         source: 'BigQuery cost hygiene',
         code: hint.code,

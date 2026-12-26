@@ -14,7 +14,7 @@ import type { ColorKey } from '../../../shared/theme/registry'
 import type { Disposable } from '../core/types'
 import { observeIntersection, observeResize } from '../core/windows'
 import { uiFontFamily } from '../fonts'
-import { chartLabel, formatAgo, formatChartValue, formatClock, formatElapsed, formatSpanShort, niceCeiling, type SeriesSummary } from './chart-format'
+import { axisLabels, chartLabel, formatAgo, formatChartValue, formatClock, formatElapsed, formatSpanShort, scaleCeiling, type SeriesSummary } from './chart-format'
 import type { LiveHandle, LiveSnapshot, PageVisibility } from './LiveService'
 import { ringGap, type RingReader } from './ring'
 
@@ -33,6 +33,8 @@ export interface ChartScale { readonly unit: LiveUnit; readonly min?: number; re
 export interface ChartWindow { readonly spanMs: number; readonly end: 'live' | number }
 /** No text (sparklines), the scale's top value (cards), or value and time labels (expanded charts). */
 export type ChartLabels = 'none' | 'max' | 'axes'
+/** A bar of the 'bars' variant is never wider, so two runs do not read as two blocks; each stays in the middle of its slot. */
+const maxBarWidth = 40
 export type ChartColors = Readonly<Record<ColorKey, string>>
 /** The forced palette's CanvasText, Canvas and GrayText as the DOM resolves them now. */
 export interface SystemColors { readonly text: string; readonly canvas: string; readonly gray: string }
@@ -56,9 +58,14 @@ export interface ChartEnvironment {
   observeDevicePixelRatio(listener: () => void): () => void
   devicePixelRatio(): number
   now(): number
+  /** How far something over and under the element can be seen, in CSS px, before a box that clips it or the window's edge. */
+  room(element: Element): { readonly over: number; readonly under: number }
   setTimeout(callback: () => void, ms: number): unknown
   clearTimeout(handle: unknown): void
 }
+
+/** A bar's look under forced colors, all in one color: filled, diagonal lines, level lines, dots, an outline, or a dashed outline. */
+export type ChartBarPattern = 'solid' | 'hatched' | 'lined' | 'dotted' | 'hollow' | 'dashed'
 
 /** Configuration for `variant: 'bars'` (categorical/outcome-colored vertical duration bars with median & IQR overlays). */
 export interface ChartBarsConfig {
@@ -71,8 +78,10 @@ export interface ChartBarsConfig {
   readonly colorAt: (index: number) => ChartSeriesColor | ChartStatusColor
   readonly priorityAt?: (index: number) => number
   readonly stripedAt?: (index: number) => boolean
+  /** Bars drawn as an outline alone, or as a broken column where there is no room for one. */
+  readonly hollowAt?: (index: number) => boolean
   /** Visual pattern for high-contrast forced-colors mode so outcomes stay distinguishable without hue. */
-  readonly patternAt?: (index: number) => 'solid' | 'hatched' | 'hollow'
+  readonly patternAt?: (index: number) => ChartBarPattern
   readonly revision: string
 }
 
@@ -122,6 +131,8 @@ const areaAlpha = 0.14
 /** The window over the ring as it is now: its times, its samples, and whether its times read as "ago" from the newest
  *  sample (a live window whose newest sample is current) or as clock times. Independent of the canvas's size. */
 interface Span { readonly start: number; readonly span: number; readonly first: number; readonly count: number; readonly relative: boolean; readonly elapsed: boolean }
+/** Between a value axis's labels and the plot, and between the labels and the canvas's edge, which would cut their first digit. */
+const axisGap = 6, axisInset = 4
 /** A span and the plot area for the canvas's size. */
 interface Layout extends Span { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number; readonly min: number; readonly max: number }
 interface Crosshair { readonly time: number; readonly from: 'pointer' | 'key' | 'link' }
@@ -132,19 +143,6 @@ export function chartTable(series: readonly ChartSeries[], rows: readonly ChartT
     columns: [{ name: 'Time' }, ...series.map(entry => ({ name: entry.label, kind: 'number' as const }))],
     rows: rows.map(row => [row.gapBefore ? `${row.time} (after a gap)` : row.time, ...series.map((_, column) => row.values[column] ?? null)])
   }
-}
-/**
- * Whether a chart's table has a column holding longer text than the columns were last sized for (`widest`, empty before the
- * first table), and the lengths they are sized for after `table`: the grid sizes its columns once, so when one has outgrown
- * its width all are sized again from this table (LiveChart), which may narrow the others, so the lengths become this table's.
- * While the grid has not sized yet (`sized` false: not drawn yet, hidden, or a measure asked for), it will size from the latest
- * table, so the lengths are that table's and nothing more is asked.
- */
-export function chartColumnsWiden(widest: readonly number[], table: LocalTableData, sized = true): { readonly widest: number[]; readonly grew: boolean } {
-  if (!sized) widest = []
-  const next = table.columns.map((column, at) => table.rows.reduce((most, row) => Math.max(most, row[at]?.length ?? 4), column.name.length))
-  const grew = widest.length > 0 && next.some((length, at) => length > (widest[at] ?? 0))
-  return { widest: grew || widest.length === 0 ? next : next.map((length, at) => Math.max(length, widest[at] ?? 0)), grew }
 }
 export interface ChartStats { frames: number; draws: number }
 
@@ -183,6 +181,18 @@ export function browserChartEnvironment(): ChartEnvironment {
     },
     devicePixelRatio: () => (typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1),
     now: () => Date.now(),
+    room: element => {
+      const page = element.ownerDocument.defaultView, box = element.getBoundingClientRect()
+      if (!page) return { over: 0, under: 0 }
+      let top = 0, bottom = page.innerHeight
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const style = page.getComputedStyle(parent)
+        if (style.overflowY === 'visible' && !/paint|strict|content/.test(style.contain)) continue
+        const clip = parent.getBoundingClientRect()
+        top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom)
+      }
+      return { over: box.top - top, under: bottom - box.bottom }
+    },
     setTimeout: (callback, ms) => setTimeout(callback, ms),
     clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>)
   }
@@ -598,13 +608,16 @@ export class ChartView implements Disposable {
     const window = this.spanOf(ring), { first, count } = window
     const { min, max } = this.valueRange(ring, first, count)
     const labels = this.labels, sparkline = this.variant === 'sparkline'
-    let left = 1, top = sparkline ? 3 : 4, bottom = height - 2
-    const right = width - (sparkline ? 3 : 5)
+    let left = 1, top = sparkline ? 3 : 4, bottom = height - 2, right = width - (sparkline ? 3 : 5)
     if (labels === 'max') top = typeScale.xs.size + 4
     if (labels === 'axes') {
       top = typeScale.xs.size / 2 + 2
       bottom = height - typeScale.xs.line - 2
-      left = Math.ceil(Math.max(...[min, (min + max) / 2, max].map(value => context.measureText(formatChartValue(value, this.scale.unit)).width))) + 6
+      left = Math.ceil(Math.max(...axisLabels(min, max, this.scale.unit).map(label => context.measureText(label).width))) + axisGap + axisInset
+      // The median's label has a margin of its own at its line's end, so it covers no bar; a chart too narrow for one leaves it out.
+      const label = this.bars?.medianLabel
+      const labelRight = label ? right - Math.ceil(context.measureText(label).width) - 6 : right
+      if (labelRight - left >= (right - left) / 2) right = labelRight
     }
     return { ...window, left, top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom), min, max }
   }
@@ -629,7 +642,7 @@ export class ChartView implements Disposable {
         }
       }
     }
-    return { min, max: min + niceCeiling(Number.isFinite(top) ? top - min : 0) }
+    return { min, max: min + scaleCeiling(Number.isFinite(top) ? top - min : 0, this.scale.unit) }
   }
 
   private color(key: ColorKey, system: keyof SystemColors, forced: boolean): string {
@@ -707,26 +720,47 @@ export class ChartView implements Disposable {
     context.setLineDash([])
   }
 
+  private drawValueLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number): void {
+    context.textAlign = 'right'
+    context.textBaseline = 'middle'
+    const at = [layout.max, (layout.min + layout.max) / 2, layout.min]
+    axisLabels(layout.min, layout.max, this.scale.unit).forEach((label, index) => context.fillText(label, layout.left - axisGap, y(at[index])))
+  }
+
   private drawLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number, forced: boolean): void {
     const labels = this.labels
     if (labels === 'none') return
     context.fillStyle = this.color('charts.foreground', 'text', forced)
-    const value = (amount: number) => formatChartValue(amount, this.scale.unit)
     if (labels === 'max') {
       context.textAlign = 'right'
       context.textBaseline = 'alphabetic'
-      context.fillText(value(layout.max), layout.right, y(layout.max) - 3)
+      context.fillText(axisLabels(layout.min, layout.max, this.scale.unit)[0], layout.right, y(layout.max) - 3)
       return
     }
-    context.textAlign = 'right'
-    context.textBaseline = 'middle'
-    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    this.drawValueLabels(context, layout, y)
     context.textBaseline = 'top'
     const below = layout.bottom + 3
     context.textAlign = 'left'
     context.fillText(layout.elapsed ? formatElapsed(0) : layout.relative ? `${formatSpanShort(layout.span)} ago` : formatClock(layout.start), layout.left, below)
     context.textAlign = 'right'
     context.fillText(layout.elapsed ? formatElapsed(layout.span) : layout.relative ? 'now' : formatClock(layout.start + layout.span), layout.right, below)
+  }
+
+  /** A bar's outline, or a broken column where its two sides would touch and read as a filled bar. */
+  private drawHollow(context: CanvasRenderingContext2D, color: string, x: number, top: number, width: number, height: number): void {
+    context.strokeStyle = color
+    if (width >= 3) {
+      context.lineWidth = 1
+      context.strokeRect(x + 0.5, top + 0.5, width - 1, height - 1)
+      return
+    }
+    context.lineWidth = width
+    context.setLineDash([2, 2])
+    context.beginPath()
+    context.moveTo(x + width / 2, top + height)
+    context.lineTo(x + width / 2, top)
+    context.stroke()
+    context.setLineDash([])
   }
 
   /** Outcome-colored duration bars with optional IQR band, dashed median reference line, and dense-column reduction. */
@@ -743,7 +777,7 @@ export class ChartView implements Disposable {
       const bandH = Math.max(0, bottomY - topY)
       if (bandH > 0) {
         if (!forced) {
-          context.fillStyle = this.color('charts.blue', 'gray', forced)
+          context.fillStyle = this.color('charts.succeeded', 'gray', forced)
           context.globalAlpha = 0.16
           context.fillRect(layout.left, topY, plotW, bandH)
           context.globalAlpha = 1
@@ -761,44 +795,47 @@ export class ChartView implements Disposable {
     if (count <= cols) {
       const slotW = plotW / count
       const gap = count > 120 ? 0 : Math.min(2, slotW * 0.22)
-      const barW = Math.max(1, slotW - gap)
+      const barW = Math.min(maxBarWidth, Math.max(1, slotW - gap))
       for (let i = 0; i < count; i++) {
         const val = this.read(ring, layout.first + i, series)
         const safe = Number.isFinite(val) ? val : 0
         const barTop = Math.min(layout.bottom - 3, y(safe))
         const barH = Math.max(3, layout.bottom - barTop)
-        const bx = layout.left + i * slotW + gap * 0.5
+        const bx = layout.left + (i + 0.5) * slotW - barW * 0.5
         const fill = this.color(cfg.colorAt(i), 'text', forced)
         const striped = cfg.stripedAt?.(i) ?? false
         if (forced) {
-          const pattern = cfg.patternAt?.(i) ?? (striped ? 'hollow' : 'solid')
-          if (pattern === 'hollow') {
-            context.fillStyle = surface
-            context.fillRect(bx, barTop, barW, barH)
+          const pattern = cfg.patternAt?.(i) ?? (striped ? 'dashed' : 'solid')
+          context.fillStyle = pattern === 'solid' ? fill : surface
+          context.fillRect(bx, barTop, barW, barH)
+          if (pattern !== 'solid') {
             context.strokeStyle = fill
             context.lineWidth = 1
-            if (striped) context.setLineDash([2, 2])
+            if (pattern === 'dashed') context.setLineDash([2, 2])
             context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
-            if (striped) context.setLineDash([])
-          } else if (pattern === 'hatched') {
-            context.fillStyle = surface
-            context.fillRect(bx, barTop, barW, barH)
-            context.strokeStyle = fill
-            context.lineWidth = 1
-            context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
-            context.beginPath()
-            const step = 4
-            for (let d = step; d < barW + barH; d += step) {
-              const x0 = bx + Math.max(0, d - barH), y0 = barTop + Math.min(barH, d)
-              const x1 = bx + Math.min(barW, d), y1 = barTop + Math.max(0, d - barW)
-              context.moveTo(x0, y0)
-              context.lineTo(x1, y1)
+            if (pattern === 'dotted') context.setLineDash([1, 2])
+            if (pattern === 'hatched') {
+              context.beginPath()
+              const step = 4
+              for (let d = step; d < barW + barH; d += step) {
+                const x0 = bx + Math.max(0, d - barH), y0 = barTop + Math.min(barH, d)
+                const x1 = bx + Math.min(barW, d), y1 = barTop + Math.max(0, d - barW)
+                context.moveTo(x0, y0)
+                context.lineTo(x1, y1)
+              }
+              context.stroke()
+            } else if (pattern === 'lined' || pattern === 'dotted') {
+              context.beginPath()
+              for (let d = 3; d < barH; d += 3) {
+                context.moveTo(bx, layout.bottom - d + 0.5)
+                context.lineTo(bx + barW, layout.bottom - d + 0.5)
+              }
+              context.stroke()
             }
-            context.stroke()
-          } else {
-            context.fillStyle = fill
-            context.fillRect(bx, barTop, barW, barH)
+            context.setLineDash([])
           }
+        } else if (cfg.hollowAt?.(i)) {
+          this.drawHollow(context, fill, bx, barTop, barW, barH)
         } else if (striped) {
           context.fillStyle = fill
           context.globalAlpha = 0.32
@@ -845,8 +882,12 @@ export class ChartView implements Disposable {
         const barH = Math.max(3, layout.bottom - barTop)
         const bx = layout.left + col * (plotW / cols)
         const bw = Math.max(1, plotW / cols)
-        context.fillStyle = this.color(cfg.colorAt(bestIdx), 'text', forced)
-        context.fillRect(bx, barTop, bw, barH)
+        const fill = this.color(cfg.colorAt(bestIdx), 'text', forced)
+        if (cfg.hollowAt?.(bestIdx)) this.drawHollow(context, fill, bx, barTop, bw, barH)
+        else {
+          context.fillStyle = fill
+          context.fillRect(bx, barTop, bw, barH)
+        }
         if (hasSelected || hasActive) {
           const lineW = hasSelected ? 1.5 : 1
           if (forced) {
@@ -889,25 +930,20 @@ export class ChartView implements Disposable {
       context.setLineDash([])
       if (cfg.medianLabel) {
         context.font = `${typeScale.xs.size}px ${uiFontFamily}`
-        const textW = context.measureText(cfg.medianLabel).width
-        const tx = Math.max(layout.left + 4, layout.right - textW - 4)
-        const ty = Math.max(layout.top + typeScale.xs.size, my - 3)
-        context.fillStyle = surface
-        context.fillRect(tx - 2, ty - typeScale.xs.size, textW + 4, typeScale.xs.size + 2)
-        context.fillStyle = this.color('charts.foreground', 'text', forced)
-        context.textAlign = 'left'
-        context.textBaseline = 'alphabetic'
-        context.fillText(cfg.medianLabel, tx, ty)
+        const tx = layout.right + 6
+        if (tx + Math.floor(context.measureText(cfg.medianLabel).width) <= this.canvas.clientWidth) {
+          context.fillStyle = this.color('charts.foreground', 'text', forced)
+          context.textAlign = 'left'
+          context.textBaseline = 'middle'
+          context.fillText(cfg.medianLabel, tx, my)
+        }
       }
     }
   }
 
   private drawBarLabels(context: CanvasRenderingContext2D, layout: Layout, y: (value: number) => number, forced: boolean): void {
     context.fillStyle = this.color('charts.foreground', 'text', forced)
-    const value = (amount: number) => formatChartValue(amount, this.scale.unit)
-    context.textAlign = 'right'
-    context.textBaseline = 'middle'
-    for (const amount of [layout.max, (layout.min + layout.max) / 2, layout.min]) context.fillText(value(amount), layout.left - 6, y(amount))
+    this.drawValueLabels(context, layout, y)
     const xLabels = this.bars?.xLabels
     if (!xLabels?.length || layout.count <= 0) return
     const plotW = Math.max(1, layout.right - layout.left)
@@ -915,10 +951,10 @@ export class ChartView implements Disposable {
     context.textBaseline = 'top'
     const below = layout.bottom + 3
     for (const item of xLabels) {
-      const cx = layout.left + (item.index + 0.5) * slotW
-      context.textAlign = item.index === 0 ? 'left' : item.index === layout.count - 1 ? 'right' : 'center'
-      const drawX = item.index === 0 ? Math.max(layout.left, cx - slotW * 0.5) : item.index === layout.count - 1 ? Math.min(layout.right, cx + slotW * 0.5) : cx
-      context.fillText(item.text, drawX, below)
+      // Under its bar's middle, and inside the plot: the first and last bars' labels are wider than a narrow bar.
+      const half = context.measureText(item.text).width / 2
+      context.textAlign = 'center'
+      context.fillText(item.text, Math.max(layout.left + half, Math.min(layout.right - half, layout.left + (item.index + 0.5) * slotW)), below)
     }
   }
 
@@ -1117,15 +1153,22 @@ export class ChartView implements Disposable {
     // A tooltip wider than the plot wraps between its parts (each part's own spaces do not break), one series a line.
     this.tipText.nodeValue = this.describe(ring, layout, index).split(' · ').map(part => part.replaceAll(' ', '\u00a0')).join(' · ')
     this.tip.hidden = false
-    // Inside the plot, at its top, beside the crosshair on whichever side has room, else against the plot's right edge, so
-    // it never leaves the chart's box. It is measured at the plot's left, where the whole plot's width is open to it.
+    // Over the plot, or under it, so it covers no point being read; where something would cut it off on both sides, inside the
+    // plot at its top. Beside the crosshair on whichever side has room, else against the plot's right edge. It is measured
+    // at the plot's left, where the whole plot's width is open to it.
     const plot = layout.right - layout.left, gap = 8
     this.tip.style.maxWidth = `${plot}px`
     this.tip.style.left = `${this.canvas.offsetLeft + layout.left}px`
     const width = Math.min(this.tip.offsetWidth, plot)
     const beside = left + gap + width <= layout.right ? left + gap : left - gap - width >= layout.left ? left - gap - width : Math.max(layout.left, layout.right - width)
     this.tip.style.left = `${this.canvas.offsetLeft + beside}px`
-    this.tip.style.top = `${this.canvas.offsetTop + layout.top + 2}px`
+    this.tip.style.top = `${this.canvas.offsetTop + this.tipTop(layout, this.tip.offsetHeight)}px`
+  }
+  /** Where a tooltip this tall goes, from the canvas's top: clear of the plot by a dot's radius where it can be. */
+  private tipTop(layout: Layout, height: number): number {
+    const clear = 5, over = layout.top - clear - height, under = layout.bottom + clear
+    const room = this.env.room(this.canvas)
+    return over >= -room.over ? over : under + height <= this.canvas.clientHeight + room.under ? under : layout.top + 2
   }
 
   private hideTip(): void { if (!this.tip.hidden) this.tip.hidden = true }
@@ -1220,7 +1263,7 @@ export type ChartSource = Pick<LiveHandle, 'onTick' | 'onRings' | 'getSnapshot' 
 export function probeCurrent(snapshot: LiveSnapshot, probe: LiveProbeId, now: number): boolean {
   const state = snapshot.probes[probe]
   if (!state || (state.state !== 'fresh' && state.state !== 'limited') || state.lastSampleAt === undefined) return false
-  return now - state.lastSampleAt <= 2 * state.effectiveIntervalMs
+  return now - state.lastSampleAt <= (state.lateAfterMs ?? 2 * state.effectiveIntervalMs)
 }
 
 /** Keeps a chart in step with its view: ticks and ring resizes redraw it, and the probe's state says whether its newest

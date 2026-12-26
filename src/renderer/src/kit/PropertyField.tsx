@@ -70,11 +70,10 @@ export function FieldHints({ children, resetKey }: { readonly children: ReactNod
 }
 
 /**
- * The strip that shows the hovered or focused field's whole description (Calm Pro: a description on hover or focus, no
- * empty well). It ends the sections column and is pinned to its bottom edge, over the rows: it takes no room, so showing
- * it never moves a row under the pointer, and it is not there at all while it has nothing to say. Its dock keeps two lines
- * at the end of the column, so the last row scrolls clear of it. Screen readers have each description as its control's
- * description already, so the strip is hidden from them.
+ * The strip that shows the hovered or focused field's whole description. Its place is its own, between the document's
+ * content and the Script drawer, and as tall whether or not it has something to say: showing a description never moves a
+ * row under the pointer and never covers the field it describes. A page or tab without a described field has no strip. Screen
+ * readers have each description as its control's description already, so the strip is hidden from them.
  */
 export function FieldHintStrip(props: { readonly hint?: FieldHint }) {
   const shown = useContext(HintContext), hint = props.hint ?? shown
@@ -91,6 +90,10 @@ interface Props extends FieldText {
   readonly changed?: boolean
   /** A control that a `<label for>` cannot name (a radio group) takes `${id}-label` as its aria-labelledby instead. */
   readonly labelFor?: boolean
+  /** The focus left the row (not when only its window lost it): a new object then says that the field is still empty. */
+  readonly onLeave?: () => void
+  /** The error the row may come to show when it is left: it keeps the room for it, so no row moves under a click that leaves it. */
+  readonly reserve?: string
   readonly children: ReactNode
 }
 
@@ -99,7 +102,7 @@ interface Props extends FieldText {
  * document's hint strip (FieldHintStrip) while the row is hovered or holds focus, and as the label's tooltip (no empty
  * description well, U1 D2); a note (why it is greyed) and an error always show, under the control.
  */
-export default function PropertyField({ id, label, changed, labelFor = true, description, note, error, children }: Props) {
+export default function PropertyField({ id, label, changed, labelFor = true, description, note, error, onLeave, reserve, children }: Props) {
   const setHint = useContext(HintSetterContext)
   const hint = useMemo(() => description ? { id, label, description } : undefined, [id, label, description])
   // Unmounting while hovered or focused (for example when switching inspector tabs) must clear this field's hint.
@@ -112,10 +115,15 @@ export default function PropertyField({ id, label, changed, labelFor = true, des
     onMouseEnter: () => setHint('hovered', id, hint),
     onMouseLeave: () => setHint('hovered', id, undefined),
     onPointerLeave: () => setHint('hovered', id, undefined),
-    onFocus: () => setHint('focused', id, hint),
-    onBlur: (event: FocusEvent<HTMLDivElement>) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHint('focused', id, undefined) }
+    onFocus: () => setHint('focused', id, hint)
   } : {}
-  return <div className="property-field" data-changed={changed || undefined} data-field={id} {...hints}>
+  const blurred = (event: FocusEvent<HTMLDivElement>) => {
+    const row = event.currentTarget
+    if (row.contains(event.relatedTarget as Node | null)) return
+    if (hint) setHint?.('focused', id, undefined)
+    if (!row.contains(row.ownerDocument.activeElement)) onLeave?.()
+  }
+  return <div className="property-field" data-changed={changed || undefined} data-field={id} {...hints} onBlur={blurred}>
     {/* The Changed mark sits beside the label, not in it, so the control's name stays the label's words; the control's
         description carries it (fieldAria). */}
     <div className="property-field-label">
@@ -126,12 +134,6 @@ export default function PropertyField({ id, label, changed, labelFor = true, des
     {description && <p className="property-field-description" id={`${id}-description`} hidden>{description}</p>}
     {note && <p className="property-field-note" id={`${id}-note`}><Icon name="info" />{note}</p>}
     {error && <p className="property-field-error" id={`${id}-error`}><Icon name="error" />{error}</p>}
+    {!error && reserve && <p className="property-field-note property-field-reserve" data-reserve={reserve} aria-hidden="true" />}
   </div>
-}
-
-/** Read-only facts as text, label and value pairs (General's backups, size and owner), never as greyed inputs. */
-export function FactList({ facts }: { readonly facts: readonly { readonly label: string; readonly value: string; readonly title?: string }[] }) {
-  return <dl className="property-facts">
-    {facts.map(fact => <div key={fact.label} className="property-fact" title={fact.title}><dt>{fact.label}</dt><dd>{fact.value || '—'}</dd></div>)}
-  </dl>
 }

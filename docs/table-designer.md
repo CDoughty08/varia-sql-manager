@@ -34,8 +34,12 @@ documented behaviour.
   table's. Edit › Undo and Redo act on the text field being edited only; undoing grid changes is a follow-up.
 - Save (File › Save, Ctrl+S, ⌘S) asks Choose Name the first time (verified: learn.microsoft.com, Create tables), with
   "Enter a name for the table:" (not verified), then creates the table in one transaction. After a successful save the
-  tab stays open, read-only, saying "<schema>.<table> was created. Changing an existing table in the designer is not available yet.", and Object Explorer
-  reloads the Tables folder with the new table selected (SSMS asks for F5 there).
+  tab stays open with a Read-only label on its toolbar, which says why: "<schema>.<table> was created. Changing an existing table in the designer is not available yet."
+  Object Explorer reloads the Tables folder with the new table selected (SSMS asks for F5 there).
+- What is running (reading the database, or a save with its Stop) shows on the toolbar. How a save ended, and why Save or
+  Generate Change Script was refused, shows in a notification, so the grid never moves. An error stays until you change the
+  design, save again or dismiss it, and always names its table, or says that it is unnamed. A design reopened from the last
+  session has a Restored label that says which server to connect to.
 - Generate Change Script… shows "Save Change Script": "Do you want to save this change script to a text file?" (not verified), the
   script Save would run, Yes (save it to a file) and No.
 - Closing a designer with unsaved changes asks to save it, like a query; Save All and closing the window include

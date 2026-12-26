@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ssisConnectionLimits, ssisConnectionScopes } from './connections.ts'
 import { ssisStudioLimits } from './contracts.ts'
+import { ssisFileSha256Schema } from './package-files.ts'
 
 const opaqueId = z.uuid()
 const safeNameRegex = /^[^\\/:*?"<>|\u0000-\u001f]+$/
@@ -38,6 +39,7 @@ export const ssisSaveConnectionSchema = z.object({
   clearPassword: z.boolean().optional(),
   secretSlotOwnerId: z.string().min(1).max(ssisStudioLimits.maxSecretSlotKeyChars).optional(),
   propertyExpressions: z.array(propertyExpressionSchema).max(ssisConnectionLimits.maxExpressionsPerConnection),
+  baseSha256: ssisFileSha256Schema.optional(),
   requestId: opaqueId.optional()
 }).strict()
   .refine(input => input.scope !== 'package' || input.packageId !== undefined, 'A target package is required for package-scoped connection managers.')

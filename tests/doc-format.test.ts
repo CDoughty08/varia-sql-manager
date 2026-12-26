@@ -42,13 +42,13 @@ describe('XML formatting', () => {
   it('stops at 256 levels of nesting and at its output limit', () => {
     const nest = (depth: number) => '<e>'.repeat(depth) + '<x/>' + '</e>'.repeat(depth)
     expect(xml(nest(255)).formatted).toBe(true)
-    expect(xml(nest(256)).formatted).toBe(false)
+    expect(xml(nest(256))).toEqual({ text: nest(256), formatted: false, refused: 'depth' })
     expect(formatXml(nest(3), { maxDepth: 3 }).formatted).toBe(false)
     // '<a>\n  <b/>\n</a>' is 15 characters.
     expect(formatXml('<a><b/></a>', { maxChars: 15 }).formatted).toBe(true)
-    expect(formatXml('<a><b/></a>', { maxChars: 14 })).toEqual({ text: '<a><b/></a>', formatted: false })
+    expect(formatXml('<a><b/></a>', { maxChars: 14 })).toEqual({ text: '<a><b/></a>', formatted: false, refused: 'size' })
     // Input already over the limit is not tokenized at all.
-    expect(formatXml('<a/>', { maxChars: 3 }).formatted).toBe(false)
+    expect(formatXml('<a/>', { maxChars: 3 })).toEqual({ text: '<a/>', formatted: false, refused: 'size' })
   })
   it('formats 2 million characters of FOR XML output in linear time', () => {
     const row = (index: number) => `<row id="${index}" name="Customer ${index}"><note>Note ${index} &amp; more</note><v>${index * 3}</v></row>`
@@ -86,8 +86,8 @@ describe('JSON formatting', () => {
     expect(json('{"a":'.repeat(512) + '1' + '}'.repeat(512)).formatted).toBe(true)
     expect(json('{"a":'.repeat(513) + '1' + '}'.repeat(513)).formatted).toBe(false)
     expect(formatJson('[1,2]', { maxChars: 12 })).toEqual(formatted('[\n  1,\n  2\n]'))
-    expect(formatJson('[1,2]', { maxChars: 11 })).toEqual({ text: '[1,2]', formatted: false })
-    expect(formatJson('[1]', { maxDepth: 0 }).formatted).toBe(false)
+    expect(formatJson('[1,2]', { maxChars: 11 })).toEqual({ text: '[1,2]', formatted: false, refused: 'size' })
+    expect(formatJson('[1]', { maxDepth: 0 })).toEqual({ text: '[1]', formatted: false, refused: 'depth' })
   })
   it('formats 2 million characters of FOR JSON output in linear time', () => {
     const parts: string[] = []

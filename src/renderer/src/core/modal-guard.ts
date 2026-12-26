@@ -142,7 +142,7 @@ export function guardModals(doc: Document, options?: WatchModalsOptions): ModalG
       // Stacked portals in document.body (e.g. a SubDialog over another SubDialog): keep only the topmost active.
       if (root !== doc.body && doc.body) {
         for (const child of Array.from(doc.body.children)) {
-          if (!isElement(child) || !child.matches('.modal-backdrop')) continue
+          if (!isElement(child) || !child.matches('.modal-backdrop, .modal-portal')) continue
           if (keepInteractive(child)) continue
           wanted.add(child)
         }

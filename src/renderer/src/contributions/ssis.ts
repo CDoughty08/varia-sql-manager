@@ -108,6 +108,9 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       if (!id) return
       if (action === 'addReference') ssisProperties.openAddReference(id)
       else ssisProperties.askRemoveReference(id)
+      // From the palette, focus is wherever it was before: the document shows the form or question with focus in it.
+      documents.activate(id)
+      documents.focusActive()
     }
   })
   const registrations = [
@@ -487,7 +490,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
             `Pick a baseline execution or type an execution ID to compare against #${fixedRightId}`,
             fixedRightId,
             baselineId => {
-              operations.openCompare(connectionId, baselineId, fixedRightId!)
+              operations.openCompare(connectionId, baselineId, fixedRightId!, docId)
               documents.focusActive()
             }
           )
@@ -500,7 +503,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
           undefined,
           (baselineId, maybeTargetId) => {
             if (maybeTargetId !== undefined) {
-              operations.openCompare(connectionId, baselineId, maybeTargetId)
+              operations.openCompare(connectionId, baselineId, maybeTargetId, docId)
               documents.focusActive()
               return
             }
@@ -509,7 +512,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
               `Pick target execution or type an execution ID to compare against #${baselineId}`,
               baselineId,
               targetId => {
-                operations.openCompare(connectionId, baselineId, targetId)
+                operations.openCompare(connectionId, baselineId, targetId, docId)
                 documents.focusActive()
               }
             )

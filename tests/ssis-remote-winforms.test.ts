@@ -910,7 +910,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
         awaitRemoteAppSession: (_hostId: string, _sid: string, opts?: { signal?: AbortSignal }) => new Promise((_res, rej) => {
           opts?.signal?.addEventListener('abort', () => {
             aborted = true
-            rej(new Error('Remote host request cancelled.'))
+            rej(new Error('Remote host request canceled.'))
           })
         })
       },

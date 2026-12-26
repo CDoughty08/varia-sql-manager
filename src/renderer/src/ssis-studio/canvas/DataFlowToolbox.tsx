@@ -1,5 +1,5 @@
 // Calm Pro Data Flow Component Toolbox sidebar (Sources, Transforms, Destinations,
-// plus dynamically discovered Installed Extensions) with drag-and-drop & click insertion (PR 3B + PR 3C-5).
+// plus dynamically discovered Installed Extensions) with drag-and-drop & double-click insertion (PR 3B + PR 3C-5).
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ssisDataFlowToolbox,
@@ -22,7 +22,9 @@ import type {
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import { gesturesFor } from '../../core/gestures'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
 import SsisComponentIcon from '../SsisComponentIcon'
+import { matchesShownText } from '../search-box'
 
 export const SSIS_DF_TOOLBOX_MIME = 'application/x-varia-ssis-df-toolbox'
 export const SSIS_DF_TOOLBOX_EXT_MIME = 'application/x-varia-ssis-df-ext-comp'
@@ -68,6 +70,9 @@ function extensionCompIcon(ext: SsisExtensionComponentView): 'cloud' | 'plug' {
   return 'plug'
 }
 
+// Shown under the name. The filter goes by what is shown: stock components all have the vendor 'SQL Server SSIS'.
+const extensionNote = (ext: SsisExtensionComponentView) => ext.description || ext.vendor || 'Installed Data Flow component'
+
 const DataFlowToolbox = memo(function DataFlowToolbox({
   disabled,
   onInsert,
@@ -111,16 +116,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
   }, [openPopoverKey])
 
   const grouped = useMemo(() => {
-    const q = filter.trim().toLowerCase()
-    const items = q
-      ? ssisDataFlowToolbox.filter(item =>
-          item.label.toLowerCase().includes(q)
-          || item.description.toLowerCase().includes(q)
-          || item.category.toLowerCase().includes(q)
-          || item.componentClassId.toLowerCase().includes(q)
-          || item.kind.toLowerCase().includes(q)
-        )
-      : ssisDataFlowToolbox
+    const items = ssisDataFlowToolbox.filter(item => matchesShownText(filter, item.label, item.description, item.category))
     return categories
       .map(category => ({
         category,
@@ -129,40 +125,20 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
       .filter(group => group.items.length > 0)
   }, [filter])
 
-  const filteredExtensions = useMemo(() => {
-    const all = extensions?.components ?? []
-    const q = filter.trim().toLowerCase()
-    if (!q) return all
-    return all.filter(item =>
-      item.name.toLowerCase().includes(q)
-      || (item.description ?? '').toLowerCase().includes(q)
-      || (item.vendor ?? '').toLowerCase().includes(q)
-      || item.role.toLowerCase().includes(q)
-      || item.creationName.toLowerCase().includes(q)
-    )
-  }, [extensions?.components, filter])
+  const filteredExtensions = useMemo(
+    () => (extensions?.components ?? []).filter(item => matchesShownText(filter, item.name, extensionNote(item), roleBadgeLabel(item.role), item.isThirdParty ? item.vendor : undefined)),
+    [extensions?.components, filter]
+  )
 
-  const filteredSharedScripts = useMemo(() => {
-    const dfScripts = sharedScripts.filter(s => s.kind === 'scriptComponent')
-    const q = filter.trim().toLowerCase()
-    if (!q) return dfScripts
-    return dfScripts.filter(s =>
-      s.name.toLowerCase().includes(q)
-      || s.sourcePath.toLowerCase().includes(q)
-      || s.usageSummary.toLowerCase().includes(q)
-    )
-  }, [sharedScripts, filter])
+  const filteredSharedScripts = useMemo(
+    () => sharedScripts.filter(s => s.kind === 'scriptComponent' && matchesShownText(filter, s.name, s.sourcePath, s.usageSummary)),
+    [sharedScripts, filter]
+  )
 
-  const filteredBlueprints = useMemo(() => {
-    const dfBlueprints = blueprints.filter(b => b.kind === 'dataFlow')
-    const q = filter.trim().toLowerCase()
-    if (!q) return dfBlueprints
-    return dfBlueprints.filter(b =>
-      b.name.toLowerCase().includes(q)
-      || b.description.toLowerCase().includes(q)
-      || b.version.toLowerCase().includes(q)
-    )
-  }, [blueprints, filter])
+  const filteredBlueprints = useMemo(
+    () => blueprints.filter(b => b.kind === 'dataFlow' && matchesShownText(filter, b.name, b.description, b.version)),
+    [blueprints, filter]
+  )
 
   const toggleSection = (key: string) => {
     if (trimmedFilter) {
@@ -197,28 +173,11 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
   >
     <div className="ssis-toolbox-header">
       <span className="ssis-toolbox-title">Data Flow Toolbox</span>
-      <span className="ssis-toolbox-hint">Drag or click</span>
+      <span className="ssis-toolbox-hint">Drag or double-click</span>
     </div>
 
     <div className="ssis-toolbox-search-row">
-      <div className="ssis-search-box">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={filter}
-          placeholder="Filter components, library & extensions…"
-          aria-label="Filter Data Flow components"
-          onChange={event => setFilter(event.target.value)}
-        />
-        {filter && <button
-          type="button"
-          className="ui-button icon-button ssis-search-clear"
-          aria-label="Clear filter"
-          onClick={() => setFilter('')}
-        >
-          <Icon name="close" />
-        </button>}
-      </div>
+      <SearchField label="Filter Data Flow components" placeholder="Filter components, library & extensions…" value={filter} onChange={setFilter} />
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Data Flow sources, transforms, and destinations">
@@ -269,7 +228,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
                 tabIndex={canInsert ? 0 : -1}
                 draggable={canInsert}
                 data-ssis-df-toolbox-shared-script={script.sourcePath}
-                title={`${script.name} (${script.sourcePath}) — Drag or click to Insert Linked, or Shift-drag to Insert as Copy (Template).`}
+                title={`${script.name} (${script.sourcePath}) — Drag or double-click to Insert Linked, or Shift-drag to Insert as Copy (Template).`}
                 onDragStart={event => {
                   if (!canInsert) { event.preventDefault(); return }
                   const payload: SsisSharedScriptDragPayload = {
@@ -283,7 +242,10 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
                   event.dataTransfer.setData('text/plain', script.name)
                   event.dataTransfer.effectAllowed = 'copy'
                 }}
-                onClick={event => { if (canInsert) onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked') }}
+                onDoubleClick={event => {
+                  if ((event.target as HTMLElement | null)?.closest('button')) return
+                  if (canInsert) onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked')
+                }}
                 onKeyDown={event => {
                   if ((event.target as HTMLElement | null)?.closest('button')) return
                   if (canInsert && (event.key === 'Enter' || event.key === ' ')) {
@@ -355,7 +317,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
               tabIndex={canInsert ? 0 : -1}
               draggable={canInsert}
               data-ssis-df-toolbox-blueprint={bp.name}
-              title={`${bp.name} (v${bp.version})${bp.description ? ` — ${bp.description}` : ''}. Drag onto canvas or click to bind input columns and insert.`}
+              title={`${bp.name} (v${bp.version})${bp.description ? ` — ${bp.description}` : ''}. Drag onto canvas or double-click to bind input columns and insert.`}
               onDragStart={event => {
                 if (!canInsert) { event.preventDefault(); return }
                 const payload: SsisBlueprintDragPayload = {
@@ -367,7 +329,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
                 event.dataTransfer.setData('text/plain', bp.name)
                 event.dataTransfer.effectAllowed = 'copy'
               }}
-              onClick={() => { if (canInsert) onInsertBlueprint!(bp) }}
+              onDoubleClick={() => { if (canInsert) onInsertBlueprint!(bp) }}
               onKeyDown={event => {
                 if (canInsert && (event.key === 'Enter' || event.key === ' ')) {
                   event.preventDefault()
@@ -412,14 +374,14 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
             tabIndex={disabled ? -1 : 0}
             draggable={!disabled}
             data-ssis-df-toolbox-kind={item.kind}
-            title={`Drag onto Data Flow canvas or click to add ${item.label}`}
+            title={`Drag onto Data Flow canvas or double-click to add ${item.label}`}
             onDragStart={event => {
               if (disabled) { event.preventDefault(); return }
               event.dataTransfer.setData(SSIS_DF_TOOLBOX_MIME, item.kind)
               event.dataTransfer.setData('text/plain', item.kind)
               event.dataTransfer.effectAllowed = 'copy'
             }}
-            onClick={() => { if (!disabled) onInsert(item.kind) }}
+            onDoubleClick={() => { if (!disabled) onInsert(item.kind) }}
             onKeyDown={event => {
               if (!disabled && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault()
@@ -507,7 +469,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
               tabIndex={canInsert ? 0 : -1}
               draggable={canInsert}
               data-ssis-df-toolbox-ext={ext.creationName}
-              title={`Drag onto Data Flow canvas or click to add ${ext.name}${ext.description ? ` — ${ext.description}` : ''}`}
+              title={`Drag onto Data Flow canvas or double-click to add ${ext.name}${ext.isThirdParty && ext.vendor ? ` (${ext.vendor})` : ''}${ext.description ? ` — ${ext.description}` : ''}`}
               onDragStart={event => {
                 if (!canInsert) { event.preventDefault(); return }
                 const { iconDataUrl: _icon, ...dragPayload } = ext
@@ -515,7 +477,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
                 event.dataTransfer.setData('text/plain', ext.name)
                 event.dataTransfer.effectAllowed = 'copy'
               }}
-              onClick={() => { if (canInsert) onInsertExtension!(ext) }}
+              onDoubleClick={() => { if (canInsert) onInsertExtension!(ext) }}
               onKeyDown={event => {
                 if (canInsert && (event.key === 'Enter' || event.key === ' ')) {
                   event.preventDefault()
@@ -531,7 +493,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
                   <span className="ssis-toolbox-name">{ext.name}</span>
                   <span className={`ssis-toolbox-role-badge tone-${tone}`}>{roleBadgeLabel(ext.role)}</span>
                 </span>
-                <span className="ssis-toolbox-desc">{ext.description || ext.vendor || 'Installed Data Flow component'}</span>
+                <span className="ssis-toolbox-desc">{extensionNote(ext)}</span>
               </span>
             </div>
           })}

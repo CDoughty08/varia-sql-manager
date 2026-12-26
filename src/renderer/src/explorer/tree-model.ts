@@ -2,6 +2,7 @@
 // functions over the node table, so they run (and are measured) in Node.
 import type { ExplorerErrorCode } from '../../../shared/contracts'
 import type { ConnectionLifecycle } from '../../../shared/connection-targets'
+import type { ServerNameParts } from '../../../shared/server-name.ts'
 import { explorerLimits, folderSpecs, kindSpecs, type ExplorerIcon, type FolderId, type NodeKind, type NodeStatus, type NodeSubtype } from '../../../shared/explorer/catalog.ts'
 import type { ExplorerNodeRef } from '../../../shared/explorer/refs.ts'
 import type { DatabaseRuntime } from '../../../shared/explorer/status.ts'
@@ -77,6 +78,8 @@ export interface TreeNode {
   descendants: number
   /** What a server row shows after its name ("16.0 · sa"); `sublabel` keeps SSMS's full text for its name and tooltip. */
   brief?: string
+  /** A server's own name in the parts its row shows apart; undefined where the label is a custom name. */
+  serverName?: ServerNameParts
   /** When the first page of the children shown now arrived (epoch ms). */
   updatedAt?: number
   /** When a refresh that kept the old children failed (epoch ms); cleared by the next first page. */
@@ -248,6 +251,14 @@ export function rowLayout(
   }
 }
 
+/**
+ * The hairlines of the server band in row `index`, as its data-lines: one above every server, and one below unless the next
+ * row is a server, whose own line is there. The first row lies under the pane's line (`pane`).
+ */
+export function serverLines(rows: Pick<VisibleRows, 'nodes'>, index: number): string {
+  return [index === 0 ? 'pane' : 'above', rows.nodes[index + 1]?.kind === 'server' ? '' : 'below'].filter(Boolean).join(' ')
+}
+
 const pinnedOverflowHeight = explorerLimits.rowHeight
 
 export interface PinnedBand {
@@ -257,6 +268,14 @@ export interface PinnedBand {
   readonly overflow: readonly number[]
   readonly overflowHeight: number
   readonly height: number
+}
+/**
+ * The hairlines (serverLines) of a pinned band's header `at`. Above the tree, the first lies under the pane's line, or draws its
+ * own under the overflow row (which then has none); below the tree, the last lies over the overflow row's or the footer's.
+ */
+export function pinnedServerLines(edge: 'top' | 'bottom', { headers, overflow }: Pick<PinnedBand, 'headers' | 'overflow'>, at: number): string {
+  if (edge === 'bottom') return 'above'
+  return [at > 0 || overflow.length ? 'above' : 'pane', at === headers.length - 1 ? 'below' : ''].filter(Boolean).join(' ')
 }
 const emptyBand: PinnedBand = { headers: [], offsets: [], overflow: [], overflowHeight: 0, height: 0 }
 

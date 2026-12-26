@@ -230,7 +230,7 @@ internal static partial class BigQueryErrors
                 + ", so BigQuery did not run it. Raise the cap in the connection's Advanced Properties or in Tools › Options › Query Execution › BigQuery › Cost, or make the query read less."));
         // A job BigQuery stopped at its jobTimeoutMs says "stopped" too, with "timed out" in its message.
         if (has("stopped") && google.Contains("timed out", StringComparison.OrdinalIgnoreCase)) return new("TIMEOUT", "The BigQuery job exceeded its execution timeout, and BigQuery stopped it.");
-        if (has("stopped")) return new("CANCELLED", "The BigQuery job was cancelled.");
+        if (has("stopped")) return new("CANCELLED", "The BigQuery job was canceled.");
         if (has("timeout")) return new("TIMEOUT", "The BigQuery job exceeded its execution timeout, and BigQuery stopped it.");
         if (has("invalidQuery")) return new("SQL_ERROR", google.Length > 0 ? google : "BigQuery refused the query.");
         if (has("jobInternalError") || has("jobBackendError")) return new("BACKEND_ERROR", Says("BigQuery reported an internal error running the job. Try again."));

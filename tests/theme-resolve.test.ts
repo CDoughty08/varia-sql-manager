@@ -38,7 +38,7 @@ editorHint.objectIndexes #d3b3f5 #633988|editorHint.objectPeek #89ccf5 #115381|e
 editorHint.scanCost #f7b791 #7e360c|editorHint.estimateDetails #e8c693 #5d4306
 foreground #d9dce3 #1c1f26|descriptionForeground #9298a4 #5c6370|disabledForeground #9298a4 #5c6370|errorForeground #f39a9a #b42229
 warningForeground #e4bb6a #875800|successForeground #74d19c #146f3b|infoForeground #8f9cff #4453d0|focusBorder #8f9cff #4453d0
-icon.foreground #a3a9b5 #4d5461|widget.shadow #00000085 #10182824|widget.border #3a404d #d4d8df|textPreformat.foreground #bcc1cb #3a404b
+icon.foreground #a3a9b5 #4d5461|widget.shadow #00000085 #10182824|widget.border #3a404d #d4d8df|textLink.foreground #8f9cff #4453d0|textLink.activeForeground #8f9cff #4453d0|textPreformat.foreground #bcc1cb #3a404b
 sash.hoverBorder #8f9cff #4453d0|scrollbarSlider.background #9298a466 #5c637066|scrollbarSlider.hoverBackground #9298a48c #5c63708c
 scrollbarSlider.activeBackground #9298a4b3 #5c6370b3|titleBar.activeBackground #111317 #f7f8fa|titleBar.activeForeground #9298a4 #5c6370
 titleBar.inactiveBackground #111317 #f7f8fa|titleBar.inactiveForeground #9298a4 #5c6370|titleBar.border #262a31 #e3e6eb
@@ -86,6 +86,9 @@ editorWhitespace.foreground #9298a480 #5c637080|editorBookmark.foreground #8f9cf
 editorBracketHighlight.foreground2 #cd9ff0 #8338b4|editorBracketHighlight.foreground3 #74b4ef #1d68ad
 editorBracketHighlight.foreground4 #dcc06a #7a5c00|editorBracketHighlight.foreground5 #cd9ff0 #8338b4
 editorBracketHighlight.foreground6 #74b4ef #1d68ad|editorBracketHighlight.unexpectedBracket.foreground #f39a9a #b42229
+diffEditor.insertedLineBackground #6fbf8a0a #2e7d4f0a|diffEditor.insertedTextBackground #6fbf8a0f #2e7d4f0f
+diffEditor.removedLineBackground #e667670a #c42b3c0a|diffEditor.removedTextBackground #e667670f #c42b3c0f
+diffEditorOverview.insertedForeground #74d19c #146f3b|diffEditorOverview.removedForeground #f39a9a #b42229
 editorWidget.background #1d2026 #ffffff|editorWidget.foreground #d9dce3 #1c1f26|editorWidget.border #3a404d #d4d8df
 emptyState.foreground #9298a4 #5c6370|emptyState.titleForeground #a3a9b5 #4d5461|emptyState.iconForeground #7f869499 #6b728099
 panel.background #16181d #ffffff|panel.border #262a31 #e3e6eb|panelTitle.background #16181d #ffffff|panelTitle.activeForeground #f5f6f8 #0a0c10
@@ -95,7 +98,7 @@ resultsGrid.headerBackground #16181d #ffffff|resultsGrid.headerForeground #a3a9b
 resultsGrid.gridlines #1f2228 #eceef2|resultsGrid.alternateRowBackground #d9dce305 #1c1f2605|resultsGrid.rowErrorBackground #f39a9a1f #b422291f
 resultsGrid.rowErrorForeground #d9dce3 #1c1f26|resultsGrid.rowWarningBackground #e4bb6a1f #8758001f|resultsGrid.rowWarningForeground #d9dce3 #1c1f26
 resultsGrid.rowRunningBackground #8f9cff1a #4453d01a|resultsGrid.rowRunningForeground #d9dce3 #1c1f26|resultsGrid.rowMutedBackground #16181d #ffffff
-resultsGrid.rowMutedForeground #a3a9b5 #4d5461|resultsGrid.highlightYellowBackground #d8bf5e24 #8f6b0024|resultsGrid.highlightGreenBackground #6fbf8a24 #2e7d4f24|resultsGrid.highlightBlueBackground #6ea4ea24 #2563a824|resultsGrid.highlightPurpleBackground #ab95ea24 #7a4bbf24|resultsGrid.highlightRedBackground #e6676724 #c42b3c24|resultsGrid.highlightRowNumberForeground #f5f6f8 #0a0c10|resultsGrid.highlightYellowColumnBackground #d8bf5e1f #8f6b001f|resultsGrid.highlightGreenColumnBackground #6fbf8a1f #2e7d4f1f|resultsGrid.highlightBlueColumnBackground #6ea4ea1f #2563a81f|resultsGrid.highlightPurpleColumnBackground #ab95ea1f #7a4bbf1f|resultsGrid.highlightRedColumnBackground #e667671f #c42b3c1f|resultsGrid.diffAddedBackground #6fbf8a1f #2e7d4f1f|resultsGrid.diffRemovedBackground #e667671f #c42b3c1f|resultsGrid.diffChangedAddedBackground #6fbf8a2e #2e7d4f2e|resultsGrid.diffChangedRemovedBackground #e667672e #c42b3c2e|resultsGrid.diffChangedBackground #6ea4ea42 #2563a842|resultsGrid.diffOldForeground #f6bcc1 #8f1d24|resultsGrid.diffContextForeground #bcc1cb #3a404b|resultsGrid.diffSoftUnderline #e4bb6a #875800|resultsGrid.rowNumberForeground #9298a4 #5c6370
+resultsGrid.rowMutedForeground #a3a9b5 #4d5461|resultsGrid.highlightYellowBackground #d8bf5e24 #8f6b0024|resultsGrid.highlightGreenBackground #6fbf8a24 #2e7d4f24|resultsGrid.highlightBlueBackground #6ea4ea24 #2563a824|resultsGrid.highlightPurpleBackground #ab95ea24 #7a4bbf24|resultsGrid.highlightRedBackground #e6676724 #c42b3c24|resultsGrid.highlightYellowSwatch #d8bf5e #f2c230|resultsGrid.highlightYellowSwatchBorder #d8bf5e #8f6b00|resultsGrid.highlightGreenSwatch #6fbf8a #2e7d4f|resultsGrid.highlightBlueSwatch #6ea4ea #2563a8|resultsGrid.highlightPurpleSwatch #ab95ea #7a4bbf|resultsGrid.highlightRedSwatch #e66767 #c42b3c|resultsGrid.highlightRowNumberForeground #f5f6f8 #0a0c10|resultsGrid.highlightYellowColumnBackground #d8bf5e1f #8f6b001f|resultsGrid.highlightGreenColumnBackground #6fbf8a1f #2e7d4f1f|resultsGrid.highlightBlueColumnBackground #6ea4ea1f #2563a81f|resultsGrid.highlightPurpleColumnBackground #ab95ea1f #7a4bbf1f|resultsGrid.highlightRedColumnBackground #e667671f #c42b3c1f|resultsGrid.diffAddedBackground #6fbf8a1f #2e7d4f1f|resultsGrid.diffRemovedBackground #e667671f #c42b3c1f|resultsGrid.diffChangedAddedBackground #6fbf8a2e #2e7d4f2e|resultsGrid.diffChangedRemovedBackground #e667672e #c42b3c2e|resultsGrid.diffChangedBackground #6ea4ea42 #2563a842|resultsGrid.diffOldForeground #f6bcc1 #8f1d24|resultsGrid.diffContextForeground #bcc1cb #3a404b|resultsGrid.diffSoftUnderline #e4bb6a #875800|resultsGrid.rowNumberForeground #9298a4 #5c6370
 resultsGrid.nullForeground #9298a4 #5c6370|resultsGrid.nullBackground #d9dce300 #1c1f2600|resultsGrid.truncationForeground #e4bb6a #875800|resultsGrid.whitespaceForeground #9298a4 #5c6370
 resultsGrid.selectionBackground #29314f #d9e0fb|resultsGrid.selectionForeground #d9dce3 #1c1f26
 resultsGrid.inactiveSelectionBackground #21273b #e7ebfc|resultsGrid.selectionOverlay #8f9cff24 #4453d024|resultsGrid.inactiveSelectionOverlay #8f9cff1a #4453d01a|resultsGrid.hitOverlay #e4bb6a1a #8758001a|resultsGrid.activeCellBorder #8f9cff #4453d0|resultsGrid.hoverBackground #262a32 #dfe2e7
@@ -128,7 +131,7 @@ connection.red #e66767 #c42b3c|connection.orange #e09358 #b45309
 connection.yellow #d8bf5e #8f6b00|connection.green #6fbf8a #2e7d4f|connection.blue #6ea4ea #2563a8|connection.purple #ab95ea #7a4bbf
 connection.default #8d939f #6b7280|connection.favoriteForeground #d8bf5e #8f6b00
 charts.foreground #a3a9b5 #4d5461|charts.lines #262a31 #e3e6eb|charts.canvasDots #2e323a #d4d8df|charts.blue #3987e5 #2a78d6|charts.orange #d95926 #d4581f|charts.green #199e70 #12936a
-charts.yellow #c98500 #a87200|charts.purple #9085e9 #6250d6|charts.red #f39a9a #b42229|charts.gray #8d939f #6b7280`
+charts.yellow #c98500 #a87200|charts.purple #9085e9 #6250d6|charts.red #f39a9a #b42229|charts.succeeded #8f9cff #4453d0|charts.gray #8d939f #6b7280`
 const specSyntax = { keyword: ['#93a4ff', '#3442c2'], operator: ['#9ea6b4', '#575e6b'], predefined: ['#d4a9f2', '#8338b4'], string: ['#9fd4a9', '#2c7440'],
   number: ['#e8b97d', '#965700'], comment: ['#868e9b', '#636a76'], identifier: ['#d9dce3', '#1c1f26'], delimiter: ['#9ea6b4', '#575e6b'] }
 
@@ -156,10 +159,10 @@ describe('built-in themes', () => {
       await expect(JSON.stringify(result.theme, null, 2) + '\n').toMatchFileSnapshot(`fixtures/themes/varia-${type}.resolved.json`)
     }
   })
-  it('have 106 slots, 360 keys and 16 scopes, with an acyclic and complete reference graph', () => {
-    expect(paletteSlots).toHaveLength(106)
-    expect(colorKeys).toHaveLength(360)
-    expect(new Set(colorKeys).size).toBe(360)
+  it('have 107 slots, 375 keys and 16 scopes, with an acyclic and complete reference graph', () => {
+    expect(paletteSlots).toHaveLength(107)
+    expect(colorKeys).toHaveLength(375)
+    expect(new Set(colorKeys).size).toBe(375)
     expect(sqlScopes).toHaveLength(16)
     expect([...colorKeyOrder].sort()).toEqual([...colorKeys].sort())
     for (const key of colorKeys) {
@@ -174,7 +177,7 @@ describe('built-in themes', () => {
       expect(key.includes('-'), key).toBe(false)
       expect(cssVariable(key)).toBe('--varia-' + key.split('.').join('-'))
     }
-    expect(new Set(colorKeys.map(cssVariable)).size).toBe(360)
+    expect(new Set(colorKeys.map(cssVariable)).size).toBe(375)
     for (const value of Object.values(syntaxDefaults)) expect(isPaletteSlot(value!.slice(1))).toBe(true)
     for (const type of types) for (const slot of paletteSlots) {
       const value = builtinPalettes[type][slot]
@@ -276,7 +279,7 @@ describe('theme resolution', () => {
     for (const type of types) {
       const theme = resolveBuiltin(type)
       expect(isResolvedTheme(theme)).toBe(true)
-      expect(Object.keys(theme.colors)).toHaveLength(360)
+      expect(Object.keys(theme.colors)).toHaveLength(375)
       for (const key of colorKeys) expect(theme.colors[key]).toMatch(/^#[0-9a-f]{6}([0-9a-f]{2})?$/)
       for (const scope of sqlScopes) expect(theme.syntax[scope].foreground).toMatch(/^#[0-9a-f]{6}$/)
     }

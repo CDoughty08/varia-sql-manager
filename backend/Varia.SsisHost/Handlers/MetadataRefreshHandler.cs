@@ -491,7 +491,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         if (completed != workTask)
         {
             _ = workTask.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-            throw new OperationCanceledException("Metadata refresh timed out or was cancelled.", token);
+            throw new OperationCanceledException("Metadata refresh timed out or was canceled.", token);
         }
 
         return await workTask.ConfigureAwait(false);

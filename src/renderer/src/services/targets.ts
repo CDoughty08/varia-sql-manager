@@ -1,8 +1,8 @@
-import { isQueryDocument, type BigQueryMode, type MultiDocumentTarget, type QueryDocument } from '../documents'
+import { isQueryDocument, type BigQueryMode, type MultiDocumentTarget, type QueryDocument, type SessionNotice } from '../documents'
 import type { ConnectionService } from './connections'
 import { isBigQueryConnection, isLiveConnection } from './connection-availability'
 import type { DocumentService } from './documents'
-import { unfinished, type FileService } from './files'
+import { stillBusy, unfinished, type FileService } from './files'
 import type { QueryService } from './queries'
 import type { ConnectionTargetService } from './connection-targets'
 import type { BackendConnectionHandle, ConnectionTarget } from '../../../shared/connection-targets'
@@ -21,7 +21,7 @@ export class TargetService {
   }
   constructor(
     private readonly documents: DocumentService,
-    private readonly queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionEnded' | 'sessionNote' | 'sessionLocation' | 'confirmLocationSwitch' | 'holdsJob'>>,
+    private readonly queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionEnded' | 'sessionNote' | 'sessionLocation' | 'confirmLocationSwitch' | 'holdsJob' | 'isGated'>>,
     private readonly connections: Pick<ConnectionService, 'get'>,
     private readonly files: Pick<FileService, 'clearError' | 'reportError'>,
     private readonly registry?: Pick<ConnectionTargetService, 'get' | 'getSnapshot' | 'subscribe'>,
@@ -42,12 +42,15 @@ export class TargetService {
     // A value opened from the results (XML, JSON, plan) never has a server or database; multi-server tabs manage targets via multiTargets[].
     if (current && (!isQueryDocument(current) || current.multiMode)) return
     // The query's results stay, as in SSMS: they live until it runs again, closes, or the user closes them. A query moved
-    // to another connection (or disconnected) starts afresh, so a notice about its old session no longer applies.
+    // to another connection starts afresh, so a notice about its old session no longer applies. One disconnected from its
+    // target may come back to it, and then says what ended the session.
     const moved = current && 'connectionId' in patch && patch.connectionId !== current.connectionId
     const targetId = patch.targetId ?? (patch.connectionId ? this.targetForConnection(patch.connectionId) : undefined)
     const association = targetId ? { targetId, attachWanted: patch.attachWanted ?? true } : moved && patch.connectionId ? { targetId: undefined, attachWanted: undefined } : {}
     const remembered = moved && targetId && targetId === current?.targetId ? { database: current.database } : {}
-    const notice = moved ? { sessionNotice: targetId && targetId === current?.targetId ? current.sessionNotice ?? 'restarted' as const : undefined } : {}
+    const returns = !!current?.targetId && (patch.connectionId ? targetId === current.targetId : true)
+    const ending: SessionNotice = !patch.connectionId && current?.connectionId && isLiveConnection(this.connections.get(current.connectionId)) ? 'disconnected' : 'restarted'
+    const notice = moved ? { sessionNotice: returns ? current.sessionNotice ?? ending : undefined } : {}
     const server = moved && !patch.connectionId && current?.connectionId ? this.connections.get(current.connectionId)?.server : undefined
     const hint = patch.connectionId ? { lastServer: undefined } : server ? { lastServer: server } : {}
     this.documents.update(tabId, { ...association, ...patch, ...remembered, ...hint, ...notice })
@@ -189,7 +192,7 @@ export class TargetService {
       }
       if (document.targetId !== targetId || document.connectionId === connectionId) continue
       if (isQueryDocument(document)) {
-        if (document.attachWanted) this.documents.update(document.id, { connectionId, sessionNotice: 'restarted' })
+        if (document.attachWanted) this.documents.update(document.id, { connectionId, sessionNotice: document.sessionNotice ?? 'restarted' })
       } else if ((includeCustom || this.documents.attachesOnReconnect(document.id)) && this.documents.isCustom(document.id) && this.documents.canFollowTarget(document.id, targetId))
         this.documents.update(document.id, { connectionId })
     }
@@ -229,13 +232,13 @@ export class TargetService {
       if (document.targetId !== fromTargetId) continue
       if (isQueryDocument(document)) {
         this.documents.update(document.id, { targetId: toTargetId, connectionId: document.attachWanted ? connectionId : undefined,
-          lastServer: undefined, ...document.attachWanted ? { sessionNotice: 'restarted' } : {} })
+          lastServer: undefined, ...document.attachWanted ? { sessionNotice: document.sessionNotice ?? 'restarted' } : {} })
       } else if (this.documents.isCustom(document.id) && this.documents.coalesceTarget(document.id, fromTargetId, toTargetId)) {
         this.documents.update(document.id, { targetId: toTargetId, connectionId: includeCustom ? connectionId : undefined })
       }
     }
   }
-  /** Complete server teardown cleared the current handle; preserve exact associations and retained output. */
+  /** The user's Disconnect of the server cleared the current handle; preserve exact associations and retained output. */
   detached(targetId: string, handle: BackendConnectionHandle): void {
     const target = this.registry?.get(targetId), connection = this.connections.get(handle.id)
     if (!target || target.lifecycle.state !== 'disconnected' || !connection || connection.targetId !== targetId || connection.generation !== handle.generation) return
@@ -250,7 +253,7 @@ export class TargetService {
       }
       if (document.connectionId !== handle.id || document.targetId !== undefined && document.targetId !== targetId) continue
       if (isQueryDocument(document)) {
-        this.documents.update(document.id, { connectionId: undefined, sessionNotice: 'restarted' })
+        this.documents.update(document.id, { connectionId: undefined, sessionNotice: document.sessionNotice ?? 'disconnected' })
         this.queries.sessionEnded?.(document.id)
       } else if (this.documents.isCustom(document.id)) this.documents.update(document.id, { connectionId: undefined })
     }
@@ -270,7 +273,7 @@ export class TargetService {
       }
       if (document.connectionId !== oldId) continue
       if (document.targetId && document.targetId !== targetId) continue
-      if (isQueryDocument(document)) this.documents.update(document.id, { connectionId: newId, ...targetId ? { targetId, attachWanted: document.attachWanted ?? true } : {}, sessionNotice: 'restarted' })
+      if (isQueryDocument(document)) this.documents.update(document.id, { connectionId: newId, ...targetId ? { targetId, attachWanted: document.attachWanted ?? true } : {}, sessionNotice: document.sessionNotice ?? 'restarted' })
       else if (targetId && document.targetId === targetId && this.documents.isCustom(document.id) && this.documents.canFollowTarget(document.id, targetId)) this.documents.update(document.id, { connectionId: newId })
     }
   }
@@ -287,12 +290,12 @@ export class TargetService {
       const asked = new Set(connected.filter(document => !this.queries.isRunning(document.id) && !holding.has(document.id)).map(document => document.id))
       const plan = await this.queries.confirmSessions('disconnectAll', [...asked])
       if (!plan) return
-      let running = 0, unasked = 0
+      let running = 0, unsent = 0, unasked = 0
       for (const document of this.documents.getSnapshot().documents) {
         if (!isQueryDocument(document)) continue
         if (document.multiMode) {
           if (!document.multiTargets?.some(item => item.connectionId !== undefined)) continue
-          if (this.queries.isRunning(document.id)) { running++; continue }
+          if (this.queries.isRunning(document.id)) { running++; if (this.queries.isGated?.(document.id)) unsent++; continue }
           this.documents.updateMultiTarget(
             document.id,
             item => item.connectionId !== undefined,
@@ -310,13 +313,13 @@ export class TargetService {
         }
         const { id, connectionId } = document
         if (connectionId === undefined) continue
-        if (this.queries.isRunning(id) || holding.has(id) && await this.queries.holdsJob?.(id)) { running++; continue }
+        if (this.queries.isRunning(id) || holding.has(id) && await this.queries.holdsJob?.(id)) { running++; if (this.queries.isGated?.(id)) unsent++; continue }
         if (!asked.has(id) && await this.queries.mayHaveTransaction(id)) { unasked++; continue }
         const note = await this.documents.endSession(id, plan.get(id))
         if (note) this.queries.sessionNote?.(id, note)
         this.update(id, { connectionId: undefined, attachWanted: false })
       }
-      const kept = [running ? (running === 1 ? '1 query is still running and stayed connected.' : `${running} queries are still running and stayed connected.`) : '', unfinished(unasked, 'connected')]
+      const kept = [stillBusy(running, unsent, 'connected'), unfinished(unasked, 'connected')]
       if (running || unasked) throw new Error(kept.filter(Boolean).join(' '))
     })
   }

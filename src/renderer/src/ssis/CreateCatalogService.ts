@@ -30,6 +30,8 @@ export interface OpenCreateCatalog {
   readonly steps?: readonly ActionStep[]
   /** What the form needs before Create can run (SSMS's own words); the password never appears in it. */
   readonly problem?: string
+  /** The password field the problem is about, marked and focused. */
+  readonly problemField?: 'password' | 'retype'
   /** Why a window close or Restart was just refused while Create Catalog runs: the dialog covers the command banner. */
   readonly refusal?: string
 }
@@ -93,11 +95,17 @@ export class CreateCatalogService extends SnapshotStore<CreateCatalogSnapshot> i
   /** The CLR checkbox, while CLR integration is not in use (it is fixed otherwise). */
   setEnableClr(value: boolean): void {
     const open = this.current
-    if (open && this.editable(open) && !open.setup?.clrEnabled) this.update(open, { enableClr: value, problem: undefined })
+    if (open && this.editable(open) && !open.setup?.clrEnabled) this.update(open, { enableClr: value, problem: undefined, problemField: undefined })
   }
   setStartupProcedure(value: boolean): void {
     const open = this.current
     if (open && this.editable(open)) this.update(open, { startupProcedure: value })
+  }
+
+  /** Typing in a password field answers what Create last said about them. */
+  clearProblem(): void {
+    const open = this.current
+    if (open?.problem) this.update(open, { problem: undefined, problemField: undefined })
   }
 
   /** Create: checks the form as SSMS does (CLR agreed, a password, retyped alike), then runs Create Catalog. */
@@ -106,9 +114,12 @@ export class CreateCatalogService extends SnapshotStore<CreateCatalogSnapshot> i
     if (!open || !open.setup || !this.editable(open)) return
     const problem = !open.enableClr ? createCatalogMessages.clr : password === '' ? createCatalogMessages.empty : password !== retyped ? createCatalogMessages.mismatch
       : !wellFormed(password) ? createCatalogMessages.broken : undefined
-    if (problem) { this.update(open, { problem }); return }
+    if (problem) {
+      this.update(open, { problem, problemField: !open.enableClr ? undefined : problem === createCatalogMessages.mismatch ? 'retype' : 'password' })
+      return
+    }
     const requestId = this.begin(open)
-    this.update(open, { phase: 'executing', problem: undefined, error: undefined, steps: undefined, stopping: undefined })
+    this.update(open, { phase: 'executing', problem: undefined, problemField: undefined, error: undefined, steps: undefined, stopping: undefined })
     const run = this.options.longRuns?.begin({ kind: 'createCatalog', connectionId: open.connectionId, server: open.server, refused: refusal => this.update(open, { refusal }) })
     let result: ApiResult<SsisExecuteResult>
     try {

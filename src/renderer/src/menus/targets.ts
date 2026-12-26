@@ -180,10 +180,11 @@ export type MenuTarget =
   | { readonly kind: 'ssisOperations'; readonly tabId: string }
   /** A BigQuery Job History grid; its commands act on the selected job. */
   /** `row`: the grid row pressed, when it is not the active row (a right-click inside a multi-row selection keeps the
-   *  selection): the menu's row actions act on that row's job. */
-  | { readonly kind: 'jobHistory'; readonly tabId: string; readonly row?: number }
-  /** Job Activity Monitor's list (AG-10); its commands act on the jobs selected there. */
-  | { readonly kind: 'jobActivity'; readonly tabId: string }
+   *  selection) or its job is not read yet: the menu's row actions act on that row's job. `state`: what applies to that job,
+   *  once it is read. */
+  | { readonly kind: 'jobHistory'; readonly tabId: string; readonly row?: number; readonly state?: Partial<ContextKeys> }
+  /** Job Activity Monitor's list (AG-10), or the Fleet monitor's (`fleet`); its commands act on the jobs selected there. */
+  | { readonly kind: 'jobActivity'; readonly tabId: string; readonly fleet?: true }
   | OutputTarget
   /** A panel's tab or ⋯ button; `popout` when the panel is in a window of its own. */
   | { readonly kind: 'dockTab'; readonly pane: PaneId | SsisPaneId; readonly popout: boolean; readonly workspace?: WorkspaceId }
@@ -192,7 +193,7 @@ export type MenuTarget =
   | SearchHitTarget
   | InputTarget
   /** The results toolbar's ⋯ button (More results tools): its items act on the toolbar's query, as its buttons do. */
-  | { readonly kind: 'resultsTools'; readonly tabId: string; readonly queryId?: string; readonly entry?: CommandArgs['outputEntry']; readonly state?: CommandArgs['state'] }
+  | { readonly kind: 'resultsTools'; readonly tabId: string; readonly bigQuery?: boolean; readonly queryId?: string; readonly entry?: CommandArgs['outputEntry']; readonly state?: CommandArgs['state'] }
   /** Peek's Properties pane: Copy writes `text`, the facts read when the menu opened (`PeekPropertiesTarget`). */
   | PeekPropertiesTarget
   | PlanOutlineTarget
@@ -261,6 +262,7 @@ export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
 /** Accessible name for `menu`, workspace-aware for shared document tabs. */
 export function contextMenuLabel(menu: ContextMenuId, target?: MenuTarget): string {
   if (menu === 'documentTab.context' && target?.kind === 'documentTab' && target.workspace === 'ssis') return 'Document tab'
+  if (target?.kind === 'jobActivity' && target.fleet) return 'Fleet Job Activity Monitor'
   return contextMenuLabels[menu]
 }
 
@@ -293,6 +295,8 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     outputView: target?.kind === 'output' ? target.view : '',
     outputGridTransposable: target?.kind === 'output' && target.view === 'grid' && turnableKinds.has(target.resultKind ?? ''),
     outputGridBare: target?.kind === 'output' && target.view === 'grid' && !!target.bare,
+    outputToolsBigQuery: target?.kind === 'resultsTools' && !!target.bigQuery,
+    outputGridHeader: target?.kind === 'output' && target.view === 'grid' && !target.bare && target.column !== undefined && target.row === undefined,
     outputGridComparison: target?.kind === 'output' && target.view === 'grid' && target.resultKind === 'diff',
     outputLiveSortable: target?.kind === 'output' && !!target.live?.sortable,
     outputLiveFilterable: target?.kind === 'output' && !!target.live?.filterable,
@@ -335,9 +339,9 @@ export function argsFor(target: MenuTarget): CommandArgs {
   // The toolbar’s menu captures its focused entry and check marks when opened.
   if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry, state: target.state }
   const tabId = target.kind === 'editor' || target.kind === 'documentTab' || target.kind === 'output' || target.kind === 'tableDesigner' || target.kind === 'ssisOperations' || target.kind === 'jobHistory' || target.kind === 'jobActivity' || target.kind === 'agentStep' ? target.tabId : undefined
-  // A Job History row pressed outside the active row: its job is read when an action runs, so every row action is offered
-  // (as for a selected row whose cells are still being read) and each says why when it does not apply.
-  if (target.kind === 'jobHistory' && target.row !== undefined) return { target, tabId: target.tabId, state: pressedJobKeys }
+  // A Job History row not read yet (another than the active row, or one just made active): its job is read when an action runs, so every row action is offered
+  // until the job is read, and each says why when it does not apply.
+  if (target.kind === 'jobHistory' && target.row !== undefined) return { target, tabId: target.tabId, state: target.state ?? pressedJobKeys }
   const state = target.kind === 'searchHit' ? target.state
     : target.kind === 'explorer' && target.node?.kind === 'ssisPackage' ? { ssisPackageRunning: !!target.node.packageRunning }
     : target.kind === 'output' && target.view === 'grid'
@@ -348,7 +352,7 @@ export function argsFor(target: MenuTarget): CommandArgs {
     : undefined
   return { target, ...(tabId ? { tabId } : {}), ...(state ? { state } : {}) }
 }
-const pressedJobKeys = { jobHistoryJobSelected: true, jobHistoryCanOpenResults: true, jobHistoryCanReattach: true, jobHistoryCanOpenSql: true, jobHistoryCanRerun: true, jobHistoryCanCancel: true }
+const pressedJobKeys = { jobHistoryJobSelected: true, jobHistoryCanOpenResults: true, jobHistoryCanReattach: true, jobHistoryCanViewPlan: true, jobHistoryCanOpenSql: true, jobHistoryCanRerun: true, jobHistoryCanCancel: true }
 /** The Job History row a menu was opened on, when it is not the active row. */
 /** The job step a Steps › Flow menu was opened for. */
 export const agentStepOf = (args: CommandArgs | undefined): { readonly tabId: string; readonly key: string } | undefined => args?.target?.kind === 'agentStep' ? args.target : undefined
@@ -379,6 +383,13 @@ export function editableText(element: Element): HTMLElement | undefined {
   return element.closest<HTMLElement>('[contenteditable]:not([contenteditable="false"])') ?? undefined
 }
 export const isEditableText = (element: Element): boolean => editableText(element) !== undefined
+/** Where Chromium's Select All stays with the user's text: a text field, or the failure screen, whose page is all text. Elsewhere it highlights the whole window. */
+export const selectsOwnText = (element: Element | null | undefined): boolean =>
+  !!element && (isEditableText(element) || !!element.ownerDocument.querySelector('.shell-failure'))
+
+/** Surfaces with a handler of their own for Select All's key: Monaco, a grid, a list that selects many, and what sends every key elsewhere (`data-takes-keys`). A grid's buttons are not the grid. */
+export const handlesSelectAll = (element: Element | null | undefined): boolean =>
+  !!element && (!!element.closest('.monaco-editor, [role="listbox"][aria-multiselectable="true"], [data-takes-keys]') || !!element.closest('.results-grid') && !element.closest('button'))
 
 /** Whether the focused field can undo or redo; `document.queryCommandEnabled` in the app, true when unknown. */
 export type CommandEnabled = (command: 'undo' | 'redo') => boolean
@@ -411,8 +422,9 @@ export interface TargetHit {
   /** What a keyboard-opened menu opens below, when not `element`: the results grid's active cell. */
   readonly anchor?: Element
 }
-/** `element` is the registered element; `from` the one the menu was asked for on (the pressed or focused element inside it). */
-export type TargetProvider = (element: Element, from: Element) => MenuTarget | null
+/** `element` is the registered element; `from` the one the menu was asked for on (the pressed or focused element inside it).
+ *  Null shows no menu there; undefined leaves the menu to what is around it, or to the grid inside it. */
+export type TargetProvider = (element: Element, from: Element) => MenuTarget | null | undefined
 interface TargetRegistration {
   readonly provider: TargetProvider
   /** A composite widget keeps keyboard focus on its owner rather than an inner action button. */
@@ -478,6 +490,12 @@ export function outputTarget(element: Element): OutputTarget | undefined {
     ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row } : {}), ...(result ? { result } : {}), ...(resultKind ? { resultKind } : {}), ...(transposed ? { transposed } : {}), ...(inputsOpen ? { inputsOpen } : {}), ...(partner ? { rowHasPartner: true } : {}), ...(bare ? { bare: true as const } : {}) }
 }
 
+/** Whether `element` is a column's header in a live grid: a menu there is about the column (Sort, Fit), whatever menu its rows have. */
+export function onGridHeader(element: Element): boolean {
+  const target = outputTarget(element)
+  return target?.view === 'live' && target.column !== undefined && target.row === undefined
+}
+
 /**
  * Finds what a context menu is for. Components register elements with a provider (`useMenuTarget`); the query editor,
  * Dockview's tab elements, and Query Output's views are resolved here. `targetFor` returns a hit to open its menu, null
@@ -514,7 +532,8 @@ export class MenuTargetService {
       if (field) return { target: inputTarget(field, this.options.commandEnabled ?? commandEnabledFor(field)), element: field, focus: field, mark: field }
       for (let node: Element | null = element; node; node = node.parentElement) {
         const registration = this.providers.get(node)
-        if (registration) return this.hit(registration, node, element)
+        const hit = registration && this.hit(registration, node, element)
+        if (hit !== undefined) return hit
       }
       const editor = this.options.editor?.(element)
       if (editor?.container.contains(element)) return element.closest(editorChrome) || !editor.tabId ? null : { target: { kind: 'editor', tabId: editor.tabId }, element: editor.container, ...editor.focus ? { onFocus: editor.focus } : {} }
@@ -561,13 +580,15 @@ export class MenuTargetService {
     return { target, element: output.element, ...focusTarget, ...(anchor ? { anchor } : {}) }
   }
 
-  private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null {
+  private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null | undefined {
     const target = provider(registered, from)
-    if (!target) return null
+    if (!target) return target
     const tab = registered.closest<HTMLElement>('.dv-tab') ?? undefined
     // The focusable part that was clicked (a tab's button), else the registered element or the Dockview tab around it.
     const inner = from.closest<HTMLElement>(focusable)
     const focus = registeredFocus?.() ?? (inner && registered.contains(inner) ? inner : registered.matches(focusable) ? registered as HTMLElement : tab)
-    return { target, element: tab ?? registered, mark: tab ?? registered, ...(focus ? { focus } : {}) }
+    // An owner's menu around a grid (a job list's) opens from the keyboard where the grid's own would, not below the whole list.
+    const grid = from.closest('[role="grid"]'), anchor = grid && registered.contains(grid) ? gridAnchor(grid) : undefined
+    return { target, element: tab ?? registered, mark: tab ?? registered, ...(focus ? { focus } : {}), ...(anchor ? { anchor } : {}) }
   }
 }

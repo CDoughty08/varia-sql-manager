@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
+import { stylesheetRules } from './fixtures/css-rules'
 import { applySingleUndoEdit, computeMinimalTextEdit, SqlQuickFixService, quickFixExpandStarConfirmCommand } from '../src/renderer/src/editor/sql-quick-fixes'
 
 let monaco: LoadedMonaco['monaco']
@@ -36,6 +37,25 @@ it('routes a local wildcard through the registered command and undoes it as one 
     result.dispose()
   } finally {
     service.dispose()
+    editor.dispose()
+    model.dispose()
+    host.remove()
+  }
+})
+
+it('heads the problem panel with its count alone, never the model\'s internal address', async () => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const model = monaco.editor.createModel('SELECT nope', 'sql', monaco.Uri.parse('varia:///83f9d74a-9cb6-4215-a90b-642ad9253e0b'))
+  const editor = monaco.editor.create(host, { model, dimension: { width: 720, height: 240 }, minimap: { enabled: false } })
+  try {
+    monaco.editor.setModelMarkers(model, 'test', [{ severity: monaco.MarkerSeverity.Error, message: 'Invalid column name.', startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 12 }])
+    await editor.getAction('editor.action.marker.next')!.run()
+    await vi.waitFor(() => expect(host.querySelector('.peekview-title .dirname')?.textContent).toContain('1 of 1'))
+    const hides = stylesheetRules().find(rule => rule.selector.endsWith('.peekview-title .filename') && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))!
+    // The style names Monaco's own parts: they still hold the address, and only in this panel.
+    expect([...host.querySelectorAll(hides.selector)].map(part => part.textContent)).toEqual(['83f9d74a-9cb6-4215-a90b-642ad9253e0b'])
+  } finally {
     editor.dispose()
     model.dispose()
     host.remove()

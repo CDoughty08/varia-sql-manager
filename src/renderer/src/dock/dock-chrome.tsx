@@ -138,7 +138,7 @@ export function paneHost(id: string, workspace: WorkspaceId): HTMLDivElement {
 export function EmptyWorkspace() {
   const shell = useContext(PaneShellContext)!, restored = useContext(RestoredContext)
   if (!restored) return null
-  return <EmptyState className="dock-empty" icon="layout" title="All panels are closed." detail="Open a panel from the Window menu."
+  return <EmptyState className="dock-empty" icon="layout" title="All panels are closed" detail="Open a panel from the Window menu."
     actions={[{ label: shell.emptyActionLabel, run: () => shell.reveal(shell.emptyActionPane) }]} />
 }
 
@@ -158,14 +158,16 @@ export function PaneTab(props: IDockviewPanelHeaderProps) {
   </div>
 }
 
+/** Where the pane `id` is docked, beside which other one. `ids` are the panes that leave with it, when its group moves. */
 export function computeReturnLocation<TPaneId extends string>(
   api: DockviewApi | null,
   root: HTMLElement | null,
-  id: TPaneId
+  id: TPaneId,
+  ids: readonly TPaneId[] = [id]
 ): ReturnLocation<TPaneId> | undefined {
   const panel = api?.getPanel(id)
   if (!panel || panel.api.location.type !== 'grid' || !root) return undefined
-  const box = panel.group.element.getBoundingClientRect(), sibling = panel.group.panels.find(item => item.id !== id)
+  const box = panel.group.element.getBoundingClientRect(), sibling = panel.group.panels.find(item => !ids.includes(item.id as TPaneId))
   const reference = sibling ?? api?.panels.filter(item => item.group !== panel.group && item.api.location.type === 'grid').sort((a, b) => {
     const score = (item: typeof a) => {
       const other = item.group.element.getBoundingClientRect()
@@ -179,8 +181,8 @@ export function computeReturnLocation<TPaneId extends string>(
   const other = reference?.group.element.getBoundingClientRect()
   const position = sibling ? 'center' : other ? (box.right <= other.x + 2 ? 'left' : box.x >= other.right - 2 ? 'right' : box.bottom <= other.y + 2 ? 'top' : 'bottom') : 'right'
   const rect = root.getBoundingClientRect()
-  const edge = position !== 'center' && (position === 'left' || position === 'right'
-    ? Math.abs(box.y - rect.y) < 2 && Math.abs(box.bottom - rect.bottom) < 2
-    : Math.abs(box.x - rect.x) < 2 && Math.abs(box.right - rect.right) < 2)
+  // Along the whole of the workspace's side it is on: a full-height pane between two others goes back beside its neighbor.
+  const on = { left: Math.abs(box.x - rect.x) < 2, right: Math.abs(box.right - rect.right) < 2, top: Math.abs(box.y - rect.y) < 2, bottom: Math.abs(box.bottom - rect.bottom) < 2 }
+  const edge = position !== 'center' && on[position] && (position === 'left' || position === 'right' ? on.top && on.bottom : on.left && on.right)
   return { reference: reference?.id as TPaneId | undefined, position, ...sibling ? { index: panel.group.panels.indexOf(panel) } : {}, edge, width: box.width, height: box.height }
 }

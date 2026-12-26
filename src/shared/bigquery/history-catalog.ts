@@ -48,7 +48,7 @@ export const jobHistoryDefaultHours = 24
  *  error (reason `stopped` for cancelled), which the backend tells apart. */
 export const jobHistoryStates = ['running', 'pending', 'done', 'failed', 'cancelled'] as const
 export type JobHistoryState = typeof jobHistoryStates[number]
-export const jobHistoryStateLabels: { readonly [S in JobHistoryState]: string } = { running: 'Running', pending: 'Pending', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' }
+export const jobHistoryStateLabels: { readonly [S in JobHistoryState]: string } = { running: 'Running', pending: 'Pending', done: 'Done', failed: 'Failed', cancelled: 'Canceled' }
 
 export const jobHistoryTypes = ['query', 'load', 'extract', 'copy'] as const
 export type JobHistoryType = typeof jobHistoryTypes[number]
@@ -156,7 +156,7 @@ export function jobHistoryCommandEntries(): { readonly [K in JobHistoryCommandId
     'bigquery.refreshJobs': {
       title: 'Refresh Job History', category: 'BigQuery', icon: 'refresh', keywords: ['bigquery', 'jobs', 'reload', 'now'], precondition: 'backendReady && activeDocumentIsJobHistory && jobHistoryRefreshable',
       unavailableHint: openHistory, providers: bigquery,
-      keybindings: [{ key: 'f5', when: "activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus" }],
+      keybindings: [{ key: 'f5', when: "activeDocumentIsJobHistory && !activeDocumentIsFleetJobActivity && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus" }],
       menus: [{ menu: 'bigquery.jobs.context', group: '8_view', order: 1, title: 'Refresh', mnemonic: 'f' }]
     },
     'bigquery.pauseJobs': {

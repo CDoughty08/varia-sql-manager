@@ -3,6 +3,7 @@ import {
   ssisExecutionLimits,
   type SsisActiveExecutionSnapshot,
   type SsisExecutionEvent,
+  type SsisExecutionLogEntry,
   type SsisNodeExecutionStatus,
   type SsisPathRowCountUpdate
 } from '../../../../shared/ssis-studio/execution'
@@ -31,6 +32,30 @@ export interface ExecutionReducerCallbacks {
   readonly isWorkspaceEverOpened: () => boolean
   readonly trackLocalLongRun: (runId: string, packageName: string) => void
   readonly releaseLocalLongRun: (runId: string) => void
+}
+
+const isProblem = (entry: SsisExecutionLogEntry) => entry.level === 'error' || entry.level === 'warning'
+
+/**
+ * The log within its limit. The newest quarter always stays; before it, each task's and container's first and latest lines
+ * outlast the errors and warnings, and those outlast everything else, so the lines of a long loop push out neither the group
+ * of a container that is still running nor the reason a task failed. The output lists its groups by their first lines, so
+ * keeping those keeps the order they started in.
+ */
+export function boundedLog(entries: readonly SsisExecutionLogEntry[], limit: number = ssisExecutionLimits.maxLogEntries): readonly SsisExecutionLogEntry[] {
+  let excess = entries.length - limit
+  if (excess <= 0) return entries
+  const older = entries.slice(0, entries.length - Math.ceil(limit / 4)), newest = entries.slice(older.length)
+  const ends = new Set<SsisExecutionLogEntry>(), first = new Map<string, SsisExecutionLogEntry>()
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!, source = `${entry.hostOrigin ?? ''}\0${entry.source.toLowerCase()}`
+    if (!first.has(source)) ends.add(entry)
+    first.set(source, entry)
+  }
+  for (const entry of first.values()) ends.add(entry)
+  const drop = (from: readonly SsisExecutionLogEntry[], stays: (entry: SsisExecutionLogEntry) => boolean) => from.filter(entry => stays(entry) || excess-- <= 0)
+  const kept = drop(drop(older, entry => isProblem(entry) || ends.has(entry)), entry => ends.has(entry))
+  return [...kept.slice(Math.max(0, excess)), ...newest]
 }
 
 /**
@@ -125,6 +150,7 @@ export class SsisExecutionEventReducer {
         scope: snap.scope,
         status: snap.status,
         targetBand: snap.targetBand,
+        ...(snap.targetKind ? { targetKind: snap.targetKind } : {}),
         startedAtMs,
         ...(snap.ssisHostPid !== undefined ? { ssisHostPid: snap.ssisHostPid } : {}),
         ...(snap.scriptProxyPid !== undefined ? { scriptProxyPid: snap.scriptProxyPid } : {}),
@@ -153,6 +179,13 @@ export class SsisExecutionEventReducer {
     let perfMap: Record<string, SsisPerfSnapshot> | null = null
     let liveViewersMap: Record<string, Readonly<Record<string, SsisLiveDataViewerState>>> | null = null
     const dirtyPerfPackages = new Set<string>()
+    // A long loop sends thousands of small log events in one batch: they are collected in one array and cut to the limit
+    // once, not once per event.
+    const batchLogs = new Map<string, SsisExecutionLogEntry[]>()
+    const withinLimit = (state: SsisPackageExecutionState): SsisPackageExecutionState => {
+      const logs = boundedLog(state.logs)
+      return logs === state.logs ? state : { ...state, logs, trimmedCount: (state.trimmedCount ?? 0) + state.logs.length - logs.length }
+    }
     const getExecMap = () => execMap ?? (execMap = { ...initialSnap.executionsByPackage })
     const getPerfMap = () => perfMap ?? (perfMap = { ...initialSnap.perfByPackage })
     const getLiveViewersMap = () => liveViewersMap ?? (liveViewersMap = { ...initialSnap.liveViewersByPackage })
@@ -163,7 +196,7 @@ export class SsisExecutionEventReducer {
         if (event.type === 'completed') this.callbacks.releaseLocalLongRun(event.runId)
         continue
       }
-      if (event.type === 'viewerMeta' || event.type === 'viewerBatch' || event.type === 'viewerStatus') {
+      if (event.type === 'viewerMeta' || event.type === 'viewerBatch' || event.type === 'viewerStatus' || event.type === 'viewerOmitted') {
         this.reduceViewerEvent(event, getLiveViewersMap)
         continue
       }
@@ -195,7 +228,7 @@ export class SsisExecutionEventReducer {
             skippedMap[id] = 'skipped'
             skippedMap[id.toLowerCase()] = 'skipped'
           }
-          next = { ...base, packageName: event.packageName, scope: event.scope, targetBand: event.targetBand, status: 'running', ssisHostPid: event.ssisHostPid, nodeStatuses: skippedMap }
+          next = { ...base, packageName: event.packageName, scope: event.scope, targetBand: event.targetBand, ...(event.targetKind ? { targetKind: event.targetKind } : {}), status: 'running', ssisHostPid: event.ssisHostPid, nodeStatuses: skippedMap }
           this.ensureLivePerfTracker(event.packageId, event.runId, event.packageName, next.startedAtMs, 'running')
           dirtyPerfPackages.add(event.packageId)
           break
@@ -206,6 +239,7 @@ export class SsisExecutionEventReducer {
             ...base,
             status: 'paused',
             targetBand: event.targetBand,
+            ...(event.targetKind ? { targetKind: event.targetKind } : {}),
             scope: event.scope,
             ssisHostPid: event.ssisHostPid,
             ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),
@@ -241,22 +275,23 @@ export class SsisExecutionEventReducer {
           break
         }
         case 'log': {
-          const combined = base.logs.length + event.entries.length > ssisExecutionLimits.maxLogEntries
-            ? [...base.logs, ...event.entries].slice(-ssisExecutionLimits.maxLogEntries)
-            : [...base.logs, ...event.entries]
           let addedErrors = 0
           let addedWarnings = 0
           for (const e of event.entries) {
             if (e.level === 'error') addedErrors++
             else if (e.level === 'warning') addedWarnings++
           }
+          let logs = batchLogs.get(event.packageId)
+          if (!logs || logs !== base.logs) batchLogs.set(event.packageId, logs = [...base.logs])
+          for (const e of event.entries) logs.push(e)
           next = {
             ...base,
-            logs: combined,
+            logs,
             errorCount: base.errorCount + addedErrors,
             warningCount: base.warningCount + addedWarnings,
             droppedCount: event.droppedCount !== undefined ? Math.max(base.droppedCount, event.droppedCount) : base.droppedCount
           }
+          if (logs.length > ssisExecutionLimits.maxLogEntries * 4) next = withinLimit(next)
           break
         }
         case 'completed': {
@@ -309,6 +344,8 @@ export class SsisExecutionEventReducer {
       curMap[event.packageId] = next
     }
 
+    for (const packageId of batchLogs.keys()) getExecMap()[packageId] = withinLimit(getExecMap()[packageId]!)
+
     if (dirtyPerfPackages.size > 0) {
       const nowMs = Date.now()
       for (const packageId of dirtyPerfPackages) {
@@ -330,7 +367,7 @@ export class SsisExecutionEventReducer {
   }
 
   private reduceViewerEvent(
-    event: Extract<SsisExecutionEvent, { readonly type: 'viewerMeta' | 'viewerBatch' | 'viewerStatus' }>,
+    event: Extract<SsisExecutionEvent, { readonly type: 'viewerMeta' | 'viewerBatch' | 'viewerStatus' | 'viewerOmitted' }>,
     getLiveViewersMap: () => Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>
   ): void {
     if (this.isViewerTombstoned(event.runId, event.viewerId, event.packageId)) return
@@ -357,6 +394,7 @@ export class SsisExecutionEventReducer {
           columnsTruncated: event.columnsTruncated,
           rowsCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.rowsCapped : false,
           bytesCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.bytesCapped : false,
+          omittedRows: prevViewer && prevViewer.runId === event.runId ? prevViewer.omittedRows : 0,
           paused: event.paused,
           endOfRowset: false,
           lastSeq: prevViewer && prevViewer.runId === event.runId ? prevViewer.lastSeq : 0
@@ -376,7 +414,7 @@ export class SsisExecutionEventReducer {
           taskId: prevViewer?.taskId ?? '',
           pathId: prevViewer?.pathId ?? event.viewerId,
           pathName: prevViewer?.pathName ?? event.viewerId,
-          state: event.paused ? 'paused' : (prevViewer?.state === 'detached' ? 'detached' : 'streaming'),
+          state: event.paused ? 'paused' : (prevViewer?.state === 'detached' || prevViewer?.state === 'released' ? prevViewer.state : 'streaming'),
           iterationIndex: event.iterationIndex,
           columns: prevViewer?.columns ?? [],
           rows: appended,
@@ -387,10 +425,15 @@ export class SsisExecutionEventReducer {
           columnsTruncated: prevViewer?.columnsTruncated ?? false,
           rowsCapped: event.rowsCapped || appended.length >= ssisDataViewerLimits.maxRowsPerViewer,
           bytesCapped: event.bytesCapped,
+          omittedRows: prevViewer && prevViewer.runId === event.runId ? prevViewer.omittedRows : 0,
           paused: event.paused,
           endOfRowset: event.endOfRowset,
           lastSeq: event.seq
         }
+      }
+    } else if (event.type === 'viewerOmitted') {
+      if (prevViewer && prevViewer.runId === event.runId) {
+        liveAll[event.packageId] = { ...pkgViewers, [event.viewerId]: { ...prevViewer, omittedRows: event.omittedRows } }
       }
     } else if (prevViewer && prevViewer.runId === event.runId) {
       liveAll[event.packageId] = {

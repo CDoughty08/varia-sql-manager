@@ -89,7 +89,7 @@ export default function EnvironmentDialog({ connectionId, onClose }: { readonly 
         <div className="property-row"><label htmlFor="environment-choice">Environment</label><EnvironmentField id="environment-choice" value={value} disabled={busy || !connection} onChange={next => { setValue(next); setError('') }} /></div>
         <div className="property-row"><span />{parsed.ok ? parsed.environment ? <span className="environment-preview"><span>Shown as</span><EnvironmentTag environment={parsed.environment} place="list" /></span> : <span className="field-note">No environment tag.</span> : <p className="field-note" id="environment-hint">{parsed.error}</p>}</div>
       </div>
-      <p className="field-note">{connection?.lifecycle ? 'Shown on this connection and its attached query badges. Saved profiles keep their own environment.' : 'Saved with this connection in Varia on this computer.'} Production shows a red PROD tag on the server, its query tabs and the status bars, beside the connection colour.</p>
+      <p className="field-note">{connection?.lifecycle ? 'Shown on this connection and its attached query badges. Saved profiles keep their own environment.' : 'Saved with this connection in Varia on this computer.'} Production shows a red PROD tag on the server, its query tabs and the status bars, beside the connection color.</p>
       {error && <p className="connect-error" role="alert">{error}</p>}
     </div>
     <DialogFooter trailing={<>

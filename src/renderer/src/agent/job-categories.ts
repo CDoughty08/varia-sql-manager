@@ -11,6 +11,7 @@ import type { ExplorerService } from '../explorer/ExplorerService'
 import type { VisibleRows } from '../explorer/tree-model'
 import type { ConnectionService } from '../services/connections'
 import type { QuickInputService } from '../quickinput/QuickInputService'
+import type { DocumentService } from '../services/documents'
 import type { DynamicMenuItem } from '../menus/resolve'
 import { explorerNodeOf, type ExplorerMenuNode } from '../menus/targets'
 import type { JobActivityService } from './JobActivityService'
@@ -188,6 +189,7 @@ export function explorerJobFor(explorer: Pick<ExplorerService, 'listedJob'>, nod
 
 export interface JobCategoryContributionDeps {
   readonly commands: CommandService
+  readonly documents: Pick<DocumentService, 'focusActive'>
   readonly explorer: Pick<ExplorerService, 'filter' | 'setFilter' | 'listedJob'>
   readonly jobActivity: Pick<JobActivityService, 'open' | 'openForm'>
   readonly quickInput: Pick<QuickInputService, 'show'>
@@ -195,7 +197,7 @@ export interface JobCategoryContributionDeps {
 }
 
 /** Filter by category's item command, macOS's (and the palette's) Filter Jobs by Category…, and Object Explorer's Change Category…. */
-export function jobCategoryContribution({ commands, explorer, jobActivity, quickInput, categories }: JobCategoryContributionDeps): Disposable {
+export function jobCategoryContribution({ commands, documents, explorer, jobActivity, quickInput, categories }: JobCategoryContributionDeps): Disposable {
   const folderFor = (args?: CommandArgs): ExplorerMenuNode | undefined => jobsFolderOf(args)
   const apply = (folder: ExplorerMenuNode, name: string | null) => {
     try { explorer.setFilter(folder.id, withCategory(explorer.filter(folder.id), name ?? undefined)) }
@@ -236,6 +238,7 @@ export function jobCategoryContribution({ commands, explorer, jobActivity, quick
         if (!node || 'why' in found) { commands.reportError('why' in found ? found.why : 'Select a job in Object Explorer.'); return }
         const { job } = found
         const id = jobActivity.open(node.connectionId)
+        documents.focusActive()
         const refused = await jobActivity.openForm(id, 'changeCategory', [{ id: job.id, name: job.name, status: '', lastRun: '', ...job.category !== undefined ? { category: job.category } : {} }])
         if (refused) commands.reportError(refused)
       }

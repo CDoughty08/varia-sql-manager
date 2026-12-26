@@ -45,11 +45,15 @@ export function placeMenu(anchor: Anchor, size: Size, viewport: Size, avoid?: Re
     y = clamp(rect.top - 4, m, Math.max(m, vh - m - h))
   }
   if (avoid && intersects({ left: x, top: y, right: x + w, bottom: y + Math.min(h, maxHeight) }, avoid)) {
-    // A menu flipped above the pointer must stay above it after clearing the window controls.
-    // Let the extra rows scroll instead of moving an action underneath the press.
+    // A menu flipped above the pointer must stay above it after clearing the window controls. It moves beside them, whole,
+    // or without the room lets the extra rows scroll, instead of moving an action underneath the press.
     const above = anchor.kind === 'point' && y + h <= anchor.y && anchor.y > avoid.bottom + m
-    y = avoid.bottom + m
-    if (above) maxHeight = anchor.y - y
+    const top = avoid.bottom + m
+    if (above && h > anchor.y - top && avoid.left - w >= m) x = avoid.left - w
+    else {
+      y = top
+      if (above) maxHeight = anchor.y - y
+    }
   }
   return { x, y, maxHeight: Math.max(0, Math.min(maxHeight, vh - m - y)) }
 }

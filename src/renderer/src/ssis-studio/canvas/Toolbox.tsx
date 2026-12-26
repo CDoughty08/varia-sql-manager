@@ -21,7 +21,9 @@ import type {
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import { gesturesFor } from '../../core/gestures'
 import Icon from '../../Icon'
+import SearchField from '../../kit/SearchField'
 import SsisComponentIcon from '../SsisComponentIcon'
+import { matchesShownText } from '../search-box'
 
 export const SSIS_TOOLBOX_MIME = 'application/x-varia-ssis-kind'
 export const SSIS_TOOLBOX_EXT_MIME = 'application/x-varia-ssis-ext-task'
@@ -54,6 +56,10 @@ function extensionIconFor(item: SsisExtensionTaskView): 'cloud' | 'plug' {
   if (vendor.includes('azure') || name.includes('azure') || name.includes('flexible file')) return 'cloud'
   return 'plug'
 }
+
+// What the row of an installed task shows, which is also what the filter goes by: stock tasks all have the vendor 'SQL Server SSIS'.
+const vendorBadge = (ext: SsisExtensionTaskView) => ext.isThirdParty ? ext.vendor === 'Azure Feature Pack' ? 'Azure' : ext.vendor : undefined
+const extensionNote = (ext: SsisExtensionTaskView) => ext.description || ext.vendor || 'Installed SSIS task'
 
 const Toolbox = memo(function Toolbox({
   onInsert,
@@ -98,18 +104,10 @@ const Toolbox = memo(function Toolbox({
   }, [openPopoverKey])
 
   const grouped = useMemo(() => {
-    const q = query.trim().toLowerCase()
     const map = new Map<SsisToolboxCategory, SsisToolboxItem[]>()
     for (const cat of categoryOrder) map.set(cat, [])
     for (const item of ssisControlFlowToolbox) {
-      if (
-        q
-        && !item.label.toLowerCase().includes(q)
-        && !item.description.toLowerCase().includes(q)
-        && !item.category.toLowerCase().includes(q)
-        && !item.creationName.toLowerCase().includes(q)
-        && !item.kind.toLowerCase().includes(q)
-      ) continue
+      if (!matchesShownText(query, item.label, item.description, item.category)) continue
       map.get(item.category)!.push(item)
     }
     return categoryOrder
@@ -117,39 +115,20 @@ const Toolbox = memo(function Toolbox({
       .filter(group => group.items.length > 0)
   }, [query])
 
-  const filteredExtensions = useMemo(() => {
-    const all = extensions?.tasks ?? []
-    const q = query.trim().toLowerCase()
-    if (!q) return all
-    return all.filter(item =>
-      item.name.toLowerCase().includes(q)
-      || (item.description ?? '').toLowerCase().includes(q)
-      || (item.vendor ?? '').toLowerCase().includes(q)
-      || item.creationName.toLowerCase().includes(q)
-    )
-  }, [extensions?.tasks, query])
+  const filteredExtensions = useMemo(
+    () => (extensions?.tasks ?? []).filter(item => matchesShownText(query, item.name, extensionNote(item), vendorBadge(item))),
+    [extensions?.tasks, query]
+  )
 
-  const filteredSharedScripts = useMemo(() => {
-    const cfScripts = sharedScripts.filter(s => s.kind === 'scriptTask')
-    const q = query.trim().toLowerCase()
-    if (!q) return cfScripts
-    return cfScripts.filter(s =>
-      s.name.toLowerCase().includes(q)
-      || s.sourcePath.toLowerCase().includes(q)
-      || s.usageSummary.toLowerCase().includes(q)
-    )
-  }, [sharedScripts, query])
+  const filteredSharedScripts = useMemo(
+    () => sharedScripts.filter(s => s.kind === 'scriptTask' && matchesShownText(query, s.name, s.sourcePath, s.usageSummary)),
+    [sharedScripts, query]
+  )
 
-  const filteredBlueprints = useMemo(() => {
-    const cfBlueprints = blueprints.filter(b => b.kind === 'controlFlow')
-    const q = query.trim().toLowerCase()
-    if (!q) return cfBlueprints
-    return cfBlueprints.filter(b =>
-      b.name.toLowerCase().includes(q)
-      || b.description.toLowerCase().includes(q)
-      || b.version.toLowerCase().includes(q)
-    )
-  }, [blueprints, query])
+  const filteredBlueprints = useMemo(
+    () => blueprints.filter(b => b.kind === 'controlFlow' && matchesShownText(query, b.name, b.description, b.version)),
+    [blueprints, query]
+  )
 
   const toggleSection = (key: string) => {
     if (trimmedQuery) {
@@ -189,24 +168,7 @@ const Toolbox = memo(function Toolbox({
     </div>
 
     <div className="ssis-toolbox-search-row">
-      <div className="ssis-search-box">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={query}
-          aria-label="Filter SSIS Toolbox"
-          placeholder="Filter tasks, library & extensions…"
-          onChange={event => setQuery(event.target.value)}
-        />
-        {query && <button
-          type="button"
-          className="ui-button icon-button ssis-search-clear"
-          aria-label="Clear toolbox filter"
-          onClick={() => setQuery('')}
-        >
-          <Icon name="close" />
-        </button>}
-      </div>
+      <SearchField label="Filter SSIS Toolbox" placeholder="Filter tasks, library & extensions…" value={query} onChange={setQuery} />
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Control Flow tasks and containers">
@@ -271,7 +233,10 @@ const Toolbox = memo(function Toolbox({
                   event.dataTransfer.setData('text/plain', script.name)
                   event.dataTransfer.effectAllowed = 'copy'
                 }}
-                onDoubleClick={event => { if (canInsert) onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked') }}
+                onDoubleClick={event => {
+                  if ((event.target as HTMLElement | null)?.closest('button')) return
+                  if (canInsert) onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked')
+                }}
                 onKeyDown={event => {
                   if ((event.target as HTMLElement | null)?.closest('button')) return
                   if (canInsert && (event.key === 'Enter' || event.key === ' ')) {
@@ -517,11 +482,9 @@ const Toolbox = memo(function Toolbox({
               <span className="ssis-toolbox-copy">
                 <span className="ssis-toolbox-ext-head">
                   <span className="ssis-toolbox-name">{ext.name}</span>
-                  {ext.isThirdParty && ext.vendor && <span className="ssis-toolbox-vendor-badge">
-                    {ext.vendor === 'Azure Feature Pack' ? 'Azure' : ext.vendor}
-                  </span>}
+                  {vendorBadge(ext) && <span className="ssis-toolbox-vendor-badge">{vendorBadge(ext)}</span>}
                 </span>
-                <span className="ssis-toolbox-desc">{ext.description || ext.vendor || 'Installed SSIS task'}</span>
+                <span className="ssis-toolbox-desc">{extensionNote(ext)}</span>
               </span>
             </div>
           })}

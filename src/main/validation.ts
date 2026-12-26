@@ -177,7 +177,7 @@ export const requestSchemas = {
   'query.attach': queryAttachParamsSchema.refine(params => params.maxRows <= limits.maxRows && params.maxResultSets >= limits.maxResultSets.min && params.maxResultSets <= limits.maxResultSets.max, 'Row limits are out of range.'),
   // A tab holding a job gets a job answer (keepJob or cancelJob) only, never with a transaction.
   'query.session.close': z.object({ sessionId: z.uuid(), transaction: z.enum(['commit', 'rollback']).optional(), abortOnRefusedCommit: z.boolean().optional(), keepJob: z.literal(true).optional(), cancelJob: z.literal(true).optional() }).strict()
-    .refine(params => !(params.keepJob && params.cancelJob) && !((params.keepJob || params.cancelJob) && params.transaction), 'A job is left running or cancelled, and its transaction is not asked about.'),
+    .refine(params => !(params.keepJob && params.cancelJob) && !((params.keepJob || params.cancelJob) && params.transaction), 'A job is left running or canceled, and its transaction is not asked about.'),
   // Main checks the renderer owns the result, and every value list its filters name, in that generation before sending it.
   'results.remoteQuery': resultsRemoteQuerySchema,
   'query.session.state': z.object({ sessionId: z.uuid(), inspectXactState: z.boolean().optional() }).strict(),

@@ -69,3 +69,12 @@ export function ownDiffEditor(
     throw error
   }
 }
+
+/** Marks `host` while the whole comparison fits its pane: with nothing to scroll, the overview shows only the change marks, not a gray block. */
+export function markWhenItFits(diff: editor.IStandaloneDiffEditor, host: HTMLElement) {
+  const modified = diff.getModifiedEditor()
+  const update = () => { host.toggleAttribute('data-fits', modified.getScrollHeight() <= modified.getLayoutInfo().height) }
+  const listeners = [modified.onDidScrollChange(update), modified.onDidLayoutChange(update)]
+  update()
+  return { dispose: () => { for (const listener of listeners) listener.dispose() } }
+}

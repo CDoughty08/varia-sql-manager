@@ -68,14 +68,25 @@ const unplacedWords = (count: number, truncated: boolean) => truncated
   ? `${count} ${count === 1 ? 'pass is' : 'passes are'} of a step past the ones Varia reads, so the graph cannot draw ${count === 1 ? 'it' : 'them'}.`
   : `${count} ${count === 1 ? 'pass is' : 'passes are'} of a step the job no longer has, so the graph cannot draw ${count === 1 ? 'it' : 'them'}.`
 
+/** What is still to come from History: being read, or waiting for the connection. */
+function Reading({ service, id, words }: { readonly service: JobDocumentService; readonly id: string; readonly words: string }) {
+  return service.history.connected(id) ? <p className="document-status" role="status"><Icon name="loading" spin />{words}</p> : <p className="field-note">{jobHistoryCopy.disconnected}</p>
+}
+
 /** Run's panel: the run's summary, every pass in order, and the selected (at first the failed) step's whole message. */
 export function LastRunPanel({ state, model, run, service, select }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly service: JobDocumentService; readonly select: (at: number) => void }) {
   const history = service.history
   const view = history.get(state.id)
   const ended = history.ended(state.id)
+  // Its place holds from the first read on, so picking another run or one with fewer facts moves nothing above it.
+  const heading = <>
+    <h4 id={`agent-flow-${state.id}-run`}>Run<span className="agent-flow-sec-right">
+      <button type="button" className="link-button" onClick={() => service.openHistory(state.id)}><Icon name="history" />Open in History</button></span></h4>
+    <RunPicker state={state} service={service} />
+  </>
   const failure = ended && <InlineError message={ended.message} code={ended.code} context={`History of ${model.job?.name ?? 'the job'} on ${state.server}`} actions={ended.code === 'PERMISSION_DENIED' ? [] : [{ label: 'Retry', run: () => history.refresh(state.id) }]} />
-  if (!view?.loaded) return <section className="agent-flow-sec">{failure || <p className="document-status" role="status"><Icon name="loading" spin />Reading the job's history…</p>}</section>
-  if (!run.run) return <section className="agent-flow-sec">{failure}<p className="field-note">{view.failedOnly ? `${jobHistoryCopy.noneFailed} History lists failed runs only; turn Failed off there to draw another run.` : 'This job has no runs in its history yet, so there is nothing to draw over the graph.'}</p></section>
+  if (!view?.loaded) return <section className="agent-flow-sec" aria-labelledby={`agent-flow-${state.id}-run`}>{heading}{failure || <Reading service={service} id={state.id} words="Reading the job's history…" />}</section>
+  if (!run.run) return <section className="agent-flow-sec" aria-labelledby={`agent-flow-${state.id}-run`}>{heading}{failure}<p className="field-note">{view.failedOnly ? `${jobHistoryCopy.noneFailed} History lists failed runs only; turn Failed off there to draw another run.` : 'This job has no runs in its history yet, so there is nothing to draw over the graph.'}</p></section>
   const selected = run.run
   const outcomeRow = run.rows.find(row => row.stepId === 0)
   const failed = failedStep(run.rows)
@@ -86,8 +97,7 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
   const text = history.messageText(state.id)
   return <>
     <section className="agent-flow-sec" aria-labelledby={`agent-flow-${state.id}-run`}>
-      <h4 id={`agent-flow-${state.id}-run`}>Run<span className="agent-flow-sec-right">
-        <button type="button" className="link-button" onClick={() => service.openHistory(state.id)}><Icon name="history" />Open in History</button></span></h4>
+      {heading}
       <dl className="agent-flow-facts">
         <div className="agent-flow-fact"><dt>Started</dt><dd>{selected.started || '—'} (server time)</dd></div>
         <div className="agent-flow-fact"><dt>Duration</dt><dd>{selected.duration || (runIsInProgress(selected) ? 'In progress' : '—')}{usual !== undefined && ` · usual ${durationText(usual)}`}</dd></div>
@@ -98,7 +108,7 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
         </dd></div>
       </dl>
     </section>
-    {run.reading ? <p className="document-status" role="status"><Icon name="loading" spin />Reading the run's steps…</p>
+    {run.reading ? <Reading service={service} id={state.id} words="Reading the run's steps…" />
       : run.passes.length > 0 && <table className="agent-table agent-flow-passes" aria-label="Steps of the run, in the order they ran">
         <thead><tr><th scope="col">#</th><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col">Duration</th></tr></thead>
         <tbody>{run.passes.map((pass, index) => {
@@ -106,7 +116,7 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
           return <tr key={last.instance} aria-selected={last.instance === view.step}>
             <td>{index + 1}</td>
             <td><button type="button" className="link-button" aria-pressed={last.instance === view.step} onClick={() => { history.selectStep(state.id, last.instance); if (pass.at >= 0) select(pass.at) }}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
-            <td className={toneClass[pass.tone]}>{passWords(pass)}</td>
+            <td><span className={toneClass[pass.tone]}>{passWords(pass)}</span></td>
             <td className="mono">{pass.seconds !== undefined ? durationText(pass.seconds) : ''}</td>
           </tr>
         })}</tbody>
@@ -122,7 +132,7 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
       <pre className="agent-job-history-message-text">{text}</pre>
       {view.notice && <p className="document-status" role="status">{view.notice}</p>}
     </section>}
-    <p className="field-note">Numbers on the edges are the order the run took them; a step that ran more than once shows {'×'}N and its last passes, and the table lists every pass. The box above the graph and History's list share one selected run.</p>
+    <p className="field-note">Numbers on the edges are the order the run took them; a step that ran more than once shows {'×'}N and its last passes, and the table lists every pass. The run box and History's list share one selected run.</p>
   </>
 }
 
@@ -151,7 +161,7 @@ export function LiveRunPanel({ state, model, run, flow, service }: { readonly st
           <div className="agent-flow-fact"><dt>On failure</dt><dd><span className="agent-step-bad"><Icon name="close" /></span>{` ${nextWords(flow, step, 'fail')}`}</dd></div>
         </dl>
       </>}
-      {run.reading ? <p className="document-status" role="status"><Icon name="loading" spin />Reading the run's steps…</p> : !run.known && <p className="field-note">{jobHistoryCopy.runningUnknown}</p>}
+      {run.reading ? <Reading service={service} id={state.id} words="Reading the run's steps…" /> : !run.known && <p className="field-note">{jobHistoryCopy.runningUnknown}</p>}
     </section>
     <p className="agent-job-history-actions">
       <button type="button" className="danger" disabled={!service.canStop(state.id)} onClick={() => void commands.execute('agentJob.stop', { tabId: state.id }, 'toolbar')}><Icon name="debug-stop" />Stop job</button>
@@ -162,7 +172,7 @@ export function LiveRunPanel({ state, model, run, flow, service }: { readonly st
 }
 
 /** The run box: the runs History lists, newest first; picking one picks it in History too. */
-export function RunPicker({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
+function RunPicker({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
   const view = service.history.get(state.id)
   const runs = view?.runs ?? []
   const selected = view?.selected ? historyRunKeyText(view.selected) : ''

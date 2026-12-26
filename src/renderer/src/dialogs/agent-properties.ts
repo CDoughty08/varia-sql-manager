@@ -27,7 +27,7 @@ export const agentPropertiesDefinition: ObjectDialogDefinition<AgentPropertiesMo
     if (model.readOnly || model.settingsNote) return undefined
     const changes = agentPropertiesChanges(model, draft)
     if (!changes) return undefined
-    if ('problem' in changes) return { problem: changes.problem }
+    if ('problem' in changes) return { problem: changes.problem, page: 'history' }
     return { action: 'agentProperties', target, agentProperties: changes } as BuiltRequest
   },
   blocked: (model, draft) => {

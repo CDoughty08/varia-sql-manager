@@ -78,8 +78,8 @@ function Preview({ review, answer }: { review: Review, answer: (ok: boolean) => 
           : review.sql}</pre>
       </div>
       <DialogFooter wrap trailing={<>
-        <button type="button" ref={cancel} onClick={() => answer(false)}>{review.action ? 'Cancel' : 'Close'}</button>
         {review.action && <button type="button" className="primary" onClick={() => answer(true)}>{review.action}</button>}
+        <button type="button" ref={cancel} onClick={() => answer(false)}>{review.action ? 'Cancel' : 'Close'}</button>
       </>} />
     </div>
   </div>, document.body)

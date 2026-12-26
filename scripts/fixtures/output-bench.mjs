@@ -266,9 +266,9 @@ export async function measureFoldedOutput(page) {
     const id = await documentTabId(activeDocument(page)), output = pane(page, id)
     await execute(page, id, sql)
     const toggle = name => resultsToolbar(output).getByRole('button', { name, exact: true })
-    await toggle('Profile').click()
+    await toggle('Column Profile').click()
     await expect(columnProfile(output)).toContainText('100,000 rows', { timeout: 30000 })
-    await toggle('Pivot').click()
+    await toggle('Pivot Results').click()
     await expect(pivotPanel(output)).toBeVisible()
     await outputPosition(output).click()
     await expect(outputSash(output)).toHaveAttribute('aria-orientation', 'vertical')
@@ -298,9 +298,9 @@ export async function measureFoldedOutput(page) {
     // Restore this query's output before the optional live run.
     await outputPosition(output).click()
     await expect(outputSash(output)).toHaveAttribute('aria-orientation', 'horizontal')
-    await toggle('Pivot').click()
-    await toggle('Profile').click()
-    await expect(toggle('Profile')).toHaveAttribute('aria-pressed', 'false')
+    await toggle('Pivot Results').click()
+    await toggle('Column Profile').click()
+    await expect(toggle('Column Profile')).toHaveAttribute('aria-pressed', 'false')
     return { width, jumps }
   })
 }

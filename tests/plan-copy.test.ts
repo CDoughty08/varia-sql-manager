@@ -2,11 +2,14 @@
 // The execution plan viewer's copies: an outline row as Operator, Object, Estimated subtree cost and Rows, and the Properties
 // pane's facts as Name<TAB>Value or values, all formatted by the results text writer.
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { PlanNode } from '../src/shared/plans'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { planDocumentSchema, type PlanNode } from '../src/shared/plans'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { plansContribution } from '../src/renderer/src/contributions/plans'
 import { outlineCopyText, propertiesCopyText } from '../src/renderer/src/plans/plan-copy'
-import { planPropertiesMenu } from '../src/renderer/src/plans/PlanProperties'
+import { PlanProperties, planPropertiesMenu } from '../src/renderer/src/plans/PlanProperties'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { MenuTarget } from '../src/renderer/src/menus/targets'
 import { defaultSettings } from '../src/shared/settings/catalog'
 import { commandCatalog } from '../src/shared/commands/catalog'
@@ -99,6 +102,20 @@ describe('plan properties copy', () => {
       + '<details open><summary>Operator properties</summary><dl><div class="plan-fact"><dt>Ordered</dt><dd>True</dd></div></dl></details>'
     document.body.append(element)
     expect(planPropertiesMenu().target(element)?.facts).toEqual([['@from · Compiled value', '1'], ['@to · Compiled value', '9'], ['Thread 0 · entry 1 · Rows', '5'], ['Ordered', 'True']])
+  })
+
+  it('names the statement\'s facts alike with an operator selected, when they are in a section, and without one', () => {
+    const { statements: [statement] } = planDocumentSchema.parse({ version: '', build: '', notices: [], statements: [{ id: 's', text: '', type: '', warnings: [], nodes: [], diagnostics: {
+      degreeOfParallelism: 1, memoryGrant: [{ name: 'GrantedMemory', value: '1024' }], warnings: [], missingIndexes: [], parameters: [] } }] })
+    const copied = (selected?: PlanNode) => {
+      const element = document.body.appendChild(document.createElement('div'))
+      element.innerHTML = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { menuTargets: { register() {} } } as unknown as Workbench,
+        children: createElement(PlanProperties, { statement: { ...statement, sourceKey: 'a' }, node: selected }) }))
+      for (const section of element.querySelectorAll('details')) section.open = true
+      return planPropertiesMenu().target(element)!.facts
+    }
+    expect(copied()).toContainEqual(['GrantedMemory', '1024'])
+    expect(copied(node())).toContainEqual(['GrantedMemory', '1024'])
   })
 })
 

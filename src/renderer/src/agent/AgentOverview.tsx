@@ -11,8 +11,9 @@ import DocumentFrame, { type Fact } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import StatusPill from '../kit/StatusPill'
-import Tile, { tileName } from '../kit/Tile'
+import Tile, { failureTone, tileName } from '../kit/Tile'
 import { formatClock, liveLabel } from '../kit/format'
+import { useFocusWhenRead } from '../kit/held-focus'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import type { AgentOverviewService } from './AgentOverviewService'
@@ -81,6 +82,7 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
   const handle = service.handle(documentId)
+  useFocusWhenRead(workbench.documents, documentId, !!state?.facts)
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   if (!state || !handle) return <EmptyState className="workspace-empty" icon="agent" title={agentOverviewTitle} detail="This document has closed." />
   const end = service.ended(documentId)
@@ -108,19 +110,18 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
   const okChecks = checks.filter(check => check.severity === 'ok')
   const unreadChecks = checks.filter(check => check.severity === 'unread')
   return <DocumentFrame id={`agent-overview-${documentId}`} title="SQL Server Agent" subtitle="Overview"
-    crumbs={[{ label: state.label }, { label: 'SQL Server Agent' }]}
+    crumbs={[{ label: state.label }]}
     state={statusBadge} tools={tools} verbs={verbs} facts={factItems} attributes={{ 'data-agent-overview': documentId }}>
     <div className="agent-overview">
-      {state.notice && <InlineError role="status" message={state.notice} />}
       {unavailable ? <EmptyState icon="agent" title="The Agent overview is not available" detail={unavailable} />
         : end ? <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
         : !facts ? <p className="agent-overview-reading" role="status">Checking SQL Server Agent…</p>
         : <>
           <div className="agent-tiles" role="group" aria-label="SQL Server Agent at a glance">
             {(state.tiles ?? []).map(tile => <button key={tile.id} type="button" className="agent-tile agent-overview-tile" data-tone={tile.tone}
-              aria-label={tileName({ caption: tile.label, value: tile.value, context: tile.detail || undefined })}
+              aria-label={tileName({ caption: tile.label, value: tile.value, context: tile.detail || undefined, ...failureTone(tile.tone === 'error' ? 1 : 0) })}
               title={tileHint(tile.id)} onClick={() => service.openTile(documentId, tile.id)}>
-              <Tile caption={tile.label} value={tile.value} {...tile.detail ? { context: tile.detail } : {}} />
+              <Tile caption={tile.label} value={tile.value} {...tile.detail ? { context: tile.detail } : {}} {...failureTone(tile.tone === 'error' ? 1 : 0)} />
             </button>)}
           </div>
           {attentionChecks.length > 0 && <CheckGroup id={`agent-checks-${documentId}`} title="Needs attention"

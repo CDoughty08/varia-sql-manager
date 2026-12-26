@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { menuTitle } from '../../../shared/commands/menus'
@@ -7,10 +7,12 @@ import { commandTitle, type SettingsValues } from '../../../shared/settings/cata
 import { nextFrame } from '../core/frame'
 import type { CommandArgs, CommandId } from '../core/types'
 import { useCommandsEnabled, useCommandsToggled, useKeybindingsRevision } from '../core/useCommand'
+import { observeResize } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import ScriptDrawer, { type ScriptDrawerProps } from './ScriptDrawer'
+import { PillTooltips } from './StatusPill'
 
 /** One step of the path to the document's object: the server (connection), a folder, a database. Its tooltip is `title`, or the label, which may be cut. */
 export interface Crumb { readonly label: string; readonly title?: string }
@@ -28,12 +30,23 @@ export interface Verb {
   readonly label?: string
   readonly icon?: IconId
   readonly emphasis?: 'primary' | 'outline' | 'danger'
+  /** The start of `label`, where the button draws only that (Save's count): the rest stays in its name and its tooltip. */
+  readonly short?: string
+  /** The longest words the button may show: it keeps room for them, so a label that changes (Save's count) moves nothing beside it. */
+  readonly reserve?: string
+  /** Why the verb cannot run now (what a Create still needs): added to its tooltip while it is unavailable. */
+  readonly reason?: string
+  /** For the header of a part of a document (Operations' preview), which the command does not see until the part has focus:
+   *  whether the verb can run there, whether it is on, and what runs it. The command's own by default. */
+  readonly disabled?: boolean
+  readonly pressed?: boolean
+  readonly run?: () => void
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
  * condition (Split View), whose button then says whether it is on (`aria-pressed`).
  */
-export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
+export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly short?: string; readonly reserve?: string; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
 export interface FrameSection extends SectionInfo {
   readonly content: ReactNode
   /** Its heading opens and closes it; a collapsed section's content is not rendered. */
@@ -51,7 +64,7 @@ interface HeaderProps {
   readonly id: string
   readonly title: string
   readonly crumbs?: readonly Crumb[]
-  /** Muted words after the title ("Execution 48213"). */
+  /** Muted words after the title ("Execution 48213"); left out where they only repeat it (an unnamed New Alert) or a step of the path. */
   readonly subtitle?: string
   /** A StatusPill or LivePill: what the document is doing. */
   readonly state?: ReactNode
@@ -60,31 +73,64 @@ interface HeaderProps {
   readonly verbs?: readonly HeaderVerb[]
 }
 
+/** The room a narrow path has left after the last step it shows, as `--document-path-gap` on the heading: what follows the path moves up by it, and
+ *  as that is no layout of theirs, the path's own width stays as it was. */
+export function placeAfterPath(path: HTMLElement): void {
+  const box = path.getBoundingClientRect()
+  let end = box.left
+  for (const step of path.querySelectorAll('li')) {
+    const at = step.getBoundingClientRect()
+    if (at.top < box.bottom - 1) end = at.right
+  }
+  path.parentElement?.style.setProperty('--document-path-gap', `${Math.max(0, box.right - end)}px`)
+}
+
 /** The header row: where the object is (connection and path), its name, its state, then its controls and verbs. */
 export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools, verbs = [] }: HeaderProps) {
   // Only the first primary verb is filled, so a document never offers two equal calls to action.
   const primary = verbs.findIndex(verb => verb.emphasis === 'primary')
+  const path = useRef<HTMLElement>(null), steps = crumbs.map(crumb => crumb.label).join('\n')
+  useLayoutEffect(() => {
+    const shown = path.current
+    if (!shown) return
+    placeAfterPath(shown)
+    const watch = observeResize(shown, () => placeAfterPath(shown))
+    return () => watch.dispose()
+  }, [steps])
   return <header className="document-header">
     <div className="document-heading">
-      {crumbs.length > 0 && <nav className="document-crumbs" aria-label="Location">
+      {crumbs.length > 0 && <nav ref={path} className="document-crumbs" aria-label="Location">
         <ol>{crumbs.map((crumb, index) => <li key={index} title={crumb.title ?? crumb.label}>
           <span className="document-crumb">{crumb.label}</span><Icon name="chevron-right" />
         </li>)}</ol>
       </nav>}
       {/* The title is cut on one line where the header is narrow, so its tooltip is the whole of it. */}
       <h1 className="document-title" id={`${id}-title`} title={title}>{title}</h1>
-      {subtitle && <span className="document-subtitle">{subtitle}</span>}
-      {state}
+      {subtitle && subtitle !== title && !crumbs.some(crumb => crumb.label === subtitle) && <span className="document-subtitle">{subtitle}</span>}
+      {state && <PillTooltips.Provider value={true}>{state}</PillTooltips.Provider>}
     </div>
     {(tools || verbs.length > 0) && <div className="document-actions" role="group" aria-label={`${title} actions`}>
       {tools}
-      {verbs.map((verb, index) => <button key={verb.key} type="button" className={index === primary ? 'document-verb primary' : verb.emphasis && verb.emphasis !== 'primary' ? `document-verb ${verb.emphasis}` : 'document-verb'}
-        data-command={verb.command} title={verb.title} aria-pressed={verb.pressed} disabled={verb.disabled} onClick={verb.run}>
-        {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}
-        {verb.icon ? <><Icon name={verb.icon} /><span className="document-verb-label">{verb.label}</span></> : verb.label}
-      </button>)}
+      {verbs.map((verb, index) => <VerbButton key={verb.key} verb={verb} className={index === primary ? 'document-verb primary' : verb.emphasis && verb.emphasis !== 'primary' ? `document-verb ${verb.emphasis}` : 'document-verb'} />)}
     </div>}
   </header>
+}
+
+/**
+ * One verb's button. A verb that stops being available while it has the focus (Save as it saves, and after) stays focusable until the focus
+ * leaves it: disabled for real, it would drop the focus to the page and the document's keys with it.
+ */
+export function VerbButton({ verb, className }: { readonly verb: Omit<HeaderVerb, 'key'>; readonly className: string }) {
+  const [focused, setFocused] = useState(false)
+  const held = verb.disabled && focused
+  const words = verb.short === undefined ? verb.label : <>{verb.short}<span className="visually-hidden">{verb.label.slice(verb.short.length)}</span></>
+  return <button type="button" className={className} data-command={verb.command} data-reserve={verb.reserve} title={verb.title} aria-pressed={verb.pressed}
+    disabled={verb.disabled && !held} aria-disabled={held || undefined} onClick={() => { if (!verb.disabled) verb.run() }}
+    onFocus={() => setFocused(true)}
+    onBlur={event => { if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) setFocused(false) /* else its window lost the focus */ }}>
+    {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}
+    {verb.icon ? <><Icon name={verb.icon} /><span className="document-verb-label">{words}</span></> : words}
+  </button>
 }
 
 /** The fact line under the header, label and value pairs that wrap; a long value is cut, so each pair has a tooltip. */
@@ -191,10 +237,12 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
   readonly banner?: ReactNode
   /** Sections with a list beside them; without them the frame shows `children` under the header. */
   readonly sections?: readonly FrameSection[]
+  /** The sections stand in for themselves with a line each (Restore while it runs): the list keeps its section, and the column goes back to it once they are whole. */
+  readonly brief?: boolean
   /** Content with its own scrolling structure (for example lazy sections), keeping the header mounted while it loads. */
   readonly body?: ReactNode
   readonly children?: ReactNode
-  /** What the content column ends with, pinned to its bottom edge over the rows: a property sheet's FieldHintStrip. */
+  /** Between the content and the Script drawer: a property sheet's FieldHintStrip. */
   readonly hint?: ReactNode
   /** The document's frame state (its service keeps it); needed with sections or a Script drawer. */
   readonly frame?: FrameState
@@ -213,13 +261,14 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
  * service, and every change goes back through `onFrame`.
  */
 export function DocumentFrameView(props: DocumentFrameViewProps) {
-  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, body, children, hint, frame, onFrame, script, attributes, onKeyDown } = props
+  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, hint, frame, onFrame, script, attributes, onKeyDown } = props
   const change = onFrame ?? (() => {})
   return <div className="document-frame" role="region" aria-labelledby={`${id}-title`} data-document-frame={id} {...attributes} onKeyDown={onKeyDown}>
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={tools} verbs={verbs} />
     {facts.length > 0 && <FactLine facts={facts} />}
     {banner && <div className="document-banner">{banner}</div>}
-    {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} frame={frame} onFrame={change} hint={hint} /> : <div className="document-content">{children}{hint}</div>)}
+    {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
+    {!body && hint}
     {script && frame && <ScriptDrawer id={id} open={frame.scriptOpen} size={frame.scriptSize} {...script}
       onToggle={() => change(setScriptOpen(frame, !frame.scriptOpen))} onResize={size => change(resizeScript(frame, size))} />}
   </div>
@@ -228,13 +277,14 @@ export function DocumentFrameView(props: DocumentFrameViewProps) {
 /**
  * The sections in one scrolling column. Choosing one in the list scrolls its heading to the top; scrolling marks the
  * section in view, checked once a frame. Near the end, where the last sections cannot reach the top, the one chosen
- * stays marked (`spySection`).
+ * stays marked (`spySection`). `lead` is an introduction above the first section, which scrolls with it: going to the
+ * first section shows both.
  */
-export function DocumentSections({ id, title, sections, frame, onFrame, hint }: { readonly id: string; readonly title: string; readonly sections: readonly FrameSection[]; readonly frame: FrameState; readonly onFrame: (next: FrameState) => void; readonly hint?: ReactNode }) {
+export function DocumentSections({ id, title, lead, sections, brief = false, frame, onFrame }: { readonly id: string; readonly title: string; readonly lead?: ReactNode; readonly sections: readonly FrameSection[]; readonly brief?: boolean; readonly frame: FrameState; readonly onFrame: (next: FrameState) => void }) {
   const content = useRef<HTMLDivElement>(null)
   // The latest frame and handler for the scroll callback, which runs a frame after the render that set it up.
-  const latest = useRef({ frame, onFrame, sections })
-  latest.current = { frame, onFrame, sections }
+  const latest = useRef({ frame, onFrame, sections, brief })
+  latest.current = { frame, onFrame, sections, brief }
   // A tab switched back to remounts its frame: the column starts at the top, so it scrolls to the section its list marks
   // (the effect below), which counts as chosen so the end of the scroll keeps it marked.
   // A section the owner showed before it was listed (a job's History while the job loads) is scrolled to once it is.
@@ -252,20 +302,32 @@ export function DocumentSections({ id, title, sections, frame, onFrame, hint }: 
     chosen.current = frame.section
     reveal.current = frame.section
   }
+  // Sections cut to a line each lose the column its scroll, so once they are whole again it goes back to the section the list marks.
+  const wasBrief = useRef(brief)
+  if (wasBrief.current !== brief) {
+    wasBrief.current = brief
+    const marked = brief ? undefined : restoredSection(frame, sections)
+    if (marked) {
+      restoring.current = false
+      chosen.current = marked
+      reveal.current = marked
+    }
+  }
+  const topOf = (section: string, element: HTMLElement) => lead !== undefined && section === sections[0].id ? 0 : element.offsetTop
   // After a choice has rendered (a collapsed section opens first), its heading goes to the top of the column.
   useLayoutEffect(() => {
     const target = reveal.current, column = content.current
     if (!target || !column || !sections.some(section => section.id === target)) return
     reveal.current = undefined
     const element = column.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, target))}`)
-    if (element) column.scrollTop = element.offsetTop
+    if (element) column.scrollTop = topOf(target, element)
   })
   const choose = (section: string) => {
     restoring.current = false
     chosen.current = section
     const element = content.current?.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, section))}`)
     // An open section scrolls now; a collapsed one once it has opened (the render that opens it runs the effect above).
-    if (element && content.current && !frame.collapsed.includes(section)) content.current.scrollTop = element.offsetTop
+    if (element && content.current && !frame.collapsed.includes(section)) content.current.scrollTop = topOf(section, element)
     else reveal.current = section
     onFrame(selectSection(frame, sections, section))
   }
@@ -289,7 +351,9 @@ export function DocumentSections({ id, title, sections, frame, onFrame, hint }: 
       const column = content.current
       // Dockview can hide a tab before React unmounts it; zero-size sections must not replace its reading position.
       if (!column || column.clientHeight === 0) return
-      const { frame, onFrame, sections } = latest.current
+      const { frame, onFrame, sections, brief } = latest.current
+      // Short sections all show at once, so where the column stands says nothing about the one being read.
+      if (brief) return
       const tops = sections.map(section => column.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, section.id))}`)?.offsetTop ?? 0)
       const chosenIndex = chosen.current === undefined ? undefined : sections.findIndex(section => section.id === chosen.current)
       const index = spySection(tops, column, chosenIndex)
@@ -307,8 +371,8 @@ export function DocumentSections({ id, title, sections, frame, onFrame, hint }: 
       onPointerDownCapture={scrollInput}
       onKeyDown={scrollKey}
       role="region" aria-label={`${title} sections`} tabIndex={0}>
+      {lead}
       {sections.map(section => <FrameSectionView key={section.id} id={id} section={section} collapsed={frame.collapsed.includes(section.id)} onToggle={() => onFrame(toggleSection(frame, section.id))} />)}
-      {hint}
     </div>
   </div>
 }
@@ -331,9 +395,10 @@ export interface VerbState {
 export function headerVerbs(verbs: readonly Verb[], { platform, settings, enabled, toggled, keyOf, execute }: VerbState): HeaderVerb[] {
   return verbs.map((verb, index) => {
     const descriptor = commandDescriptor(verb.command), label = verb.label ?? commandTitle(verb.command, settings, menuTitle(verb.command, platform))
+    const disabled = verb.disabled ?? !enabled[index]
     return {
-      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command)), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis,
-      disabled: !enabled[index], ...(descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: () => execute(verb.command, verb.args)
+      key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), disabled ? verb.reason : undefined), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
+      disabled, ...(descriptor.toggled === undefined ? {} : { pressed: verb.pressed ?? !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })
 }

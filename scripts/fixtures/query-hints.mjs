@@ -1988,11 +1988,13 @@ async function checkParameterHint(page, mod, languageCalls) {
   }
   await pasteScript(page, mod, hintParameter)
   await page.keyboard.press('Escape')
-  await expect(ui.chip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  await expect(ui.chip).toHaveAccessibleName('Parameters (1) (1 unset)')
   await expect.poll(async () => (await languageCalls('language.queryHints')).at(-1)?.params.text).toBe(hintParameter)
   await expect(labels(page)).toHaveCount(0)
   await bind(async () => {
-    await expect(ui.value).toHaveAttribute('aria-invalid', 'true')
+    // Not filled in yet is no mistake.
+    await expect(ui.value).toBeVisible()
+    await expect(ui.value).not.toHaveAttribute('aria-invalid', 'true')
     await ui.value.fill('42')
   })
   await expect(labels(page)).toHaveText('STRING')
@@ -2026,7 +2028,7 @@ async function checkParameterHint(page, mod, languageCalls) {
 
   await pasteScript(page, mod, hintPositional)
   await page.keyboard.press('Escape')
-  await expect(ui.chip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  await expect(ui.chip).toHaveAccessibleName('Parameters (1) (1 unset)')
   await bind(async () => {
     await ui.positionalType.selectOption('DATE')
     await ui.positionalValue.fill('2025-06-01')

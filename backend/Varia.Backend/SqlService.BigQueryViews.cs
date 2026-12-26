@@ -324,7 +324,7 @@ internal sealed partial class SqlService
                 // The source released while the last rows came: nothing owns the new result (the catch releases it).
                 if (set.IsReleased) throw Unavailable(args.ResultId);
                 events.Closed(derived);
-                messages.Add(SampleSentence(derived, window.TotalRows) + " Its first rows were read with tabledata.list, which is free and runs no job.");
+                messages.Add(SampleSentence(derived, window.TotalRows) + " Its first rows were read free of charge, without a job.");
             }
             else
             {
@@ -490,10 +490,10 @@ internal sealed partial class SqlService
             {
                 StopJob();
                 status = running.UserCancelled ? "cancelled" : "timedOut";
-                var sentence = running.UserCancelled ? RemoteNoun(kind) + " was cancelled." : RemoteNoun(kind) + " exceeded the query's execution timeout.";
+                var sentence = running.UserCancelled ? RemoteNoun(kind) + " was canceled." : RemoteNoun(kind) + " exceeded the query's execution timeout.";
                 messages.Add(sentence, MessageKind.Error);
                 if (running.UserCancelled && sent && !complete)
-                    messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ". Cancelling is best-effort: BigQuery may still bill work done before the job stopped.");
+                    messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + ". Canceling is best-effort: BigQuery may still bill work done before the job stopped.");
                 failure = new(running.UserCancelled ? "CANCELLED" : "TIMEOUT", sentence, 1, 1);
             }
             else
@@ -649,7 +649,7 @@ internal sealed partial class SqlService
         var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var set = store.Find(args.ResultId) ?? throw Unavailable(args.ResultId);
         if (set.Remote is not { Source: BigQueryWindow window })
-            throw new RequestException("INVALID_PARAMS", "Push-down column profiling is only available for windowed BigQuery results.");
+            throw new RequestException("INVALID_PARAMS", "This column profile is only available for windowed BigQuery results.");
         if (window.Connection != connection)
             throw new RequestException("INVALID_PARAMS", "The result is not this connection's.");
         return bigQuery.WindowedProfileAsync(

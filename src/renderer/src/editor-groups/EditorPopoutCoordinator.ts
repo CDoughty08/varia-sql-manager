@@ -8,6 +8,7 @@ import type { CrossWindowDragHost, DockingGuides } from '../docking-guides'
 import { documentDrag } from '../popouts/drag'
 import type { EditorStatusService } from '../services/editor-status'
 import { clampPopoutCoordinate, clampPopoutSize, groupsOf } from './layout-bounds'
+import { keepFocus } from './pane-dom'
 import { buildPopoutRecord, measureWindowBounds, openEditorPopoutWindow, pageZoomFactor, popoutBounds, popoutBoundsAt } from './popout-window-host'
 import type { EditorPopoutRecord, TabDocumentAdapter } from './tab-document-host'
 
@@ -340,7 +341,7 @@ export class EditorPopoutCoordinator {
     if (sourcePane) {
       this.host.withReconciling(() => {
         const panel = sourcePane.api.getPanel(docId)
-        if (panel) sourcePane.api.removePanel(panel)
+        if (panel) keepFocus(sourcePane.root, () => sourcePane.api.removePanel(panel))
       })
     }
     const sourceRecord = this.popoutById(sourceWindowId)

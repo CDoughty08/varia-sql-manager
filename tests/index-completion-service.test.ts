@@ -814,7 +814,7 @@ describe('IndexCompletionService', () => {
     f.explorerIndex.mockImplementationOnce(async () => stopped.promise)
     const stopPromise = f.service.refreshCache(tab.id)
     f.objectSearch!.stopBuild(bqConnId)
-    stopped.resolve({ ok: false, code: 'CANCELLED', error: 'Cancelled' })
+    stopped.resolve({ ok: false, code: 'CANCELLED', error: 'Canceled' })
     expect(await stopPromise).toBe(false)
     expect(f.service.availability(tab.id)?.label).toBe('IntelliSense')
 

@@ -37,8 +37,8 @@ describe('Sessions pane', () => {
       .toBe(`1 session · 3 filters on · at most ${tableSpecs.sessions.rowCap?.toLocaleString('en-US')} kept; idle sessions were dropped first`)
     expect(activeFilters(filter({ text: '   ' }))).toBe(0)
     expect(processesStatus(undefined, false, defaultProcessesFilter)).toBe('Waiting for the first sample…')
-    expect(processesStatus(undefined, false, defaultProcessesFilter, 'paused')).toMatch(/^Paused/)
-    expect(processesStatus(undefined, false, defaultProcessesFilter, 'stopped')).toMatch(/stopped/)
+    expect(processesStatus(undefined, false, defaultProcessesFilter, 'paused')).toBe('Paused')
+    expect(processesStatus(undefined, false, defaultProcessesFilter, 'stopped')).toBe('Stopped')
   })
   it('lists a funnel\'s facet as the results grid\'s snapshot, ticked from the filter, keeping chosen values the facets no longer have', async () => {
     const facet = { column: 'login', values: [{ text: 'sa', count: 2 }, { text: '', count: 4 }, { text: 'app', count: 1 }] }
@@ -171,7 +171,7 @@ describe('Blocking and Active Expensive Queries panes', () => {
     expect(blockingStatus(facts({ rows: 2 }))).toBe('2 sessions in blocking chains')
     expect(blockingStatus(facts({ rows: 33, truncated: 'rowLimit' }))).toBe(`33 sessions in blocking chains · cut at ${tableSpecs.blocking.rowCap.toLocaleString('en-US')} sessions or ${activityLimits.blockingDepth} levels deep`)
     expect(blockingStatus(facts({ rows: 5, truncated: 'globalBudget' }))).toBe('5 sessions in blocking chains · cut to stay inside the memory budget')
-    expect(blockingStatus(facts({ rows: undefined, waiting: 'paused' }))).toMatch(/^Paused/)
+    expect(blockingStatus(facts({ rows: undefined, waiting: 'paused' }))).toBe('Paused')
     // A refusal at open sends no table: the status says so instead of waiting for a sample that never comes.
     expect(blockingStatus(facts({ rows: undefined, refused: true }))).toBe('Blocking chains cannot be read on this server.')
     expect(activeStatus(facts({}))).toBe('No requests running.')
@@ -234,7 +234,7 @@ describe('Recent Expensive Queries pane', () => {
     expect(recentQueriesStatus(facts({}))).toBe('No statement finished since the previous sample.')
     expect(recentQueriesStatus(facts({ live: false }))).toBe('No statements in the last sample.')
     expect(recentQueriesStatus(facts({ rows: undefined, refused: true }))).toBe('Query statistics cannot be read on this server.')
-    expect(recentQueriesStatus(facts({ rows: undefined, waiting: 'paused' }))).toMatch(/^Paused/)
+    expect(recentQueriesStatus(facts({ rows: undefined, waiting: 'paused' }))).toBe('Paused')
     expect(recentQueriesEmpty(facts({}), undefined)).toMatch(/^No statement finished since the previous sample\./)
     expect(recentQueriesEmpty(facts({ live: false }), undefined)).toBeUndefined()
     expect(recentQueriesEmpty(facts({}), { kind: 'failing', message: 'Blocked.' })).toBeUndefined()

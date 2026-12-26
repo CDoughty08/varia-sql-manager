@@ -25,7 +25,11 @@ public sealed record SsisTaskExecutionContext(
     SsisExecutionRuntimeState RuntimeState,
     int RecursionDepth,
     Func<int, string, Task> OnWarningAsync,
-    Func<int, string, Task> OnProgressAsync);
+    Func<int, string, Task> OnProgressAsync)
+{
+    /// <summary>Where a task that runs here runs, named only in a Hybrid Split, whose log mixes two hosts.</summary>
+    public string? LocalHostOrigin => RuntimeState.Options.HybridRemoteProxy is null ? null : HybridTaskProxyExecutor.LocalHostOrigin;
+}
 
 public interface ISsisTaskRunner
 {
@@ -67,14 +71,11 @@ internal static class TaskXmlHelper
         IReadOnlyDictionary<string, SsisValue> overrides,
         System.Xml.Linq.XElement? element,
         string propertyName,
-        string? attrName = null)
-    {
-        if (overrides.TryGetValue(propertyName, out var ov) && !ov.IsNull)
-        {
-            return ov.FormatDisplay();
-        }
-        return GetAttr(element, attrName ?? propertyName);
-    }
+        string? attrName = null) =>
+        GetOverride(overrides, propertyName) ?? GetAttr(element, attrName ?? propertyName);
+
+    public static string? GetOverride(IReadOnlyDictionary<string, SsisValue> overrides, string propertyName) =>
+        overrides.TryGetValue(propertyName, out var ov) && !ov.IsNull ? ov.FormatDisplay() : null;
 
     public static bool ParseBool(string? value, bool defaultValue = false)
     {

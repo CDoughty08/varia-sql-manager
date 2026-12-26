@@ -947,7 +947,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
         {
             lock (state.Gate) DueOnUseLocked(state, args.Database, args.Project, args.Dataset, null, priorityDbs);
-            return new([], 0, true, 0, Status(state), "The regular expression took too long on one definition.");
+            return new([], 0, true, 0, Status(state), "The regular expression took too long on one definition.", TimedOut: true);
         }
     }
 

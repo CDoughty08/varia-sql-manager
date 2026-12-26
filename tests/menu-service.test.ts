@@ -220,7 +220,7 @@ describe('menu window listeners', () => {
   /** An element inside the given containers (selectors as MenuService asks for them). */
   const element = (...containers: string[]) => ({ closest: (selectors: string) => selectors.split(', ').some(selector => containers.some(container => selector.endsWith(container))) ? {} : null })
 
-  it('closes on a press outside the menus, scrolling outside a menu, resizing, blur, and hiding', () => {
+  it('closes on a press outside the menus, the wheel outside a menu, resizing, blur, and hiding', () => {
     const { menus } = setup()
     const fake = fakeWindow()
     const attached = menus.attach(fake.window)
@@ -230,12 +230,15 @@ describe('menu window listeners', () => {
     fake.fire('pointerdown', { target: element('.menu-layer') })
     fake.fire('wheel', { target: element('.menu') })
     expect(menus.ownsKeyboard()).toBe(true)
-    for (const [type, event] of [['pointerdown', { target: element() }], ['wheel', { target: element() }], ['scroll', { target: null }], ['resize', {}], ['blur', {}]] as const) {
+    for (const [type, event] of [['pointerdown', { target: element() }], ['wheel', { target: element() }], ['resize', {}], ['blur', {}]] as const) {
       open()
       fake.fire(type, event)
       expect(menus.ownsKeyboard(), type).toBe(false)
     }
     open()
+    // Nothing scrolls the title bar: a list that scrolls itself (a column profile whose figures arrive) leaves its menu open.
+    fake.fire('scroll', { target: element() })
+    expect(menus.ownsKeyboard()).toBe(true)
     fake.document.visibilityState = 'hidden'
     fake.fire('document visibilitychange')
     expect(menus.ownsKeyboard()).toBe(false)
@@ -533,12 +536,17 @@ describe('context menus', () => {
     strip.scrollLeft = 56
     fake.fire('scroll', { target: strip.dom })
     expect(menus.ownsKeyboard()).toBe(false)
-    // The wheel is the user scrolling now, and an element the menu did not record closes it as before.
+    // The wheel is the user scrolling now, wherever it is; a list elsewhere that scrolls itself moves nothing the menu is for.
     menus.openFromEvent(event(one.button))
     fake.fire('wheel', { target: strip.dom })
     expect(menus.ownsKeyboard()).toBe(false)
     menus.openFromEvent(event(one.button))
+    Object.assign(elsewhere, { scrollTop: 0 })
     fake.fire('scroll', { target: elsewhere.dom })
+    Object.assign(elsewhere, { scrollTop: 90 })
+    fake.fire('scroll', { target: elsewhere.dom })
+    expect(menus.ownsKeyboard()).toBe(true)
+    fake.fire('wheel', { target: elsewhere.dom })
     expect(menus.ownsKeyboard()).toBe(false)
     // A menu opened again records the strip where it is now.
     menus.openFromEvent(event(one.button))
@@ -554,6 +562,38 @@ describe('context menus', () => {
     fake.fire('scroll', { target: doc as unknown as EventTarget })
     expect(menus.ownsKeyboard()).toBe(false)
   })
+  it('closes as a list inside what the menu is for scrolls what was pressed, not as it scrolls beside a pressed button', () => {
+    const { menus, doc, event, targets } = setup()
+    const fake = fakeWindow()
+    menus.attach(fake.window)
+    const card = new FakeElement(doc, 'div'), button = new FakeElement(doc, 'button')
+    const list = Object.assign(new FakeElement(doc, 'div'), { scrollTop: 0, scrollLeft: 0 }).append(card)
+    const panel = new FakeElement(doc, 'div').append(button, list)
+    targets.register(panel.dom, () => ({ kind: 'dockTab', pane: 'explorer', popout: false }))
+    for (const [pressed, open] of [[button, true], [card, false]] as const) {
+      list.scrollTop = 0
+      menus.openFromEvent(event(pressed))
+      expect(menus.ownsKeyboard()).toBe(true)
+      list.scrollTop = 80
+      fake.fire('scroll', { target: list.dom })
+      expect(menus.ownsKeyboard()).toBe(open)
+      menus.close('escape')
+    }
+  })
+  it('stays open as a text field scrolls back to its start, which Chromium does when the menu takes its focus', () => {
+    const { menus, doc, event } = setup()
+    const fake = fakeWindow()
+    menus.attach(fake.window)
+    const input = Object.assign(new FakeElement(doc, 'input'), { scrollTop: 0, scrollLeft: 128 })
+    menus.openFromEvent(event(input))
+    expect(menus.ownsKeyboard()).toBe(true)
+    input.scrollLeft = 0
+    fake.fire('scroll', { target: input.dom })
+    expect(menus.ownsKeyboard()).toBe(true)
+    // The wheel over the field is the user scrolling, as anywhere outside the menu.
+    fake.fire('wheel', { target: input.dom })
+    expect(menus.ownsKeyboard()).toBe(false)
+  })
   it('opens a results grid\'s menu from the keyboard below its active cell, with focus in the grid', () => {
     const { menus, doc, first } = setup()
     const cell = new FakeElement(doc, 'div', { className: 'rg-c is-act', attributes: { role: 'gridcell' } })
@@ -561,7 +601,7 @@ describe('context menus', () => {
     const grid = new FakeElement(doc, 'div', { attributes: { 'data-output-view': 'grid', 'data-tab-id': first.id, 'data-result-entry': 'e1', 'data-result-kind': 'rows' } }).append(cell)
     expect(menus.openForElement(grid.dom, { keyboard: true })).toBe(true)
     expect(level(menus)).toMatchObject({ label: 'Query output', active: 0, anchor: { kind: 'below', rect: { left: 408, top: 300, right: 480, bottom: 324 } } })
-    expect(titles(level(menus).items)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', '-', 'Preview Cell', '-', 'Select All', '-', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pin as Baseline…', 'Pivot Results…', 'Update Pivot', 'Transpose', '-', 'Fit Column', 'Columns', '-', 'Save Results As…', 'Export All Results to Excel…', '-', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', '-', 'Close Just This Result', 'Close Results'])
+    expect(titles(level(menus).items)).toEqual(['Copy', 'Copy with Headers', 'Copy Special', 'Copy Column Name', '-', 'Preview Cell', '-', 'Select All', '-', 'Sort Ascending', 'Sort Descending', 'Then Sort', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare Results…', 'Pin as Baseline…', 'Pivot', 'Transpose', '-', 'Fit Column', 'Columns', 'View', '-', 'Save Results As…', 'Export All Results to Excel…', '-', 'Close Just This Result', 'Close Results'])
     expect(doc.activeElement).toBe(grid)
     expect(grid.hasAttribute('data-menu-target')).toBe(false)
   })

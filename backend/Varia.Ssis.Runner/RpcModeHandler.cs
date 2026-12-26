@@ -489,7 +489,7 @@ public sealed class RpcModeHandler : IDisposable
                         warningCount: 0,
                         droppedEvents: batcher.DroppedCount,
                         skippedIds: skippedIds,
-                        message: "Execution was cancelled while paused at start.",
+                        message: "Execution was canceled while paused at start.",
                         code: RunnerErrorCodes.Cancelled,
                         perf: ExecutionPerfOutcome.Empty);
                 }

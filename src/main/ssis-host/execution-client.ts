@@ -25,6 +25,7 @@ import {
   type SsisStartExecutionResult,
   type SsisStopExecutionResult
 } from '../../shared/ssis-studio/execution.ts'
+import type { SsisExecutionTargetKind } from '../../shared/ssis-studio/portability.ts'
 import type { SsisHostRequestOptions } from './supervisor'
 
 /**
@@ -82,6 +83,7 @@ export interface HostExecutionStartParams {
   readonly pauseAtStart?: boolean
   readonly workspaceRoot?: string
   readonly targetId?: string
+  readonly targetKind?: SsisExecutionTargetKind
   readonly hybridMode?: {
     readonly remoteHostLabel: string
     readonly remoteTargetNodeIds: readonly string[]
@@ -94,7 +96,7 @@ export interface SsisHostExecutionClientDeps {
   readonly onEvent?: (event: SsisExecutionEvent) => void
   /** Package XML payloads larger than this UTF-8 byte threshold transfer via PR 1C chunked stage RPC (`ssisHost.stage.*`). */
   readonly inlineThresholdBytes?: number
-  /** Grace window (ms) after CANCEL + ssisHost.exec.stop before falling back to host restart/kill. */
+  /** Grace window (ms) after ssisHost.exec.stop and CANCEL before falling back to host restart/kill. */
   readonly stopGraceMs?: number
 }
 
@@ -106,6 +108,16 @@ interface PendingWideRow {
   receivedCount: number
 }
 
+/** The rows of one viewer: what the host says it sampled against what arrived and what is known to be missing. */
+interface ViewerRowCounts {
+  iteration: number
+  /** Sampled by earlier sessions of this viewer: one cut short is replaced when a loop runs its data flow again, and counts from 0. */
+  before: number
+  sampled: number
+  delivered: number
+  omitted: number
+}
+
 interface ActiveRunEntry {
   readonly host: SsisHostExecutionTransport
   snapshot: SsisActiveExecutionSnapshot
@@ -115,10 +127,13 @@ interface ActiveRunEntry {
   settled: boolean
   done: Promise<void>
   readonly pendingWideRows: Map<string, PendingWideRow>
+  readonly viewerRows: Map<string, ViewerRowCounts>
 }
 
 const DEFAULT_INLINE_THRESHOLD_BYTES = 1_500_000
 const DEFAULT_STOP_GRACE_MS = 2_500
+/** How long a stopped run may take to end by itself, with its totals, before CANCEL ends the request. */
+const STOP_ANSWER_MS = 1_000
 
 const hostStartedEventSchema = z.object({
   type: z.literal('execution.started'),
@@ -239,7 +254,7 @@ const hostViewerBatchEventSchema = z.object({
   seq: z.number().int().min(1),
   iterationIndex: z.number().int().min(1),
   bufferIndex: z.number().int().min(1),
-  rows: z.array(z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable()).max(ssisDataViewerLimits.maxColumns)).max(4096),
+  rows: z.array(z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable()).max(ssisDataViewerLimits.maxColumns)).max(ssisDataViewerLimits.maxBatchRows),
   wideRow: hostWideRowSchema.optional(),
   totalRowsSeen: z.number().int().min(0),
   rowsSampled: z.number().int().min(0),
@@ -249,6 +264,15 @@ const hostViewerBatchEventSchema = z.object({
   paused: z.boolean(),
   endOfRowset: z.boolean()
 }).strict()
+
+/** The little that a rejected batch must still say for its rows to be counted as left out. */
+const rejectedViewerBatchSchema = z.object({
+  type: z.literal('execution.viewerBatch'),
+  runId: z.string().min(1).max(64),
+  viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars),
+  rows: z.custom<readonly unknown[]>(value => Array.isArray(value)).optional().catch(undefined),
+  wideRow: z.object({ done: z.boolean() }).optional().catch(undefined)
+})
 
 const hostViewerStatusEventSchema = z.object({
   type: z.literal('execution.viewerStatus'),
@@ -279,7 +303,7 @@ const hostEventSchema = z.discriminatedUnion('type', [
  * - Transfers package XML strictly in memory (inline sensitive frame ≤ 1.5 MiB or PR 1C chunked
  *   `stageSnapshot` > 1.5 MiB; zero plaintext temp files; sensitive buffers zeroed in `finally`).
  * - Streams validated `IDTSEvents` / row counts / Pause-at-Start PID updates to the renderer.
- * - Supports Resume (`ssisHost.exec.resume`) and Stop (`CANCEL` frame + `ssisHost.exec.stop` + kill fallback).
+ * - Supports Resume (`ssisHost.exec.resume`) and Stop (`ssisHost.exec.stop`, then a `CANCEL` frame, then a kill fallback).
  */
 export class SsisHostExecutionClient {
   private readonly inlineThresholdBytes: number
@@ -381,12 +405,14 @@ export class SsisHostExecutionClient {
           scope: params.scope,
           status: 'starting',
           targetBand: effectiveBand,
+          ...(params.targetKind ? { targetKind: params.targetKind } : {}),
           startedAt: new Date().toISOString()
         },
         stopping: false,
         settled: false,
         done,
-        pendingWideRows: new Map()
+        pendingWideRows: new Map(),
+        viewerRows: new Map()
       }
 
       this.activeByRunId.set(runId, entry)
@@ -431,13 +457,23 @@ export class SsisHostExecutionClient {
 
     // Always dispatch stop/cancel/restart strictly to the provider pinned when this run started,
     // even if the user switched execution targets or disconnected another target mid-run.
-    if (entry.generation !== undefined && entry.requestId !== undefined) {
-      host.cancel(entry.generation, entry.requestId, cancelReasons.user)
-    }
-    await host.stopExecution(
+    // exec.stop alone first: the run then ends by itself and answers with its final span and task totals, which a
+    // CANCEL frame would cut off. CANCEL follows when the host does not know the run or does not answer in time.
+    const stopping = host.stopExecution(
       { runId },
       entry.generation !== undefined ? { generation: entry.generation } : {}
-    ).catch(() => {})
+    ).catch(() => undefined)
+    let answerTimer: ReturnType<typeof setTimeout> | undefined
+    const unanswered = await Promise.race([
+      entry.done.then(() => false),
+      stopping.then(result => result?.found ? new Promise<never>(() => {}) : true),
+      new Promise<boolean>(resolve => { answerTimer = setTimeout(() => resolve(true), Math.min(STOP_ANSWER_MS, this.stopGraceMs)) })
+    ])
+    clearTimeout(answerTimer)
+    if (unanswered && !entry.settled && entry.generation !== undefined && entry.requestId !== undefined) {
+      host.cancel(entry.generation, entry.requestId, cancelReasons.user)
+    }
+    await stopping
 
     // Wait up to stopGraceMs for graceful settlement; if still stuck in a COM call, fall back to restart/kill on the pinned host.
     if (!entry.settled) {
@@ -513,7 +549,7 @@ export class SsisHostExecutionClient {
             errorCount: 0,
             warningCount: 0,
             droppedEvents: 0,
-            message: 'Local SSIS execution was cancelled before starting.'
+            message: 'Local SSIS execution was canceled before starting.'
           })
           return
         }
@@ -545,7 +581,7 @@ export class SsisHostExecutionClient {
             errorCount: 0,
             warningCount: 0,
             droppedEvents: 0,
-            message: 'Local SSIS execution was cancelled before starting.'
+            message: 'Local SSIS execution was canceled before starting.'
           })
           return
         }
@@ -596,6 +632,7 @@ export class SsisHostExecutionClient {
       })
       const perf = perfParsed.success ? perfParsed.data : undefined
 
+      this.settleViewerRows(entry)
       this.emit({
         type: 'completed',
         runId: entry.snapshot.runId,
@@ -620,11 +657,12 @@ export class SsisHostExecutionClient {
         : undefined
       const cancelled = entry.stopping || code === 'CANCELLED'
       const message = cancelled
-        ? 'Local SSIS execution was cancelled.'
+        ? 'Local SSIS execution was canceled.'
         : error instanceof Error && error.message
           ? error.message
           : 'Local SSIS execution failed unexpectedly.'
 
+      this.settleViewerRows(entry)
       this.emit({
         type: 'completed',
         runId: entry.snapshot.runId,
@@ -655,7 +693,17 @@ export class SsisHostExecutionClient {
 
   private handleHostEvent(entry: ActiveRunEntry, raw: unknown): boolean {
     const parsed = hostEventSchema.safeParse(raw)
-    if (!parsed.success) return true // Ignore malformed non-fatal event frames rather than killing the stream.
+    if (!parsed.success) {
+      // A malformed frame must not kill the stream, but rows it carried are missing from the viewer, so say so.
+      const rejected = rejectedViewerBatchSchema.safeParse(raw)
+      if (rejected.success && rejected.data.runId === entry.snapshot.runId) {
+        const { viewerId, rows, wideRow } = rejected.data
+        const lastWideChunk = wideRow?.done === true
+        if (lastWideChunk) entry.pendingWideRows.delete(viewerId)
+        this.omitViewerRows(entry, viewerId, (rows?.length ?? 0) + (lastWideChunk ? 1 : 0))
+      }
+      return true
+    }
     const ev = parsed.data
     if (ev.runId !== entry.snapshot.runId) return true
 
@@ -674,6 +722,7 @@ export class SsisHostExecutionClient {
           packageName: entry.snapshot.packageName,
           scope: ev.scope,
           targetBand: ev.targetBand,
+          ...(entry.snapshot.targetKind ? { targetKind: entry.snapshot.targetKind } : {}),
           ssisHostPid: ev.ssisHostPid,
           skippedExecutableIds: ev.skippedExecutableIds ?? []
         })
@@ -694,6 +743,7 @@ export class SsisHostExecutionClient {
           ssisHostPid: ev.ssisHostPid,
           ...(ev.scriptProxyPid !== undefined ? { scriptProxyPid: ev.scriptProxyPid } : {}),
           targetBand: ev.targetBand,
+          ...(entry.snapshot.targetKind ? { targetKind: entry.snapshot.targetKind } : {}),
           scope: ev.scope,
           message: ev.message
         })
@@ -757,7 +807,13 @@ export class SsisHostExecutionClient {
         })
         return true
 
-      case 'execution.viewerMeta':
+      case 'execution.viewerMeta': {
+        const counts = this.viewerRowsOf(entry, ev.viewerId)
+        if (ev.iterationIndex <= counts.iteration) {
+          counts.before += counts.sampled
+          counts.sampled = 0
+        }
+        counts.iteration = ev.iterationIndex
         this.emit({
           type: 'viewerMeta',
           runId: ev.runId,
@@ -773,11 +829,15 @@ export class SsisHostExecutionClient {
           paused: ev.paused
         })
         return true
+      }
 
       case 'execution.viewerBatch': {
+        const counts = this.viewerRowsOf(entry, ev.viewerId)
+        counts.sampled = Math.max(counts.sampled, ev.rowsSampled)
         let rows: (readonly (string | null)[])[] = ev.rows as (readonly (string | null)[])[]
         if (ev.wideRow) {
           let acc = entry.pendingWideRows.get(ev.viewerId)
+          if (acc && acc.rowIndex !== ev.wideRow.rowIndex) this.omitViewerRows(entry, ev.viewerId, 1)
           if (!acc || acc.rowIndex !== ev.wideRow.rowIndex || acc.totalCols !== ev.wideRow.totalCols) {
             acc = {
               rowIndex: ev.wideRow.rowIndex,
@@ -806,11 +866,14 @@ export class SsisHostExecutionClient {
           // discard incomplete rows rather than emitting bogus NULLs.
           if (acc.receivedCount === acc.totalCols) {
             rows = [...rows, acc.cells]
+          } else {
+            this.omitViewerRows(entry, ev.viewerId, 1)
           }
-        } else {
+        } else if (entry.pendingWideRows.delete(ev.viewerId)) {
           // A non-wide batch supersedes any stale incomplete wide-row buffer for this viewer.
-          entry.pendingWideRows.delete(ev.viewerId)
+          this.omitViewerRows(entry, ev.viewerId, 1)
         }
+        counts.delivered += rows.length
         this.emit({
           type: 'viewerBatch',
           runId: ev.runId,
@@ -831,7 +894,9 @@ export class SsisHostExecutionClient {
         return true
       }
 
-      case 'execution.viewerStatus':
+      case 'execution.viewerStatus': {
+        const counts = this.viewerRowsOf(entry, ev.viewerId)
+        counts.sampled = Math.max(counts.sampled, ev.rowsSampled)
         this.emit({
           type: 'viewerStatus',
           runId: ev.runId,
@@ -842,8 +907,34 @@ export class SsisHostExecutionClient {
           totalRowsSeen: ev.totalRowsSeen,
           rowsSampled: ev.rowsSampled
         })
+        // The host's own count is settled only once the path is done or cut short.
+        if (ev.state === 'completed' || ev.state === 'released') this.reconcileViewerRows(entry, ev.viewerId, counts)
         return true
+      }
     }
+  }
+
+  private viewerRowsOf(entry: ActiveRunEntry, viewerId: string): ViewerRowCounts {
+    let counts = entry.viewerRows.get(viewerId)
+    if (!counts) entry.viewerRows.set(viewerId, counts = { iteration: 0, before: 0, sampled: 0, delivered: 0, omitted: 0 })
+    return counts
+  }
+
+  /** The host may drop a batch when its queue is full, which only its count of sampled rows shows. */
+  private reconcileViewerRows(entry: ActiveRunEntry, viewerId: string, counts: ViewerRowCounts): void {
+    this.omitViewerRows(entry, viewerId, Math.max(0, counts.before + counts.sampled - counts.delivered - counts.omitted))
+  }
+
+  /** At the end of a run, for the viewers whose path never said that it was done: detached, or lost with their host. */
+  private settleViewerRows(entry: ActiveRunEntry): void {
+    for (const [viewerId, counts] of entry.viewerRows) this.reconcileViewerRows(entry, viewerId, counts)
+  }
+
+  private omitViewerRows(entry: ActiveRunEntry, viewerId: string, rows: number): void {
+    if (rows === 0) return
+    const counts = this.viewerRowsOf(entry, viewerId)
+    counts.omitted += rows
+    this.emit({ type: 'viewerOmitted', runId: entry.snapshot.runId, packageId: entry.snapshot.packageId, viewerId, omittedRows: counts.omitted })
   }
 
   private emit(event: SsisExecutionEvent): void {

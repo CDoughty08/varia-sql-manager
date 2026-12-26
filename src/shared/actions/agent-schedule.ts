@@ -187,9 +187,12 @@ export const jobScheduleText = {
   jobsReading: 'Reading which jobs use it…',
   attachHint: 'Attaching adds it to this job when you save; nothing changes on the server until then.',
   noneYet: 'This job has no schedule, so it runs only when started.',
+  listNone: 'None yet.',
   listFailed: 'The shared schedules could not be read, so only New schedule is offered.'
 } as const
 
+/** A new entry's Name among the job's required fields (required.ts). */
+export const scheduleNameField = (key: string) => `schedule:${key}`
 /** The schedule entries' problems, by entry key: errors stop Save. A job may already hold more than agentLimits.schedulesPerJob (msdb
  *  sets no limit); only adding one past it is refused. A picked schedule without the version its guard names cannot be attached. */
 export function jobScheduleProblems(entries: readonly JobScheduleEntry[], now?: AgentMoment, records: readonly AgentScheduleRecord[] = [], server?: ScheduleServer): { readonly key?: string; readonly problem: ScheduleProblem }[] {
@@ -415,7 +418,7 @@ export function agentScheduleCommandEntries(): { readonly [K in AgentScheduleCom
       menus: [{ menu: 'explorer.new', group: '2_agent', order: 5, mnemonic: 's', title: 'Schedule…', when: "explorerNode == 'agent' && !explorerServerLost" }]
     },
     'agent.newJobOnAgent': {
-      title: 'Job…', category: 'SQL Server Agent', icon: 'agent-job', palette: false, keywords: ['agent', 'job', 'create', 'add', 'sqlserveragent'],
+      title: 'Job…', category: 'SQL Server Agent', icon: 'add', palette: false, keywords: ['agent', 'job', 'create', 'add', 'sqlserveragent'],
       precondition: connected, unavailableHint: connectFirst,
       menus: [{ menu: 'explorer.new', group: '2_agent', order: 1, mnemonic: 'j', when: "explorerNode == 'agent' && !explorerServerLost" }]
     },
@@ -424,4 +427,5 @@ export function agentScheduleCommandEntries(): { readonly [K in AgentScheduleCom
     'agentSchedules.delete': { title: 'Delete Schedule', category: 'SQL Server Agent', icon: 'trash', keywords: ['agent', 'schedule', 'remove', 'drop'], precondition: inSchedules, unavailableHint: 'Select a schedule you own (sysadmin: any) first.' }
   }
 }
-export const agentSchedulesTabName = 'Schedules'
+export const agentSchedulesTitle = 'Schedules'
+export const agentSchedulesTabName = (server: string): string => `${agentSchedulesTitle} - ${server}`

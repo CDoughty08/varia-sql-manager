@@ -9,6 +9,8 @@ import { queryWindowsOn } from '../database-gone'
 import { canCloseConnections, canDropMappedUsers, closeDescription, dropMappedUsersNote, loginDeleteRefusal, rollbackNote, type DeleteDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
 import Icon from '../../Icon'
+import RunStatus from './RunStatus'
+import PropertyField from '../../kit/PropertyField'
 
 const count = (value: number, one: string, many: string) => `${value.toLocaleString('en-US')} ${value === 1 ? one : many}`
 
@@ -28,7 +30,7 @@ export default function DeleteObjectPage({ open, editable }: PageProps) {
   const database = open.target.kind === 'database'
   const windows = database && open.target.name !== undefined ? queryWindowsOn(tabs, open.connectionId, open.target.name) : 0
   const failed = open.steps?.find(step => step.status === 'failed')
-  const status = open.phase === 'executing' ? 'In progress' : open.phase === 'failed' ? 'Error' : open.phase === 'stopped' ? 'Stopped' : ''
+  const status = open.phase === 'executing' ? 'In progress' : open.phase === 'failed' ? 'Error' : open.phase === 'stopped' ? 'Stopped' : open.phase === 'loading' && !model ? 'Loading' : ''
   const message = open.phase === 'failed' ? failed?.message ?? open.error?.message ?? '' : ''
   const closable = !!model && canCloseConnections(model)
   const blockers = database ? model?.blockers ?? [] : []
@@ -48,11 +50,11 @@ export default function DeleteObjectPage({ open, editable }: PageProps) {
   ] : []
   return <div className="object-dialog-delete">
     <div className="object-dialog-caption" id="delete-object-grid">Object to be deleted</div>
-    <table className="object-dialog-grid" role="grid" aria-labelledby="delete-object-grid">
-      <thead><tr><th scope="col">Object Name</th><th scope="col">Object Type</th><th scope="col">Owner</th><th scope="col">Status</th><th scope="col">Message</th></tr></thead>
+    <table className="object-dialog-grid object-dialog-delete-object" role="grid" aria-labelledby="delete-object-grid">
+      <thead><tr><th scope="col" className="object-dialog-col-name">Object Name</th><th scope="col" className="object-dialog-col-type">Object Type</th><th scope="col" className="object-dialog-col-owner">Owner</th><th scope="col" className="object-dialog-col-status">Status</th><th scope="col">Message</th></tr></thead>
       <tbody>{model
-        ? <tr><td><bdi>{displayText(model.name)}</bdi></td><td>{model.type}</td><td><bdi>{model.owner ? displayText(model.owner) : ''}</bdi></td><td>{status}</td><td className="object-dialog-cell-message">{message}</td></tr>
-        : <tr><td><bdi>{open.label}</bdi></td><td /><td /><td>{open.phase === 'loading' ? 'Loading…' : status}</td><td /></tr>}</tbody>
+        ? <tr><td><bdi>{displayText(model.name)}</bdi></td><td>{model.type}</td><td><bdi>{model.owner ? displayText(model.owner) : ''}</bdi></td><td><RunStatus status={status} /></td><td className="object-dialog-cell-message">{message}</td></tr>
+        : <tr><td><bdi>{open.label}</bdi></td><td /><td /><td><RunStatus status={status} /></td><td /></tr>}</tbody>
     </table>
     {model && (refusal || warnings.length > 0) && <ul className="object-dialog-warnings" aria-label="Warnings">
       {refusal && <li className="is-refusal"><Icon name="error" label="Error" /><span>{refusal}</span></li>}
@@ -95,12 +97,12 @@ function OperatorReassign({ model, draft, editable }: { readonly model: DeleteTa
   const choices = model.reassignChoices ?? []
   return <fieldset className="object-dialog-options" disabled={!editable}>
     <p className="field-note">{uses.alerts + uses.jobs ? agentOperatorText.deleteUses(uses.alerts, uses.jobs) : agentOperatorText.deleteUnused}</p>
-    {uses.alerts + uses.jobs > 0 && <label className="object-dialog-reassign">{agentOperatorText.reassign}{' '}
-      <select value={draft.reassignTo ?? ''} aria-label={agentOperatorText.reassign} onChange={event => dialogs.updateDraft({ reassignTo: event.target.value || undefined })}>
+    {uses.alerts + uses.jobs > 0 && <PropertyField id="delete-operator-reassign" label={agentOperatorText.reassign}>
+      <select id="delete-operator-reassign" className="property-input" value={draft.reassignTo ?? ''} onChange={event => dialogs.updateDraft({ reassignTo: event.target.value || undefined })}>
         <option value="">{agentOperatorText.dropAll}</option>
         {choices.map(name => <option key={name} value={name}>{displayText(name)}</option>)}
       </select>
-    </label>}
+    </PropertyField>}
   </fieldset>
 }
 

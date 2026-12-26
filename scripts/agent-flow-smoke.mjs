@@ -8,7 +8,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentVerb, editorSurface, editorTextbox, gridPart, inspectorTab, liveGrid, seeToast, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -149,7 +149,22 @@ try {
 
   await job.getByRole('button', { name: 'Close editor' }).click()
   await expect(editor).toHaveCount(0)
+  // The button went with the editor: the focus is back on the step in the graph.
+  await expect(tree).toBeFocused()
   await expect(summarySash).toBeVisible()
+  // Stacked, the editor opens below what shows: it comes into view, the wheel goes back to the graph, and closing it does too.
+  await expect(flowToolbar).toBeInViewport({ ratio: 1 })
+  await tree.focus()
+  await page.keyboard.press('Enter')
+  await expect(editor.getByLabel('Step name', { exact: true })).toBeInViewport({ ratio: 1 })
+  // The graph is out of view, so its keys (Delete) are not in reach either.
+  await expect(editor.getByLabel('Step name', { exact: true })).toBeFocused()
+  // Also over the command's text, which has nothing of its own to scroll.
+  await editorSurface(editor).hover()
+  await page.mouse.wheel(0, -4000)
+  await expect(flowToolbar).toBeInViewport({ ratio: 1 })
+  await job.getByRole('button', { name: 'Close editor' }).click()
+  await expect(flowToolbar).toBeInViewport({ ratio: 1 })
 
   await resizeContent(app, page, Math.max(700, 680 + exactDelta), origH)
   await expect.poll(async () => (await flowToolbar.boundingBox())?.width ?? 9999).toBeLessThanOrEqual(760)
@@ -165,8 +180,27 @@ try {
   if (unstackedW !== origW) await resizeContent(app, page, origW, origH)
   await showVitals.click()
   await expect(job.getByRole('button', { name: 'Hide Vitals panel', exact: true }).first()).toBeVisible()
-  await job.getByRole('button', { name: 'Fit', exact: true }).click()
+  // The percentage reads the graph's own zoom, and takes it back to 100%.
+  const percentage = job.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  await percentage.click()
+  await expect(percentage).toHaveText('100%')
+  await job.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await expect(percentage).not.toHaveText('100%')
+  await percentage.click()
+  await expect(percentage).toHaveText('100%')
+  await job.getByRole('button', { name: 'Fit to view', exact: true }).click()
   await tree.scrollIntoViewIfNeeded()
+  // Vitals gives the graph its width and takes it back: the fitted graph stays whole in its pane.
+  const whole = async () => {
+    const pane = await tree.boundingBox(), boxes = await Promise.all([1, 2, 3].map(at => item(at).boundingBox()))
+    return boxes.every(box => box.x >= pane.x && box.y >= pane.y && box.x + box.width <= pane.x + pane.width && box.y + box.height <= pane.y + pane.height)
+  }
+  const narrow = (await tree.boundingBox()).width
+  await job.getByRole('button', { name: 'Hide Vitals panel', exact: true }).first().click()
+  await expect.poll(async () => (await tree.boundingBox()).width).toBeGreaterThan(narrow)
+  await showVitals.click()
+  await expect.poll(async () => (await tree.boundingBox()).width).toBe(narrow)
+  await expect.poll(whole).toBe(true)
 
   step = 'drag'
   // A ✗ port dragged onto a step sets Go to step: step 3's failure port (70 % across, at the node's foot) onto step 1. The tree items sit
@@ -205,12 +239,30 @@ try {
 
   step = 'save'
   await documentVerb(job, 'Nightly', /^Save/).click()
-  await expect(job.getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await seeToast(page, 'The job was saved.')
   await expect(documentVerb(job, 'Nightly', 'Save')).toBeDisabled()
   await expect.poll(async () => (await saves()).length).toBe(1)
   const writes = (await saves())[0].agentJob.steps.writes
   const written = id => { const write = writes.find(item => item.id === id); return write && [write.onSuccessAction, write.onFailAction, write.onFailStepId] }
   expect([written(2), written(3)]).toEqual([[3, 4, 1], [1, 4, 1]])
+
+  step = 'save from the command'
+  // Ctrl+S in the docked editor's command: the save reads the job into a new text, and the caret stays in it for the next key.
+  await tree.focus()
+  await page.keyboard.press('Enter')
+  await editorSurface(job).click()
+  await page.keyboard.press('ControlOrMeta+Home')
+  await page.keyboard.type('-- one ')
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect.poll(async () => (await saves()).length).toBe(2)
+  await expect(documentVerb(job, 'Nightly', 'Save')).toBeDisabled()
+  await expect(editorTextbox(job)).toBeFocused()
+  await page.keyboard.type('two ')
+  await expect(editorSurface(job)).toContainText(/--\s+one\s+two/)
+  // Nothing unsaved is left for the close to ask about.
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect.poll(async () => (await saves()).length).toBe(3)
+  await expect(documentVerb(job, 'Nightly', 'Save')).toBeDisabled()
   console.log('Steps Flow passed: List and Flow show one draft; checks, the step menu, the docked editor and a port drag edit it, and Save sends it.')
 } catch (error) {
   failures.push(`${step}: ${error.message}`)

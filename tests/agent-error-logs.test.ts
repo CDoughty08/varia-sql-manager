@@ -17,7 +17,7 @@ import { logViewerText, type LogViewerState } from '../src/renderer/src/agent/Lo
 import { RecycleDialog } from '../src/renderer/src/agent/LogFileViewer'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, documentToast, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -193,8 +193,19 @@ describe("the Log File Viewer's Agent error logs", () => {
     await settled()
     expect(logViewer.get(id)?.errorLogs).toMatchObject({ state: 'ready' })
   })
+  it('takes the focus as a command opens it, except with a recycle to confirm, whose Cancel has it', async () => {
+    for (const [command, asks] of [['agent.viewAgentLog', false], ['server.viewErrorLog', false], ['agent.recycleErrorLog', true], ['server.recycleErrorLog', true]] as const) {
+      const { commands, documents, logViewer } = viewer()
+      const focus = vi.spyOn(documents, 'focusActive')
+      expect(await commands.execute(command, undefined, 'palette'), command).toBe(true)
+      const state = logViewer.get(documents.active?.id)
+      expect(state, command).toBeDefined()
+      expect(!!(state!.recycle ?? state!.serverRecycle), command).toBe(asks)
+      expect(focus, command).toHaveBeenCalledTimes(asks ? 0 : 1)
+    }
+  })
   it('recycles behind its confirmation, keeps a refusal in it, and reloads the Error Logs folder after', async () => {
-    const { logViewer, api, commands, errorLog, logViewerRecycled } = viewer()
+    const { logViewer, api, commands, errorLog, logViewerRecycled, notifications } = viewer()
     api.agentProfile.mockResolvedValue(sysadmin)
     const id = logViewer.open('c1', { errorLog: 0 })
     await settled()
@@ -220,12 +231,10 @@ describe("the Log File Viewer's Agent error logs", () => {
     await logViewer.confirmRecycle(id)
     await settled()
     expect(logViewer.get(id)).not.toHaveProperty('recycle')
-    expect(logViewer.get(id)?.recycled).toBe(recycleText.done)
+    expect(documentToast(notifications, id)).toBe(`Log File Viewer - c1.example: ${recycleText.done}`)
     expect(logViewerRecycled).toHaveBeenCalledWith('c1')
     expect(errorLog()!.refreshes).toBe(refreshes + 1)
     expect(api.agentErrorLogs.mock.calls.length).toBe(lists + 1)
-    logViewer.closeRecycled(id)
-    expect(logViewer.get(id)).not.toHaveProperty('recycled')
   })
   it('opens on Current with the confirmation from the Error Logs folder, and asks nothing of a login that may not recycle', async () => {
     const { logViewer, api } = viewer()

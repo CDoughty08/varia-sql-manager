@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path'
 import electronPath from 'electron'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 import { codePageName, legacyCodePage } from '../src/main/text-encoding.ts'
-import { activeDocument, backendReady, banner as bannerOf, caretStatus, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputPane, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocument, backendReady, banner as bannerOf, caretStatus, closeDocumentButton, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputPane, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'files-profile-'))
@@ -295,8 +295,13 @@ try {
   await textbox().focus()
   await page.keyboard.press(mac ? 'Meta+A' : 'Control+A')
   await page.keyboard.insertText('WAIT_FOR_CANCEL')
+  // The login is there from the start, so the session of the first run moves nothing.
+  await expect(queryFact(page, 'login')).toHaveText('Login: fake')
+  const databaseBox = await queryFact(page, 'database').boundingBox()
   await page.keyboard.press('F5')
   await expect(activeTab().locator(part.tabSid)).toHaveText(/^SID \d+$/)
+  await expect(queryFact(page, 'login')).toHaveText(/^Login: fake \(\d+\)$/)
+  expect(Math.abs((await queryFact(page, 'database').boundingBox()).x - databaseBox.x)).toBeLessThan(1)
   const firstSid = await activeTab().locator(part.tabSid).textContent()
   await queryBarButton(page, 'Cancel').click()
   await expect(queryBarButton(page, 'Cancel')).toHaveCount(0)
@@ -334,6 +339,15 @@ try {
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.statusBar.location': 'top', 'textEditor.statusBar.showRowCount': false, 'textEditor.statusBar.showLogin': false }))).toMatchObject({ ok: true })
   await expect(queryBar()).toHaveAttribute('data-location', 'top')
   expect(await order()).toEqual(['bar', 'editor groups'])
+  // Activity Monitor has no such facts: the bar's row stays, empty, and the editor area does not move.
+  const area = page.locator(part.editorArea), areaBox = await area.boundingBox()
+  await toolbarButton(page, 'Activity Monitor').click()
+  await expect(activeTab()).toHaveAttribute('aria-label', /Activity Monitor/)
+  await expect(queryBar()).toHaveCount(0)
+  expect(await area.boundingBox()).toEqual(areaBox)
+  await closeDocumentButton(page, await activeTab().getAttribute('aria-label')).click()
+  await expect(queryBar()).toHaveCount(1)
+  expect(await area.boundingBox()).toEqual(areaBox)
   await expect(queryBar().locator(part.querySegment)).toHaveCount(3)
   await expect(queryFact(page, 'rows')).toHaveCount(0)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.statusBar.location': null, 'textEditor.statusBar.showRowCount': null, 'textEditor.statusBar.showLogin': null }))).toMatchObject({ ok: true })
@@ -379,6 +393,8 @@ try {
   expect(await layout()).toEqual({ inside: true, whole: ['login', 'database'], page: true })
   await connectAndRun(longDatabase)
   expect(await layout()).toEqual({ inside: true, whole: [], page: true })
+  // Even beside both, a start of the server's name is there to read.
+  await expect(queryFact(page, 'server')).not.toHaveAttribute('data-squeezed')
   await queryBar().screenshot({ path: resolve('artifacts', 'files-query-status-small.png') })
   console.log('Files checks: in a small window the server, then the login and database, give way in the status bar, inside it.')
 

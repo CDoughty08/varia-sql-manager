@@ -22,8 +22,9 @@ const unreduced = (part: string) => part.slice(reducedMotionRoot.length).trim()
 /** The compound a selector part styles (`button.active` in `.title-bar-menus button.active`). */
 const subject = (part: string) => part.split(/\s*[\s>+~]\s*(?![^(]*\))/).pop() ?? ''
 
-// A 3 px connection colour edge keeps its own rounding.
-const indicatorRadii: Readonly<Record<string, string>> = { '.connection-swatch': '1px', '.memory-swatch': '2px' }
+// A 3 px connection colour edge keeps its own rounding; an 8 px color square with a token's corners would be a dot.
+const serverSwatches = '.tab-swatch, .multi-swatch, .multi-target-swatch, .cross-engine-chip-dot, .multi-exec-target-dot'
+const indicatorRadii: Readonly<Record<string, string>> = { '.connection-swatch': '1px', '.memory-swatch': '2px', [serverSwatches]: '2px' }
 // Monaco's own shadow for its find and hover widgets, as VS Code defines it (theme-smoke checks the computed value).
 const shadowShims = new Set(['--vscode-shadow-lg'])
 
@@ -100,6 +101,8 @@ describe('metric tokens', () => {
       const sized = all.filter(({ property, value }) => property === 'font-size' && value === `var(--varia-glyph-${name})`).map(({ selector }) => selector)
       expect([...new Set(sized)].sort(), name).toEqual([...glyphUse[name]].sort())
     }
+    // theme-smoke draws an element for each from its class names.
+    expect(Object.values(glyphUse).flat().filter(selector => /[:[]/.test(selector))).toEqual([])
     for (const [selector, condition] of Object.entries(glyphConditions)) {
       expect(Object.values(glyphUse).flat()).toContain(selector)
       expect(all.filter(entry => entry.selector === selector && entry.property === 'font-size').map(entry => entry.at)).toEqual([[`@container (max-width: ${condition.maxWidth}px)`]])
@@ -195,8 +198,8 @@ describe('metric tokens', () => {
     for (const name of Object.keys(densityUse) as (keyof DensityMetrics)[]) {
       const token = `var(--varia-${name})`
       expect([...new Set(all.filter(({ property, value }) => property === 'height' && value === token).map(({ selector }) => selector))].sort(), name).toEqual([...densityUse[name]].sort())
-      // In every at-rule too: a media query must not resize what the token sizes.
-      for (const selector of densityUse[name]) expect(all.filter(entry => entry.selector === selector && /^(?:min-|max-)?height$/.test(entry.property)).map(({ value }) => value), selector).toEqual([token])
+      // In every at-rule too: a media query must not resize what the token sizes. A least height of the same token may hold it.
+      for (const selector of densityUse[name]) expect([...new Set(all.filter(entry => entry.selector === selector && /^(?:min-|max-)?height$/.test(entry.property)).map(({ value }) => value))], selector).toEqual([token])
     }
     expect(all.find(entry => entry.selector === '.icon-button' && entry.property === 'width')?.value).toBe('var(--varia-control)')
     // The tree places its rows by explorerLimits.rowHeight, so the two must agree, and servers by serverRowHeight.

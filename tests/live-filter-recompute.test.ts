@@ -14,6 +14,7 @@ import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { agentHistoryProbe } from '../src/shared/agent/history'
 import type { ConnectionInfo } from '../src/shared/contracts'
+import { jobHistoryProbe } from '../src/shared/bigquery/history'
 import { liveProbes } from '../src/shared/live/catalog'
 import type { SsisExecutionModel } from '../src/shared/ssis/schema'
 import { fakeLive, type FakeLiveHandle } from './fixtures/live-handle'
@@ -76,6 +77,10 @@ describe('Live filter recompute & UI interaction regressions', () => {
       await settled()
     })
 
+    // Until the first answer the page says it is reading, on the status line that keeps the grid in place and in the list.
+    expect(host.querySelector('.bq-jobs-status > p')?.textContent).toBe('Reading jobs…')
+    expect(host.querySelector('.agent-jobs-empty')?.textContent).toContain('Reading jobs…')
+
     const search = document.getElementById(`${id}-jobs-search`) as HTMLInputElement
     const statements = document.getElementById(`${id}-jobs-statements`) as HTMLInputElement
     const clearBtn = host.querySelector<HTMLButtonElement>('button.ssis-filter-clear')!
@@ -127,6 +132,111 @@ describe('Live filter recompute & UI interaction regressions', () => {
     expect(fixture.jobHistory.get(id)?.filters).toMatchObject({ states: ['failed'], statements: ['MERGE'] })
   })
 
+  it('BigQuery Job History says what failed, what a pause left unread, and withdraws a question whose tab is hidden', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connections.add(bqConnection(), { provider: 'bigquery', project: 'varia-alpha', label: 'Analytics', authMode: 'bigqueryOAuth' } as never)
+    const id = fixture.jobHistory.open('bq1'), service = fixture.jobHistory
+    const handle = fixture.live.handles.at(-1) as FakeLiveHandle
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const show = (visible = true) => act(async () => {
+      root.render(visible ? createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(BigQueryJobHistory, { documentId: id }) }) : null)
+      await settled()
+    })
+    const line = () => host.querySelector('.bq-jobs-status > p')!.textContent
+    const list = () => host.querySelector('.agent-jobs-empty')
+    const press = (within: ParentNode | null, name: string) => act(async () => { [...within!.querySelectorAll('button')].find(button => button.textContent === name)!.click(); await settled() })
+    const chip = () => host.querySelector<HTMLButtonElement>('.document-kept-chip')
+    const paused = 'Paused before the jobs of this scope and range were read'
+    await show()
+
+    // Paused before the first sample: the list says so and goes on from there.
+    await act(async () => { service.togglePause(id); await settled() })
+    expect([line(), list()?.textContent]).toEqual([paused, 'Paused before the jobs were readResume'])
+    expect(host.querySelector('.bq-jobs-status button')).toBeNull()
+    await press(list(), 'Resume')
+    expect([handle.paused, list()?.textContent]).toEqual([[true, false], 'Reading jobs…'])
+
+    // A read that fails with no job to keep: the list's own area says why, with Retry, and no chip repeats it.
+    const failing = { status: 'live', probes: { [jobHistoryProbe]: { state: 'failing', error: { code: 'QUOTA', message: 'BigQuery refused the listing.' } } } }
+    await act(async () => { handle.set(failing as never); await settled() })
+    expect([line(), chip()]).toEqual(['Jobs not read', null])
+    expect(list()?.textContent).toContain('BigQuery refused the listing.')
+    const asked = handle.refreshes
+    await press(list(), 'Retry')
+    expect(handle.refreshes).toBe(asked + 1)
+
+    // With jobs on screen they stay, and the header's chip says it and offers Retry.
+    const columns = liveProbes[jobHistoryProbe].tables![0].columns, snapshot = { rowsAvailable: 2, rowsExpected: 2, state: 'complete', columns, truncated: false }
+    handle.tables.set(`${jobHistoryProbe}:0`, { handle: { getSnapshot: () => snapshot, subscribe: () => () => {}, getWindow: () => new Promise(() => {}) }, descriptor: { rowsAvailable: 2, truncated: false, columns } } as unknown as LiveTable)
+    const sample = () => act(async () => {
+      handle.deliver({ samples: [{ probe: jobHistoryProbe, status: [{ id: 'held', value: 2 }, { id: 'open', value: 0 }] }] } as never)
+      await settled()
+    })
+    await sample()
+    await act(async () => { handle.set({ ...failing } as never); await settled() })
+    expect([line(), list(), chip()?.textContent]).toEqual(['2 jobs', null, 'Jobs not read'])
+    await act(async () => { chip()!.click(); await settled() })
+    const popover = document.querySelector('.state-chip-popover')
+    expect(popover?.textContent).toContain('BigQuery refused the listing.')
+    await press(popover, 'Retry')
+    expect(handle.refreshes).toBe(asked + 2)
+    await act(async () => { handle.set({ status: 'live', probes: {} }); await settled() })
+    expect(chip()).toBeNull()
+
+    // Another range while paused: the jobs under it are the last range's, so the status line says it was not read.
+    await act(async () => { service.togglePause(id); await settled() })
+    expect([line(), host.querySelector('.bq-jobs-status button')]).toEqual(['2 jobs', null])
+    await act(async () => { service.update(id, current => ({ ...current, hours: 168 })); await settled() })
+    expect([line(), host.querySelector('.bq-jobs-status [role="status"]')?.textContent, list()]).toEqual([paused, paused, null])
+    const focus = vi.spyOn(service, 'focus')
+    await press(host.querySelector('.bq-jobs-status'), 'Resume')
+    expect([handle.paused.at(-1), line(), focus.mock.calls]).toEqual([false, 'Reading jobs…', [[id]]])
+
+    // A sample of the last range that was already on its way brings its counts back neither now nor once the read fails; the
+    // state filter changed since does not hold back the first sample of this range.
+    handle.holdArgsApplied = true
+    await sample()
+    expect(line()).toBe('Reading jobs…')
+    await act(async () => { handle.set({ ...failing } as never); await settled() })
+    expect(line()).toBe('Jobs not read')
+    await act(async () => { handle.set({ status: 'live', probes: {} }); await settled() })
+    handle.holdArgsApplied = false
+    await sample()
+    expect(line()).toBe('2 jobs')
+    handle.holdArgsApplied = true
+    await act(async () => { service.update(id, current => ({ ...current, states: ['failed'] })); await settled() })
+    await act(async () => { handle.deliver({ samples: [{ probe: jobHistoryProbe, status: [{ id: 'held', value: 3 }, { id: 'open', value: 0 }] }] } as never); await settled() })
+    expect(line()).toBe('3 jobs')
+    handle.holdArgsApplied = false
+
+    // Pressing elsewhere answers no and leaves the focus where the press puts it; a question withdrawn while it has the focus
+    // hands it to the jobs.
+    const ask = (confirm?: object) => act(async () => { (service as unknown as { patch(id: string, change: object): void }).patch(id, { confirm }); await settled() })
+    const question = { action: 'cancel', job: { jobId: 'job_1' }, question: 'Cancel job job_1?' }
+    const refocused = vi.fn()
+    ;(service as unknown as { options: { focus(id: string): void } }).options.focus = refocused
+    await ask(question)
+    await act(async () => { host.querySelector<HTMLInputElement>('input')!.focus(); service.answerConfirm(id, false, false); await settled() })
+    expect([service.get(id)?.confirm, refocused.mock.calls]).toEqual([undefined, []])
+    await ask(question)
+    await act(async () => { document.querySelector<HTMLButtonElement>('.bq-jobs-confirm [data-autofocus]')!.focus(); await settled() })
+    focus.mockClear()
+    await ask()
+    expect(focus.mock.calls).toEqual([[id]])
+
+    // A question goes with its page: hidden, it is answered no and the job runs on.
+    await sample()
+    const answer = vi.spyOn(service, 'answerConfirm')
+    await act(async () => { (service as unknown as { patch(id: string, change: object): void }).patch(id, { confirm: { action: 'cancel', job: { jobId: 'job_1' }, question: 'Cancel job job_1?' } }); await settled() })
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('Cancel job job_1?')
+    expect(answer).not.toHaveBeenCalled()
+    await show(false)
+    expect([service.get(id)?.confirm, document.querySelector('[role="alertdialog"]'), answer.mock.calls.every(call => call[1] === false), answer.mock.calls.length > 0]).toEqual([undefined, null, true, true])
+  })
+
   it('H14: SSIS Operations Clear filters covers uncommitted drafts and chip clicks merge drafts in a single update', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
@@ -145,7 +255,7 @@ describe('Live filter recompute & UI interaction regressions', () => {
 
     const folder = document.getElementById(`${id}-filter-folder`) as HTMLInputElement
     const clearBtn = host.querySelector<HTMLButtonElement>('button.ssis-filter-clear')!
-    expect(clearBtn.disabled).toBe(true)
+    expect(clearBtn.getAttribute('aria-disabled')).toBe('true')
 
     // Uncommitted Folder draft enables Clear filters; clicking Clear prevents blur-commit and never sends the draft folder.
     const handle = fixture.live.handles.at(-1) as FakeLiveHandle
@@ -154,7 +264,7 @@ describe('Live filter recompute & UI interaction regressions', () => {
       folder.focus()
       setInputValue(folder, 'Finance')
     })
-    expect(clearBtn.disabled).toBe(false)
+    expect(clearBtn.hasAttribute('aria-disabled')).toBe(false)
     const clearMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     await act(async () => {
       clearBtn.dispatchEvent(clearMouseDown)

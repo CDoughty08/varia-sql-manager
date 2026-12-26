@@ -706,7 +706,7 @@ describe('ResizableSplit CSS invariants', () => {
     expect(decl('.varia-sash[aria-disabled="true"]', 'cursor')).toBe('default')
     expect(decl('.varia-sash::after', 'background', ['@media (forced-colors: active)'])).toBe('CanvasText')
     expect(decl('.varia-sash:not([aria-disabled="true"]):hover::after, .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after', 'background', ['@media (forced-colors: active)'])).toBe('Highlight')
-    expect(decl('.plan-body:has(.plan-sql-view) > .plan-outline', 'border-right', ['@media (forced-colors: active)'])).toBe('1px solid CanvasText')
+    expect(decl('.plan-body:has(.plan-sql-view, .plan-canvas-state[data-no-operators]) > .plan-outline', 'border-right', ['@media (forced-colors: active)'])).toBe('1px solid CanvasText')
   })
 
   it('defines .varia-split-dock and horizontal .varia-sash geometry with disabled cascade and forced-colors compatibility without clobbering Dockview .varia-dock', () => {

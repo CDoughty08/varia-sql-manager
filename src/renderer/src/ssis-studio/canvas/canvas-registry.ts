@@ -240,6 +240,8 @@ export interface SsisDataFlowSlotProps {
   ) => SsisLayoutSidecarDto
   readonly heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
+  /** The package runs, or is about to. */
+  readonly runActive?: boolean
   readonly focusComponentId?: string | null
   readonly focusComponentSeq?: number
   readonly focusOpenEditor?: boolean

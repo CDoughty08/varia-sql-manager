@@ -16,7 +16,7 @@ export async function captureAp5(outDir, profile, { launchMainApp, connectFakeSe
     await page.keyboard.press('F1')
     await page.keyboard.type('Operators and Notifications')
     await quickInputRows(page).filter({ hasText: 'Operators and Notifications' }).first().click()
-    await expect(documentTab(page, 'Operators and Notifications')).toHaveAttribute('aria-selected', 'true')
+    await expect(documentTab(page, 'Operators and Notifications - server-a')).toHaveAttribute('aria-selected', 'true')
     const opsFrame = documentFrame(page, 'Operators and notifications')
     await opsFrame.getByRole('button', { name: 'Severity 017, On Call: not notified', exact: true }).click()
     await expect(opsFrame.getByRole('button', { name: 'Severity 017, On Call: E-mail', exact: true })).toBeVisible()
@@ -76,7 +76,7 @@ export async function captureAp5(outDir, profile, { launchMainApp, connectFakeSe
     // Close modal and revert the single dirty cell so app.close() exits cleanly without a save prompt.
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(dialog).toHaveCount(0)
-    await documentTab(page, 'Operators and Notifications').click()
+    await documentTab(page, 'Operators and Notifications - server-a').click()
     await inspectorTab(opsFrame, 'Alerts Matrix').click()
     await opsFrame.getByRole('button', { name: 'Severity 017, On Call: E-mail', exact: true }).click()
     await opsFrame.getByRole('button', { name: 'Severity 017, On Call: E-mail and Pager', exact: true }).click()

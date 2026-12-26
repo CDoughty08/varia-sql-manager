@@ -187,7 +187,14 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
         }} />
     </div>
     <div className={`quick-input-progress${view.busy ? ' busy' : ''}`} />
-    {/* Always rendered: a live region that enters the accessibility tree with its text is often not announced. */}
+    <div ref={list} id="quick-input-list" className="quick-input-list" role="listbox" aria-label={view.ariaLabel} aria-busy={view.loading || undefined}
+      onScroll={event => setScrollTop(event.currentTarget.scrollTop)}>
+      {windowed ? <div role="presentation" style={{ position: 'relative', height: rows.length * rowHeight }}>{rendered}</div> : rendered}
+    </div>
+    {/* The status region announces this. */}
+    {!rows.length && !view.loading && !view.message && <div className="quick-input-empty" aria-hidden="true">No matching {view.noun}</div>}
+    {/* Below the rows, so none moves under the pointer when it comes or goes. Always rendered: a live region that enters the
+        accessibility tree with its text is often not announced. */}
     <div className={`quick-input-message${view.message?.severity === 'error' ? ' error' : ''}`} aria-live="polite">{view.message && <span key={messageKey(view.message)}>
       {view.message.text}
       {view.message.action && <>
@@ -195,12 +202,6 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
         {view.message.action.suffix}
       </>}
     </span>}</div>
-    <div ref={list} id="quick-input-list" className="quick-input-list" role="listbox" aria-label={view.ariaLabel} aria-busy={view.loading || undefined}
-      onScroll={event => setScrollTop(event.currentTarget.scrollTop)}>
-      {windowed ? <div role="presentation" style={{ position: 'relative', height: rows.length * rowHeight }}>{rendered}</div> : rendered}
-    </div>
-    {/* The status region announces this. */}
-    {!rows.length && !view.loading && !view.message && <div className="quick-input-empty" aria-hidden="true">No matching {view.noun}</div>}
     <div className="quick-input-status" role="status">{status}</div>
   </div>
 }

@@ -6,7 +6,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { GridView, type GridViewOptions } from '../src/renderer/src/grid/GridView'
 import ResultsTabs from '../src/renderer/src/grid/ResultsTabs'
-import ResultsToolbar, { availableWidth } from '../src/renderer/src/results/ResultsToolbar'
+import ResultsToolbar, { availableWidth, lentRoom, summaryKeeps } from '../src/renderer/src/results/ResultsToolbar'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import ColumnProfilePanel from '../src/renderer/src/results/ColumnProfilePanel'
 import * as profileMotionModule from '../src/renderer/src/results/profile-motion'
@@ -23,7 +23,7 @@ import QueryPopoutWindow from '../src/renderer/src/editor-groups/QueryPopoutWind
 import type { EditorAreaController, QueryPopoutRecord } from '../src/renderer/src/editor-groups/EditorArea'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { descriptor, summaryOf } from './fixtures/results'
-import { connectionInfo, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 vi.mock('../src/renderer/src/editor-groups/EditorArea', () => ({
   EditorAreaPane: () => null
@@ -146,7 +146,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     roCallback?.()
     expect(scrollReads).toBeLessThanOrEqual(2)
     expect(foldWrites).toBeLessThanOrEqual(2)
-    expect(toolbar.dataset.fold).toBe('layout tight view sort space show')
+    expect(toolbar.dataset.fold).toBe('export layout tight view sort space show')
 
     // Subsequent container resizes reuse cached fold thresholds (0 scrollWidth reads), and widening head where flex:1
     // .output-status absorbs the new space while toolbar.clientWidth stays pinned at 220px still unfolds cleanly to fold 0.
@@ -170,10 +170,35 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     const fakePopoutView = { getComputedStyle: () => ({ display: 'block', flexGrow: '1', minWidth: '96px' }) } as unknown as Window
     expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'flex')).toBe(220 + (500 - 96))
     expect(availableWidth(foreignHead, foreignToolbar, fakePopoutView, 'grid')).toBe(220)
+    // The run summary asks for its room even when, with every group folded, it has less: a group unfolds only when both fit.
+    // Its room is the unseen outcome and rows before and after it.
+    const roomView = { getComputedStyle: (_: Element, part?: string) => part ? { width: part === '::before' ? '100px' : '50px' } : { display: 'block', flexGrow: '1', minWidth: '12px', flexBasis: 'max-content' } } as unknown as Window
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (500 - 150))
+    ;(foreignStatus as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => ({ width: 40 } as DOMRect)
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 - 150))
+    // Output progress and a notice take their width from the summary: the tools' room is the same with them as without.
+    const passing = (className: string, width: number, attribute?: string) => {
+      const element = foreignDoc.createElement('div')
+      element.className = className
+      if (attribute) element.setAttribute(attribute, '')
+      element.getBoundingClientRect = () => ({ width } as DOMRect)
+      return element
+    }
+    foreignHead.append(passing('job-notice', 90))
+    foreignHead.appendChild(passing('output-tools', 78)).append(passing('icon-button', 26, 'data-output-progress'))
+    expect(availableWidth(foreignHead, foreignToolbar, roomView, 'flex')).toBe(220 + (40 + 90 + 26 - 150))
+
+    // The summary lends a tool's label the room of its rows, never its outcome's nor what would leave its icon alone, and nothing where it has a row of its own.
+    expect(lentRoom(foreignHead, roomView, 'flex')).toBe(0)
+    foreignHead.append(passing('run-status', 0))
+    expect(lentRoom(foreignHead, roomView, 'flex')).toBe(50)
+    const shortView = { getComputedStyle: (_: Element, part?: string) => ({ width: part === '::before' ? '60px' : '50px' }) } as unknown as Window
+    expect(lentRoom(foreignHead, shortView, 'flex')).toBe(110 - summaryKeeps)
+    expect(lentRoom(foreignHead, roomView, 'grid')).toBe(0)
 
     // Toggling aria-pressed does not tear down ResizeObserver or trigger layout reads.
     const createsBefore = roCreates, observesBefore = roObserves
-    const profileBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')!
+    const profileBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Column Profile"]')!
     for (let i = 0; i < 6; i++) {
       profileBtn.setAttribute('aria-pressed', i % 2 === 0 ? 'true' : 'false')
       await new Promise(r => setTimeout(r, 0))
@@ -181,6 +206,35 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(roCreates - createsBefore).toBe(0)
     expect(roObserves - observesBefore).toBe(0)
     expect(scrollReads).toBe(0)
+
+    // A longer run summary asks for more room without resizing anything: the toolbar folds again by itself.
+    expect(toolbar.dataset.fold).toBe('')
+    headW = 400; statusW = 96
+    status.setAttribute('data-room', 'Completed with errors on 3 of 12 servers')
+    await vi.waitFor(() => expect(toolbar.dataset.fold).toBe('export layout tight view sort space show'))
+    expect(scrollReads).toBe(0)
+
+    // A label in a tool is no reason to fold while the summary can lend its room: 48 px more tools, 50 to lend.
+    status.classList.add('run-status')
+    const computed = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, part) => part ? { width: part === '::before' ? '100px' : '50px' } as CSSStyleDeclaration
+      : element === status ? { display: 'block', flexGrow: '1', minWidth: '12px', flexBasis: 'max-content' } as CSSStyleDeclaration : computed(element))
+    const space = toolbar.querySelector<HTMLElement>('.results-space')!
+    let label = 48
+    Object.defineProperty(toolbar, 'scrollWidth', { configurable: true, get: () => { scrollReads++; return 600 + (space.dataset.active ? label : 0) } })
+    toolbarW = 600; statusW = 150; headW = 900
+    space.dataset.active = 'true'
+    space.getBoundingClientRect = () => ({ width: 28 + label } as DOMRect)
+    const text = space.appendChild(document.createElement('span'))
+    text.getBoundingClientRect = () => ({ width: label } as DOMRect)
+    // Measured again, with the label, before it is judged.
+    scrollReads = 0
+    await vi.waitFor(() => expect(scrollReads).toBeGreaterThan(0))
+    expect(toolbar.dataset.fold).toBe('')
+    // Past that it folds as any other width does.
+    label = 54
+    space.dataset.active = 'yes'
+    await vi.waitFor(() => expect(toolbar.dataset.fold).toContain('export'))
   })
 
   it('H24 ResultsTabs: rAF-throttles scroll measurement and batches geometry reads before data-clip-* writes', async () => {
@@ -627,7 +681,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(dialog()).toBe('Pivot')
     await command('output.toggleCellPreview')
     expect(dialog()).toBe('Cell Preview')
-    await command('output.toggleColumnProfile')
+    // On, but folded away: the toggle opens it rather than turning it off unseen.
     await command('output.toggleColumnProfile')
     expect(dialog()).toBe('Column Profile')
     setWidth(600)
@@ -645,6 +699,104 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     setWidth(1200)
     setWidth(400)
     expect(dialog()).toBeUndefined()
+  })
+
+  it('presses a folded panel\'s tool only while the panel is open, and opens and closes it with one click each', async () => {
+    const { host, command, f, tab } = outputFixture(400)
+    await command('output.toggleCellPreview')
+    await command('output.toggleColumnProfile')
+    await command('output.pivot')
+    const names = { 'Column Profile': 'Column Profile', 'Cell Preview Panel': 'Cell Preview', 'Pivot Results': 'Pivot' }
+    const tool = (name: string) => host.querySelector<HTMLButtonElement>(`[aria-label="Results tools"] button[aria-label="${name}"]`)!
+    const pressed = () => Object.keys(names).filter(name => tool(name).getAttribute('aria-pressed') === 'true')
+    const checked = () => ['output.toggleColumnProfile', 'output.toggleCellPreview'].filter(id => f.commands.isToggled(id as 'output.toggleColumnProfile', { tabId: tab.id }))
+    const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
+    // Drawn between the press and the click, as in the app.
+    const press = async (target: HTMLElement) => {
+      await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
+      await act(async () => { target.click() })
+    }
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect([dialog(), pressed(), checked()]).toEqual([undefined, [], []])
+    expect(f.context.getState()).toMatchObject({ resultsColumnProfile: false, resultsCellPreview: false })
+    for (const [name, panel] of Object.entries(names)) {
+      await press(tool(name))
+      expect([dialog(), pressed()], name).toEqual([panel, [name]])
+    }
+    // The press alone does not dismiss the panel its own button shows, or the click would only open it again.
+    await press(tool('Cell Preview Panel'))
+    expect(pressed()).toEqual(['Cell Preview Panel'])
+    await press(tool('Cell Preview Panel'))
+    expect([dialog(), f.output.get(tab.id).grid?.cellPreview]).toEqual([undefined, false])
+    await press(tool('Pivot Results'))
+    await press(tool('Pivot Results'))
+    // The one panel left fits beside the grid, where it shows without a press.
+    expect([dialog(), pressed(), checked()]).toEqual([undefined, ['Column Profile'], ['output.toggleColumnProfile']])
+    await press(tool('Column Profile'))
+    expect(f.output.get(tab.id).grid?.columnProfile).toBe(false)
+  })
+
+  it.each([['More results tools', 'menu-layer'], ['the palette', 'quick-input']])('turns an open folded panel off from %s, which shows it checked', async (route, surface) => {
+    const { host, command, f, tab } = outputFixture(400)
+    await command('output.toggleCellPreview')
+    await command('output.toggleColumnProfile')
+    const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
+    const more = host.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const layer = document.body.appendChild(document.createElement('div')), item = layer.appendChild(document.createElement('button'))
+    layer.className = surface
+    cleanups.push(() => layer.remove())
+    const rail = { 'Column Profile': 'output.toggleColumnProfile', 'Cell Preview': 'output.toggleCellPreview' } as const
+    for (const [name, id] of Object.entries(rail)) {
+      if (dialog() !== name) await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="Show ${name}"]`)?.click() })
+      if (route === 'More results tools') await act(async () => { more.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })); more.focus() })
+      await act(async () => { item.focus() })
+      expect([name, f.commands.isToggled(id, { tabId: tab.id })]).toEqual([name, true])
+      await command(id)
+      expect([name, f.commands.isToggled(id, { tabId: tab.id })]).toEqual([name, false])
+      // With one panel off, the other fits beside this grid.
+      if (name === 'Column Profile') await command(id)
+    }
+    expect(f.output.get(tab.id).grid).toMatchObject({ cellPreview: false })
+  })
+
+  it('gives the grid the focus when the side panel that has it closes, and leaves a focus chosen since', async () => {
+    const { host, command, f, tab } = outputFixture(1600)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100)
+    HTMLElement.prototype.checkVisibility ??= () => true
+    const close = async (name: string, meanwhile?: () => void) => {
+      const button = host.querySelector<HTMLButtonElement>(`button[aria-label="Close ${name}"]`)!
+      await act(async () => { button.focus(); button.click(); meanwhile?.() })
+      expect(host.querySelector(`button[aria-label="Close ${name}"]`)).toBeNull()
+    }
+    for (const [name, open] of [['Column Profile', 'output.toggleColumnProfile'], ['Pivot', 'output.pivot']] as const) {
+      await command(open)
+      await close(name)
+      expect(document.activeElement?.hasAttribute('data-result-grid'), name).toBe(true)
+    }
+    await command('output.pivot')
+    const messages = host.querySelector<HTMLElement>('[data-output-tab="messages"]')!
+    await close('Pivot', () => messages.focus())
+    expect(document.activeElement).toBe(messages)
+    // Stacked grids get it a frame later, when they have been scrolled to: an editor focused before then keeps it.
+    act(() => { f.output.setGridSetting(tab.id, 'layout', 'stacked') })
+    const frames: FrameRequestCallback[] = []
+    const request = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
+    const run = () => act(async () => { for (let i = 0; i < 30 && frames.length; i++) for (const callback of frames.splice(0)) callback(0) })
+    try {
+      await command('output.pivot')
+      await close('Pivot')
+      const editor = document.body.appendChild(document.createElement('textarea'))
+      cleanups.push(() => editor.remove())
+      editor.focus()
+      await run()
+      expect(document.activeElement).toBe(editor)
+      await command('output.pivot')
+      await close('Pivot')
+      await run()
+      // Without a layout the stack draws no grid, so the view's tab stands in for it.
+      expect(document.activeElement).toBe(host.querySelector('[data-output-tab="results"]'))
+    } finally { request.mockRestore() }
   })
 
   it('OutputPane applies quick toggles locally and lets a later Pivot take the folded panel', async () => {
@@ -699,6 +851,40 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(host.querySelector('.output-status')?.textContent).toContain('00:00:05')
   })
 
+  /** The query popout `pop-1` of the fixture's editor groups. */
+  async function mountPopout(f: ReturnType<typeof workbenchFixture>, title: QueryPopoutRecord['title'] = () => {}): Promise<HTMLElement> {
+    const status = new EditorStatusService()
+    const record: QueryPopoutRecord = {
+      id: 'pop-1',
+      name: 'pop-1',
+      window,
+      root: document.body,
+      status,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      title,
+      dispose: () => {}
+    }
+    const controller = {
+      activateWindow: vi.fn(),
+      moveWindowToMain: vi.fn(),
+      clearExternalDragGuides: vi.fn()
+    } as unknown as EditorAreaController
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    const emptyTheme = { active: { colors: {} } }
+    const wbPop = { ...f, theme: { getSnapshot: () => emptyTheme, subscribe: () => () => {}, accent: () => undefined } }
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wbPop as unknown as Workbench,
+        children: createElement(QueryPopoutWindow, { record, controller })
+      }))
+    })
+    return host
+  }
+
   it('M35 QueryPopoutWindow: ignores unrelated document, query, and connection changes outside this popout\'s active tab', async () => {
     const f = workbenchFixture()
     cleanups.push(f.dispose)
@@ -714,38 +900,10 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
       ]
     })
 
-    const status = new EditorStatusService()
-    const titleSpy = vi.fn()
-    const record: QueryPopoutRecord = {
-      id: 'pop-1',
-      name: 'pop-1',
-      window,
-      root: document.body,
-      status,
-      bounds: { x: 0, y: 0, width: 800, height: 600 },
-      title: titleSpy,
-      dispose: () => {}
-    }
-    const controller = {
-      activateWindow: vi.fn(),
-      moveWindowToMain: vi.fn(),
-      clearExternalDragGuides: vi.fn()
-    } as unknown as EditorAreaController
-
     const appearanceSpy = vi.spyOn(statusBarAppearanceModule, 'statusBarAppearance')
-    const host = document.createElement('div')
-    document.body.append(host)
-    const root = createRoot(host)
-    cleanups.push(() => act(() => root.unmount()))
-    const emptyTheme = { active: { colors: {} } }
-    const wbPop = { ...f, theme: { getSnapshot: () => emptyTheme, subscribe: () => () => {}, accent: () => undefined } }
-    await act(async () => {
-      root.render(createElement(WorkbenchProvider, {
-        workbench: wbPop as unknown as Workbench,
-        children: createElement(QueryPopoutWindow, { record, controller })
-      }))
-    })
-    expect(host.querySelector('.query-popout-title')?.textContent).toBe('Popout.sql')
+    const titleSpy = vi.fn()
+    await mountPopout(f, titleSpy)
+    expect(titleSpy).toHaveBeenLastCalledWith('Popout.sql — Varia SQL Manager')
     appearanceSpy.mockClear()
 
     // Unrelated updates on mainTab / c3 must NOT re-render QueryPopoutWindow.
@@ -756,12 +914,35 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     // Updating the popout's own tab DOES update the popout title reactively.
     await act(async () => { f.documents.rename(popoutTab.id, 'PopoutRenamed.sql') })
     expect(appearanceSpy).toHaveBeenCalledTimes(1)
-    expect(host.querySelector('.query-popout-title')?.textContent).toBe('PopoutRenamed.sql')
+    expect(titleSpy).toHaveBeenLastCalledWith('PopoutRenamed.sql — Varia SQL Manager')
 
     // Updating a status-bar field (e.g., database via rehome) on the popout's active single connection DOES propagate.
     appearanceSpy.mockClear()
     await act(async () => { f.connections.rehome(new Set(['c2']), 'master', 'SalesDb') })
     expect(appearanceSpy).toHaveBeenCalledTimes(1)
     expect((appearanceSpy.mock.calls[0][1] as { database?: string } | undefined)?.database).toBe('SalesDb')
+  })
+
+  it("gives a query popout's status bar the backend's severity, and its bell's focus to the query", async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.api.push(readyBackend(1))
+    const tab = f.documents.create('Popout.sql', 'SELECT 1', 'master')
+    f.editorGroups.update({ activeGroup: 'g-pop', groups: [{ id: 'g-pop', windowId: 'pop-1', activeInWindow: true, documents: [tab.id], active: tab.id }] })
+    const host = await mountPopout(f), state = () => host.querySelector('.query-popout-footer')?.getAttribute('data-state')
+    expect(state()).toBe('disconnected')
+    await act(async () => { f.api.push({ status: 'unresponsive', generation: 1, silentMs: 15_000 }) })
+    expect(state()).toBe('warning')
+    await act(async () => { f.api.push({ status: 'failed', reason: 'crashLoop', message: 'Stopped.', details: '' }) })
+    expect(state()).toBe('error')
+    await act(async () => { f.api.push(readyBackend(2)) })
+    expect(state()).toBe('disconnected')
+
+    const focusActive = vi.spyOn(f.documents, 'focusActive').mockImplementation(() => {})
+    let toast = 0
+    act(() => { toast = f.notifications.notify({ severity: 'info', message: 'Info.' })! })
+    act(() => { host.querySelector<HTMLButtonElement>('.notification-bell')!.focus() })
+    await act(async () => { f.notifications.dismiss(toast) })
+    expect(focusActive).toHaveBeenCalledOnce()
   })
 })

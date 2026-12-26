@@ -31,6 +31,7 @@ export function deadlocksContribution({
   const openFor = (connectionId: string) => {
     try {
       deadlocks.open(connectionId)
+      documents.focusActive()
     } catch (error) {
       commands.reportError(error instanceof Error ? error.message : 'The Deadlock Graph Viewer could not open.')
     }
@@ -39,9 +40,12 @@ export function deadlocksContribution({
   const registrations = [
     commands.register('deadlocks.recent', {
       when: args => {
+        // A named connection (Activity Monitor's tile) says itself why it cannot be read.
+        if (args?.connectionId) return true
         const node = explorerNodeOf(args)
-        return !node || (node.kind === 'server' && !node.lost && connections.isLiveSqlServer(node.connectionId))
+        return node ? node.kind === 'server' && !node.lost && connections.isLiveSqlServer(node.connectionId) : connections.liveSqlServer().length > 0
       },
+      unavailable: () => connections.liveSqlServer().length ? undefined : 'Connect to a SQL Server first.',
       run: args => {
         if (args?.connectionId) {
           const explicit = live(args.connectionId)
@@ -59,10 +63,6 @@ export function deadlocksContribution({
         if (connectionId) return openFor(connectionId)
         const choices = connections.liveSqlServer()
         if (choices.length === 1) return openFor(choices[0].id)
-        if (!choices.length) {
-          commands.reportError('Connect to a SQL Server first to view recent deadlocks from system_health.')
-          return
-        }
         quickInput.show({
           ariaLabel: 'View Recent Deadlocks',
           placeholder: 'Select a SQL Server to inspect recent deadlocks',

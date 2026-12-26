@@ -8,6 +8,7 @@ import {
 import type { ActionDescribeResult, ActionExecuteResult } from '../../../shared/actions/schema.ts'
 import type { ObjectRef } from '../../../shared/explorer/refs.ts'
 import { AgentObjectDocumentService, type AgentObjectDocumentServiceOptions, type AgentObjectDocumentState, type AgentObjectDocumentText, type AgentObjectSave } from './AgentObjectDocumentService'
+import { worstProblem, type ProblemSeverity } from '../kit/document-frame'
 
 export type ProxyDocumentState = AgentObjectDocumentState<AgentProxyDocumentModel, AgentProxyDraft>
 export type ProxySection = 'proxy' | 'subsystems' | 'principals' | 'references'
@@ -18,7 +19,7 @@ export const proxySections: readonly { readonly id: ProxySection; readonly title
 export const proxyFieldSection: { readonly [F in AgentProxyField]: ProxySection } = {
   name: 'proxy', enabled: 'proxy', description: 'proxy', credential: 'proxy', subsystems: 'subsystems', principals: 'principals'
 }
-export const proxyFieldLabels: { readonly [F in AgentProxyField]: string } = {
+const proxyFieldLabels: { readonly [F in AgentProxyField]: string } = {
   name: 'Name', enabled: 'Enabled', description: 'Description', credential: 'Credential', subsystems: 'Subsystems', principals: 'Principals'
 }
 
@@ -68,15 +69,18 @@ export class ProxyDocumentService extends AgentObjectDocumentService<AgentProxyD
   }
   /** Whether the draft holds a principal already (the picker's "may use it already"). */
   hasPrincipal(id: string, name: string): boolean { return !!this.get(id)?.draft?.principals.some(item => item.name.toLowerCase() === name.trim().toLowerCase()) }
-  /** The sections whose fields have an error (the save's own refusal included). */
-  problemSections(id: string): ReadonlySet<ProxySection> {
+  /** The sections whose fields have a problem, and the worst of each (the save's own refusal is an error). */
+  problemSections(id: string): ReadonlyMap<ProxySection, ProblemSeverity> {
     const state = this.get(id)
-    const fields = this.problems(id).filter(problem => problem.severity === 'error').map(problem => problem.field)
-    if (state?.error?.field && state.error.field in proxyFieldSection) fields.push(state.error.field as AgentProxyField)
-    return new Set(fields.map(field => proxyFieldSection[field]))
+    const sections = new Map<ProxySection, ProblemSeverity>()
+    const add = (field: AgentProxyField, severity: ProblemSeverity) => { const section = proxyFieldSection[field]; sections.set(section, worstProblem(sections.get(section), severity)!) }
+    for (const problem of this.markedProblems(id)) add(problem.field, problem.severity)
+    if (state?.error?.field && state.error.field in proxyFieldSection) add(state.error.field as AgentProxyField, 'error')
+    return sections
   }
 
   protected tabName(target: ObjectRef): string { return agentProxyTabName(target.kind === 'agentProxy' ? target.name : undefined) }
+  protected fieldLabel(field: string): string | undefined { return proxyFieldLabels[field as AgentProxyField] }
   protected existing(target: ObjectRef): boolean { return target.kind === 'agentProxy' }
   protected modelOf(result: ActionDescribeResult): AgentProxyDocumentModel | undefined { return result.agentProxyDocument }
   protected hasObject(model: AgentProxyDocumentModel): boolean { return !!model.proxy }

@@ -2,11 +2,18 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { agentLimits } from '../src/shared/agent/catalog'
 import { agentJobsProbe } from '../src/shared/agent/jobs'
-import { buildSuspendSnapshot } from '../src/shared/agent/suspend-snapshot'
+import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import type { ActionDescribeResult } from '../src/shared/actions/schema'
+import { createSeveralText } from '../src/shared/agent/create-several'
+import { buildSuspendSnapshot, snapshotTimeText } from '../src/shared/agent/suspend-snapshot'
 import { liveProbes } from '../src/shared/live/catalog'
 import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
-import { SuspendJobsDialog, SuspendSnapshotChip } from '../src/renderer/src/agent/SuspendSnapshotChip'
+import JobDocument from '../src/renderer/src/agent/JobDocument'
+import { jobDocumentText } from '../src/renderer/src/agent/JobDocumentService'
+import WatchingStatus from '../src/renderer/src/kit/WatchingStatus'
+import { FleetSuspendSnapshotsChip, SuspendJobsDialog, SuspendSnapshotChip } from '../src/renderer/src/agent/SuspendSnapshotChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { StartJobPage } from '../src/renderer/src/dialogs/pages/AgentPages'
@@ -105,10 +112,131 @@ describe('Agent current run navigation', () => {
     await act(async () => { fleetJobActivity.setSelection([second]) })
     const button = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'View run')!
     expect(button.disabled).toBe(false)
+    const focus = vi.spyOn(documents, 'focusActive')
     await act(async () => { button.click() })
+    expect(focus).toHaveBeenCalledOnce()
     expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'second' })
     expect(jobActivity.get(documents.active!.id)).toMatchObject({ connectionId: 'second', expanded: { id: jobId, name, current: true } })
     expect(api.executeObjectAction).not.toHaveBeenCalled()
+  })
+
+  it('gives the focus to the job a Fleet row opens, and to its own header once its last server is gone', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, connections, documents, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    connections.add({ ...connectionInfo('srv'), engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open(), handle = live.handles[0]!
+    handle.set({ status: 'live' })
+    handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([[name, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', jobId, '2025-01-01', '']]) as never)
+    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(1))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    const grid = host.querySelector<HTMLElement>('[role="grid"]')!, press = (key: string) => act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); await settled() })
+    await act(async () => { documents.focusActive() })
+    expect(document.activeElement).toBe(grid)
+    const focused: (string | undefined)[] = [], focus = vi.spyOn(documents, 'focusActive').mockImplementation(() => { focused.push(documents.active?.kind) })
+    await press('ArrowDown')
+    await press('Enter')
+    expect(focused).toEqual(['agentJob'])
+    focus.mockRestore()
+    await act(async () => { documents.activate(documentId); connections.disconnected('srv'); await settled() })
+    expect(host.querySelector('[role="grid"]')).toBeNull()
+    expect(document.activeElement?.closest('.document-actions')).not.toBeNull()
+    expect(host.contains(document.activeElement)).toBe(true)
+  })
+
+  it("greys View History in the Fleet monitor's More actions with the command's own reason, so a click never does nothing", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, commands, connections, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    connections.add({ ...connectionInfo('srv'), engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open(), handle = live.handles[0]!, count = agentLimits.startJobs + 1
+    handle.set({ status: 'live' })
+    handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable(Array.from({ length: count }, (_, at) => [`Job ${at}`, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', `00000000-0000-4000-8000-${String(at + 1).padStart(12, '0')}`, '2025-01-01', ''])) as never)
+    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(count))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    const pick = (jobs: number) => act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows.slice(0, jobs)) })
+    await pick(1)
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
+    const item = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More actions"] [role="menuitem"]')].find(entry => entry.textContent === 'View History')!
+    for (const picked of [1, agentLimits.historyJobs, agentLimits.historyJobs + 1, count]) {
+      await pick(picked)
+      const offered = commands.isEnabled('agent.viewHistory', { tabId: documentId })
+      expect(offered, `${picked} jobs`).toBe(picked <= agentLimits.historyJobs)
+      expect([item().disabled, item().title], `${picked} jobs`).toEqual([!offered, offered ? 'Open the Log File Viewer with the selected jobs checked' : commands.unavailableReason('agent.viewHistory', { tabId: documentId })])
+    }
+    expect(item().title).toBe('Select at most 64 jobs to view their history.')
+  })
+
+  it("offers Job Activity Monitor's forms in the Fleet monitor's More actions, greyed with their commands' own reasons", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, commands, connections, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    for (const server of ['one', 'two']) connections.add({ ...connectionInfo(server), server, displayName: server, engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open()
+    live.handles.forEach((handle, at) => {
+      handle.set({ status: 'live' })
+      handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([[`Job ${at}`, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', `00000000-0000-4000-8000-00000000000${at}`, '2025-01-01', '']]) as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    })
+    await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(2))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More actions"] [role="menuitem"]')]
+    const forms = () => items().filter(item => /^(Change|Attach)/.test(item.textContent)).map(item => [item.textContent, item.disabled, item.title])
+    await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows) })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
+    expect(items().map(item => item.textContent)).toEqual(['Change Owner…', 'Attach Schedule…', 'Change Category…', 'Open Job', 'View History', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
+    const why = 'Select jobs from one server to change them.'
+    expect(forms()).toEqual([['Change Owner…', true, why], ['Attach Schedule…', true, why], ['Change Category…', true, why]])
+    await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows.slice(1)) })
+    expect(forms()).toEqual([['Change Owner…', false, 'Change Job Owner'], ['Attach Schedule…', false, 'Attach Schedule'], ['Change Category…', false, 'Change Job Category']])
+    const execute = vi.spyOn(commands, 'execute').mockResolvedValue(true)
+    await act(async () => { items().find(item => item.textContent === 'Change Category…')!.click() })
+    expect(execute.mock.calls).toEqual([['agent.changeJobCategory', { tabId: documentId }, 'toolbar']])
+  })
+
+  it('keeps exactly the picked Fleet job when the list is built again over rows that changed while its tab was hidden', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, connections, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    connections.add({ ...connectionInfo('srv'), engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open(), handle = live.handles[0]!
+    handle.set({ status: 'live' })
+    let seq = 0
+    const show = async (...jobs: string[]) => {
+      handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable(jobs.map(job => [job, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', `${job.charCodeAt(0)}111111-1111-1111-1111-111111111111`, '2025-01-01', ''])) as never)
+      handle.deliver({ type: 'live.tick', seq: ++seq, sampledAt: seq, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+      await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows.map(row => row.name)).toEqual(jobs))
+    }
+    const element = createElement(FleetJobActivity, { documentId }), workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    const picked = () => fleetJobActivity.getSnapshot().selectedRows.map(row => row.name)
+    /** Shows the tab, does `inside`, and hides it: the grid is built and thrown away. */
+    const shown = async (inside: (host: HTMLElement) => Promise<void>) => {
+      const host = document.createElement('div')
+      document.body.append(host)
+      const root = createRoot(host)
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: element })); await settled() })
+      await inside(host)
+      await act(async () => { root.unmount() })
+      host.remove()
+    }
+    await show('Backup', 'Nightly', 'Purge')
+    await shown(async host => {
+      expect(picked()).toEqual([])
+      const grid = host.querySelector<HTMLElement>('[role="grid"]')!
+      for (let press = 0; press < 2; press++) await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+      expect(picked()).toEqual(['Nightly'])
+    })
+    // Another job takes the picked one's place.
+    await show('Archive', 'Backup', 'Nightly', 'Purge')
+    await shown(async () => { expect(picked()).toEqual(['Nightly']) })
+    await show('Archive', 'Backup', 'Purge')
+    await shown(async () => { expect(picked()).toEqual([]) })
   })
 
   it('closes the running-job chooser and opens its current run without requesting a start', async () => {
@@ -136,7 +264,171 @@ describe('Agent current run navigation', () => {
   })
 })
 
+const sourceJob: AgentJobDocumentModel = {
+  job: { jobId: '11111111-1111-1111-1111-111111111111', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+    netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1 },
+  login: 'sa', sysadmin: true, platform: 'windows', categories: [uncategorizedCategory], operators: [], alerts: [], alertsEditable: false, mail: { checked: false, sysadmin: true }, schedules: [], proxies: [], databases: ['master'],
+  steps: [{ id: 1, name: 'Load', subsystem: 'TSQL', command: 'SELECT 1;', databaseName: 'master', onSuccessAction: 1, onFailAction: 2 }]
+}
+
+describe('A job whose save could not be read back', () => {
+  async function saved(open: (service: ReturnType<typeof workbenchFixture>['jobDocuments']) => string, edit: (service: ReturnType<typeof workbenchFixture>['jobDocuments'], id: string) => void) {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, documents, jobDocuments, notifications } = fixture
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const named = { ...sourceJob, job: { ...sourceJob.job!, name: 'Purge old rows', version: 8 } }
+    api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog !== 'agentJob' ? { elapsedMs: 1 }
+      : { elapsedMs: 1, agentJobDocument: params.target.kind === 'agent' ? { ...sourceJob, job: undefined, steps: [], alerts: undefined, jobs: [], jobIds: [] } : params.target.name === 'Nightly' ? sourceJob : named }) as ActionDescribeResult }))
+    api.executeObjectAction.mockImplementation(async () => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }))
+    const id = open(jobDocuments)
+    await settled()
+    edit(jobDocuments, id)
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(JobDocument, { documentId: id }))
+    const answer = api.describeObject.getMockImplementation()!
+    api.describeObject.mockImplementation(async () => ({ ok: false, code: 'SQL_ERROR', error: 'The read timed out.' }) as never)
+    await act(async () => { expect(await jobDocuments.save(id)).toBe(true); await settled() })
+    const toast = () => notifications.getSnapshot().visible.at(-1)!
+    expect(toast()).toMatchObject({ severity: 'error', message: `Purge old rows: ${jobDocumentText.savedUnread} The read timed out.` })
+    expect(toast().actions?.map(action => action.label)).toEqual(['Reload'])
+    const reload = toast().actions![0]!
+    await act(async () => { notifications.dismiss(toast().id) })
+    return { api, documents, jobDocuments, id, host, reload, answer: () => api.describeObject.mockImplementation(answer), pill: () => host.querySelector('.document-heading > .status-pill')?.textContent,
+      saveButton: () => host.querySelector<HTMLButtonElement>('.document-actions .document-verb.primary')! }
+  }
+  it('keeps the sign once the notification is gone, and offers no second Create for a job it created', async () => {
+    const opened = await saved(service => service.newJob('c1'), (service, id) => { service.startBlank(id); service.updateDraft(id, { name: 'Purge old rows' }) })
+    const { api, documents, jobDocuments, id, host, pill, saveButton } = opened
+    expect(pill()).toBe('Reload to edit')
+    expect(host.textContent).not.toContain('Not saved yet')
+    expect(host.textContent).toContain('Not read yet')
+    // Nothing of it is a change that waits for a save.
+    expect(host.querySelector('.inspector-tab-dot')).toBeNull()
+    expect(saveButton()).toMatchObject({ textContent: 'Save', disabled: true })
+    expect(host.querySelector('.document-title')?.textContent).toBe('Purge old rows')
+    // What was saved is not sent again, and an edit would count against the read from before it.
+    jobDocuments.updateDraft(id, { description: 'Later' })
+    expect(jobDocuments.get(id)?.draft?.description).toBe('')
+    expect(await jobDocuments.save(id)).toBe(true)
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(1)
+    expect(documents.get(id)?.dirty).toBe(false)
+    // Another read that fails leaves the sign; the first that lands takes it away.
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    expect(pill()).toBe('Reload to edit')
+    opened.answer()
+    await act(async () => { opened.reload.run(); await settled() })
+    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', model: { job: { version: 8 } } })
+    expect(pill()).toContain('Idle')
+    expect(jobDocuments.canEdit(id)).toBe(true)
+  })
+  it('asks in a dialog before Reload drops unsaved changes, with the focus on Keep Editing', async () => {
+    const fixture = workbenchFixture(), { jobDocuments, api } = fixture
+    cleanups.push(() => fixture.dispose())
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    api.describeObject.mockImplementation(async () => ({ ok: true, value: { elapsedMs: 1, agentJobDocument: sourceJob } }))
+    const id = jobDocuments.openJob('c1', 'Nightly')
+    await settled()
+    jobDocuments.updateDraft(id, { description: 'Mine' })
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(JobDocument, { documentId: id }))
+    const reads = api.describeObject.mock.calls.length
+    const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+    const button = (name: string) => Array.from(dialog()!.querySelectorAll('button')).find(item => item.textContent === name)!
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    expect(dialog()?.textContent).toContain('Discard your changes and read the job again?')
+    expect(document.activeElement).toBe(button('Keep Editing'))
+    await act(async () => { button('Keep Editing').click(); await settled() })
+    expect(dialog()).toBeNull()
+    expect(api.describeObject.mock.calls.length).toBe(reads)
+    expect(jobDocuments.get(id)?.draft?.description).toBe('Mine')
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    expect(button('Discard and Reload').disabled).toBe(false)
+    await act(async () => { button('Discard and Reload').click(); await settled() })
+    expect(dialog()).toBeNull()
+    expect(api.describeObject.mock.calls.length).toBe(reads + 1)
+    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0 })
+    expect(host.isConnected).toBe(true)
+    // Nothing to read from: the edits are not thrown away for a read that cannot come.
+    jobDocuments.updateDraft(id, { description: 'Mine again' })
+    await act(async () => { jobDocuments.reload(id); await settled() })
+    await act(async () => { fixture.connections.remove('c1'); await settled() })
+    expect(button('Discard and Reload').disabled).toBe(true)
+    expect(button('Keep Editing').disabled).toBe(false)
+  })
+  it('names a job it renamed as it is called now', async () => {
+    const { host, pill, saveButton } = await saved(service => service.openJob('c1', 'Nightly'), (service, id) => service.updateDraft(id, { name: 'Purge old rows' }))
+    expect(pill()).toBe('Reload to edit')
+    expect(host.querySelector('.document-title')?.textContent).toBe('Purge old rows')
+    expect(saveButton()).toMatchObject({ textContent: 'Save', disabled: true })
+  })
+})
+
+describe('Create several without its server', () => {
+  it('says so in the header, above rows that stay where they are', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, connections, jobDocuments } = fixture
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog !== 'agentJob' ? { elapsedMs: 1 }
+      : { elapsedMs: 1, agentJobDocument: params.target.kind === 'agent' ? { ...sourceJob, job: undefined, steps: [], alerts: undefined, schedules: [], jobs: ['Nightly'], jobIds: [sourceJob.job!.jobId] } : sourceJob }) as ActionDescribeResult }))
+    const id = jobDocuments.createLike('c1', 'Nightly')
+    await settled()
+    jobDocuments.createSeveral(id)
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(JobDocument, { documentId: id }))
+    const header = host.querySelector<HTMLElement>('.document-header')!
+    const above = () => host.querySelector('.document-banner')!.outerHTML, connected = above()
+    expect(connected).toContain('Each row is a new job like Nightly')
+    expect(header.textContent).not.toContain('Disconnected')
+    await act(async () => { connections.remove('c1'); await settled() })
+    expect(above()).toBe(connected)
+    expect(header.querySelector('[role="status"]')?.textContent).toBe(createSeveralText.disconnected)
+    const chip = [...header.querySelectorAll('button')].find(button => button.textContent === 'Disconnected')!
+    await act(async () => { chip.click() })
+    expect(document.querySelector('[aria-label="Server disconnected"]')?.textContent).toContain(createSeveralText.disconnected)
+  })
+
+  it('compares a copy with its source only while the comparison is open, and follows the edits there', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, jobDocuments } = fixture
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog !== 'agentJob' ? { elapsedMs: 1 }
+      : { elapsedMs: 1, agentJobDocument: params.target.kind === 'agent' ? { ...sourceJob, job: undefined, steps: [], alerts: undefined, schedules: [], jobs: ['Nightly'], jobIds: [sourceJob.job!.jobId] } : sourceJob }) as ActionDescribeResult }))
+    const id = jobDocuments.createLike('c1', 'Nightly')
+    await settled()
+    const compared = vi.spyOn(jobDocuments, 'compareRows')
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(JobDocument, { documentId: id }))
+    const compare = [...host.querySelectorAll('button')].find(button => button.textContent === 'Compare with source')!
+    await act(async () => { jobDocuments.updateDraft(id, { description: 'Edited' }) })
+    expect(compared).not.toHaveBeenCalled()
+    await act(async () => { compare.click() })
+    const table = () => document.querySelector('[role="dialog"][aria-label="Compare with source"] table')?.textContent
+    expect(table()).toContain('Edited')
+    await act(async () => { jobDocuments.updateDraft(id, { description: 'Edited again' }) })
+    expect(table()).toContain('Edited again')
+  })
+})
+
 describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJobActivity)', () => {
+  it('says the selected servers are not connected and still offers every server', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    const documentId = fixture.fleetJobActivity.open({ connectionIds: ['gone'] })
+    fixture.connections.add({ ...connectionInfo('other'), engineEdition: 3 }, connectionOptions)
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    expect(host.querySelector('.empty-state-title')?.textContent).toBe('The selected servers are not connected')
+    // Another Agent server is connected, so the header must not deny it.
+    expect(host.querySelector('.document-header .live-pill')?.textContent).toBe('Not connected')
+    await act(async () => { [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'Include all servers')!.click() })
+    expect(host.querySelector('.empty-state-title')?.textContent).not.toContain('not connected')
+    expect(fixture.fleetJobActivity.getSnapshot().servers.map(server => server.connectionId)).toEqual(['other'])
+    expect(host.querySelector('.document-header .live-pill')?.textContent).toContain('1 server')
+  })
+
   it('SuspendJobsDialog sanitizes labels with multiple hidden/bidi characters, treats unknown enabled as disabled, and handles errors cleanly', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
@@ -267,6 +559,18 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
 
     const enabledRestoreBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Restore 2 jobs')) as HTMLButtonElement
     expect(enabledRestoreBtn.disabled).toBe(false)
+    // The time is written as the monitor writes one, and each view puts its main button first and the way out last, as dialogs do.
+    expect(popover.querySelector('.agent-suspend-pop-title > span')?.textContent).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/)
+    const actions = () => [...popover.querySelectorAll('.agent-suspend-pop-actions > button')].map(button => button.textContent)
+    const choose = async (name: string) => { await act(async () => { [...popover.querySelectorAll('button')].find(button => button.textContent === name)!.click(); await settled() }) }
+    expect(actions()).toEqual(['Restore 2 jobs', 'Cancel'])
+    await choose('Cancel')
+    expect(actions()).toEqual(['Restore Jobs…', 'Inspect Snapshot', 'Dismiss'])
+    await choose('Inspect Snapshot')
+    expect(actions()).toEqual(['Restore Jobs…', 'Back'])
+    await choose('Back')
+    await choose('Dismiss')
+    expect(actions()).toEqual(['Dismiss Snapshot', 'Cancel'])
   })
 
   it.each(['run', 'invalidate', 'cancel'])('returns focus to the Fleet grid on Production confirmation dismissal (%s)', async action => {
@@ -285,7 +589,8 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(1))
     const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
     await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows) })
-    const disable = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'Disable')!
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Enable / Disable"], button[aria-label="More actions"]')!.click() })
+    const disable = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === 'Disable')!
     await act(async () => { disable.click() })
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     const details = dialog.querySelector<HTMLElement>('[role="region"][aria-label="Target servers"]')!
@@ -303,6 +608,28 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     expect(dialog.isConnected).toBe(false)
     expect(focus).toHaveBeenCalledWith(documentId)
     expect(api.executeObjectAction).toHaveBeenCalledTimes(action === 'run' ? 1 : 0)
+  })
+
+  it('gives the focus to the Job Activity Monitor that the Suspended and Watching lists open', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connections.add({ ...connectionInfo('srv'), server: 'srv', displayName: 'SRV', engineEdition: 3 }, connectionOptions)
+    const connection = fixture.connections.get('srv')!
+    await fixture.suspendSnapshots.save(buildSuspendSnapshot({
+      id: crypto.randomUUID(), serverTargetId: connection.targetId ?? 'sqlserver:srv', serverLabel: 'srv', createdAt: '2026-12-13T01:00:00.000Z', label: 'Patch',
+      disabledJobs: [{ id: '11111111-1111-1111-1111-111111111111', name: 'Nightly' }], alreadyDisabledJobs: []
+    }))
+    fixture.agentJobs.watch('srv', { id: '11111111-1111-1111-1111-111111111111', name: 'Nightly', lastRun: '' })
+    const focused: (string | undefined)[] = []
+    vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    for (const [chip, trigger, open] of [[FleetSuspendSnapshotsChip, 'Suspended', 'Open Monitor'], [WatchingStatus, 'Watching', 'Job Activity Monitor']] as const) {
+      fixture.documents.newQuery()
+      const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(chip))
+      await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label*="${trigger}"]`)!.click(); await settled() })
+      await act(async () => { [...document.querySelectorAll('button')].find(button => button.textContent === open)!.click(); await settled() })
+    }
+    expect(focused).toEqual(['agentJobActivity', 'agentJobActivity'])
   })
 
   it('FleetJobActivity renders explicit >10,000 rows truncation chip + popover AND global Suspended (N) chip for orphaned snapshots', async () => {
@@ -361,6 +688,7 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     expect(snapPopover).toBeTruthy()
     expect(snapPopover.textContent).toContain('Disconnected patch')
     expect(snapPopover.textContent).toContain('ORPHANED-SRV · Disconnected')
+    expect(snapPopover.querySelector('.fleet-snapshot-meta')?.lastElementChild?.textContent).toBe(snapshotTimeText('2026-12-13T01:00:00.000Z'))
 
     // Custom Settings values (e.g. 45s poll, 10 max servers) appear cleanly in Fleet's toolbar selects!
     await act(async () => {
@@ -368,11 +696,12 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
       fixture.fleetJobActivity.setMaxServers(10)
       await settled()
     })
-    const cfgChip = host.querySelector('button[title*="Configure Fleet poll interval"]') as HTMLButtonElement
+    const cfgChip = host.querySelector('button[title^="How often each server is read"]') as HTMLButtonElement
     expect(cfgChip.textContent).toContain('45s · max 10')
     await act(async () => { cfgChip.click(); await settled() })
-    const cfgPopover = document.body.querySelector('[aria-label="Fleet polling settings"]') as HTMLElement
+    const cfgPopover = document.body.querySelector('[aria-label="Fleet refresh settings"]') as HTMLElement
     expect(cfgPopover).toBeTruthy()
+    expect([...cfgPopover.querySelectorAll('label > span')].map(label => label.textContent)).toEqual(['Refresh every', 'Servers read at once'])
     const selects = [...cfgPopover.querySelectorAll('select')]
     expect(selects[0]?.value).toBe('45000')
     expect(selects[1]?.value).toBe('10')

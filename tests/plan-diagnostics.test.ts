@@ -62,6 +62,19 @@ describe('plan diagnostics', () => {
     expect(markup).toContain('Runtime value</dt><dd>Unavailable')
     expect(markup).toContain('Degree of parallelism</dt><dd>0')
   })
+  it('puts the selected operator\'s facts first, with the statement\'s in a collapsed section after them', () => {
+    const { statements: [statement] } = planDocumentSchema.parse({ version: '', build: '', notices: [], statements: [{ id: 's', text: '', type: '', warnings: ['No join predicate'], nodes: [node('a')], diagnostics: {
+      degreeOfParallelism: 4, memoryGrant: [], warnings: [], missingIndexes: [], parameters: [] } }] })
+    const selected = renderToStaticMarkup(properties({ statement: { ...statement, sourceKey: 'a' }, node: node('a') }))
+    const section = selected.indexOf('Statement properties')
+    expect(section).toBeGreaterThan(selected.indexOf('Estimated rows'))
+    expect(selected.indexOf('Degree of parallelism')).toBeGreaterThan(section)
+    expect(selected).toMatch(/<details class="plan-statement-section"><summary[^>]*>(?:(?!<\/summary>).)*Statement properties · 1 warning(?!s)/)
+    // With no operator selected the statement's facts are the pane's own.
+    const alone = renderToStaticMarkup(properties({ statement: { ...statement, sourceKey: 'a' } }))
+    expect(alone).toContain('Degree of parallelism')
+    expect(alone).not.toContain('plan-statement-section')
+  })
   it('derives operator estimated cost %, clamps negative differences to 0, computes batch share, and ranks by cost', () => {
     const stmt1 = planDocumentSchema.parse({
       version: '1.0', build: '', notices: [],

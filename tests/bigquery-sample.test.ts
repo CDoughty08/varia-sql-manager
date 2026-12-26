@@ -79,8 +79,8 @@ describe('the sample\'s words and arithmetic', () => {
     const priced = sampleNote({ method: 'random', rows: 1_000, rowBytes: undefined, freeBytes: undefined, prices: true, estimate: { state: 'done', bytes: 2 ** 40, incomplete: true } })
     expect(priced).toBe('The random sample processes about 1.00 TiB (about $6.25), which may be low. BigQuery bills only the blocks it reads.')
     expect(sampleNote({ method: 'random', rows: 1_000, rowBytes: undefined, freeBytes: undefined, prices: false, estimate: { state: 'done', bytes: 2 ** 40, incomplete: false } })).not.toContain('$')
-    expect(sampleStatus('first', 1_000, 52_341_118)).toBe('Creates “Sample: 1,000 of 52,341,118 rows”')
-    expect(sampleStatus('random', 1_000, 52_341_118)).toBe('Creates a sample of up to 1,000 of 52,341,118 rows')
+    expect(sampleStatus('first', 1_000, 52_341_118)).toBe('First 1,000 of 52,341,118 rows')
+    expect(sampleStatus('random', 1_000, 52_341_118)).toBe('Up to 1,000 of 52,341,118 rows')
     expect(sampleTooLarge(1_000, 100, 99_999)).toBe(true)
     expect(sampleTooLarge(1_000, 100, 100_000)).toBe(false)
     expect(sampleTooLarge(1_000, undefined, 1)).toBe(false)
@@ -232,7 +232,11 @@ describe('Load sample in the results service', () => {
     f.answers[0].resolve(descriptor(60, { columns, rowsStored: 10, rowsAvailable: 10, residence: 'memory' }))
     await first
     expect(f.tab().sets[1].ordinal).toBe(-1)
+    // Both were drawn. Only the query's own result leaves its widths to the next run, which has no group for the sample's.
+    for (const set of f.tab().sets) f.service.gridState('t1', set.key).measured = Float64Array.from(columns, () => 80)
     f.service.begin('t1', 'q2')
+    const kept = (f.service as unknown as { widths: Map<string, Map<number, unknown>> }).widths.get('t1')!
+    expect([...kept.keys()].sort()).toEqual([1, 2])
     f.service.finish('t1', 'q2', { summary: summaryOf([{ ...windowed(3), index: 0 }, descriptor(4, { index: 1, columns })]) })
     const again = f.service.loadSample('t1', f.tab().sets.find(set => set.descriptor.resultId === 3)!.key, 10, 'first')
     await vi.waitFor(() => expect(f.answers.length).toBe(2))

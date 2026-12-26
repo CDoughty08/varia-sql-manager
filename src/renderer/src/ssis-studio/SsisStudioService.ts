@@ -11,6 +11,8 @@ import type { SsisBuildIspacInput, SsisDeployProjectInput, SsisDiffDeployInput, 
 import type { SsisDiffCompareInput, SsisDiffContextInput, SsisDiffListBranchFilesInput, SsisDiffLoadPrInput, SsisDiffMode } from '../../../shared/ssis-studio/diff'
 import type { SsisEnvApplySyncInput, SsisEnvGenerateSyncScriptInput, SsisEnvMatrixLoadInput } from '../../../shared/ssis-studio/env-matrix'
 import type { SsisActiveExecutionSnapshot, SsisDataViewerAttachSpec, SsisDataViewerControlInput, SsisDataViewerExportInput, SsisExecutionEvent, SsisStartExecutionInput } from '../../../shared/ssis-studio/execution'
+import type { SsisExpressionEditorRequest } from '../../../shared/ssis-studio/expression-hook'
+import type { SsisScopeItem } from '../../../shared/ssis-studio/expression-scope'
 import type { SsisEvaluateExpressionInput, SsisSavePackageVariablesInput, SsisSaveProjectParamsInput } from '../../../shared/ssis-studio/expressions'
 import type { SsisSavePackagePropertiesInput, SsisSaveProjectPropertiesInput } from '../../../shared/ssis-studio/properties'
 import type { SsisListExtensionsInput } from '../../../shared/ssis-studio/extensions'
@@ -44,6 +46,7 @@ import { SsisDirtyAndPanelsController } from './services/dirty-and-panels'
 import { SsisExecutionEventBatcher, subscribeSsisStudioApiEvents } from './services/exec-batcher'
 import { SsisExecutionController, type ExecutionScopeFilter } from './services/execution-controller'
 import { indexPackageExecutablesMeta, SsisExecutionEventReducer } from './services/execution-reducer'
+import { getExpressionScope } from './services/expression-scope'
 import { SsisRemoteAndPluginsController } from './services/remote-and-plugins'
 import { SsisSearchAndLibrariesController } from './services/search-and-libraries'
 import {
@@ -83,6 +86,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private readonly contextStore: SsisContextStore
   private stagedLaunchIspac: SsisPickedIspacFile | null = null
   private readonly deactivateListeners = new Set<() => void>()
+  private readonly packageReloadListeners = new Set<(packageId: string) => void>()
   private readonly solutionClosedListeners = new Set<(event: SsisSolutionClosedEvent) => void>()
 
   private readonly execReducer: SsisExecutionEventReducer
@@ -100,7 +104,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   constructor(
     private readonly api: SsisStudioConfirmApi,
     private readonly workspace?: Pick<WorkspaceService, 'switchTo'> & { readonly ssisEnabled?: boolean },
-    private readonly events?: { emit(event: WorkbenchEvent): void }
+    private readonly events?: { emit(event: WorkbenchEvent): void },
+    options: { readonly detectExternalChanges?: () => boolean } = {}
   ) {
     super(initialSsisStudioSnapshot(api.platform))
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false, hasDirty: false })
@@ -119,6 +124,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       bumpRestoreSeq: () => this.lifecycleCtrl.bumpRestoreSeq(),
       syncDirtyList: () => this.syncDirtyList(),
       syncContextStore: (open, trusted, dirty) => this.syncContextStore(open, trusted, dirty),
+      detectExternalChanges: options.detectExternalChanges ?? (() => true),
+      discardDirtyDocument: id => this.dirtyPanelsCtrl.discardDirtyDocument(id),
+      emitPackageReload: id => { for (const listener of [...this.packageReloadListeners]) listener(id) },
+      nativeEditor: (packageId, run) => this.connPkgCtrl.nativeEditor(packageId, run),
       confirmDirty: (scope, opts) => this.dirtyPanelsCtrl.confirmDirty(scope, opts),
       confirmDirtyDocs: (docs, opts) => this.dirtyPanelsCtrl.confirmDirtyDocs(docs, opts),
       confirmActiveExecutions: scope => this.executionCtrl.confirmActiveExecutions(scope),
@@ -259,18 +268,19 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       if (shouldBump) this.lifecycleCtrl.bumpRestoreSeq()
     }
 
-    this.patch(reconciled.patch)
+    const refreshSig = reconciled.workspaceCleared ? null : multiWorkspaceRefreshSignature(reconciled.workspaces)
+    const refresh = refreshSig !== null && refreshSig !== this.lastRefreshSignature
+    const listsLibraries = Boolean(this.api.ssisStudio?.listSharedScripts || this.api.ssisStudio?.listBlueprints)
+    const opened = refresh && listsLibraries ? reconciled.addedSolutionIds : []
+    this.patch(opened.length > 0 ? { ...reconciled.patch, librariesLoading: [...current.librariesLoading, ...opened] } : reconciled.patch)
     this.syncContextStore(!reconciled.workspaceCleared, reconciled.activeWorkspace.trusted, this.dirtyMap.size > 0)
     for (const closed of reconciled.closedEvents) {
       for (const listener of [...this.solutionClosedListeners]) listener(closed)
     }
-    if (reconciled.workspaceCleared) { this.lastRefreshSignature = null; return }
-    const refreshSig = multiWorkspaceRefreshSignature(reconciled.workspaces)
-    if (refreshSig === this.lastRefreshSignature) return
     this.lastRefreshSignature = refreshSig
+    if (!refresh) return
     if (this.api.ssisStudio?.listConnections) void this.connPkgCtrl.refreshConnectionsForWorkspaces(reconciled.workspaces)
-    if (this.api.ssisStudio?.listSharedScripts) void this.searchLibCtrl.refreshSharedScripts()
-    if (this.api.ssisStudio?.listBlueprints) void this.searchLibCtrl.refreshBlueprints()
+    if (listsLibraries) void this.searchLibCtrl.refreshLibraries(opened)
   }
 
   private async hydrate(): Promise<void> {
@@ -356,10 +366,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   activeProjectId(): string | undefined { return activeProjectIdInSnapshot(this.getSnapshot()) }
 
   setFilter(filter: string): void { this.patch({ filter }) }
-  selectNode(selectedNodeKey: string | null): void {
+  /** Selects a tree node, which Properties then shows. It never opens a document. */
+  selectNode(selectedNodeKey: string | null): void { this.patch({ selectedNodeKey, nodeActivationSeq: this.getSnapshot().nodeActivationSeq + 1 }) }
+  /** Selects a tree node and opens its document (double-click, Enter, a command). */
+  openNode(selectedNodeKey: string): void {
     const cur = this.getSnapshot()
-    const opensConnections = !!selectedNodeKey && (selectedNodeKey.includes(':connections') || selectedNodeKey.startsWith('conn:'))
-    this.patch({ selectedNodeKey, nodeActivationSeq: cur.nodeActivationSeq + 1, ...(opensConnections ? { activeTab: 'connections' } : {}) })
+    this.patch({ selectedNodeKey, nodeActivationSeq: cur.nodeActivationSeq + 1, nodeOpenSeq: cur.nodeOpenSeq + 1 })
   }
   clearError(): void { this.patch({ error: '' }) }
   clearNotice(): void { this.patch({ notice: '' }) }
@@ -367,16 +379,18 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   setActiveTab(activeTab: 'overview' | 'connections'): void { this.patch({ activeTab }) }
   openNewPackageModal(projectId: string): void { this.workspace?.switchTo('ssis'); this.patch({ packageNameModal: { mode: 'create', projectId, initialName: '' }, error: '' }) }
   openRenamePackageModal(projectId: string, packageId: string, currentName: string): void { this.workspace?.switchTo('ssis'); this.patch({ packageNameModal: { mode: 'rename', projectId, packageId, initialName: currentName }, error: '' }) }
-  closePackageNameModal(): void { this.patch({ packageNameModal: null }) }
+  closePackageNameModal(): void { this.patch({ packageNameModal: null, error: '' }) }
   requestDeletePackage(projectId: string, packageId: string, name: string): void { this.workspace?.switchTo('ssis'); this.patch({ deleteConfirmModal: { kind: 'package', projectId, packageId, name }, error: '' }) }
   requestDeleteConnection(input: SsisDeleteConnectionManagerInput, name: string): void { this.workspace?.switchTo('ssis'); this.patch({ deleteConfirmModal: { kind: 'connection', input, name }, error: '' }) }
+  requestDeleteBlueprint(input: SsisBlueprintDeleteInput): void { this.workspace?.switchTo('ssis'); this.patch({ deleteConfirmModal: { kind: 'blueprint', input, name: input.name }, error: '' }) }
   closeDeleteConfirmModal(): void { this.patch({ deleteConfirmModal: null }) }
   async confirmDeleteModal(): Promise<void> {
     const modal = this.getSnapshot().deleteConfirmModal
     if (!modal) return
     this.patch({ deleteConfirmModal: null })
     if (modal.kind === 'package') await this.deletePackage(modal.projectId, modal.packageId, modal.name)
-    else await this.deleteConnection(modal.input)
+    else if (modal.kind === 'connection') await this.deleteConnection(modal.input)
+    else await this.runBusy(async () => { await this.deleteBlueprint(modal.input) })
   }
   requestToggleFolder(key: string): void { const prev = this.getSnapshot().folderToggleRequest; this.patch({ folderToggleRequest: { seq: (prev?.seq ?? 0) + 1, key } }) }
   requestOpenPackageVariables(projectId: string | undefined, packageId: string, packageName: string): void {
@@ -393,6 +407,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }
   registerActivePropertiesTargetProvider(provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null): Disposable { return this.dirtyPanelsCtrl.registerActivePropertiesTargetProvider(provider) }
+  /** Fires when an open package is to be read from disk again, before its designer reloads. */
+  onDidReloadPackage(listener: (packageId: string) => void): Disposable {
+    this.packageReloadListeners.add(listener)
+    return { dispose: () => { this.packageReloadListeners.delete(listener) } }
+  }
+  checkExternalChanges(...args: Parameters<SsisConnectionsAndPackagesController['checkExternalChanges']>) { return this.connPkgCtrl.checkExternalChanges(...args) }
   onDidDiscardDirtyDocument(listener: (docId: string) => void): Disposable { return this.dirtyPanelsCtrl.onDidDiscardDirtyDocument(listener) }
   canSaveActive(): boolean { return this.dirtyPanelsCtrl.canSaveActive() }
   saveActive(): Promise<boolean> { return this.dirtyPanelsCtrl.saveActive() }
@@ -478,6 +498,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   saveProjectParams(input: SsisSaveProjectParamsInput) { return this.connPkgCtrl.saveProjectParams(input) }
   getPackageVariables(projectId: string | undefined, packageId: string) { return this.connPkgCtrl.getPackageVariables(projectId, packageId) }
   savePackageVariables(input: SsisSavePackageVariablesInput) { return this.connPkgCtrl.savePackageVariables(input) }
+  getExpressionScope(request: SsisExpressionEditorRequest, items?: readonly SsisScopeItem[]) { return getExpressionScope(this.api.ssisStudio, request, items) }
   evaluateExpression(input: SsisEvaluateExpressionInput) { return this.connPkgCtrl.evaluateExpression(input) }
   getProjectProperties(projectId: string) { return this.connPkgCtrl.getProjectProperties(projectId) }
   saveProjectProperties(input: SsisSaveProjectPropertiesInput) { return this.connPkgCtrl.saveProjectProperties(input) }

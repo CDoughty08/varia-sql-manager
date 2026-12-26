@@ -120,14 +120,26 @@ export function rebaseKeptDraft<D>(base: D, current: D, draft: D): { readonly dr
   return { draft: next as D, conflicts }
 }
 
+/** Jobs and schedules may be saved on last session's read: their version guard refuses a save over someone else's change. The operators'
+ *  notifications wait as an alert does, but are several. */
+const notRereadOf: Readonly<Record<string, string>> = {
+  job: 'Your unsaved changes are still on the job as it was last session, since it could not be read again. A save is refused if the job was changed on the server since. Connect again to read it now.',
+  schedules: 'The schedules are shown as they were last session, since they could not be read again. A save is refused if the schedule was changed on the server since. Refresh reads them now and keeps your changes.',
+  notifications: 'Your unsaved changes are still on the notifications as they were last session. Connect again to read them now before saving.'
+}
+
 /** The words a restored Agent document shows. */
 export const keptAgentText = {
   restored: (noun: string, server: string) => `Your unsaved changes were kept from the last session. Connect to ${server} to read the ${noun} again and save them.`,
   reread: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now.`,
-  conflicts: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now. It was also changed on the server since, and where you both changed a value yours is kept: check it before saving.`,
+  conflicts: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now. ${noun.endsWith('s') ? 'They were' : 'It was'} also changed on the server since, and where you both changed a value yours is kept: check it before saving.`,
   jobChanged: 'Your unsaved changes were kept from the last session, and the job was changed on the server since. Compare them, then reload keeping your changes or discard them.',
-  notReread: (noun: string) => `Your unsaved changes are still on the ${noun} as it was last session. Connect again to read it now before saving.`,
-  schedulesGone: (count: number) => `Your unsaved changes were restored on the schedules as read now, except ${count === 1 ? 'one schedule that was' : `${count} schedules that were`} deleted on the server since.`,
+  notReread: (noun: string) => notRereadOf[noun] ?? `Your unsaved changes are still on the ${noun} as it was last session. Connect again to read it now before saving.`,
+  /** Before the server's own words, in the notification. */
+  rereadFailed: (noun: string) => `The ${noun} could not be read again since last session:`,
+  /** After whichever read found them gone, so it speaks only of the loss: the others may be restored, or saved already. */
+  schedulesGone: (count: number) => `Your unsaved changes to ${count === 1 ? 'one schedule were dropped, because it was' : `${count} schedules were dropped, because they were`} deleted on the server since last session.`,
+  schedulesOthers: 'Your other unsaved changes were restored on the schedules as read now.',
   notReopened: (name: string) => `${name} could not be reopened: this window cannot open SQL Server Agent documents.`,
   unreadable: (name: string) => `${name} could not be reopened: what was kept of it is not a document this version can read.`
 } as const

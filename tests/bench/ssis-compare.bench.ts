@@ -125,7 +125,6 @@ describe('SSISDB Execution Compare benchmarks at backend caps', () => {
 
     const fixture = workbenchFixture()
     const onSwap = vi.fn()
-    const onRefresh = vi.fn()
     const onOpenExecution = vi.fn()
     const onOpenInStudio = vi.fn()
     const grids = {
@@ -143,7 +142,6 @@ describe('SSISDB Execution Compare benchmarks at backend caps', () => {
           serverLabel: 'SQLPROD01',
           grids,
           onSwap,
-          onRefresh,
           onOpenExecution,
           onOpenInStudio
         })

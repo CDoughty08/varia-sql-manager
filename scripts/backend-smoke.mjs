@@ -1,8 +1,8 @@
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { explorerRow } from './fixtures/explorer-tree.mjs'
-import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, errorMessagesText, explorerSearchBox, explorerLabel, explorerTree, gridCell as gridCellOf, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryStatus, statusBar as statusBarOf, queryBarButton, submitConnect, toolbarButton, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { expandExplorerPath, explorerRow, revealExplorerRow } from './fixtures/explorer-tree.mjs'
+import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, documentFrame, documentTabs, editorTextbox, errorMessagesText, expectEditorShown, explorerLabel, explorerSearchBox, explorerTree, gridCell as gridCellOf, livePill, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryBarButton, queryStatus, quickInputRows, statusBar as statusBarOf, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 // Backend restarts end to end: the real backend's readiness and reload, a fake backend (tests/fixtures/backend.mjs)
@@ -221,7 +221,7 @@ try {
     const after = await ready(before.state.generation + 1)
     expect(after.pid).not.toBe(before.pid)
     await expect(banner()).toContainText('1 connection was lost and 1 running query was stopped; nothing was re-run.')
-    await expect(lostServerRows(page)).toContainText('(Disconnected · Backend restarted)')
+    await expect(lostServerRows(page)).toContainText('Disconnected · Backend restarted')
     await lostServerRows(page).getByRole('button', { name: /^Reconnect/ }).click()
     // Windows Authentication reconnects directly. This SQL login's password was used once.
     if (liveUser) {
@@ -327,7 +327,7 @@ try {
   await clickToClose(executeReconnectWin.dialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(executeReconnectWin.window, 'Connect')
   await expect(queryStatus(page)).toContainText('Connection lost.')
-  await expect(queryStatus(page)).toContainText('crash-server Disconnected')
+  await expect(queryStatus(page)).toContainText('crash-server')
   await expect(banner()).toContainText('The SQL backend stopped unexpectedly and was restarted. 1 connection was lost and 1 running query was stopped; nothing was re-run.')
   // Nothing written to generation 1 reached generation 2, and the password never reached the call log.
   let recorded = await calls()
@@ -355,24 +355,39 @@ try {
   await clickToClose(dialog.getByRole('button', { name: 'Update Credentials and Reconnect', exact: true }))
   await dialogClosed(bannerReconnect.window, 'Connect')
   await expect(lostServerRows(page)).toHaveCount(0)
+  // Asked for from the notice, over the query: the focus goes back there, not to Object Explorer.
+  await expect(editorTextbox(page)).toBeFocused()
   await expect(await explorerRow(page, 'crash-server')).toHaveAttribute('aria-expanded', 'true')
   await expect(await explorerRow(page, 'crash-server')).toHaveAttribute('id', retainedRootId)
   await expect(explorerSearchBox(page)).toHaveCount(1)
+  // The only connection lost is back, so the notice is out of the query's way, behind its status bar chip.
+  await expect(banner()).toHaveCount(0)
   await expect(queryStatus(page)).not.toContainText('Connection lost.')
   await expect(queryStatus(page)).not.toContainText('Disconnected')
   await expect(execute()).toBeEnabled()
   await execute().click()
   await expect(anyResultGrid(page)).toHaveAttribute('aria-rowcount', '2')
   await expect(gridCell(0, 1)).toHaveText('2')
-  // At 1024x700 with the restart banner, the grid's header and row still fit inside the query's output.
+  // At 1024x700 the grid's header and row still fit inside the query's output.
   const shown = locator => locator.evaluate(element => { const box = element.getBoundingClientRect(), pane = element.closest('[role="tabpanel"]').getBoundingClientRect(); return box.height > 0 && box.top >= pane.top - 0.5 && box.bottom <= pane.bottom + 0.5 })
   await expect.poll(() => shown(anyResultGrid(page).getByRole('columnheader').first())).toBe(true)
   await expect.poll(() => shown(gridCell(0, 1))).toBe(true)
   await expect(await messages()).toContainText(newSession)
   recorded = await calls()
   expect(recorded.filter(call => call.method === 'query.execute').map(call => call.generation)).toEqual([1, 2])
+  await backendReady(page, 'fake').click()
+  await expect(banner()).toContainText('nothing was re-run. This connection no longer needs reconnecting.')
+  await expect(banner().getByRole('button', { name: 'Reconnect…', exact: true })).toHaveCount(0)
+  const besideBackend = () => statusBar().evaluate(bar => bar.children[1].getBoundingClientRect().left)
+  const beside = await besideBackend()
+  // The open chip's fill and focus ring stay clear of the server's name.
+  expect(beside - await statusBar().evaluate(bar => bar.children[0].getBoundingClientRect().right)).toBeGreaterThanOrEqual(2.5)
   await banner().getByRole('button', { name: 'Dismiss', exact: true }).click()
   await expect(banner()).toHaveCount(0)
+  // The backend's segment is as wide without its notice, so the server beside it stays put.
+  expect(await besideBackend()).toBe(beside)
+  // Dismiss gives the focus back to the query, whose next key works at once.
+  await expect(editorTextbox(page)).toBeFocused()
   console.log('Crash during execute passed: BACKEND_LOST, lost Explorer row and its menu, Execute hint, restart with a new pid, nothing re-run, and Reconnect with the new-session line.')
 
   // A manual restart asks first while servers are connected, and resets the breaker.
@@ -424,6 +439,7 @@ try {
   await writeFile(join(control, 'silent-6'), '')
   await expect(banner()).toContainText('The SQL backend is not responding.', { timeout: 20000 })
   await expect(statusBar()).toContainText('SQL backend not responding…')
+  await expect(statusBar()).toHaveAttribute('data-state', 'warning')
   await page.waitForTimeout(3000)
   expect(await hooks()).toMatchObject({ pid: silent.pid, state: { status: 'unresponsive', generation: 6 } })
   await rm(join(control, 'silent-6'))
@@ -437,6 +453,69 @@ try {
   expect(replaced.pid).not.toBe(silent.pid)
   await expect(banner()).toHaveCount(0)
   console.log('Unresponsive backend passed: warned, never killed, recovered on its own, and replaced on Restart now.')
+
+  step = 'pages after Reconnect All'
+  // Open pages come back with their server on Reconnect All: Activity Monitor samples and Query Store reads again, in the same
+  // tabs. Windows Authentication, so nothing has to be typed.
+  const pages = await connectDialog()
+  await fillLogin(pages.dialog, 'pages-server')
+  await submitConnect(pages.window, pages.dialog)
+  await toolbarButton(page, 'Activity Monitor').click()
+  const pageTabs = documentTabs(page).getByRole('tab', { name: /^(Activity Monitor - pages-server|Query Store - AppData · pages-server)$/ })
+  await expect(pageTabs).toHaveCount(1)
+  await expandExplorerPath(page, 'pages-server', 'Databases', 'AppData', 'Query Store')
+  await (await revealExplorerRow(page, 'pages-server', 'Databases', 'AppData', 'Query Store', 'Regressed Queries')).dblclick()
+  const ranked = page.getByRole('grid', { name: /^Query Store ranked queries/ })
+  await expect(ranked).toBeVisible()
+  await expect(pageTabs).toHaveCount(2)
+  await app.evaluate(() => globalThis.__variaTest.kill())
+  await ready(8)
+  await expect(ranked).toHaveCount(0)
+  await banner().getByRole('button', { name: 'Reconnect All', exact: true }).click()
+  // The focus goes to the page in front, which has only its View until its queries are back.
+  await expect(page.getByRole('combobox', { name: 'Query Store view', exact: true }).or(ranked).and(page.locator(':focus'))).toHaveCount(1)
+  await expect(lostServerRows(page).filter({ hasText: 'pages-server' })).toHaveCount(0)
+  await expect(ranked).toBeVisible()
+  await expect.poll(async () => (await calls()).filter(call => call.generation === 8 && call.method === 'queryStore.query').map(call => call.params.operation)).toEqual(expect.arrayContaining(['overview', 'ranked']))
+  await pageTabs.filter({ hasText: 'Activity Monitor' }).click()
+  await expect(livePill(documentFrame(page, 'Activity Monitor'))).toContainText('Live')
+  await expect(pageTabs).toHaveCount(2)
+  // Everything this loss took is back. crash-server, still offline from a loss dismissed earlier, does not hold the notice open.
+  await expect(lostServerRows(page).filter({ hasText: 'crash-server' })).toHaveCount(1)
+  await expect(banner()).toHaveCount(0)
+  // In SSIS Studio, never used yet, Dismiss gives the focus to the workspace too.
+  const workspaces = page.getByRole('tablist', { name: 'Workspace Switcher' })
+  await workspaces.getByRole('tab', { name: 'SSIS Studio' }).click()
+  await backendReady(page, 'fake').click()
+  await banner().getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await expect(banner()).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest('[data-workspace]')?.getAttribute('data-workspace'))).toBe('ssis')
+  await workspaces.getByRole('tab', { name: 'SQL Workbench' }).click()
+  console.log('Reconnect All passed: Activity Monitor and Query Store came back in their own tabs.')
+
+  step = 'Reconnect from the notice'
+  // Without a dialog, too, the notice's Reconnect… gives the focus to the query in front once its server is back.
+  const second = await connectDialog()
+  await fillLogin(second.dialog, 'second-server')
+  await submitConnect(second.window, second.dialog)
+  // Connecting opened a query on it.
+  await expect(queryStatus(page)).toContainText('second-server')
+  await app.evaluate(() => globalThis.__variaTest.kill())
+  await ready(9)
+  await banner().getByRole('button', { name: 'Reconnect…', exact: true }).click()
+  await expect(lostServerRows(page).filter({ hasText: 'second-server' })).toHaveCount(0)
+  await expect(queryStatus(page)).not.toContainText('Disconnected')
+  await expect(editorTextbox(page)).toBeFocused()
+  // The query's own server is back, so Reconnect… asks which of the others. A Connect dialog already open takes the request,
+  // and the focus still goes to the query.
+  const waiting = await connectDialog()
+  await banner().getByRole('button', { name: 'Reconnect…', exact: true }).click()
+  await quickInputRows(page).filter({ hasText: 'pages-server' }).click()
+  await expect(waiting.dialog.getByLabel('Server Name', { exact: true })).toHaveValue('pages-server')
+  await submitConnect(waiting.window, waiting.dialog)
+  await expect(lostServerRows(page).filter({ hasText: 'pages-server' })).toHaveCount(0)
+  await expect(editorTextbox(page)).toBeFocused()
+  console.log('Reconnect from the notice passed: directly, or picked with Connect open, the focus is in the query.')
   expect(failures).toEqual([])
 
   step = 'quit'

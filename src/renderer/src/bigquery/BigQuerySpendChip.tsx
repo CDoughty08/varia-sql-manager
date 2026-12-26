@@ -74,7 +74,7 @@ export default function BigQuerySpendChip({ placement = 'above' }: { readonly pl
 
       <div className="bigquery-spend-note">
         <Icon name="info" />
-        <span>On-demand estimate ($0 on slot reservations). Counts top-level queries, multi-server runs, remote grid sorts/filters/samples/reruns, and settled cancelled or detached jobs started by Varia since it started today (resets on reload). Excludes Job History re-attaches, Open Results, restored jobs, and background metadata or index queries.</span>
+        <span>On-demand estimate ($0 on slot reservations). Counts top-level queries, multi-server runs, remote grid sorts/filters/samples/reruns, and settled canceled or detached jobs started by Varia since it started today (resets on reload). Excludes Job History re-attaches, Open Results, restored jobs, and background metadata or index queries.</span>
       </div>
 
       <div className="bigquery-spend-jobs">

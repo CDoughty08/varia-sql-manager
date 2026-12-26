@@ -127,7 +127,7 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
   ]
 
   const metaParts = [
-    selectionHighlight ? `Selection Highlight (${caseSensitive ? 'Case-Sensitive' : matchMode === 'findOptions' ? 'Follow Find' : 'Case-Insensitive'})` : 'Selection Highlight Off',
+    selectionHighlight ? `Selection Highlight (${caseSensitive ? 'Match case' : matchMode === 'findOptions' ? 'Like Find' : 'Ignore case'})` : 'Selection Highlight Off',
     minimapEnabled ? 'Minimap' : undefined,
     stickyScroll ? 'Sticky Scroll' : undefined,
     lineNumbersStyle !== 'on' && showLineNumbers ? `Lines: ${lineNumbersStyle}` : undefined,

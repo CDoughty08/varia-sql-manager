@@ -5,8 +5,11 @@ export {
   SsisWorkspaceOpenSupersededError,
   type SsisBackendClient,
   type SsisHostLifecycleClient,
-  type SsisStudioSessionDeps
+  type SsisStudioSessionDeps,
+  type SsisTrustRequest
 } from './session'
+export { confirmSsisFileOverwrite } from './package-files'
+export { type SsisOutsideChangeCheck } from './package-xml-save'
 export { promptExternalProjectAuthorization, registerSsisStudioIpc, type SsisStudioIpcDeps } from './ipc'
 export {
   SsisScriptEditorHost,

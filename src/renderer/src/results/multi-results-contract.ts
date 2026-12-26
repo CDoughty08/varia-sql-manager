@@ -60,6 +60,8 @@ export interface MultiRunState {
 /** Options passed to `ResultsService.begin` (superset of single-server begin options). */
 export interface BeginRunOptions {
   readonly bare?: boolean
+  /** BigQuery's Preview Rows: its strip words its own row count. */
+  readonly preview?: boolean
   readonly discard?: boolean
   readonly cellCaps?: CellCapLimits
   /** True for `query.parse` (`SET PARSEONLY ON`): status surfaces and announcements say parsing/parsed, never executed. */

@@ -30,7 +30,7 @@ describe('Activity Monitor document', () => {
     connect(connectionInfo('c1'))
     const id = activity.open('c1')
     expect(documents.active).toMatchObject({ id, kind: 'activityMonitor', name: monitorTitle('c1.example'), dirty: false, connectionId: 'c1' })
-    expect(documents.active?.name).toBe('c1.example - Activity Monitor')
+    expect(documents.active?.name).toBe('Activity Monitor - c1.example')
     expect(liveViews.views).toHaveLength(1)
     expect(liveViews.last.spec).toEqual({
       connectionId: 'c1', source: 'activity',

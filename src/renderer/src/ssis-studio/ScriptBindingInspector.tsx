@@ -206,13 +206,13 @@ export default function ScriptBindingInspector({
             onClick={() => { if (onDetach) void onDetach() }}
           >
             <Icon name="debug-disconnect" />
-            <span>{detaching ? 'Detaching...' : 'Detach to Local Copy'}</span>
+            <span>{detaching ? 'Detaching…' : 'Detach to Local Copy'}</span>
           </button>
         </div>
       </section>}
 
       {loading && <div className="ssis-binding-empty">
-        <span>Scanning declared binding contract...</span>
+        <span>Scanning declared binding contract…</span>
       </div>}
 
       {!loading && !hasAnySlots && <div className="ssis-binding-empty">
@@ -361,7 +361,7 @@ export default function ScriptBindingInspector({
         onClick={handleSave}
       >
         <Icon name="save" />
-        <span>{saving ? 'Saving...' : 'Save Bindings'}</span>
+        <span>{saving ? 'Saving…' : 'Save Bindings'}</span>
       </button>}
     </div>
   </aside>

@@ -94,49 +94,53 @@ export function ssisDocumentTargetOf(hit: ObjectSearchHit): { readonly view: Ssi
   return undefined
 }
 
-type OpenHitWorkbench = Pick<Workbench, 'commands' | 'objectSearch' | 'explorer'>
+type OpenHitWorkbench = Pick<Workbench, 'commands' | 'documents' | 'objectSearch' | 'explorer'>
   & Partial<Pick<Workbench, 'jobDocuments' | 'schedules' | 'alertDocuments' | 'operatorDocuments' | 'proxyDocuments' | 'ssisProperties'>>
 
 /**
  * Primary action when double-clicking or pressing Enter on a Search Objects hit (or accepting in Ctrl+Q Quick Search):
  * SQL Server Agent and SSIS Catalog hits open their dedicated document (Job, Job Steps, Schedules, Alert, Operator, Proxy,
  * or SSIS Properties); database and BigQuery objects reveal in Object Explorer. In Object Explorer's inline search (`pane`),
- * tree objects still reveal in the tree while schedule hits open Schedules directly.
+ * tree objects still reveal in the tree while schedule hits open Schedules directly. The document takes the focus.
  */
 export function openHit(workbench: OpenHitWorkbench, connectionId: string, hit: ObjectSearchHit, pane: boolean): void {
-  const { object } = hit
-  const report = (error: unknown, fallback: string) => workbench.commands.reportError(error instanceof Error ? error.message : fallback)
-  if (object.kind === 'agentSchedule' && object.name !== undefined && workbench.schedules) {
-    try { workbench.schedules.open(connectionId, false, object.name) } catch (error) { report(error, 'Schedules could not be opened.') }
+  const { object } = hit, { name, schema } = object
+  const { jobDocuments, schedules, alertDocuments, operatorDocuments, proxyDocuments, ssisProperties } = workbench
+  const opened = (open: () => void, fallback: string) => {
+    try { open(); workbench.documents.focusActive() } catch (error) { workbench.commands.reportError(error instanceof Error ? error.message : fallback) }
+  }
+  if (object.kind === 'agentSchedule' && name !== undefined && schedules) {
+    // Schedules puts the focus on the schedule itself.
+    try { schedules.open(connectionId, false, name) } catch (error) { workbench.commands.reportError(error instanceof Error ? error.message : 'Schedules could not be opened.') }
     return
   }
   if (!pane) {
-    if (object.kind === 'agentJob' && object.name !== undefined && workbench.jobDocuments) {
-      try { workbench.jobDocuments.openJob(connectionId, object.name) } catch (error) { report(error, 'The job could not be opened.') }
+    if (object.kind === 'agentJob' && name !== undefined && jobDocuments) {
+      opened(() => { jobDocuments.openJob(connectionId, name) }, 'The job could not be opened.')
       return
     }
-    if (object.kind === 'agentJobStep' && object.schema !== undefined && object.name !== undefined && workbench.jobDocuments) {
-      try { workbench.jobDocuments.openJob(connectionId, object.schema, 'steps', object.name) } catch (error) { report(error, 'The job could not be opened.') }
+    if (object.kind === 'agentJobStep' && schema !== undefined && name !== undefined && jobDocuments) {
+      opened(() => { jobDocuments.openJob(connectionId, schema, 'steps', name) }, 'The job could not be opened.')
       return
     }
-    if (object.kind === 'agentAlert' && object.name !== undefined && workbench.alertDocuments) {
-      try { workbench.alertDocuments.open(connectionId, { kind: 'agentAlert', name: object.name }) } catch (error) { report(error, 'The alert could not be opened.') }
+    if (object.kind === 'agentAlert' && name !== undefined && alertDocuments) {
+      opened(() => { alertDocuments.open(connectionId, { kind: 'agentAlert', name }) }, 'The alert could not be opened.')
       return
     }
-    if (object.kind === 'agentOperator' && object.name !== undefined && workbench.operatorDocuments) {
-      try { workbench.operatorDocuments.open(connectionId, { kind: 'agentOperator', name: object.name }) } catch (error) { report(error, 'The operator could not be opened.') }
+    if (object.kind === 'agentOperator' && name !== undefined && operatorDocuments) {
+      opened(() => { operatorDocuments.open(connectionId, { kind: 'agentOperator', name }) }, 'The operator could not be opened.')
       return
     }
-    if (object.kind === 'agentProxy' && object.name !== undefined && workbench.proxyDocuments) {
-      try { workbench.proxyDocuments.openProxy(connectionId, object.name) } catch (error) { report(error, 'The proxy could not be opened.') }
+    if (object.kind === 'agentProxy' && name !== undefined && proxyDocuments) {
+      opened(() => { proxyDocuments.openProxy(connectionId, name) }, 'The proxy could not be opened.')
       return
     }
     const ssisTarget = ssisDocumentTargetOf(hit)
-    if (ssisTarget && workbench.ssisProperties) {
-      try {
+    if (ssisTarget && ssisProperties) {
+      opened(() => {
         const node = workbench.explorer.objectNode(connectionId, ssisTarget.ref, ssisTarget.label, ssisTarget.subtype as Parameters<Workbench['explorer']['objectNode']>[3])
-        workbench.ssisProperties.open({ ...node, id: 0 })
-      } catch (error) { report(error, 'SSIS properties could not be opened.') }
+        ssisProperties.open({ ...node, id: 0 })
+      }, 'SSIS properties could not be opened.')
       return
     }
   }

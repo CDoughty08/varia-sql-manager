@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import { notifyEmail, type AgentAlertDocumentModel } from '../src/shared/actions/agent-alert'
 import type { AgentOperatorDocumentModel, AgentOperatorsModel } from '../src/shared/actions/agent-operator'
@@ -10,6 +10,7 @@ import type { AgentProxyDocumentModel, CredentialDocumentModel } from '../src/sh
 import AlertDocument from '../src/renderer/src/agent/AlertDocument'
 import CredentialDocument from '../src/renderer/src/agent/CredentialDocument'
 import OperatorDocument from '../src/renderer/src/agent/OperatorDocument'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
 import ProxyDocument from '../src/renderer/src/agent/ProxyDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -114,6 +115,9 @@ describe('AP-5 inspector and properties rendering', () => {
     expect(tabs.map(tab => tab.querySelector('.inspector-tab-label')?.textContent)).toEqual(['Alerts Matrix', 'Jobs Notifying Operators'])
     expect(tabs.map(tab => tab.querySelector('.inspector-tab-count')?.textContent)).toEqual(['1', '1'])
 
+    // Named as their commands are in the menus and Agent Overview.
+    expect([...host.querySelectorAll('.agent-operators-tools button')].map(button => button.textContent)).toEqual([commandDescriptor('agent.addRecommendedAlerts').title, 'New Operator'])
+
     const separator = host.querySelector<HTMLElement>('[role="separator"]')!
     expect(separator).not.toBeNull()
     expect(separator.getAttribute('aria-valuemin')).toBe('220')
@@ -133,6 +137,15 @@ describe('AP-5 inspector and properties rendering', () => {
     expect(host.querySelector('.varia-split-rail')?.hasAttribute('role')).toBe(false)
     expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Open Operator')
     expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Send test e-mail')
+    // What it opens takes the focus.
+    const focused: (string | undefined)[] = [], focus = vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
+    const press = (name: string) => act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === name)!.click() })
+    await press('Open Operator')
+    await act(async () => { tabs[1].click() })
+    await press('Open job')
+    await act(async () => { tabs[0].click(); fixture.documents.activate(id) })
+    focus.mockRestore()
+    expect(focused).toEqual(['agentOperator', 'agentJob'])
     expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Delete & reassign…')
 
     const cell = host.querySelector<HTMLButtonElement>('[data-cell="0:1"]')!
@@ -223,7 +236,8 @@ describe('AP-5 inspector and properties rendering', () => {
     expect(credTabs.map(tab => tab.querySelector('.inspector-tab-label')?.textContent)).toEqual(['Credential', 'Used by'])
     const changeSwitch = credHost.querySelector<HTMLInputElement>('[role="switch"][data-credential-focus]')!
     expect(changeSwitch).not.toBeNull()
-    expect(credHost.querySelector('.fact-grid')?.textContent).toContain('2025-03-02 10:20:00')
+    // The names and the format Peek, Properties and Search Objects use.
+    expect(credHost.querySelector('.fact-grid')?.textContent).toBe('Created2025-03-02 10:20Last modified2026-11-08 16:02')
     await act(async () => { fixture.credentialDocuments.setChange(credId, true) })
     const credPwd = credHost.querySelector<HTMLInputElement>('input.password-field')!
     credPwd.value = 'CredSecret-2'

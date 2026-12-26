@@ -77,7 +77,7 @@ internal static partial class PeekChecks
             && peek.Kinds.Values.Count(kind => kind.OptionalGroup is not null) == 1 && peek.ListRows == 1024 && peek.MappingDatabases == 256,
             "each peek kind declares its tabs: no dependencies for a database, a login, an index, a key, a constraint or a DDL trigger, its lists, and an index's usage as its one optional group");
         check(peek.Dependencies == 200 && peek.DependencyLevel == 500, "Peek lists 200 dependencies each way, and a level of View Dependencies' tree 500");
-        // Top rows runs Select Top Rows' script through query.execute: the catalogue gives the backend no rows of its own to read.
+        // Preview Rows runs Select Top Rows' script through query.execute: the catalogue gives the backend no rows of its own to read.
         JsonObject embedded;
         using (var stream = typeof(ExplorerCatalog).Assembly.GetManifestResourceStream("Varia.Backend.Explorer.explorer-catalog.json")!) embedded = JsonNode.Parse(stream)!["peek"]!.AsObject();
         check(embedded.Select(item => item.Key).Order(StringComparer.Ordinal).SequenceEqual(["budgetMs", "definitionMaxChars", "definitionPageChars", "dependencies", "dependencyLevel", "kinds", "listRows", "mappingDatabases"])
@@ -669,7 +669,7 @@ internal static partial class PeekChecks
             try { await sql.DispatchAsync("explorer.peekRows", JsonDocument.Parse(Body(Ref("table"))).RootElement, Json); removed = "ok"; }
             catch (RequestException error) { removed = error.Code; }
             check(!sql.Methods.Contains("explorer.peekRows") && removed == "METHOD_NOT_FOUND",
-                "HELLO no longer lists explorer.peekRows (Top rows runs through query.execute), and the backend refuses it as unknown: " + removed);
+                "HELLO no longer lists explorer.peekRows (Preview Rows runs through query.execute), and the backend refuses it as unknown: " + removed);
             check(sql.Methods.Contains("explorer.peek") && sql.LaneOf("explorer.peek") == RequestLane.Explorer
                 && codes.SequenceEqual(["INVALID_PARAMS", "INVALID_PARAMS", "INVALID_PARAMS", "INVALID_PARAMS", "INVALID_PARAMS", "INVALID_PARAMS", "INVALID_PARAMS", "JSON", "NOT_CONNECTED"]),
                 "HELLO lists explorer.peek on the explorer lane, and it refuses bad ids, kinds Peek does not describe, missing fields and names past 128 before the connection: " + string.Join(", ", codes));

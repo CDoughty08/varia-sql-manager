@@ -48,7 +48,7 @@ internal sealed partial class SqlService
         {
             var cancelled = running.UserCancelled || context?.Reason is CancelReason.User or CancelReason.ConsumerGone or CancelReason.Shutdown;
             throw new RequestException(cancelled ? "CANCELLED" : "TIMEOUT",
-                cancelled ? "Parse was cancelled. No submitted SQL was executed." : "Parse exceeded its 30-second limit. No submitted SQL was executed.");
+                cancelled ? "Parse was canceled. No submitted SQL was executed." : "Parse exceeded its 30-second limit. No submitted SQL was executed.");
         }
         finally
         {

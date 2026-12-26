@@ -59,7 +59,7 @@ interface SplitProps {
 }
 
 export default function QuerySplit({ tabId, visible, cross, activate, place, children }: SplitProps) {
-  const { output } = useWorkbench()
+  const { documents, output } = useWorkbench()
   const shown = useServiceSelector(output, () => output.get(tabId).shown)
   const outputVisible = useServiceSelector(output, () => output.get(tabId).visible)
   const preferred = useServiceSelector(output, () => cross ? 'below' : output.get(tabId).position)
@@ -145,7 +145,10 @@ export default function QuerySplit({ tabId, visible, cross, activate, place, chi
         }}
         onPointerDown={event => {
           if (event.button || !event.isPrimary) return
+          // The press leaves focus where it is (keepFocusOnChrome): in another group's query, unless it moves here with the active query.
+          const elsewhere = documents.getSnapshot().activeId !== tabId
           activate()
+          if (elsewhere) documents.focusActive()
           const info = outputGeometry(event.currentTarget)
           if (!info || info.min >= info.max) return
           const { axis, size } = info

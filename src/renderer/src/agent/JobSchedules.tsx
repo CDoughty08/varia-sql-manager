@@ -2,15 +2,18 @@
 // job's schedules on the left with Add (search the shared schedules by name or by when, or New schedule), and beside them the selected
 // schedule edited in place, a shared schedule's preview with Attach, or a removed one's detach or delete choice with Undo. Nothing reaches
 // the server until the job is saved. JobDocumentService keeps every state; this only draws it.
-import { useEffect } from 'react'
-import { jobScheduleProblems, jobScheduleText, momentOfText, ownsSchedule, scheduleEdited, scheduleFieldsOf, scheduleRunsEdited, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry } from '../../../shared/actions/agent-schedule.ts'
+import { useEffect, useRef } from 'react'
+import { jobScheduleProblems, jobScheduleText, momentOfText, ownsSchedule, scheduleEdited, scheduleFieldsOf, scheduleNameField, scheduleRunsEdited, type AgentScheduleJob, type AgentScheduleRecord, type AgentSchedulesModel, type JobScheduleEntry } from '../../../shared/actions/agent-schedule.ts'
 import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actions/agent-job.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import {
   agentNextRun, formatRun, linkAnchor, freeSlotCheck, freeSlotText, freq, nextRuns, noRunsReason, sameTiming, scheduleMatches, scheduleProblems, scheduleSentence, scheduleText, scheduleWhen, type AgentMoment, type ScheduledJob
 } from '../../../shared/agent/schedule.ts'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
+import { useFocusNext } from '../kit/held-focus'
 import ResizableSplit from '../kit/ResizableSplit'
+import SearchField from '../kit/SearchField'
 import ScheduleEditor from './ScheduleEditor'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
@@ -23,6 +26,11 @@ interface Props {
   readonly draft: AgentJobDraft
   readonly editable: boolean
   readonly service: JobDocumentService
+}
+
+interface DetailProps extends Props {
+  /** Runs what puts another schedule, or another view of this one, in the detail's place, and moves the focus to the list's row for it. */
+  readonly swap: (change: () => void) => void
 }
 
 /** The jobs other than this one that use a schedule, as the shared read (sysadmin's links) or that schedule's own read lists them. */
@@ -85,22 +93,26 @@ function freeSlot(state: JobDocumentState, model: AgentJobDocumentModel, entry: 
   return freeSlotText(freeSlotCheck(entry.fields, now, mine, others, 5, savedAnchor(state, model, entry)))
 }
 
-function EntryRow({ entry, selected, shared, invalid, onSelect }: { readonly entry: JobScheduleEntry; readonly selected: boolean; readonly shared: number; readonly invalid: boolean; readonly onSelect: () => void }) {
+/** A schedule in the rail: two lines of one height each, cut where they do not fit (the tooltip has them whole), so that what changes in a row
+ *  moves nothing under it. What follows the first part is never cut. An entry that blocks the job's Save says why in place of when it runs. */
+function EntryRow({ entry, selected, shared, error, onSelect }: { readonly entry: JobScheduleEntry; readonly selected: boolean; readonly shared: number; readonly error?: string; readonly onSelect: () => void }) {
   const tag = entry.remove ? jobScheduleText.removed : entry.id === undefined ? 'new' : entry.attached ? 'attached on save' : undefined
+  const name = entry.fields.name || '(no name)', when = scheduleWhen(entry.fields), off = entry.fields.enabled ? '' : ' · disabled', users = shared > 0 ? `shared with ${shared} ${shared === 1 ? 'job' : 'jobs'}` : 'this job only'
   return <li>
-    <button type="button" className="agent-schedule-item" aria-current={selected || undefined} data-removed={entry.remove ? true : undefined} data-invalid={invalid || undefined} onClick={onSelect}>
-      <Icon name={invalid ? 'error' : 'agent-schedule'} />
+    <button type="button" className="agent-schedule-item" aria-current={selected || undefined} data-removed={entry.remove ? true : undefined} data-invalid={error ? true : undefined} title={`${name}\n${error ?? `${when}${off} · ${users}`}`} onClick={onSelect}>
+      <Icon name={error ? 'error' : 'agent-schedule'} />
       <span className="agent-schedule-item-text">
-        <span className="agent-schedule-item-name">{entry.fields.name || '(no name)'}{tag && <span className="agent-schedule-tag"> · {tag}</span>}{invalid && <span className="agent-schedule-tag"> · {jobScheduleText.needsFix}</span>}</span>
-        <span className="field-note">{scheduleWhen(entry.fields)}{entry.fields.enabled ? '' : ' · disabled'} · {shared > 0 ? <span className="agent-schedule-shared-note">shared with {shared} {shared === 1 ? 'job' : 'jobs'}</span> : 'this job only'}</span>
+        <span className="agent-schedule-item-name"><span>{name}</span>{tag && <span className="agent-schedule-tag"> · {tag}</span>}</span>
+        <span className="field-note">{error ? <><span>{error}</span><span className="visually-hidden"> {jobScheduleText.needsFix}</span></>
+          : <><span>{when}</span><span>{off} · {shared > 0 ? <span className="agent-schedule-shared-note">{users}</span> : users}</span></>}</span>
       </span>
     </button>
   </li>
 }
 
 /** A shared schedule found by the search: its sentence, owner, next runs and jobs, and Attach. */
-function PickPreview(props: Props & { readonly record: AgentScheduleRecord }) {
-  const { state, model, draft, editable, service, record } = props
+function PickPreview(props: DetailProps & { readonly record: AgentScheduleRecord }) {
+  const { state, model, draft, editable, service, record, swap } = props
   const now = service.now(state.id)
   // A preview of attaching it: a new attachment counts from now, whatever cycle the jobs already using it keep.
   const runs = nextRuns(record, now, 5)
@@ -125,7 +137,7 @@ function PickPreview(props: Props & { readonly record: AgentScheduleRecord }) {
       </section>
     </div>
     <p>
-      <button type="button" className="primary" disabled={!editable || full || record.version === undefined || !record.modified} onClick={() => service.attachSchedule(state.id, record)}><Icon name="add" />Attach to this job</button>
+      <button type="button" className="primary" disabled={!editable || full || record.version === undefined || !record.modified} onClick={() => swap(() => service.attachSchedule(state.id, record))}><Icon name="add" />Attach to this job</button>
       {full && <span className="field-note"> {jobScheduleText.tooMany}</span>}
     </p>
     <p className="field-note">{jobScheduleText.attachHint}</p>
@@ -133,12 +145,12 @@ function PickPreview(props: Props & { readonly record: AgentScheduleRecord }) {
 }
 
 /** A removed schedule: detach, or delete when unused (its owner and sysadmin only), and Undo. */
-function RemovedPanel(props: Props & { readonly entry: JobScheduleEntry; readonly record?: AgentScheduleRecord }) {
-  const { state, model, editable, service, entry, record } = props
+function RemovedPanel(props: DetailProps & { readonly entry: JobScheduleEntry; readonly record?: AgentScheduleRecord }) {
+  const { state, model, editable, service, entry, record, swap } = props
   const owner = model.sysadmin || (!!record && ownsSchedule(record, model.login))
   const name = `remove-${state.id}-${entry.key}`
   return <div className="agent-schedule-removed" role="region" aria-label={`${entry.fields.name} removed`}>
-    <h3>{entry.fields.name} · {jobScheduleText.removed}<button type="button" disabled={!editable} onClick={() => service.undoRemove(state.id, entry.key)}>Undo</button></h3>
+    <h3>{entry.fields.name} · {jobScheduleText.removed}<button type="button" disabled={!editable} onClick={() => swap(() => service.undoRemove(state.id, entry.key))}>Undo</button></h3>
     <p><label><input type="radio" name={name} checked={entry.remove === 'detach'} disabled={!editable} onChange={() => service.setRemoveMode(state.id, entry.key, 'detach')} /> {jobScheduleText.detachKeep}</label></p>
     {owner && <p><label><input type="radio" name={name} checked={entry.remove === 'delete'} disabled={!editable} onChange={() => service.setRemoveMode(state.id, entry.key, 'delete')} /> {jobScheduleText.detachDelete}</label></p>}
     <p className="field-note">{jobScheduleText.removeHint}</p>
@@ -148,13 +160,14 @@ function RemovedPanel(props: Props & { readonly entry: JobScheduleEntry; readonl
 }
 
 /** The selected entry edited in place, with who else uses it and Copy for this job only. */
-function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly record?: AgentScheduleRecord }) {
-  const { state, model, editable, service, entry, record } = props
+function EntryEditor(props: DetailProps & { readonly entry: JobScheduleEntry; readonly record?: AgentScheduleRecord }) {
+  const { state, model, editable, service, entry, record, swap } = props
   const now = service.now(state.id)
   const changeable = service.canChangeSchedule(state.id, record)
   const detachable = service.canDetachSchedule(state.id, entry)
   const others = record ? otherJobs(state, model, record.id) : undefined
-  const problems = scheduleProblems(entry.fields, now, { platform: model.platform, idleDefined: state.shared?.model?.idleDefined })
+  const fresh = entry.id === undefined
+  const problems = scheduleProblems(entry.fields, now, { platform: model.platform, idleDefined: state.shared?.model?.idleDefined }).filter(problem => !fresh || !problem.required || service.nameSeen(state.id, entry.key))
   // Without a version even its owner or sysadmin cannot save it (the guard needs it): say that, not who owns it.
   const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin ? jobScheduleText.unread
     : record?.owner ? jobScheduleText.readOnly(record.owner) : jobScheduleText.unknownOwner : undefined
@@ -176,7 +189,7 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
     <div>
       <p><span aria-hidden="true"><strong>{jobScheduleText.sharedEdited(otherCount)}</strong> {listing ? lead : lead.replace(/:$/, '.')}</span> {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseenText && <span>{(others?.length ?? 0) > 1 ? ', and ' : others?.length ? ' and ' : ''}{unseenText}</span>}{listing ? '.' : ''}</p>
       {jobsFailed ? <p className="field-note">{jobScheduleText.jobsReadFailed}</p> : jobsReading && <p className="field-note">{jobScheduleText.jobsReading}</p>}
-      <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
+      <button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.copySchedule(state.id, entry.key))}><Icon name="copy" />{jobScheduleText.copy}</button>
     </div>
   </div> : undefined
   const aside = record && !sharedEdited && (otherCount > 0 || readOnly) ? <section aria-label="Also used by">
@@ -184,14 +197,14 @@ function EntryEditor(props: Props & { readonly entry: JobScheduleEntry; readonly
     {others?.length ? <ul className="agent-schedule-jobs">{others.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
       : otherCount > 0 && <p className="field-note">{jobsFailed || state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobsReading ? jobScheduleText.jobsReading : jobScheduleText.onlyYourJobs}</p>}
     {readOnly ? <p className="field-note"><Icon name="lock" />{readOnly}</p> : otherCount > 0 && <p className="field-note">{jobScheduleText.shared(otherCount)}</p>}
-    <button type="button" disabled={!editable || !detachable} onClick={() => service.copySchedule(state.id, entry.key)}><Icon name="copy" />{jobScheduleText.copy}</button>
+    <button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.copySchedule(state.id, entry.key))}><Icon name="copy" />{jobScheduleText.copy}</button>
   </section> : undefined
   return <div className="agent-schedule-entry">
     {banner}
     <ScheduleEditor idPrefix={`agent-schedule-${state.id}-${entry.key.replace(/[^\w-]/g, '_')}`} fields={entry.fields} base={record ? scheduleFieldsOf(record) : undefined}
       disabled={!editable || !changeable} problems={problems} now={now} freeSlot={freeSlot(state, model, entry, now)} aside={aside} platform={model.platform} anchor={savedAnchor(state, model, entry)}
-      onChange={fields => service.updateSchedule(state.id, entry.key, fields)} />
-    <p><button type="button" disabled={!editable || !detachable} onClick={() => service.removeSchedule(state.id, entry.key)}><Icon name="trash" />Remove from this job</button></p>
+      {...fresh ? { onLeaveName: () => service.leaveField(state.id, scheduleNameField(entry.key)) } : {}} onChange={fields => service.updateSchedule(state.id, entry.key, fields)} />
+    <p><button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.removeSchedule(state.id, entry.key))}><Icon name="trash" />Remove from this job</button></p>
     {!detachable && <p className="field-note"><Icon name="lock" />{jobScheduleText.unseen}</p>}
   </div>
 }
@@ -209,13 +222,17 @@ export default function JobSchedules(props: Props) {
   const selectedId = entry?.id
   useEffect(() => { if (selectedId !== undefined && sharedState?.state === 'ready') service.ensureScheduleJobs(state.id, selectedId) }, [service, state.id, selectedId, sharedState?.state])
   const search = state.scheduleSearch ?? ''
+  const list = useRef<HTMLDivElement>(null), add = useRef<HTMLButtonElement>(null)
+  const focusNext = useFocusNext()
+  const detail: DetailProps = { ...props, swap: change => { focusNext(() => list.current?.querySelector<HTMLElement>('[aria-current]') ?? add.current); change() } }
   const onJob = new Set(draft.schedules.filter(item => !item.remove && item.id !== undefined).map(item => item.id!))
   const usable = (sharedState?.model?.schedules ?? []).filter(item => !onJob.has(item.id) && item.version !== undefined && !!item.modified)
   const matches = search.trim() ? usable.filter(item => scheduleMatches(item, search)) : []
   const picked = selected?.startsWith('pick:') ? usable.find(item => item.id === Number(selected.slice(5))) ?? sharedState?.model?.schedules.find(item => item.id === Number(selected.slice(5))) : undefined
   const allProblems = jobScheduleProblems(draft.schedules, undefined, model.schedules, { platform: model.platform })
-  const listProblems = allProblems.filter(item => !item.key)
-  // Each entry's first error, which blocks the job's Save: marked on its row and named under the list, selected or not.
+    .filter(({ key, problem }) => !problem.required || !key || draft.schedules.find(item => item.key === key)?.id !== undefined || service.nameSeen(state.id, key))
+  const listErrors = [...new Set([...state.error?.field === 'schedules' ? [state.error.message] : [], ...allProblems.filter(item => !item.key).map(item => item.problem.message)])]
+  // Each entry's first error, which blocks the job's Save: said on its row, selected or not.
   const entryErrors = new Map<string, string>()
   for (const item of allProblems) if (item.key && item.problem.severity === 'error' && !entryErrors.has(item.key)) entryErrors.set(item.key, item.problem.message)
   const searchId = `agent-schedule-search-${state.id}`
@@ -234,40 +251,38 @@ export default function JobSchedules(props: Props) {
     rail={<>
       <div className="agent-job-schedules-head">
         <span id={`${searchId}-on`} className="agent-eyebrow">On this job</span>
-        <button type="button" className="agent-schedule-add" disabled={!editable} onClick={() => service.newSchedule(state.id, search)}><Icon name="add" />{search.trim() ? `New schedule “${search.trim()}”` : 'New schedule'}</button>
+        <button type="button" ref={add} className="agent-schedule-add" disabled={!editable} onClick={() => service.newSchedule(state.id, search)}><Icon name="add" />{search.trim() ? `New schedule “${search.trim()}”` : 'New schedule'}</button>
       </div>
-      <div className="agent-job-schedules-search">
-        <input id={searchId} className="property-input" type="search" placeholder="Search shared schedules" aria-label="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
-          disabled={!editable} onChange={event => service.setScheduleSearch(state.id, event.target.value)} />
-      </div>
-      <div className="agent-job-schedules-scroll">
+      <div className="agent-job-schedules-scroll" ref={list}>
         {draft.schedules.length ? <ul aria-labelledby={`${searchId}-on`}>
-          {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} shared={otherCountOf(state, model, item, service.scheduleRecord(state.id, item))} invalid={entryErrors.has(item.key)} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
-        </ul> : <p className="field-note">{jobScheduleText.noneYet}</p>}
-        {state.error?.field === 'schedules' && <p className="property-field-error" role="alert"><Icon name="error" />{state.error.message}</p>}
-        {listProblems.map(item => <p key={item.problem.message} className="property-field-error" role="alert"><Icon name="error" />{item.problem.message}</p>)}
-        {draft.schedules.filter(item => entryErrors.has(item.key)).map(item => <p key={item.key} className="property-field-error"><Icon name="error" />{item.fields.name || '(no name)'}: {entryErrors.get(item.key)}</p>)}
+          {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} shared={otherCountOf(state, model, item, service.scheduleRecord(state.id, item))} {...entryErrors.has(item.key) ? { error: entryErrors.get(item.key)! } : {}} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
+        </ul> : <p className="field-note">{jobScheduleText.listNone}</p>}
         <div className="agent-eyebrow agent-job-schedules-add-head">Add shared schedule</div>
+        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
+          disabled={!editable} onChange={text => service.setScheduleSearch(state.id, text)} />
         <p className="field-note">{sharedState?.state === 'failed' ? jobScheduleText.listFailed : sharedState?.state === 'loading' && search ? 'Reading the shared schedules…' : search ? jobScheduleText.pickHint : jobScheduleText.searchHint}</p>
         {search.trim() && sharedState?.state === 'ready' && (matches.length ? <ul aria-label="Shared schedules">
           {matches.slice(0, pickRows).map(item => <li key={item.id}>
-            <button type="button" className="agent-schedule-item" aria-current={selected === `pick:${item.id}` || undefined} onClick={() => service.selectSchedule(state.id, `pick:${item.id}`)}>
+            <button type="button" className="agent-schedule-item" aria-current={selected === `pick:${item.id}` || undefined} title={`${item.name}\n${scheduleWhen(item)}`} onClick={() => service.selectSchedule(state.id, `pick:${item.id}`)}>
               <Icon name="agent-schedule" />
               <span className="agent-schedule-item-text">
-                <span className="agent-schedule-item-name">{item.name}{item.freqType === freq.idle && sharedState.model?.idleDefined === false && <span className="agent-schedule-tag"> · never runs</span>}</span>
-                <span className="field-note">{scheduleWhen(item)} · {item.jobCount} {item.jobCount === 1 ? 'job' : 'jobs'}</span>
+                <span className="agent-schedule-item-name"><span>{item.name}</span>{item.freqType === freq.idle && sharedState.model?.idleDefined === false && <span className="agent-schedule-tag"> · never runs</span>}</span>
+                <span className="field-note"><span>{scheduleWhen(item)}</span><span> · {item.jobCount} {item.jobCount === 1 ? 'job' : 'jobs'}</span></span>
               </span>
             </button>
           </li>)}
         </ul> : <p className="field-note">{jobScheduleText.noMatch}</p>)}
       </div>
+      {/* Under the scrolling part, so that they push neither the search nor its results. */}
+      {listErrors.length > 0 && <div className="agent-job-schedules-errors">{listErrors.map(message => <p key={message} className="property-field-error" role="alert"><Icon name="error" />{message}</p>)}</div>}
     </>}
   >
     <div className="agent-schedule-detail">
-      {picked ? <PickPreview {...props} record={picked} />
-        : entry?.remove ? <RemovedPanel {...props} entry={entry} {...record ? { record } : {}} />
-        : entry ? <EntryEditor {...props} entry={entry} {...record ? { record } : {}} />
-        : <p className="field-note">{draft.schedules.length ? 'Choose a schedule to edit it here.' : jobScheduleText.noneYet}</p>}
+      {picked ? <PickPreview {...detail} record={picked} />
+        : entry?.remove ? <RemovedPanel {...detail} entry={entry} {...record ? { record } : {}} />
+        : entry ? <EntryEditor {...detail} entry={entry} {...record ? { record } : {}} />
+        : draft.schedules.length ? <EmptyState icon="agent-schedule" title="No schedule selected" detail="Choose a schedule to edit it here." />
+        : <EmptyState icon="agent-schedule" title="No schedules yet" detail={jobScheduleText.noneYet} />}
     </div>
   </ResizableSplit>
 }

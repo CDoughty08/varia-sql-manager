@@ -5,13 +5,15 @@ import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/bl
 import { isElement } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import Skeleton from '../../kit/Skeleton'
 import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import { getSsisCanvasController } from '../canvas/canvas-registry'
-import { allProjectsOf, solutionDisplayName } from '../services/workspace-collection'
+import { allProjectsOf, librariesAvailable, sharedScriptOpenRequest, solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
 import { useOptionalConnectionAccent } from './solution-accent'
 import { buildFilteredSolutions, collectVisibleRowKeys } from './solution-tree-model'
+import { RowMenuTargetContext } from './row-menu-target'
 import SolutionRootHeader from './SolutionRootHeader'
 import {
   BlueprintsSection,
@@ -24,6 +26,9 @@ const emptySharedScripts: readonly SsisSharedScriptIndexEntry[] = []
 const emptyBlueprints: readonly SsisBlueprintSummaryView[] = []
 const emptySharedMap: Readonly<Record<string, readonly SsisSharedScriptIndexEntry[]>> = {}
 const emptyBlueprintMap: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>> = {}
+/** Rows whose double-click opens a document, so Enter does too. On every other row Enter clicks, like Space. */
+const enterOpens: ReadonlySet<string> = new Set(['solution', 'package', 'param', 'connection', 'script'])
+const noLibrariesLoading: readonly string[] = []
 const noopSubscribe = (): (() => void) => () => {}
 
 function StickySolutionBand({
@@ -61,6 +66,8 @@ export interface SolutionTreeProps {
   readonly busy: boolean
   readonly collapseSeq: number
   readonly onSelectNode: (key: string) => void
+  /** Opens the document of a node whose row only knows its key: Project.params or a connection manager. */
+  readonly onOpenNode?: (key: string) => void
   readonly onSetActiveSolution?: (solutionId: string) => void
   readonly onOpenOverview?: (solutionId?: string) => void
   readonly onCloseSolution?: (solutionId?: string) => void
@@ -95,6 +102,7 @@ export default function SolutionTree({
   busy,
   collapseSeq,
   onSelectNode,
+  onOpenNode,
   onSetActiveSolution,
   onOpenOverview,
   onCloseSolution,
@@ -135,6 +143,10 @@ export default function SolutionTree({
     () => ssisStudio?.getSnapshot?.().blueprintsBySolution ?? emptyBlueprintMap,
     [ssisStudio]
   )
+  const getLibrariesLoading = useCallback(
+    () => ssisStudio?.getSnapshot?.().librariesLoading ?? noLibrariesLoading,
+    [ssisStudio]
+  )
   const getFolderToggleSnapshot = useCallback(
     () => ssisStudio?.getSnapshot?.().folderToggleRequest ?? null,
     [ssisStudio]
@@ -143,6 +155,7 @@ export default function SolutionTree({
   const storeSharedBySol = useSyncExternalStore(subscribeStudio, getSharedBySolSnapshot, getSharedBySolSnapshot)
   const storeBlueprints = useSyncExternalStore(subscribeStudio, getBlueprintsSnapshot, getBlueprintsSnapshot)
   const storeBlueprintsBySol = useSyncExternalStore(subscribeStudio, getBlueprintsBySolSnapshot, getBlueprintsBySolSnapshot)
+  const librariesLoading = useSyncExternalStore(subscribeStudio, getLibrariesLoading, getLibrariesLoading)
   const folderToggleRequest = useSyncExternalStore(subscribeStudio, getFolderToggleSnapshot, getFolderToggleSnapshot)
   const lastFolderToggleSeqRef = useRef(folderToggleRequest?.seq ?? 0)
   const lastCollapseSeqRef = useRef(collapseSeq)
@@ -168,9 +181,10 @@ export default function SolutionTree({
       blueprintsBySol,
       sharedScriptsProp ?? storeSharedScripts,
       blueprintsProp ?? storeBlueprints,
-      query
+      query,
+      librariesLoading
     ),
-    [openWorkspaces, sharedBySol, blueprintsBySol, sharedScriptsProp, storeSharedScripts, blueprintsProp, storeBlueprints, query]
+    [openWorkspaces, sharedBySol, blueprintsBySol, sharedScriptsProp, storeSharedScripts, blueprintsProp, storeBlueprints, query, librariesLoading]
   )
 
   const hasAnyVisibleRow = filteredSolutions.length > 0
@@ -182,7 +196,7 @@ export default function SolutionTree({
 
   const handleDeleteBlueprintEntry = (name: string, solutionId?: string) => {
     if (onDeleteBlueprint) { onDeleteBlueprint(name, solutionId); return }
-    void workbench?.ssisStudio?.deleteBlueprint?.({ name, ...(solutionId ? { solutionId } : {}) }).catch(() => {})
+    ssisStudio?.requestDeleteBlueprint({ name, ...(solutionId ? { solutionId } : {}) })
   }
 
   const handleCheckBlueprintUpdates = (
@@ -198,15 +212,14 @@ export default function SolutionTree({
 
   const handleOpenSharedEntry = (ws: SsisWorkspaceSnapshot, entry: SsisSharedScriptIndexEntry) => {
     if (onOpenSharedScript) { onOpenSharedScript(entry); return }
-    const targetProjectId = entry.usages[0]?.projectId
-      ?? ws.projects.find(p => p.state === 'loaded')?.id
-    if (targetProjectId && onOpenScript) {
-      onOpenScript(targetProjectId, {
+    const request = sharedScriptOpenRequest(ws, entry)
+    if (request && onOpenScript) {
+      onOpenScript(request.projectId, {
         id: `shared:${entry.sourcePath}`,
-        name: entry.name,
-        relativePath: entry.sourcePath,
-        packageName: entry.usages[0]?.packageName ?? '',
-        taskName: entry.name,
+        name: request.scriptName,
+        relativePath: request.sourcePath,
+        packageName: request.packageName ?? '',
+        taskName: request.scriptName,
         isLinked: true
       })
     }
@@ -309,6 +322,8 @@ export default function SolutionTree({
     return visibleRowKeys.values().next().value ?? null
   }, [focusedNodeKey, selectedNodeKey, visibleRowKeys])
 
+  // A held key moves only the focus: each selection reads its item's properties, so the row it stops on is selected once.
+  const selectOnKeyUpRef = useRef(false)
   const handleTreeKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     const target = isElement(event.target) ? event.target as HTMLElement : null
     if (!target) return
@@ -326,6 +341,9 @@ export default function SolutionTree({
       const key = nextRow.getAttribute('data-ssis-node-key')
       if (key) setFocusedNodeKey(key)
       nextRow.focus()
+      if (!key) return
+      selectOnKeyUpRef.current = event.repeat
+      if (!event.repeat) onSelectNode(key)
     }
     if (event.key === 'ArrowDown') { event.preventDefault(); focusRow(idx + 1) }
     else if (event.key === 'ArrowUp') { event.preventDefault(); focusRow(idx - 1) }
@@ -343,11 +361,23 @@ export default function SolutionTree({
       else if (idx > 0) focusRow(idx - 1)
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      currentRow.click()
+      const kind = currentRow.getAttribute('data-ssis-node-kind') ?? ''
+      const opens = event.key === 'Enter' && enterOpens.has(kind)
+      // A solution row's click also folds it, which opening its Overview should not.
+      if (!opens || kind !== 'solution') currentRow.click()
+      if (opens) currentRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     }
-  }, [])
+  }, [onSelectNode])
 
-  const treeMenuRef = useMenuTarget<HTMLDivElement>((_registered, from) => {
+  const handleTreeKeyUp = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!selectOnKeyUpRef.current) return
+    selectOnKeyUpRef.current = false
+    const key = isElement(event.target) ? event.target.closest('[role="treeitem"]')?.getAttribute('data-ssis-node-key') : null
+    if (key) onSelectNode(key)
+  }, [onSelectNode])
+
+  // Each row registers itself through the context; the tree's own registration answers for its empty area.
+  const menuTargetRef = useMenuTarget<HTMLElement>((_registered, from) => {
     if (openWorkspaces.length === 0) return null
     const row = from.closest<HTMLElement>('[data-ssis-node-kind]')
     const rootAttr = row?.getAttribute('data-ssis-root-id')
@@ -391,8 +421,8 @@ export default function SolutionTree({
 
   const setTreeRefs = useCallback((el: HTMLDivElement | null) => {
     scrollContainerRef.current = el
-    treeMenuRef(el)
-  }, [treeMenuRef])
+    menuTargetRef(el)
+  }, [menuTargetRef])
 
   let assignedTabStop = false
   const tabIndexFor = (key: string): number => {
@@ -401,7 +431,7 @@ export default function SolutionTree({
     return -1
   }
 
-  return <div className="ssis-tree-container">
+  return <RowMenuTargetContext.Provider value={menuTargetRef}><div className="ssis-tree-container">
     {stickyWorkspace && stickyRootId && <StickySolutionBand
       workspace={stickyWorkspace}
       onJumpToRoot={() => {
@@ -416,6 +446,7 @@ export default function SolutionTree({
       aria-label="Solution Explorer tree"
       onScroll={updateStickySolution}
       onKeyDown={handleTreeKeyDown}
+      onKeyUp={handleTreeKeyUp}
       onFocus={event => {
         const row = isElement(event.target) ? event.target.closest<HTMLElement>('[role="treeitem"]') : null
         const key = row?.getAttribute('data-ssis-node-key')
@@ -429,6 +460,7 @@ export default function SolutionTree({
         const solExpanded = query ? true : (expanded[solKey] ?? true)
         const sharedKey = `folder:${sol.rootId}:shared-scripts`
         const bpKey = `folder:${sol.rootId}:blueprints`
+        const unavailable = librariesAvailable(sol.workspace) ? undefined : 'Load a project first.'
         const isSolActive = Boolean(activeSolutionId && sol.workspace.solutionId === activeSolutionId)
         return <div key={sol.rootId} className="ssis-sol-group" data-ssis-solution-group={sol.rootId} data-ssis-root-id={sol.rootId} role="group">
           <SolutionRootHeader
@@ -453,7 +485,7 @@ export default function SolutionTree({
             onTrustSolution={solId => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
             onUnlockFirstLocked={onUnlockProject}
           />
-          {solExpanded && <>
+          {solExpanded && (sol.loading ? <Skeleton label="Loading solution items" /> : <>
             {sol.filteredSharedScripts.length > 0 && <SharedScriptsSection
               entries={sol.filteredSharedScripts}
               rootId={sol.rootId}
@@ -465,6 +497,7 @@ export default function SolutionTree({
               onSelectNode={onSelectNode}
               onToggleNode={toggleNode}
               onOpenSharedEntry={entry => handleOpenSharedEntry(sol.workspace, entry)}
+              unavailable={unavailable}
             />}
             {(sol.filteredBlueprints.length > 0 || (!query && sol.blueprints.length > 0)) && <BlueprintsSection
               blueprints={sol.filteredBlueprints}
@@ -479,6 +512,7 @@ export default function SolutionTree({
               onInsertBlueprint={handleInsertBlueprintEntry}
               onDeleteBlueprint={name => handleDeleteBlueprintEntry(name, sol.workspace.solutionId)}
               onCheckBlueprintUpdates={filterInput => handleCheckBlueprintUpdates(filterInput, sol.workspace.solutionId)}
+              unavailable={unavailable}
             />}
             {sol.standaloneMatches && sol.workspace.standalonePackage && <StandalonePackageRow
               pkg={sol.workspace.standalonePackage}
@@ -505,12 +539,13 @@ export default function SolutionTree({
               onUnloadProject={onUnloadProject}
               onUnlockProject={onUnlockProject}
               onTrustWorkspace={onTrustWorkspace}
+              onOpenNode={onOpenNode}
               onOpenPackage={onOpenPackage}
               onOpenScript={onOpenScript}
             />)}
-          </>}
+          </>)}
         </div>
       })}
     </div>
-  </div>
+  </div></RowMenuTargetContext.Provider>
 }

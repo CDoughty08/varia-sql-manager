@@ -64,6 +64,8 @@ public sealed class NativeDataViewerSession : IDisposable
     public const int MaxColumns = 512;
     public const int MaxCellChars = 4_000;
     public const int MaxBatchWireBytes = 192 * 1024;
+    /// <summary>Rows in one batch event. Main rejects a larger one (<c>ssisDataViewerLimits.maxBatchRows</c>).</summary>
+    public const int MaxBatchRows = 4_096;
     public const int MaxViewersPerRun = 16;
     public const int MaxBlobPreviewBytes = 32;
     private const int EnvelopeHeadroomBytes = 512;
@@ -80,6 +82,9 @@ public sealed class NativeDataViewerSession : IDisposable
     private bool _paused;
     private int _stepPending;
     private bool _detached;
+    private bool _releasePending;
+    /// <summary>The path ended normally: a component that fails later has nothing to add.</summary>
+    private bool _settled;
     private bool _disposed;
     private bool _pausedAnnounced;
     private int _iterationIndex;
@@ -232,9 +237,41 @@ public sealed class NativeDataViewerSession : IDisposable
         return (true, state);
     }
 
+    /// <summary>
+    /// Lets the pipeline go on because the run is failing or stopping, which is not a user's Detach. Taps can still be
+    /// counting rows, so <see cref="ReportRelease"/> says it once they have ended.
+    /// </summary>
+    public void Release()
+    {
+        TaskCompletionSource<bool>? waiterToSignal;
+        lock (_stateGate)
+        {
+            if (_disposed || _detached || _settled) return;
+            _detached = true;
+            _releasePending = true;
+            _paused = false;
+            _stepPending = 0;
+            waiterToSignal = _resumeWaiter;
+            _resumeWaiter = null;
+        }
+        waiterToSignal?.TrySetResult(false);
+    }
+
+    /// <summary>Sends the final row counts of a released session, once.</summary>
+    public void ReportRelease()
+    {
+        lock (_stateGate)
+        {
+            if (!_releasePending) return;
+            _releasePending = false;
+        }
+        EmitStatus("released");
+    }
+
     public void OnPreExecute(PipelineSchema schema)
     {
         var iter = Interlocked.Increment(ref _iterationIndex);
+        lock (_stateGate) _settled = false;
         var cappedCols = Math.Min(schema.Count, MaxColumns);
         var truncated = schema.Count > MaxColumns;
 
@@ -499,7 +536,8 @@ public sealed class NativeDataViewerSession : IDisposable
                 continue;
             }
 
-            if (currentBatch.Count > 0 && currentBatchEstimatedBytes + rowUtf8Bytes > _maxBatchWireBytes)
+            if (currentBatch.Count >= MaxBatchRows
+                || (currentBatch.Count > 0 && currentBatchEstimatedBytes + rowUtf8Bytes > _maxBatchWireBytes))
             {
                 EmitBatchChunk(currentBatch, iter, bufIdx, endOfRowset: false);
                 currentBatch = [];
@@ -524,7 +562,12 @@ public sealed class NativeDataViewerSession : IDisposable
 
     public void OnPostExecute()
     {
-        if (IsDetached || IsRunCancelled(CancellationToken.None)) return;
+        if (IsRunCancelled(CancellationToken.None)) return;
+        lock (_stateGate)
+        {
+            if (_detached || _disposed) return;
+            _settled = true;
+        }
         EmitStatus("completed");
     }
 
@@ -829,7 +872,7 @@ public sealed class DataViewerChannelTap
 
     public void Complete() => Session.OnPostExecute();
 
-    public void Cancel() => Session.ApplyControl("detach");
+    public void Cancel() => Session.Release();
 }
 
 /// <summary>
@@ -922,7 +965,7 @@ public sealed class NativeDataViewerController : IDisposable
     {
         foreach (var session in _sessions.Values)
         {
-            try { session.ApplyControl("detach"); } catch { }
+            session.Release();
         }
     }
 

@@ -458,7 +458,8 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
     }
     const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(QueryBar) }))
     expect(html).toContain('data-statement-preview=""')
-    expect(html).toContain('<span class="query-scope-text">Statement · Lines 18–29 (+2 DECLARE)</span>')
+    // The words a short room leaves out are apart from the lines, which it keeps.
+    expect(html).toContain('<span class="query-scope-text"><span class="query-scope-more">Statement · </span>Lines 18–29<span class="query-scope-more"> (+2 DECLARE)</span></span>')
     editorStatus.dispose()
     value.dispose()
   })
@@ -902,7 +903,7 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
     // 2b (M6). CANCELLED resolveForExecution returns silently with NO error toast!
     model.bumpVersion()
     notifications.notify.mockClear()
-    resolveStatement.mockResolvedValueOnce({ ok: false, error: 'The operation was cancelled.', code: 'CANCELLED' })
+    resolveStatement.mockResolvedValueOnce({ ok: false, error: 'The operation was canceled.', code: 'CANCELLED' })
     await commands.execute('query.executeStatementAtCaret', { tabId: tab.id }, 'keybinding')
     expect(notifications.notify).not.toHaveBeenCalled()
     expect(executeSpy).toHaveBeenCalledTimes(1)
@@ -1001,7 +1002,7 @@ describe('Execute Current Statement while the statement lookup is pending', () =
     }
   }
 
-  const cancelled = { severity: 'info', message: 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.' }
+  const cancelled = { severity: 'info', message: 'Execute Current Statement was canceled because the query, target or statement settings changed. Review the query and run it again.' }
 
   it.each(['server', 'database', 'database and back', 'edit', 'other line', 'switch tabs and back', 'rebind', 'preamble', 'selection mode', 'superseded', 'blur', 'closed', 'unchanged'])('checks ownership before dispatch — %s', async change => {
     const f = setup()

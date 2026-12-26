@@ -258,7 +258,7 @@ export default function PluginManagerModal({
             onClick={onTrustWorkspace}
           >
             <Icon name="workspace-trusted" />
-            <span>Trust Workspace</span>
+            <span>Trust Folder</span>
           </button>}
         </div>}
 
@@ -286,7 +286,7 @@ export default function PluginManagerModal({
               data-control-variant="secondary"
               disabled={isBusy || !snapshot.workspaceTrusted || verifiedToolsCount === 0}
               data-testid="ssis-plugins-probe-all-btn"
-              title={!snapshot.workspaceTrusted ? 'Trust the workspace to run externalTools probes' : verifiedToolsCount === 0 ? 'No verified plugins declare external tools' : 'Probe declared external CLI tools'}
+              title={!snapshot.workspaceTrusted ? 'Trust the folder to run externalTools probes' : verifiedToolsCount === 0 ? 'No verified plugins declare external tools' : 'Probe declared external CLI tools'}
               onClick={() => void handleProbeAll()}
             >
               <Icon name={probingAll ? 'loading' : 'tools'} spin={probingAll} />
@@ -297,7 +297,7 @@ export default function PluginManagerModal({
               className="ui-button primary"
               disabled={isBusy || !snapshot.workspaceTrusted}
               data-testid="ssis-plugins-install-btn"
-              title={!snapshot.workspaceTrusted ? 'Trust the workspace to install plugin bundles' : 'Install a .varia-ssis-pkg.zip plugin bundle'}
+              title={!snapshot.workspaceTrusted ? 'Trust the folder to install plugin bundles' : 'Install a .varia-ssis-pkg.zip plugin bundle'}
               onClick={() => void handleInstall()}
             >
               <Icon name={installing ? 'loading' : 'add'} spin={installing} />
@@ -383,7 +383,7 @@ export default function PluginManagerModal({
                     className="ui-button"
                     data-control-variant="secondary"
                     disabled={isBusy || !canProbe}
-                    title={!snapshot.workspaceTrusted ? 'Trust workspace to probe external tools' : !pluginVerified ? 'Cannot probe tools for tampered or invalid-signature plugin' : 'Probe external tools for this plugin'}
+                    title={!snapshot.workspaceTrusted ? 'Trust the folder to probe external tools' : !pluginVerified ? 'Cannot probe tools for tampered or invalid-signature plugin' : 'Probe external tools for this plugin'}
                     onClick={() => void runPluginAction(key, 'probe', async () => {
                       await onProbeTools({ id: plugin.id, version: plugin.version })
                       if (mountedRef.current) setLocalNotice(`Probed external tools for ${key}.`)
