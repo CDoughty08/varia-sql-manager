@@ -130,6 +130,7 @@ describe('containers', () => {
 describe('the parts of a result', () => {
   it('hides every secret, and an empty one changes nothing', () => {
     expect(redactor(['pw', undefined, ''])('a pw and pw')).toBe('a *** and ***')
+    expect(redactor(['abc', 'abcdef'])('abcdef abc')).toBe('*** ***')
   })
   it('refuses a file of cases that says nothing', () => {
     expect(readCases('[{"name":"a","passed":true}]').cases).toHaveLength(1)
@@ -139,6 +140,9 @@ describe('the parts of a result', () => {
     const filled = (text: string) => Object.fromEntries(answerHeadings(text).map((heading: { text: string; filled: boolean }) => [heading.text, heading.filled]))
     expect(filled('# A\n\n## B\n<!-- later -->\n\n## C #\ntext\n### D\n')).toEqual({ A: true, B: false, C: true, D: false })
     expect(filled('## A\n### B\ntext\n## E\n```\n# not one\n```\n')).toEqual({ A: true, B: true, E: true })
+    expect(filled('## C#\n---\n* * *\n## F ##\n```x``` is code\n## G\n`<!--` starts a comment\n## H\n<!-- never closed\n## I\ntext')).toEqual({ 'C#': false, F: true, G: true, H: false })
+    expect(filled('## A\n```\n```x``` y\n```\n## B\n<!-- t -->\n## C\n```\nx\n```')).toEqual({ A: true, B: false, C: true })
+    expect(filled('## A\r\n~~~md\r\n~~~js\r\n~~~\r\n## B\r\n<!-- a\r\nb --> \r\n## C\r\n1. ```sh\r\n   npm ci\r\n   ```\r\n## D\r\n<!-- a --> x')).toEqual({ A: true, B: false, C: true, D: true })
   })
 })
 
@@ -198,6 +202,9 @@ describe('a run', () => {
     temporary.push(out)
     expect((await run(minimal(), { scripts: { one: '' }, phase: 1, workflow: true, out })).green).toBe(true)
     expect(existsSync(join(out, '1', 'linux.ran'))).toBe(true)
+    const later = { phases: [minimal().phases, { systems: ['linux'], inputs: ['1/linux/f'], commands: [command('two')] }].flat() }
+    expect((await run(later, { phase: 2, workflow: true, out })).green).toBe(false)
+    expect(existsSync(join(out, '2', 'linux.ran'))).toBe(true)
   })
   it('hands files to later phases, and names what it leaves out on one computer', async () => {
     const json = {
@@ -223,6 +230,28 @@ describe('a run', () => {
     }
     expect(await run(json, { answer, scripts: { two: '' } })).toMatchObject({ green: true, states: { one: 'left out', 'one: bad': 'left out', two: 'passed' } })
     expect(await run(json, { answer, scripts: { two: '' }, phase: 1, workflow: true })).toMatchObject({ green: false, states: { one: 'wrong', two: 'passed' } })
+  })
+  // A shell script stands in for docker, and Windows starts no script by a bare name.
+  it.skipIf(process.platform === 'win32')('starts the containers, hides their password, and removes them all, also when one stops too early', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'varia-proofs-docker-')), log = join(bin, 'log'), path = process.env.PATH
+    temporary.push(bin)
+    const fake = (running: boolean) => writeFileSync(join(bin, 'docker'), `#!/bin/sh\necho "$*" >> '${log}'\ncase "$1" in\n  ps) echo added;;\n  inspect) echo ${running};;\n  exec) exit ${running ? 0 : 1};;\nesac\n`, { mode: 0o755 })
+    const json = { containers: [{ name: 'db', image: 'i', env: { PW: '{password}' }, ready: ['true'] }], phases: [{ systems: ['linux'], commands: [command('one', { containers: ['db'] })] }] }
+    const scripts = { one: 'console.log(`[${env.VARIA_PROOF_DB_PASSWORD}]`)' }
+    process.env.PATH = `${bin}:${path}`
+    try {
+      for (const running of [true, false]) {
+        fake(running)
+        writeFileSync(log, '')
+        const result = await run(json, { scripts, containersHere: () => true })
+        expect(result).toMatchObject({ green: running, states: { one: running ? 'passed' : 'wrong' } })
+        expect(result.text).toContain(running ? '[***]' : 'the container db stopped before it was ready')
+        const calls = readFileSync(log, 'utf8')
+        const [, network] = /^network create (\S+)$/m.exec(calls)!
+        expect(calls).toMatch(new RegExp(`^run .*--name ${network}-db .*--env PW=Vp1\\w{40} i$`, 'm'))
+        expect(calls).toContain(`rm --force --volumes ${network}-db added\nnetwork rm ${network}\n`)
+      }
+    } finally { process.env.PATH = path }
   })
   it('prints cases by hand as not run here, counts them only with --by-hand, and wants their result', async () => {
     const json = {

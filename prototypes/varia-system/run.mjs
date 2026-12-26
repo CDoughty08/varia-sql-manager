@@ -172,21 +172,37 @@ export function loadProof(name, root = folder) {
 
 // --- ANSWER.md ---
 
-/** The headings of a Markdown text, each with whether something is written under it. Comments do not count. */
+/** The headings of a Markdown text, each with whether something is written under it. Comments and rules do not count. */
 export function answerHeadings(markdown) {
   const headings = []
-  let fence
-  for (const line of markdown.replace(/<!--[\s\S]*?(-->|$)/g, '').split(/\r?\n/)) {
-    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    if (mark && !fence) fence = mark
-    else if (mark && fence && mark[0] === fence[0] && mark.length >= fence.length) fence = undefined
-    const [, level, text] = !fence && !mark && /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line) || []
-    if (level) headings.push({ level: level.length, text, filled: false })
-    else if (line.trim()) {
-      // The text also belongs to every heading above this one that is still open.
-      let limit = 7
-      for (const heading of headings.toReversed()) if (heading.level < limit) { heading.filled = true; limit = heading.level }
+  // The text also belongs to every heading above this one that is still open.
+  const fill = () => { let limit = 7; for (const heading of headings.toReversed()) if (heading.level < limit) { heading.filled = true; limit = heading.level } }
+  let fence, comment = false
+  for (let line of markdown.split(/\r?\n/)) {
+    if (fence) {
+      const end = line.trim()
+      if (end.length >= fence.length && end === fence[0].repeat(end.length)) fence = undefined
+      else if (end) fill()
+      continue
     }
+    if (comment) {
+      const end = line.indexOf('-->')
+      if (end < 0) continue
+      line = line.slice(end + 3)
+      comment = false
+    }
+    // What looks like a comment inside code is text.
+    line = line.replace(/(`+)[^`]+\1|<!--.*?(?:-->|$)/g, part => {
+      if (!part.startsWith('<!--')) return part
+      comment = !part.endsWith('-->')
+      return ''
+    })
+    // A fence may start on the line of a list item.
+    fence = /^\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[1]
+    if (fence) continue
+    const [, level, text] = /^ {0,3}(#{1,6})\s+(.*)$/.exec(line) ?? []
+    if (level) headings.push({ level: level.length, text: text.trim().replace(/\s#+$/, '').trim(), filled: false })
+    else if (line.trim() && !/^([-*_])(\s*\1){2,}$/.test(line.trim())) fill()
   }
   return headings
 }
@@ -319,7 +335,8 @@ function removeContainers(network, names) {
 
 // --- Running and judging a command ---
 
-export const redactor = secrets => text => secrets.filter(Boolean).reduce((clean, secret) => clean.replaceAll(secret, '***'), text)
+// The longest first, because a short one may be the start of another.
+export const redactor = secrets => text => secrets.filter(Boolean).toSorted((a, b) => b.length - a.length).reduce((clean, secret) => clean.replaceAll(secret, '***'), text)
 
 /** Runs a command, prints what it says line by line, and returns its exit code, or why it did not start. */
 function runCommand([program, ...args], { cwd, env, print }) {
@@ -403,6 +420,8 @@ export async function runProof(name, { root = folder, work = join(repository, 'a
     const commands = byHand ? phase.commands.filter(handEntry) : phase.commands
     if (!commands.length) continue
     print(`${name}, phase ${number} of ${proof.phases.length}, on ${system}${byHand ? ', by hand' : ''}`)
+    // So every job hands over something, and when it runs again, that replaces the files of its first attempt.
+    if (workflow) { mkdirSync(join(out, String(number)), { recursive: true }); writeFileSync(join(out, String(number), `${system}.ran`), '') }
     const missing = phase.inputs.filter(input => !existsSync(join(work, input)))
     if (missing.length && phase.systems.includes(system) && workflow) { report({ state: 'wrong', name: `phase ${number}`, detail: `missing ${missing.join(', ')}` }); continue }
     const here = commands.filter(command => {
@@ -415,8 +434,6 @@ export async function runProof(name, { root = folder, work = join(repository, 'a
     const made = join(out, String(number), system)
     if (!byHand) rmSync(made, { recursive: true, force: true })
     if (here.length) mkdirSync(made, { recursive: true })
-    // So every job hands over something, and when it runs again, that replaces the files of its first attempt.
-    if (workflow) { mkdirSync(join(out, String(number)), { recursive: true }); writeFileSync(join(out, String(number), `${system}.ran`), '') }
 
     const needed = proof.containers.filter(container => here.some(command => command.containers.includes(container.name)))
     const network = `varia-proof-${name}-${randomBytes(4).toString('hex')}`
