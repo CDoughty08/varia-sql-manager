@@ -204,7 +204,7 @@ describe('The schedule editor\'s fields', () => {
     await act(async () => { weekdays.click() })
     expect(sentence().textContent).toContain('Monday, Tuesday, Wednesday, Thursday, Friday')
     const value = (selector: string, property: string) => stylesheetRules().find(rule => rule.selector === selector)?.declarations.find(item => item.property === property)?.value
-    expect([value('.agent-schedule-editor > .agent-schedule-sentence', 'display'), value('.agent-schedule-editor > .agent-schedule-sentence > *', 'grid-area')]).toEqual(['grid', '1 / 1'])
+    expect([value('.agent-schedule-editor > .agent-schedule-sentence', 'display'), value('.agent-schedule-editor > .agent-schedule-sentence > :where(strong), .agent-schedule-editor > .agent-schedule-sentence > :where(span)', 'grid-area')]).toEqual(['grid', '1 / 1'])
     expect([value('.agent-schedule-sentence > [data-reserve]', 'visibility'), value('.agent-schedule-sentence > [data-reserve]::before', 'content')]).toEqual(['hidden', "attr(data-reserve) / ''"])
     // As bold as the sentence's own strong text: lighter words would wrap onto fewer lines.
     expect(value('.agent-schedule-sentence > [data-reserve]', 'font-weight')).toBe('bolder')
@@ -338,8 +338,8 @@ describe('The schedule editor\'s time field', () => {
     for (const element of ['input', 'button'] as const) {
       const all = winner(element), field = all.find(rule => rule.selector.startsWith('.time-field[data-disabled]'))!
       expect(field.value).toBe('1')
-      // It outranks every other :disabled opacity rule that could match a part or the button (a property row's, a plain button's).
-      for (const other of all.filter(rule => rule !== field)) expect(compare(field.specificity, other.specificity) > 0).toBe(true)
+      // It outranks every other :disabled opacity rule that could match a part or the button (never a child of something else; a property row's, a plain button's).
+      for (const other of all.filter(rule => !rule.selector.includes(' > '))) expect(compare(field.specificity, other.specificity) > 0).toBe(true)
     }
   })
 

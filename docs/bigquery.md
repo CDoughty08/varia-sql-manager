@@ -1096,7 +1096,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   called empty only then; paused before that, it says so and offers Resume, over the jobs read last if there are any. After that the line counts the jobs and open jobs, says how far a loading range has come and when
   the range holds more than the view keeps, and names locations BigQuery could not read. A failed refresh keeps the jobs
   shown and adds a **Jobs not read** chip with Retry to the header, whose buttons show only their icons in a narrower tab and take a row of their own in the narrowest; with no jobs yet, the list's own area says what failed.
-- **Columns.** State (Running, Pending, Done, Failed, Canceled, with row tones: failed and cancelled are DONE jobs with an
+- **Columns.** State (Running, Pending, Done, Failed, Canceled, with row tones: failed and canceled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
   Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
   Varia (jobs with the `varia_client` label), Destination, Error and SQL. Each row also carries the identity columns the
@@ -1120,7 +1120,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Actions** (the grid's context menu, the details pane, and Cancel Job in the header), each greyed with its reason where
   it does not apply. A menu opened on a row other than the active one (a right-click inside a multi-row selection, which
   keeps the selection), or on a row before its job was read, acts on the row pressed: every action is offered until the job is read, a moment later, and the open
-  menu then greys those that do not apply. One chosen before that, or in a native menu, says why it does not apply.
+  menu then grays those that do not apply. One chosen before that, or in a native menu, says why it does not apply.
   - **Open Results** on a finished query job of the principal's opens a query tab on the connection that re-attaches to the
     job ([Re-attaching to jobs](#re-attaching-to-jobs)) without taking over its session, which is free. The tab holds the
     job's SQL (from `jobs.get`, free, with its default dataset when it is in the billing project; empty when BigQuery hid or
@@ -1136,7 +1136,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
     ("Re-run this job?"). Re-run and Cancel Job are not in the palette, where their words would outrank Execute and
     Cancel Executing Query.
   - **Cancel Job…** on a running or pending job asks first ("Cancel job …, started 12 minutes ago?", or who started another user's), beside its button, then calls
-    `bigquery.jobs.cancel`; a notification says what came of it. Cancelling another user's job needs `bigquery.jobs.update`; a refusal greys it for the
+    `bigquery.jobs.cancel`; a notification says what came of it. Canceling another user's job needs `bigquery.jobs.update`; a refusal grays it for the
     connection, with the reason.
   - **Copy Job ID** copies `project:LOCATION.job_id`, and **Copy Console Link** the job's address in the BigQuery console
     as text (Varia opens no browser; Google does not document the address, so a test pins the form the console uses).

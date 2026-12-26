@@ -133,7 +133,7 @@ function nestingOf(api: DockviewApi, groups: ReadonlyMap<string, unknown>): Dock
  * What the user last gave each group (`own`), what it had once that was settled (`base`), and what it had when the dock was last
  * fitted, `total` wide. Every other width is worked out from `base`, so no width of the dock depends on the ones before it.
  */
-interface HeldWidths { readonly total: number; readonly groups: ReadonlyMap<string, { readonly own: number; readonly base: number; readonly now: number }> }
+interface HeldWidths { readonly total: number; readonly groups: ReadonlyMap<string, { readonly own: number; readonly base: number; readonly now: number; /** Its pane's least width and its own, once the dock was fitted with them. */ readonly least?: number; readonly minimum?: number }> }
 const heldWidths = new WeakMap<DockviewApi, HeldWidths>()
 
 /** A group in a saved layout. Dockview has no use for `initialWidth` there: it is the group's own width, where it has less. */
@@ -205,14 +205,17 @@ function pushedAside(node: DockTree, before: (id: string) => number, now: (id: s
  * narrower dock, as in a small window zoomed in, the others give way too, down to their least widths, and below those all in
  * proportion; they have their own widths back with the room. A pane the user sizes meanwhile keeps that width
  * instead, but not one that only gave way to it: that one has its own back once a drag leaves the editor room to spare.
- * Call it after each drag, or it cannot tell the two apart.
+ * Call it after each drag, or it cannot tell the two apart. Each layout of the dock makes the page lay out several times over,
+ * so a new size gets one, and what Dockview then reports of it none.
  */
-export function fitDock(api: DockviewApi, width = api.width): void {
+export function fitDock(api: DockviewApi, width = api.width, height = api.height): void {
   if (width <= 0 || api.hasMaximizedGroup()) return
   const groups = new Map(docked(api).map(group => [group.id, group]))
   if (!groups.size) return
-  const nesting = nestingOf(api, groups), tree = tidy(nesting), least = (id: string) => groups.get(id)!.activePanel?.minimumWidth ?? 100
-  const held = heldWidths.get(api), sameWidth = !held || held.total === api.width
+  const least = (id: string) => groups.get(id)!.activePanel?.minimumWidth ?? 100, held = heldWidths.get(api)
+  if (held?.total === width && api.width === width && held.groups.size === groups.size
+    && [...groups].every(([id, group]) => { const was = held.groups.get(id); return was?.now === group.api.width && was.least === least(id) && was.minimum === group.minimumWidth })) return
+  const nesting = nestingOf(api, groups), tree = tidy(nesting), sameWidth = !held || held.total === api.width
   const pushed = new Set(sameWidth && tree !== undefined ? pushedAside(tree, id => held?.groups.get(id)?.now ?? groups.get(id)!.api.width, id => groups.get(id)!.api.width) : [])
   const own = new Map([...groups].map(([id, { api: { width: now } }]) => {
     const was = held?.groups.get(id)
@@ -222,20 +225,20 @@ export function fitDock(api: DockviewApi, width = api.width): void {
   // A drag, or a pane that came or went: the widths there are now are the ones to go on from.
   const settles = !held || sameWidth && (held.groups.size !== groups.size || [...groups].some(([id, group]) => held.groups.get(id)?.now !== group.api.width))
   const base = new Map([...groups].map(([id, group]) => [id, settles ? group.api.width : held.groups.get(id)?.base ?? group.api.width]))
-  let relaid = held?.total !== width || api.width !== width
+  // Dockview may have laid this width out before, but with the least widths of the one before.
+  let relaid = api.width !== width
   for (const [id, group] of groups) {
     const minimumWidth = Math.floor(least(id) * share)
     if (group.minimumWidth === minimumWidth) continue
     group.api.setConstraints({ minimumWidth })
     relaid = true
   }
-  // Dockview may have laid this width out with the least widths of before.
-  if (relaid && tree !== undefined) api.layout(width, api.height, true)
-  if ((relaid || settles) && tree !== undefined && share === 1) {
+  if (relaid && tree !== undefined) api.layout(width, height, true)
+  if ((relaid || held?.total !== width || settles) && tree !== undefined && share === 1) {
     const panes = new Map([...groups].map(([id, group]) => [id, { minimum: { width: least(id), height: group.minimumHeight }, size: { width: base.get(id)!, height: group.api.height }, own: own.get(id)! }]))
     applySizes(nesting, groups, arrangeDock(tree, panes, { width, height: api.height }, api.getPanel(roomPane)?.group.id))
   }
-  heldWidths.set(api, { total: width, groups: new Map([...groups].map(([id, { api: { width: now } }]) => [id, { own: own.get(id)!, base: settles ? now : base.get(id)!, now }])) })
+  heldWidths.set(api, { total: width, groups: new Map([...groups].map(([id, { api: { width: now }, minimumWidth: minimum }]) => [id, { own: own.get(id)!, base: settles ? now : base.get(id)!, now, least: least(id), minimum }])) })
 }
 
 /** The layout to save: as it is, with the width the user gave each group that has less of it now. */

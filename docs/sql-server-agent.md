@@ -278,7 +278,7 @@ open one document per connection ("Job Activity Monitor - server"), focused if o
 - **Agent stopped**, **Agent XPs off** or **Agent unavailable** is a chip in the header, in place of the live interval,
   whose popover says what it means. A note below the list says Status is msdb's last reading, and the list refreshes
   once Agent runs again. The **Agent stopped** popover's **Start Agent…** runs the Agent node's Start
-  (`explorer.startAgent`) with its confirmation and rules, greyed where the node's would be or while a dialog is open;
+  (`explorer.startAgent`) with its confirmation and rules, grayed where the node's would be or while a dialog is open;
   `agent.jobs.service`'s own reading, which carries the cluster fact, stands in for a node the tree has not sampled.
   With the service's startup type Disabled, the popover says so and offers no Start.
 - **Jobs not read** is a chip (with Retry) over the jobs read before when a later read fails. Only a first read that
@@ -1012,7 +1012,7 @@ meanwhile (`LogViewerService.show`). A list that a refused or failed read takes 
 
 The header has a **Sources** toggle, a **Recycle** menu, Refresh, Delete History… and the Live pill; in a narrow
 document the commands show as icons. Recycle's **Agent log…** and **SQL Server log…** always show, and one that does not
-apply is greyed and says why. The **Select logs** rail has a search, the jobs the login may see with All jobs, and the
+apply is grayed and says why. The **Select logs** rail has a search, the jobs the login may see with All jobs, and the
 error logs; at most `historyJobs` jobs may be checked unless all are. The filter bar has Window (24 h, Last 7 days, 30
 days, All; the server's clock, read in the same sample), Outcome, Job, step or message text, Step # and Clear. Every
 list's Message column takes the width the others leave (`fillColumn` in `GridView.ts`), unless you size it.

@@ -625,8 +625,8 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(value('.editor-status-mode', 'margin-right')).toBe(`calc(-1 * ${step})`)
     for (const button of ['.editor-status-size-warning', '.editor-status-sql']) expect(value(button, 'margin'), button).toBe(`0 calc(-1 * ${step})`)
     // The last one stays inside its segment, whose margin is as much shorter.
-    const last = '.editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)'
-    expect([last, `.status-bar:not(.query-popout-footer) > .editor-status:has(> ${last})`].map(selector => rules.find(rule => rule.selector === selector)?.declarations)).toEqual([[{ property: 'margin-right', value: '0' }], [{ property: 'margin-right', value: step }]])
+    const last = '.editor-status-group:last-child .editor-status-size-warning, .editor-status-group:last-child .editor-status-sql'
+    expect([last, '.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql))'].map(selector => rules.find(rule => rule.selector === selector)?.declarations)).toEqual([[{ property: 'margin-right', value: '0' }], [{ property: 'margin-right', value: step }]])
     // Before memory and the Agent items: the neighbor's own space and the item's margin; after: the same two again.
     expect([value('.memory-status', 'margin-left'), value('.memory-status::before', 'margin-right')]).toEqual([wide, wide])
     for (const button of ['.memory-indicator', '.discard-status-button', '.update-status > button', '.agent-job-status button', '.agent-stopped-status button']) {
@@ -648,8 +648,8 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     // The server stops at a start of its name, or at the whole of a shorter one.
     expect(value('.query-status-server', 'min-width')).toBe('calc-size(max-content, min(size, 10em, 10cqi))')
     // Where the login is left out, that start would only take the database's room.
-    const without = (rule: (typeof rules)[number], end: string) => `${rule.at.join()} ${rule.selector.slice(0, rule.selector.indexOf(end))}`
-    const hidden = rules.filter(rule => rule.selector.includes('.query-status-server + .query-status-login,') && rule.declarations.some(d => d.property === 'display' && d.value === 'none')).map(rule => without(rule, ' :is('))
+    const without = (rule: (typeof rules)[number], end: string) => `${rule.at.join()} ${rule.selector.slice(0, rule.selector.indexOf(end)).split(', ').at(-1)}`
+    const hidden = rules.filter(rule => / \.query-status-server \+ \.query-status-login(,|$)/.test(rule.selector) && rule.declarations.some(d => d.property === 'display' && d.value === 'none')).map(rule => without(rule, ' .query-status-server'))
     const lifted = rules.filter(rule => rule.selector.endsWith(' .query-status-server') && rule.declarations.some(d => d.property === 'min-width' && d.value === '0')).map(rule => without(rule, ' .query-status-server'))
     expect(hidden).toHaveLength(4)
     expect(lifted).toEqual(hidden)
@@ -677,7 +677,7 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     // The icon still takes room, and a BigQuery query's words in the SQL chip are long: those go next, then the position.
     const beside = stylesheetRules().filter(rule => rule.at.length && rule.selector.includes('.bigquery-spend-chip') && rule.declarations.some(d => d.property === 'display' && d.value === 'none'))
     expect(beside.map(rule => `${rule.at.join()} ${rule.selector}`)).toEqual([
-      '@media (max-width: 860px) .status-bar:has(.bigquery-spend-chip) :is(.editor-status-character, .editor-status-sql > [data-icon] + span)',
+      '@media (max-width: 860px) .status-bar:has(.bigquery-spend-chip) .editor-status-character, .status-bar:has(.bigquery-spend-chip) .editor-status-sql > [data-icon] + span',
       '@media (max-width: 520px) .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position'
     ])
   })

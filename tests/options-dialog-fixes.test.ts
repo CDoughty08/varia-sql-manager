@@ -684,8 +684,10 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(values('.options-form .options-note', 'margin-inline')).toEqual(['0'])
     // The Shortcuts page starts where the page titles do.
     expect(values('.shortcuts-page', 'padding')).toEqual(['4px var(--varia-space-4) 10px'])
-    expect(values('.options-heading', 'padding')).toEqual(['14px var(--varia-space-4) 8px'])
-    expect(values('.mouse-view tbody > [data-gesture] > *', 'vertical-align')).toEqual(['baseline'])
+    for (const heading of ['.options-heading', '.options-heading-row']) expect(values(heading, 'padding')).toEqual(['14px var(--varia-space-4) 8px'])
+    // The badge is beside the title: the path, which may be longer, has a row of its own.
+    expect([values('.options-heading-row > .options-heading', 'display'), values('.options-heading-row', 'grid-template-columns'), values('.options-heading-row .options-crumb', 'grid-column')]).toEqual([['contents'], ['minmax(0, max-content) 1fr'], ['1 / -1']])
+    expect(values('.mouse-view tbody > [data-gesture] > :where(td)', 'vertical-align')).toEqual(['baseline'])
     // A lock before the source must not set its line.
     expect(values('.mouse-source', 'align-items')).toEqual(['baseline'])
     // The global button hover is stronger than a plain class.

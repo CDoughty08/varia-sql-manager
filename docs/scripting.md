@@ -12,7 +12,7 @@ queries are data in `src/shared/scripting/catalog.ts`; the backend embeds the sa
 DDL verbs run SMO's Scripter with the listed flag (every other verb flag is off); DML and EXECUTE verbs are SSMS's
 templates, built from one catalog query. SELECT To always includes a scalar function's schema, which SQL Server
 requires in an expression. EXECUTE To names its return code `@RC`, or `@RC1`, `@RC2` and on when a
-parameter has, or under some collation could have, that name (a name built to clash with every one leaves it out). A verb a kind does not support is shown greyed (○) or not offered (–).
+parameter has, or under some collation could have, that name (a name built to clash with every one leaves it out). A verb a kind does not support is shown grayed (○) or not offered (–).
 
 | Verb | Submenu | Mnemonic | Group | Produced by |
 | --- | --- | --- | --- | --- |
@@ -47,13 +47,13 @@ last column; each takes the whole script, not the preview.
 
 A request that takes longer than 300 ms shows in the status bar with a spinner and Cancel (also Object
 Explorer: Cancel Scripting in the palette), after the connection's text in SQL Workbench and in SSIS Studio. At most 4 run
-at once; a cancelled request, or one whose server disconnects, opens nothing.
+at once; a canceled request, or one whose server disconnects, opens nothing.
 A script that comes with warnings, such as parts left out because the login cannot see them, shows them whole in a
 notification that stays until it is dismissed (a long one scrolls); a new warning for the same object replaces it.
 
 ## Object kinds
 
-✓ enabled, ○ shown greyed, – not offered. Columns: C = CREATE, A = ALTER, CoA = CREATE OR ALTER, D = DROP, DC = DROP And
+✓ enabled, ○ shown grayed, – not offered. Columns: C = CREATE, A = ALTER, CoA = CREATE OR ALTER, D = DROP, DC = DROP And
 CREATE, S = SELECT, I = INSERT, U = UPDATE, Del = DELETE, E = EXECUTE, Mod = Modify (ALTER in a new query window).
 
 | Kind | Subtypes | Title | C | A | CoA | D | DC | S | I | U | Del | E | Mod | SMO URN | Preflight |
@@ -239,8 +239,8 @@ Failures come back as values in the result. Retryable ones can succeed when trie
 | `gatePerConnection` | 2 | Requests scripting at once per server |
 | `gateTotal` | 4 | Requests scripting at once in total |
 | `registered` | 256 | Requests the backend tracks; more fail with `BUSY` |
-| `tombstones` | 256 | Cancelled request ids remembered for requests that have not arrived yet |
-| `tombstoneMs` | 60,000 | How long a cancelled request id is remembered, in ms |
+| `tombstones` | 256 | Canceled request ids remembered for requests that have not arrived yet |
+| `tombstoneMs` | 60,000 | How long a canceled request id is remembered, in ms |
 | `cancelIds` | 64 | Request ids per cancellation |
 | `rendererJobs` | 4 | Scripting operations a window runs at once |
 | `statusDelayMs` | 300 | Delay before the status bar shows a running script, in ms |

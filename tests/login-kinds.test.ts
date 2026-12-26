@@ -221,7 +221,7 @@ describe('New Login\'s User Mapping grid', () => {
     }
     expect([9, 10].map(scrolls)).toEqual([false, true])
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(css.split('\n').filter(line => line.startsWith('.user-mapping') && line.includes('scrollbar-gutter'))).toEqual(['.user-mapping-grid[data-scrolls] > :is(.user-mapping-head, .user-mapping-body) { scrollbar-gutter: stable; }'])
+    expect(css.split('\n').filter(line => line.startsWith('.user-mapping') && line.includes('scrollbar-gutter'))).toEqual(['.user-mapping-grid[data-scrolls] > .user-mapping-head, .user-mapping-grid[data-scrolls] > .user-mapping-body { scrollbar-gutter: stable; }'])
   })
 })
 

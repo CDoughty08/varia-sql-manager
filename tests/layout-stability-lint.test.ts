@@ -425,7 +425,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // The sampling cost keeps its width from the dash to its first figure, so the header's controls stay put.
     expect(css).toMatch(/^\.activity-cost-value \{ min-width: 7ch; \}/m)
     // A chart's table has the legend's line too, and in its title row the sample count gives way before the title.
-    expect(css).toMatch(/^\.live-chart\[data-table\] > :is\(\.live-chart-canvas, \.live-chart-legend\) \{ display: none; \}/m)
+    expect(css).toMatch(/^\.live-chart\[data-table\] > \.live-chart-canvas, \.live-chart\[data-table\] > \.live-chart-legend \{ display: none; \}/m)
     expect(css).toMatch(/^\.activity-chart-title \{ flex: 0 1 auto;/m)
     expect(css).toMatch(/^\.activity-chart-caption \{ flex: 1 1 0; min-width: 0;/m)
   })

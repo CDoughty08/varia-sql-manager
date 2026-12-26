@@ -101,7 +101,7 @@ const limitNotes: Readonly<Record<keyof typeof activityLimits, string>> = {
   killBudgetMs: 'Milliseconds a Kill Process request may take; past it, sessions not yet tried are left alone and reported so',
   killMessageChars: 'Characters of a Kill outcome\'s message',
   cancelIds: 'Details reads one cancel may name',
-  cancelTombstones: 'Cancelled Details ids main remembers, so a read cancelled before it was sent is refused',
+  cancelTombstones: 'Canceled Details ids main remembers, so a read canceled before it was sent is refused',
   cancelTombstoneMs: 'Milliseconds main remembers them',
   sessionId: 'The largest session id',
   fileLatencyMs: 'The largest latency threshold a files filter may carry (`activityMonitor.fileLatency*`)',

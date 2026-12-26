@@ -250,7 +250,7 @@ bidirectional-text characters are removed from names, and the window chrome only
   the room of the selected weight, `Tile` with `failureTone` for a count of failures, `ZoomControls` for a graph's zoom, `MiddleEllipsis`
   with `nameEnds` for a name whose end tells it apart (with `spoken`, unless an accessible name already has the full text), and `document-verb` for the actions in a page's header. Two kinds of box
   are not search boxes: the typed line of a picker (the command palette, Go to Result), where Escape closes the picker, and
-  the labelled fields of a filter form (Folder or Project in Integration Services Operations), where Escape puts back what
+  the labeled fields of a filter form (Folder or Project in Integration Services Operations), where Escape puts back what
   applies. One search box does not use the component: the results toolbar's, which holds a match count, steps and what to
   search in the same `.search-field` frame. `tests/search-field.test.ts`, which lists all three exceptions, and
   `tests/page-parts.test.ts` hold the pages to this.
@@ -290,6 +290,9 @@ bidirectional-text characters are removed from names, and the window chrome only
   `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions the
   button that acts comes first and the one that backs out (**Cancel**, **Close**, **Back** or **Keep Editing**) last; give
   it `data-autofocus` where a popover should start on it. A dialog over another dims the page by a third of the scrim more, not by a second whole one.
+- End every selector in a class, attribute or tag. The browser tests a rule that ends in `*`, `:first-child`, `:not(…)` or an
+  `:is(…)` with several alternatives against every element at each change of the page, so split the list, or name the tags in
+  a `:where(…)`, which adds no weight. `tests/control-styles.test.ts` lists the few exceptions.
 - The headings of groups inside a page, document or editor share one rule in `styles.css`, in sentence case: add the
   selector there. Capitals are for the headers of menus and pickers, for tags and for pills. The heading of a `<details>` is
   `kit/Summary.tsx`, which draws the chevron.
