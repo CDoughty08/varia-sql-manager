@@ -85,8 +85,9 @@ async Task CasesAsync()
     await CaseAsync("an extension does not see what else the program has loaded", async () =>
     {
         Extension peek = Load(Folder(await CompileAsync("Peek")));
-        Same("hidden", Run(peek, typeof(Extension).AssemblyQualifiedName!));
-        return Same("visible", Run(peek, typeof(System.Text.Json.JsonDocument).AssemblyQualifiedName!));
+        // What .NET has is visible, so the first answer does not come from a name that no extension could find.
+        Same("visible", Run(peek, typeof(JsonDocument).AssemblyQualifiedName!));
+        return Same("hidden", Run(peek, typeof(Extension).AssemblyQualifiedName!));
     });
 
     await CaseAsync("a native library is loaded from the folder of the extension", async () =>
@@ -142,7 +143,7 @@ async Task CasesAsync()
         Expect(IsGone(result.ProcessId), "the process is still there");
         // And the next compile works.
         Folder(await CompileAsync("Peek"));
-        return result.Errors[0].ReplaceLineEndings(" ")[..60];
+        return result.Errors[0].Split('\n')[0].Trim();
     });
     await CaseAsync("a compile that takes too long is ended", async () =>
     {
