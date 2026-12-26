@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Every load starts a worker process, so its start should be short. -->
+    <TieredPGO>false</TieredPGO>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The versions of backend/Directory.Packages.props. -->
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="[7.1.2]" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="[11.0.0]" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="[3.0.5]" />
+  </ItemGroup>
+</Project>

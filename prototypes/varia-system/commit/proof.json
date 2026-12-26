@@ -1,0 +1,43 @@
+{
+  "minutes": 90,
+  "containers": [
+    {
+      "name": "sql2022",
+      "image": "mcr.microsoft.com/mssql/server:2022-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "3072" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa"
+    },
+    {
+      "name": "sql2025",
+      "image": "mcr.microsoft.com/mssql/server:2025-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "3072" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa"
+    }
+  ],
+  "phases": [
+    {
+      "systems": ["linux"],
+      "commands": [
+        { "name": "time of one permission", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "time"], "writesCases": true },
+        { "name": "combinations on 2022", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "combinations", "sql2022"], "systems": ["linux"], "containers": ["sql2022"], "writesCases": true },
+        { "name": "combinations on 2025", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "combinations", "sql2025"], "systems": ["linux"], "containers": ["sql2025"], "writesCases": true },
+        { "name": "mistakes on 2022", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "mistakes", "sql2022"], "systems": ["linux"], "containers": ["sql2022"], "writesCases": true },
+        { "name": "mistakes on 2025", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "mistakes", "sql2025"], "systems": ["linux"], "containers": ["sql2025"], "writesCases": true },
+        { "name": "sentences on 2022", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "sentences", "sql2022"], "systems": ["linux"], "containers": ["sql2022"], "writesCases": true },
+        { "name": "sentences on 2025", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "sentences", "sql2025"], "systems": ["linux"], "containers": ["sql2025"], "writesCases": true }
+      ]
+    }
+  ],
+  "expectedToFail": [
+    { "command": "sentences on 2022", "case": "SQL that ends the transaction gives Unknown: not marked, COMMIT and then an error", "systems": ["linux"], "heading": "Fails: SQL that is not marked, commits and then fails" },
+    { "command": "sentences on 2022", "case": "SQL that ends the transaction gives Unknown: not marked, COMMIT and then its process dies", "systems": ["linux"], "heading": "Fails: SQL that is not marked, commits and then loses its worker" },
+    { "command": "sentences on 2022", "case": "SQL that begins a transaction and leaves it open fails, with only the check of the page", "systems": ["linux"], "heading": "Fails: SQL that begins a transaction and leaves it open" },
+    { "command": "sentences on 2025", "case": "SQL that ends the transaction gives Unknown: not marked, COMMIT and then an error", "systems": ["linux"], "heading": "Fails: SQL that is not marked, commits and then fails" },
+    { "command": "sentences on 2025", "case": "SQL that ends the transaction gives Unknown: not marked, COMMIT and then its process dies", "systems": ["linux"], "heading": "Fails: SQL that is not marked, commits and then loses its worker" },
+    { "command": "sentences on 2025", "case": "SQL that begins a transaction and leaves it open fails, with only the check of the page", "systems": ["linux"], "heading": "Fails: SQL that begins a transaction and leaves it open" }
+  ]
+}

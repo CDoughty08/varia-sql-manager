@@ -1,0 +1,111 @@
+using System.Diagnostics;
+
+/// <summary>What the step is set to do if the result is unknown. MarkerCheck is the example that blocks the old attempt.</summary>
+enum Choice { AskAPerson, RunItAgain, MyOwnCheck, MarkerCheck }
+
+/// <summary>One way to set up a step. Sees: its login has the right to see old transactions. Replace: the step deletes its rows and loads them
+/// again, so it is designed to be repeated.</summary>
+sealed record Way(string Name, Choice Choice, bool Sees, bool Replace = false)
+{
+    public static readonly Way[] All =
+    [
+        new("ask a person, with the right", Choice.AskAPerson, true),
+        new("ask a person, without the right", Choice.AskAPerson, false),
+        new("run it again, adds rows, with the right", Choice.RunItAgain, true),
+        new("run it again, adds rows, without the right", Choice.RunItAgain, false),
+        new("run it again, replaces rows, with the right", Choice.RunItAgain, true, true),
+        new("run it again, replaces rows, without the right", Choice.RunItAgain, false, true),
+        new("my own check, with the right", Choice.MyOwnCheck, true),
+        new("my own check, without the right", Choice.MyOwnCheck, false),
+        new("my own check with a marker, without the right", Choice.MarkerCheck, false)
+    ];
+}
+
+/// <summary>Runs one step until it is loaded or waits for a person, as Rune would.</summary>
+sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string? mistake = null)
+{
+    private const int MaxAttempts = 4;
+    public string Step { get; } = Guid.NewGuid().ToString("N");
+    public List<string> Attempts { get; } = [];
+    public List<string> Story { get; } = [];
+    public State FirstState { get; private set; }
+    public string? FirstWhy { get; private set; }
+    /// <summary>No worker had to be ended by the test.</summary>
+    public bool AllEnded { get; private set; } = true;
+    private readonly ITarget _target = ITarget.Of(login);
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+    public void Note(string text) { lock (Story) Story.Add($"{_clock.ElapsedMilliseconds} ms: {text}"); }
+
+    /// <summary>The fault strikes only the first attempt. Afterwards every worker has come to its end.</summary>
+    public async Task RunAsync(Injection? injection = null, WorkerSettings? special = null)
+    {
+        var machines = new List<Machine>();
+        try
+        {
+            while (Attempts.Count < MaxAttempts)
+            {
+                bool first = Attempts.Count == 0;
+                var settings = (special ?? new WorkerSettings(login, 0, "", "", "", way.Replace, way.Choice == Choice.MarkerCheck)) with { Server = login, Step = Step, Mistake = mistake };
+                var (machine, attempt) = await Machine.BeginAsync(coordinator, settings, first && injection is not null ? injection.AtPointAsync : null);
+                machines.Add(machine);
+                Attempts.Add(attempt);
+                Note($"attempt {Attempts.Count} begins");
+                var state = await coordinator.UntilOverAsync(attempt);
+                Note($"it is {state.State}: {state.Why}");
+                if (first)
+                {
+                    (FirstState, FirstWhy) = (state.State, state.Why);
+                    // Late enough for a hasty decision to be wrong, and early enough for a careful one to go on.
+                    if (injection is not null) _ = Task.Run(async () => { await Task.Delay(800); injection.Release(); Note("the fault is over"); });
+                }
+                if (state.State == State.Unknown)
+                {
+                    var decision = await DecideAsync(state);
+                    if (decision != Decision.None) await coordinator.AskAsync(new Request("settle", attempt, Decision: decision, Why: "decided by the test"));
+                    // An open question can still be answered by the old worker, when it comes back.
+                    else await Task.WhenAny(machine.Ended, Task.Delay(5000));
+                    state = await coordinator.ReadAsync(attempt);
+                    Note($"decision {decision}, now {state.State} and {state.Decision}");
+                }
+                if (state.State == State.Committed || state.State == State.Unknown && state.Decision is Decision.Loaded or Decision.None) break;
+            }
+        }
+        finally
+        {
+            injection?.Release();
+            foreach (var machine in machines)
+            {
+                AllEnded &= await machine.EndAsync();
+                await machine.DisposeAsync();
+            }
+        }
+    }
+
+    private async Task<Decision> DecideAsync(Attempt attempt)
+    {
+        // The database may know by itself. SQL Server never says how a transaction ended.
+        var sight = attempt.Old is null ? Sight.CannotSee : await _target.LookAsync(attempt.Old);
+        Note($"the old transaction: {sight}");
+        if (!attempt.AlwaysPerson && sight == Sight.Committed) return Decision.Loaded;
+        if (!attempt.AlwaysPerson && sight == Sight.RolledBack) return Decision.NotLoaded;
+        var choice = attempt.AlwaysPerson ? Choice.AskAPerson : way.Choice;
+        if (choice == Choice.MarkerCheck)
+        {
+            for (int i = 0; i < 40; i++)
+            {
+                var marker = await _target.CloseMarkerAsync(attempt.Id);
+                Note($"marker: {marker}");
+                if (marker != Marker.Busy) return marker == Marker.Closed ? Decision.NotLoaded : Decision.Loaded;
+            }
+            return Decision.None;
+        }
+        if (mistake == "looks too early") return await _target.CountAsync(Step) > 0 ? Decision.Loaded : Decision.NotLoaded;
+        while (sight == Sight.Active) { await Task.Delay(50); sight = await _target.LookAsync(attempt.Old!); }
+        if (choice == Choice.RunItAgain) return Decision.RunAgain;
+        // Rows that are there have been committed. Rows that are missing mean something only once the old transaction is over, and
+        // the look comes after that. A person who is told that it may still be running does the same, and otherwise waits.
+        if (await _target.CountAsync(Step) > 0) return Decision.Loaded;
+        return sight == Sight.CannotSee ? Decision.None : Decision.NotLoaded;
+    }
+}
