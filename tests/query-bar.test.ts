@@ -467,7 +467,7 @@ describe('query bar', () => {
       ['@container (width < 1050px)', '.output-indicator .query-bar-label']
     ])
     // The Plan button is as wide whatever is on: its longest words hold the label's room, and a shorter bar says Plan in every state.
-    const said = '@container (max-width: 780px)'
+    const said = '@container (max-width: 1120px)'
     expect([value('.plan-menu-label', 'display'), value('.plan-menu-label > span, .plan-menu-label::before, .plan-menu-label::after', 'grid-area'), value('.plan-menu-label::before', 'content'), value('.plan-menu-label::after', 'content'), value('.plan-menu-label::before', 'font-weight'), value('.query-bar-action.plan-menu-trigger[data-active]', 'font-weight')])
       .toEqual(['inline-grid', '1 / 1', 'attr(data-both)', 'attr(data-actual)', '500', '500'])
     expect([value('.plan-menu-label::before', 'content', [said]), value('.plan-menu-label::after', 'content', [said]), value('.plan-menu-label > span', 'width', [said])]).toEqual(['attr(data-off)', 'none', '0'])

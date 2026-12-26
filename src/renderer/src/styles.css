@@ -1707,7 +1707,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* A plan that is on has longer words, which a shorter bar drops for the scope label's room: the button says Plan whatever is
    on, and keeps its color, icon and tooltip. */
-@container (max-width: 780px) {
+@container (max-width: 1120px) {
   .plan-menu-label::before { content: attr(data-off); visibility: visible; }
   .plan-menu-label::after { content: none; }
   .plan-menu-label > span { visibility: hidden; width: 0; overflow: hidden; }

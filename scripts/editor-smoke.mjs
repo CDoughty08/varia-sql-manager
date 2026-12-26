@@ -1334,7 +1334,7 @@ try {
   } finally { await rm(join(control, 'hold', 'query.execute'), { force: true }) }
   await expect(queryBarButton(page, 'Run Selection')).toBeEnabled()
   // In a bar with room for a plan's name and in one that says Plan whatever is on.
-  for (const width of [1024, 1440]) {
+  for (const width of [1024, 1560]) {
     await resizeContent(application, page, width, 700)
     await expect.poll(async () => (await queryBarLayout(page)).past).toBeLessThanOrEqual(0)
     const planOff = await queryBarLayout(page)

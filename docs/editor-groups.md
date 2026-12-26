@@ -26,8 +26,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 - **Side by side.** Each bar says what its own Execute runs: a query you left with text selected still shows
   **Run Selection** and its lines, and its Execute runs only those.
 - **Narrow query bars.** The bar keeps one row. The key hint on Execute and the words of **Parse**, **Client
-  Statistics** and **Read-Only** go first, while the room of the scope label shrinks; next the name of a plan that is
-  on, so the button says **Plan** in every state. In a bar of 700 px or less the scope label goes too, then the **Plan**
+  Statistics** and **Read-Only** go first, while the room of the scope label shrinks. A bar of 1120 px or less has no
+  room for the name of a plan that is on: its button says **Plan** in every state. In a bar of 700 px or less the scope label goes too, then the **Plan**
   label and the long words (**Run Selection** becomes **Run**, Cancel shows only its time), and in the narrowest splits
   every button is an icon. Beside a BigQuery query's **Parameters** button the scope label goes at 860 px, so the
   estimate keeps its price. Wherever the label may be missing, a ring around Execute says that only the selection runs.
