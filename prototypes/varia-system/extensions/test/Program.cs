@@ -101,6 +101,7 @@ async Task CasesAsync()
         Expect(!result.Succeeded && !result.Died, "it was compiled");
         return Same("Connector and SecondWords bring different copies of Varia.Proof.Words. Script cannot build on both.", string.Join("; ", result.Errors));
     });
+    await TwoCopiesAsync(first);
     await CaseAsync("an extension does not see what else the program has loaded", async () =>
     {
         Extension peek = Load(Folder(await CompileAsync("Peek")));
@@ -197,6 +198,15 @@ async Task CasesAsync()
         Expect(CanDelete(before), "its files are still in use");
         return Same("before, call 1; after, call 1; before, call 2; after, call 2", said);
     });
+    await CaseAsync("an object alone does not keep its extension usable", async () =>
+    {
+        // The same as an explicit unload. It is why the caller has to keep the Extension.
+        (ISample sample, WeakReference extension) = KeepOnlyObject(Folder(await CompileAsync("FirstWords", first)));
+        Expect(Goes(extension), "the Extension is still there");
+        try { sample.Run("Ada"); }
+        catch (FileLoadException error) { return Expect(error.Message.Contains("Varia.Proof.Words"), error.Message); }
+        throw new CaseFailed("it found its library");
+    });
     await CaseAsync("an extension keeps the one it builds on until both can be removed", async () =>
     {
         string folder = Folder(await CompileAsync("Script", first, [connectorFolder]));
@@ -206,6 +216,49 @@ async Task CasesAsync()
     });
 
     await File.WriteAllTextAsync(Environment.GetEnvironmentVariable("VARIA_PROOF_CASES") ?? throw new InvalidOperationException("run.mjs starts this program."), JsonSerializer.Serialize(cases));
+}
+
+// Two extensions that bring the same copy of a library, as two connectors with one package do. Each still loads its own.
+async Task TwoCopiesAsync(string first)
+{
+    const string left = "using Varia.Proof.Words; public static class Left { public static Card Open() => new(\"a card\"); public static string Say() => Open().Text; }";
+    const string right = "using Varia.Proof.Words; public static class Right { public static string Read(Card card) => card.Text; public static string Say() => Read(new(\"another\")); }";
+    static string Both(string says) => $"namespace Samples; public sealed class Both : Varia.Proof.Shared.ISample {{ public string Run(string input) => {says}; }}";
+    string leftFolder = Folder(await CompileTextAsync("Left", left, packages: first)), rightFolder = Folder(await CompileTextAsync("Right", right, packages: first));
+
+    await CaseAsync("a library that two lower extensions bring cannot be used, although the copies are the same", async () =>
+    {
+        CompileResult result = await CompileTextAsync("Both", Both("Right.Read(Left.Open())"), buildsOn: [leftFolder, rightFolder]);
+        Expect(!result.Succeeded && !result.Died, "it was compiled");
+        return Same("Both uses Varia.Proof.Words, and Left and Right each have a copy of their own, whose types do not match. Only one may bring it, and the others must build on that one.", string.Join("; ", result.Errors));
+    });
+    await CaseAsync("two lower extensions can bring the same library if the upper one does not use it", async () =>
+    {
+        string folder = Folder(await CompileTextAsync("Both", Both("$\"{Left.Say()}, {Right.Say()}\""), buildsOn: [leftFolder, rightFolder]));
+        return Same("a card, another", Run(Load(folder, Load(leftFolder), Load(rightFolder)), ""));
+    });
+    await CaseAsync("a library in one extension that all others build on is the same for all of them", async () =>
+    {
+        string common = Folder(await CompileTextAsync("Common", "", packages: first));
+        string one = Folder(await CompileTextAsync("Left", left, buildsOn: [common])), two = Folder(await CompileTextAsync("Right", right, buildsOn: [common]));
+        string folder = Folder(await CompileTextAsync("Both", Both("Right.Read(Left.Open())"), buildsOn: [one, two, common]));
+        Extension shared = Load(common);
+        return Same("a card", Run(Load(folder, Load(one, shared), Load(two, shared)), ""));
+    });
+    await CaseAsync("a library cannot be used if the program shares it and a lower extension brings a copy", async () =>
+    {
+        string words = Path.Combine(leftFolder, "lib", "Varia.Proof.Words.dll");
+        CompileResult result = await CompileTextAsync("Both", Both("Left.Open().Text"), buildsOn: [leftFolder], shared: [contract, words]);
+        Expect(!result.Succeeded && !result.Died, "it was compiled");
+        return Same("Both uses Varia.Proof.Words, and the program and Left each have a copy of their own, whose types do not match. Only one may bring it, and the others must build on that one.", string.Join("; ", result.Errors));
+    });
+    await CaseAsync("an extension is refused if it would get two loaded copies of one that it builds on", async () =>
+    {
+        string connector = Folder(await CompileAsync("Connector", first)), script = Folder(await CompileAsync("Script", first, [connector])), top = Folder(await CompileAsync("Top", buildsOn: [script, connector]));
+        try { Load(top, Load(script, Load(connector)), Load(connector)); }
+        catch (InvalidOperationException error) { return Same("Top was given Connector twice, and the types of the two do not match.", error.Message); }
+        throw new CaseFailed("it was loaded");
+    });
 }
 
 async Task MeasureAsync()
@@ -256,11 +309,11 @@ static T Middle<T>(List<T> values) => values.Order().ElementAt(values.Count / 2)
 Task<CompileResult> CompileAsync(string sample, string? packages = null, string[]? buildsOn = null, string? dotnet = null) =>
     Compiler.CompileAsync(new CompileRequest { Name = sample, Sources = [Path.Combine(here, "samples", $"{sample}.cs")], Output = NewFolder(sample), Packages = packages, BuildsOn = buildsOn ?? [], Shared = [contract] }, dotnet: dotnet);
 
-async Task<CompileResult> CompileTextAsync(string name, string source, TimeSpan? limit = null)
+async Task<CompileResult> CompileTextAsync(string name, string source, TimeSpan? limit = null, string? packages = null, string[]? buildsOn = null, string[]? shared = null)
 {
     string file = Path.Combine(Directory.CreateDirectory(NewFolder($"{name}-source")).FullName, $"{name}.cs");
     await File.WriteAllTextAsync(file, source);
-    return await Compiler.CompileAsync(new CompileRequest { Name = name, Sources = [file], Output = NewFolder(name), Shared = [contract] }, limit);
+    return await Compiler.CompileAsync(new CompileRequest { Name = name, Sources = [file], Output = NewFolder(name), Packages = packages, BuildsOn = buildsOn ?? [], Shared = shared ?? [contract] }, limit);
 }
 
 string NewFolder(string name) => Path.Combine(work, "compiled", $"{++builds}-{name}");
@@ -318,11 +371,18 @@ static (Extension, ISample, WeakReference) KeepOnlyScript(string connectorFolder
     return (script, ScriptWith(script, connector), new WeakReference(connector.Assembly));
 }
 
-/// <summary>Collecting takes a few rounds, because what the first one frees may still hold the rest.</summary>
-static bool Goes(WeakReference assembly)
+[MethodImpl(MethodImplOptions.NoInlining)]
+static (ISample, WeakReference) KeepOnlyObject(string folder)
 {
-    for (int round = 0; assembly.IsAlive && round < 20; round++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
-    return !assembly.IsAlive;
+    Extension extension = Load(folder);
+    return (New(extension), new WeakReference(extension));
+}
+
+/// <summary>Collecting takes a few rounds, because what the first one frees may still hold the rest.</summary>
+static bool Goes(WeakReference one)
+{
+    for (int round = 0; one.IsAlive && round < 20; round++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
+    return !one.IsAlive;
 }
 
 /// <summary>Windows refuses to delete a file that is in use, and .NET lets go of it a little after the assembly is gone.</summary>

@@ -7,9 +7,10 @@ namespace Varia.Proof.Extensions;
 /// <summary>
 /// A loaded extension. It sees .NET, what the program shares, the extensions it builds on, and its own libraries, in this
 /// order. Everything else that the program has loaded stays hidden from it.
-/// Keep this object as long as code of the extension may run. .NET removes the extension from memory some time after nothing
-/// uses this object, or an object, a type or running code of the extension, any more. There is no Unload to call: code that
-/// still ran would then fail as soon as it needs a library that it had not used before.
+/// Keep this object as long as code of the extension may run. Dropping it is the same as an unload: .NET soon stops finding
+/// libraries for the extension, and an object of it that is still used fails as soon as it needs one that it had not used
+/// before. The memory is free once no object, type or running code of the extension is left either. There is no Unload to
+/// call, because it would only do the same earlier.
 /// </summary>
 public sealed class Extension
 {
@@ -45,6 +46,9 @@ public sealed class Extension
         shared ??= [];
         string[] missing = [.. manifest.BuildsOn.Except(buildsOn.SelectMany(WithBelow).Select(extension => extension.Name)), .. manifest.Shared.Except(shared.Select(assembly => assembly.GetName().Name!))];
         if (missing.Length > 0) throw new InvalidOperationException($"{manifest.Name} needs {string.Join(" and ", missing)}, which was not given.");
+        // One that was changed and loaded again, while another one here still builds on the old one.
+        if (buildsOn.SelectMany(WithBelow).Distinct().GroupBy(extension => extension.Name).FirstOrDefault(group => group.Count() > 1) is { } twice)
+            throw new InvalidOperationException($"{manifest.Name} was given {twice.Key} twice, and the types of the two do not match.");
         return new(folder, manifest, buildsOn, shared, canUnload);
     }
 

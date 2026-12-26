@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
@@ -23,19 +25,27 @@ void Compile()
 
     // Who gives which library, by its name. The first one wins, in this order: .NET, what is shared, the extensions below
     // this one, its own packages. The loader looks in the same order, so the code runs with what it was compiled against.
+    // An extension below looks in its own order, though, and may have another copy. "givers" has all who load one.
     var references = new Dictionary<string, (string Path, string Giver)>(StringComparer.OrdinalIgnoreCase);
+    List<(string Library, string Giver)> givers = [];
     foreach (string file in Directory.EnumerateFiles(Path.Combine(own, "ref"), "*.dll")) references.Add(Name(file), (file, ".NET"));
-    foreach (string file in request.Shared) references.TryAdd(Name(file), (file, "the program"));
+    foreach (string file in request.Shared)
+    {
+        references.TryAdd(Name(file), (file, "the program"));
+        givers.Add((Name(file), "the program"));
+    }
 
     string[] below = [.. request.BuildsOn.Select(folder => Manifest.Read(folder).Name)];
     foreach (string folder in request.BuildsOn)
     {
         Manifest manifest = Manifest.Read(folder);
         foreach (string missing in manifest.BuildsOn.Except(below)) errors.Add($"{manifest.Name} builds on {missing}, so {request.Name} must name {missing} too.");
+        givers.AddRange(manifest.Shared.Select(library => (library, "the program")));
         string libraries = Path.Combine(folder, "ref");
         string[] files = [Path.Combine(folder, $"{manifest.Name}.dll"), .. Directory.Exists(libraries) ? Directory.EnumerateFiles(libraries, "*.dll") : []];
         foreach (string file in files)
         {
+            givers.Add((Name(file), manifest.Name));
             if (references.TryAdd(Name(file), (file, manifest.Name))) continue;
             (string taken, string giver) = references[Name(file)];
             if (below.Contains(giver) && !File.ReadAllBytes(taken).AsSpan().SequenceEqual(File.ReadAllBytes(file))) errors.Add($"{giver} and {manifest.Name} bring different copies of {Name(file)}. {request.Name} cannot build on both.");
@@ -45,7 +55,11 @@ void Compile()
     PackageFiles packages = PackageFiles.Read(request.Packages);
     foreach (string file in packages.References)
     {
-        if (references.TryAdd(Name(file), (file, "a package"))) continue;
+        if (references.TryAdd(Name(file), (file, "a package")))
+        {
+            givers.Add((Name(file), request.Name));
+            continue;
+        }
         (string taken, string giver) = references[Name(file)];
         Version wanted = VersionOf(file), given = VersionOf(taken);
         if (giver == "a package") errors.Add($"Two packages bring {Name(file)}.");
@@ -71,6 +85,15 @@ void Compile()
     using MemoryStream assembly = new(), symbols = new();
     EmitResult result = compilation.Emit(assembly, symbols, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
     if (!result.Success) { Report(result.Diagnostics.Where(message => message.Severity == DiagnosticSeverity.Error)); return; }
+
+    // Even equal copies are loaded once for each giver, and .NET takes their types for different ones. The compiler does not
+    // know that. Without the library in its own code, the extension cannot pass such an object on by its type.
+    foreach (string library in LibrariesOf(assembly))
+    {
+        string[] copies = [.. givers.Where(given => given.Library.Equals(library, StringComparison.OrdinalIgnoreCase)).Select(given => given.Giver).Distinct()];
+        if (copies.Length > 1) errors.Add($"{request.Name} uses {library}, and {string.Join(" and ", copies)} each have a copy of their own, whose types do not match. Only one may bring it, and the others must build on that one.");
+    }
+    if (errors.Count > 0) return;
 
     Directory.CreateDirectory(output);
     File.WriteAllBytes(Path.Combine(output, $"{request.Name}.dll"), assembly.ToArray());
@@ -102,6 +125,15 @@ static SourceText SourceOf(string file)
 {
     using FileStream stream = File.OpenRead(file);
     return SourceText.From(stream, Encoding.UTF8, SourceHashAlgorithm.Sha256);
+}
+
+// The libraries that the compiled code names, which are fewer than those it was given.
+static string[] LibrariesOf(MemoryStream assembly)
+{
+    assembly.Position = 0;
+    using var file = new PEReader(assembly, PEStreamOptions.LeaveOpen);
+    MetadataReader reader = file.GetMetadataReader();
+    return [.. reader.AssemblyReferences.Select(handle => reader.GetString(reader.GetAssemblyReference(handle).Name))];
 }
 
 static string Name(string file) => Path.GetFileNameWithoutExtension(file);

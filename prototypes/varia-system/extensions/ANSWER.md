@@ -24,7 +24,7 @@ and deployed](../../../docs/platform-extensions.md#written-compiled-and-deployed
   `dotnet build` with the same package all three ran.
 - A changed extension was loaded beside the old one, both worked, and the old one could be removed from memory.
 
-Three things for those who build on this:
+Four things for those who build on this:
 
 - **C# 14, not 15.** The compiler package of the repository, 5.0.0, knows C# up to version 14. The SDK for .NET 11 has C# 15
   as its default. The generators of .NET 11 ask for compiler 5.0 or newer, so 5.0.0 just fits. A later .NET may need a newer
@@ -32,8 +32,16 @@ Three things for those who build on this:
 - **A fresh compiler process takes more than a second** even for the smallest file. S0-14 wants a changed expression to run
   within 2 seconds.
 - **Removing an extension must wait for its code.** After an explicit unload, code that still ran failed as soon as it
-  needed a library for the first time. So the loader has no unload. .NET removes an extension once nothing uses it. The
-  part that finds libraries must not hold the extension itself, or it stays in memory for ever.
+  needed a library for the first time. So the loader has no unload, and .NET removes an extension after its `Extension`
+  object is dropped. Dropping it has the same effect as an unload: an object of the extension that is still in use does not
+  keep it usable, and fails in the same way. So whoever runs code of an extension must keep its `Extension`. The part that
+  finds libraries must not hold the extension itself, or it stays in memory for ever.
+- **Two extensions with one library each load their own copy,** also if the files are the same, and .NET takes the types for
+  different ones. A third extension can build on both, but not use that library itself: the compile refuses it, even if the
+  code would use only one of the two copies. If the copies differ, it cannot build on both at all. The author can put the
+  library into an extension of its own, and all three build on that. A Script that builds on two connectors with the same
+  package will meet this, so connectors that hand out types of one package should share it in this way. The compile cannot
+  see an object that goes from one to the other as `object`. There the cast fails when it runs.
 
 ## Numbers
 
@@ -56,7 +64,8 @@ The first value is the middle one, the second the worst.
 | | With SQLite | 1892 ms, 2139 ms | not known | 56.4 ms, 284.8 ms | 632 KB |
 
 .NET does not say on a Mac how much memory a process had at most. The memory for each one loaded is the growth of the whole
-process, divided by 80. It is rough. Other programs were running on the Windows PC.
+process, divided by 80. It is rough. Other programs were running on the Windows PC. All rows are from before the
+compile program looked for two copies of one library, which reads only the names in the finished code.
 
 ## Machine and versions
 

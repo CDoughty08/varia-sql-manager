@@ -1,5 +1,8 @@
 namespace Varia.Proof.Words;
 
+/// <summary>An object that extensions can hand to each other.</summary>
+public sealed record Card(string Text);
+
 public static class Greeting
 {
 #if SECOND

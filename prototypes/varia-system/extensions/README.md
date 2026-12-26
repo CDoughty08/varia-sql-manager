@@ -50,10 +50,14 @@ An extension that builds on it names its folder in `BuildsOn` of the request, an
   beside the `.dll`, and both are loaded from the disk.
 - **Speed:** without `Debug`, code is optimized. `canUnload: false` loads it as code that stays until the process ends. Use
   that to compare its speed with built-in code.
-- **Keep the `Extension`** as long as its code may run. .NET removes it from memory some time after nothing uses it any
-  more. On Windows its files are in use until then.
+- **Keep the `Extension`** as long as its code may run. An object of the extension is not enough: without the `Extension` it
+  fails as soon as it needs a library for the first time. .NET frees the memory some time after nothing uses either any
+  more. On Windows the files are in use until then.
 - **To change an extension,** compile it into another folder and load that. The old one goes on beside it. What builds on
   the old one keeps it until you compile and load that again too.
+- **One library, one extension:** if two extensions bring the same library, a third that builds on both cannot use it, and
+  its compile says so. Put the library into an extension of its own that all three build on. The same goes for a library
+  that your program shares and an extension brings: name it in `Shared` of that extension too.
 - **Errors:** a mistake in the source, a crash and the time limit all come back as `Errors`. `Died` is true for the last
   two. The limit is two minutes if you give none.
 - **Packages:** `RestoreAsync` is the only part that needs the .NET SDK. Give it a folder outside the repository.
