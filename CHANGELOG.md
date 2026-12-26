@@ -33,7 +33,8 @@
 #### Workbench
 
 - **Typing went to the wrong place:** After New Query, closing a tab with its X, or switching to SSIS Studio, the keyboard could stay on a tab or button. It now goes to the query or tree you would expect.
-- **Query windows lost their buttons:** A query in its own window had no Execute button while the main window showed SSIS Studio.
+- **Query windows looked disabled:** Execute and other buttons in a query's own window were grayed out while the main window showed SSIS Studio.
+- **Wrong server in the status bar:** While you worked on a query in its own window, the main window's status bar showed that query's server. It now shows the server of the query in the main window.
 - **Closing many unsaved queries:** You now get one list and check the queries to save, instead of a question for each. Cancel keeps everything open.
 - **Panel sizes:** Side panels keep their size when you close, reopen or move them, including after a restart.
 - **Too many tabs to fit:** A count at the end of the strip lists the hidden tabs and marks the ones that are running, read-only or unsaved. You can also drop a tab at the end of any strip, and Escape cancels a drag.
@@ -66,7 +67,8 @@
 - **Cut-off numbers looked like smaller ones:** A number too wide for its column now ends in an ellipsis.
 - **Errors hidden below other messages:** When a query fails, the messages open at the first error.
 - **Wrong size for binary values:** Cell Preview counted the hex text. It now shows the stored bytes.
-- **Slow Cell Preview:** Very long values open without a pause, and queries respond sooner after you leave a tab with results.
+- **Slow Cell Preview:** Very long values now open without a pause.
+- **Switching to a tab with results:** You can type in the query sooner.
 - **Column widths:** Running a query again keeps its widths if the columns are the same.
 - **Results toolbar:** It stays put during a rerun and while you search, and the outcome and row count stay visible in a narrow pane.
 - **Side panels:** One click opens or closes them, even in a narrow pane, and closing one puts you back in the grid. Column Profile opens on the column you were in.
@@ -118,7 +120,7 @@
 
 - **History blamed the wrong step:** If an earlier step failed, the last one was shown as the failure.
 - **Stale last run:** A job's header updates when the run ends, without a reload. The outcome and duration are always from the same run.
-- **New Alert, New Operator and Add Recommended Alerts:** These menu items never appeared. The first two are now under New on the SQL Server Agent node, and the third is on the Alerts folder. New Alert needs SQL Server on Windows.
+- **Missing SQL Server Agent menu items:** New › Alert and New › Operator on the SQL Server Agent node never appeared, and neither did Add Recommended Alerts on the Alerts folder. They do now. New › Alert needs SQL Server on Windows.
 - **Fleet Job Activity Monitor:** It has the same toolbar, menu and names as Job Activity Monitor. Change Owner, Attach Schedule and Change Category open Job Activity Monitor for that server. In Options, Max active servers is now Servers read at once, and Poll interval is Refresh every.
 - **Schedules tabs looked the same:** With two servers open, both tabs just said Schedules. The tab now names its server, and so does Operators and Notifications.
 - **Selecting every job by accident:** Right-clicking a column header or pressing Ctrl+Space no longer does this in the job monitors.
@@ -142,6 +144,7 @@
 
 - **Stopped runs lost their numbers:** They keep their real row counts and times, and say so when totals are partial.
 - **Critical path:** On very long runs it covered only the first tasks. It now covers the whole run.
+- **Wrong types in Data Viewers:** Column headers showed the wrong data types. They now show the types the package uses.
 - **Portability warnings for the wrong target:** The badge, rating and list all use the execution target you picked, so a package that is ready no longer shows blockers.
 - **More editors:** Expression, File System, Send Mail and Execute Package tasks now show their own settings, as do components such as Aggregate, Sort and Merge Join. If some settings can't be changed in Varia, the editor says so.
 - **First character lost:** Typing right after an editor window opened dropped the first letter.
@@ -160,7 +163,7 @@
 
 #### Google BigQuery
 
-- **Stopping Load into Memory lost your results:** They now stay on screen, with a note in Messages.
+- **Stopping Load into Memory looked like an error:** Messages opened over your results with a red error. The results now stay in front, with a note in Messages.
 - **Cross-Engine cost prompt:** The total includes every project in the run.
 - **Empty Job History:** It said there were no jobs before it had finished looking.
 - **Rows still loading looked empty:** They now show placeholders.
