@@ -25,13 +25,13 @@ interface Props {
 const nothing = 'Leave empty', byName = 'Match by name'
 
 export default function Mapper({ id, label, rows, mapping, incoming, known, waitsFor, state, aria, onChange, onRefresh }: Props) {
-  const [at, setAt] = useState(0), [editing, setEditing] = useState<{ readonly name: string; readonly text: string }>(), [extra, setExtra] = useState(''), grid = useRef<HTMLDivElement>(null)
+  const [at, setAt] = useState(0), [editing, setEditing] = useState<{ readonly name: string; readonly text: string }>(), [extra, setExtra] = useState(''), grid = useRef<HTMLDivElement>(null), add = useRef<HTMLInputElement>(null)
   const current = Math.min(at, Math.max(0, rows.length - 1)), back = useRef(false)
   const cell = (index: number) => grid.current?.querySelector<HTMLElement>(`[data-row="${index}"]`)
-  useEffect(() => { if (back.current && !editing) { back.current = false; cell(current)?.focus() } }, [editing, current])
+  useEffect(() => { if (back.current && !editing) { back.current = false; (cell(current) ?? add.current)?.focus() } }, [editing, current, rows.length])
 
   const set = (row: MappedColumn, from: string | undefined) => {
-    const { [row.name]: _, ...rest } = mapping
+    const { [row.key]: _, ...rest } = mapping
     onChange(from === undefined ? rest : { ...rest, [row.name]: from })
   }
   const keyDown = (event: KeyboardEvent, row: MappedColumn) => {
@@ -40,7 +40,7 @@ export default function Mapper({ id, label, rows, mapping, incoming, known, wait
     if (to !== undefined) { event.preventDefault(); const index = Math.max(0, Math.min(to, rows.length - 1)); setAt(index); cell(index)?.focus() }
     else if (row.closed) return
     else if (event.key === 'Enter' || event.key === 'F2') { event.preventDefault(); setEditing({ name: row.name, text: row.from }) }
-    else if (event.key === 'Delete') { event.preventDefault(); set(row, row.column ? '' : undefined) }
+    else if (event.key === 'Delete') { event.preventDefault(); back.current = !row.column; set(row, row.column ? '' : undefined) }
   }
   const filled = rows.filter(row => row.from).length
   const unused = known ? incoming.filter(item => !rows.some(row => row.from === item.name)).map(item => item.name) : []
@@ -73,7 +73,7 @@ export default function Mapper({ id, label, rows, mapping, incoming, known, wait
     {state.failed && (state.failed.why === 'gone' ? <p className="mapper-note" role="status">{state.failed.message}{known ? ' These are the columns as they were last read.' : ''}</p> : <InlineError message={state.failed.message} copy={false} />)}
     {unused.length > 0 && <p className="mapper-note">Not used: {unused.join(', ')}</p>}
     {!known && <div className="mapper-add">
-      <input className="property-input" data-draft={extra ? true : undefined} type="text" aria-label={`Name of a column for ${label}`} placeholder="Or type the name of a column" maxLength={400} value={extra} onChange={event => setExtra(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addExtra() } }} />
+      <input ref={add} className="property-input" data-draft={extra ? true : undefined} type="text" aria-label={`Name of a column for ${label}`} placeholder="Or type the name of a column" maxLength={400} value={extra} onChange={event => setExtra(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addExtra() } }} />
       <button type="button" aria-label={`Add the column to ${label}`} onClick={addExtra}><Icon name="add" />Add</button>
     </div>}
   </div>

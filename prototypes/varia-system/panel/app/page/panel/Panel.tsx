@@ -55,6 +55,8 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     if (answer.ok && !missing) setAnswers(all => ({ ...all, [key]: { for: asked, items: answer.result.items } }))
     setAsking(all => ({ ...all, [key]: missing ? { failed: { why: 'missing', message: `${step.settings.find(item => item.id === missing)?.label ?? missing} has no value that can be used.` } } : answer.ok ? {} : { failed: answer } }))
   }, [step])
+  /** A typed value is settled when its field is left. A change that was taken back is none. */
+  const left = (id: string) => { if (touched.current === id) { touched.current = undefined; settled(id) } }
   /** A new value is settled. Columns that depend on it are read, as when somebody connects. */
   const settled = (id: string) => setTimeout(() => { for (const setting of step.settings) if (setting.describe?.reads.includes(id)) void describe(setting, false) })
 
@@ -70,13 +72,14 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     const field = fieldOf(history.last.setting)
     if (field && !field.contains(document.activeElement)) (field.querySelector<HTMLElement>(focusable) ?? field).focus()
   }, [history.last])
+  const goBack = (undo: boolean) => { touched.current = undefined; if (undo) history.undo(); else history.redo() }
   const keyDown = (event: KeyboardEvent) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return
     const key = event.key.toLowerCase(), undo = key === 'z' && !event.shiftKey, redo = key === 'y' || key === 'z' && event.shiftKey
     // A text that is not a value yet is taken back by the field itself.
     if (!undo && !redo || (event.target as HTMLElement).closest('[data-draft]')) return
     event.preventDefault(); event.stopPropagation()
-    if (undo) history.undo(); else history.redo()
+    goBack(undo)
   }
 
   const control = (setting: Setting, now: Written, aria: object): ReactNode => {
@@ -89,7 +92,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     const { value } = now, text = value as string
     const typed = (next: string) => { touched.current = setting.id; type({ mode: 'fixed', value: next }) }
     const combo = (source: Source, placeholder?: string) => <Combo key="fixed" id={id} value={text} label={setting.label} aria={aria} placeholder={placeholder} source={source} onType={typed}
-      onPick={item => { typed(item.value) }} onDone={how => { if (how !== 'escape') settled(setting.id) }} />
+      onPick={item => { typed(item.value) }} onDone={how => { if (how !== 'escape') left(setting.id) }} />
     switch (setting.control) {
       case 'switch': return <Switch id={id} checked={value as boolean} onChange={pick} states={{ on: 'Yes', off: 'No' }} {...aria} />
       case 'choice': return setting.choices!.length <= segmentedMaximum ? <Segmented id={id} labelledBy={`${id}-label`} segments={setting.choices!} value={text} onChange={pick} {...aria} />
@@ -109,7 +112,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
         return <Mapper id={id} label={setting.label} rows={mappedBy(setting, facts)} mapping={value as Mapping} incoming={context.incoming} known={columnsOf(setting, facts) !== undefined} waitsFor={waits && (valueOf(waits, values).mode === 'fixed' ? waits.label : `a fixed ${waits.label}`)}
           state={asked === undefined ? {} : asking[answerKey(setting, asked)] ?? {}} aria={aria} onChange={pick} onRefresh={() => void describe(setting, true)} />
       }
-      default: return <input id={id} className="property-input" type="text" inputMode={setting.control === 'number' ? 'numeric' : undefined} spellCheck={false} maxLength={4000} value={text} onChange={event => typed(event.target.value)} onBlur={() => { if (touched.current === setting.id) { touched.current = undefined; settled(setting.id) } }} {...aria} />
+      default: return <input id={id} className="property-input" type="text" inputMode={setting.control === 'number' ? 'numeric' : undefined} spellCheck={false} maxLength={4000} value={text} onChange={event => typed(event.target.value)} onBlur={() => left(setting.id)} {...aria} />
     }
   }
 
@@ -146,8 +149,8 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
         <span id="filter-label" className="unseen">Settings to show</span>
         <Segmented id="filter" labelledBy="filter-label" value={filter} onChange={next => { kept.current = new Set(); setFilter(next as Filter) }} segments={[{ value: 'all', label: 'All' }, { value: 'open', label: `Not fixed (${open.length})` }, { value: 'errors', label: `Errors (${errors.size})` }]} />
         <span className="panel-undo">
-          <button type="button" className="icon-button" aria-label="Undo" title="Undo (Ctrl+Z)" aria-disabled={!history.canUndo || undefined} onClick={history.undo}><Icon name="discard" /></button>
-          <button type="button" className="icon-button" aria-label="Redo" title="Redo (Ctrl+Y)" aria-disabled={!history.canRedo || undefined} onClick={history.redo}><Icon name="redo" /></button>
+          <button type="button" className="icon-button" aria-label="Undo" title="Undo (Ctrl+Z)" aria-disabled={!history.canUndo || undefined} onClick={() => goBack(true)}><Icon name="discard" /></button>
+          <button type="button" className="icon-button" aria-label="Redo" title="Redo (Ctrl+Y)" aria-disabled={!history.canRedo || undefined} onClick={() => goBack(false)}><Icon name="redo" /></button>
         </span>
         <span className="unseen" role="status" key={history.last?.count}>{history.last && `${history.last.did}: ${changedLabel}`}</span>
       </div>

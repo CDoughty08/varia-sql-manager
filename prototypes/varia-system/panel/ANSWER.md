@@ -75,5 +75,7 @@ The same section would also have to say:
 - **Default values.** An attribute cannot hold a duration, so its default is written as text, such as `"5 min"`.
 - **When *Describe* runs.** "You connect or refresh" became: a setting that the columns depend on gets a new value by hand,
   or you press Refresh. It never runs because a panel opened, because a field was passed with Tab, or after an undo.
+- **Letter case.** A column name typed before the columns are read may be spelled in another way than in the table. The panel
+  takes it as the same column, unless the table has both.
 - **When *Choices* runs.** Typing in a picker searches, so it starts the extension too, also if you only want to type the
   value.

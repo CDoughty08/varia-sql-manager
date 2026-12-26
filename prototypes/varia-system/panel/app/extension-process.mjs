@@ -17,17 +17,42 @@ export class ExtensionProcess {
 
   ask(question) {
     if (!existsSync(this.#file)) return Promise.resolve(gone)
-    const child = this.#child ??= this.#start()
-    clearTimeout(this.#idle)
     return new Promise(done => {
-      const timer = setTimeout(() => this.#end(child, `The extension did not answer within ${this.#seconds} seconds and was stopped.`), this.#seconds * 1000)
-      this.#waiting.set(question.id, answer => { clearTimeout(timer); this.#waiting.delete(question.id); if (!this.#waiting.size) this.#rest(); done(answer) })
-      child.stdin.write(JSON.stringify(question) + '\n')
+      this.#waiting.set(question.id, { question, done, left: false, timer: setTimeout(() => this.#late(question.id), this.#seconds * 1000) })
+      this.#send(question)
     })
   }
-  cancel(id) { if (this.#waiting.has(id)) this.#child?.stdin.write(JSON.stringify({ id, cancel: true }) + '\n') }
+  /** Nobody waits for the answer any more. The code may still hang, so its time goes on. */
+  cancel(id) {
+    const waiting = this.#waiting.get(id)
+    if (!waiting || waiting.left) return
+    waiting.left = true
+    this.#send({ id, cancel: true })
+    waiting.done({ ok: false, why: 'stopped', message: 'The question was taken back.' })
+  }
   stop() { if (this.#child) this.#end(this.#child, 'The window was closed.') }
 
+  #send(message) {
+    clearTimeout(this.#idle)
+    this.#child ??= this.#start()
+    this.#child.stdin.write(JSON.stringify(message) + '\n')
+  }
+  #answer(id, answer) {
+    const waiting = this.#waiting.get(id)
+    if (!waiting) return
+    clearTimeout(waiting.timer)
+    this.#waiting.delete(id)
+    if (!this.#waiting.size) this.#rest()
+    waiting.done(answer)
+  }
+  #late(id) {
+    if (!this.#waiting.get(id).left) { this.#end(this.#child, `The extension did not answer within ${this.#seconds} seconds and was stopped.`); return }
+    // Only a list that is closed already hangs. The others did nothing wrong, so a new process is asked for them.
+    this.#child.kill('SIGKILL')
+    this.#child = undefined
+    for (const [other, { left }] of [...this.#waiting]) if (left) this.#answer(other)
+    for (const { question } of this.#waiting.values()) this.#send(question)
+  }
   #rest() { clearTimeout(this.#idle); this.#idle = setTimeout(() => this.stop(), this.#idleSeconds * 1000); this.#idle.unref() }
   #start() {
     this.starts++
@@ -42,7 +67,7 @@ export class ExtensionProcess {
         let said
         try { said = JSON.parse(text.slice(0, end)) } catch { this.#end(child, 'The extension sent something that is not an answer and was stopped.'); return }
         const { id, result, error } = said
-        this.#waiting.get(id)?.(error === undefined ? { ok: true, result } : { ok: false, why: 'failed', message: String(error) })
+        this.#answer(id, error === undefined ? { ok: true, result } : { ok: false, why: 'failed', message: String(error) })
       }
       if (text.length > longestAnswer) this.#end(child, 'The extension sent more than fits and was stopped.')
     })
@@ -57,7 +82,7 @@ export class ExtensionProcess {
     child.kill('SIGKILL')
     if (this.#child !== child) return
     this.#child = undefined
-    for (const answer of [...this.#waiting.values()]) answer({ ok: false, why: 'stopped', message })
+    for (const id of [...this.#waiting.keys()]) this.#answer(id, { ok: false, why: 'stopped', message })
     clearTimeout(this.#idle)
   }
 }

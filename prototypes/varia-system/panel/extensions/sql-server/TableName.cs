@@ -2,7 +2,7 @@ using System.Text;
 
 namespace SqlServer;
 
-/// <summary>Reads and writes the name of a table, as SqlIdentifierQuoter in backend/Varia.Ssis.Engine does it.</summary>
+/// <summary>Reads and writes the name of a table, with [ ] where a part needs them.</summary>
 internal static class TableName
 {
     /// <summary><c>dbo.Orders</c>, or with brackets where the name needs them.</summary>
@@ -15,6 +15,7 @@ internal static class TableName
     /// the lists read only the database of the connection.</summary>
     public static string Quote(string typed)
     {
+        typed = typed.Trim();
         var parts = new List<string>();
         for (var at = 0; ;)
         {

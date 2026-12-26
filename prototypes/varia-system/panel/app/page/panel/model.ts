@@ -32,8 +32,13 @@ export function secondsOf(text: string): number | undefined {
 
 // --- The column mapper ---
 
+/** The name as the extension spells it. Another letter case is the same column, unless there are both. */
+export const spelled = (name: string, names: readonly string[]) => names.includes(name) ? name : names.find(item => item.toLowerCase() === name.toLowerCase())
+
 export interface MappedColumn {
   readonly name: string
+  /** Its name in the mapping, as it was typed. */
+  readonly key: string
   readonly column?: TargetColumn
   readonly from: string
   readonly byHand: boolean
@@ -43,21 +48,23 @@ export interface MappedColumn {
 }
 export function mapColumns(mapping: Mapping, columns: readonly TargetColumn[] | undefined, incoming: readonly Incoming[], step: Step, values: Values): MappedColumn[] {
   const match = (name: string) => (incoming.find(item => item.name === name) ?? incoming.find(item => item.name.toLowerCase() === name.toLowerCase()))?.name ?? ''
+  const names = (columns ?? []).map(column => column.name), keys = new Map(Object.keys(mapping).map(key => [spelled(key, names), key]).filter(([name]) => name !== undefined).reverse() as [string, string][])
+  for (const name of names) if (Object.hasOwn(mapping, name)) keys.set(name, name)
   const known = (columns ?? []).map((column): MappedColumn => {
     const { name, openIf } = column
     const other = openIf && step.settings.find(item => item.id === openIf.setting), now = other && valueOf(other, values)
     const closed = column.closed ?? (openIf && now?.mode === 'fixed' && now.value !== openIf.value ? openIf.otherwise : undefined)
-    const byHand = Object.hasOwn(mapping, name)
-    if (closed) return { name, column, from: '', byHand: false, closed }
-    const from = byHand ? mapping[name] : match(name)
+    const key = keys.get(name) ?? name, byHand = Object.hasOwn(mapping, key)
+    if (closed) return { name, key, column, from: '', byHand: false, closed }
+    const from = byHand ? mapping[key] : match(name)
     const error = from && !incoming.some(item => item.name === from) ? `No incoming column is called ${from}.`
       // Whether it is open depends on a value that is not known yet.
       : !from && !column.whenEmpty && !(openIf && now?.mode !== 'fixed') ? 'It must get a value.' : undefined
-    return { name, column, from, byHand, error }
+    return { name, key, column, from, byHand, error }
   })
-  const named = new Set(known.map(row => row.name))
-  const extra = Object.keys(mapping).filter(name => !named.has(name)).map((name): MappedColumn => ({
-    name, from: mapping[name], byHand: true,
+  const used = new Set(known.map(row => row.key))
+  const extra = Object.keys(mapping).filter(name => !used.has(name)).map((name): MappedColumn => ({
+    name, key: name, from: mapping[name], byHand: true,
     error: columns ? `${name} is not a column there.` : mapping[name] && !incoming.some(item => item.name === mapping[name]) ? `No incoming column is called ${mapping[name]}.` : mapping[name] ? undefined : 'Pick the column that fills it.'
   }))
   return [...known, ...extra]
@@ -85,6 +92,12 @@ export function mappedBy(setting: Setting, facts: Facts): MappedColumn[] {
   return now.mode === 'fixed' ? mapColumns(now.value as Mapping, columnsOf(setting, facts), facts.context.incoming, facts.step, facts.values) : []
 }
 
+/** The chosen columns, as the extension spells them where that is known. */
+function chosenOf(setting: Setting, chosen: readonly string[], facts: Facts): readonly string[] {
+  const map = facts.step.settings.find(item => item.id === setting.columnsOf?.map), names = (map && columnsOf(map, facts) || []).map(column => column.name)
+  return [...new Set(chosen.map(name => spelled(name, names) ?? name))]
+}
+
 // --- Errors and values ---
 
 export function errorOf(setting: Setting, facts: Facts): string | undefined {
@@ -102,10 +115,10 @@ export function errorOf(setting: Setting, facts: Facts): string | undefined {
     return wrong ? `${wrong} ${wrong === 1 ? 'column needs' : 'columns need'} a look.` : undefined
   }
   if (setting.control === 'columns') {
-    const chosen = value as readonly string[], map = facts.step.settings.find(item => item.id === setting.columnsOf?.map)
-    if (setting.needed && !chosen.length) return 'Pick at least one column.'
+    const map = facts.step.settings.find(item => item.id === setting.columnsOf?.map)
+    if (setting.needed && !(value as readonly string[]).length) return 'Pick at least one column.'
     if (!map || valueOf(map, facts.values).mode !== 'fixed' || !columnsOf(map, facts)) return undefined
-    const rows = mappedBy(map, facts), lost = chosen.find(name => !rows.some(row => row.name === name))
+    const rows = mappedBy(map, facts), chosen = chosenOf(setting, value as readonly string[], facts), lost = chosen.find(name => !rows.some(row => row.name === name))
     if (lost !== undefined) return `There is no column called ${lost}.`
     const bare = setting.columnsOf?.onlyFilled ? chosen.find(name => !rows.find(row => row.name === name)?.from) : undefined
     return bare === undefined ? undefined : `${bare} gets no value in ${map.label}.`
@@ -139,7 +152,7 @@ export function asCode(setting: Setting, value: Fixed): string {
   switch (setting.control) {
     case 'number': return text
     case 'choice': return `${setting.type}.${text}`
-    case 'duration': return `TimeSpan.FromSeconds(${secondsOf(text) ?? 0})`
+    case 'duration': return secondsOf(text) === undefined ? '' : `TimeSpan.FromSeconds(${secondsOf(text)})`
     default: return JSON.stringify(text)
   }
 }
@@ -154,7 +167,7 @@ export function draftOf(facts: Facts): DraftOf {
     if (now.mode !== 'fixed') { settings[setting.id] = { written: now.text }; continue }
     if (setting.control === 'mapper') { settings[setting.id] = { value: { pairs: mappedBy(setting, facts).filter(row => row.from).map(row => ({ to: row.name, from: row.from })) } }; continue }
     if (now.value === '' || setting.control !== 'columns' && errorOf(setting, facts)) continue
-    settings[setting.id] = { value: setting.control === 'number' ? Number(now.value) : setting.control === 'duration' ? secondsOf(now.value as string) : now.value }
+    settings[setting.id] = { value: setting.control === 'number' ? Number(now.value) : setting.control === 'duration' ? secondsOf(now.value as string) : setting.control === 'columns' ? chosenOf(setting, now.value as readonly string[], facts) : now.value }
   }
   return { settings, described, incoming: facts.context.incoming }
 }

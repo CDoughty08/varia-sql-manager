@@ -3,7 +3,8 @@
 import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { connectionText, makeProject, savedStep, steps, work } from '../project.mjs'
+import { ExtensionProcess } from '../app/extension-process.mjs'
+import { connectionText, launch, makeProject, savedStep, steps, work } from '../project.mjs'
 import { check, runCases, same, until } from './cases.mjs'
 import { openPanel, withoutName } from './keyboard.mjs'
 
@@ -100,6 +101,34 @@ await runCases({
     await savedAs({})
   }),
 
+  'a column typed by hand keeps its place when it goes and when the columns are read': () => using('labels', {}, async ({ hands: { reach, press, type, find } }) => {
+    await reach('textbox', 'Name of a column for What is printed where')
+    await type('Foo')
+    await press('Enter')
+    await type('street')
+    await press('Enter')
+    await reach('gridcell', /^Foo: /, 'Shift+Tab')
+    await press('Delete')
+    await until('the focus on the next row', () => find('gridcell', /^street: /).evaluate(element => element === document.activeElement))
+    await press('Delete')
+    await until('the focus in the field', () => find('textbox', 'Name of a column for What is printed where').evaluate(element => element === document.activeElement))
+    await press('ControlOrMeta+z')
+    await find('gridcell', /^street: /).waitFor()
+    await reach('button', 'Refresh the columns of What is printed where', 'Shift+Tab')
+    await press('Enter')
+    // The table spells it in another way, and it is the same column.
+    await find('gridcell', /^Street: /).waitFor()
+    same(await find('gridcell', /^street: /).count(), 0)
+  }),
+
+  'a time that cannot be read does not become zero in C#': () => using('labels', {}, async ({ hands: { reach, press, retype } }) => {
+    await reach('textbox', 'Give up after')
+    await retype('5 minutes')
+    await reach('button', 'Give up after: Fixed')
+    await press('Enter', 'ArrowDown', 'ArrowDown', 'Enter')
+    await savedAs({ GiveUp: { mode: 'code', text: '' } })
+  }),
+
   'every control has a role and a name': () => using('labels', {}, async ({ page, hands: { reach, press, find } }) => {
     await names(page, 'in the new panel')
     await reach('combobox', 'Printer')
@@ -173,7 +202,7 @@ await runCases({
     })
   },
 
-  'opening a panel runs no code of its extension, and opening a list does': () => using('watched', {}, async ({ page, hands: { reach, press, find }, starts }) => {
+  'opening a panel runs no code of its extension, and opening a list does': () => using('watched', {}, async ({ page, hands: { reach, press, type, find }, starts }) => {
     const mark = join(folder, 'extensions/Tripwire/Tripwire.dll.ran')
     // Everything is looked at once, and the filters are used too.
     for (let stop = 0; stop < 25; stop++) await press('Tab')
@@ -181,21 +210,27 @@ await runCases({
     await press('ArrowRight', 'ArrowRight', 'Home')
     await reach('button', 'Name: Fixed')
     await press('Enter', 'Escape')
+    // A change that was taken back is no change.
+    await reach('textbox', 'Folder')
+    await type('x')
+    await press('ControlOrMeta+z', 'Tab')
+    await savedAs({})
     same([await starts(), existsSync(mark)], [0, false])
     await reach('combobox', 'Name')
     await press('ArrowDown')
     await find('option', 'one').waitFor()
     same([await starts(), existsSync(mark)], [1, true])
+    same(await find('gridcell', /^Id: /).count(), 0)
     await page.keyboard.press('Escape')
   }),
 
-  'an extension that hangs is stopped, and the panel stays usable': () => using('watched', { more: { seconds: 3 } }, async ({ page, hands: { reach, press, type, find }, starts }) => {
+  'an extension that hangs is stopped, and the panel stays usable': () => using('watched', { more: { seconds: 5 } }, async ({ page, hands: { reach, press, type, find }, starts }) => {
     await reach('combobox', 'Slow list')
     await press('ArrowDown')
     await until('the process', async () => await starts() === 1)
     await type('by hand')
     await page.getByRole('main').getByRole('alert').waitFor()
-    check((await page.getByRole('main').getByRole('alert').innerText()).includes('did not answer within 3 seconds and was stopped'), 'It does not say what happened.')
+    check((await page.getByRole('main').getByRole('alert').innerText()).includes('did not answer within 5 seconds and was stopped'), 'It does not say what happened.')
     await press('Escape')
     await savedAs({ Slow: fixed('by hand') })
     await reach('combobox', 'Name')
@@ -203,8 +238,23 @@ await runCases({
     await find('option', 'two').waitFor()
     await press('ArrowDown', 'ArrowDown', 'Enter')
     await savedAs({ Slow: fixed('by hand'), Name: fixed('two') })
-    same(await starts(), 2)
+    // One for the list as it opened, one for the search that was asked again, and one for the other list.
+    same(await starts(), 3)
   }),
+
+  'a list that was closed and hangs takes no other list with it': async () => {
+    makeProject(folder, {})
+    const extension = new ExtensionProcess({ host: JSON.parse(launch(folder, 'watched').env.VARIA_PANEL_START).host, file: join(folder, 'extensions/Tripwire/Tripwire.dll'), seconds: 5 })
+    let id = 0
+    const ask = method => extension.ask({ id: ++id, step: steps.watched, method, draft: { settings: {}, described: {}, incoming: [] }, search: { text: '' } })
+    try {
+      const closed = ask('Never')
+      extension.cancel(id)
+      // One question is always on its way when the time of the closed list is over.
+      while (extension.starts < 2) { const answer = await ask('Names'); check(answer.ok, answer.message) }
+      same((await closed).ok, false)
+    } finally { extension.stop() }
+  },
 
   'a server that does not answer shows an error at the list, and the panel stays usable': async () => {
     // It takes the call and then says nothing.
