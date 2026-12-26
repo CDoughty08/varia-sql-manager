@@ -141,6 +141,7 @@ async function checkPressBeforePaint(page) {
   expect(caret).toMatchObject({ positionLineNumber: 3, selectionStartLineNumber: 3, selectionStartColumn: caret.positionColumn })
   expect(caret.positionColumn).toBeGreaterThan(5)
   expect(caret.positionColumn).toBeLessThan(18)
+  await page.mouse.move(0, 0)
   await dispose(page)
 }
 
