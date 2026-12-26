@@ -57,6 +57,13 @@ the Measurements below with the new baseline.
   which it ran merges only when it is green. The install retries Chocolatey up to four times with backoff, since the
   community feed answers 503 now and then, and fails with a plain message when SQL Server never installed. Measured time: about 230 s wall (SQL Server install 158 s, the two live
   suites 37 s, setup 30 s).
+- `varia-proofs.yml` (held by `tests/varia-proofs-workflow.test.ts`) runs the throwaway proofs of the Varia system
+  ([prototypes/varia-system/README.md](../prototypes/varia-system/README.md)) and starts only for a pull request that
+  changes `prototypes/varia-system/`, so it costs every other one nothing. A short Linux job finds the changed proofs and
+  those that use them. Then come up to four phases in a row, with one job for each proof and system that a phase names,
+  Macs included, each with the time limit from the proof's `proof.json` (30 minutes unless it says more, 300 at most). A
+  change to the runner or to the shared build settings runs every proof. It is not a required check: a pull request on
+  which it ran merges only when it is green. Such a pull request still takes the short documentation lane in `ci.yml`.
 - **SQL language services** run 100% in-process in the .NET backend (ScriptDom + Search Objects `IndexLookup`) with
   zero external language-server runtime. Packaged smoke and AppImage inspection verify zero legacy `sqltools-service`
   files are bundled and exercise completion offline. Live group 1 tests schema completion, hover, and diagnostics

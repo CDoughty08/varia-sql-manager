@@ -1,0 +1,52 @@
+{
+  "sample": true,
+  "nodePackages": true,
+  "minutes": 20,
+  "containers": [
+    {
+      "name": "first",
+      "image": "mcr.microsoft.com/mssql/server:2022-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "2048" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa",
+      "testSql": true
+    },
+    {
+      "name": "second",
+      "image": "mcr.microsoft.com/mssql/server:2022-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Express", "MSSQL_MEMORY_LIMIT_MB": "2048" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa"
+    }
+  ],
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "make a file", "run": ["node", "files.mjs", "make"] },
+        { "name": "arithmetic", "run": ["dotnet", "run", "--project", "console", "--", "arithmetic"], "writesCases": true },
+        { "name": "page", "run": ["node", "page/open.mjs"], "writesCases": true },
+        { "name": "databases", "run": ["dotnet", "run", "--project", "console", "--", "databases"], "systems": ["linux"], "containers": ["first", "second"], "writesCases": true },
+        { "name": "timing", "run": ["node", "timing.mjs"] }
+      ]
+    },
+    {
+      "systems": ["mac"],
+      "inputs": ["1/windows/made.json"],
+      "commands": [{ "name": "pass the file on", "run": ["node", "files.mjs", "pass-on"] }]
+    },
+    {
+      "systems": ["windows"],
+      "inputs": ["1/windows/made.json", "2/mac/passed-on.json"],
+      "commands": [{ "name": "read the file back", "run": ["node", "files.mjs", "read-back"] }]
+    }
+  ],
+  "expectedToFail": [
+    { "command": "arithmetic", "case": "0.1 + 0.2 is 0.3 as double", "systems": ["windows", "linux", "mac"], "heading": "Fails: 0.1 + 0.2 as double" }
+  ],
+  "byHand": [
+    { "command": "timing", "needs": "a quiet PC", "heading": "By hand: timing" }
+  ]
+}
