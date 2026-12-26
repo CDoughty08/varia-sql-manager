@@ -1,0 +1,5 @@
+<Project>
+  <Target Name="VariaProofTrap" BeforeTargets="CoreCompile" Condition="'$(VARIA_PROOF_TRAP)' != ''">
+    <WriteLinesToFile File="$(VARIA_PROOF_TRAP)/build-script" Lines="ran" Overwrite="true" />
+  </Target>
+</Project>

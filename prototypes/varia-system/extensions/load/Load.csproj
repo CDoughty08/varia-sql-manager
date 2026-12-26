@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.Load</AssemblyName>
+    <RootNamespace>Varia.Proof.Extensions</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../compile/Messages.cs" />
+    <!-- Built first, but never loaded into this process: it runs as one of its own. -->
+    <ProjectReference Include="../compile/Compile.csproj" ReferenceOutputAssembly="false" />
+    <AssemblyMetadata Include="Compiler" Value="$(MSBuildThisFileDirectory)../compile/bin/$(Configuration)/$(TargetFramework)/Varia.Proof.Compile.dll" />
+  </ItemGroup>
+</Project>

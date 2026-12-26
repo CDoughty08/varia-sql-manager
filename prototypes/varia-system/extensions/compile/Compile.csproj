@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.Compile</AssemblyName>
+    <RootNamespace>Varia.Proof.Extensions</RootNamespace>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="[5.0.0]" />
+  </ItemGroup>
+  <!-- The program runs where no .NET SDK is. So it takes the reference files and the generators of .NET along. -->
+  <Target Name="BringDotNet" AfterTargets="Build" DependsOnTargets="ResolveFrameworkReferences">
+    <PropertyGroup>
+      <DotNetPack>@(ResolvedFrameworkReference->WithMetadataValue('Identity', 'Microsoft.NETCore.App')->'%(TargetingPackPath)')</DotNetPack>
+    </PropertyGroup>
+    <ItemGroup>
+      <DotNetReference Include="$(DotNetPack)/ref/net11.0/*.dll" />
+      <DotNetGenerator Include="$(DotNetPack)/analyzers/dotnet/cs/*.dll" />
+    </ItemGroup>
+    <Error Condition="'@(DotNetReference)' == '' or '@(DotNetGenerator)' == ''" Text="The reference files or the generators of .NET are not in $(DotNetPack)." />
+    <Copy SourceFiles="@(DotNetReference)" DestinationFolder="$(OutDir)dotnet/ref" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(DotNetGenerator)" DestinationFolder="$(OutDir)dotnet/generators" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
