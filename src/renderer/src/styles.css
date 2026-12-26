@@ -2340,7 +2340,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-root[data-fold="one"] > .rt-views { grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; border-bottom-color: var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 .rt-root[data-fold="one"] > .rt-panel { grid-column: 1 / -1; grid-row: 2; }
 .rt-root[data-fold="one"] .rt-facts { display: none; }
-.rt-root[data-fold="one"] .rs-filters { --rs-rows-room: 0px; }
+/* This row is as wide as what it holds, so the filters ask for their whole width. */
+.rt-root[data-fold="one"] .rs-filters { --rs-rows-room: 0px; width: auto; }
 .rt-root[data-fold="none"] > .rt-results, .rt-root[data-fold="none"] > .rt-views { display: none; }
 @media (forced-colors: active) {
   .rt-tab[data-selected], .rt-view[data-selected] { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }

@@ -141,8 +141,8 @@ describe('results toolbar in a narrow pane', () => {
     expect([value('.rs-filters', 'min-width'), value('.rs-filter', 'min-width')]).toEqual([
       'calc-size(max-content, min(size, 100%, max(min(var(--rs-filters-least), 100% - var(--rs-rows-room)), (var(--rs-rows-room) - max(100% - min(size, var(--rs-filters-least)), min(50%, 100% - 11ch))) * 999)))', 'calc-size(max-content, min(size, 11ch))'])
     expect(value('.rs-filters', '--rs-rows-room')).toBe('calc(var(--rs-rows-length) * 0.9ch + var(--varia-space-2))')
-    // A folded row has no facts to leave room for.
-    expect([value('.rt-root[data-fold="one"] .rt-facts', 'display'), value('.rt-root[data-fold="one"] .rs-filters', '--rs-rows-room')]).toEqual(['none', '0px'])
+    // A folded row has no facts to leave room for, and is only as wide as the filters ask.
+    expect([value('.rt-root[data-fold="one"] .rt-facts', 'display'), value('.rt-root[data-fold="one"] .rs-filters', '--rs-rows-room'), value('.rt-root[data-fold="one"] .rs-filters', 'width')]).toEqual(['none', '0px', 'auto'])
     // They and the facts are cut off together, so their least width never pushes the buttons after them out of the row.
     expect(['flex', 'min-width', 'overflow'].map(property => value('.result-about', property))).toEqual(['1 1 auto', '0', 'hidden'])
     // The batch is the last fact, so it goes after the filters' words and before the others.
