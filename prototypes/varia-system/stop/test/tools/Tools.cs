@@ -258,6 +258,13 @@ public sealed class LostReply : IGraphStep
             File.WriteAllText(first, "");
             throw new UnknownResultException("The reply was lost.");
         }
+        switch (context.Setting("then", "ends"))
+        {
+            case "loops":
+                note("second try began");
+                while (true) { }
+            case "fails": throw new InvalidOperationException("The login failed.");
+        }
         note("lost reply ended");
         return Task.FromResult<object?>(null);
     }
@@ -268,6 +275,24 @@ public sealed class LostReply : IGraphStep
 public sealed class BrokenContainer : IGraphContainer
 {
     public Decision Decide(IMoment now) => now.Event is Started ? new(null, new StartLane("steps", "", new Dictionary<string, object?>())) : throw new InvalidOperationException("A mistake in the container.");
+}
+
+/// <summary>A container that also saves a list when it ends. Setting: gives (what is in its last answer). Lane: steps.</summary>
+[Tool("Saves at its end")]
+public sealed class SavesAtItsEnd : IGraphContainer
+{
+    public Decision Decide(IMoment now)
+    {
+        if (now.Event is Started) return new(null, new StartLane("steps", "", new Dictionary<string, object?>()));
+        // .NET refuses to turn a type into JSON.
+        object wrong = typeof(int);
+        return now.Setting<string>("gives") switch
+        {
+            "a list" => new(null, new SaveList("last", ["one", 2]), new Finish(Outcome.Succeeded, "result")),
+            "a list that cannot be saved" => new(null, new SaveList("last", [wrong]), new Finish(Outcome.Succeeded)),
+            _ => new(null, new Finish(Outcome.Succeeded, wrong))
+        };
+    }
 }
 
 /// <summary>Every kind of loop that C# has, without an end.</summary>

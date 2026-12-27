@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
+using Microsoft.Data.Sqlite;
 using Varia.Proof.Contract;
 using Varia.Proof.Core;
 using Varia.Proof.Extensions;
@@ -15,6 +16,10 @@ TimeSpan enough = TimeSpan.FromSeconds(60), late = TimeSpan.FromMinutes(2);
 
 // One execution in a process of its own: child <extensions> <number of the case> <folder>
 if (args[0] == "child") return await ChildAsync(args[1], int.Parse(args[2]), args[3]);
+
+// Stands for a process that hangs so badly that it cannot say anything any more.
+if (args[0] == "stuck") Thread.Sleep(Timeout.Infinite);
+if (args[0] == "nothing left") return 0;
 
 string work = Directory.CreateTempSubdirectory("varia-stop-").FullName, compiled = Path.Combine(work, "extensions");
 int folders = 0;
@@ -111,6 +116,39 @@ void AddCases(Tools tools)
         Clean(ran, "work began", "work ended", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended");
         return Same("A mistake in the container.", ran.Report.Report.Error);
     });
+
+    foreach (string place in Graphs.Places)
+        Case($"the cleanup of a For each without items runs, {place}", async () =>
+        {
+            Ran ran = await RunAsync(tools, log => place == "graph" ? new("items", new Lane(Graphs.Each("items", 0, 2, false, new Lane(Graphs.Work(log, "work", "ends")), new Lane(Graphs.PutBack(log, "loop cleanup"))))) : Graphs.Calls(log, "NoItems"), enough);
+            Same("Succeeded", $"{ran.Report.Report.Outcome}");
+            return Clean(ran, "loop cleanup began", "loop cleanup ended");
+        });
+    foreach ((string gives, string saved) in new[] { ("a list", "\"one\", 2"), ("a list that cannot be saved", ""), ("a result that cannot be saved", "") })
+        Case($"the cleanup of a container runs if its last answer has {gives}", async () =>
+        {
+            string file = "";
+            Ran ran = await RunAsync(tools, log =>
+            {
+                file = Path.Combine(Path.GetDirectoryName(log)!, "run.db");
+                return new("saves", new Lane(new Node("saves", "Saves at its end")
+                {
+                    Settings = new Dictionary<string, Func<Scope, object?>> { ["gives"] = _ => gives },
+                    Lanes = new Dictionary<string, Lane> { ["steps"] = new Lane(Graphs.Work(log, "work", "ends")), ["finally"] = new Lane(Graphs.PutBack(log, "cleanup")) }
+                }));
+            }, enough);
+            Clean(ran, "work began", "work ended", "cleanup began", "cleanup ended");
+            Same(gives == "a list" ? "Succeeded \"result\"" : "Failed null", $"{ran.Report.Report.Outcome} {ran.Report.Report.Work.Single(one => one.Path == "saves").Result?.GetRawText()}");
+            using var data = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = file, Pooling = false }.ToString());
+            data.Open();
+            using SqliteCommand read = data.CreateCommand();
+            read.CommandText = "SELECT value FROM list WHERE name = 'last' ORDER BY place";
+            using SqliteDataReader rows = read.ExecuteReader();
+            List<string> values = [];
+            while (rows.Read()) values.Add(rows.GetString(0));
+            Same(saved, string.Join(", ", values));
+            return "it ran, and what could be saved was saved";
+        });
 
     // ---- The time of a cleanup ----
 
@@ -294,6 +332,15 @@ void AddCases(Tools tools)
             return Same(stop ? "Failed" : "Succeeded", $"{ran.Report.Report.Outcome}");
         });
 
+    foreach ((string then, string why) in new[] { ("loops", Stopped), ("fails", "The login failed.") })
+        Case($"the result of a lost reply stays unknown if the second try {(then == "loops" ? "is stopped" : then)}", async () =>
+        {
+            Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Step("Lost reply", log, "lost", null, (GuardedStep.RunItAgain, _ => true), ("then", _ => then)), Graphs.PutBack(log, "inner cleanup")), enough, At("second try began", run => run.Stop(Stopped)));
+            Clean(ran, ["lost reply began", "lost reply began", .. then == "loops" ? ["second try began"] : Array.Empty<string>(), "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended"]);
+            Same(why, ran.Report.Report.Error);
+            return Same("outer.steps[\"\"]/inner.steps[\"\"]/lost", string.Join(", ", ran.Report.Unknown));
+        });
+
     Case("a step with a lost reply in a cleanup, set to Run it again, is repeated also after a Stop", async () =>
     {
         Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Work(log, "work", "waits for the token"), Graphs.Step("Lost reply", log, "lost", null, (GuardedStep.RunItAgain, _ => true))), enough, At("work began", run => run.Stop(Stopped)));
@@ -315,6 +362,23 @@ void AddCases(Tools tools)
 
     // ---- A process of its own ----
 
+    Case("the watching process writes down which cleanup ran out of time if the one that hangs cannot", async () =>
+    {
+        string folder = NewFolder(), cleanup;
+        using (var run = new StopRun(folder, enough))
+        {
+            run.Stop(Stopped);
+            cleanup = run.BeginCleanup().Id;
+        }
+        string[] parts = ["stuck", "nothing left"];
+        int started = 0;
+        using var giveUp = new CancellationTokenSource(late);
+        WatchReport watched = await Watch.RunAsync(folder, () => Process.Start(new ProcessStartInfo(Compiler.DotNet, [typeof(Graphs).Assembly.Location, parts[started++]]) { CreateNoWindow = true })!, TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(0.5), giveUp.Token);
+        Same("2 1", $"{watched.Processes} {watched.Ended}");
+        using var next = new StopRun(folder, enough);
+        Expect(next.Scope(cleanup).Why is not null, "the next process would begin it again");
+        return "the next process does not begin it again";
+    });
     foreach ((ProcessCase one, int number) in ProcessCase.All().Select((one, number) => (one, number))) Case(one.Name, () => ProcessAsync(one, number));
 }
 
@@ -489,6 +553,8 @@ void AddTimes(Tools tools)
         }
         run.Stop(Stopped);
         using (StopSign.Enter(run.BeginCleanup(), "times")) Measure("in a cleanup after a Stop", 2_000);
+        using var other = new StopRun(NewFolder(), enough);
+        using (StopSign.Enter(other.Work, "times")) Measure("in an execution beside one that was stopped", 200_000);
         return string.Join(Environment.NewLine, found);
     });
     const int Rounds = 100;
@@ -627,7 +693,10 @@ async Task CompileAllAsync()
         Slow("SlowWait", Graphs.PutBackCode("inner cleanup", 600)), Slow("SlowLoop", Graphs.Do("inner cleanup", "loops")), Slow("SlowEnd", Graphs.Do("inner cleanup", "ends after its time")),
         new("Items", [("Action<string>", "note")], "object", "0", new UseTool("items", "For each",
             new Dictionary<string, string> { ["in"] = "Enumerable.Range(1, 6)", ["at-once"] = "2", ["keep-going"] = "true" },
-            new Dictionary<string, Statement> { ["each"] = Graphs.Tool("one", Graphs.Do("work", "waits for the token"), Graphs.PutBackCode("item cleanup")), ["finally"] = Graphs.PutBackCode("loop cleanup") }))];
+            new Dictionary<string, Statement> { ["each"] = Graphs.Tool("one", Graphs.Do("work", "waits for the token"), Graphs.PutBackCode("item cleanup")), ["finally"] = Graphs.PutBackCode("loop cleanup") })),
+        new("NoItems", [("Action<string>", "note")], "object", "0", new UseTool("items", "For each",
+            new Dictionary<string, string> { ["in"] = "Enumerable.Range(1, 0)" },
+            new Dictionary<string, Statement> { ["each"] = Graphs.Do("work", "ends"), ["finally"] = Graphs.PutBackCode("loop cleanup") }))];
     string folder = Directory.CreateDirectory(Path.Combine(work, "functions")).FullName;
     foreach (Function function in functions) File.WriteAllText(Path.Combine(folder, $"{function.Name}.cs"), writer.Write(function));
     if (args[0] == "cases") Console.WriteLine(File.ReadAllText(Path.Combine(folder, "SlowCleanup.cs")));

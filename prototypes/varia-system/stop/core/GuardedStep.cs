@@ -38,8 +38,8 @@ public sealed class GuardedStep : IGraphStep
             }
             catch (Exception error)
             {
-                // It answered, so its result is known now.
-                execution.Run.MarkKnown(context.Path);
+                // This says nothing about a try before it whose result is unknown, also if this one was not stopped: a login that
+                // failed does not tell what that one wrote. So only a try that ends well settles it.
                 if (scope.Why is { } why && error is not StopException) throw new StopException($"{why} ({error.Message})");
                 throw;
             }

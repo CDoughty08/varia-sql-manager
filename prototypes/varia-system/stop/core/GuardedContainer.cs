@@ -54,25 +54,44 @@ public sealed class GuardedContainer : IGraphContainer
             {
                 inside ??= StoppableExecution.Of(now.Setting<int>(Guarded.Execution)).Tools.Make<IGraphContainer>(now.Setting<string>(Guarded.Tool));
                 Decision decision = inside.Decide(new Inside(now, progress.State));
-                // The lists of an extension can be code that runs only when they are read.
-                commands = [.. decision.Commands.Select(command => command is SaveList list ? new SaveList(list.Name, [.. list.Values]) : command)];
+                commands = [.. decision.Commands.Select(AsSaved)];
                 progress = progress with { State = JsonSerializer.SerializeToElement(decision.State), Open = progress.Open + commands.OfType<StartLane>().Count() };
             }
         }
         // The core would end the container without its cleanup.
         catch (Exception error) { return Leave(now, progress with { Ending = new(Outcome.Failed, error.Message, null) }, run); }
-        return commands is [Finish finish] && progress.Open == 0
-            ? Leave(now, progress with { Ending = new(finish.Outcome, finish.Error, JsonSerializer.SerializeToElement(finish.Result)) }, run)
+        // It may save lists in its last answer, as For each without items does. Any other answer with a Finish breaks a rule.
+        SaveList[] lists = [.. commands.OfType<SaveList>()];
+        return commands.OfType<Finish>().ToArray() is [Finish finish] && commands.Length == lists.Length + 1 && progress.Open == 0
+            ? Leave(now, progress with { Ending = new(finish.Outcome, finish.Error, (JsonElement?)finish.Result) }, run, lists)
             : new(progress, commands);
     }
 
+    /// <summary>
+    /// What an extension gives can be code that runs only when it is read or turned into JSON. So this is done here: an error
+    /// in the core would end the container without its cleanup.
+    /// </summary>
+    private static Command AsSaved(Command command)
+    {
+        return command switch
+        {
+            SaveList list => new SaveList(list.Name, [.. list.Values.Select(Saved)]),
+            StartLane start => new StartLane(start.Lane, start.Key, start.Variables.ToDictionary(one => one.Key, one => Saved(one.Value))),
+            Finish finish => finish with { Result = Saved(finish.Result) },
+            _ => command
+        };
+
+        static object? Saved(object? value) => JsonSerializer.SerializeToElement(value);
+    }
+
     /// <summary>Waits for the lanes that still run, and then cleans up.</summary>
-    private static Decision Leave(IMoment now, Progress progress, StopRun run)
+    /// <param name="lists">What the last answer of the container saves.</param>
+    private static Decision Leave(IMoment now, Progress progress, StopRun run, params SaveList[] lists)
     {
         if (progress.Open > 0) return new(progress);
-        if (!now.Setting<bool>(Guarded.HasFinally)) return new(progress, Finish(progress.Ending!));
+        if (!now.Setting<bool>(Guarded.HasFinally)) return new(progress, [.. lists, Finish(progress.Ending!)]);
         string cleanup = run.BeginCleanup().Id;
-        return new(progress with { Cleanup = cleanup }, new StartLane(Finally, "", new Dictionary<string, object?> { [Variable(now.Setting<string>(Guarded.Node))] = cleanup }));
+        return new(progress with { Cleanup = cleanup }, [.. lists, new StartLane(Finally, "", new Dictionary<string, object?> { [Variable(now.Setting<string>(Guarded.Node))] = cleanup })]);
     }
 
     private static Finish Finish(End end) => new(end.Outcome, end.Result, end.Error);
