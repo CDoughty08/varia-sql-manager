@@ -252,6 +252,16 @@ async function doAll({ by, page, check, command }) {
   }
   /** Every step has to be within reach of the keys, also without the ones that go through a container in its order. */
   async function walking() {
+    // The keys stay in what is open: a question goes round its answers, and a list has only its field.
+    await run('canvas.select("clean-stock-counts")')
+    key('L', command, 'shift'); await until('document.querySelector(".answers")')
+    const words = 'document.activeElement.textContent', first = await run(`return ${words}`)
+    key('Tab'); const second = await until(`${words} === 'rejected'`); key('Tab')
+    const round = first === 'good' && second && await until(`${words} === 'good'`)
+    key('Return'); await until('document.querySelector(".pick")'); key('Tab'); await run('await frames(5)')
+    check('Tab does not leave a question or a list', round && await run('return document.activeElement.matches(".pick input")'))
+    key('Escape')
+    check('Esc closes the list, and the keys are back on the canvas', await until('!editing.busy && document.activeElement.matches("main")'))
     await run('canvas.selectAll([])')
     const reach = ways => run(`const { walk } = window.proof, seen = new Set(), open = [walk(index, canvas.current, undefined, 'right')]; seen.add(open[0].node)
       for (const at of open) for (const way of ${text(ways)}) { const next = walk(index, canvas.current, at, way); if (next && !next.wire && !seen.has(next.node)) { seen.add(next.node); open.push(next) } } return [seen.size, index.graph.nodes.length]`)

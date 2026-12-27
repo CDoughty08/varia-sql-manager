@@ -1,6 +1,7 @@
 // The one canvas: it draws the whole graph, or one container of it full size, with the same code. All shapes are drawn
 // once when a scene opens, and after a change only those of the containers that look different. A frame only moves the
-// camera, chooses how much detail to show and places texts, so its work hardly grows with the graph. The Pixi host, the camera and the text helpers are those of the app.
+// camera, chooses how much detail to show and places texts, so its work hardly grows with the graph.
+// The Pixi host, the camera and the text helpers are those of the app.
 import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle, Texture, TilingSprite, type Application } from 'pixi.js'
 import { PixiCanvasHost, computeTextResolution, prunePixiTextCache, quantizeTextResolution, snapWorldPosition } from '../../../src/renderer/src/core/pixi-canvas'
 import { uiFontFamily } from '../../../src/renderer/src/fonts'

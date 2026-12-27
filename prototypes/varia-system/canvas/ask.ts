@@ -14,7 +14,11 @@ function open<T>(place: { readonly x: number; readonly y: number }, box: HTMLEle
     const outside = (event: PointerEvent) => { if (!box.contains(event.target as Node)) { event.preventDefault(); event.stopPropagation(); close(undefined) } }
     const close = (value: T | undefined) => { removeEventListener('pointerdown', outside, true); box.remove(); back.focus(); done(value) }
     const first = fill(close)
-    box.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); close(undefined) } event.stopPropagation() })
+    box.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.preventDefault(); close(undefined) }
+      if (event.key === 'Tab') { const all = [...box.querySelectorAll<HTMLElement>('button, input')]; event.preventDefault(); all[(all.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1) + all.length) % all.length]!.focus() }
+      event.stopPropagation()
+    })
     document.body.append(box)
     const { width, height } = box.getBoundingClientRect()
     box.style.left = `${Math.max(8, Math.min(place.x, innerWidth - width - 8))}px`

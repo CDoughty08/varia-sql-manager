@@ -107,7 +107,10 @@ export function reaches(after: ReadonlyMap<string, ReadonlySet<string>>, from: s
   return false
 }
 
-/** Everything that the design does not allow. An empty container is fine while somebody edits, so `emptyAllowed` leaves it out. (docs/platform-proposal.md, The canvas; docs/platform-containers.md, From outside, one node). */
+/**
+ * Everything that the design does not allow (docs/platform-proposal.md, The canvas; docs/platform-containers.md, From
+ * outside, one node). An empty container is fine while somebody edits, so `emptyAllowed` leaves it out.
+ */
 export function problemsOf(graph: Graph, { emptyAllowed = false } = {}): string[] {
   const problems: string[] = [], index = new GraphIndex(graph)
   if (index.byId.size !== graph.nodes.length) problems.push('two nodes have the same id')
