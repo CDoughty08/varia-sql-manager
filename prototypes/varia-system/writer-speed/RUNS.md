@@ -105,3 +105,75 @@ programs kept busy, on average. *Differences* comes from the comparison with the
 | 3 | 97 | sends 3 | Narrow, clustered key | built in | 100,000 | 7.888 | 19.08 | 6.22 | 3.24 | yes | none |
 | 3 | 98 | sends 3 | Wide, clustered key | built in | 10,000 | 6.059 | 14.53 | 5.83 | 4.74 | yes | none |
 | 3 | 99 | sends 3 | Wide, clustered key | built in | 100,000 | 5.828 | 13.30 | 5.75 | 3.92 | yes | none |
+
+## The loads for the processor time
+
+All from one session, after those above. *Call* is how the writer calls `SqlBulkCopy`. All rows went in one send.
+
+| Run | Part, round | Load | Way | Call | Seconds | Processor, writer | Processor, SQL Server | Others | Counts | Differences |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | first 1 | Narrow, clustered key | built in | async | 9.751 | 20.41 | 7.52 | 4.83 | no | none |
+| 2 | processor 1 | Wide, clustered key | built in | blocking | 6.599 | 1.83 | 6.17 | 4.43 | yes | none |
+| 3 | processor 1 | Wide, clustered key | extension | blocking | 6.534 | 2.00 | 6.34 | 4.03 | yes | none |
+| 4 | processor 1 | Wide, no index | extension | blocking | 5.805 | 2.27 | 6.28 | 4.37 | yes | none |
+| 5 | processor 1 | Wide, no index | built in | blocking | 6.212 | 2.11 | 6.78 | 2.66 | yes | none |
+| 6 | processor 1 | Narrow, clustered key | built in | blocking | 8.221 | 1.28 | 7.91 | 3.17 | yes | none |
+| 7 | processor 1 | Narrow, clustered key | extension | blocking | 6.060 | 1.27 | 5.86 | 3.29 | yes | none |
+| 8 | processor 1 | Narrow, no index | built in | blocking | 7.891 | 1.25 | 8.27 | 4.16 | yes | none |
+| 9 | processor 1 | Narrow, no index | extension | blocking | 7.289 | 1.30 | 7.74 | 4.26 | yes | none |
+| 10 | processor 2 | Narrow, clustered key | built in | blocking | 5.694 | 1.28 | 5.59 | 4.06 | yes | none |
+| 11 | processor 2 | Narrow, clustered key | extension | blocking | 6.665 | 1.14 | 6.59 | 2.50 | yes | none |
+| 12 | processor 2 | Wide, no index | extension | blocking | 5.626 | 2.22 | 6.08 | 4.01 | yes | none |
+| 13 | processor 2 | Wide, no index | built in | blocking | 5.424 | 2.13 | 5.77 | 3.75 | yes | none |
+| 14 | processor 2 | Wide, clustered key | extension | blocking | 6.377 | 2.22 | 6.17 | 2.84 | yes | none |
+| 15 | processor 2 | Wide, clustered key | built in | blocking | 5.755 | 2.17 | 5.81 | 3.83 | yes | none |
+| 16 | processor 2 | Narrow, no index | extension | blocking | 7.572 | 1.58 | 8.08 | 3.58 | yes | none |
+| 17 | processor 2 | Narrow, no index | built in | blocking | 7.872 | 1.27 | 8.17 | 3.48 | yes | none |
+| 18 | processor 3 | Narrow, clustered key | built in | blocking | 6.353 | 1.13 | 6.19 | 2.87 | yes | none |
+| 19 | processor 3 | Narrow, clustered key | extension | blocking | 6.151 | 1.14 | 6.05 | 3.69 | yes | none |
+| 20 | processor 3 | Wide, no index | built in | blocking | 5.483 | 1.91 | 5.80 | 3.18 | yes | none |
+| 21 | processor 3 | Wide, no index | extension | blocking | 5.427 | 1.98 | 5.64 | 2.79 | yes | none |
+| 22 | processor 3 | Wide, clustered key | extension | blocking | 6.124 | 2.06 | 5.80 | 2.73 | yes | none |
+| 23 | processor 3 | Wide, clustered key | built in | blocking | 5.860 | 1.88 | 5.58 | 3.03 | yes | none |
+| 24 | processor 3 | Narrow, no index | built in | blocking | 7.469 | 1.31 | 7.84 | 2.80 | yes | none |
+| 25 | processor 3 | Narrow, no index | extension | blocking | 8.265 | 1.28 | 8.80 | 2.78 | yes | none |
+| 26 | processor 4 | Wide, clustered key | extension | blocking | 5.803 | 2.08 | 5.53 | 3.24 | yes | none |
+| 27 | processor 4 | Wide, clustered key | built in | blocking | 5.777 | 1.97 | 5.56 | 3.35 | yes | none |
+| 28 | processor 4 | Narrow, clustered key | built in | blocking | 5.464 | 1.20 | 5.38 | 3.12 | yes | none |
+| 29 | processor 4 | Narrow, clustered key | extension | blocking | 6.155 | 1.28 | 6.13 | 2.46 | yes | none |
+| 30 | processor 4 | Wide, no index | built in | blocking | 5.628 | 1.94 | 5.92 | 3.26 | yes | none |
+| 31 | processor 4 | Wide, no index | extension | blocking | 5.502 | 2.23 | 5.83 | 2.40 | yes | none |
+| 32 | processor 4 | Narrow, no index | built in | blocking | 7.831 | 1.27 | 8.39 | 1.81 | yes | none |
+| 33 | processor 4 | Narrow, no index | extension | blocking | 7.901 | 1.31 | 8.37 | 2.25 | yes | none |
+| 34 | processor 5 | Wide, clustered key | extension | blocking | 6.030 | 2.06 | 5.75 | 2.95 | yes | none |
+| 35 | processor 5 | Wide, clustered key | built in | blocking | 5.072 | 1.88 | 4.72 | 2.67 | yes | none |
+| 36 | processor 5 | Narrow, no index | built in | blocking | 7.700 | 1.17 | 8.05 | 2.98 | yes | none |
+| 37 | processor 5 | Narrow, no index | extension | blocking | 7.731 | 1.33 | 8.19 | 3.37 | yes | none |
+| 38 | processor 5 | Narrow, clustered key | built in | blocking | 6.017 | 1.22 | 5.97 | 3.25 | yes | none |
+| 39 | processor 5 | Narrow, clustered key | extension | blocking | 6.083 | 1.16 | 6.03 | 2.83 | yes | none |
+| 40 | processor 5 | Wide, no index | extension | blocking | 5.837 | 2.38 | 5.95 | 2.11 | yes | none |
+| 41 | processor 5 | Wide, no index | built in | blocking | 5.619 | 2.17 | 6.00 | 2.56 | yes | none |
+| 42 | calls 1 | Narrow, clustered key | built in | async | 7.421 | 21.73 | 6.20 | 2.88 | yes | none |
+| 43 | calls 1 | Narrow, clustered key | built in | async, no spinning | 6.179 | 5.13 | 5.97 | 2.84 | yes | none |
+| 44 | calls 1 | Wide, clustered key | built in | async, no spinning | 5.398 | 5.06 | 5.25 | 2.74 | yes | none |
+| 45 | calls 1 | Wide, clustered key | built in | async | 5.798 | 14.55 | 6.64 | 4.28 | yes | none |
+| 46 | calls 1 | Narrow, no index | built in | async, no spinning | 7.627 | 6.16 | 8.22 | 2.86 | yes | none |
+| 47 | calls 1 | Narrow, no index | built in | async | 7.456 | 27.47 | 7.83 | 3.79 | yes | none |
+| 48 | calls 1 | Wide, no index | built in | async | 5.739 | 18.81 | 6.16 | 3.01 | yes | none |
+| 49 | calls 1 | Wide, no index | built in | async, no spinning | 5.496 | 5.36 | 5.70 | 3.29 | yes | none |
+| 50 | calls 2 | Wide, clustered key | built in | async | 5.816 | 15.64 | 5.56 | 3.08 | yes | none |
+| 51 | calls 2 | Wide, clustered key | built in | async, no spinning | 5.623 | 4.88 | 5.44 | 3.30 | yes | none |
+| 52 | calls 2 | Wide, no index | built in | async | 5.474 | 18.66 | 5.80 | 3.32 | yes | none |
+| 53 | calls 2 | Wide, no index | built in | async, no spinning | 5.483 | 5.17 | 5.70 | 3.06 | yes | none |
+| 54 | calls 2 | Narrow, clustered key | built in | async, no spinning | 5.962 | 4.94 | 5.84 | 3.10 | yes | none |
+| 55 | calls 2 | Narrow, clustered key | built in | async | 7.184 | 18.06 | 6.33 | 3.67 | yes | none |
+| 56 | calls 2 | Narrow, no index | built in | async | 7.742 | 29.25 | 8.14 | 2.77 | yes | none |
+| 57 | calls 2 | Narrow, no index | built in | async, no spinning | 7.392 | 5.67 | 7.89 | 2.73 | yes | none |
+| 58 | calls 3 | Wide, clustered key | built in | async | 5.708 | 12.52 | 5.44 | 2.37 | yes | none |
+| 59 | calls 3 | Wide, clustered key | built in | async, no spinning | 5.832 | 5.00 | 5.67 | 1.74 | yes | none |
+| 60 | calls 3 | Narrow, no index | built in | async, no spinning | 7.199 | 5.47 | 7.59 | 3.12 | yes | none |
+| 61 | calls 3 | Narrow, no index | built in | async | 7.734 | 25.28 | 8.25 | 3.01 | yes | none |
+| 62 | calls 3 | Wide, no index | built in | async, no spinning | 5.640 | 4.91 | 5.97 | 3.65 | yes | none |
+| 63 | calls 3 | Wide, no index | built in | async | 5.388 | 16.30 | 5.64 | 3.11 | yes | none |
+| 64 | calls 3 | Narrow, clustered key | built in | async | 7.054 | 17.94 | 6.31 | 4.24 | yes | none |
+| 65 | calls 3 | Narrow, clustered key | built in | async, no spinning | 6.485 | 4.78 | 5.78 | 4.72 | yes | none |

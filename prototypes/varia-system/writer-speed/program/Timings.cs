@@ -82,7 +82,7 @@ internal static partial class Timings
         Console.WriteLine($"Session {session}, after {runs.Count} runs");
         // The first load also waits for the files of tempdb to grow, so one goes ahead in each session and never counts.
         bool quiet = await MeasureAsync("first", 1, loads[1], Ways.BuiltIn, 0);
-        // Both ways with the call that hides nothing. Then what the asynchronous call adds, with and without spinning.
+        // Both ways with the call that does not spin. Then what the asynchronous call adds, with and without spinning.
         for (int round = 1; processor && round <= rounds; round++)
             foreach (Load load in Mixed(loads))
                 foreach (string way in Mixed(ways)) quiet = quiet && await MeasureAsync("processor", round, load, way, 0, Ways.Blocking);
@@ -128,9 +128,9 @@ internal static partial class Timings
                 {
                     await Ready();
                     // The same three settings as the writer, the packet size of its driver, and one send with one commit.
-                    (double seconds, double processor) = await BcpAsync(scratch.BcpArguments("Target", "in", BcpFile(work, load.Table)), ["-k", "-h", "CHECK_CONSTRAINTS,FIRE_TRIGGERS", "-a", "8000"]);
+                    (double seconds, double used) = await BcpAsync(scratch.BcpArguments("Target", "in", BcpFile(work, load.Table)), ["-k", "-h", "CHECK_CONSTRAINTS,FIRE_TRIGGERS", "-a", "8000"]);
                     await Done();
-                    loaded = new(load.Rows, seconds, processor, Bcp, false, "");
+                    loaded = new(load.Rows, seconds, used, Bcp, false, "");
                 }
                 else loaded = await OneLoad.StartAsync(scratch, way, folder, load.Table, "dbo.Target", "dbo.Warm", load.Rows, rowsPerSend, warmUp: true, Ready, Done, call);
                 double serverSeconds = (serverAfter - serverBefore) / 1000.0;
