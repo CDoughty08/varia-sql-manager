@@ -56,13 +56,29 @@ class Order {
 /** In a Data Flow every step runs at the same time, so a row wire inside one makes nobody wait. It only carries rows. */
 const makesWait = (index: GraphIndex, wire: GraphWire): boolean => wire.kind === 'order' || index.byId.get(wire.from)!.parent !== index.byId.get(wire.to)!.parent
 
-export interface When { readonly loops: readonly string[]; /** Which steps must have ended before it starts, one bit each. */ readonly waits: Uint32Array }
+/** What must have happened before a step starts. The lists of steps have one bit for each. */
+interface Before {
+  /** The steps that must have ended, and those of them that must have succeeded. */
+  readonly waits: Uint32Array; readonly good: Uint32Array
+  /** The steps of which one must have failed. */
+  readonly bad: Uint32Array
+  /** The same by failure wires: for each node that has some, where they come from. */
+  readonly failures: Set<readonly string[]>
+}
+export interface When extends Before { readonly loops: readonly string[] }
 
-/** For every step: the loops around it, and the steps that it waits for. `numbers` gives each step its bit. */
+/** For every step: the loops around it, and what it waits for. `numbers` gives each step its bit. */
 export function whenStepsRun(index: GraphIndex, numbers: ReadonlyMap<string, number>): Map<string, When> {
-  const words = Math.ceil(numbers.size / 32) || 1, result = new Map<string, When>(), into = new Map<string, Set<string>>()
-  for (const [from, list] of new Order(index, index.graph.wires.filter(wire => makesWait(index, wire))).after) for (const to of list) { const known = into.get(to); if (known) known.add(from); else into.set(to, new Set([from])) }
+  const words = Math.ceil(numbers.size / 32) || 1, result = new Map<string, When>(), into = new Map<string, { readonly from: string; readonly when: 'success' | 'failure' | 'always' }[]>()
+  for (const wire of index.graph.wires) {
+    const pair = makesWait(index, wire) ? index.joined(wire.from, wire.to) : undefined
+    if (!pair) continue
+    const one = { from: pair[0], when: wire.kind === 'order' ? wire.when : 'success' }, known = into.get(pair[1])
+    if (known) known.push(one); else into.set(pair[1], [one])
+  }
   const add = (to: Uint32Array, from: Uint32Array) => { for (let at = 0; at < words; at++) to[at]! |= from[at]! }
+  const addAll = (to: Before, from: Before) => { add(to.waits, from.waits); add(to.good, from.good); add(to.bad, from.bad); for (const list of from.failures) to.failures.add(list) }
+  const nothing = (): Before => ({ waits: new Uint32Array(words), good: new Uint32Array(words), bad: new Uint32Array(words), failures: new Set() })
   const inside = new Map<string, Uint32Array>()
   const stepsIn = (node: GraphNode): Uint32Array => {
     let bits = inside.get(node.id)
@@ -73,42 +89,55 @@ export function whenStepsRun(index: GraphIndex, numbers: ReadonlyMap<string, num
     inside.set(node.id, bits)
     return bits
   }
-  const go = (parent: string | undefined, outer: Uint32Array, loops: readonly string[]) => {
-    const known = new Map<string, Uint32Array>()
-    const waits = (id: string): Uint32Array => {
-      let bits = known.get(id)
-      if (bits) return bits
-      bits = new Uint32Array(words)
-      known.set(id, bits)
-      for (const from of into.get(id) ?? []) { add(bits, stepsIn(index.byId.get(from)!)); add(bits, waits(from)) }
-      return bits
+  const go = (parent: string | undefined, outer: Before, loops: readonly string[]) => {
+    const known = new Map<string, Before>()
+    const before = (id: string): Before => {
+      let all = known.get(id)
+      if (all) return all
+      all = nothing()
+      known.set(id, all)
+      const wires = into.get(id) ?? [], failures = wires.filter(wire => wire.when === 'failure').map(wire => wire.from)
+      for (const { from, when } of wires) {
+        const steps = stepsIn(index.byId.get(from)!)
+        add(all.waits, steps)
+        if (when === 'success') add(all.good, steps); else if (when === 'failure') add(all.bad, steps)
+        addAll(all, before(from))
+      }
+      if (failures.length) all.failures.add(failures)
+      return all
     }
     for (const node of index.children(parent)) {
-      const all = outer.slice()
-      add(all, waits(node.id))
-      if (node.kind === 'step') result.set(node.id, { loops, waits: all })
+      const all = nothing()
+      addAll(all, outer); addAll(all, before(node.id))
+      if (node.kind === 'step') result.set(node.id, { loops, ...all })
       else go(node.id, all, node.type === 'for-each' ? [...loops, node.id] : loops)
     }
   }
-  go(undefined, new Uint32Array(words), [])
+  go(undefined, nothing(), [])
   return result
 }
 
-/** One sentence for each way in which the steps that are in both graphs start at another time. */
+/** One sentence for each way in which the steps that are in both graphs start at another time or after another outcome. */
 export function changesInWhen(before: GraphIndex, after: GraphIndex): string[] {
   const stay = before.graph.nodes.filter(node => node.kind === 'step' && after.byId.has(node.id)), numbers = new Map(stay.map((node, at) => [node.id, at]))
   const was = whenStepsRun(before, numbers), now = whenStepsRun(after, numbers), groups = new Map<string, string[]>()
   const name = (id: string) => quoted((after.byId.get(id) ?? before.byId.get(id))!.name)
-  const list = (bits: Uint32Array) => stay.filter((_, at) => bits[at >> 5]! & (1 << (at & 31))).map(node => quoted(node.name))
-  const note = (text: string, id: string) => { const group = groups.get(text); if (group) group.push(id); else groups.set(text, [id]) }
+  const note = (text: string, names: readonly string[], id: string) => { if (!names.length) return; const whole = `${text} ${some(names)}`, group = groups.get(whole); if (group) group.push(id); else groups.set(whole, [id]) }
   for (const { id } of stay) {
     const a = was.get(id)!, b = now.get(id)!
-    const into = b.loops.filter(loop => !a.loops.includes(loop)), out = a.loops.filter(loop => !b.loops.includes(loop))
-    if (into.length) note(`run* once for each item of ${some(into.map(name))} from now on`, id)
-    if (out.length) note(`no longer run* once for each item of ${some(out.map(name))}`, id)
-    const more = list(b.waits.map((bits, at) => bits & ~a.waits[at]!)), less = list(a.waits.map((bits, at) => bits & ~b.waits[at]!))
-    if (more.length) note(`then also wait* for ${some(more)}`, id)
-    if (less.length) note(`no longer wait* for ${some(less)}`, id)
+    // Most steps change nothing, and that is seen without looking at every bit.
+    const list = (test: (word: number) => number) => !a.waits.some((_, word) => test(word)) ? [] : stay.filter((_, at) => test(at >> 5) & (1 << (at & 31))).map(node => quoted(node.name))
+    note('from now on run* once for each item of', b.loops.filter(loop => !a.loops.includes(loop)).map(name), id)
+    note('no longer run* once for each item of', a.loops.filter(loop => !b.loops.includes(loop)).map(name), id)
+    // One failure is enough, so a step has lost its reason only when everything that could fail for it is gone.
+    const gone = [...a.failures].filter(list => list.every(from => !after.byId.has(from))).flat().map(name)
+    note('no longer run* only after a failure of', [...new Set([...gone, ...list(at => a.bad[at]! & ~b.bad[at]!)])], id)
+    note('then run* only after a failure of', list(at => b.bad[at]! & ~a.bad[at]!), id)
+    note('then also wait* for', list(at => b.waits[at]! & ~a.waits[at]! & ~b.bad[at]!), id)
+    note('no longer wait* for', list(at => a.waits[at]! & ~b.waits[at]! & ~a.bad[at]!), id)
+    // It waits for them as before, but another outcome counts.
+    note('then run* only after a success of', list(at => b.good[at]! & ~a.good[at]! & a.waits[at]!), id)
+    note('no longer run* only after a success of', list(at => a.good[at]! & ~b.good[at]! & b.waits[at]! & (~b.bad[at]! | a.bad[at]!)), id)
   }
   return [...groups].map(([text, ids]) => `${some(ids.map(name))} ${text.replace('*', ids.length === 1 ? 's' : '')}.`)
 }
@@ -428,11 +457,14 @@ export function planDelete(graph: Graph, ids: readonly string[], index = new Gra
   const near = graph.wires.find(wire => gone.has(wire.to) && !gone.has(wire.from))?.from ?? graph.wires.find(wire => gone.has(wire.from) && !gone.has(wire.to))?.to ?? index.byId.get(all[0]!)!.parent, select = near === undefined ? [] : [near]
   const cut = settle(left, parents), after = new GraphIndex(cut), when = changesInWhen(index, after)
   const hungry = graph.wires.filter(wire => wire.kind === 'rows' && gone.has(wire.from) && !gone.has(wire.to)).map(wire => `${quoted(index.byId.get(wire.to)!.name)} gets no more rows.`)
-  const warnings: Warning[] = [...hungry.map(text => ({ kind: 'wire' as const, text })), ...when.map(text => ({ kind: 'when' as const, text }))]
-  if (!warnings.length) return planned(cut, select)
+  if (!hungry.length && !when.length) return planned(cut, select)
   const joiner = new Joiner(cut, cut.wires), said = closeGaps(joiner, graph, gone, after)
+  // Closing the gap does not help a step that ran only after a failure of what goes. That comes first, so that it is seen.
+  const still = said.length ? changesInWhen(index, new GraphIndex(joiner.result)) : []
+  const warnings: Warning[] = [...hungry.map(text => ({ kind: 'wire' as const, text })), ...[...still.map(text => `Also with the gap closed, ${text}`), ...when.filter(text => !still.includes(text))].map(text => ({ kind: 'when' as const, text }))]
   const anyway: Choice = { id: 'anyway', label: 'Only delete it', graph: cut, select }, leave: Choice = { id: 'leave', label: 'Keep it', graph, select: all }
-  return { graph: said.length ? joiner.result : cut, select, warnings, choices: said.length ? [{ id: 'join', label: 'Delete it and close the gap', graph: joiner.result, select }, anyway, leave] : [leave, anyway] }
+  const close: Choice = { id: 'join', label: 'Delete it and close the gap', graph: joiner.result, select }
+  return { graph: said.length ? joiner.result : cut, select, warnings, choices: !said.length ? [leave, anyway] : still.length ? [leave, close, anyway] : [close, anyway, leave] }
 }
 
 // --- Undo and redo ---

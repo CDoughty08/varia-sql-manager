@@ -42,7 +42,7 @@ By keyboard the whole list took 153 keys apart from the words that were typed in
 step was more than 10 keys away from the one before. The keys reach every one of the 649 steps and containers, also
 with the arrows alone.
 
-**Random edits.** 3,300 tries on graphs of 60, 100 and 500 steps made about 1,900 changes, moving things up to six deep.
+**Random edits.** 3,300 tries on graphs of 60, 100 and 500 steps made about 1,900 changes, moving things up to eight deep.
 After each one the graph followed all its rules, and undoing one by one went back through every graph. A second piece of
 code, which shares nothing with the edits, worked out what each move and each deletion did. The warnings said the same in
 every case. Joining and cutting a wire warn of nothing, so there was nothing to compare.
@@ -67,16 +67,24 @@ leaves all as it was.
 If a move does several of these, the last row counts, and the other answers are one arrow away. A question shows up to
 six lines. If there are more, it shows five, with at least one of each kind, and only counts the rest. Nothing opens them.
 
-**A step runs at another time** if other steps must end before it, or if it comes into a loop or out of one. In a Data Flow
-all steps run at the same time, so a row wire inside one makes nobody wait. A Stage makes the whole next Data Flow wait.
+**A step runs at another time** if other steps must end before it, if it comes into a loop or out of one, or if another
+outcome counts: a step that ran only after a failure would run after a success, or always. In a Data Flow all steps run at
+the same time, so a row wire inside one makes nobody wait. A Stage makes the whole next Data Flow wait.
 
 **Nearly every move asks.** In the graph of 500 steps there are 689 ways to move one step into a container beside it or out
-to the one around. All 689 open a question, 666 of them because a step starts at another time. This follows from the
+to the one around. All 689 open a question, 669 of them because a step starts at another time. This follows from the
 design: most steps here stand in a line of wires. Whether that is too much for something that people do all day is for the
 owner to judge.
 
-Deleting asks too, and offers to close the gap. A wire that makes no sense is refused with the reason, such as "already
-gets its rows from", and where something else would work, that is offered.
+**Deleting asks** if a step that stays gets no more rows or runs at another time. It does not ask if what followed had
+waited only for what goes, after its success or either way. Then that starts with its container. If a gap can be closed,
+"Delete it and close the gap" is the first answer. But only wires for success are joined that way, because one for a
+failure or for either way would mean something else behind another step. If a step then still runs at another time, the
+question says so, and "Keep it" is the first answer. In the graph of 500 steps, deleting a single step offers to close
+the gap 291 times, and in 28 of them something stays changed.
+
+A wire that makes no sense is refused with the reason, such as "already gets its rows from", and where something else
+would work, that is offered.
 
 ### Keys
 

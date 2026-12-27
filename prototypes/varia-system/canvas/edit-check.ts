@@ -11,29 +11,41 @@ const check = (name: string, passed: boolean, detail?: string) => { cases.push({
 // --- A second opinion on what a move does. It shares no code with the edits, only the data. ---
 
 const around = (parents: ReadonlyMap<string, string | undefined>, id: string): string[] => { const list = [id]; for (let at = parents.get(id); at !== undefined; at = parents.get(at)) list.unshift(at); return list }
-/** For each step the loops around it and all steps that end before it starts, as one text. */
-function starts(graph: Graph): Map<string, { readonly loops: string; readonly waits: Set<string> }> {
+interface Start { readonly loops: string; readonly waits: Set<string>; /** Which of them must have succeeded, or be one of those that failed. */ readonly ends: Map<string, Set<string>>; /** Where each group of failure wires comes from. */ readonly failures: string[][] }
+/** For each step the loops around it, all steps that end before it starts, and how they must have ended. */
+function starts(graph: Graph): Map<string, Start> {
   const parents = new Map(graph.nodes.map(node => [node.id, node.parent])), loops = new Set(graph.nodes.filter(node => node.type === 'for-each').map(node => node.id))
   const paths = new Map(graph.nodes.map(node => [node.id, around(parents, node.id)])), steps = graph.nodes.filter(node => node.kind === 'step')
   // Steps of one Data Flow run together. Only a wire that comes from outside, out of a Stage, makes the whole one wait.
-  const pairs = graph.wires.filter(wire => wire.kind === 'order' || parents.get(wire.from) !== parents.get(wire.to)).map(wire => { const a = paths.get(wire.from)!, b = paths.get(wire.to)!, at = a.findIndex((id, place) => id !== b[place]); return [a[at]!, b[at]!] as const })
+  const pairs = graph.wires.filter(wire => wire.kind === 'order' || parents.get(wire.from) !== parents.get(wire.to)).map(wire => { const a = paths.get(wire.from)!, b = paths.get(wire.to)!, at = a.findIndex((id, place) => id !== b[place]); return [a[at]!, b[at]!, wire.kind === 'order' ? wire.when : 'success'] as const })
+  const into = new Map(pairs.map(([, then]) => [then, pairs.filter(pair => pair[1] === then)])), holds = new Map(graph.nodes.map(node => [node.id, [] as string[]]))
+  for (const step of steps) for (const part of paths.get(step.id)!) holds.get(part)!.push(step.id)
   return new Map(steps.map(({ id }) => {
-    const before = new Set<string>(), open = [...paths.get(id)!]
-    for (const at of open) for (const [first, then] of pairs) if (then === at && !before.has(first)) { before.add(first); open.push(first) }
-    return [id, { loops: paths.get(id)!.filter(part => loops.has(part)).join(), waits: new Set(steps.filter(step => paths.get(step.id)!.some(part => before.has(part))).map(step => step.id)) }]
+    const before = new Set<string>(), open = [...paths.get(id)!], by = { success: new Set<string>(), failure: new Set<string>(), always: new Set<string>() }, failures: string[][] = []
+    for (const at of open) {
+      const here = into.get(at) ?? [], failed = here.filter(([, , when]) => when === 'failure').map(([first]) => first)
+      if (failed.length) failures.push(failed)
+      for (const [first, , when] of here) { by[when].add(first); if (!before.has(first)) { before.add(first); open.push(first) } }
+    }
+    const inside = (parts: Set<string>) => new Set([...parts].flatMap(part => holds.get(part)!))
+    return [id, { loops: paths.get(id)!.filter(part => loops.has(part)).join(), waits: inside(before), ends: new Map([['success', inside(by.success)], ['failure', inside(by.failure)]]), failures }]
   }))
 }
-/** What a change did, seen from outside: whether a wire went, a variable had to move, or a step starts at another time. */
+/** What a change did, seen from outside: whether a wire went, a variable had to move, or a step starts at another time or after another outcome. */
 function effects(before: Graph, after: Graph): string {
   // Only steps that are there before and after can start at another time, or be waited for as before.
-  const was = starts(before), now = starts(after), both = (ids: Set<string>) => [...ids].filter(id => was.has(id) && now.has(id)).sort().join()
+  const was = starts(before), now = starts(after), both = (ids: Set<string>) => [...ids].filter(id => was.has(id) && now.has(id)).sort().join(), left = new Set(after.nodes.map(node => node.id))
+  const differ = (a: Start, b: Start) => a.loops !== b.loops || both(a.waits) !== both(b.waits) || [...a.ends].some(([end, ids]) => both(ids) !== both(b.ends.get(end)!)) || a.failures.some(from => !from.some(id => left.has(id)))
   return [
     before.wires.some(wire => !after.wires.some(other => other.id === wire.id && other.from === wire.from && other.to === wire.to)) && 'wire',
     before.variables.some(variable => after.variables.find(other => other.id === variable.id)?.owner !== variable.owner) && 'variable',
-    [...was].some(([id, one]) => { const other = now.get(id); return other && (other.loops !== one.loops || both(one.waits) !== both(other.waits)) }) && 'when'
+    [...was].some(([id, one]) => { const other = now.get(id); return other && differ(one, other) }) && 'when'
   ].filter(Boolean).join()
 }
 const kinds = (plan: Planned) => ['wire', 'variable', 'when'].filter(kind => plan.warnings.some(warning => warning.kind === kind)).join()
+
+/** Whether a question about deleting says what stays changed when the gap is closed, in a line that is shown. */
+const saysStill = (plan: Planned) => linesOf(plan.warnings).some(line => line.startsWith('Also with the gap closed, '))
 
 // --- Random edits ---
 
@@ -74,6 +86,8 @@ function randomEdits(steps: number, count: number, seed: number): void {
         const cut = plan.choices.find(choice => choice.id === 'anyway')?.graph ?? plan.graph, left = new Set(cut.nodes.map(item => item.id))
         const seen = [graph.wires.some(wire => wire.kind === 'rows' && !left.has(wire.from) && left.has(wire.to)) && 'wire', effects(graph, cut).includes('when') && 'when'].filter(Boolean).join()
         if (seen !== kinds(plan)) wrong.push(`${name}: warns of ${kinds(plan) || 'nothing'}, and really changes ${seen || 'nothing'}`)
+        const close = plan.choices.find(choice => choice.id === 'join')
+        if (close && effects(graph, close.graph).includes('when') !== (plan.choices[0] !== close && saysStill(plan))) wrong.push(`${name}: is wrong about what closing the gap leaves changed`)
       }
     }
     else continue
@@ -165,6 +179,46 @@ check('deleting the Stage that another Data Flow waits for does say so', !isRefu
 for (const when of ['failure', 'always'] as const) {
   const kept = choice(move(['b'], 'other', freeze({ ...small, wires: [order('a', 'b', when), order('b', 'c', when)] })).plan, 'anyway')?.graph.wires.filter(wire => wire.kind === 'order') ?? []
   check(`a wire for "${when}" is still one after it was joined to the edge`, kept.length === 2 && kept.every(wire => wire.kind === 'order' && wire.when === when), JSON.stringify(kept))
+}
+
+// What must have happened before a step starts counts too: a success, a failure, or only the end.
+const after = (list: GraphWire[], more: Partial<Graph> = {}) => freeze({ ...small, ...more, wires: list }), texts = (plan: Plan | undefined) => !plan || isRefused(plan) ? '' : plan.warnings.map(warning => warning.text).join(' ')
+const deleted = (ids: string[], graph: Graph) => { const plan = planDelete(graph, ids); return isRefused(plan) ? undefined : plan }
+const mail = deleted(['a'], after([order('a', 'b', 'failure')]))
+check('deleting what a step ran after a failure of says that it then always runs, and offers to keep it', !!mail && kinds(mail) === 'when' && texts(mail) === '"b" no longer runs only after a failure of "a".' && mail.choices[0]?.id === 'leave', texts(mail))
+const first = deleted(['a'], after([order('a', 'b')])), either = deleted(['a'], after([order('a', 'b', 'always')]))
+check('deleting the first step asks nothing if the next one ran after its success or either way', !!first && !first.warnings.length && !!either && !either.warnings.length, texts(first) + texts(either))
+const branch = deleted(['b'], after([order('a', 'b'), order('b', 'c'), order('b', 'alone', 'failure')]))
+check('closing a gap that leaves a step without its failure says so, and keeping it comes first', !!branch && branch.choices[0]?.id === 'leave' && linesOf(branch.warnings).includes('Also with the gap closed, "alone" no longer runs only after a failure of "b".') && !texts(branch).includes('closed, "c"') && wires(choice(branch, 'join')?.graph).join() === 'a>c', texts(branch))
+const chosen = deleted(['b'], after([order('a', 'b', 'failure'), order('b', 'c')]))
+check('so does a gap behind a failure, which is not closed as if it were a success', !!chosen && texts(chosen) === '"c" no longer runs only after a failure of "a".' && !choice(chosen, 'join'), texts(chosen))
+const enough = after([order('a', 'c', 'failure'), order('b', 'c', 'failure')])
+check('one of two failures is enough, so only deleting both asks', !deleted(['a'], enough)?.warnings.length && kinds(deleted(['a', 'b'], enough)!) === 'when', texts(deleted(['a'], enough)))
+const mixed = deleted(['b'], after([order('a', 'b'), order('b', 'c'), order('a', 'c', 'always')]))
+check('a step that then runs either way is warned about too', !!mixed && texts(mixed).includes('"c" no longer runs only after a success of "a"'), texts(mixed))
+const turnedFrom = after([order('a', 'b', 'failure'), order('a', 'box')])
+const turned = (one: 'success' | 'failure' | 'always', other: 'success' | 'failure' | 'always') => move(['b'], 'box', after([order('a', 'b', one), order('a', 'box', other)]))
+check('a step that comes from a failure into a container behind a success is warned about, and the first answer changes nothing', turned('failure', 'success').kinds === 'wire,when' && /"b" no longer runs only after a failure of "a"\. "b" then runs only after a success of "a"\./.test(texts(turned('failure', 'success').plan)) && effects(turnedFrom, turned('failure', 'success').plan!.choices[0]!.graph) === '', texts(turned('failure', 'success').plan))
+check('so are the other ways round, and the same outcome is not', turned('success', 'failure').kinds === 'wire,when' && turned('always', 'success').kinds === 'wire,when' && turned('success', 'always').kinds === 'wire,when' && (['success', 'failure', 'always'] as const).every(when => turned(when, when).kinds === 'wire'), (['success', 'failure', 'always'] as const).map(when => turned(when, when).kinds).join('; '))
+{
+  // The step of the made graph that a review found: another one ran only after its failure.
+  const graph = makeGraph(), index = new GraphIndex(graph), plan = planDelete(graph, ['merge-stock-counts'], index)
+  check('the question about "Merge stock counts" names the step that then always runs', !isRefused(plan) && plan.choices[0]?.id === 'leave' && linesOf(plan.warnings).some(line => /^Also with the gap closed, "Compare stock counts" no longer runs only after a failure of "Merge stock counts"\.$/.test(line)), isRefused(plan) ? plan.refused : linesOf(plan.warnings).join(' '))
+  let offers = 0, still = 0
+  const hidden: string[] = []
+  for (const step of graph.nodes) if (step.kind === 'step') {
+    const plan = planDelete(graph, [step.id], index), close = choice(plan, 'join')
+    if (isRefused(plan)) continue
+    const cut = choice(plan, 'anyway')?.graph ?? plan.graph
+    if (effects(graph, cut).includes('when') !== kinds(plan).includes('when')) hidden.push(`${step.id}: ${kinds(plan)}`)
+    if (!close) continue
+    offers++
+    const changed = effects(graph, close.graph).includes('when')
+    if (changed) still++
+    if (changed !== (saysStill(plan) && plan.choices[0]!.id === 'leave')) hidden.push(step.id)
+  }
+  console.log(`500 steps, deleting one: ${offers} offer to close the gap, ${still} say that a step still loses its failure`)
+  check('no deletion of one step hides what closing the gap leaves changed', offers > 200 && still > 0 && !hidden.length, hidden.slice(0, 5).join('; '))
 }
 
 // A question has few lines, but one of every kind that applies.
