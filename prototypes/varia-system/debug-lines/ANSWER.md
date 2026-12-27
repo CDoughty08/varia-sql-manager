@@ -13,7 +13,8 @@ lines](../../../docs/platform-designer.md#which-debugger-for-c-lines) had been t
 
 - **Attach your own editor: nobody has tried it yet.** The steps are in [ATTACH.md](ATTACH.md), see
   [below](#by-hand-attach-your-own-editor).
-- **DNCDbg 1.4.1: works on Windows, Linux and a Mac,** if Varia follows the rules below. Two of them are about a Mac.
+- **DNCDbg 1.4.1: works on Windows, Linux and a Mac,** if Varia follows the rules below. A Mac also
+  needs a special signature.
 
 What a script saw, over the debugger's protocol, on each system:
 
@@ -53,7 +54,8 @@ What a script saw, over the debugger's protocol, on each system:
   hoc signature is enough.
 - **Without that right, macOS asks a person for a password.** The attach fails after 15 seconds. As long as the question
   is open, no debugger gets into any other process on that Mac either, not even into `dotnet`. This happened although
-  developer mode was on, the user was in the group `_developer`, and System Integrity Protection was off.
+  developer mode was on, the user was in the group `_developer`, and System Integrity Protection was off. I did not see
+  the question itself: `SecurityAgent`, which shows it, started at that moment, and nobody can answer it there.
 - **A debugger must stay for a moment.** If it left at once or 100 ms after attaching, no other could attach to that
   process again (error `0x800700b7`). After 300 ms or more it always worked. From the source of .NET's `dbgshim` I
   conclude that the names of two semaphores stay behind. The script waits for 2 seconds.
@@ -64,7 +66,7 @@ What a script saw, over the debugger's protocol, on each system:
 
 What decides is that every case passed: 13 on each system, and 4 more on the Mac. These times decide nothing. A *step*
 is from the request to the next stop with its call stack and variables. Each number is from one run with six of both,
-with five sessions side by side. The Mac had six more attaches in the second command: 63 ms, 82 ms.
+with four sessions side by side. The Mac had six more attaches in the second command: 63 ms, 82 ms.
 
 | Machine | Attach, middle and worst | One step, middle and worst |
 | --- | --- | --- |
