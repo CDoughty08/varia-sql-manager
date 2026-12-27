@@ -291,6 +291,7 @@ void AddCases(Tools tools)
         {
             using var run = new StopRun(NewFolder(), enough);
             using var all = new CountdownEvent(pieces);
+            using var told = new ManualResetEventSlim();
             var threads = new ConcurrentDictionary<int, bool>();
             using (StopSign.Enter(run.Work, "step"))
                 for (int piece = 0; piece < pieces; piece++)
@@ -298,12 +299,15 @@ void AddCases(Tools tools)
                     using (StopSign.Apart()) StopSign.Token.Register(() =>
                     {
                         threads.TryAdd(Environment.CurrentManagedThreadId, true);
+                        // Otherwise the first threads could be done with all before the others have begun.
+                        told.Wait(late);
                         all.Signal();
                         // None goes on before the last one has begun.
                         if (pieces == 300) all.Wait(late);
                     });
                 }
             run.Stop(Stopped);
+            told.Set();
             Expect(all.Wait(late), $"{all.CurrentCount} did not learn of it");
             Expect(pieces == 300 ? threads.Count == pieces : threads.Count < pieces / 10, $"it took {threads.Count} threads");
             return Task.FromResult($"{threads.Count} threads");
