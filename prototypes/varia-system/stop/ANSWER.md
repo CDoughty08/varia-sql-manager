@@ -22,7 +22,9 @@ the sign of the place where they run, so the same code works in both. A second S
 thread. After some waits, such as `Task.WaitAsync`, a `PeriodicTimer` or a callback, .NET goes on with the code of the
 author on that same thread, and so with its cleanup. An earlier version had one token for all work. The next piece of work
 then learned of the Stop only after the cleanup before it, and never if that one hung. Now each step of a graph has its
-own, and so has each piece that a flow tool in a Function runs beside others.
+own, and so has each piece that a flow tool in a Function runs beside others. **No other piece gets that token later,** also
+when its own is over. A later version did that, and work that a step had left behind, with a cleanup that hung, then held
+back the Stop of an innocent step after it.
 
 - **Before the first step** nothing had begun, so no Finally runs. If the inner container had not begun, only the outer
   one cleans up.
@@ -63,7 +65,7 @@ own, and so has each piece that a flow tool in a Function runs beside others.
   always if the process died. The cleanup is there to put things back, and nobody else does it. The design does not name
   this exception.
 
-Eleven things for those who build on this:
+Twelve things for those who build on this:
 
 - **The time that code may ignore a Stop must not count while a cleanup is within its own time.** Otherwise the process
   is ended during a good cleanup of a Function, because 60 seconds of cleanup are longer than the 30 seconds that P44
@@ -102,6 +104,11 @@ Eleven things for those who build on this:
   token is not enough, as described under the numbers.
 - **Never give one token to several pieces of work that run beside each other.** The flow tools of a Function do it right
   only because the writer puts `StopSign.Apart()` around each piece.
+- **The tokens of work that is over stay in memory until the execution ends,** because nobody can say whether something
+  still waits with them. Each takes about 60 bytes, and about 200 if something has waited with it. For a million steps this
+  is up to 0.2 GB, which the real core may have to avoid. A Stop must also not begin a thread for each of them. The proof
+  begins with at most 64 threads, and as long as tokens are left it doubles them every 10 to 20 ms. So with more than 64
+  that hang, the next ones learn of the Stop that much later.
 - **30 seconds of patience are enough** for the ordinary work that was measured here: the longest needed 0.25 seconds in
   all runs of this proof, earlier ones included.
 
@@ -120,7 +127,11 @@ and in a Function also before every step. After a Stop the check throws a `StopE
   and a wait with it ends at once.
 - **Put `using (StopSign.Apart())` around each piece of work that runs beside others** in the author's own C#, such as
   each task of a `Task.WhenAll`, and ask for `StopSign.Token` inside it. Without it these pieces share one token, and a
-  cleanup that blocks or hangs holds back the others. Varia does not add this to an author's C#.
+  cleanup that blocks or hangs holds back the others. The `using` may be inside the task or around the call that begins it.
+  Varia does not add this to an author's C#.
+- **Wait for all work that a step begins, before the step ends.** What it leaves behind still learns of a Stop, but the
+  execution does not wait for it. If the process ends first, its `finally` blocks are cut off or never begin, and nothing
+  lists them. Without a Stop it is not told at all that the execution is over.
 - **Not let work that began in a cleanup outlive it.** Wait for it before the cleanup ends. Such work asks the sign of
   the cleanup, which is over and never learns of the Stop. So the process is ended after the wait. The cleanup lanes of the
   graph still run, but the other `finally` blocks of that step do not.
@@ -136,13 +147,13 @@ and in a Function also before every step. After a Stop the check throws a `StopE
 ## Numbers
 
 **From Stop to the end of the step,** 100 times each in one run of the program. There were four such runs one after the
-other, and a fifth and a sixth later, each after a change to the wrapper. The middle is the highest of the six, and the
-longest is the longest of all 600. The last column is the time until the whole execution had ended, with a cleanup that waits
-for 20 ms.
+other, and a fifth, a sixth and a seventh later, each after a change to the wrapper. The middle is the highest of the
+seven, and the longest is the longest of all 700. The last column is the time until the whole execution had ended, with
+a cleanup that waits for 20 ms.
 
 | Work | Middle | Longest | Longest with cleanup |
 | --- | --- | --- | --- |
-| **A loop in compiled code** | 7.4 ms | **98.7 ms** | 162.1 ms |
+| **A loop in compiled code** | 7.6 ms | **98.7 ms** | 189.3 ms |
 | A file being read, in blocks of 1 MB | 8.3 ms | 118.1 ms | 171.4 ms |
 | A query that adds up, on one core | 9.4 ms | 124.4 ms | 175.1 ms |
 | The same, on as many cores as the server likes | 9.3 ms | 144.7 ms | 353.7 ms |
@@ -152,16 +163,17 @@ for 20 ms.
 The loop decides: it had to end within one second, and it did each time. Saving the Stop on the disk is part of each
 time.
 
-**The longest times change a lot from run to run.** The longest loop took 52.8, 98.7, 15.8, 16.3, 15.1 and 87.9 ms in
-these six runs, and between 14.7 and 139.9 ms in earlier ones. The 353.7 and 717.9 ms are from the third run, which looked
-disturbed. So a fourth was taken, and there no execution took longer than 171.4 ms. The table has all of them. The longest
-time of a step, 249.9 ms, was a query in an earlier run. Whether all work shared one token or each piece had its own
-made no difference that could be seen, when both versions ran in turns.
+**The longest times change a lot from run to run.** The longest loop took 52.8, 98.7, 15.8, 16.3, 15.1, 87.9 and 69.4 ms
+in these seven runs, and between 14.7 and 139.9 ms in earlier ones. The 353.7 and 717.9 ms are from the third run, which
+looked disturbed. So a fourth was taken, and there no execution took longer than 171.4 ms. The table has all of them.
+The longest time of a step, 249.9 ms, was a query in an earlier run. Whether all work shared one token or each piece had
+its own made no difference that could be seen, when both versions ran in turns.
 
 **The PC was not quite quiet.** The runs had the machine lock, but other programs were busy. The processor was at 15% in
-the middle and 48% at most during the first three runs, at 16% and 48% during the fifth, and at 50% and 80% during
-the sixth, this proof and the program that looked at it included. All the highest middles are from the sixth: in the first
-five the loop needed at most 5.4 ms in the middle. So the times are rather too long than too short.
+the middle and 48% at most during the first three runs, at 16% and 48% during the fifth, at 50% and 80% during the
+sixth, and at 35% and 79% during the seventh, this proof and the program that looked at it included. All the highest
+middles are from the sixth, and that of the loop from the seventh: in the first five the loop needed at most 5.4 ms in
+the middle. So the times are rather too long than too short.
 
 **A query that did not end.** An earlier version of the query step gave the token to the driver and did nothing else. Its
 query that sends rows then sometimes did not end within two minutes after a Stop. This made two runs of the times red,
@@ -180,17 +192,17 @@ one of them in the review. The review counted 5 of 14,137 executions with 8 at o
 
 A query still needs the rule that a process is ended after a wait, because other code can forget the `Cancel`.
 
-**Cost of the check,** 15 rounds in each run, the middles and the worst of all six runs:
+**Cost of the check,** 15 rounds in each run, the middles and the worst of all seven runs:
 
 | | Without | With the check | Worst without, with |
 | --- | --- | --- | --- |
-| Turn of a loop that calculates | 0.77 to 0.84 ns | 0.77 to 0.86 ns | 1.06, 1.03 ns |
-| Turn of a loop that adds up a list | 0.20 to 0.21 ns | 0.21 to 0.22 ns | 0.24, 0.26 ns |
-| The first loop in a cleanup after a Stop | 0.78 to 1.04 ns | 2.06 to 2.80 ns | 1.27, 3.18 ns |
-| Adding up a list there, only in the last two runs | 0.20 to 0.25 ns | 2.15 to 2.58 ns | 0.30, 2.92 ns |
-| Calculating in an execution beside a stopped one, only in the last two runs | 0.82 to 1.03 ns | 2.09 to 2.64 ns | 1.37, 2.89 ns |
-| Adding up a list there, only in the last two runs | 0.21 to 0.24 ns | 2.04 to 2.35 ns | 0.38, 2.53 ns |
-| A `finally` block | 0.2 to 0.3 ns | 134 to 152 ns | 0.5, 252 ns |
+| Turn of a loop that calculates | 0.77 to 1.00 ns | 0.77 to 0.91 ns | 1.12, 1.10 ns |
+| Turn of a loop that adds up a list | 0.20 to 0.28 ns | 0.21 to 0.28 ns | 0.43, 0.38 ns |
+| The first loop in a cleanup after a Stop | 0.78 to 1.04 ns | 2.06 to 2.80 ns | 1.27, 3.31 ns |
+| Adding up a list there, only in the last three runs | 0.20 to 0.26 ns | 2.15 to 2.58 ns | 0.30, 2.95 ns |
+| Calculating in an execution beside a stopped one, only in the last three runs | 0.82 to 1.06 ns | 2.09 to 2.64 ns | 1.37, 3.24 ns |
+| Adding up a list there, only in the last three runs | 0.21 to 0.26 ns | 2.04 to 2.86 ns | 0.38, 3.49 ns |
+| A `finally` block | 0.2 to 0.3 ns | 134 to 175 ns | 6.4, 305 ns |
 | A `finally` block after a Stop, which is also written down | 3.6 to 3.8 ns | 5.9 to 7.0 µs | 70.2 ns, 18.1 µs |
 
 As long as nothing was stopped in the process, the check cost at most 0.02 ns per turn in the middle of each run, but
@@ -200,7 +212,7 @@ executions share a process: the real one could take the field back when the last
 block inside a loop over rows would be noticed. To note that a Function owes a cleanup, and later that it is done, took
 4.9 to 6.5 µs.
 
-**The cases:** 206 in the workflow on each system and five queries on Linux. They have no limit in seconds. Two of them
+**The cases:** 214 in the workflow on each system and five queries on Linux. They have no limit in seconds. Two of them
 make the known mistake on purpose, and two let a second Stop end the cleanup. The table fails then at each of the four
 moments. Further mistakes were made by hand in the code. Cases failed when
 
@@ -234,6 +246,8 @@ moments. Further mistakes were made by hand in the code. Cases failed when
 - a step whose process had died was repeated without the setting
 - all work shared one token, or only the pieces inside a Function or inside a step did
 - a token was forgotten when its piece of work was over, although something still waited with it
+- such a token was given to the next piece of work
+- a Stop began a thread for each token, or never more than the first 64
 - the query was not canceled before its reader was closed
 - the watching process believed the exit code
 - it gave up after some processes instead of stopping the work, or instead of failing the cleanup in which they ended
@@ -288,7 +302,8 @@ and they create nothing.
 - A piece of work that catches the Stop and then begins more than 100 cleanups of its own, one after the other, or that
   must `Dispose` more than 100 of a `struct` or a `record`. The later ones do not hold the time back. If they are cut off,
   the Finally lanes of a Function are listed as owed, and a `finally` block or a `Dispose` that an author wrote is lost
-- Thousands of pieces of work at once. Each token that is stopped has a thread of its own for a moment. 400 were tried
+- Thousands of pieces of work at once whose cleanups all hang or take long. Each then holds a thread. 300 that hang were
+  tried, and 20,000 that are over
 - Code that calls itself without a loop. It has no check, so only the end of the process stops it. The same goes for
   code that is called back without the context of its step
 - A power cut. The Stop waits for the disk, but what is owed and which cleanup ran does not
@@ -323,6 +338,6 @@ No decision changes. These sentences would say more:
 
 ## By hand: the times
 
-Taken on the PC named above, with the results under [Numbers](#numbers). All seven cases passed in all six runs. After
-the sixth only the process that watches was changed, and what it reads and writes. It has no part in these times. Two runs
-with an earlier query step were red, because one query that sends rows did not end.
+Taken on the PC named above, with the results under [Numbers](#numbers). All seven cases passed in all seven runs. The
+seventh was taken with the newest code. Two runs with an earlier query step were red, because one query that sends rows
+did not end.
