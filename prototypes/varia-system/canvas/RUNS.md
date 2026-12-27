@@ -1,7 +1,7 @@
 # Every run of the frame times
 
-Made by `run.mjs canvas --by-hand` on 2026-12-26, on the PC named in [ANSWER.md](ANSWER.md), which also says what the
-columns mean and what follows from them. No run is left out. A run that does not count stands here with the reason, and
+Made by `run.mjs canvas --by-hand` on 2026-12-26 and in the night after it, on the PC named in [ANSWER.md](ANSWER.md),
+which also says what the columns mean and what follows from them. No run is left out. A run that does not count stands here with the reason, and
 the same run again below it. The raw file with the time of every frame is not in the repository.
 
 In the runs with a square the canvas is not drawn, so they have no work and no missing texts. In sessions 1 and 2 the
@@ -227,3 +227,187 @@ square moved over the still graph. The run without the canvas is new in session 
 | 5 | 1000 | pan from afar | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.99 / 17.19 / 0 | 0 | 2.6 / 3.5 / 3.9 | 0, 0 | 18.6 / 12.2 / 16.8 | yes |
 | 5 | 1000 | zoom | 16.7 / 17 / 17.3 / 0 | 16.67 / 17.07 / 17.34 / 0 | 0 | 1.5 / 3 / 3.6 | 606, 21 | 7 / 8.8 / 13.1 | yes |
 | 5 |  | a square without the canvas | 16.7 / 16.9 / 17 / 0 | 16.67 / 16.92 / 17.01 / 0 | 0 |  |  | 24 / 21.8 / 38.5 | yes |
+
+## Session 4
+
+S0-04 made sessions 4 and 5 and the tries. They have no runs with 100 or 1,000 steps and none over the still graph. New
+are the pan with nothing drawn, in which the page works as in the pan and the card gets an empty picture, and the two
+drags.
+
+**This session does not decide anything.** In every frame the page asked the graphics card how long it had drawn, and the
+[tries](#tries) showed that this alone loses frames. It was ended in the fourth round for that reason. The column Card
+has what the card answered. It includes waiting for the screen, so it does not say how long the card works.
+
+Two starts before it ended after one run each, because the script took a new page for a covered window. Their runs come
+first.
+
+| Round | Steps | Path | Page: middle / slowest 1% / longest in ms / long frames | Screen: the same | Long ones on the screen, ms from the start | Dropped by the browser | Work: middle / slowest 1% / longest in ms | Card: the same | Most texts missing, frames in a row | Others on the processor in %: before / during / busiest second | Counts |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | | a square without the canvas | 16.7 / 16.9 / 19.8 / 0 | 16.67 / 16.93 / 49.96 / 2 | not kept | 0 | | | | 54.1 / 51.5 / 60.6 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 1 | | a square without the canvas | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.94 / 17.14 / 0 | | 0 | | | | 8 / 12.1 / 22.8 | yes |
+| 1 | | a square without the canvas | 16.7 / 17 / 17 / 0 | 16.67 / 16.97 / 17.03 / 0 | | 0 | | | | 25.4 / 24.7 / 35.4 | no: the processor was busy just before |
+| 1 again 1 | | a square without the canvas | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.02 / 33.39 / 2 | 1917, 1984 | 0 | | | | 21.7 / 22.3 / 26.4 | yes |
+| 1 | 500 | pan with nothing drawn | 16.7 / 16.8 / 16.9 / 0 | 16.67 / 16.78 / 16.99 / 0 | | 0 | 0.5 / 1.4 / 1.7 | 0 / 0.05 / 16.83 | 0, 0 | 22.3 / 24.5 / 37.8 | yes |
+| 1 | 500 | pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.96 / 17.08 / 0 | | 0 | 1.5 / 2.6 / 3.3 | 16.55 / 16.93 / 31.94 | 0, 0 | 21.7 / 18.9 / 26.9 | yes |
+| 1 | 500 | pan from afar | 16.7 / 16.9 / 17 / 0 | 16.67 / 33.38 / 33.55 / 25 | 1734, 2734, 2901, 3085, 3451, 4168, 4385, 4485, 4602, 4719, 5152, 5252, 5369, 5502, 5652, 6386, 7386, 7469, 7586, 7736, 8253, 8386, 8520, 8570, 9187 | 0 | 1.8 / 3 / 3.3 | 0.34 / 16.88 / 33.28 | 0, 0 | 14.8 / 19.5 / 25.8 | yes |
+| 1 | 500 | zoom | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.97 / 17.08 / 0 | | 0 | 1.4 / 3.7 / 6.8 | 16.5 / 16.95 / 31.45 | 603, 22 | 17.2 / 19.3 / 28.8 | yes |
+| 1 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.13 / 0 | | 0 | 1 / 1.6 / 2 | 16.55 / 16.93 / 17.15 | 0, 0 | 23.9 / 17 / 28.1 | yes |
+| 1 | 500 | drag and pan | 16.7 / 16.9 / 17 / 0 | 16.67 / 16.98 / 33.41 / 4 | 1767, 4251, 7169, 7203 | 0 | 1.1 / 2.2 / 2.3 | 16.56 / 16.9 / 33.31 | 0, 0 | 14 / 19.9 / 28.7 | yes |
+| 2 | | a square without the canvas | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.02 / 17.09 / 0 | | 0 | | | | 12 / 36.7 / 54.6 | no: the processor was busy during the run, the processor was very busy for a second |
+| 2 again 1 | | a square without the canvas | 16.7 / 17 / 17.4 / 0 | 16.67 / 17.01 / 17.35 / 0 | | 0 | | | | 40.1 / 35.5 / 42.9 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 2 | | a square without the canvas | 16.7 / 17 / 17 / 0 | 16.67 / 17.01 / 17.09 / 0 | | 0 | | | | 39.8 / 35 / 46.1 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 3 | | a square without the canvas | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.06 / 17.18 / 0 | | 0 | | | | 35.5 / 39.4 / 56.7 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 2 again 4 | | a square without the canvas | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.06 / 33.23 / 1 | 1934 | 0 | | | | 31.8 / 39.8 / 46.7 | no: the processor was busy just before, the processor was busy during the run |
+| 2 | 500 | pan with nothing drawn | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.01 / 17.1 / 0 | | 0 | 0.5 / 1.4 / 1.7 | 0 / 0.2 / 16.98 | 0, 0 | 34.1 / 38.2 / 44.8 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 1 | 500 | pan with nothing drawn | 16.7 / 17 / 17.1 / 0 | 16.67 / 17 / 17.13 / 0 | | 0 | 0.5 / 1.4 / 1.7 | 0 / 0.03 / 16.72 | 0, 0 | 40.8 / 36.4 / 40.8 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 2 | 500 | pan with nothing drawn | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.02 / 33.35 / 1 | 1784 | 0 | 0.6 / 1.4 / 1.8 | 0 / 0.03 / 0.32 | 0, 0 | 35.2 / 38.9 / 49.2 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 3 | 500 | pan with nothing drawn | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.03 / 17.3 / 0 | | 0 | 0.5 / 1.4 / 2 | 0 / 0.05 / 16.3 | 0, 0 | 42 / 38 / 45 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 4 | 500 | pan with nothing drawn | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.94 / 17.05 / 0 | | 0 | 0.6 / 1.5 / 2 | 0 / 0.24 / 15.09 | 0, 0 | 34.1 / 39 / 42.9 | no: the processor was busy just before, the processor was busy during the run |
+| 2 | 500 | pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.02 / 17.14 / 0 | | 0 | 1.4 / 2.4 / 2.7 | 16.56 / 16.97 / 17.09 | 0, 0 | 45.7 / 43.1 / 49.5 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 1 | 500 | pan | 16.7 / 17 / 17.6 / 0 | 16.67 / 17.02 / 17.48 / 0 | | 0 | 1.4 / 2.5 / 2.6 | 16.56 / 16.96 / 31.91 | 0, 0 | 46.4 / 50.3 / 55.2 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 2 again 2 | 500 | pan | 16.7 / 17.1 / 17.4 / 0 | 16.67 / 17.13 / 33.33 / 1 | 1801 | 0 | 1.4 / 2.6 / 2.8 | 16.55 / 17.09 / 33.41 | 0, 0 | 49.7 / 51.2 / 62 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 2 again 3 | 500 | pan | 16.7 / 17 / 17.3 / 0 | 16.67 / 17.04 / 33.34 / 1 | 1801 | 0 | 1.5 / 2.5 / 2.8 | 16.56 / 17.02 / 33.09 | 0, 0 | 39 / 47.6 / 61.5 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 2 again 4 | 500 | pan | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.16 / 33.37 / 3 | 1767, 3818, 9887 | 0 | 1.5 / 2.4 / 2.8 | 16.55 / 17.02 / 33.31 | 0, 0 | 41.4 / 46.6 / 59.2 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 2 | 500 | pan from afar | 16.7 / 17 / 17.1 / 0 | 16.67 / 33.35 / 33.37 / 25 | 1651, 2734, 2901, 3084, 3451, 4168, 4385, 4485, 4602, 4702, 5152, 5252, 5369, 5652, 6386, 7386, 7469, 7520, 7586, 7736, 8253, 8387, 8520, 8570, 9187 | 0 | 1.8 / 2.9 / 3.2 | 0.34 / 16.95 / 33.15 | 0, 0 | 44 / 36.8 / 44.7 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 1 | 500 | pan from afar | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 33.37 / 33.41 / 33 | 2718, 2884, 3068, 3385, 3435, 4135, 4352, 4468, 4585, 4685, 4985, 5085, 5135, 5235, 5352, 5452, 5635, 6069, 6319, 6369, 6586, 7353, 7453, 7570, 7703, 8220, 8370, 8453, 8503, 8553, 9154, 9254, 9487 | 0 | 1.4 / 2.5 / 2.7 | 16.55 / 16.87 / 17.04 | 0, 0 | 21.5 / 19.8 / 28.2 | yes |
+| 2 | 500 | zoom | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.97 / 17.1 / 0 | | 0 | 1.5 / 3.4 / 3.8 | 13.31 / 15.35 / 15.61 | 603, 22 | 19.8 / 20.6 / 30.8 | yes |
+| 2 | 500 | drag | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.1 / 33.31 / 3 | 1650, 5819, 8720 | 0 | 1.3 / 1.9 / 2.5 | 16.55 / 16.96 / 33.3 | 0, 0 | 24.3 / 40.4 / 58.8 | no: the processor was busy during the run, the processor was very busy for a second |
+| 2 again 1 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.01 / 33.34 / 1 | 1651 | 0 | 1.2 / 1.9 / 2.1 | 16.56 / 17.01 / 33.32 | 0, 0 | 41.8 / 38.3 / 48.5 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 2 | 500 | drag | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.93 / 17.07 / 0 | | 0 | 1.2 / 1.9 / 2.3 | 16.56 / 16.97 / 17.14 | 0, 0 | 43.5 / 36.6 / 40.9 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 3 | 500 | drag | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.99 / 17.13 / 0 | | 0 | 1.2 / 1.8 / 2.6 | 16.55 / 16.97 / 31.48 | 0, 0 | 36.8 / 36 / 45.1 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 4 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 17 / 17.1 / 0 | | 0 | 1 / 1.7 / 2.1 | 15.01 / 15.54 / 15.89 | 0, 0 | 37.8 / 40.1 / 51.6 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 2 | 500 | drag and pan | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.91 / 17.13 / 0 | | 0 | 1.5 / 2.5 / 2.8 | 16.53 / 16.91 / 17.44 | 0, 0 | 34.3 / 39.6 / 42.7 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 1 | 500 | drag and pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.99 / 17.15 / 0 | | 0 | 1.4 / 2.4 / 2.7 | 14.78 / 15.43 / 15.53 | 0, 0 | 38.1 / 39.6 / 45 | no: the processor was busy just before, the processor was busy during the run |
+| 2 again 2 | 500 | drag and pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.99 / 33.33 / 1 | 1784 | 0 | 1.4 / 2.5 / 3 | 16.56 / 16.97 / 33.37 | 0, 0 | 44.9 / 45.3 / 52.4 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 2 again 3 | 500 | drag and pan | 16.7 / 17 / 17.5 / 0 | 16.67 / 17.03 / 33.4 / 1 | 1801 | 0 | 1.5 / 2.6 / 3.4 | 16.53 / 17.03 / 33.34 | 0, 0 | 55.8 / 45.4 / 52.2 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 2 again 4 | 500 | drag and pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 17 / 17.1 / 0 | | 0 | 1.5 / 2.6 / 2.8 | 14.83 / 15.47 / 15.55 | 0, 0 | 47 / 45.9 / 52 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 | | a square without the canvas | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.03 / 33.38 / 1 | 1917 | 0 | | | | 45.2 / 45.5 / 50.4 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 1 | | a square without the canvas | 16.7 / 17 / 17.4 / 0 | 16.67 / 17.01 / 33.36 / 1 | 1884 | 0 | | | | 47.2 / 45.1 / 49.6 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 2 | | a square without the canvas | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.02 / 33.41 / 1 | 1917 | 0 | | | | 40.3 / 48.2 / 57.3 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 3 | | a square without the canvas | 16.7 / 17 / 17.2 / 0 | 16.67 / 17 / 17.14 / 0 | | 0 | | | | 47 / 49.5 / 58 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 4 | | a square without the canvas | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.11 / 0 | | 0 | | | | 45.2 / 50.2 / 58.7 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 | 500 | pan with nothing drawn | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.05 / 33.24 / 1 | 1884 | 0 | 0.5 / 1.3 / 1.7 | 0 / 0.03 / 0.24 | 0, 0 | 46.7 / 49.7 / 54 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 1 | 500 | pan with nothing drawn | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.02 / 33.32 / 1 | 1767 | 0 | 0.6 / 1.5 / 1.8 | 0 / 0.03 / 0.27 | 0, 0 | 52 / 51.3 / 56.2 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 2 | 500 | pan with nothing drawn | 16.7 / 17.6 / 20.1 / 0 | 16.67 / 17.92 / 33.36 / 1 | 1784 | 0 | 0.6 / 1.5 / 2.1 | 0 / 0.1 / 0.95 | 0, 0 | 54.3 / 47.6 / 56 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 3 | 500 | pan with nothing drawn | 16.7 / 17.1 / 17.4 / 0 | 16.67 / 17.03 / 33.36 / 1 | 1801 | 0 | 0.6 / 1.5 / 2 | 0 / 0.11 / 0.74 | 0, 0 | 46.8 / 36.6 / 49.4 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 4 | 500 | pan with nothing drawn | 16.7 / 17.1 / 17.3 / 0 | 16.67 / 17 / 17.3 / 0 | | 0 | 0.6 / 1.5 / 2.1 | 0 / 0.24 / 27.5 | 0, 0 | 33.9 / 29.9 / 35.9 | no: the processor was busy just before, the processor was busy during the run |
+| 3 | 500 | pan | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.01 / 17.1 / 0 | | 0 | 1.5 / 2.5 / 2.9 | 16.57 / 17.08 / 17.17 | 0, 0 | 37.7 / 26.3 / 35.4 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 1 | 500 | pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.02 / 33.35 / 1 | 1784 | 0 | 1.5 / 2.5 / 3.3 | 16.56 / 16.97 / 33.3 | 0, 0 | 43.5 / 44.4 / 54.9 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 2 | 500 | pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.04 / 33.39 / 1 | 1784 | 0 | 1.5 / 2.5 / 2.9 | 16.56 / 17.02 / 33.04 | 0, 0 | 48.8 / 39.3 / 43.9 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 3 | 500 | pan | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.15 / 33.33 / 2 | 1801, 2101 | 0 | 1.5 / 2.3 / 2.9 | 16.57 / 17 / 33.53 | 0, 0 | 37.8 / 39.3 / 46.2 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 4 | 500 | pan | 16.7 / 17 / 17.9 / 0 | 16.67 / 17.03 / 33.35 / 1 | 1784 | 0 | 1.4 / 2.4 / 2.7 | 16.54 / 16.95 / 33.31 | 0, 0 | 41.3 / 43.4 / 50.9 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 | 500 | pan from afar | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 33.38 / 33.66 / 25 | 1667, 2734, 2901, 3085, 3451, 4168, 4385, 4485, 4602, 4702, 5152, 5185, 5252, 5369, 5653, 6386, 7386, 7470, 7586, 7736, 8253, 8387, 8520, 8570, 9187 | 0 | 1.8 / 3 / 3.5 | 0.34 / 16.97 / 33.54 | 0, 0 | 37.3 / 40.8 / 51 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 1 | 500 | pan from afar | 16.7 / 17 / 17.2 / 0 | 16.67 / 33.37 / 33.39 / 25 | 1717, 2734, 2901, 3084, 3451, 4168, 4385, 4485, 4602, 4702, 5152, 5252, 5368, 5652, 6386, 7386, 7469, 7586, 7736, 8253, 8386, 8470, 8520, 8570, 9187 | 0 | 1.8 / 2.9 / 3.2 | 0.36 / 16.92 / 33.07 | 0, 0 | 38.9 / 41.9 / 54.4 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 2 | 500 | pan from afar | 16.7 / 17 / 17.1 / 0 | 16.67 / 33.36 / 33.67 / 26 | 1667, 2734, 2901, 3085, 4168, 4385, 4485, 4552, 4602, 4719, 5152, 5185, 5252, 5369, 5652, 6086, 6386, 7386, 7470, 7586, 7736, 8253, 8387, 8520, 8570, 9187 | 0 | 1.8 / 2.9 / 3.1 | 0.33 / 16.95 / 33.32 | 0, 0 | 39.6 / 40.1 / 45.2 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 3 | 500 | pan from afar | 16.7 / 17.1 / 17.1 / 0 | 16.67 / 33.35 / 33.44 / 24 | 1667, 2734, 2901, 3084, 3451, 4168, 4385, 4485, 4602, 4702, 5152, 5252, 5368, 5652, 6402, 7386, 7469, 7586, 7736, 8253, 8386, 8520, 8570, 9187 | 0 | 1.7 / 2.8 / 3.3 | 0.33 / 16.91 / 33.16 | 0, 0 | 43.4 / 40.9 / 47.3 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 4 | 500 | pan from afar | 16.7 / 17 / 17.2 / 0 | 16.67 / 33.35 / 33.8 / 22 | 1684, 2901, 3085, 3451, 4168, 4385, 4485, 4602, 4702, 5152, 5252, 5369, 5652, 6086, 6386, 7486, 7586, 8253, 8387, 8520, 8570, 9187 | 0 | 1.7 / 2.9 / 3 | 0.38 / 16.94 / 33.14 | 0, 0 | 45.6 / 43.9 / 53.7 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 | 500 | zoom | 16.7 / 16.9 / 17.3 / 0 | 16.67 / 16.85 / 33.34 / 1 | 1934 | 0 | 1.5 / 3.5 / 3.9 | 16.5 / 16.97 / 33.29 | 603, 22 | 43.5 / 40.6 / 50.3 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 1 | 500 | zoom | 16.7 / 16.8 / 17 / 0 | 16.67 / 16.77 / 17.02 / 0 | | 0 | 1.3 / 3 / 3.5 | 16.53 / 16.89 / 17.08 | 603, 22 | 51.3 / 43.6 / 53.4 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 2 | 500 | zoom | 16.7 / 16.8 / 17 / 0 | 16.67 / 16.76 / 33.33 / 1 | 1934 | 0 | 1.5 / 3.3 / 4.9 | 16.51 / 16.88 / 33.32 | 603, 22 | 39.6 / 39.1 / 51.7 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 3 | 500 | zoom | 16.7 / 17 / 17.3 / 0 | 16.67 / 17 / 17.2 / 0 | | 0 | 1.5 / 3.3 / 4 | 13.34 / 15.34 / 22.72 | 603, 22 | 34.2 / 41.7 / 49.8 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 4 | 500 | zoom | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.02 / 33.37 / 1 | 1934 | 0 | 1.2 / 3.1 / 5.2 | 16.52 / 16.96 / 33.21 | 603, 22 | 45.4 / 41 / 47.1 | no: the processor was busy just before, the processor was busy during the run |
+| 3 | 500 | drag | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.08 / 33.25 / 3 | 1601, 6102, 7853 | 0 | 1.3 / 1.9 / 2.3 | 16.56 / 16.99 / 33.54 | 0, 0 | 46.9 / 41.7 / 48.8 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 1 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.07 / 0 | | 0 | 1.3 / 1.9 / 2.1 | 16.56 / 16.91 / 17.02 | 0, 0 | 43.1 / 39.3 / 48.2 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 2 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.02 / 33.38 / 1 | 1684 | 0 | 1.3 / 2 / 2.2 | 16.56 / 16.93 / 33.23 | 0, 0 | 36.2 / 39.6 / 47 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 3 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 17 / 33.32 / 1 | 1634 | 0 | 1.3 / 1.9 / 2.1 | 16.56 / 17.03 / 33.13 | 0, 0 | 36.8 / 37.7 / 51.6 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 4 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.01 / 33.36 / 1 | 1667 | 0 | 1.2 / 1.7 / 2.2 | 16.55 / 16.95 / 33.29 | 0, 0 | 42.3 / 40.7 / 47.1 | no: the processor was busy just before, the processor was busy during the run |
+| 3 | 500 | drag and pan | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.13 / 33.38 / 3 | 1801, 4435, 8870 | 0 | 1.5 / 2.5 / 2.8 | 16.54 / 17.06 / 33.33 | 0, 0 | 43.2 / 43.1 / 52 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 1 | 500 | drag and pan | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.95 / 17.1 / 0 | | 0 | 1.5 / 2.6 / 3.2 | 14.78 / 15.48 / 16.21 | 0, 0 | 43.1 / 41.3 / 53.1 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 2 | 500 | drag and pan | 16.7 / 17 / 17.3 / 0 | 16.67 / 17.03 / 33.3 / 1 | 1801 | 0 | 1.5 / 2.5 / 3 | 16.56 / 17 / 33.33 | 0, 0 | 40.6 / 41.6 / 47.9 | no: the processor was busy just before, the processor was busy during the run |
+| 3 again 3 | 500 | drag and pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.04 / 33.34 / 1 | 1784 | 0 | 1.5 / 2.7 / 3 | 16.55 / 16.95 / 33.12 | 0, 0 | 37.5 / 40.2 / 50.6 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+| 3 again 4 | 500 | drag and pan | 16.7 / 17 / 17.3 / 0 | 16.67 / 17.06 / 33.32 / 2 | 1784, 5836 | 0 | 1.5 / 2.5 / 2.7 | 16.55 / 17.06 / 33.34 | 0, 0 | 45.4 / 41.4 / 46.1 | no: the processor was busy just before, the processor was busy during the run |
+| 4 | | a square without the canvas | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.05 / 33.34 / 1 | 1934 | 0 | | | | 43.6 / 21.9 / 44.3 | no: the processor was busy just before |
+| 4 again 1 | | a square without the canvas | 16.7 / 17 / 17.2 / 0 | 16.67 / 17 / 17.13 / 0 | | 0 | | | | 28.1 / 27.7 / 47.3 | no: the processor was busy just before, the processor was busy during the run |
+| 4 again 2 | | a square without the canvas | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.07 / 33.25 / 1 | 1917 | 0 | | | | 51.6 / 46.1 / 55 | no: the processor was busy just before, the processor was busy during the run, the processor was very busy for a second |
+
+## Tries
+
+Runs of 10 seconds with 500 steps to find out what session 4 meant, not by the rule for runs that count. The code for
+them is not in the repository. The page was on time in the first six, and was not looked at in the others.
+
+| Set | Path | The card was | Long ones on the screen | At, in ms from the start |
+| --- | --- | --- | --- | --- |
+| 1 | pan from afar | asked | 0 | |
+| 1 | pan from afar | not asked | 0 | |
+| 1 | pan from afar | not asked, 6 new texts per frame instead of 24 | 0 | |
+| 1 | pan from afar | asked | 0 | |
+| 1 | pan from afar | not asked | 0 | |
+| 1 | pan from afar | not asked, 6 new texts per frame instead of 24 | 0 | |
+| 2 | pan | asked | 3 | 2118, 2168, 8670 |
+| 2 | pan from afar | asked | 24 | 2234, 2734, 2901, 3085, 3451, 4168, 4385, 4485, 4602, 4702, 5152, 5252, 5369, 5652, 6386, 7386, 7470, 7586, 7736, 8253, 8387, 8520, 8570, 9187 |
+| 2 | zoom | asked | 1 | 2167 |
+| 2 | drag | asked | 2 | 2101, 4769 |
+| 2 | pan | not asked | 1 | 2118 |
+| 2 | pan from afar | not asked | 0 | |
+| 2 | zoom | not asked | 1 | 2351 |
+| 2 | drag | not asked | 0 | |
+| 2 | pan | asked | 1 | 2301 |
+| 2 | pan from afar | asked | 27 | 2201, 2734, 2901, 3085, 3451, 4168, 4385, 4485, 4519, 4602, 4702, 5152, 5252, 5385, 5535, 5652, 6386, 7386, 7470, 7587, 7736, 8253, 8320, 8387, 8520, 8570 and one more |
+| 2 | zoom | asked | 2 | 2217, 3801 |
+| 2 | drag | asked | 3 | 2134, 2951, 5202 |
+| 2 | pan | not asked | 2 | 2151, 4302 |
+| 2 | pan from afar | not asked | 0 | |
+| 2 | zoom | not asked | 3 | 2401, 4202, 4885 |
+| 2 | drag | not asked | 0 | |
+| 3 | a square without the canvas | not asked, 2.5 s between opening and start | 0 | |
+| 3 | pan | not asked, 2.5 s between opening and start | 0 | |
+| 3 | a square without the canvas | not asked, 9.5 s between opening and start | 0 | |
+| 3 | pan | not asked, 9.5 s between opening and start | 0 | |
+| 3 | a square without the canvas | not asked, 2.5 s between opening and start | 0 | |
+| 3 | pan | not asked, 2.5 s between opening and start | 0 | |
+| 3 | a square without the canvas | not asked, 9.5 s between opening and start | 0 | |
+| 3 | pan | not asked, 9.5 s between opening and start | 0 | |
+| 3 | a square without the canvas | not asked, 2.5 s between opening and start | 0 | |
+| 3 | pan | not asked, 2.5 s between opening and start | 0 | |
+| 3 | a square without the canvas | not asked, 9.5 s between opening and start | 0 | |
+| 3 | pan | not asked, 9.5 s between opening and start | 0 | |
+| 3 | a square without the canvas | not asked, 2.5 s between opening and start | 0 | |
+| 3 | pan | not asked, 2.5 s between opening and start | 2 | 2451, 4252 |
+| 3 | a square without the canvas | not asked, 9.5 s between opening and start | 0 | |
+| 3 | pan | not asked, 9.5 s between opening and start | 0 | |
+
+## Session 5
+
+The same without asking the card. It decides the answer together with sessions 1 to 3.
+
+| Round | Steps | Path | Page: middle / slowest 1% / longest in ms / long frames | Screen: the same | Long ones on the screen, ms from the start | Dropped by the browser | Work: middle / slowest 1% / longest in ms | Most texts missing, frames in a row | Others on the processor in %: before / during / busiest second | Counts |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | | a square without the canvas | 16.7 / 17 / 17.2 / 0 | 16.67 / 17 / 17.26 / 0 | | 0 | | | 21.4 / 22.2 / 28.9 | yes |
+| 1 | 500 | pan with nothing drawn | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.97 / 33.35 / 1 | 1884 | 0 | 0.5 / 1.5 / 1.7 | 0, 0 | 22.9 / 37.4 / 53.3 | no: the processor was busy during the run, the processor was very busy for a second |
+| 1 again 1 | 500 | pan with nothing drawn | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.99 / 33.36 / 1 | 1867 | 0 | 0.6 / 1.7 / 2.3 | 0, 0 | 32.2 / 23.7 / 38.2 | no: the processor was busy just before |
+| 1 again 2 | 500 | pan with nothing drawn | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.89 / 17.06 / 0 | | 0 | 0.6 / 1.5 / 1.9 | 0, 0 | 21.1 / 23 / 30.1 | yes |
+| 1 | 500 | pan | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.93 / 17.03 / 0 | | 0 | 1.4 / 2.4 / 2.6 | 0, 0 | 29.6 / 21.8 / 34.9 | no: the processor was busy just before |
+| 1 again 1 | 500 | pan | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.99 / 17.08 / 0 | | 0 | 1.4 / 2.5 / 2.8 | 0, 0 | 18.7 / 25.9 / 38.5 | no: the processor was busy during the run |
+| 1 again 2 | 500 | pan | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.01 / 33.26 / 1 | 1934 | 0 | 1.4 / 2.3 / 3 | 0, 0 | 15.6 / 22.5 / 30.3 | yes |
+| 1 | 500 | pan from afar | 16.7 / 17 / 19.8 / 0 | 16.67 / 17.04 / 19.83 / 0 | | 0 | 1.7 / 2.9 / 3.3 | 0, 0 | 24.9 / 17.8 / 29.7 | yes |
+| 1 | 500 | zoom | 16.7 / 17 / 17.2 / 0 | 16.68 / 17.02 / 17.17 / 0 | | 0 | 1.4 / 3.4 / 6.4 | 603, 22 | 16.9 / 13 / 25.9 | yes |
+| 1 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.95 / 17.11 / 0 | | 0 | 1.2 / 1.6 / 2 | 0, 0 | 13.6 / 13.5 / 29.2 | yes |
+| 1 | 500 | drag and pan | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.98 / 17.17 / 0 | | 0 | 1.5 / 2.5 / 2.9 | 0, 0 | 15.8 / 13.6 / 30 | yes |
+| 2 | | a square without the canvas | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.89 / 33.36 / 1 | 1917 | 0 | | | 14 / 11.1 / 21.9 | yes |
+| 2 | 500 | pan with nothing drawn | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.93 / 17.15 / 0 | | 0 | 0.4 / 1.1 / 1.5 | 0, 0 | 13 / 8.9 / 12.9 | yes |
+| 2 | 500 | pan | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.98 / 17.26 / 0 | | 0 | 1.2 / 2.2 / 2.5 | 0, 0 | 7.1 / 11 / 15.2 | yes |
+| 2 | 500 | pan from afar | 16.7 / 16.9 / 17 / 0 | 16.67 / 16.94 / 17.08 / 0 | | 0 | 1.2 / 2.3 / 2.6 | 0, 0 | 9.7 / 11.7 / 21.3 | yes |
+| 2 | 500 | zoom | 16.7 / 17 / 17 / 0 | 16.67 / 16.88 / 17.04 / 0 | | 0 | 1.2 / 2.7 / 4.3 | 603, 22 | 6.1 / 10.1 / 19.4 | yes |
+| 2 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.07 / 0 | | 0 | 1.2 / 1.7 / 1.9 | 0, 0 | 6.7 / 9.5 / 18.1 | yes |
+| 2 | 500 | drag and pan | 16.7 / 16.9 / 17 / 0 | 16.67 / 16.92 / 17.05 / 0 | | 0 | 1.3 / 2.3 / 2.7 | 0, 0 | 5.3 / 11.6 / 23.5 | yes |
+| 3 | | a square without the canvas | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.94 / 17.08 / 0 | | 0 | | | 10.8 / 9.8 / 21.1 | yes |
+| 3 | 500 | pan with nothing drawn | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.96 / 17.15 / 0 | | 0 | 0.5 / 1.3 / 1.6 | 0, 0 | 12.3 / 8.9 / 14.9 | yes |
+| 3 | 500 | pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.96 / 17.04 / 0 | | 0 | 1.3 / 2.2 / 2.5 | 0, 0 | 13.6 / 7.8 / 13.6 | yes |
+| 3 | 500 | pan from afar | 16.7 / 17 / 17.1 / 0 | 16.68 / 16.99 / 17.1 / 0 | | 0 | 1.6 / 2.7 / 3.2 | 0, 0 | 6.5 / 13.9 / 26.6 | yes |
+| 3 | 500 | zoom | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.04 / 0 | | 0 | 1.3 / 3.1 / 3.7 | 603, 22 | 9.3 / 8.8 / 19.9 | yes |
+| 3 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.07 / 0 | | 0 | 1.2 / 1.9 / 2.6 | 0, 0 | 24.4 / 11.1 / 20.4 | yes |
+| 3 | 500 | drag and pan | 16.7 / 17 / 17.8 / 0 | 16.67 / 16.99 / 17.66 / 0 | | 0 | 1.3 / 2.2 / 2.5 | 0, 0 | 18.4 / 8.9 / 14.2 | yes |
+| 4 | | a square without the canvas | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.97 / 17.08 / 0 | | 0 | | | 11.7 / 9.9 / 14.1 | yes |
+| 4 | 500 | pan with nothing drawn | 16.7 / 17 / 17 / 0 | 16.67 / 16.96 / 17.02 / 0 | | 0 | 0.4 / 1.2 / 1.5 | 0, 0 | 8.6 / 10 / 25.5 | yes |
+| 4 | 500 | pan | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.87 / 17.03 / 0 | | 0 | 1.3 / 2.3 / 2.4 | 0, 0 | 22.9 / 10.1 / 19.6 | yes |
+| 4 | 500 | pan from afar | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.07 / 0 | | 0 | 1.6 / 2.7 / 3.4 | 0, 0 | 20.5 / 9.1 / 16.3 | yes |
+| 4 | 500 | zoom | 16.7 / 16.9 / 17 / 0 | 16.67 / 16.94 / 17.04 / 0 | | 0 | 1.3 / 3 / 3.6 | 603, 22 | 12.7 / 9.2 / 18 | yes |
+| 4 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 17.01 / 33.28 / 3 | 1851, 7269, 9404 | 0 | 1.2 / 1.8 / 2.1 | 0, 0 | 10.1 / 8.6 / 14.3 | yes |
+| 4 | 500 | drag and pan | 16.7 / 16.9 / 17.1 / 0 | 16.67 / 16.93 / 17.11 / 0 | | 0 | 1.3 / 2.4 / 2.7 | 0, 0 | 7 / 12.6 / 24.2 | yes |
+| 5 | | a square without the canvas | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.99 / 17.12 / 0 | | 0 | | | 8 / 8.4 / 14.6 | yes |
+| 5 | 500 | pan with nothing drawn | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.04 / 17.11 / 0 | | 0 | 0.5 / 1.3 / 1.7 | 0, 0 | 8.3 / 11.3 / 21.9 | yes |
+| 5 | 500 | pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.97 / 17.04 / 0 | | 0 | 1.3 / 2.3 / 2.8 | 0, 0 | 6.2 / 9.9 / 24.4 | yes |
+| 5 | 500 | pan from afar | 16.7 / 17.1 / 17.2 / 0 | 16.67 / 17.06 / 17.22 / 0 | | 0 | 1.2 / 2.2 / 2.4 | 0, 0 | 10.6 / 11 / 25.9 | yes |
+| 5 | 500 | zoom | 16.7 / 17 / 17.3 / 0 | 16.67 / 17.01 / 17.32 / 0 | | 0 | 1.2 / 2.7 / 4.6 | 603, 22 | 6.1 / 9.3 / 18.3 | yes |
+| 5 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.97 / 17.04 / 0 | | 0 | 1.2 / 1.6 / 1.9 | 0, 0 | 6 / 8.7 / 14.2 | yes |
+| 5 | 500 | drag and pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.03 / 0 | | 0 | 1.3 / 2.4 / 3.6 | 0, 0 | 17.5 / 11 / 22.7 | yes |

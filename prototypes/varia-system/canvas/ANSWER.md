@@ -12,17 +12,15 @@ and by keyboard alone?
 ## Answer
 
 **Change.** One canvas draws all of it. But the design says "A 500-step graph pans without dropping frames", and that
-was not met. In 7 of the 28 pans of 500 steps that count, the screen showed a picture for longer than one refresh: once
-in four of them, and 2, 10 and 46 times in the others, in 10 seconds.
+was not met. In 8 of the 38 pans of 500 steps that count, the screen showed a picture for longer than one refresh: once
+in five of them, and 2, 10 and 46 times in the others, in 10 seconds. Dragging a step did the same in 1 of 10 runs, with
+3 frames.
 
-The page itself was on time. In those 28 pans it got every one of 16,772 frames without a gap, and its work took 3.7 ms
-at most, of the 16.7 ms that there are. The frames were lost between the page and the screen. What happens there was not
-measured, also not when the graphics card finished a picture.
+The page itself was on time. In those 38 pans it got every one of about 22,760 frames without a gap, and its work took
+3.7 ms at most, of the 16.7 ms that there are. The frames were lost between the page and the screen.
 
-**A single lost frame need not come from the canvas.** A page without any canvas, on which only a small square moves,
-lost one too, in 1 of 10 runs. **Where the 10 and the 46 come from is not known.** No page with only a moving square
-lost more than one, so the canvas may be the cause. So these numbers do not show that one canvas is always fast enough
-for the screen.
+**A single lost frame does not come from the canvas alone.** A page without any canvas, on which only a small square
+moves, lost one too, in 2 of 15 runs. **Where the 10 and the 46 come from is not known.** The last and quietest session had no such run. See [Where the frames are lost](#where-the-frames-are-lost).
 
 **Editing works, by mouse and by keyboard.** One list of 21 entries was done twice, once with only the mouse and once with
 only keys, and both ended in exactly the same graph. See [Editing](#editing).
@@ -101,12 +99,15 @@ to that container.
 ## Numbers
 
 Panning 500 steps decides the answer. All other numbers are only written down. Each run takes 10 seconds, starts with a
-freshly opened page and has about 599 frames. There were three sessions. The second was made because in the first only 3
-of the 5 runs of one pan counted, the third to add the page without the canvas. [RUNS.md](RUNS.md) has every run, 206 in
-all, also the 50 that do not count.
+freshly opened page and has about 599 frames. There were five sessions. The second was made because in the first only 3
+of the 5 runs of one pan counted, the third to add the page without the canvas, the last two for the drags.
+[RUNS.md](RUNS.md) has every run, also those that do not count. Session 4 is left out here, because its own way of
+measuring lost frames.
 
 - **Pan** crosses the graph four times at 100 %. **Pan from afar** does the same at 45 %, the smallest size with all
   texts, where the most is on the screen. **Zoom** goes from the whole graph to 200 % and back, twice.
+- **Pan with nothing drawn** is the same pan, but the canvas stays empty. **Drag** carries a step to and fro over a view
+  that stands still, and **drag and pan** over the panning graph. A script leads the hand, once per frame.
 - **A square** is a run in which only a small square moves. **Over the still graph**, the canvas with 500 steps stays on
   the page and is not drawn again. **Without the canvas**, it is taken off the page first.
 - **Page** is when the browser gave the page a frame. **Screen** is when a new picture was reported as shown.
@@ -147,6 +148,36 @@ Session 3, which was much quieter: only one run was disturbed.
 | 1,000 | pan from afar | 5 | 16.7 / 17.1 / 18.5 | 0 | 16.7 / 17.1 / 33.3 | 2 | 2 | 4.4 |
 | 1,000 | zoom | 5 | 16.7 / 17.1 / 17.9 | 0 | 16.7 / 17.1 / 33.4 | 1 | 1 | 4.6 |
 
+Session 5, with the drags. 4 of its 39 runs do not count.
+
+| Steps | Path | Runs | Page | Long | Screen | Long | Runs with a long one on the screen | Longest work |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| none | a square without the canvas | 5 | 16.7 / 17.0 / 17.2 | 0 | 16.7 / 17.0 / 33.4 | 1 | 1 | |
+| 500 | pan with nothing drawn | 5 | 16.7 / 17.1 / 17.2 | 0 | 16.7 / 17.0 / 17.2 | 0 | 0 | 1.9 |
+| **500** | **pan** | 5 | 16.7 / 17.0 / 17.2 | 0 | 16.7 / 17.0 / 33.3 | **1** | 1 | 3.0 |
+| **500** | **pan from afar** | 5 | 16.7 / 17.1 / 19.8 | 0 | 16.7 / 17.1 / 19.8 | **0** | 0 | 3.4 |
+| 500 | zoom | 5 | 16.7 / 17.0 / 17.3 | 0 | 16.7 / 17.0 / 17.3 | 0 | 0 | 6.4 |
+| **500** | **drag** | 5 | 16.7 / 17.0 / 17.1 | 0 | 16.7 / 17.0 / 33.3 | **3** | 1 | 2.6 |
+| **500** | **drag and pan** | 5 | 16.7 / 17.0 / 17.8 | 0 | 16.7 / 17.0 / 17.7 | **0** | 0 | 3.6 |
+
+**One change** of the graph, a step that moves by 16 points, takes 0.1 ms to work out, 1.2 ms to draw what differs, which
+is 2 pictures, and 2.0 ms for the frame that shows it. The slowest of 40 took 0.5, 3.2 and 4.3 ms. With 1,000 steps it is
+0.2, 2.1 and 2.7 ms, and 0.5, 5.5 and 6.7 at most. No container has to be drawn again that looks the same.
+
+### Where the frames are lost
+
+- **One frame goes at nearly the same moment, with and without the canvas.** Leaving out the pans from afar, 40
+  runs of sessions 4 and 5 lost any, counted or not, and in each the first one went 1.6 to 1.9 seconds after the start.
+  Among them are runs without a canvas and with an empty one, so the canvas is not what causes it. What does, about 6 seconds after a
+  page is opened, is not known.
+- **The long losses are not explained, but they can be made.** In session 4 the page asked the graphics card in each
+  frame how long it had drawn. Then each of the 8 pans from afar lost 22 to 33 frames, most of them at the same places
+  of the path each time. In the tries, two such pans with the question lost 24 and 27 and two others none, and none of
+  the six without the question lost any. The empty pan lost one at most, also with the question. So at some places the picture of the canvas leaves so little room that
+  something small beside it costs frames. Whether that also happened in the runs with 10 and 46 is not known.
+- **It is not measured how long the card needs for one picture.** Its answers include the time in which it waits for the
+  screen.
+
 How it grows: the middle work of a frame in the pan is 0.6 ms for 100 steps, 1.0 ms for 500 and 2.0 ms for 1,000.
 Opening takes about 0.07, 0.1 and 0.15 seconds, from the start of the page's code to the first picture, on which some
 names may still be missing. Zooming 1,000 steps lost a frame in 8 of 14 runs, which is often enough to suspect the
@@ -159,7 +190,7 @@ pan none was ever missing, because they are made before they come into view.
 ### When a run counts
 
 This rule was set before the first run of 10 seconds, after short tries in a small window, and is the same in all
-sessions. It does not look at frame times. A run does not count, and is made again up to four times, if other programs
+five sessions. It does not look at frame times. A run does not count, and is made again up to four times, if other programs
 used more than 25% of the processor in the two seconds before it or during it, or more than 50% in one second of it, or
 if the window was not in front all the time, or the screen was locked.
 
@@ -175,16 +206,18 @@ not. The number of long frames is the same either way.
 
 It drops frames, so this case fails when it is run by hand. In the first session 8 of the 10 pans counted, and 2 of them
 lost frames on the screen (1 and 46). In the second all 10 counted, and 2 lost frames (2 and 10). In the third all 10
-counted, and 3 lost one frame each.
+counted, and 3 lost one frame each. In the fifth all 10 counted, and 1 lost one frame.
 
 ## By hand: the zoom
 
 Five runs that count in each session. In the first none lost a frame. In the second one of the five lost 8 on the
-screen. In the third two lost 1 and 2. There is no limit for it.
+screen. In the third two lost 1 and 2. In the fifth none did. There is no limit for it.
 
 ## By hand: the drag
 
-Not run yet.
+It drops frames, so this case fails when it is run by hand. All 10 runs of the fifth session count. One of them lost 3
+frames on the screen, at 1.9, 7.3 and 9.4 seconds, and the other 9 none. The page got every frame in time, and its work
+took 3.6 ms at most.
 
 ## Machine and versions
 
@@ -200,17 +233,19 @@ Not run yet.
 - `node prototypes/varia-system/run.mjs canvas` checks the graph, the edits, the picture, mouse and keys, in a small
   window that needs the front for a few minutes
 - `node scripts/machine-lock.mjs exclusive node prototypes/varia-system/run.mjs canvas --by-hand` takes the frame times.
-  It needs the screen for 15 to 25 minutes. Leave the PC alone meanwhile. The numbers go to
+  It needs the screen for 10 to 25 minutes. Leave the PC alone meanwhile. The numbers go to
   `artifacts/varia-proofs/canvas/1/windows/frame-times.json`
 
 ## Not tried
 
-- Why the frames were lost between the page and the screen, and when the graphics card finished each picture
+- Why the frames were lost between the page and the screen, apart from what stands above, and when the graphics card
+  finished each picture
 - The same runs without the trace of the browser. The page alone does not know when a picture was shown
 - A screen with more than 60 Hz. At 120 Hz a frame has 8.3 ms
 - Another PC. On GitHub's Windows machine, which has no graphics card, a frame of the pan took about 17 ms of work, and
   about half of the frames were late
-- A pan by a real hand. The camera follows a fixed path
+- A pan or a drag by a real hand. Camera and step follow a fixed path
+- Dragging in graphs of 100 and 1,000 steps
 - **The keys and the trackpad on a Mac.** The script passes on GitHub's Mac, but no person tried it there
 - People. Only scripts did these edits, so nobody has said yet whether the keys are easy to learn or the warnings clear
 - A screen reader. The page says where the keys are and what is refused, but nobody listened to it
@@ -223,9 +258,12 @@ Not run yet.
 [In place and full size](../../../docs/platform-proposal.md#in-place-and-full-size) says "A 500-step graph pans without
 dropping frames." On this PC that did not hold for the screen, and not even a page without a canvas kept it in every
 run. It could say what was measured here instead: "While a 500-step graph pans, the page gets every frame in time, and
-its own work for it takes less than half of a refresh." The page met that in all 28 pans that count, with 3.7 of 16.7 ms
+its own work for it takes less than half of a refresh." The page met that in all 38 pans that count, with 3.7 of 16.7 ms
 at most. This sentence promises less: it says nothing about the graphics card, so a picture can still come late to the
 screen. Whether every picture is ready in time is not known. The owner decides this.
+
+The same section speaks only of a Data Flow that opens full size, while
+[Editing](../../../docs/platform-containers.md#editing) says any container. This proof opens any container.
 
 One thing is left open there. The design does not say what a Data Flow shows full size where a wire comes from outside.
 This proof ends the wire beside the steps and writes the name of the other step there.
