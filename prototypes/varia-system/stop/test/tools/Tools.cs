@@ -183,6 +183,9 @@ public sealed class OwnCleanup : IGraphStep
         using var plain = new Plain(note);
         using var arrow = new Arrow(note);
         await using var waits = new Waits(note);
+        await using var shorter = new Shorter(note);
+        await using var parts = new Parts(note);
+        await using var answers = new Answers(note);
         try
         {
             try
@@ -234,5 +237,30 @@ public sealed class OwnCleanup : IGraphStep
             for (int turn = 0; turn < 10; turn++) await Task.Delay(1, StopSign.Token);
             note("DisposeAsync ended");
         }
+    }
+
+    private sealed class Shorter(Action<string> note) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await CloseAsync("DisposeAsync with an arrow", note);
+    }
+
+    // Only the part is async here and in the next one, so only the part can be the cleanup.
+    private sealed class Parts(Action<string> note) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => DisposeAsyncCore();
+        private async ValueTask DisposeAsyncCore() => await CloseAsync("DisposeAsyncCore with an arrow", note);
+    }
+
+    private sealed class Answers(Action<string> note) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => new(DisposeAsyncCore().AsTask());
+        private async ValueTask<bool> DisposeAsyncCore() => await CloseAsync("DisposeAsyncCore with a result", note);
+    }
+
+    private static async Task<bool> CloseAsync(string name, Action<string> note)
+    {
+        for (int turn = 0; turn < 10; turn++) await Task.Delay(1, StopSign.Token);
+        note($"{name} ended");
+        return true;
     }
 }

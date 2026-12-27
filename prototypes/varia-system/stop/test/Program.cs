@@ -175,7 +175,7 @@ void AddCases(Tools tools)
     Case("finally blocks and Dispose in the C# of an author run to their end", async () =>
     {
         Ran ran = await RunAsync(tools, log => new("own", new Lane(Graphs.Step("Own cleanup", log, "own"))), enough, At("own work began", run => run.Stop(Stopped)));
-        return Clean(ran, "own work began", "inner finally ended", "outer finally ended, old token stopped", "DisposeAsync ended", "Dispose with an arrow ended", "Dispose ended");
+        return Clean(ran, "own work began", "inner finally ended", "outer finally ended, old token stopped", "DisposeAsyncCore with a result ended", "DisposeAsyncCore with an arrow ended", "DisposeAsync with an arrow ended", "DisposeAsync ended", "Dispose with an arrow ended", "Dispose ended");
     });
     Case("the checks move nothing to another line", () =>
     {
@@ -185,7 +185,7 @@ void AddCases(Tools tools)
         // The old line is still in the new one, with the added parts between. Only the arrow of a Dispose goes away.
         for (int line = 0; line < before.Length; line++)
         {
-            string old = before[line].Replace("Dispose() =>", "Dispose()");
+            string old = before[line].Replace("Dispose() =>", "Dispose()").Replace("DisposeAsync() =>", "DisposeAsync()").Replace("DisposeAsyncCore() =>", "DisposeAsyncCore()");
             int found = 0;
             foreach (char letter in after[line]) if (found < old.Length && old[found] == letter) found++;
             Expect(found == old.Length, $"line {line + 1} changed");

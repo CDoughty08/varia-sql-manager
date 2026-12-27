@@ -33,10 +33,10 @@ public static class LoopChecks
                 case FinallyClauseSyntax { Block: var block }: Inside(block); break;
                 case MethodDeclarationSyntax method when IsCleanup(method):
                     if (method.Body is { } body) Inside(body);
-                    // "=> Close();" of a method without a result
-                    else if (method.ExpressionBody is { } arrow && IsVoid(method))
+                    // "=> Close();" and "=> await CloseAsync();"
+                    else if (method.ExpressionBody is { } arrow)
                     {
-                        arrows.Add(new(arrow.ArrowToken.Span, $"{{ {Cleanup} {{"));
+                        arrows.Add(new(arrow.ArrowToken.Span, $"{{ {Cleanup} {{{(HasResult(method) && arrow.Expression is not ThrowExpressionSyntax ? " return" : "")}"));
                         Put(method.SemicolonToken.Span.End, " } }", last: true);
                     }
                     break;
@@ -72,6 +72,9 @@ public static class LoopChecks
         "DisposeAsync" or "DisposeAsyncCore" => method.ParameterList.Parameters.Count == 0 && method.Modifiers.Any(SyntaxKind.AsyncKeyword),
         _ => false
     };
+
+    // An async method answers with something only if its type is generic, such as ValueTask<bool>.
+    private static bool HasResult(MethodDeclarationSyntax method) => method.ReturnType.DescendantNodesAndSelf().OfType<GenericNameSyntax>().Any();
 
     private static bool IsVoid(MethodDeclarationSyntax method) => method.ReturnType is PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword };
 }

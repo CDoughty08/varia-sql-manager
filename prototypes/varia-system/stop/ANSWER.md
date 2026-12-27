@@ -60,7 +60,8 @@ and in a Function also before every step. After a Stop the check throws a `StopE
 - **In a cleanup, ask for the token again** with `StopSign.Token`. The token that the step was given is stopped by then,
   and a wait with it ends at once.
 - **Put cleanup into `finally` or `Dispose`, not into `catch`.** A loop in a `catch` block sees the Stop. A
-  `DisposeAsync` must be marked `async`. Otherwise Varia does not make it a cleanup, and its loops see the Stop too.
+  `DisposeAsync` must be marked `async`, with braces or with an arrow. Otherwise Varia does not make it a cleanup, and its
+  loops and waits see the Stop too.
 - **Not hold on to the exception.** A `catch` that swallows it helps nobody: the next check throws again.
 - **Expect that nothing runs after a wait in a library that never returns.** The process ends, and with it every
   `finally`.
@@ -122,6 +123,7 @@ make the known mistake on purpose, and two let a second Stop end the cleanup. Th
 moments. Further mistakes were made by hand in the code. Cases failed when
 
 - a `finally` block was not a cleanup
+- a `DisposeAsync` or `DisposeAsyncCore` written with an arrow was not a cleanup
 - the watching process did not wait for cleanups
 - the Stop was not saved
 - a cleanup that ran out of time was forgotten
