@@ -31,7 +31,7 @@ sealed class Writer(Dictionary<string, Decision> decided, Version origin, Versio
             if (text.Length > 0 && !KdlText.IsLineEnd(text[^1])) text.Append(lineEnd);
             // Without a blank line, a loose comment would become the note of what comes next.
             if (before is { Kind: ElementKind.Loose, Named.Node: null } && one.Blank == null) text.Append(lineEnd);
-            Write(one, one.Deeper != null ? indentation + one.Deeper.Raw : one.Named.Indentation);
+            Write(one, one.Deeper is not { } deeper ? one.Named.Indentation : deeper.Raw.StartsWith(Element.Beside) ? deeper.Raw[1..] : indentation + deeper.Raw);
             before = one;
         }
     }
@@ -49,7 +49,7 @@ sealed class Writer(Dictionary<string, Decision> decided, Version origin, Versio
         if (!KdlText.IsLineEnd(text[^1])) text.Append(lineEnd);
         Block(one, indentation);
         text.Append(one.Tail?.Raw);
-        var label = one.Attributes.GetValueOrDefault("name")?.Raw.Entries[0].Entry.Value.Text ?? one.Named.Word;
+        var label = one.Attributes.GetValueOrDefault("name")?.Raw.Entries[0].Entry.Value.Text ?? one.Attributes.GetValueOrDefault("word")?.Raw.Raw ?? one.Named.Word;
         var close = one.Close?.Raw ?? all.Select(element => element.Close).FirstOrDefault(part => part != null);
         if (close != null) text.Append(Version.WithLabel(close, close.Write(indentation), label));
         else text.Append(indentation).Append('}').Append(one.Named.Item?.IsContainer == true ? " // " + label : "").Append(lineEnd);

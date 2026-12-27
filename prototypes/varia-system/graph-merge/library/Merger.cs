@@ -23,15 +23,15 @@ public sealed class Merger
 
     public static byte[]? Merge(byte[] origin, byte[] yours, byte[] theirs, out IReadOnlyList<Question> questions)
     {
-        var unread = new List<Question>();
         var texts = new List<string>();
-        foreach (var (bytes, name) in new[] { (origin, "origin"), (yours, "yours"), (theirs, "theirs") })
+        var problems = new List<string?>();
+        foreach (var bytes in new[] { origin, yours, theirs })
         {
-            try { texts.Add(KdlText.Decode(bytes)); }
-            catch (KdlException error) { unread.Add(Unread(name, error.Message)); }
+            try { texts.Add(KdlText.Decode(bytes)); problems.Add(null); }
+            catch (KdlException error) { problems.Add(error.Message); }
         }
-        questions = unread;
-        if (unread.Count > 0) return null;
+        questions = Unread(problems);
+        if (questions.Count > 0) return null;
         var result = Merge(texts[0], texts[1], texts[2]);
         questions = result.Questions;
         return result.Text == null ? null : KdlText.Encode(result.Text);
@@ -43,9 +43,7 @@ public sealed class Merger
         var mark = Either(HasMark(origin), HasMark(yours), HasMark(theirs));
         var lineEnd = Either(LineEnd(origin), LineEnd(yours), LineEnd(theirs));
         string[] texts = [.. new[] { origin, yours, theirs }.Select(text => WithLineEnd(HasMark(text) ? text[1..] : text, lineEnd))];
-        List<Question> unread = [];
-        foreach (var (text, name) in texts.Zip(["origin", "yours", "theirs"])) if (Problem(text) is { } problem) unread.Add(Unread(name, problem));
-        if (unread.Count > 0) return new(null, unread);
+        if (Unread([.. texts.Select(Problem)]) is { Count: > 0 } unread) return new(null, unread);
         var result = new Merger(texts[0], texts[1], texts[2]).Run();
         return result.Text == null ? result : result with { Text = (mark ? "\uFEFF" : "") + result.Text };
 
@@ -69,12 +67,16 @@ public sealed class Merger
         catch (Exception error) when (error is KdlException or GraphEditException) { return error.Message; }
     }
 
-    static Question Unread(string file, string problem) => file switch
+    /// <summary>What must be corrected before a merge, in the origin, yours and theirs. Both sides share one question, so that it is the same from both.</summary>
+    static List<Question> Unread(IReadOnlyList<string?> problems)
     {
-        "yours" => new("unread", "One of the files cannot be merged before it is corrected", $"have this in the file: {problem}", "do not matter here"),
-        "theirs" => new("unread", "One of the files cannot be merged before it is corrected", "do not matter here", $"have this in the file: {problem}"),
-        _ => new("unread origin", $"The version that both began with cannot be read: {problem}", "changed it", "changed it")
-    };
+        List<Question> unread = [];
+        if (problems[1] != null || problems[2] != null) unread.Add(new("unread", "One of the files cannot be merged before it is corrected", Say(problems[1]), Say(problems[2])));
+        if (problems[0] != null) unread.Add(new("unread origin", $"The version that both began with cannot be read: {problems[0]}", "changed it", "changed it"));
+        return unread;
+
+        static string Say(string? problem) => problem == null ? "do not matter here" : $"have this in the file: {problem}";
+    }
 
     MergeResult Run()
     {
@@ -142,7 +144,7 @@ public sealed class Merger
         one.Blank = Either(element => element.Blank);
         one.Open = Either(element => element.Open);
         one.Tail = Either(element => element.Tail);
-        one.Deeper = Either(element => element.Parent == null || element.Deeper == null ? null : Part.Of(element.Deeper));
+        one.Deeper = Either(element => element.Parent == null ? null : Part.Of(element.Deeper));
 
         Picked? Merged(string part, Func<Element, Part?> of, string what)
         {
@@ -192,8 +194,8 @@ public sealed class Merger
         if (was?.Close is not { } a || mine?.Close is not { } b || other?.Close is not { } c) return null;
         bool iDid = !b.IsWrittenLike(a), theyDid = !c.IsWrittenLike(a);
         if (iDid != theyDid) return iDid ? b : c;
-        // Nobody touched it, so it is what it is for the one who renamed the container.
-        return iDid ? null : b.Content == a.Content ? c : b;
+        // It reads the same on both sides, so it is what it is for the one who renamed the container.
+        return !b.IsWrittenLike(c) ? null : b.Content == a.Content ? c : b;
     }
 
     IEnumerable<string> SettingsChanged(Element was, Element now, Element against) =>

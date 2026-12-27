@@ -314,7 +314,10 @@ public sealed partial class Version
     [GeneratedRegex(@"\w+")]
     private static partial Regex Word();
 
-    static string LaneWords(GraphItem lane) => (lane.Parent!.IsLane ? LaneWords(lane.Parent) : "") + "/" + lane.Word + string.Concat(lane.Node.Arguments.Select(argument => " " + argument.Value.Text));
+    [GeneratedRegex(@"/(var|parameter|input) [^|]*\|")]
+    private static partial Regex VariableName();
+
+    internal static string LaneWords(GraphItem lane) => (lane.Parent!.IsLane ? LaneWords(lane.Parent) : "") + "/" + lane.Word + string.Concat(lane.Node.Arguments.Select(argument => " " + argument.Value.Text));
 
     /// <summary>What a name means, for a person.</summary>
     public string Say(GraphMeaning? meaning)
@@ -331,9 +334,9 @@ public sealed partial class Version
     /// <summary>
     /// Gives every element its key. A setting is known by its word, and by its first value too where a step can have several, such as
     /// bind low. The versions decide together when that is, so rules holds what the three files said. A line that is as it was in
-    /// the origin is the same one, also if the name in it leads elsewhere now.
+    /// the origin is the same one, also if the name in it leads elsewhere now. Known are the keys of the three files, for the merged one.
     /// </summary>
-    public static void AssignKeys(IReadOnlyList<Version> versions, Version origin, Dictionary<string, int> rules)
+    public static void AssignKeys(IReadOnlyList<Version> versions, Version origin, Dictionary<string, int> rules, IReadOnlyCollection<string>? known = null)
     {
         foreach (var version in versions) foreach (var item in version.Root.All.Where(element => element.Kind == ElementKind.Item)) item.Key = item.Item!.IsRoot ? "graph" : "#" + item.Item.Id;
         Children("file", versions.Select(version => version.Root).ToList());
@@ -363,12 +366,22 @@ public sealed partial class Version
                 foreach (var all in same)
                     foreach (var one in all.Where(one => !old.Exists(before => before.Key == one.Key)).ToList())
                         if (old.Find(before => before.Head!.Raw == one.Head!.Raw && !all.Exists(other => other.Key == before.Key)) is { } before) one.Key = before.Key;
+                if (level == 0) continue;
+                // Where all of a line is its key, a changed line would be one that went and one that came. The same goes for a line that is known
+                // by a variable, if that is renamed. If only one like it went and one came, it is the same.
+                foreach (var all in same)
+                {
+                    var gone = old.Where(before => !all.Exists(one => one.Key == before.Key)).ToLookup(Like);
+                    foreach (var came in all.Where(one => !old.Exists(before => before.Key == one.Key) && known?.Contains(one.Key) != true).GroupBy(Like).Where(group => group.Count() == 1 && gone[group.Key].Count() == 1).ToList()) came.First().Key = gone[came.Key].First().Key;
+                }
             }
             foreach (var group in holders.SelectMany(holder => holder.Children).Where(child => child.Kind is ElementKind.Lane or ElementKind.Statement).GroupBy(child => child.Key).ToList()) Children(group.Key, group.ToList());
         }
 
         // No name in a file can hold this character, so v and a third v are not taken for a "v (3)".
         static string Numbered(Dictionary<string, int> seen, string key) { var number = seen[key] = seen.GetValueOrDefault(key) + 1; return number == 1 ? key : $"{key}\0({number})"; }
+
+        static string Like(Element statement) => VariableName().Replace(Name(statement, 1), "/$1|");
 
         static string Name(Element statement, int level)
         {

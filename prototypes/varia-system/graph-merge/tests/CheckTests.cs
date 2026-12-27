@@ -161,6 +161,13 @@ static class CheckTests
             Graph("var low value=1", "var other value=1", "var low value=1"), Graph("var low value=1 // why"),
             Graph("var low value=1 // why", "var other value=1", "var low value=1"), Graph("var low value=1"));
 
+        string[] onTwo = ["step c id=c1 {", "  after a on=success", "  after b on=failure", "}"];
+        Asks("a wire taken away and its condition changed, beside two wires from one step", Graph([.. a, .. b, onTwo[0], "  after a on=any", onTwo[2], onTwo[3]]), Graph([.. a, .. b, onTwo[0], "  after b on=success", onTwo[2], onTwo[3]]), "#c1|after  after\n= Text #a1|\non= Text success deleted", "They removed it", Graph([.. a, .. b, .. onTwo]));
+        File("the condition of a wire changed, and a second wire from the same step added", Graph([.. a, .. b, onTwo[0], onTwo[1], "  after b on=any", onTwo[3]]), Graph([.. a, .. b, .. onTwo[..3], "  after b on=success", onTwo[3]]), Graph([.. a, .. b, onTwo[0], onTwo[1], "  after b on=any", "  after b on=success", onTwo[3]]), Graph([.. a, .. b, .. onTwo]));
+
+        static string Undo(string name, params string[] lines) => Graph([$"var {name} value=1", "step a id=a1 {", .. lines, "}"]);
+        File("two lines change places, and the variable in one of them is renamed", Undo("low", "  undoes low.y", "  undoes x"), Undo("least", "  undoes x", "  undoes least.y"), Undo("least", "  undoes least.y", "  undoes x"), Undo("low", "  undoes x", "  undoes low.y"));
+
         // --- What a step waits for, also without naming a value of it ---
 
         string[] waits = [.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after a on=success", "  after b on=success", "}"], onlyB = [.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after b on=success", "}"];
@@ -187,17 +194,74 @@ static class CheckTests
 
         Asks("the same new line on both sides, in a step that only one of them renamed", Graph("var low value=2", "step x id=a1 {", "  bind v value=\"low\" // y", "}"), Graph("var low value=1", "step a id=a1 {", "  bind v value=\"low\" // t", "}"), "#a1|bind = Text v", "You added bind v value=\"low\" // y. They added bind v value=\"low\" // t", Graph("var low value=1", "step a id=a1 {", "}"));
 
+        // --- Where a value comes from ---
+
+        string[] line = [.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after b on=success", "}"], reader = [.. line[..^1], "  bind v from=a.x", "}"];
+        string[] Around(string first, params string[] tail) => [first, .. line[..5].Select(one => "  " + one), "} // l", line[5], "  after l on=success", .. tail, "}"];
+        Asks("a step put into a new loop, and a value of it read from outside", Graph(Around("for-each l in=\"list\" id=l1 {")), Graph(reader), "source #c1|bind = Text v #a1|.x", "What l.a.x in bind of c gives. You do not have this there. They let it give one value. In the merged file, it would give a value for each item of for-each l", Graph(line));
+        File("the same with a plain sequence", Graph(Around("sequence l id=l1 {")), Graph(reader), Graph(Around("sequence l id=l1 {", "  bind v from=l.a.x")), Graph(line));
+        File("a step put into a new loop by the one who reads it", Graph(Around("for-each l in=\"list\" id=l1 {", "  bind v from=l.a.x")), Graph([.. line, "step d id=d1"]), Graph([.. Around("for-each l in=\"list\" id=l1 {", "  bind v from=l.a.x"), "step d id=d1"]), Graph(line));
+        Asks("a container that becomes a loop, and a value read out of it", Graph(Around("for-each l in=\"list\" id=l1 {")), Graph(Around("sequence l id=l1 {", "  bind v from=l.a.x")), "source #c1|bind = Text v #a1|.x", "it would give a value for each item of for-each l", Graph(Around("sequence l id=l1 {")));
+        Asks("a container that becomes a loop, and a result of it read", Graph(Around("for-each l in=\"list\" id=l1 {")), Graph(Around("sequence l id=l1 {", "  bind v from=l.Status")), "source #c1|bind = Text v #l1|.Status", "it would give a value for each item of for-each l", Graph(Around("sequence l id=l1 {")));
+        Asks("a loop that becomes a sequence, and C# that reads out of it", Graph(Around("sequence l id=l1 {")), Graph(Around("for-each l in=\"list\" id=l1 {", "  bind v value=\"l.a.x.Count\"")), "source #c1|bind = Text v #a1|.x.Count", "it would give one value", Graph(Around("for-each l in=\"list\" id=l1 {")));
+        Asks("the sample: a container that becomes a loop, and a count read out of it", Sample.With(Sample.Nightly, ("  sequence prepare id=q1p7r {", "  for-each prepare in=shops id=q1p7r {")), Sample.With(Sample.Nightly, ("  step free-space tool=host.facts id=sf6d2 {\n    connection warehouse-host // the machine, not the database\n  }\n", "  step free-space tool=host.facts id=sf6d2 {\n    connection warehouse-host // the machine, not the database\n  }\n  step count tool=mail.send id=sx1 {\n    after prepare on=success\n    subject from=prepare.count-old.Rows\n  }\n")),
+            "source #sx1|subject #sc9v3|.Rows", "it would give a value for each item of for-each prepare", Sample.Nightly);
+
+        // Three steps behind each other. The first two can fill n, and the last one can read it.
+        static string Fill(string first, string second, string last, string firstWire = "", string lastWire = "  after b on=success") =>
+            Graph([.. new[] { "var n value=0", "step a id=a1 {", firstWire, first, "}", "step b id=b1 {", firstWire.Length > 0 ? "" : "  after a on=success", second, "}", "step c id=c1 {", lastWire, last, "}" }.Where(one => one.Length > 0)]);
+        const string Into = "  into n", Reads = "  bind v from=n", Key = "source #c1|bind = Text v /var n|";
+        Asks("another step fills the variable now", Fill("", Into, ""), Fill(Into, "", Reads), Key, "What n in bind of c gives. You do not have this there. They let it give the value of step a. In the merged file, it would give the value of step b", Fill("", "", ""));
+        Asks("nobody fills the variable any more", Fill("", "", ""), Fill(Into, "", Reads), Key, "it would give a value that no step before it fills", Fill(Into, "", ""));
+        Asks("the step that fills the variable comes later now", Fill(Into, "", "", "  after c on=success", ""), Fill(Into, "", Reads), Key, "it would give a value that no step before it fills", Fill(Into, "", ""));
+        Asks("the step that fills the variable can run at the same time now", Fill(Into, "", "", "", ""), Fill(Into, "", Reads), Key, "it would give the value of step a, which it does not wait for", Fill(Into, "", ""));
+        Asks("a variable read in C#", Fill("", "", ""), Fill(Into, "", "  bind v value=\"n + 1\""), Key, "What the C# n + 1 in bind of c gives", Fill(Into, "", ""));
+        Asks("both write the same new value, and each lets another step fill the variable", Fill(Into, "", Reads), Fill("", Into, Reads), Key, "You let it give the value of step a. They let it give the value of step b. In the merged file, it would give the value of step b", Fill("", "", ""));
+        File("one side lets another step fill the variable, and the reader was there before", Fill(Into, Into, Reads), Fill(Into, "", Reads + " // y"), Fill(Into, Into, Reads + " // y"), Fill(Into, "", Reads));
+        File("a step that fills the variable before another one does", Fill(Into, Into, ""), Fill("", Into, Reads), Fill(Into, Into, Reads), Fill("", Into, ""));
+        File("a step that fills the variable after the reader", Fill("", "", "", "", "").Replace("  after a on=success", "  after c on=success\n    into n"), Fill("", "", Reads, "", "").Replace("  after a on=success", "  after c on=success"), Fill("", "", Reads, "", "").Replace("  after a on=success", "  after c on=success\n    into n"), Fill("", "", "", "", "").Replace("  after a on=success", "  after c on=success"));
+        string Turns(string kind, params string[] inside) => Graph(["var n value=0", kind, "  step c id=c1 {", .. inside, "  }", "  step a id=a1 {", "    after c on=success", "    into n", "  }", "} // l"]);
+        Asks("a new loop, in which the reader finds the value of the turn before", Turns("while \"x\" id=l1 {"), Turns("sequence l id=l1 {", "    bind v from=n"), Key, "it would give the value of step a, from an earlier turn", Turns("sequence l id=l1 {"));
+        string Within(string kind, params string[] tail) => Graph(["var n value=0", kind, "  step a id=a1 {", "    into n", "  }", "}", .. tail]);
+        Asks("the step that fills the variable runs only on a condition now", Within("if \"x\" id=l1 {", "step c id=c1 {", "  bind w 1", "}"), Within("sequence l id=l1 {", "step c id=c1 {", "  bind w 1", "  bind v from=n", "}"), Key, "it would give the value of step a in if, which it does not wait for", Within("sequence l id=l1 {", "step c id=c1 {", "  bind w 1", "}"));
+
+        string Maybe(string first, string last) => Graph([.. new[] { "var n value=0", "step a id=a1 {", first, "}", "for-each l in=\"list\" id=l1 {", "  after a on=success", "  step b id=b1 {", "    into n", "  }", "} // l", "step c id=c1 {", "  after l on=success", last, "}" }.Where(one => one.Length > 0)]);
+        Asks("a loop without items leaves what an earlier step put into the variable", Maybe("", ""), Maybe(Into, Reads), Key, "They let it give the value of step a and step b in for-each l. In the merged file, it would give the value of step b in for-each l", Maybe(Into, ""));
+        string While(string code, params string[] inside) => Graph(["var n value=0", $"while \"{code}\" id=l1 {{", "  step a id=a1 {", .. inside, "  }", "} // while"]);
+        Asks("a while looks at the variable again after each turn", While("x"), While("n > 1", "    into n"), "source #l1 /var n|", "They let it give the value of step a. In the merged file, it would give a value that no step before it fills", While("x", "    into n"));
+        string Again(string reads, string into) => Graph([.. new[] { "var n value=0", "step a id=a1 {", "  into n", "}", "while \"x\" id=l1 {", "  after a on=success", "  step c id=c1 {", reads, "  }", "  step d id=d1 {", "    after c on=success", into, "  }", "} // while" }.Where(one => one.Length > 0)]);
+        Asks("in the second turn, the reader finds what a later step put there", Again("", ""), Again("    bind v from=n", "    into n"), Key, "They let it give the value of step a and step d, from an earlier turn", Again("", "    into n"));
+        string Order(string wire, string last) => Fill(Into, Into, last, "", "  after a on=success\n    after b on=success").Replace("step b id=b1 {\n    after a on=success\n", "step b id=b1 {\n" + wire);
+        Asks("two steps fill the variable, and nothing says any more which one is the last", Order("", ""), Order("    after a on=success\n", Reads), Key, "it would give the value of step a and step b", Order("    after a on=success\n", ""));
+
+        // --- A container without a name ---
+
+        string[] nameless = ["if \"x\" id=s1 {", plain[1], "} // if"], turning = ["while \"x\" id=s1 {", plain[1], "} // while"];
+        File("a sequence that becomes an if", Graph(nameless), Graph([.. plain, .. b]), Graph([.. nameless, .. b]), Graph(plain));
+        File("the same, and nobody else changed anything", Graph(nameless), Graph(plain), Graph(nameless), Graph(plain));
+        File("the same, with its old name behind the brace", Graph(nameless[0], nameless[1], plain[2]), Graph([.. plain, .. b]), Graph([nameless[0], nameless[1], plain[2], .. b]), Graph(plain));
+        File("an if that becomes a while", Graph(turning), Graph([.. nameless, .. b]), Graph([.. turning, .. b]), Graph(nameless));
+        File("an if that becomes a sequence", Graph(plain), Graph([.. nameless, .. b]), Graph([.. plain, .. b]), Graph(nameless));
+
         // --- The closing line ---
 
         string[] byHand = ["sequence r id=s1 {", "  step a id=a1", "} // s"];
         File("a container renamed by hand, with its old name behind the brace", Graph(byHand), Graph([.. plain, .. b]), Graph([.. byHand, .. b]), Graph(plain));
         File("the same, and the other side writes that line in another way", Graph(byHand), Graph(plain[0], plain[1], "}  // s"), Graph(byHand[0], byHand[1], "}  // r"), Graph(plain));
         File("both rename it alike, and one of them leaves the old name behind the brace", Graph(byHand), Graph(byHand[0], byHand[1], "} // r"), Graph(byHand[0], byHand[1], "} // r"), Graph(plain));
+        File("both write that line alike in another way, and one of them renames the container", Graph(byHand[0], byHand[1], "}  // s"), Graph(plain[0], plain[1], "}  // s"), Graph(byHand[0], byHand[1], "}  // s"), Graph(plain));
+        File("the same, and only its indentation is another one", Graph(byHand).Replace("  } // s", "} // s"), Graph(plain).Replace("  } // s", "} // s"), Graph(byHand).Replace("  } // s", "} // s"), Graph(plain));
         File("a container that gets the name which stands behind its brace", Graph("sequence r id=s1 {", plain[1], "}  // s"), Graph(plain), Graph(plain[0], plain[1], "}  // s"), Graph(byHand));
         File("only the indentation of a closing brace", "graph g id=g1 {\n  sequence s id=s1 {\n    x 1\n} // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 2\n  } // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 2\n} // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 1\n  } // s\n}\n");
         File("only the indentation of a note", "graph g id=g1 {\n// one\n// two\n  step s id=s1\n}\n", "graph g id=g1 {\n  // one\n  // two\n  step t id=s1\n}\n", "graph g id=g1 {\n// one\n// two\n  step t id=s1\n}\n", "graph g id=g1 {\n  // one\n  // two\n  step s id=s1\n}\n");
 
         // --- Lines ---
+
+        const string Left = "graph g id=g1 {\n  step s id=s1 {\n  x 1\n    y 1\n  }\n}\n", Right = "graph g id=g1 {\n  step s id=s1 {\n    x 1\n    y 1\n  }\n}\n", Out = "graph g id=g1 {\n  step s id=s1 {\n x 1\n    y 1\n  }\n}\n";
+        File("a setting moved left of its step", Out, Right.Replace("y 1", "y 2"), Out.Replace("y 1", "y 2"), Right);
+        File("the same, and nobody else changed anything", Out, Right, Out, Right);
+        File("a setting as far left as its step", Left, Right.Replace("y 1", "y 2"), Left.Replace("y 1", "y 2"), Right);
+        File("a setting moved back from the left", Right, Out.Replace("y 1", "y 2"), Right.Replace("y 1", "y 2"), Out);
 
         File("one side has CRLF now", Text.Replace("\n", "\r\n"), With(("SELECT 1", "SELECT 2")), With(("SELECT 1", "SELECT 2")).Replace("\n", "\r\n"));
         File("one side has a byte order mark now", "\uFEFF" + Text, With(("SELECT 1", "SELECT 2")), "\uFEFF" + With(("SELECT 1", "SELECT 2")));
@@ -209,9 +273,15 @@ static class CheckTests
         File("a container renamed, and the closing line follows", Graph("sequence r id=p1 {", "  x 1", "} // r"), Graph("sequence p id=p1 {", "  x 2", "} // p"), Graph("sequence r id=p1 {", "  x 2", "} // r"), Graph("sequence p id=p1 {", "  x 1", "} // p"));
         File("what /- switches off", Graph([.. a, "/- step b tool=t id=b1 {", "  after a on=success", "}"]), Graph("step a tool=u id=a1 {", "}"), Graph("step a tool=u id=a1 {", "}", "/- step b tool=t id=b1 {", "  after a on=success", "}"), Graph(a));
 
+        string[] off = ["/- step b id=b1 {", "  x 1", "}"];
+        Asks("a step switched on again, and changed while it is off", Graph([.. a, "step b id=b1 {", off[1], off[2]]), Graph([.. a, off[0], "  x 2", off[2]]), "switched off #b1", "You have it switched on. They have it switched off. The merged file would have it twice", Graph([.. a, .. off]));
+        File("a step switched on again", Graph([.. a, "step b id=b1 {", off[1], off[2]]), Graph(["step a tool=u id=a1 {", "}", .. off]), Graph(["step a tool=u id=a1 {", "}", "step b id=b1 {", off[1], off[2]]), Graph([.. a, .. off]));
+
         // --- Files that cannot be merged yet ---
 
         Asks("text that cannot be read", With(("SELECT 1\"", "SELECT 1")), Text, "unread", "You have this in the file: Line 8");
+        Asks("text that cannot be read on both sides", With(("SELECT 1\"", "SELECT 1")), With(("connection warehouse // the big one", "connection \"warehouse")), "unread", "They have this in the file: Line 13");
+        Asks("text that cannot be read in all three files", With(("SELECT 1\"", "SELECT 1")), With(("connection warehouse // the big one", "connection \"warehouse")), "unread, unread origin", "The version that both began with cannot be read", "graph");
         Asks("a step without an id", Text, With(("tool=sql.query id=s1", "tool=sql.query")), "unread", "step first has no id");
         Asks("one id for two steps", Text, With(("id=s2", "id=s1")), "unread", "The id s1 is there 2 times");
         Asks("two statements on one line", With(("    connection warehouse\n    query \"SELECT 1\"\n", "    connection warehouse; query \"SELECT 1\"\n")), Text, "unread", "shares its line");

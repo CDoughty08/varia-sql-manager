@@ -54,6 +54,10 @@ turns each of these into a question:
 - A step that no longer waits for another one, or no longer for its success, although nobody took exactly that away. `c` waits for `a`
   by its own wire and through `b`, one side takes the first way away and the other side the second. The check merges what each two steps
   have to do with each other, over all wires and containers, and the file may not let a step wait for less
+- A value that comes from another place now, although its name still stands for the same step or variable. A step that is in a new loop
+  has a value for each item. A variable holds what the last step before put into it with `into`, so the check compares which steps can
+  fill it before the reader, on which condition, and in which order
+- A step that `/-` switched off, if one side switches it on and the other changes something in it. The file would have it twice
 - Another order of cases, or of settings with one word such as `column`, than either side wrote
 - A comment that would be lost
 
@@ -80,37 +84,38 @@ If two versions cannot both be read, or a step has no id, or two have one id, th
 These decide the answer. They are counts, so they do not depend on the machine:
 
 - 12 cases, each in four forms of the file (LF, CRLF, both with a byte order mark), each also with the sides swapped, and each in Git
-- 84 single cases for the questions above, for indentation, line ends, and for files that cannot be read
-- 200,000 small graphs with random edits on both sides, 6,000 of them in the workflow. 174,441 gave a file and 25,559 gave questions,
-  8,083 of these only because the third part found that the two versions do not fit together. No file had a lost or doubled id, a
-  broken wire that neither side had, a name with another meaning, or a step that waits for less. With the sides swapped, the bytes and the questions were the same
-- 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 186 files and 14 with questions
-- Beside Git, 2,034 random pairs in which both sides changed the graph. The same oracle judged both:
+- 124 single cases for the questions above, for indentation, line ends, and for files that cannot be read
+- 300,000 small graphs with random edits on both sides, 6,000 of them in the workflow. 259,861 gave a file and 40,139 gave questions,
+  12,923 of these only because the third part found that the two versions do not fit together. No file had a lost or doubled id, a
+  broken wire that neither side had, a name with another meaning, a value from another place, or a step that waits for less. With the sides swapped, the bytes and the questions were the same
+- 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 183 files and 17 with questions
+- Beside Git, 2,080 random pairs in which both sides changed the graph. The same oracle judged both:
 
 | | This merge: right file | This merge: asks | This merge: wrong file |
 | --- | --- | --- | --- |
-| Git: right file | 1,177 | 8 | 0 |
-| Git: asks | 435 | 317 | 0 |
-| Git: wrong file | 22 | 75 | 0 |
+| Git: right file | 1,178 | 7 | 0 |
+| Git: asks | 490 | 299 | 0 |
+| Git: wrong file | 10 | 96 | 0 |
 
-So Git gave a wrong file without a word in 97 of 2,034, about 5 in 100. In 8 this merge asks although
+So Git gave a wrong file without a word in 106 of 2,080, about 5 in 100. In 7 this merge asks although
 the file of Git is right. The random edits are not like the work of people, so the shares say nothing about real files.
 
 An oracle in the tests judges the random files. It reads the text by itself, line by line, and has its own rules for names,
 wires and notes. It shares no code with the merge or the reader. It says if a file is right, but not if a question was needed.
 For that there are only the single cases and the comparison with Git. The long runs found
 faults in both. Where the merged file was right, the oracle or the way of making the edits was corrected. Where it was not, the merge
-was. The first 100,000 graphs were run until they passed. The second 100,000, with other seeds, passed at once. The oracle finds only what
-it compares: it did not look at waiting, at what a step stands in, or at a closing line that a rename leaves behind, until a review found
-faults there. The edits do not write the same `var` line twice into one block, because the oracle cannot tell the two
+was. The first 200,000 graphs were run until they passed. The last 100,000, with other seeds, passed at once. The oracle finds only what
+it compares: it did not look at waiting, at what a step stands in, at a closing line that a rename leaves behind, or at where a value
+comes from, until a review found faults there. The edits do not write the same `var` line twice into one block, because the oracle cannot tell the two
 apart. A single case has that.
 
-To see whether the tests notice a fault, 20 were put by hand into the parts that decide about waiting, containers, sources and
-closing lines, one at a time. All 20 are noticed: 19 by the cases that are written down, and one only by the random graphs. Before that, 22 were put into the rest, and all were noticed too.
+To see whether the tests notice a fault, faults were put in by hand, one at a time, whenever a part was new: 22 into the first version, 20
+into waiting, containers, sources and closing lines, and 21 into where a value comes from, names of containers, indentation and changed
+lines. All are noticed, most of them by the cases that are written down, and two of the last 41 only by the random graphs.
 
-Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 39 ms in the middle, and
-the longest of 200 took 457 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 2.7 s for
-1,000 and 11.3 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
+Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 41 ms in the middle, and
+the longest of 200 took 431 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 3.1 s for
+1,000 and 10.8 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
 
 ## Machine and versions
 
@@ -126,17 +131,18 @@ node prototypes/varia-system/run.mjs graph-merge
 ```
 
 In this folder, `dotnet run --configuration Release --project tests --` and then `table` for the table with the questions,
-`random 100000` for more graphs, `git 3000` for the comparison with Git, `timing`, or `files <base> <yours> <theirs>` to merge three files.
+`random 100000 <first seed>` for more graphs, `git 3000` for the comparison with Git, `timing`, or `files <base> <yours> <theirs>` to merge three files.
 
 ## Not tried
 
 - **What the file does not say.** These come out without a question, and only a test or a person can notice them:
   - Two settings of one step that only fit together, such as a new `@name` in a `query` and the `bind` for it that the other side
     removes. The merge does not read SQL
-  - The order in which a variable is written with `into` and read, if no wire ever said it
+  - A variable that is changed in another way than with `into`, such as in C#
+  - A step with `into` that comes into a loop in which steps may not change outer variables. Only the compiler will know that rule
   - A step that waits for more than before, because each side added a wire. It can then also be skipped more often
   - Settings that exclude each other, other than the three sources. The merge has no list of the settings of each tool
-  - What a changed step hands out: `from=price.rejected` stays, also if `price` now calls something without that output
+  - What a changed step or variable hands out: `from=price.rejected` stays, also if `price` now calls something without that output, and `from=n` if `n` has another type
   - C# behind words that the reader does not know as C#, such as `when=`, and names in `.cs`, `.sql` and `.function` files
 - **Answering a question.** The result is a file or a list. A question that comes only from the third part is not shown while there
   are others, so answering the first ones can bring new ones.
@@ -144,7 +150,8 @@ In this folder, `dotnet run --configuration Release --project tests --` and then
   went and one that came. The merge asks. The same goes for a `case` with another condition.
 - **More than two versions,** Git's merge with several common ancestors, and running it as a merge driver.
 - **Blank lines and indentation** are never asked about. If both sides changed the same blank lines, the longer piece stays.
-- **A loose comment, which belongs to no step, changed by both.** Both texts are then in the file.
+- **A loose comment, which belongs to no step, changed by both.** Both texts are then in the file. The same goes for a step that `/-`
+  switches off, if it stays off.
 - **A file with two statements on one line, or a block that `/-` switches off inside a statement.** It is refused with its line.
 - **A person at work.** Nobody has judged yet if the questions are clear.
 

@@ -54,8 +54,10 @@ public sealed class Element
     public Part? Close { get; set; }
 
     public bool IsWire => Kind == ElementKind.Statement && Parent!.Kind is ElementKind.Item or ElementKind.Lane && Word is "after" or "in" && Parent is { Kind: not ElementKind.Statement };
-    /// <summary>What it adds to the indentation of what holds it, or null if the two have nothing in common.</summary>
-    public string? Deeper => Indentation.StartsWith(Parent!.Indentation, StringComparison.Ordinal) ? Indentation[Parent.Indentation.Length..] : null;
+    /// <summary>Begins the Deeper of a line that starts left of what holds it, or with other characters. No indentation has it.</summary>
+    public const char Beside = '\0';
+    /// <summary>What it adds to the indentation of what holds it, or all of its own if the two have nothing in common.</summary>
+    public string Deeper => Indentation.StartsWith(Parent!.Indentation, StringComparison.Ordinal) ? Indentation[Parent.Indentation.Length..] : Beside + Indentation;
 
     /// <summary>Everything that it says, with its settings and lanes, but without the steps inside.</summary>
     public string Signature => string.Join('\n', Attributes.OrderBy(one => one.Key, StringComparer.Ordinal).Select(one => $"{one.Key}={one.Value.Content}").Append(Kind == ElementKind.Statement ? Head!.Content : "").Append(Note?.Content).Append(Behind?.Content).Append(Close?.Content)

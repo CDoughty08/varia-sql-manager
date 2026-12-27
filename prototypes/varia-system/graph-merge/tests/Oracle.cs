@@ -24,7 +24,7 @@ sealed class Page
         public bool IsLane => Word is "catch" or "finally";
         public bool IsItem => Id != null;
         public bool Holds => IsLane || IsItem && Word is not ("step" or "stage");
-        public string? Name => Word is "if" or "catch" or "finally" ? null : Words[1];
+        public string? Name => Word is "if" or "while" or "catch" or "finally" ? null : Words[1];
         /// <summary>The id, and for a lane that of its container with the word of the lane.</summary>
         public string Label => Id ?? Parent!.Label + "/" + Word;
         public Block Owner => IsItem || IsLane ? this : Parent!.Owner;
@@ -84,7 +84,8 @@ sealed class Page
         if (block != Root) Tagged[tag] = block;
         var uses = new List<Use>();
         if (block.Word == "undoes") foreach (var path in block.Words[1..^1]) Add(path, "naming");
-        else if (block.Word == "if") Code(block.Words[1].Trim('"'));
+        else if (block.Word == "into") Add(block.Words[1], "into");
+        else if (block.Word is "if" or "while") Code(block.Words[1].Trim('"'));
         else if (block.Word == "for-each") Code(block.Property("in")!);
         else if (block.Word == "map") Add(block.Property("from")!, "map");
         else if (block.Property("from") is { } from) Add(from, "from");
@@ -142,6 +143,39 @@ sealed class Page
         return reached.Contains(to.Label);
     }
 
+    /// <summary>All values that a line reads, also the rows of a wire.</summary>
+    public IEnumerable<Use> Reads => Values.Values.SelectMany(uses => uses).Where(use => use.Kind != "into").Concat(Wires.Where(wire => wire.How == "rows").Select(wire => new Use(wire.To + " rows", wire.Block, wire.Block.Property("from")!, "rows", wire.From)));
+
+    /// <summary>
+    /// Where a value comes from. For a step, the loops that it leaves on its way to the reader. For a variable, every step whose value
+    /// the reader can find in it, with how sure that is.
+    /// </summary>
+    public string ComesFrom(Use use)
+    {
+        if (use.Means.Split(' ') is not [var place, var kind, ..] words || kind == "item") return "";
+        var reader = use.Block.Owner;
+        static bool Repeats(Block block) => block.Word is "for-each" or "while";
+        static IEnumerable<Block> Up(Block block) { for (var at = block; at != null; at = at.Parent) yield return at; }
+        if (kind == "step") return string.Join(' ', Up(Items[place]).Where(at => Repeats(at) && !at.Contains(reader)).Select(at => at.Label));
+
+        var variable = $"{place} var {words[2]} ";
+        var writers = Values.Values.SelectMany(uses => uses).Where(one => one.Kind == "into" && one.Means == variable).Select(one => one.Block.Owner).Distinct().ToList();
+        // Loops around both in which the variable lives on. There, the reader also finds what a later step left in the turn before.
+        List<Block> Shared(Block writer) => Up(writer).Where(at => at != writer && at != reader && Repeats(at) && at.Contains(reader) && at.Label != place && Up(at).Any(outer => outer.Label == place)).ToList();
+        List<Block> Only(Block writer) => Up(writer.Parent!).Where(at => !at.Contains(reader) && at.Word is not ("sequence" or "dataflow")).ToList();
+        // 2 and 1 as in Waits, 0 for beside it, -1 for later than it.
+        int When(Block writer)
+        {
+            if (writer.Contains(reader)) return -1;
+            if (reader.Contains(writer)) return reader.Word == "while" ? 0 : -1;
+            return Waits(use.Block, writer.Id!) is > 0 and var wait ? wait : Waits(writer, reader.Id!) > 0 ? -1 : 0;
+        }
+        bool IsEarlier(Block one, Block other) => one != other && !one.Contains(other) && Waits(other, one.Id!) > 0;
+        bool IsHidden(Block writer) => writers.Exists(other => other != writer && When(other) == 2 && Only(other).Count == 0 && (When(writer) < 0 ? Shared(writer).TrueForAll(loop => loop.Contains(other)) : IsEarlier(writer, other)));
+        var found = writers.Where(writer => (When(writer) >= 0 || Shared(writer).Count > 0) && !IsHidden(writer)).OrderBy(writer => writer.Id, StringComparer.Ordinal).ToList();
+        return string.Join("; ", found.Select(writer => $"{writer.Id} {When(writer)} in {string.Join(' ', Only(writer).Select(at => at.Label))} turns {(When(writer) > 0 ? "" : string.Join(' ', Shared(writer).Select(at => at.Label)))} before {string.Join(' ', found.Where(other => IsEarlier(writer, other)).Select(other => other.Id))}"));
+    }
+
     /// <summary>Two names in one container that are the same in C#.</summary>
     public HashSet<string> Twins => Root.All.Where(block => block.Holds).SelectMany(scope => scope.Inside.Where(one => one.IsItem && one.Name != null || one.Word == "var").Select(one => one.Words[1]).Distinct().GroupBy(InCode).Where(group => group.Count() > 1).Select(group => scope.Label + " " + string.Join(' ', group.Order(StringComparer.Ordinal)))).ToHashSet();
 
@@ -182,7 +216,9 @@ static class Oracle
             if (now.IsItem || now.IsLane)
             {
                 if (!Follows(was?.Parent?.Label, mine?.Parent?.Label, other?.Parent?.Label, now.Parent?.Label) && !StandsBetween(now)) faults.Add($"{tag} stands in {now.Parent?.Label}");
-                if (!Follows(was?.Name, mine?.Name, other?.Name, now.Name)) faults.Add($"{tag} is called {now.Name}");
+                static string? Called(Page.Block? block) => block == null ? null : block.Name ?? "without a name";
+                if (!Follows(Called(was), Called(mine), Called(other), Called(now))) faults.Add($"{tag} is called {now.Name}");
+                if (!Follows(was?.Word, mine?.Word, other?.Word, now.Word)) faults.Add($"{tag} is a {now.Word}");
                 if (!Follows(was?.Property("tool"), mine?.Property("tool"), other?.Property("tool"), now.Property("tool"))) faults.Add($"{tag} runs {now.Property("tool")}");
                 // Behind the brace stands what the one wrote who changed it, or the name that it has now.
                 var label = now.Word is "step" or "stage" or "catch" or "finally" ? "" : "// " + (now.Name ?? now.Word);
@@ -281,6 +317,15 @@ static class Oracle
             var id = use.Means.Split(' ')[0];
             int? Waits(Page page) => page.Values.GetValueOrDefault(use.Tag)?.Find(one => one.Means == use.Means) is { } one ? page.Waits(one.Block, id) : null;
             if (Waits(merged) is { } now && !(Waits(yours) <= now) && !(Waits(theirs) <= now) && id != merged.Root.Id) faults.Add($"{use.Tag} no longer waits for {id}");
+        }
+
+        // The name is right, but the value can come from another place now. Whoever wrote the line saw where it came from.
+        ILookup<string, string>[] from = [.. new[] { origin, yours, theirs }.Select(page => page.Reads.ToLookup(use => $"{use.Tag} {use.Means}", page.ComesFrom))];
+        foreach (var use in merged.Reads)
+        {
+            string key = $"{use.Tag} {use.Means}", now = merged.ComesFrom(use);
+            List<string> seen = [.. from.Skip(1).Select(side => side[key].FirstOrDefault()).OfType<string>()];
+            if (seen.Count > 0 && (from[0].Contains(key) ? !seen.Contains(now) : seen.Exists(one => one != now))) faults.Add($"{key} comes from {now} and not from {string.Join(" or ", seen)}");
         }
 
         // What each two steps wait for, also over other steps. Each side can have taken away another one of two ways.

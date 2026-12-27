@@ -16,18 +16,20 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     {
         try { merged = new Version(text); }
         catch (Exception error) when (error is KdlException or GraphEditException) { return [new("merged", "The two versions do not fit together", "do not have this", "do not have this", $"The merged file could not be read: {error.Message}")]; }
-        Version.AssignKeys([merged], origin, rules);
+        Version.AssignKeys([merged], origin, rules, decided.Keys);
         foreach (var one in decided.Values.Where(one => one.Exists)) CompareOne(one);
         foreach (var (key, element) in merged.ByKey) if (!decided.TryGetValue(key, out var one) || !one.Exists) New(element);
         CompareProblems();
         CompareSpelling();
+        CompareSwitchedOff();
         CompareOrder();
         CompareComments();
         // A wire that is lost or changed is asked above. Only without that is a lost wait something of its own.
-        WaitTable now = new(merged);
+        WaitTable now = new(merged), was = new(origin);
         WaitTable[] sides = [new(yours), new(theirs)];
         CompareReading(now, sides);
-        if (questions.Count == 0) CompareWaiting(now, new(origin), sides);
+        CompareSources(now, was, sides);
+        if (questions.Count == 0) CompareWaiting(now, was, sides);
         return questions;
     }
 
@@ -113,6 +115,21 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 .GroupBy(GraphFile.CodeName).Where(group => group.Count() > 1).Select(group => string.Join(" and ", group.Order(StringComparer.Ordinal))).Select(names => ($"{scope.Key} {names}", names, Merger.Name(scope))));
     }
 
+    /// <summary>
+    /// A step that /- switches off is only text. If one side switches it on and the other side changes something in it, the file would
+    /// have it twice, once on and once off with that change.
+    /// </summary>
+    void CompareSwitchedOff()
+    {
+        HashSet<string> mine = OnAndOff(yours), other = OnAndOff(theirs);
+        foreach (var id in OnAndOff(merged).Except(mine).Except(other)) questions.Add(new("switched off #" + id, $"{Upper(merged.Graph.Item(id).Word)} {merged.Graph.Item(id).Label}, which /- switched off", Has(yours, id), Has(theirs, id), "The merged file would have it twice, switched on and switched off"));
+
+        static HashSet<string> OnAndOff(Version version) => version.Graph.Items.Select(item => item.Id).OfType<string>().Intersect(Off(version)).ToHashSet();
+        static IEnumerable<string> Off(Version version) => version.Root.All.Select(element => element.Node).OfType<KdlNode>().Where(node => node.Disabled).SelectMany(Ids);
+        static IEnumerable<string> Ids(KdlNode node) => node.Children.SelectMany(Ids).Concat(node.Property("id") is { } id ? [id.Value.Text] : []);
+        static string Has(Version version, string id) => Off(version).Contains(id) ? "have it switched off" : version.Graph.Items.Any(item => item.Id == id) ? "have it switched on" : "do not have it";
+    }
+
     /// <summary>The order of steps means nothing, but that of cases does, and that of columns may. New ones of both sides have no order between them.</summary>
     void CompareOrder()
     {
@@ -148,6 +165,25 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         }
 
         static string Say(Waiting? waits) => waits switch { null => "do not have this there", Waiting.ForSuccess => "let it wait for the success of that step", Waiting.ForItsEnd => "let it wait for the end of that step", _ => "do not let it wait" };
+    }
+
+    /// <summary>
+    /// The same name can stand for the same step or variable and still give another value: a loop is around the step now, or another
+    /// step fills the variable. Whoever wrote the value saw where it came from.
+    /// </summary>
+    void CompareSources(WaitTable now, WaitTable was, WaitTable[] sides)
+    {
+        var before = new SourceTable(origin, was).All;
+        Dictionary<string, (Source Source, GraphReading Reading)>[] known = [new SourceTable(yours, sides[0]).All, new SourceTable(theirs, sides[1]).All];
+        foreach (var (key, (source, reading)) in new SourceTable(merged, now).All)
+        {
+            var all = known.Select(side => side.TryGetValue(key, out var one) ? one.Source : null).ToArray();
+            // If the value is new, everyone who wrote it must get what he saw. Else it is enough that one side made it so.
+            if (all.All(one => one == null) || (before.ContainsKey(key) ? all.Any(one => one?.Key == source.Key) : all.All(one => one == null || one.Key == source.Key))) continue;
+            questions.Add(new("source " + key, $"What {NameOf(reading)} in {reading.Statement.Name} of {reading.Owner.Label} gives", Say(all[0]), Say(all[1]), $"In the merged file, it would give {source.Text}"));
+        }
+
+        static string Say(Source? source) => source == null ? "do not have this there" : $"let it give {source.Text}";
     }
 
     static IEnumerable<(string Key, Waiting Waits, GraphReading Reading)> Reads(Version version, WaitTable table)

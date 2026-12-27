@@ -113,6 +113,8 @@ static class RandomTests
 
     // --- Making the three files ---
 
+    static IEnumerable<string> PathFrom(this GraphItem item) => item.Parent is { IsRoot: false, Name: not null } parent ? parent.PathFrom().Append(item.Name!) : [item.Name!];
+
     static readonly string[] Names = ["a", "b", "c", "d", "e-f", "eF"], Variables = ["low", "e-f"];
 
     static (string Origin, string Yours, string Theirs, string What) Make(int seed, string? sample = null)
@@ -139,7 +141,7 @@ static class RandomTests
         return (origin, Side("y"), Side("t"), string.Join(", ", what));
     }
 
-    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop", "closing", "brace"];
+    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop", "closing", "brace", "write", "condition of a container", "indentation"];
 
     static (string Text, string What) Edit(string text, Random random, string mark, Maker maker)
     {
@@ -154,9 +156,12 @@ static class RandomTests
         T? Any<T>(IEnumerable<T> all) => all.OrderBy(_ => random.Next()).FirstOrDefault();
         string Name() => Names[random.Next(Names.Length)];
         int Line(Func<string, bool> which) => Any(Enumerable.Range(0, lines.Count).Where(i => which(lines[i].Trim()))) is var i && i > 0 && which(lines[i].Trim()) ? i : -1;
-        bool IsSetting(string line) => line.Contains(" v", StringComparison.Ordinal) && !line.Contains("id=", StringComparison.Ordinal) && !line.StartsWith("//", StringComparison.Ordinal);
+        bool IsSetting(string line) => (line.Contains(" v", StringComparison.Ordinal) || line.Contains(" tag=v", StringComparison.Ordinal)) && !line.Contains("id=", StringComparison.Ordinal) && !line.StartsWith("//", StringComparison.Ordinal);
         string ByHand(int at, Func<string, string> change) { if (at < 0) return text; lines[at] = change(lines[at]); return string.Join('\n', lines); }
         var known = Names.Concat(Variables).Distinct().ToList();
+        string Space(string line) => line[..(line.Length - line.TrimStart().Length)];
+        // A path is mostly made of any names. This is one that leads to a step, often from outside its container.
+        string Path() => random.Next(3) == 0 && Any(items.Where(item => item.Name != null)) is { } to ? string.Join('.', to.PathFrom().Append("x")) : maker.Path(known);
         try
         {
             switch (kind)
@@ -170,7 +175,7 @@ static class RandomTests
                 case "add":
                 {
                     var added = editor.Add(new GraphSpot(box.Id!), new NewItem(box.Word == "dataflow" ? random.Next(3) == 0 ? "stage" : "step" : "step", random.Next(3) == 0 ? mark : Name(), [], [])).NewId!;
-                    editor.SetSetting(new GraphAddress(added, "bind", maker.Tag()), NewValue.From(maker.Path(known)));
+                    editor.SetSetting(new GraphAddress(added, "bind", maker.Tag()), NewValue.From(Path()));
                     if (box.Word != "dataflow" && Any(box.Items.Where(item => !item.IsLane && item.Name != null)) is { } from) editor.Connect(from.Id!, added);
                     break;
                 }
@@ -188,10 +193,10 @@ static class RandomTests
                 case "connect rows": if (one.Parent.Word == "dataflow" && Any(one.Parent.Items.Where(item => item != one)) is { } row) editor.ConnectRows(row.Id!, "rows", id); break;
                 case "disconnect": if (Any(editor.Graph.Uses.Where(use => use.IsWire && use.Target?.Item != null)) is { } cut) editor.Disconnect(cut.Target!.Item!.Id!, cut.Owner.Id!); break;
                 case "note": editor.SetNote(new GraphAddress(id), random.Next(4) == 0 ? null : $"note {mark}{maker.Next()}"); break;
-                case "set": return (ByHand(Line(line => line.StartsWith("bind", StringComparison.Ordinal) || line.StartsWith("map", StringComparison.Ordinal)), line => random.Next(4) == 0 ? line[..line.IndexOf('=')].Replace(" from", " value").Replace("map", "bind") + $"=\"{maker.Code(known)}\"" : line[..line.IndexOf('=')].Replace(" value", " from") + $"={maker.Path(known)}"), kind);
+                case "set": return (ByHand(Line(line => line.StartsWith("bind", StringComparison.Ordinal) || line.StartsWith("map", StringComparison.Ordinal)), line => random.Next(4) == 0 ? line[..line.IndexOf('=')].Replace(" from", " value").Replace("map", "bind") + $"=\"{maker.Code(known)}\"" : line[..line.IndexOf('=')].Replace(" value", " from") + $"={Path()}"), kind);
                 case "remove": { var at = Line(IsSetting); if (at > 0) lines.RemoveAt(at); return (string.Join('\n', lines), kind); }
                 case "condition": return (ByHand(Line(line => line.StartsWith("after ", StringComparison.Ordinal)), line => line[..line.IndexOf('=')] + (random.Next(2) == 0 ? "=any" : "=failure")), kind);
-                case "rename by hand": return (ByHand(Line(line => line.Contains(" id=", StringComparison.Ordinal) && !line.StartsWith("if ", StringComparison.Ordinal) && !line.StartsWith("graph ", StringComparison.Ordinal)), line => { var words = line.TrimStart().Split(' '); words[1] = Name(); return line[..(line.Length - line.TrimStart().Length)] + string.Join(' ', words); }), kind);
+                case "rename by hand": return (ByHand(Line(line => line.Contains(" id=", StringComparison.Ordinal) && !line.StartsWith("if ", StringComparison.Ordinal) && !line.StartsWith("while ", StringComparison.Ordinal) && !line.StartsWith("graph ", StringComparison.Ordinal)), line => { var words = line.TrimStart().Split(' '); words[1] = Name(); return line[..(line.Length - line.TrimStart().Length)] + string.Join(' ', words); }), kind);
                 case "swap": { var at = Line(IsSetting); if (at > 0 && IsSetting(lines[at + 1].Trim()) && !lines[at].Contains('{') && !lines[at + 1].Contains('{')) (lines[at], lines[at + 1]) = (lines[at + 1], lines[at]); return (string.Join('\n', lines), kind); }
                 case "comment": return (ByHand(Line(line => IsSetting(line) || line.StartsWith("step ", StringComparison.Ordinal) || line.StartsWith("after ", StringComparison.Ordinal)), line => (line.IndexOf(" //", StringComparison.Ordinal) is var at && at > 0 ? line[..at] : line) + $" // {mark}{maker.Next()}"), kind);
                 case "tool": return (ByHand(Line(line => line.Contains(" tool=", StringComparison.Ordinal)), line => line.Replace("tool=t", "tool=" + mark)), kind);
@@ -208,6 +213,24 @@ static class RandomTests
                 // Only the closing line: another comment there, or another indentation.
                 case "closing": return (ByHand(Line(line => line.StartsWith("} // ", StringComparison.Ordinal)), line => line[..(line.IndexOf('}') + 1)] + (random.Next(3) == 0 ? "" : $" // {(random.Next(2) == 0 ? "end" : Name())}")), kind);
                 case "brace": return (ByHand(Line(line => line.StartsWith('}')), line => random.Next(2) == 0 ? line.TrimStart() : "    " + line), kind);
+                // Another indentation of one line.
+                case "indentation": return (ByHand(Line(line => IsSetting(line) || line.StartsWith("after ", StringComparison.Ordinal) || line.StartsWith("step ", StringComparison.Ordinal)), line => random.Next(2) == 0 ? line.TrimStart() : "    " + line), kind);
+                case "write":
+                {
+                    var at = Line(line => line.StartsWith("step ", StringComparison.Ordinal) && line.EndsWith('{'));
+                    if (at < 0 || lines.Skip(at + 1).TakeWhile(line => !line.TrimStart().StartsWith('}')).Any(line => line.TrimStart().StartsWith("into ", StringComparison.Ordinal))) return (text, kind);
+                    return (ByHand(at, line => $"{line}\n{Space(line)}  into {Variables[random.Next(Variables.Length)]} tag={maker.Tag()}"), kind);
+                }
+                // A sequence becomes a container without a name.
+                case "condition of a container":
+                {
+                    var at = Line(line => line.StartsWith("sequence ", StringComparison.Ordinal));
+                    if (at < 0) return (text, kind);
+                    var word = random.Next(2) == 0 ? "if" : "while";
+                    var end = lines.FindIndex(at, line => line.StartsWith(Space(lines[at]) + "}", StringComparison.Ordinal));
+                    if (end > 0 && random.Next(3) > 0) lines[end] = $"{Space(lines[at])}}} // {word}";
+                    return (ByHand(at, line => $"{Space(line)}{word} \"{maker.Code(known)}\"{line[line.IndexOf(" id=", StringComparison.Ordinal)..]}"), kind);
+                }
                 case "loose": return (ByHand(Line(line => line.StartsWith("step ", StringComparison.Ordinal)), line => $"{line[..(line.Length - line.TrimStart().Length)]}// loose {mark}{maker.Next()}\n\n{line}"), kind);
             }
         }
@@ -258,11 +281,12 @@ static class RandomTests
         string Setting(string space, IReadOnlyList<string> known)
         {
             var tag = Tag();
-            return Note(space) + random.Next(7) switch
+            return Note(space) + random.Next(8) switch
             {
                 0 => $"{space}undoes {Path(known)} {Path(known)} tag={tag}\n",
                 1 => $"{space}map {tag} from={Path(known)}\n",
                 2 or 3 => $"{space}bind {tag} value=\"{Code(known)}\"\n",
+                7 => $"{space}into {Variables[random.Next(Variables.Length)]} tag={tag}\n",
                 4 => $"{space}attach {tag} {{\n{space}  column {Tag()} from={Path(known)}\n{space}  column {Tag()} from={Path(known)}\n{space}}}\n",
                 _ => $"{space}bind {tag} from={Path(known)}\n"
             };
