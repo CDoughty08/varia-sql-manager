@@ -73,8 +73,9 @@ the places below. Wrapping `last` in `versions` lists the same three as its rena
   tills, `path` of `read-till`, `bind shop` of `note-shop`
 - variable `shops`: `in` of the loop over shops. The design says that loop lists are always C#
 
-The name of a loop stands for its current item, so it means nothing outside the loop. If a step leaves its loop, or is pasted
-outside it, the values that name the item are listed as broken although the name still finds the loop. C# that names it is
+The name of a loop stands for its current item, so it means nothing outside the loop. Inside it, `from=order.lines` is the field
+`lines` of the item, also if the loop has a step `lines`. That step is just `lines` there. From outside, `order.lines` is the step. If a step leaves its loop, or is pasted
+outside it, the values that name the item are listed as broken and stay as they are, although the name may still find the loop, or a step in it. C# that names it is
 listed too, except in a pasted step, as below.
 
 Uses in `.cs`, `.sql`, `.function` and other files are not looked for. C# in a pasted step is listed if it names a copied
@@ -86,10 +87,12 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 152 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 161 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
+- 5,000 single edits on small random graphs with variables in containers and with loops, where a field of the item is often also
+  the name of a step. Each value meant the same afterwards, or was in the result. By hand, 30,000 also passed
 - 20,000 damaged texts were read whole or refused with a place, and 20,000 random values came back the same
 - Of 20,000 random texts over several lines with escapes, 14,473 were valid. Each kept its value through a move, a wrap and an
   unwrap, and took a new value exactly
@@ -121,7 +124,13 @@ made a wrong wire. The fix also found that a delete could leave an input without
 rows. All are corrected. 14 of the 16 new cases fail with the code from before, and the other two pin what already worked. Eight
 faults put in by hand in these places were all caught. The sample has none of these shapes, so only the single edits cover them.
 
-Times, only to show the size. They are from before the last three corrections, and other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
+A sixth review found that a step could get another variable with the same name through a move without a word, and that a field of a
+loop's item was taken for a step of the loop with that name. The small random graphs were added for this. They work out what a value
+means without the reader of the graph, and found one more: a step that left two loops at once could get a step in place of a field of
+the item. All are corrected. Of the nine new cases, six fail with the code from before, and so do the small graphs. Eight faults put
+in by hand in these places were all caught, one of them only after the ninth case was added for it.
+
+Times, only to show the size. They are from before the last four corrections, and other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 
 | | 60 steps, 13 KB | 531 steps, 115 KB |
 | --- | --- | --- |
@@ -160,7 +169,8 @@ times, or `read <files>` to read any KDL files.
   without an id if it holds steps.
 - **A step inside a step.** Rune has no such thing. The inner one is read as a setting of the outer one, and no edit finds it.
 - **A name that the project declares.** If a step gets the name of a project parameter that the graph uses, `from=` then means
-  the step. Only a check that knows the project can see that.
+  the step. The same goes for a value that moves to where a step or variable has that name: it named nothing in this file before, so it
+  is not in the result. Only a check that knows the project can see that.
 - **A file that changes on disk while it is open,** and bytes that are not UTF-8, which are refused.
 - Merging (S0-06), the canvas, and names inside C#.
 

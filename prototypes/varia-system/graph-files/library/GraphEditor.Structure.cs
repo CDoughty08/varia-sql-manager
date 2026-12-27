@@ -3,8 +3,11 @@ namespace Varia.Proofs.GraphFiles;
 /// <summary>Copied steps: their lines as they stood, and the ids of the steps on the outside that their values name.</summary>
 public sealed record GraphClip(string Text, string Indentation, IReadOnlyList<GraphClip.Outside> Names)
 {
-    /// <summary>This value, in a statement of this step, meant the step with this id, or a parameter or variable if there is no id.</summary>
-    public sealed record Outside(string Owner, string Statement, string Value, string? Id, string Name, string Scope)
+    /// <summary>
+    /// This value, in a statement of this step, meant the step with this id, or a parameter or variable if there is no id. IsItem
+    /// says that it meant the current item of the loop with this id.
+    /// </summary>
+    public sealed record Outside(string Owner, string Statement, string Value, string? Id, string Name, string Scope, bool IsItem)
     {
         /// <summary>Whether a value means the same thing now. A parameter has no id, so it is the one with this name in the same place.</summary>
         public bool Is(GraphName? found) => found != null && found.Item?.Id == Id && (Id != null || found.Name == Name && found.Scope.Key == Scope);
@@ -213,7 +216,10 @@ public sealed partial class GraphEditor
                 continue;
             }
             var inside = use.Scope != use.Owner.Parent;
-            if (Path(use.Target!, inside ? use.Scope : parent(use.Owner)!, parent) is not { } path)
+            var home = inside ? use.Scope : parent(use.Owner)!;
+            // The current item has no name outside its loop. A path to the loop would be another thing, so the value stays and is listed.
+            if (use.IsItem && !Holds(use.Target!.Item!, home)) continue;
+            if (Path(use.Target!, home, parent) is not { } path)
             {
                 // A value that lost its name is shown to the person. A wire that did would change what runs, so it is refused.
                 if (use.IsRowWire) throw new GraphEditException($"{use.Owner.Label} takes rows from {use.Target!.Name}, which has no name from there. Disconnect them first");
@@ -223,6 +229,8 @@ public sealed partial class GraphEditor
             if (string.Join('.', path) != old) splices.Add(ReplacePart(use.Entry, 0, old.Length, string.Join('.', path)));
         }
         return (splices, newWires);
+
+        bool Holds(GraphItem outer, GraphItem inner) { for (GraphItem? item = inner; item != null; item = parent(item)) if (item == outer) return true; return false; }
 
         // The two neighbours that a wire joins in the new shape: each end, or the container that holds it.
         (GraphItem? From, GraphItem? To) Ends(GraphUse use)
@@ -397,7 +405,7 @@ public sealed partial class GraphEditor
         var indentation = lines.Indentation(items[0].Node);
         var copy = string.Concat(items.Select(item => lines.Moved(lines.WithCommentsAbove(item.Node), lines.Of(item.Node).End, lines.Indentation(item.Node), indentation)));
         var names = graph.Uses.Where(use => use.Target != null && items.Any(item => item.Contains(use.Owner)) && !items.Any(item => use.Target.Item != null ? item.Contains(use.Target.Item) : item.Contains(use.Target.Scope)))
-            .Select(use => new GraphClip.Outside(OwnerId(use), use.Statement.Name, use.Entry.Value.Text, use.Target!.Item?.Id, use.Target.Name, use.Target.Scope.Key)).Distinct().ToList();
+            .Select(use => new GraphClip.Outside(OwnerId(use), use.Statement.Name, use.Entry.Value.Text, use.Target!.Item?.Id, use.Target.Name, use.Target.Scope.Key, use.IsItem)).Distinct().ToList();
         return new GraphClip(copy, indentation, names);
     }
 
@@ -433,7 +441,8 @@ public sealed partial class GraphEditor
         {
             if (meaning is not { } meant) continue;
             var target = meant.Id != null ? graph.Items.FirstOrDefault(item => item.Id == meant.Id) is { Name: { } name } found ? new GraphName(name, found.Parent!, found, found.Node) : null : null;
-            if (target == null || Path(target, home, item => item.Parent) is not { } path) continue;
+            // As in a move, the item of a loop has no name outside it.
+            if (target == null || meant.IsItem && !target.Item!.Contains(home) || Path(target, home, item => item.Parent) is not { } path) continue;
             // The path before was as long as the part up to the name that was meant.
             var parts = use.Entry.Value.Text.Split('.').ToList();
             var length = parts.IndexOf(meant.Name) + 1;

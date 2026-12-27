@@ -47,6 +47,8 @@ public sealed record GraphUse(GraphItem Owner, KdlNode Statement, KdlEntry Entry
 {
     public bool IsOrderWire => Statement.Name == "after" && Owner.Settings.Contains(Statement);
     public bool IsRowWire => Statement.Name == "in" && Entry.Key == "from" && Owner.Settings.Contains(Statement);
+    /// <summary>A value inside a loop that means the loop's current item, or a field of it.</summary>
+    public bool IsItem => Entry.Key == "from" && !IsRowWire && Target?.Item is { IsLoop: true } loop && loop.Contains(Scope);
     public GraphName? Target => Path.Count == 0 ? null : Path[^1];
 }
 
@@ -146,18 +148,21 @@ public sealed partial class GraphFile
         // rows orders is a name that only its own statement knows, such as format, and other rows beside it. A wire never means it.
         var near = setting == owner.Node ? [] : setting.Name == "rows" ? owner.Settings : [setting];
         if (near.SelectMany(EntriesIn).Any(other => other.Node.Name == "rows" && other.Entry is { Key: null, Disabled: false } && other.Entry.Value.Text == first && other.Node != statement)) return new GraphUse(owner, statement, entry, scope, []);
-        return new GraphUse(owner, statement, entry, scope, Resolve(entry.Value.Text, scope));
+        return new GraphUse(owner, statement, entry, scope, Resolve(entry.Value.Text, scope, isValue: entry.Key == "from" && !wire));
     }
 
-    /// <summary>Finds the first name from the inside out. A name behind it, as in extract.keep, is looked up in that container.</summary>
-    public IReadOnlyList<GraphName> Resolve(string path, GraphItem from)
+    /// <summary>
+    /// Finds the first name from the inside out. A name behind it, as in extract.keep, is looked up in that container. But inside a
+    /// loop, a value that names the loop means its current item, so order.lines is a field there and never the step lines.
+    /// </summary>
+    IReadOnlyList<GraphName> Resolve(string path, GraphItem from, bool isValue)
     {
         var parts = path.Split('.');
         for (var scope = from; scope != null; scope = scope.Parent)
         {
             if (!scope.HoldsItems || !names[scope].TryGetValue(parts[0], out var found)) continue;
             var chain = new List<GraphName> { found };
-            for (var i = 1; i < parts.Length && chain[^1].Item is { HoldsItems: true } container; i++)
+            for (var i = 1; i < parts.Length && chain[^1].Item is { HoldsItems: true } container && !(isValue && container.IsLoop && container.Contains(from)); i++)
             {
                 if (Inside(container, parts[i]) is not { } inner) break;
                 chain.Add(inner);

@@ -152,8 +152,9 @@ public sealed partial class GraphEditor
     /// <summary>Names that meant something before and now mean nothing, or something else: a.b still finds a when b is gone.</summary>
     List<GraphPlace> Broken(GraphFile old)
     {
-        static string Key(GraphUse use) => $"{use.Owner.Id ?? use.Owner.Parent?.Id}|{use.Statement.Name}|{use.Statement.Arguments.FirstOrDefault()?.Value.Text}|{use.Entry.Value.Text}";
-        static string? Meant(GraphUse use) => use.Target is not { } target ? null : target.Item?.Id ?? "a declaration";
+        static string Key(GraphUse use) => $"{use.Owner.Key}|{use.Statement.Name}|{use.Statement.Arguments.FirstOrDefault()?.Value.Text}|{use.Entry.Value.Text}";
+        // Containers side by side may have variables with the same name, so the name alone does not say which one it is.
+        static string? Meant(GraphUse use) => use.Target is not { } target ? null : target.Item?.Id ?? $"{target.Name} of {target.Scope.Key}";
         // The name of a loop also finds it from outside, but only inside is there a current item.
         static string? NoItem(GraphUse use) => use.Entry.Key == "from" && use.Target?.Item is { IsLoop: true } loop && !loop.Contains(use.Owner) ? $"{use.Owner.Id ?? use.Owner.Parent?.Id}|{use.Statement.Name}|{use.Statement.Arguments.FirstOrDefault()?.Value.Text}|{loop.Id}" : null;
         var before = old.Uses.ToLookup(Key, Meant);

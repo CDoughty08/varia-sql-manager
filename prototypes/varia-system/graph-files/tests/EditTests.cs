@@ -578,6 +578,55 @@ static class EditTests
             Check.Throws<GraphEditException>(() => editor.Add(new GraphSpot("g1"), new NewItem("step", null, [("", NewValue.Text("a.b"))], [])), "The step");
             Check.Throws<GraphEditException>(() => editor.SetSetting(A("g1", "var", "a.b"), NewValue.Number("1")), "The variable");
         });
+        cases.Run("a value that finds another variable with the same name is in the result", () =>
+        {
+            var text = start + "  sequence p id=q1 {\n    var low value=1\n    var total value=0\n    step w id=s1 {\n      bind y from=low\n      bind z value=\"low + 1\"\n      into total\n    }\n    step k id=s2\n    catch {\n      step c id=s3 {\n        bind y from=low\n      }\n    }\n  } // p\n  sequence r id=q2 {\n    var low value=2\n    var total value=0\n    step v id=s8\n    finally {\n      step f id=s9\n    }\n  } // r\n}\n";
+            void Lists(string what, Func<GraphEditor, GraphEditResult> edit, string[] broken, string[] code)
+            {
+                var editor = new GraphEditor(KdlText.Encode(text), Ids());
+                var result = edit(editor);
+                Check.That(result.Broken.Select(place => $"{place.What} {place.Text}").SequenceEqual(broken) && result.InCode.Select(place => place.Text).SequenceEqual(code), $"{what} lists: {string.Join(", ", result.Broken)} | {string.Join(", ", result.InCode)}\n{editor.Text}");
+                foreach (var place in result.Broken) Check.That(editor.Text.Split('\n')[place.Line - 1].EndsWith(place.Text, StringComparison.Ordinal), $"{what}: the line is not the one of {place}");
+            }
+            Lists("A move", e => e.Move("s1", new GraphSpot("q2")), ["bind of w low", "into of w total"], ["low + 1"]);
+            Lists("A move into a lane", e => e.Move("s1", new GraphSpot("q2", "finally")), ["bind of w low", "into of w total"], ["low + 1"]);
+            Lists("A move out of a lane", e => e.Move("s3", new GraphSpot("q2")), ["bind of c low"], []);
+            Lists("A move out", e => e.Move("s1", new GraphSpot("g1")), ["bind of w low", "into of w total"], ["low + 1"]);
+            Lists("A move inside", e => e.Move("s1", new GraphSpot("q1", "catch")), [], []);
+            Lists("A wrap", e => e.Wrap(["s1"], Sequence("w1")), [], []);
+            Lists("A move of the container", e => e.Move("q1", new GraphSpot("g1")), [], []);
+            Lists("A new name for the variable", e => e.RenameDeclaration(A("q1", "var", "low"), "least"), [], ["low + 1"]);
+        });
+        const string loop = "  for-each order in=\"x\" id=l1 {\n    step read id=s1 {\n      bind a from=order.lines\n      bind b from=lines.Rows\n    }\n    step lines id=s2\n    step last id=s3 {\n      undoes order.lines\n    }\n  } // order\n  step out id=s4 {\n    bind c from=order.lines.Rows\n  }\n}\n";
+        odd("a field of a loop's item is not taken for a step of the loop in a rename", start + loop, e => Check.That(e.Rename("s2", "load").Broken.Count == 0, "Something is broken"), start + loop.Replace("step lines", "step load").Replace("from=lines", "from=load").Replace("undoes order.lines", "undoes order.load").Replace("order.lines.Rows", "order.load.Rows"));
+        odd("a field of a loop's item is not taken for a step of the loop in a wrap", start + loop, e => Check.That(e.Wrap(["s2"], Sequence("w")).Broken.Count == 0, "Something is broken"),
+            start + loop.Replace("    step lines id=s2\n", "    sequence w id=new1 {\n      step lines id=s2\n    } // w\n").Replace("from=lines", "from=w.lines").Replace("undoes order.lines", "undoes w.lines").Replace("order.lines.Rows", "order.w.lines.Rows"));
+        odd("a loop's new name goes to its item and to the way in from outside", start + loop, e => e.Rename("l1", "sale"), start + loop.Replace("order", "sale"));
+        cases.Run("a field of a loop's item that finds a step after a move or a paste is in the result", () =>
+        {
+            foreach (var paste in new[] { false, true })
+            {
+                var editor = new GraphEditor(KdlText.Encode(start + loop), Ids());
+                var result = paste ? editor.Paste(new GraphSpot("g1"), editor.Copy(["s1"])) : editor.Move("s1", new GraphSpot("g1"));
+                var name = paste ? "read2" : "read";
+                // The rows of the step can be named from there, the item cannot.
+                Check.That(result.Broken.Select(place => $"{place.What} {place.Text}").SequenceEqual([$"bind of {name} order.lines"]) && editor.Text.EndsWith("bind a from=order.lines\n    bind b from=order.lines.Rows\n  }\n}\n", StringComparison.Ordinal), $"{string.Join(", ", result.Broken)}\n{editor.Text}");
+            }
+        });
+        const string nested = "  for-each day in=\"x\" id=l1 {\n    for-each order in=\"y\" id=l2 {\n      step read id=s1 {\n        bind a from=order.lines\n      }\n      step lines id=s2\n    } // order\n  } // day\n";
+        odd("a field of an inner loop's item stays as it is when its step leaves both loops", start + nested + "}\n", e => Check.That(e.Move("s1", new GraphSpot("g1")).Broken is [{ Text: "order.lines" }], "It is not in the result"),
+            start + "  for-each day in=\"x\" id=l1 {\n    for-each order in=\"y\" id=l2 {\n      step lines id=s2\n    } // order\n  } // day\n  step read id=s1 {\n    bind a from=order.lines\n  }\n}\n");
+        odd("a field of an inner loop's item stays as it is in a copy outside both loops", start + nested + "}\n", e => Check.That(e.Paste(new GraphSpot("g1"), e.Copy(["s1"])).Broken is [{ Text: "order.lines" }], "It is not in the result"),
+            start + nested + "  step read2 id=new1 {\n    bind a from=order.lines\n  }\n}\n");
+        const string longer = "  sequence q id=q1 {\n    for-each order in=\"y\" id=l2 {\n      step read id=s1 {\n        bind a from=q.order.lines\n      }\n    } // order\n  } // q\n}\n";
+        odd("a longer path to a loop's item gets shorter when the loop is wrapped", start + longer, e => Check.That(e.Wrap(["l2"], Sequence("w")).Broken.Count == 0, "Something is broken"),
+            start + "  sequence q id=q1 {\n    sequence w id=new1 {\n      for-each order in=\"y\" id=l2 {\n        step read id=s1 {\n          bind a from=order.lines\n        }\n      } // order\n    } // w\n  } // q\n}\n");
+        cases.Run("lanes with variables of the same name are not mixed up", () =>
+        {
+            const string lane = " {\n      var low value=1\n      title from=low\n    }\n";
+            var editor = new GraphEditor(KdlText.Encode(start + "  sequence q id=q1 {\n    step a id=s1\n    catch" + lane + "    finally" + lane + "  } // q\n}\n"), Ids());
+            Check.That(editor.Rename("s1", "b").Broken.Count == 0, "A value that did not change is in the result");
+        });
         cases.Run("a delete is refused if one line names the step and another one", () =>
         {
             var editor = new GraphEditor(KdlText.Encode(start + "  step a id=s1\n  step x id=s2\n  step b id=s3 {\n    after a\n  }\n  step c id=s4 {\n    after b x\n  }\n}\n"));
