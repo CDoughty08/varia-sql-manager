@@ -16,6 +16,8 @@ import type { EditorPopoutRecord, EditorPopoutWindowActions, TabDocumentAdapter,
 
 export type EditorAreaWorkbench = PopoutWorkbench & Pick<Workbench, 'gestures'>
 
+const modifierKeys = new Set(['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'])
+
 /**
  * Coordinates the Main Window editor area and every open OS editor popout window for one workspace's `TabDocumentAdapter`
  * and `EditorGroupService`: document-to-window ownership, deterministic new-document routing, asynchronous popout mount
@@ -113,6 +115,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     const page = pane.root.ownerDocument
     const view = page.defaultView
     if (!view || windows.active() !== view || page.querySelector('[aria-modal="true"]')) return
+    const focusTarget = isElement(page.activeElement) ? page.activeElement : pane.root
+    if (this.adapter.keepsActiveDocument?.(focusTarget)) return
     const shown = pane.api.activePanel?.id
     if (shown && this.adapter.store.getSnapshot().activeId !== shown) this.activateWindow(undefined, undefined, { reveal: false })
   }
@@ -194,9 +198,11 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
         if (!windowId && this.workbench.workspace && this.workbench.workspace.active !== this.adapter.workspace) return
         const page = root.ownerDocument
         if (hasBlockingModal(page)) return
+        if (!windowId && event?.type === 'keydown' && modifierKeys.has((event as KeyboardEvent).key)) return
         const target = event?.target
         if (isElement(target)) {
           if (target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return
+          if (!windowId && this.adapter.keepsActiveDocument?.(target, event)) return
           // Switching away from this workspace in the switcher (primary click on the other tab, or unmodified
           // navigation/activation keys) leaves it rather than returning to its document; shortcuts pressed there still activate.
           if (!windowId && target.closest('.workspace-switcher')) {

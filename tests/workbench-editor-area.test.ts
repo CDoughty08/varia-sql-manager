@@ -1012,8 +1012,15 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     })
     expect(onPaneStateChanged).not.toHaveBeenCalled()
 
-    // 6. A key press in main activates main's shown document BEFORE a later capture-phase keydown listener (KeybindingService).
+    // 6. Bare modifier keys (Alt/Meta/Control/Shift) do NOT steal activation, while a real key press in main activates
+    //    main's shown document BEFORE a later capture-phase keydown listener (KeybindingService).
     await activatePopout()
+    await act(async () => {
+      for (const key of ['Alt', 'Meta', 'Control', 'Shift']) {
+        explorer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key }))
+      }
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
     let activeDuringKeybinding: string | undefined
     const laterKeyListener = () => { activeDuringKeybinding = f.store.getSnapshot().activeId }
     window.addEventListener('keydown', laterKeyListener, true)
@@ -1151,7 +1158,36 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(mainPane.api.activeGroup).toBe(group2)
     expect(activations).toEqual([{ id: 'q-3', reveal: undefined }])
 
-    // 11. With 0 open tabs in main (all popped out), input in main is a safe no-op leaving the popout active.
+    // 11. Adapter keepsActiveDocument() (SSIS Variables, Properties, Column Lineage panes) keeps the popped-out
+    //     document active on both pointer/key input and activateMainWindow() while focus is inside the follower pane.
+    const followerPane = document.createElement('section')
+    followerPane.setAttribute('data-follower-pane', '')
+    const followerInput = document.createElement('input')
+    followerPane.append(followerInput)
+    document.body.append(followerPane)
+    cleanups.push(() => followerPane.remove())
+    const adapterWithKeep = f.adapter as TabDocumentAdapter & { keepsActiveDocument?: (target: Element) => boolean }
+    adapterWithKeep.keepsActiveDocument = target => !!target.closest('[data-follower-pane]')
+    cleanups.push(() => { adapterWithKeep.keepsActiveDocument = undefined })
+    await activatePopout()
+    await act(async () => {
+      followerInput.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      followerInput.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 's', ctrlKey: true }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    followerInput.focus()
+    const mainActiveSpy = vi.spyOn(windows, 'active').mockReturnValue(window)
+    cleanups.push(() => mainActiveSpy.mockRestore())
+    await act(async () => { f.editorGroups.activateMainWindow() })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    mainActiveSpy.mockRestore()
+    await act(async () => {
+      explorer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-3')
+    followerPane.remove()
+
+    // 12. With 0 open tabs in main (all popped out), input in main is a safe no-op leaving the popout active.
     await act(async () => { f.editorGroups.moveToWindow('q-2', popId); f.editorGroups.moveToWindow('q-3', popId) })
     expect(mainPane.api.activePanel).toBeUndefined()
     expect(f.store.getSnapshot().activeId).toBe('q-3')

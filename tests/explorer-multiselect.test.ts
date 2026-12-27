@@ -1352,4 +1352,76 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       window.cancelAnimationFrame = origCancel
     }
   })
+
+  it('does not scroll Object Explorer on a passive activation (reveal: false), and follows again on explicit activation or connection change', async () => {
+    const harness = createExplorerHarness('win32', () => ({
+      nodes: Array.from({ length: 60 }, (_, i) => ({
+        kind: 'database' as const, label: `db_${String(i + 1).padStart(2, '0')}`, icon: 'database' as const, hasChildren: false,
+        ref: { type: 'object' as const, object: { kind: 'database' as const, name: `db_${String(i + 1).padStart(2, '0')}` } }
+      })),
+      elapsedMs: 1, total: 60
+    }))
+    const { workbench } = harness
+    connectSql(workbench, 'follow-sql-a')
+    connectSql(workbench, 'follow-sql-b')
+    const servers = workbench.explorer.settle().rows.nodes.filter((n): n is NonNullable<typeof n> => n?.kind === 'server')
+    const topServer = servers[0]!
+    const bottomServer = servers[1]!
+    const connA = topServer.connectionId
+    const connB = bottomServer.connectionId
+    if (!topServer.expanded) workbench.explorer.open(topServer.id, false)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(workbench.explorer.settle().rows.count).toBeGreaterThan(50)
+
+    const qA = workbench.documents.create('QueryA.sql', 'SELECT 1', 'master', connA)
+    const qB = workbench.documents.create('QueryB.sql', 'SELECT 2', 'master', connB)
+    workbench.documents.activate(qA.id)
+
+    const { root, tree } = await mountExplorerPane(harness)
+    const renderActive = async (activeQueryId: string, activeConnectionId: string) => {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: harness.renderer,
+          children: createElement(ExplorerPane, { activeQueryId, activeConnectionId })
+        }))
+      })
+    }
+    await renderActive(qA.id, connA)
+    const el = tree()
+    await act(async () => {
+      el.scrollTop = 300
+      el.dispatchEvent(new Event('scroll'))
+    })
+    expect(el.scrollTop).toBe(300)
+
+    // Passive activation (e.g. returning click on an Object Explorer row while another window's query was active)
+    // must keep scrollTop where the pointer landed instead of jumping down to follow-sql-b.
+    await act(async () => { workbench.documents.activate(qB.id, { reveal: false }) })
+    expect(workbench.documents.isPassiveActivation(qB.id, connB)).toBe(true)
+    await renderActive(qB.id, connB)
+    expect(el.scrollTop).toBe(300)
+
+    // Changing the passively activated query's connection clears passive state and follows the new server.
+    await act(async () => { workbench.documents.update(qB.id, { connectionId: connA }) })
+    expect(workbench.documents.isPassiveActivation(qB.id, connA)).toBe(false)
+    await renderActive(qB.id, connA)
+    expect(el.scrollTop).toBe(0)
+
+    // Scroll back to middle of follow-sql-a, restore qB on connB, then explicitly activate qB (no reveal: false):
+    // Object Explorer must scroll to follow-sql-b.
+    await act(async () => {
+      workbench.documents.activate(qA.id)
+      workbench.documents.update(qB.id, { connectionId: connB })
+    })
+    await renderActive(qA.id, connA)
+    await act(async () => {
+      el.scrollTop = 300
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await act(async () => { workbench.documents.activate(qB.id) })
+    expect(workbench.documents.isPassiveActivation(qB.id, connB)).toBe(false)
+    await renderActive(qB.id, connB)
+    expect(el.scrollTop).toBeGreaterThan(300)
+  })
 })

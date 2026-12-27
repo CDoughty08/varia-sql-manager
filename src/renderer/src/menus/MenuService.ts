@@ -11,7 +11,7 @@ import type { ThemeState } from '../../../shared/theme/types'
 import type { WorkspaceId } from '../../../shared/workspace'
 import type { CommandService } from '../core/commands'
 import { onUnexpectedError } from '../core/errors'
-import type { FocusAdapter } from '../core/focus'
+import { isElement, type FocusAdapter } from '../core/focus'
 import type { KeyDownEvent } from '../core/keybindings'
 import { SnapshotStore } from '../core/store'
 import type { Timers } from '../core/timers'
@@ -86,6 +86,10 @@ export interface MenuServiceOptions {
   /** 'native' shows context menus through main (macOS), and the workbench's own only when main cannot. */
   readonly style?: MenuStyle
   readonly api?: Pick<VariaApi, 'showContextMenu' | 'onContextMenuCommand'>
+  /** Runs right before resolving a menubar menu's items so enablement matches the active document. */
+  readonly onMenubarOpen?: (id: MenubarId) => void
+  /** Runs after focus returns and before executing a command chosen from the HTML menubar. */
+  readonly onMenubarCommand?: (id: CommandId) => void
   readonly timers?: Timers
 }
 
@@ -149,8 +153,10 @@ export class MenuService implements Disposable {
   private tabbedIn = false
   /** Where focus goes back to: captured when the menus take the keyboard. */
   private restoreTarget: unknown
-  /** The latest focus outside the menus, the menubar, and the quick input. */
+  /** The latest non-DOM focus token outside the menus, the menubar, and the quick input (for stateless fixtures). */
   private lastFocus: unknown
+  /** The latest focused DOM element per window Document, so Main's menubar never restores focus to a popout window. */
+  private readonly lastFocusByDocument = new WeakMap<Document, HTMLElement>()
   /** The element an open context menu is for, outlined while the menu shows. */
   private marked?: Element
   /** The same for an open native menu. */
@@ -174,10 +180,10 @@ export class MenuService implements Disposable {
   constructor(private readonly options: MenuServiceOptions) {
     this.controller = new MenuController({
       ...(options.timers ? { timers: options.timers } : {}),
-      menubar: id => this.resolve(id),
+      menubar: id => { options.onMenubarOpen?.(id); return this.resolve(id) },
       menubarRect: id => options.menubarRect?.(id),
       menubarIds: () => this.visibleMenubarIds(),
-      activate: item => this.activate(item),
+      activate: (item, source) => this.activate(item, source),
       closed: reason => this.closed(reason)
     })
     this.access = new MenubarAccess(options.platform)
@@ -246,6 +252,8 @@ export class MenuService implements Disposable {
     })
   }
   ownsKeyboard(): boolean { return this.controller.ownsKeyboard() }
+  /** The DOM element focus will return to when the currently open menu closes, if any. */
+  restoreElement(): Element | undefined { return this.ownsKeyboard() && isElement(this.restoreTarget) ? this.restoreTarget : undefined }
   close(reason: CloseReason): void { this.controller.close(reason) }
 
   /** Arms a bare-Alt tap, or cancels it; called for every key press, before the menus or the workbench handle it. */
@@ -359,7 +367,10 @@ export class MenuService implements Disposable {
       const { levels, menubar: bar } = this.controller.view
       if (bar.focused && !levels.length && !inside(event.target, '.menu-layer')) this.close('focus')
       const focused = this.options.focus.capture()
-      if (focused !== undefined) this.lastFocus = focused
+      if (focused !== undefined) {
+        if (isElement(focused)) this.lastFocusByDocument.set(focused.ownerDocument, focused)
+        else this.lastFocus = focused
+      }
     })
     // Bubble phase: Monaco has already focused the editor and moved the caret to the click.
     const contextMenu = (event: Event) => guard(() => this.openFromEvent(event as MouseEvent))
@@ -490,14 +501,33 @@ export class MenuService implements Disposable {
     const scrollable = scrollElement(target)
     return scrollable.scrollTop !== at[0] || scrollable.scrollLeft !== at[1]
   }
-  /** The menus took the keyboard: remember where focus was, unless a menu replaced another one. */
+  /** The menus took the keyboard: remember where focus was, unless a menu replaced another one in the same document. */
   private ownershipChanged(): void {
     const owns = this.controller.ownsKeyboard()
     if (owns && !this.owned) {
-      if (!this.replacing) {
+      const doc = this.controller.view.source === 'context' ? (this.surface ?? mainDocument()) : mainDocument()
+      const crossDocReplace = this.replacing && !!doc && isElement(this.restoreTarget) && this.restoreTarget.ownerDocument !== doc
+      if (!this.replacing || crossDocReplace) {
         const focused = this.options.focus.capture()
-        if (focused !== undefined) this.lastFocus = focused
-        this.restoreTarget = this.lastFocus
+        if (focused !== undefined) {
+          if (isElement(focused)) {
+            if (!doc || focused.ownerDocument === doc) {
+              if (doc) this.lastFocusByDocument.set(doc, focused)
+              this.restoreTarget = focused
+            } else {
+              const saved = this.lastFocusByDocument.get(doc)
+              this.restoreTarget = saved && saved.ownerDocument === doc && saved.isConnected ? saved : undefined
+            }
+          } else {
+            this.lastFocus = focused
+            this.restoreTarget = focused
+          }
+        } else if (doc) {
+          const saved = this.lastFocusByDocument.get(doc)
+          this.restoreTarget = saved && saved.ownerDocument === doc && saved.isConnected ? saved : undefined
+        } else {
+          this.restoreTarget = this.lastFocus
+        }
       }
       this.replacing = false
     }
@@ -508,8 +538,9 @@ export class MenuService implements Disposable {
    * enabled when the menu showed; when something changed since (a reload moved the selection, the server went), the
    * banner says so rather than the choice doing nothing.
    */
-  private activate(item: ResolvedCommandItem): void {
+  private activate(item: ResolvedCommandItem, source: 'menubar' | 'context' | null): void {
     this.options.focus.restore(this.restoreTarget)
+    if (source === 'menubar') this.options.onMenubarCommand?.(item.id)
     if (this.options.commands.isEnabled(item.id, item.args)) void this.options.commands.execute(item.id, item.args, 'menu')
     else this.options.commands.reportError(unavailableMessage(item.title))
   }

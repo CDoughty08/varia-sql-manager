@@ -163,9 +163,10 @@ export const shellFaultAllowedCommands: ReadonlySet<CommandId> = new Set([
   'edit.selectAll'
 ])
 
-/** Commands delivered over `api.onCommand` that must not switch the active document before running (lifecycle, workspace switches, and developer tools). */
+/** Commands delivered over `api.onCommand` that must not switch the active document before running (lifecycle, workspace switches, SSIS follower panes, and developer tools). */
 export const passiveMainChannelCommands: ReadonlySet<CommandId> = new Set<CommandId>([
   'window.close', 'file.autoRecoverNow', 'workspace.switchSql', 'workspace.switchSsis', 'workspace.toggle',
+  'ssisWindow.variables', 'ssisWindow.properties', 'ssisWindow.columnLineage',
   'developer.reloadWindow', 'developer.toggleDevTools'
 ])
 

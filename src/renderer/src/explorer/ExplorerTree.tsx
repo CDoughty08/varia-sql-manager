@@ -46,7 +46,7 @@ interface FollowedQuery {
  * arrows, Home and End, Page Up and Down, Enter, `*`, Numpad plus and minus, and type-ahead.
  */
 export default function ExplorerTree({ activeConnectionId, activeQueryId }: { readonly activeConnectionId?: string; readonly activeQueryId?: string }) {
-  const { explorer, explorerPins, connectionFolders, commands, connections, actions: objectActions, explorerStatus, agentTree, ssisExplorer, settings, menuTargets, peek, gestures, serverDrop, notifications } = useWorkbench()
+  const { explorer, explorerPins, connectionFolders, commands, connections, documents, actions: objectActions, explorerStatus, agentTree, ssisExplorer, settings, menuTargets, peek, gestures, serverDrop, notifications } = useWorkbench()
   const snapshot = useServiceSnapshot(explorer)
   const { servers: statuses } = useServiceSnapshot(explorerStatus)
   // Job rows' and SSIS rows' chips: subscribing renders the rows again when they change; rowStatus reads them from the services.
@@ -247,11 +247,15 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
   useLayoutEffect(() => {
     if (heldForQuery.current === activeQueryId) return
     heldForQuery.current = activeQueryId
-    explorer.holdOpening()
-  }, [explorer, activeQueryId])
+    const currentId = activeQueryId ?? documents.getSnapshot().activeId
+    if (!currentId || !documents.isPassiveActivation(currentId)) explorer.holdOpening()
+  }, [explorer, documents, activeQueryId])
   useLayoutEffect(() => {
     if (!activeQueryId || !activeConnectionId) { followed.current = undefined; return }
-    if (!follow) { followed.current = { query: activeQueryId, connection: activeConnectionId }; return }
+    if (!follow || documents.isPassiveActivation(activeQueryId, activeConnectionId)) {
+      followed.current = { query: activeQueryId, connection: activeConnectionId }
+      return
+    }
     const previous = followed.current
     const same = previous?.query === activeQueryId && previous.connection === activeConnectionId
     const anchor = same ? previous.anchor : undefined
@@ -268,7 +272,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       ensureVisible(rows, index, true)
     } else if (!same) ensureVisible(rows, index, true)
     followed.current = { query: activeQueryId, connection: activeConnectionId, anchor: next }
-  }, [activeQueryId, activeConnectionId, follow, layout, rows, ensureVisible, view, bands.height])
+  }, [activeQueryId, activeConnectionId, follow, documents, layout, rows, ensureVisible, view, bands.height])
   // Selecting can publish rows that arrived since the last render, which moves the row: its index is read from them. A
   // selection made outside the tree (Filter Settings closing) asks for the same through the snapshot's `reveal`.
   const revealed = useRef(snapshot.reveal)

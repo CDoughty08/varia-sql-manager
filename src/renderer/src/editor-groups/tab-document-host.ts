@@ -139,6 +139,8 @@ export interface TabDocumentAdapter {
   canPopOut(id: string): boolean
   /** Whether a brand-new document may open in a focused popout window (defaults to `canPopOut(id)`). */
   canOpenInPopout?(id: string): boolean
+  /** True for main-window elements inside panes that follow the active document (e.g. SSIS Variables, Properties, Column Lineage), so input or menu commands there do not switch to main's shown tab. */
+  keepsActiveDocument?(target: Element, event?: Event): boolean
   contextMenuTarget(id: string, popout: boolean): MenuTarget | null
   onStripDoubleClick?(groupId: string): void
   /** Runs before documents move across OS windows (e.g. detaching SQL Monaco view states before unmount). */

@@ -87,7 +87,7 @@ export function SsisVariablesPane({
 
   if (!mounted) return null
   if (!target) {
-    return <section className="ssis-variables-dock" aria-label="Package Variables">
+    return <section className="ssis-variables-dock" aria-label="Package Variables" tabIndex={-1}>
       <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
         <div className="ssis-dock-title-group">
           <Icon name="ssis-expression" />

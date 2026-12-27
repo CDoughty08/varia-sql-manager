@@ -7,7 +7,7 @@
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
-import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
+import { expandExplorerPath, explorerMenu, explorerRow, explorerStatics, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, menubar, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
@@ -181,8 +181,29 @@ try {
         case 'explorer.indexStatus':
         case 'explorer.index':
           return ok({ status: { state: 'ready', databases: 1, indexed: 1, objects: 1, modules: 0, cut: 0, skipped: [], definitions: true, builtAt: '2026-11-29T12:00:00Z' }, elapsedMs: 1 })
-        case 'explorer.children':
-          return ok({ nodes: params.node.type === 'object' ? folders(params.node.object, statics.objects[params.node.object.kind] ?? []) : [], total: 0, elapsedMs: 1 })
+        case 'explorer.children': {
+          const { node } = params
+          if (node.type === 'object') {
+            const list = folders(node.object, statics.objects[node.object.kind] ?? [])
+            return ok({ nodes: list, total: list.length, elapsedMs: 1 })
+          }
+          const owner = node.owner
+          if (node.folder === 'databases') {
+            const list = [...folders(owner, statics.folders.databases ?? []), { ref: { type: 'object', object: { kind: 'database', name: 'OrdersDB' } }, label: 'OrdersDB', icon: 'database', hasChildren: true }]
+            return ok({ nodes: list, total: list.length, elapsedMs: 1 })
+          }
+          if (node.folder === 'tables') {
+            const fixed = folders(owner, statics.folders.tables ?? [])
+            const tables = Array.from({ length: 100 }, (_, i) => ({
+              ref: { type: 'object', object: { kind: 'table', database: owner.name, schema: 'dbo', name: `table${i + 1}` } },
+              label: `dbo.table${i + 1}`,
+              icon: 'table',
+              hasChildren: true
+            }))
+            return ok({ nodes: [...fixed, ...tables], total: fixed.length + tables.length, elapsedMs: 1 })
+          }
+          return ok({ nodes: [], total: 0, elapsedMs: 1 })
+        }
         case 'query.executeMulti':
           globalThis.__qpState.multiCalls++
           return ok({ cancelled: false, rolledBack: false, elapsedMs: 12, targets: [] })
@@ -908,11 +929,60 @@ try {
   await editorTextbox(popSqlGroup).focus()
   await expect(saveToolbarDot(page)).toHaveCount(1)
 
-  // Return to main by clicking Object Explorer (not the editor), then choose Query > Execute.
-  await application.evaluate(() => { globalThis.__qpState.executed.length = 0; globalThis.__qpState.saveDialogs.length = 0 })
+  // Return to main by clicking Object Explorer (not the editor) on a scrolled tree: passive activation must NOT jump
+  // Object Explorer to prod-sql-02 mid-gesture, so right-click, click, and double-click all land on dbo.table46.
   await focusQueryWindow(application, page)
-  await (await explorerRow(page, 'prod-sql-02')).click()
-  await expect(explorerTree(page)).toBeFocused()
+  await expandExplorerPath(page, 'prod-sql-01', 'Databases', 'OrdersDB', 'Tables')
+  const scrollToTable46FromPopout = async () => {
+    await focusQueryWindow(application, ui001Pop)
+    await editorViewLines(popSqlGroup).first().click()
+    await editorTextbox(popSqlGroup).focus()
+    const row = await revealExplorerRow(page, 'prod-sql-01', 'Databases', 'OrdersDB', 'Tables', 'dbo.table46')
+    await expect(row).toBeVisible()
+    const beforeTop = await explorerTree(page).evaluate(el => el.scrollTop)
+    expect(beforeTop).toBeGreaterThan(200)
+    await focusQueryWindow(application, page)
+    return { row, beforeTop }
+  }
+
+  // Right-click dbo.table46 returning from popout: scroll stays put and the table context menu opens for dbo.table46.
+  {
+    const { row, beforeTop } = await scrollToTable46FromPopout()
+    await row.click({ button: 'right' })
+    const menu = explorerMenu(page)
+    await expect(menu).toBeVisible()
+    expect(await explorerTree(page).evaluate(el => el.scrollTop)).toBe(beforeTop)
+    await expect(row).toHaveAttribute('data-menu-target', '')
+    await expect(menu.getByRole('menuitem', { name: 'Select Top 1000 Rows', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+  }
+
+  // Left-click dbo.table46 returning from popout: scroll stays put and dbo.table46 is selected.
+  {
+    const { row, beforeTop } = await scrollToTable46FromPopout()
+    await row.click()
+    await expect(explorerTree(page)).toBeFocused()
+    expect(await explorerTree(page).evaluate(el => el.scrollTop)).toBe(beforeTop)
+    await expect(row).toHaveAttribute('aria-selected', 'true')
+  }
+
+  // Double-click dbo.table46 returning from popout: scroll stays put and dbo.table46 expands (Columns visible).
+  {
+    const { row, beforeTop } = await scrollToTable46FromPopout()
+    await row.dblclick()
+    await expect(row).toHaveAttribute('aria-expanded', 'true')
+    await expect(explorerTree(page).locator('[role="treeitem"][aria-level="6"]', { hasText: 'Columns' }).first()).toBeVisible()
+    expect(Math.abs((await explorerTree(page).evaluate(el => el.scrollTop)) - beforeTop)).toBeLessThan(80)
+  }
+
+  // Now choose Query > Execute after returning via Object Explorer: it must run main's shown query on prod-sql-02.
+  await application.evaluate(() => { globalThis.__qpState.executed.length = 0; globalThis.__qpState.saveDialogs.length = 0 })
+  {
+    const { row } = await scrollToTable46FromPopout()
+    await row.click()
+    await expect(explorerTree(page)).toBeFocused()
+  }
   if (process.platform === 'darwin') {
     await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('query.execute').click())
   } else {
@@ -927,30 +997,28 @@ try {
   await expect(outputPane(ui001Pop, { documentId: popSql.id })).toHaveCount(0)
 
   // Work in the query window again, click Object Explorer in main, then click Save on the Standard toolbar.
-  await focusQueryWindow(application, ui001Pop)
-  await editorViewLines(popSqlGroup).first().click()
-  await editorTextbox(popSqlGroup).focus()
-  await focusQueryWindow(application, page)
-  await (await explorerRow(page, 'prod-sql-01')).click()
-  await expect(explorerTree(page)).toBeFocused()
+  {
+    const { row } = await scrollToTable46FromPopout()
+    await row.click()
+    await expect(explorerTree(page)).toBeFocused()
+  }
   await toolbarButton(page, 'Save').click()
   await expect.poll(() => application.evaluate(() => globalThis.__qpState.saveDialogs.length)).toBe(1)
   expect(basename(await application.evaluate(() => globalThis.__qpState.saveDialogs[0]))).toBe(mainSqlName)
 
   // Work in the query window again, click Object Explorer in main, then press Ctrl+S / Cmd+S.
-  await focusQueryWindow(application, ui001Pop)
-  await editorViewLines(popSqlGroup).first().click()
-  await editorTextbox(popSqlGroup).focus()
-  await focusQueryWindow(application, page)
-  await (await explorerRow(page, 'prod-sql-02')).click()
-  await expect(explorerTree(page)).toBeFocused()
+  {
+    const { row } = await scrollToTable46FromPopout()
+    await row.click()
+    await expect(explorerTree(page)).toBeFocused()
+  }
   await page.keyboard.press(`${mod}+s`)
   await expect.poll(() => application.evaluate(() => globalThis.__qpState.saveDialogs.length)).toBe(2)
   expect(basename(await application.evaluate(() => globalThis.__qpState.saveDialogs[1]))).toBe(mainSqlName)
 
   await dockQueryPopoutBack(ui001Pop)
   await expect.poll(windowCount).toBe(1)
-  console.log('Query popout checks: returning to main through Object Explorer activates main\'s shown query for Execute, Save, Ctrl+S and the Save unsaved dot.')
+  console.log('Query popout checks: returning to main through a scrolled Object Explorer keeps the target row under the pointer and activates main\'s shown query for Execute, Save, Ctrl+S and the Save unsaved dot.')
 
   expect(await application.evaluate(() => globalThis.__qpState.unhandled)).toEqual([])
   expect(failures).toEqual([])

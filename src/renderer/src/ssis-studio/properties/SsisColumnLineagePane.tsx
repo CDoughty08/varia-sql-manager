@@ -11,7 +11,7 @@ export default function SsisColumnLineagePane() {
   const { ssisDocuments } = useWorkbench()
   const binding = useServiceSelector(ssisDocuments.columnLineage, s => s.binding)
   if (!binding) {
-    return <section className="ssis-column-lineage-pane" aria-label="Column Lineage">
+    return <section className="ssis-column-lineage-pane" aria-label="Column Lineage" tabIndex={-1}>
       <EmptyState
         className="ssis-column-lineage-empty"
         icon="type-hierarchy"
@@ -20,7 +20,7 @@ export default function SsisColumnLineagePane() {
       />
     </section>
   }
-  return <section className="ssis-column-lineage-pane" aria-label="Column Lineage" data-ssis-package-id={binding.packageId}>
+  return <section className="ssis-column-lineage-pane" aria-label="Column Lineage" data-ssis-package-id={binding.packageId} tabIndex={-1}>
     <div className="ssis-lineage-package"><Icon name="ssis-package" /><PanePackageName pane="columnLineage" packageId={binding.packageId} /></div>
     <ColumnLineagePanel
       taskKey={binding.taskKey ?? binding.ownerKey}

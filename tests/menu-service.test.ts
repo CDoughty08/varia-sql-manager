@@ -685,6 +685,85 @@ describe('context menus', () => {
     attached.dispose()
     expect(listeners.has('contextmenu')).toBe(false)
   })
+  it('runs onMenubarOpen before resolving, runs onMenubarCommand after restoring focus, and never restores a popout element from Main menubar', () => {
+    const { fixture, one, targets, event } = setup()
+    const order: string[] = []
+    const menus = new MenuService({
+      platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme,
+      focus: { capture: () => 'saved', restore: target => { order.push(`restore:${target}`) } },
+      modalOpen: () => false, targets,
+      menubarRect: () => ({ left: 0, top: 0, right: 40, bottom: 24, width: 40, height: 24 }),
+      onMenubarOpen: id => { order.push(`open:${id}`) },
+      onMenubarCommand: id => { order.push(`menubar:${id}`) }
+    })
+    cleanups.push(() => menus.dispose())
+    const stopExec = fixture.commands.onWillExecute(({ id, source }) => { order.push(`exec:${id}:${source}`) })
+    cleanups.push(() => stopExec.dispose())
+
+    menus.controller.menubarPointerDown('window', { x: 10, y: 10 })
+    menus.controller.menubarPointerEnter('file')
+    const fileItems = menus.controller.view.levels[0]!.items
+    menus.controller.click(0, indexOf(fileItems, 'file.new'))
+    expect(order).toEqual(['open:window', 'open:file', 'restore:saved', 'menubar:file.new', 'exec:file.new:menu'])
+
+    order.length = 0
+    menus.openFromEvent(event(one.button))
+    const ctxItems = menus.controller.view.levels[0]!.items
+    const ctxIndex = ctxItems.findIndex(item => item.kind === 'command' && item.enabled)
+    expect(ctxIndex).toBeGreaterThanOrEqual(0)
+    menus.controller.click(0, ctxIndex)
+    expect(order.some(entry => entry.startsWith('exec:'))).toBe(true)
+    expect(order.some(entry => entry.startsWith('menubar:'))).toBe(false)
+
+    // Cross-document focus isolation: a popout element focused before clicking Main's menubar must never become Main's restoreTarget.
+    const mainDoc = fakeDocument()
+    const popDoc = fakeDocument()
+    const popField = new FakeElement(popDoc, 'input')
+    vi.stubGlobal('HTMLElement', FakeElement)
+    vi.stubGlobal('document', mainDoc)
+    try {
+      const restored: unknown[] = []
+      let currentFocus: unknown = popField.dom
+      const isolated = new MenuService({
+        platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme,
+        focus: { capture: () => currentFocus, restore: target => { restored.push(target) } },
+        modalOpen: () => false, targets,
+        menubarRect: () => ({ left: 0, top: 0, right: 40, bottom: 24, width: 40, height: 24 })
+      })
+      cleanups.push(() => isolated.dispose())
+      const popListeners = new Map<string, (e: unknown) => void>()
+      const popWin = { document: Object.assign(popDoc, { addEventListener: () => {}, removeEventListener: () => {} }), addEventListener: (t: string, fn: (e: unknown) => void) => popListeners.set(t, fn), removeEventListener: () => {} }
+      const detachPop = isolated.attach(popWin as unknown as Window)
+      cleanups.push(() => detachPop.dispose())
+      popListeners.get('focusin')?.({ target: { closest: () => null } })
+      currentFocus = undefined
+      isolated.controller.menubarPointerDown('file', { x: 10, y: 10 })
+      expect(isolated.restoreElement()).toBeUndefined()
+      isolated.close('escape')
+      expect(restored).toEqual([undefined])
+
+      // Cross-document menu replacement: replacing an open popout context menu with Main's menubar must NOT retain popField.
+      restored.length = 0
+      const popTargets = new MenuTargetService()
+      popTargets.register(popField.dom, () => ({ kind: 'documentTab', tabId: fixture.documents.getSnapshot().activeId, popout: true }))
+      const repl = new MenuService({
+        platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme,
+        focus: { capture: () => currentFocus, restore: target => { restored.push(target) } },
+        modalOpen: () => false, targets: popTargets,
+        menubarRect: () => ({ left: 0, top: 0, right: 40, bottom: 24, width: 40, height: 24 })
+      })
+      cleanups.push(() => repl.dispose())
+      currentFocus = popField.dom
+      repl.openFromEvent(event(popField))
+      expect(repl.restoreElement()).toBe(popField.dom)
+      repl.controller.menubarPointerDown('file', { x: 10, y: 10 })
+      expect(repl.restoreElement()).toBeUndefined()
+      repl.close('escape')
+      expect(restored).toEqual([undefined])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('menu service with remapped keys', () => {

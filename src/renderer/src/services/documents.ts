@@ -198,6 +198,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
    */
   private pendingFocus = ''
   private pendingReveal?: { readonly id: string; readonly line: number; readonly revision: number; readonly dialect?: ProviderId }
+  /** Set when `activate` switched the active document passively (`reveal: false`), so Object Explorer does not scroll mid-gesture. */
+  private passiveActivation?: { readonly id: string; readonly connectionId?: string }
   private textFocus?: (id: string) => boolean
   /** The document a closing active one hands over to: the next in its own editor group (`useCloseSuccessor`). */
   private successor?: (closing: string) => string | undefined
@@ -216,6 +218,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   }
   get(id: string): QueryDocument | undefined { return this.getSnapshot().documents.find(document => document.id === id) }
   get active(): QueryDocument | undefined { return this.get(this.getSnapshot().activeId) }
+  /** Whether `id` (on `connectionId`, when given) became active passively (`reveal: false`) and has not changed since. */
+  isPassiveActivation(id: string, connectionId?: string): boolean {
+    return !!this.passiveActivation
+      && this.passiveActivation.id === id
+      && (connectionId === undefined || this.passiveActivation.connectionId === connectionId)
+  }
   getModel(id: string): editor.ITextModel | undefined { return this.entries.get(id)?.model }
   getSecondaryModel(id: string): editor.ITextModel | undefined { return this.entries.get(id)?.secondaryModel }
   ownsModel(id: string, model: editor.ITextModel | null | undefined): boolean {
@@ -647,6 +655,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     return false
   }
   private changed(snapshot: DocumentSnapshot): void {
+    if (this.passiveActivation) {
+      const active = snapshot.documents.find(document => document.id === snapshot.activeId)
+      if (snapshot.activeId !== this.passiveActivation.id || active?.connectionId !== this.passiveActivation.connectionId) {
+        this.passiveActivation = undefined
+      }
+    }
     const unsavedFill = this.hasUnsavedFill()
     const { unsavedFill: _previous, ...base } = snapshot
     this.publish(unsavedFill ? { ...base, unsavedFill: true } : base)
@@ -1049,11 +1063,14 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   activate(id: string, options?: { readonly reveal?: boolean }): void {
     if (id && !this.entries.has(id) && !this.customs.has(id)) return
     if (this.pendingReveal && this.pendingReveal.id !== id) this.dropPendingFocus()
-    const event = options?.reveal === false ? { type: 'documents.activated' as const, tabId: id, reveal: false } : { type: 'documents.activated' as const, tabId: id }
+    const passive = options?.reveal === false
+    const event = passive ? { type: 'documents.activated' as const, tabId: id, reveal: false } : { type: 'documents.activated' as const, tabId: id }
     if (id === this.getSnapshot().activeId) {
+      if (!passive && this.passiveActivation?.id === id) this.passiveActivation = undefined
       this.events.emit(event)
       return
     }
+    this.passiveActivation = passive ? { id, connectionId: this.get(id)?.connectionId } : undefined
     if (this.pendingFocus !== id) this.pendingFocus = ''
     if (this.follower) { this.rememberView(this.follower); this.showModel(this.follower, id, 'primary') }
     if (this.secondaryFollower) { this.rememberView(this.secondaryFollower); this.showModel(this.secondaryFollower, id, 'secondary') }
@@ -1399,6 +1416,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   dispose(): void {
     this.disposed = true
     this.pendingReveal = undefined
+    this.passiveActivation = undefined
     this.closedQueries.length = 0
     this.closedCharacters = 0
     this.textFocus = undefined

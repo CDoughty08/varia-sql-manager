@@ -111,7 +111,7 @@ import { ReleaseNotesService } from '../release-notes/ReleaseNotesService'
 import { HelpService } from '../help/HelpService'
 import { editContribution } from '../contributions/edit'
 import { windowContribution } from '../contributions/window'
-import { bindMainChannel, windowCloseContribution, type LayoutCloseHost } from '../contributions/shell'
+import { bindMainChannel, passiveMainChannelCommands, windowCloseContribution, type LayoutCloseHost } from '../contributions/shell'
 import { menusContribution } from '../contributions/menus'
 import { explorerContribution } from '../contributions/explorer'
 import { QueryOutputService } from '../services/query-output'
@@ -826,7 +826,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const targets = new TargetService(documents, queries, connections, files, connectionTargets, (connectionId, dataset) => databaseList.get(connectionId).find(entry => entry.name === dataset)?.location)
   const serverDrop = new ServerDropService({ documents, queries, targets, connections, results, notify: message => notifications.notify({ severity: 'info', key: 'serverDrop.skipped', message }) })
   const targetIdOf = (connectionId: string) => targets.targetForConnection(connectionId)
-  const focus = domFocusAdapter(documents)
+  const focus = domFocusAdapter(documents, id => {
+    const activeView = windows.active()
+    if (!activeView) return true
+    if (editorGroups.isPoppedOut(id)) {
+      const editorView = documents.editorOf(id)?.getContainerDomNode?.()?.ownerDocument?.defaultView
+      return !!editorView && editorView === activeView
+    }
+    return activeView === windows.main
+  })
   const quickInput = new QuickInputService(focus)
   // Every Script As request carries the Scripting page's options.
   const scriptingOptions = { getSnapshot: () => ({ options: scriptingOptionsFrom(settings.getSnapshot().values) }), subscribe: settings.subscribe }
@@ -1333,7 +1341,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const menus = new MenuService({ platform, commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined, editorCaret: () => editorCaret(documents, monaco),
-    modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
+    modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api,
+    onMenubarOpen: id => { if (id !== 'window') { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } },
+    onMenubarCommand: id => { if (!passiveMainChannelCommands.has(id)) { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } } })
   const statementPreview = new StatementPreviewService({
     platform,
     api,

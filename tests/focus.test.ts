@@ -52,6 +52,66 @@ describe('DOM focus adapter', () => {
     focus.restore(undefined)
     expect(doc.activeElement).toBe(field)
   })
+  it('does not raise a popped-out query window or focus SQL documents from SSIS Studio on fallback restore', () => {
+    const doc = fakeDocument(), body = new FakeElement(doc, 'body')
+    const popDoc = fakeDocument()
+    const mainWin = { closed: false, document: Object.assign(doc, { body, querySelector: () => null, querySelectorAll: () => [], hasFocus: () => true }) }
+    const popWin = { closed: false, document: Object.assign(popDoc, { hasFocus: () => false }) }
+    Object.assign(doc, { defaultView: mainWin })
+    Object.assign(popDoc, { defaultView: popWin })
+    vi.stubGlobal('HTMLElement', FakeElement)
+    vi.stubGlobal('document', mainWin.document)
+    const file = new FakeElement(doc, 'button', { attributes: { 'data-menu': 'file' } })
+    body.append(new FakeElement(doc, 'nav', { className: 'title-bar-menus' }).append(file))
+    const mainEditorNode = new FakeElement(doc, 'div')
+    const popEditorNode = new FakeElement(popDoc, 'div')
+    let editorNode: FakeElement = popEditorNode
+    const focusActive = vi.fn()
+    const documents = {
+      getSnapshot: () => ({ documents: [{ id: 'q1' }], activeId: 'q1' }),
+      focusActive,
+      editorOf: () => ({ getContainerDomNode: () => editorNode })
+    }
+    const activeSpy = vi.spyOn(windows, 'active').mockReturnValue(mainWin as unknown as Window)
+    const wsSpy = vi.spyOn(windows, 'workspaceOf')
+    let mainWs: 'sql' | 'ssis' = 'sql'
+    const clearWs = windows.setMainWorkspace(() => mainWs)
+    wsSpy.mockImplementation(() => mainWs)
+    try {
+      // Popped-out query editor in another window: fallback does not call focusActive().
+      const focus = domFocusAdapter(documents as unknown as Parameters<typeof domFocusAdapter>[0])
+      file.focus()
+      focus.restore(undefined)
+      expect(focusActive).not.toHaveBeenCalled()
+      expect(doc.activeElement).toBeNull()
+
+      // Same-window SQL editor, but Main is in SSIS Studio: fallback does not focus SQL documents.
+      editorNode = mainEditorNode
+      mainWs = 'ssis'
+      file.focus()
+      focus.restore(undefined)
+      expect(focusActive).not.toHaveBeenCalled()
+      expect(doc.activeElement).toBeNull()
+
+      // Same-window SQL editor in SQL Workbench, but isActiveInWindow returns false (e.g. non-Monaco popped-out doc): suppressed.
+      mainWs = 'sql'
+      const guarded = domFocusAdapter(documents as unknown as Parameters<typeof domFocusAdapter>[0], () => false)
+      file.focus()
+      guarded.restore(undefined)
+      expect(focusActive).not.toHaveBeenCalled()
+      expect(doc.activeElement).toBeNull()
+
+      // When in SQL Workbench and in the same window, fallback focuses the active SQL document.
+      const allowed = domFocusAdapter(documents as unknown as Parameters<typeof domFocusAdapter>[0], () => true)
+      file.focus()
+      allowed.restore(undefined)
+      expect(focusActive).toHaveBeenCalledTimes(1)
+    } finally {
+      clearWs.dispose()
+      wsSpy.mockRestore()
+      activeSpy.mockRestore()
+    }
+  })
 })
 
 describe('focusWhenDrawn', () => {
