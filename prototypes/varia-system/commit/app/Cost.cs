@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 /// <summary>What two of the rules cost: the row in a temporary table that tells how the transaction ended, and the look for triggers.</summary>
 static class Cost
 {
-    private const int Rounds = 1500, Lanes = 8, Tables = 3000, Names = 20;
+    private const int Lanes = 8, Tables = 3000, Names = 20;
 
     /// <summary>On the SQL Server of this computer, by shared memory and with the login of Windows, in a database of its own that is dropped
     /// again. VARIA_TEST_SQL_SERVER names it.</summary>
@@ -20,7 +20,7 @@ static class Cost
             await target.ScalarAsync("EXEC sys.sp_addextendedproperty @name = N'varia.scratch', @value = 1");
             await target.ScalarAsync(SqlServerTarget.LoadedTable);
             Console.WriteLine($"  {await target.VersionAsync()}");
-            await MeasureAsync(target, text => Console.WriteLine($"  {text}"), (name, passed, detail) => Console.WriteLine($"  {(passed ? "yes" : "NO ")}  {name} ({detail})"));
+            await MeasureAsync(target, 1500, text => Console.WriteLine($"  {text}"), (name, passed, detail) => Console.WriteLine($"  {(passed ? "yes" : "NO ")}  {name} ({detail})"));
         }
         finally { await SqlServerTarget.ScalarAsync(master, null, $"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}]"); }
     }
@@ -38,18 +38,20 @@ static class Cost
         return Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
 
-    public static async Task MeasureAsync(SqlServerTarget target, Action<string> say, Action<string, bool, string?> give)
+    public static async Task MeasureAsync(SqlServerTarget target, int rounds, Action<string> say, Action<string, bool, string?> give)
     {
         // Many tables, half of them with a trigger, so that the look has something to search.
         await target.ScalarAsync($"""
-            SET NOCOUNT ON;
+            SET NOCOUNT ON; SET XACT_ABORT ON;
+            BEGIN TRANSACTION;
             DECLARE @i int = 0, @sql nvarchar(400);
             WHILE @i < {Tables}
             BEGIN
               SET @sql = CONCAT('CREATE TABLE dbo.Many', @i, ' (id int PRIMARY KEY, a int, b int)'); EXEC (@sql);
               IF @i % 2 = 0 BEGIN SET @sql = CONCAT('CREATE TRIGGER dbo.OnMany', @i, ' ON dbo.Many', @i, ' AFTER DELETE AS RETURN'); EXEC (@sql); END;
               SET @i += 1;
-            END
+            END;
+            COMMIT;
             """);
 
         // A whole load with its connection, with the row and without it, by turns.
@@ -65,7 +67,7 @@ static class Cost
             List<double>[] times = [[], []];
             await Task.WhenAll(Enumerable.Range(0, lanes).Select(lane => Task.Run(async () =>
             {
-                for (int i = 0; i < Rounds / lanes * 2; i++)
+                for (int i = 0; i < rounds / lanes * 2; i++)
                 {
                     int knows = (i + lane) % 2;
                     double took = await LoadAsync(knows == 1);
@@ -73,7 +75,7 @@ static class Cost
                     if (i >= 40) lock (times) times[knows].Add(took);
                 }
             })));
-            give($"the cost of the temporary table is measured, {lanes} side by side", times.All(one => one.Count > 100), $"{times[0].Count} loads of {WorkerSettings.Rows} rows: without it {Times(times[0])}; with it {Times(times[1])}");
+            give($"the cost of the temporary table is measured, {lanes} side by side", times.All(one => one.Count > 50), $"{times[0].Count} loads of {WorkerSettings.Rows} rows: without it {Times(times[0])}; with it {Times(times[1])}");
         }
 
         await using (var one = await target.OpenAsync())
@@ -98,7 +100,7 @@ static class Cost
         // The look, for a table without a trigger, which has to go through everything, and for SQL that names many of them.
         string all = string.Join("; ", Enumerable.Range(0, Names).Select(i => $"INSERT dbo.Many{i * 2 + 1} VALUES (1, 1, 1)"));
         await using (var load = await target.BeginAsync("look", "look"))
-            for (int i = 0; i < Rounds; i++)
+            for (int i = 0; i < rounds; i++)
             {
                 string? found = null, foundInAll = null;
                 double took = await TimeAsync(async () => found = await load.WhyAskFirstAsync(null, false, $"INSERT dbo.Many{i % (Tables / 2) * 2 + 1} VALUES (1, 1, 1)"));

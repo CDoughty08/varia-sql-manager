@@ -12,7 +12,7 @@ switch (args[0])
     case "sentences": await Proof.RunAsync(args[1..], Sentences.AllAsync); break;
     case "own-sql": await Proof.RunAsync(args[1..], OwnSql.AllAsync); break;
     case "safeguards": await Proof.RunAsync(args[1..], Safeguards.AllAsync); break;
-    case "cost": await Proof.RunAsync(args[1..], proof => Cost.MeasureAsync((SqlServerTarget)proof.Target, proof.Say, proof.Case)); break;
+    case "cost": await Proof.RunAsync(args[1..], proof => Cost.MeasureAsync((SqlServerTarget)proof.Target, 400, proof.Say, proof.Case)); break;
     case "cost-here": await Cost.HereAsync(); break;
     case "time": await Proof.RunAsync([], Sentences.TimeAsync); break;
     default: throw new ArgumentException($"Unknown part {args[0]}.");

@@ -16,8 +16,8 @@ sealed class Relay : IDisposable
     }
 
     /// <summary>The end of a connection arrives this many ms after the bytes before it. SQL Server drops a commit that it has not begun when
-    /// it sees the end, and the hard case is the one where it does not.</summary>
-    private const int LastBytes = 200;
+    /// it sees the end, and the hard case is the one where it does not. A busy server needs some time to begin.</summary>
+    private const int LastBytes = 1000;
 
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly Lock _gate = new();
