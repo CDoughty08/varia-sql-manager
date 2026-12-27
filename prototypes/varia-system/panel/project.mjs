@@ -57,7 +57,7 @@ const context = (names, incoming) => ({
 })
 
 /** A window says in this file which process it is. If it did not end well, the process is gone and the file means nothing. */
-function refuseIfOpen(folder) {
+export function refuseIfOpen(folder) {
   const file = join(folder, 'open.pid')
   if (!existsSync(file)) return
   try { process.kill(Number(readFileSync(file, 'utf8')), 0) } catch (error) { if (error.code !== 'EPERM') return }

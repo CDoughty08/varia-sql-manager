@@ -112,7 +112,7 @@ The same section would also have to say:
   `dd.MM.yyyy` for a date. The panel then checks each column without code of the step.
 - **When a *Sample* runs.** After a setting got a new value by hand, or when you press Refresh. Never because the panel opened,
   and not after an undo: the earlier sample comes back, or the panel says that the lines were read with other settings.
-- **What a *Button* changes.** Its own setting, as one change that one undo takes back. If somebody changed the setting while
+- **What a *Button* changes.** Its own setting, as one change that one undo takes back. If somebody changed a setting while
   it worked, nothing is written. Reading the names from a file must keep the types that were settled before.
 - **Answers are not trusted.** An extension can answer with anything, so the app looks at the shape of every answer before the
   panel gets it.

@@ -10,7 +10,7 @@ internal sealed record FirstLines(IReadOnlyList<byte[]> Lines, bool More)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
         var file = Path.GetFullPath(path, root);
-        if (!file.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"{path} is not in the folder of the connection.");
+        if (!file.StartsWith(root, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"{path} is not in the folder of the connection.");
         if (!File.Exists(file)) throw new InvalidOperationException($"There is no file {path} in the folder of the connection.");
         await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var bytes = new byte[MostBytes];

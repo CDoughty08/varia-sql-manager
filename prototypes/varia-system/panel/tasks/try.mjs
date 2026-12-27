@@ -74,10 +74,11 @@ Press Enter here when you see them.`)
     for (const run of index % 2 ? [inStudio, inPanel] : [inPanel, inStudio]) await run()
   }
   await ask('\nPress Ctrl+S in SSIS Studio, so that this program can see how the tasks ended there. Then press Enter here.')
-  for (const index of tasks.keys()) {
+  // Somebody may have saved nothing, or given a box another name.
+  for (const index of tasks.keys()) try {
     const { connection, table, keepIdentity, lock, rows, to } = studioSaved(file, index), wanted = studioValues[index + 1], plain = name => name.replace(/[[\]]/g, '').replace(/^dbo\./i, '').toLowerCase()
     results[index].studio.asked = connection && plain(table) === 'orders' && keepIdentity === wanted.keepIdentity && isDeepStrictEqual(to, wanted.to) && (index === 0 || lock === wanted.lock && rows === wanted.rows)
-  }
+  } catch { results[index].studio.asked = false }
   const panel = await openPanel(2)
   const merge = await ask(`
 Only in the new panel, without a time: change the step to a merge with the key OrderNo, and look at its Exact SQL.
@@ -85,7 +86,7 @@ Write what you noticed, or just press Enter:`)
   await panel.close()
   const verdict = await ask('\nIs the new panel at least as quick and clear as the one in SSIS Studio? Write your answer:')
 
-  const cell = ({ seconds, asked }) => `${seconds} s${asked ? '' : ' (did not end as asked)'}`, note = text => (text || 'none').replaceAll('|', '\\|')
+  const cell = ({ seconds, asked }) => `${seconds} s${asked ? '' : ' (not saved, or did not end as asked)'}`, note = text => (text || 'none').replaceAll('|', '\\|')
   const report = [
     '| Task | New panel | SSIS Studio | Remarks on the new panel | Remarks on SSIS Studio |', '| --- | --- | --- | --- | --- |',
     ...results.map(({ panel, studio }, index) => `| ${index + 1}. ${tasks[index].name} | ${cell(panel)} | ${cell(studio)} | ${note(panel.remark)} | ${note(studio.remark)} |`),

@@ -62,15 +62,15 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     setAsking(all => ({ ...all, [key]: missing ? { failed: { why: 'missing', message: missingIs(missing) } } : answer.ok ? {} : { failed: answer } }))
   }, [step])
   const missingIs = (id: string) => `${step.settings.find(item => item.id === id)?.label ?? id} has no value that can be used.`
-  /** Presses a button of the extension. Its answer is one change, unless somebody changed the setting meanwhile. */
+  /** Presses a button of the extension. Its answer is one change, unless somebody changed a setting that it was asked with. */
   const press = async (setting: Setting) => {
-    const key = `button ${setting.id}`, before = latest.current.values[setting.id]
+    const key = `button ${setting.id}`, asked = draftOf(latest.current)
     setAsking(all => ({ ...all, [key]: { busy: true } }))
-    const answer = await ask<Change>(setting.button!.method, draftOf(latest.current), new AbortController().signal)
-    const missing = answer.ok ? answer.result.missing : undefined, late = latest.current.values[setting.id] !== before
+    const answer = await ask<Change>(setting.button!.method, asked, new AbortController().signal)
+    const missing = answer.ok ? answer.result.missing : undefined, late = JSON.stringify(draftOf(latest.current)) !== JSON.stringify(asked)
     const value = answer.ok && !missing && !late ? changedTo(setting, answer.result.value) : undefined
     if (value !== undefined) { history.set(setting.id, { mode: 'fixed', value }); settled(setting.id) }
-    setAsking(all => ({ ...all, [key]: !answer.ok ? { failed: answer } : missing ? { failed: { why: 'missing', message: missingIs(missing) } } : late ? { failed: { why: 'late', message: 'The setting was changed meanwhile, so nothing was done. Press again.' } } : { did: answer.result.message } }))
+    setAsking(all => ({ ...all, [key]: !answer.ok ? { failed: answer } : missing ? { failed: { why: 'missing', message: missingIs(missing) } } : late ? { failed: { why: 'late', message: 'A setting was changed meanwhile, so nothing was done. Press again.' } } : { did: answer.result.message } }))
   }
   /** A typed value is settled when its field is left. A change that was taken back is none. */
   const left = (id: string) => { if (touched.current === id) { touched.current = undefined; settled(id) } }
@@ -118,7 +118,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     const id = `setting-${setting.id}`, type = (written: Written) => history.set(setting.id, written, `${setting.id} ${stay.current}`), pick = (value: Fixed) => { history.set(setting.id, { mode: 'fixed', value }); settled(setting.id) }
     if (now.mode === 'code') return <CodeBox key="code" value={now.text} language="csharp" label={`${setting.label}, C#`} lines={2} describedBy={(aria as { 'aria-describedby'?: string })['aria-describedby']} onChange={text => type({ mode: 'code', text })} />
     if (now.mode === 'variable') {
-      return <Combo key="variable" id={id} value={now.text} label={`Variables for ${setting.label}`} aria={aria} placeholder={setting.whenEmpty ?? 'Name of a variable'} onType={text => type({ mode: 'variable', text })} onPick={item => history.set(setting.id, { mode: 'variable', text: item.value })}
+      return <Combo key="variable" id={id} value={now.text} label={`Variables for ${setting.label}`} aria={aria} placeholder={setting.modes && setting.whenEmpty || 'Name of a variable'} onType={text => type({ mode: 'variable', text })} onPick={item => history.set(setting.id, { mode: 'variable', text: item.value })}
         source={listOf(context.variables.filter(item => fits(item.type, setting.type)).map(item => ({ value: item.name, detail: variableNow(item.name, context) })))} />
     }
     const { value } = now, text = value as string

@@ -252,6 +252,14 @@ await runCases({
     same((await sampleOf(page, '4 rows, 5 errors'))[8].at(-1), 'Blå is not UTF-8 here')
   }),
 
+  'a mark cannot be used for decimals and for thousands': () => using('file', {
+    prepare: () => writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: steps.file, described: {}, values: { ...filledFile('orders.csv'), ThousandsMark: fixed('Comma') } }))
+  }, async ({ page, hands: { reach, press } }) => {
+    await reach('button', 'Read First lines again')
+    await press('Enter')
+    await page.locator('.sample').getByText('The decimal mark and the thousands mark are the same sign.').waitFor()
+  }),
+
   'the button that reads the names keeps what was settled': () => using('file', {
     prepare: () => writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: steps.file, described: {}, values: { Folder: fixed('landing'), Path: fixed('orders.csv'), Columns: fixed([{ name: 'amount', type: 'decimal(9,2)' }, { name: 'Customer', type: 'nonsense' }, { name: 'Gone', type: 'int' }]) } }))
   }, async ({ page, hands: { reach, press, find } }) => {
@@ -502,7 +510,7 @@ await runCases({
     await using('loop', without({ step: steps.loop, values: filledLoop }), async ({ page, hands: { find } }) => {
       same(await find('combobox', 'Loop over').inputValue(), 'files')
       same(await find('textbox', 'Failures allowed').inputValue(), '5')
-      check((await page.locator('.code-box').innerText()).includes('file.Path'), 'The key is not there.')
+      await until('the C# of the key', async () => (await page.locator('.code-box').innerText()).includes('file.Path'))
       check(await find('radio', 'All of it again').isChecked(), 'The choice is not there.')
       same(await find('radio', 'Errors (0)').count(), 1)
       await savedAs(filledLoop)

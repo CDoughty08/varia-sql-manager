@@ -23,7 +23,7 @@ node prototypes/varia-system/panel/tasks/try.mjs
 It builds both programs, makes a scratch database with the test table, and opens SSIS Studio with a package made for this.
 That is the app of this repository with a profile folder of its own, so your own Varia and its settings are not touched.
 Then it says what to do, one task after the other. Press Enter in the terminal when you start a task and when you are done.
-It takes the time, asks for a remark, and looks at whether the task ended as asked. Plan about 15 minutes.
+It takes the time, asks for a remark, and looks at whether the task ended as asked.
 
 At the end it asks for your verdict, prints everything as a table, and writes it to
 `artifacts/varia-panel/tasks-result.md`. It belongs in [ANSWER.md](../ANSWER.md), under the two headings *By hand* of the

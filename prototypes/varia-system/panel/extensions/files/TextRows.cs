@@ -56,6 +56,7 @@ internal sealed class TextRows(TextFormat format, FirstLines file)
     public Sample Sample(IReadOnlyList<RowColumn> columns)
     {
         var names = format.Header > 0 ? Names() : null;
+        if (format.Thousands == format.Decimal) throw new InvalidOperationException("The decimal mark and the thousands mark are the same sign.");
         // Without a list of columns, the values are shown as text under the names that the file has.
         var typed = columns.Count > 0;
         var at = new List<int>();

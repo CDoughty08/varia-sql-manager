@@ -106,6 +106,7 @@ export const typeOf = (setting: Setting, type: string) => setting.types?.find(it
 /** What is wrong with each column, in their order. */
 export function fieldErrors(setting: Setting, fields: readonly Field[]): (string | undefined)[] {
   return fields.map(field => {
+    if (!field.name.trim()) return 'Give it a name.'
     if (fields.filter(other => other.name.toLowerCase() === field.name.toLowerCase()).length > 1) return 'There are two columns with this name.'
     const type = typeOf(setting, field.type)
     if (!type) return `${field.type || 'Nothing'} is not one of the types.`
