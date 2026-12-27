@@ -174,3 +174,11 @@ rolled back when the connection closes. The load is lost in silence.
 
 `@@TRANCOUNT` is 2 instead of 1 at the moment of the check. With a look at it, the step fails and nothing is lost, which is
 a case of its own that passes. The case that fails here leaves that look out on purpose.
+
+## Fails: a trigger that commits
+
+Cases added after the review. Their results are written here once the proof workflow has run them.
+
+## Fails: marked SQL that goes on after its transaction
+
+Cases added after the review. Their results are written here once the proof workflow has run them.

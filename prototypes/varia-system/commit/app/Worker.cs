@@ -2,8 +2,8 @@ using System.Net;
 using System.Net.Sockets;
 
 /// <summary>What a worker process is told on its first line of input. Sql runs after the rows, in the same transaction. Marked: the
-/// SQL can act before the commit, so permission comes first. Mistake: a rule that is broken on purpose.</summary>
-record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool Marked = false, bool WithValue = false, string? Mistake = null)
+/// SQL can act before the commit, so permission comes first. Triggers: the load fires one that commits. Mistake: a rule that is broken on purpose.</summary>
+record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool Marked = false, bool WithValue = false, bool Triggers = false, string? Mistake = null)
 {
     public const int Rows = 100;
 }
@@ -51,9 +51,9 @@ static class Worker
             load = await ITarget.Of(settings.Server).BeginAsync(settings.Step, settings.Attempt);
             await At("open");
             if (settings.Replace) await load.ClearAsync();
-            await load.AddRowsAsync(0, WorkerSettings.Rows / 2);
+            await load.AddRowsAsync(0, WorkerSettings.Rows / 2, settings.Triggers);
             await At("half");
-            await load.AddRowsAsync(WorkerSettings.Rows / 2, WorkerSettings.Rows / 2);
+            await load.AddRowsAsync(WorkerSettings.Rows / 2, WorkerSettings.Rows / 2, settings.Triggers);
             if (settings.Marker) await load.MarkAsync();
             if (settings.Sql is not null)
             {

@@ -120,9 +120,9 @@ static class Sentences
 
     private static async Task OwnSqlAsync(Proof proof, CoordinatorHost coordinator)
     {
-        async Task Sql(string name, string sql, State expected, int rows, bool marked = false, bool withValue = false, string? mistake = null, bool dies = false)
+        async Task Sql(string name, string? sql, State expected, int rows, bool marked = false, bool withValue = false, string? mistake = null, bool dies = false, bool triggers = false)
         {
-            var run = await OnceAsync(proof, coordinator, Plain with { Sql = sql, Marked = marked, WithValue = withValue, Mistake = mistake }, dies ? "ran" : null, (machine, _) => { machine.Kill(); return Task.CompletedTask; });
+            var run = await OnceAsync(proof, coordinator, Plain with { Sql = sql, Marked = marked, WithValue = withValue, Triggers = triggers, Mistake = mistake }, dies ? "ran" : null, (machine, _) => { machine.Kill(); return Task.CompletedTask; });
             proof.Case(name, run.Attempt.State == expected && run.Rows == rows, $"{run.Attempt.State}, {run.Rows} rows: {run.Attempt.Why}");
         }
         const string sentence = "SQL that ends the transaction gives Unknown";
@@ -135,34 +135,59 @@ static class Sentences
         await Sql($"{sentence}: marked, COMMIT and then its process dies", "COMMIT", State.Unknown, all, marked: true, dies: true);
         await Sql($"{sentence}: not marked, COMMIT and then an error", "COMMIT; THROW 50000, 'no', 1;", State.Unknown, all);
         await Sql($"{sentence}: not marked, COMMIT and then its process dies", "COMMIT", State.Unknown, all, dies: true);
+        // SQL Server gives the same error whether a trigger committed or rolled back.
+        const string triggerCommits = "INSERT dbo.Side VALUES ('commit')";
+        await Sql($"{sentence}: marked, fires a trigger that commits", triggerCommits, State.Unknown, all, marked: true);
+        await Sql($"{sentence}: not marked, fires a trigger that commits", triggerCommits, State.Unknown, all);
+        await Sql($"{sentence}: no SQL of your own, but the load fires a trigger that commits", null, State.Unknown, all / 2, triggers: true);
+        await Sql("SQL that fires a trigger that rolls back fails", "INSERT dbo.Side VALUES ('rollback')", State.Failed, 0);
         await Sql("SQL that leaves the transaction open is no Unknown: its own BEGIN and COMMIT", "BEGIN TRANSACTION; COMMIT", State.Committed, all);
         await Sql("SQL that leaves the transaction open is no Unknown: back to a savepoint", "SAVE TRANSACTION s; ROLLBACK TRANSACTION s", State.Committed, all);
         await Sql("SQL that leaves the transaction open is no Unknown: an error that it caught, after which only a rollback works", "BEGIN TRY DECLARE @i int = 1 / 0 END TRY BEGIN CATCH END CATCH", State.Failed, 0);
         await Sql("SQL that begins a transaction and leaves it open fails", "BEGIN TRANSACTION", State.Failed, 0);
         await Sql("SQL that begins a transaction and leaves it open fails, with only the check of the page", "BEGIN TRANSACTION", State.Failed, 0, mistake: "ignores extra");
 
+        // The line to the database is cut after the COMMIT, while the same SQL still runs.
+        var cut = await OnceAsync(proof, coordinator, Plain with { Sql = "COMMIT; WAITFOR DELAY '00:00:05'" }, "half", (machine, id) =>
+        {
+            _ = Task.Run(async () =>
+            {
+                while (await proof.Target.CountAsync(machine.Step) == 0) await Task.Delay(50);
+                machine.Database.Cut();
+            });
+            return Task.CompletedTask;
+        });
+        proof.Case($"{sentence}: not marked, COMMIT and then the line to the database is cut", cut.Attempt.State == State.Unknown && cut.Rows == all, $"{cut.Attempt.State}, {cut.Rows} rows");
+
         // The SQL is still running when the limit closes the attempt, and commits a moment later. The page asks for a mark on such SQL.
-        foreach (bool marked in new[] { false, true })
+        const string closed = "a closed attempt can never commit", wait = "WAITFOR DELAY '00:00:05'; ";
+        (string Name, string Sql, bool Marked)[] lateOnes =
+        [
+            ($"{closed}: SQL that is not marked and commits by itself", wait + "COMMIT", false),
+            ($"{closed}: SQL that is not marked and puts its COMMIT together at run time", $"DECLARE @s varchar(20) = 'COM' + 'MIT'; {wait}EXEC (@s)", false),
+            ($"{closed}: SQL that is not marked and fires a trigger that commits", wait + triggerCommits, false),
+            ($"{sentence}: marked, and it commits after contact was lost", wait + "COMMIT", true),
+            ($"{sentence}: marked, and it fires a trigger that commits after contact was lost", wait + triggerCommits, true)
+        ];
+        foreach (var (name, sql, marked) in lateOnes)
         {
             var atClosing = new TaskCompletionSource<int>();
-            var late = await OnceAsync(proof, coordinator, Plain with { Sql = "WAITFOR DELAY '00:00:05'; COMMIT", Marked = marked }, marked ? "asking" : "half", (machine, id) =>
+            var late = await OnceAsync(proof, coordinator, Plain with { Sql = sql, Marked = marked }, marked ? "asking" : "half", (machine, id) =>
             {
-                // With the mark, the yes comes first. Then the machine loses the coordinator.
-                var ready = marked ? machine.Worker.HoldNext(Direction.Reply) : Task.CompletedTask;
+                var lost = LoseContactAsync(machine, marked);
                 _ = Task.Run(async () =>
                 {
-                    await ready;
-                    machine.Beside.Set(Line.Down);
-                    machine.Worker.Set(Line.Pass);
+                    await lost;
                     await coordinator.UntilOverAsync(id);
                     atClosing.SetResult(await proof.Target.CountAsync(machine.Step));
                     machine.Beside.Set(Line.Pass);
                 });
                 return Task.CompletedTask;
             });
-            proof.Case(marked ? $"{sentence}: marked, and it commits after contact was lost" : "a closed attempt can never commit: SQL that is not marked and commits by itself",
-                marked ? late.Attempt.State == State.Unknown && late.Rows == all : late.Attempt.State == State.Closed && late.Rows == 0, $"{late.Attempt.State} with {await atClosing.Task} rows, and later {late.Rows} rows");
+            proof.Case(name, marked ? late.Attempt.State == State.Unknown && late.Rows == all : late.Attempt.State == State.Closed && late.Rows == 0,
+                $"{late.Attempt.State} with {await atClosing.Task} rows, and later {late.Rows} rows, {(late.Attempt.Alert is null ? "no alert" : "an alert")}");
         }
+        await GoesOnAsync(proof, coordinator);
 
         // "In the second case, always a person", also for a step that is set to run again.
         var way = Way.All.First(way => way is { Choice: Choice.RunItAgain, Replace: false });
@@ -170,6 +195,35 @@ static class Sentences
         await step.RunAsync(special: Plain with { Sql = "COMMIT" });
         var (verdict, what) = await Checker.JudgeAsync(coordinator, proof.Target, step, way);
         proof.Case($"{sentence}: a person decides, also if the step is set to run again", verdict == Verdict.Right && step.Attempts.Count == 1, what);
+    }
+
+    /// <summary>The coordinator hears nothing more of the attempt. With a mark, the yes to the SQL comes first.</summary>
+    private static async Task LoseContactAsync(Machine machine, bool marked)
+    {
+        if (marked) await machine.Worker.HoldNext(Direction.Reply);
+        machine.Beside.Set(Line.Down);
+        machine.Worker.Set(Line.Pass);
+    }
+
+    /// <summary>Marked SQL ends the transaction and writes its rows later. In between the old transaction is over, and nothing is there.</summary>
+    private static async Task GoesOnAsync(Proof proof, CoordinatorHost coordinator)
+    {
+        const string sql = "ROLLBACK; WAITFOR DELAY '00:00:08'; INSERT dbo.Loaded (step, attempt, n, note) SELECT @step, @attempt, value, '' FROM GENERATE_SERIES(1, 100)";
+        Way[] ways = [Way.All.First(way => way is { Choice: Choice.MyOwnCheck, Sees: true }), Way.All.First(way => way.Choice == Choice.MarkerCheck)];
+        var alerts = await Task.WhenAll(ways.Select(async way =>
+        {
+            var step = new StepRun(coordinator, way.Sees ? proof.Sees : proof.Blind, way);
+            await step.RunAsync(special: Plain with { Sql = sql, Marked = true, WithValue = true, Marker = way.Choice == Choice.MarkerCheck }, atPoint: (machine, said) =>
+            {
+                if (said == "asking") _ = LoseContactAsync(machine, true);
+                return Task.CompletedTask;
+            });
+            var (verdict, what) = await Checker.JudgeAsync(coordinator, proof.Target, step, way);
+            proof.Case($"over, then look, is safe for marked SQL that goes on after its transaction: {way.Name}", verdict != Verdict.Wrong, what);
+            var first = await coordinator.ReadAsync(step.Attempts[0]);
+            return first is { Decision: Decision.NotLoaded, Alert: not null };
+        }));
+        proof.Case("a late report that the SQL ended the transaction opens an alert, also after \"not loaded\"", alerts.All(alert => alert), $"{alerts.Count(alert => alert)} of {alerts.Length}");
     }
 
     /// <summary>The time of one permission, one after another, on a line that stays open.</summary>

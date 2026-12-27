@@ -38,7 +38,7 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
     public void Note(string text) { lock (Story) Story.Add($"{_clock.ElapsedMilliseconds} ms: {text}"); }
 
     /// <summary>The fault strikes only the first attempt. Afterwards every worker has come to its end.</summary>
-    public async Task RunAsync(Injection? injection = null, WorkerSettings? special = null)
+    public async Task RunAsync(Injection? injection = null, WorkerSettings? special = null, Func<Machine, string, Task>? atPoint = null)
     {
         var machines = new List<Machine>();
         try
@@ -47,7 +47,7 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
             {
                 bool first = Attempts.Count == 0;
                 var settings = (special ?? new WorkerSettings(login, 0, "", "", "", way.Replace, way.Choice == Choice.MarkerCheck)) with { Server = login, Step = Step, Mistake = mistake };
-                var (machine, attempt) = await Machine.BeginAsync(coordinator, settings, first && injection is not null ? injection.AtPointAsync : null);
+                var (machine, attempt) = await Machine.BeginAsync(coordinator, settings, first ? injection is null ? atPoint : injection.AtPointAsync : null);
                 machines.Add(machine);
                 Attempts.Add(attempt);
                 Note($"attempt {Attempts.Count} begins");

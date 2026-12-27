@@ -145,7 +145,8 @@ sealed class Coordinator
         {
             Outcome.Committed when attempt.State != State.Committed && attempt.Decision != Decision.Loaded => "committed, although it was decided otherwise",
             Outcome.Failed when attempt.State == State.Committed || attempt.Decision == Decision.Loaded => "failed, although it was decided otherwise",
-            Outcome.Ended when attempt.State == State.Closed => "its SQL ended the transaction, although the attempt is closed",
+            // The SQL can have written rows after somebody looked, so "not loaded" is no longer sure.
+            Outcome.Ended when attempt.State == State.Closed || attempt.Decision is Decision.NotLoaded or Decision.RunAgain => "its SQL ended the transaction, although the attempt is closed or was settled",
             _ => null
         };
         Execute("""

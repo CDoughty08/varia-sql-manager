@@ -90,6 +90,31 @@ sealed class SqlServerSentences(Proof proof, CoordinatorHost coordinator)
         proof.Case("a look with NOLOCK sees rows that are not committed", noLock == WorkerSettings.Rows, $"{noLock} rows");
     }
 
+    /// <summary>Waits until the server has gone away and come back. Then reads its start at once, and how long the time of tempdb is older.</summary>
+    private async Task<(string Start, string Tempdb)> ReadStartsAsync()
+    {
+        string? first = null;
+        int stale = 0, reads = 0;
+        var clock = new Stopwatch();
+        for (bool gone = false; first is null || clock.ElapsedMilliseconds < 5000; await Task.Delay(10))
+        {
+            try
+            {
+                await using var master = await _admin.OpenAsync(database: "master");
+                if (!gone) continue;
+                await using var command = new SqlCommand($"SELECT {SqlServerTarget.Start}, (SELECT IIF(t.create_date < i.sqlserver_start_time, 1, 0) FROM sys.databases t CROSS JOIN sys.dm_os_sys_info i WHERE t.name = 'tempdb')", master);
+                await using var row = await command.ExecuteReaderAsync();
+                await row.ReadAsync();
+                if (first is null) clock.Start();
+                first ??= row.GetString(0);
+                reads++;
+                stale += row.GetInt32(1);
+            }
+            catch (SqlException) { gone = true; }
+        }
+        return (first, $"tempdb showed a time before the start of the server in {stale} of {reads} reads in the first 5 seconds of logins");
+    }
+
     private async Task RestartAsync()
     {
         // The server ends as if its power had gone, once before the commit arrives and once after it, with the reply still on its way.
@@ -110,7 +135,9 @@ sealed class SqlServerSentences(Proof proof, CoordinatorHost coordinator)
             var state = await coordinator.UntilOverAsync(attempt);
             var sees = ITarget.Of(proof.Sees);
             var before = await sees.LookAsync(state.Old!);
+            var starting = ReadStartsAsync();
             await proof.RestartAsync();
+            var (startAtOnce, tempdb) = await starting;
             var after = await sees.LookAsync(state.Old!);
             int rows = await _admin.CountAsync(step);
             long next = Convert.ToInt64(await _admin.ScalarAsync("SELECT CURRENT_TRANSACTION_ID()"));
@@ -119,6 +146,9 @@ sealed class SqlServerSentences(Proof proof, CoordinatorHost coordinator)
             machine.Thaw();
             await machine.EndAsync();
             proof.Case($"after a restart the old transaction cannot be seen: {name}", state.State == State.Unknown && before == (committed ? Sight.Over : Sight.Active) && after == Sight.CannotSee && rows == (committed ? WorkerSettings.Rows : 0), $"{before}, then {after}, {rows} rows");
+            string start = (string)(await _admin.ScalarAsync($"SELECT {SqlServerTarget.Start}"))!;
+            proof.Case($"the first login after a restart reads the new start of the server: {name}", startAtOnce == start && start != state.Old!.Started);
+            proof.Say($"    {tempdb}");
             if (!committed) proof.Case("after a restart a number can be given again", next < long.Parse(state.Old!.Number), $"the old one was {state.Old.Number}, a new one is {next}");
         }
     }

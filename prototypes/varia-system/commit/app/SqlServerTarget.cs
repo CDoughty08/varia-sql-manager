@@ -44,7 +44,8 @@ sealed class SqlServerTarget(Server server) : ITarget
 
     // The start needs the same right as the look, so a login without it reads nothing. When tempdb was made would be there for every
     // login, but a server that has just started still shows the time of the start before.
-    private const string Name = "CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))", Start = "(SELECT CONVERT(nvarchar(30), sqlserver_start_time, 126) FROM sys.dm_os_sys_info)";
+    private const string Name = "CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))";
+    public const string Start = "(SELECT CONVERT(nvarchar(30), sqlserver_start_time, 126) FROM sys.dm_os_sys_info)";
 
     public async Task<Sight> LookAsync(OldTransaction old)
     {
@@ -96,9 +97,13 @@ sealed class SqlServerTarget(Server server) : ITarget
             CREATE TABLE dbo.Loaded (id bigint IDENTITY PRIMARY KEY, step nvarchar(40) NOT NULL, attempt nvarchar(40) NOT NULL, n int NOT NULL, note nvarchar(200) NOT NULL, INDEX byStep (step) WITH (ALLOW_PAGE_LOCKS = OFF));
             ALTER INDEX ALL ON dbo.Loaded SET (ALLOW_PAGE_LOCKS = OFF);
             CREATE TABLE dbo.Marker (attempt nvarchar(40) PRIMARY KEY, what varchar(10) NOT NULL);
+            CREATE TABLE dbo.Side (does varchar(10) NOT NULL);
             CREATE USER sees; CREATE USER blind;
             GRANT SELECT, INSERT, DELETE ON SCHEMA::dbo TO sees; GRANT SELECT, INSERT, DELETE ON SCHEMA::dbo TO blind;
             """);
+        // Triggers of the target's owner that end the transaction. Only a load that asks for it fires the second one.
+        await ScalarAsync(connection, null, "CREATE TRIGGER dbo.SideEnds ON dbo.Side AFTER INSERT AS IF EXISTS (SELECT * FROM inserted WHERE does = 'commit') COMMIT ELSE ROLLBACK");
+        await ScalarAsync(connection, null, "CREATE TRIGGER dbo.LoadedCommits ON dbo.Loaded AFTER INSERT AS IF EXISTS (SELECT * FROM inserted WHERE note = 'commits') COMMIT");
         return (server with { User = "sees", Password = password }, server with { User = "blind", Password = password });
     }
 
@@ -126,12 +131,12 @@ sealed class SqlServerTarget(Server server) : ITarget
 
         public Task ClearAsync() => ScalarAsync(connection, transaction, "DELETE dbo.Loaded FROM dbo.Loaded WITH (FORCESEEK) WHERE step = @step", ("@step", step));
 
-        public async Task AddRowsAsync(int from, int count)
+        public async Task AddRowsAsync(int from, int count, bool triggers)
         {
             using var rows = new DataTable();
             foreach (var (name, type) in new[] { ("step", typeof(string)), ("attempt", typeof(string)), ("n", typeof(int)), ("note", typeof(string)) }) rows.Columns.Add(name, type);
-            for (int n = from; n < from + count; n++) rows.Rows.Add(step, attempt, n, new string('x', 100));
-            using var copy = new SqlBulkCopy(connection, SqlBulkCopyOptions.CheckConstraints, transaction) { DestinationTableName = "dbo.Loaded" };
+            for (int n = from; n < from + count; n++) rows.Rows.Add(step, attempt, n, triggers ? "commits" : new string('x', 100));
+            using var copy = new SqlBulkCopy(connection, SqlBulkCopyOptions.CheckConstraints | (triggers ? SqlBulkCopyOptions.FireTriggers : 0), transaction) { DestinationTableName = "dbo.Loaded" };
             foreach (DataColumn column in rows.Columns) copy.ColumnMappings.Add(column.ColumnName, column.ColumnName);
             await copy.WriteToServerAsync(rows);
         }
@@ -142,7 +147,7 @@ sealed class SqlServerTarget(Server server) : ITarget
         {
             try
             {
-                await ScalarAsync(connection, transaction, sql, withValue ? [("@step", step)] : []);
+                await ScalarAsync(connection, transaction, sql, withValue ? [("@step", step), ("@attempt", attempt)] : []);
                 return (null, false);
             }
             // With a value the driver sends sp_executesql, and then the server compares the count before and after: error 266.
