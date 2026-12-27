@@ -26,7 +26,7 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
             ["outer.steps[\"\"]/inner.steps[\"\"]/call: deep", "outer.steps[\"\"]/inner.steps[\"\"]/call: wide"], ["outer.steps[\"\"]/inner.steps[\"\"]/call"], log => Nested(log, Graphs.Call(log, "NeverReturns")));
         foreach ((string name, string how) in new[] { ("never returns", "library spins"), ("calls back for ever", "library calls back at once") })
             yield return new($"a library that {name} in an inner cleanup: that one failed, and the outer one runs", "inner cleanup began", ["work began", "work ended", "inner cleanup began", "outer cleanup began", "outer cleanup ended"], 2,
-            ["outer.steps[\"\"]/inner.finally[\"\"]"], ["outer.steps[\"\"]/inner.finally[\"\"]/inner cleanup"], log => Nested(log, Graphs.Work(log, "work", "ends"), Graphs.PutBack(log, "inner cleanup", library: how)));
+                ["outer.steps[\"\"]/inner.finally[\"\"]"], ["outer.steps[\"\"]/inner.finally[\"\"]/inner cleanup"], log => Nested(log, Graphs.Work(log, "work", "ends"), Graphs.PutBack(log, "inner cleanup", library: how)));
         // It takes twice as long as the process may ignore a Stop, and must not be cut off.
         yield return new("a cleanup in a Function that is longer than the wait is not cut off", "work began", ["work began", "deep cleanup began", "deep cleanup ended", "wide cleanup began", "wide cleanup ended", .. Cleanups], 1, [], [],
             log => Nested(log, Graphs.Call(log, "SlowCleanup")));
