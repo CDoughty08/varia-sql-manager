@@ -168,6 +168,8 @@ static class CheckTests
         static string Undo(string name, params string[] lines) => Graph([$"var {name} value=1", "step a id=a1 {", .. lines, "}"]);
         File("two lines change places, and the variable in one of them is renamed", Undo("low", "  undoes low.y", "  undoes x"), Undo("least", "  undoes x", "  undoes least.y"), Undo("least", "  undoes least.y", "  undoes x"), Undo("low", "  undoes x", "  undoes low.y"));
 
+        File("the same, and both lines name that variable", Undo("low", "  undoes low.y 2", "  undoes low.y 1"), Undo("least", "  undoes least.y 1", "  undoes least.y 2"), Undo("least", "  undoes least.y 2", "  undoes least.y 1"), Undo("low", "  undoes low.y 1", "  undoes low.y 2"));
+
         // --- What a step waits for, also without naming a value of it ---
 
         string[] waits = [.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after a on=success", "  after b on=success", "}"], onlyB = [.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after b on=success", "}"];
@@ -177,6 +179,27 @@ static class CheckTests
         Asks("the same between two containers", Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  step b id=b1", "}", "sequence r id=r1 {", "  after p on=success", "  after q on=success", "  step c id=c1", "}"), Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  after p on=success", "  step b id=b1", "}", "sequence r id=r1 {", "  after q on=success", "  step c id=c1", "}"),
             "waits #r1 #p1", "sequence r does not wait for sequence p any more", Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  after p on=success", "  step b id=b1", "}", "sequence r id=r1 {", "  after p on=success", "  after q on=success", "  step c id=c1", "}"));
         File("one side takes a wire away, and the other one another wire that nothing relied on", Graph([.. a, .. b, .. waits[5..]]), Graph([.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after a on=success", "}"]), Graph([.. a, .. b, "step c tool=t id=c1 {", "  after a on=success", "}"]), Graph(waits));
+
+        // --- Taken out of something that the other side deleted ---
+
+        string[] full = ["step a tool=t id=a1 {", "  query \"q\"", "  returns one-row", "}"], less = [full[0], full[1], full[3]];
+        Asks("a step deleted while a setting is taken out of it", Graph(b), Graph([.. less, .. b]), "#a1 deleted", "Step a. You deleted it. They removed returns of step a.", Graph([.. full, .. b]));
+        Asks("a step deleted while a wire is taken from it", Text.Replace("  step last tool=mail.send id=s6 {\n    after shop on=success\n  }\n", ""), With(("  step last tool=mail.send id=s6 {\n    after shop on=success\n  }\n", "  step last tool=mail.send id=s6 {\n  }\n")), "#s6 deleted", "Step last. You deleted it. They removed after shop of step last.");
+        const string Count = "    step count-old tool=sql.query id=sc9v3 {\n      after mark-started on=success\n      connection warehouse\n      query \"SELECT COUNT(*) AS Rows FROM dbo.Sales\"\n      returns one-row\n    }\n";
+        Asks("the sample: a step deleted while a setting is taken out of it", Sample.With(Sample.Nightly, (Count, "")), Sample.With(Sample.Nightly, (Count, Count.Replace("      returns one-row\n", ""))), "#sc9v3 deleted", "Step count-old. You deleted it. They removed returns of step count-old.", Sample.Nightly);
+        string Held(params string[] lines) => Graph(["sequence p id=p1 {", .. lines.Select(line => "  " + line), "} // p", .. b]);
+        Asks("a container deleted while a setting is taken out of a step in it", Graph(b), Held(less), "#p1 deleted", "Sequence p. You deleted it. They removed returns of step a.", Held(full));
+        Asks("a container taken away around its steps while a setting is taken out of it", Graph([.. full, .. b]), Held(full), "#p1 deleted", "They removed keep-going of sequence p.", Held(["keep-going #true", .. full]));
+        Asks("a container deleted while a lane is taken out of it", Graph(b), Held(full), "#p1 deleted", "They removed finally of sequence p.", Held([.. full, "finally {", "}"]));
+        string Columns(params string[] lines) => Graph(["step a id=a1 {", "  format csv {", .. lines.Select(line => "    column " + line), "  }", "}", .. b]);
+        Asks("a step deleted while two columns in it change places", Graph(b), Columns("y", "x"), "#a1 deleted", "They changed the order of column of format of step a.", Columns("x", "y"));
+        Asks("a container deleted while two cases in it change places", Graph(b), Graph(["switch \"x\" id=w1 {", "  case \"2\" {", "  }", "  case \"1\" {", "  }", "} // switch", .. b]), "#w1 deleted", "They changed the order of case of switch", Graph(["switch \"x\" id=w1 {", "  case \"1\" {", "  }", "  case \"2\" {", "  }", "} // switch", .. b]));
+        string[] c = ["step c tool=t id=c1 {", "}"], both = [c[0], "  after a on=success", "  after b on=success", c[1]];
+        File("a step deleted while two wires of it change places", Graph([.. a, .. b]), Graph([.. a, .. b, both[0], both[2], both[1], both[3]]), Graph([.. a, .. b]), Graph([.. a, .. b, .. both]));
+        Asks("a step deleted while a column is taken out of it", Graph(b), Columns("x"), "#a1 deleted", "They removed column y of step a.", Columns("x", "y"));
+        Asks("a setting removed while a column is taken out of it", Graph(["step a id=a1 {", "}", .. b]), Columns("x"), "#a1|format deleted", "Format of step a. You removed it. They removed column y", Columns("x", "y"));
+        File("a container deleted, and a step in it deleted by the other side", Graph(b), Held(full), Graph(b), Held([.. full, "step n tool=t id=n1 {", "  x 1", "}"]));
+        File("a step deleted, and by the other side the one that it waited for", Graph(a), Graph(b), Graph(), Graph([.. a, b[0], "  after a on=success", b[1]]));
 
         // --- What a step stands in ---
 
@@ -207,6 +230,11 @@ static class CheckTests
         Asks("the sample: a container that becomes a loop, and a count read out of it", Sample.With(Sample.Nightly, ("  sequence prepare id=q1p7r {", "  for-each prepare in=shops id=q1p7r {")), Sample.With(Sample.Nightly, ("  step free-space tool=host.facts id=sf6d2 {\n    connection warehouse-host // the machine, not the database\n  }\n", "  step free-space tool=host.facts id=sf6d2 {\n    connection warehouse-host // the machine, not the database\n  }\n  step count tool=mail.send id=sx1 {\n    after prepare on=success\n    subject from=prepare.count-old.Rows\n  }\n")),
             "source #sx1|subject #sc9v3|.Rows", "it would give a value for each item of for-each prepare", Sample.Nightly);
 
+        // The variable hides the container of the same name from the reader of S0-05.
+        string Hidden(string kind, params string[] tail) => Graph(["sequence p id=p1 {", "  var q value=1", $"  {kind} id=q1 {{", "    step a id=a1", "  } // q", "} // p", "step c id=c1 {", "  after p on=success", .. tail, "}"]);
+        foreach (var (how, value) in new[] { ("a value", "  bind v from=p.q.a.x"), ("C#", "  bind v value=\"p.q.a.x\"") })
+            Asks($"a container that becomes a loop, and {how} read out of it beside a variable with its name", Hidden("for-each q in=\"list\""), Hidden("sequence q", value), $"source #c1|bind = Text v #p1|.q.a.x or #a1 1", "it would give a value for each item of for-each q", Hidden("sequence q"));
+
         // Three steps behind each other. The first two can fill n, and the last one can read it.
         static string Fill(string first, string second, string last, string firstWire = "", string lastWire = "  after b on=success") =>
             Graph([.. new[] { "var n value=0", "step a id=a1 {", firstWire, first, "}", "step b id=b1 {", firstWire.Length > 0 ? "" : "  after a on=success", second, "}", "step c id=c1 {", lastWire, last, "}" }.Where(one => one.Length > 0)]);
@@ -234,6 +262,9 @@ static class CheckTests
         string Order(string wire, string last) => Fill(Into, Into, last, "", "  after a on=success\n    after b on=success").Replace("step b id=b1 {\n    after a on=success\n", "step b id=b1 {\n" + wire);
         Asks("two steps fill the variable, and nothing says any more which one is the last", Order("", ""), Order("    after a on=success\n", Reads), Key, "it would give the value of step a and step b", Order("    after a on=success\n", ""));
 
+        string Unsure(string wire, string last) => Graph([.. new[] { "var n value=0", "step a id=a1 {", "  into n", "}", "for-each l in=\"list\" id=l1 {", wire, "  step b id=b1 {", "    into n", "  }", "} // l", "step c id=c1 {", "  after a on=success", "  after l on=success", last, "}" }.Where(one => one.Length > 0)]);
+        Asks("the same two steps fill the variable, and only their order is lost", Unsure("", ""), Unsure("  after a on=success", Reads), Key, "They let it give the value of step a and step b in for-each l. In the merged file, it would give the value of step a and step b in for-each l, in any order", Unsure("  after a on=success", ""));
+
         // --- A container without a name ---
 
         string[] nameless = ["if \"x\" id=s1 {", plain[1], "} // if"], turning = ["while \"x\" id=s1 {", plain[1], "} // while"];
@@ -254,6 +285,17 @@ static class CheckTests
         File("a container that gets the name which stands behind its brace", Graph("sequence r id=s1 {", plain[1], "}  // s"), Graph(plain), Graph(plain[0], plain[1], "}  // s"), Graph(byHand));
         File("only the indentation of a closing brace", "graph g id=g1 {\n  sequence s id=s1 {\n    x 1\n} // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 2\n  } // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 2\n} // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 1\n  } // s\n}\n");
         File("only the indentation of a note", "graph g id=g1 {\n// one\n// two\n  step s id=s1\n}\n", "graph g id=g1 {\n  // one\n  // two\n  step t id=s1\n}\n", "graph g id=g1 {\n// one\n// two\n  step t id=s1\n}\n", "graph g id=g1 {\n  // one\n  // two\n  step s id=s1\n}\n");
+
+        string Beside(string brace, string note, bool isWrapped, string tool = "t") => isWrapped
+            ? $"graph g id=g1 {{\n  sequence w id=w1 {{\n    // one\n{note}// two\n    step s id=s1 {{\n      x 1\n{brace}}}\n  }} // w\n  step t tool={tool} id=t1\n}}\n" : $"graph g id=g1 {{\n  // one\n{note}// two\n  step s id=s1 {{\n    x 1\n{brace}}}\n  step t tool={tool} id=t1\n}}\n";
+        File("both move a closing brace to the left, and one of them wraps the step", Beside("", "  ", false, "u"), Beside("", "    ", true), Beside("", "    ", true, "u"), Beside("  ", "  ", false));
+        File("both move a line of a note to the left, and one of them wraps the step", Beside("  ", "", false, "u"), Beside("    ", "", true), Beside("    ", "", true, "u"), Beside("  ", "  ", false));
+        File("a closing brace and a note that were left of the step before, and one side wraps it", Beside("", "", false, "u"), Beside("", "", true), Beside("", "", true, "u"), Beside("", "", false));
+
+        const string OnTwoLines = "graph g id=g1 {\n  step s id=s1 \\\ntool=t\n  step t id=t1\n}\n", WrappedOnTwo = "graph g id=g1 {\n  sequence w id=w1 {\n    step s id=s1 \\\ntool=t\n  } // w\n  step t id=t1\n}\n";
+        File("a first line that goes on left of the step, and one side wraps the step", WrappedOnTwo, OnTwoLines.Replace("id=t1", "id=t1 // y"), WrappedOnTwo.Replace("id=t1", "id=t1 // y"), OnTwoLines);
+        string Deep(string space) => $"graph g id=g1 {{\n{space}step s id=s1 {{\n{space}  x 1\n}}\n}}\n";
+        File("both move a step to the right, one of them further, and its closing brace stays on the left", Deep("    "), Deep("      "), Deep("      "), Deep("  "));
 
         // --- Lines ---
 

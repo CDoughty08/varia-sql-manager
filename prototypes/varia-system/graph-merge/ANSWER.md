@@ -72,7 +72,9 @@ turns each of these into a question:
   out of one, and the other side puts a step into it
 - One side takes a wire away, and the other side adds a step behind it that would have waited over that wire
 - Each side gives a step a source, `query`, `table` or `procedure`, where it had none
-- One side deletes a step or container, and the other changed or added something in it
+- One side deletes a step, container or setting, and the other changed or added something in it, took something out of it, or changed the
+  order in it. A wire that went because the step that it came from was deleted does not count, and neither does a step or a loose comment
+  that both took away
 
 About a note it asks only if both changed it, or if one changed it and the other took away what it stands on. That can be a step, and also a
 wire or a setting, because these can have a note too.
@@ -84,37 +86,38 @@ If two versions cannot both be read, or a step has no id, or two have one id, th
 These decide the answer. They are counts, so they do not depend on the machine:
 
 - 12 cases, each in four forms of the file (LF, CRLF, both with a byte order mark), each also with the sides swapped, and each in Git
-- 124 single cases for the questions above, for indentation, line ends, and for files that cannot be read
-- 300,000 small graphs with random edits on both sides, 6,000 of them in the workflow. 259,861 gave a file and 40,139 gave questions,
-  12,923 of these only because the third part found that the two versions do not fit together. No file had a lost or doubled id, a
+- 146 single cases for the questions above, for indentation, line ends, and for files that cannot be read
+- 400,000 small graphs with random edits on both sides, 6,000 of them in the workflow. 344,976 gave a file and 55,024 gave questions,
+  17,316 of these only because the third part found that the two versions do not fit together. No file had a lost or doubled id, a
   broken wire that neither side had, a name with another meaning, a value from another place, or a step that waits for less. With the sides swapped, the bytes and the questions were the same
 - 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 183 files and 17 with questions
-- Beside Git, 2,080 random pairs in which both sides changed the graph. The same oracle judged both:
+- Beside Git, 2,078 random pairs in which both sides changed the graph. The same oracle judged both:
 
 | | This merge: right file | This merge: asks | This merge: wrong file |
 | --- | --- | --- | --- |
-| Git: right file | 1,178 | 7 | 0 |
-| Git: asks | 490 | 299 | 0 |
+| Git: right file | 1,176 | 7 | 0 |
+| Git: asks | 477 | 312 | 0 |
 | Git: wrong file | 10 | 96 | 0 |
 
-So Git gave a wrong file without a word in 106 of 2,080, about 5 in 100. In 7 this merge asks although
+So Git gave a wrong file without a word in 106 of 2,078, about 5 in 100. In 7 this merge asks although
 the file of Git is right. The random edits are not like the work of people, so the shares say nothing about real files.
 
 An oracle in the tests judges the random files. It reads the text by itself, line by line, and has its own rules for names,
 wires and notes. It shares no code with the merge or the reader. It says if a file is right, but not if a question was needed.
 For that there are only the single cases and the comparison with Git. The long runs found
 faults in both. Where the merged file was right, the oracle or the way of making the edits was corrected. Where it was not, the merge
-was. The first 200,000 graphs were run until they passed. The last 100,000, with other seeds, passed at once. The oracle finds only what
-it compares: it did not look at waiting, at what a step stands in, at a closing line that a rename leaves behind, or at where a value
-comes from, until a review found faults there. The edits do not write the same `var` line twice into one block, because the oracle cannot tell the two
+was. The first 300,000 graphs were run until they passed. The last 100,000, with other seeds, passed at once. The oracle finds only what
+it compares: it did not look at waiting, at what a step stands in, at a closing line that a rename leaves behind, at where a value
+comes from, or at what is taken out of a deleted step, until a review found faults there. The edits do not write the same `var` line twice into one block, because the oracle cannot tell the two
 apart. A single case has that.
 
 To see whether the tests notice a fault, faults were put in by hand, one at a time, whenever a part was new: 22 into the first version, 20
-into waiting, containers, sources and closing lines, and 21 into where a value comes from, names of containers, indentation and changed
-lines. All are noticed, most of them by the cases that are written down, and two of the last 41 only by the random graphs.
+into waiting, containers, sources and closing lines, 21 into where a value comes from, names of containers, indentation and changed
+lines, and 13 into what is taken out of a deleted step, the order of the steps that fill a variable, and indentation. All are noticed, the
+last 13 by the cases that are written down. Four of these 13 were noticed only after a case was added for each.
 
 Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 41 ms in the middle, and
-the longest of 200 took 431 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 3.1 s for
+the longest of 200 took 458 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 3.0 s for
 1,000 and 10.8 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
 
 ## Machine and versions
@@ -142,7 +145,9 @@ In this folder, `dotnet run --configuration Release --project tests --` and then
   - A step with `into` that comes into a loop in which steps may not change outer variables. Only the compiler will know that rule
   - A step that waits for more than before, because each side added a wire. It can then also be skipped more often
   - Settings that exclude each other, other than the three sources. The merge has no list of the settings of each tool
-  - What a changed step or variable hands out: `from=price.rejected` stays, also if `price` now calls something without that output, and `from=n` if `n` has another type
+  - What a changed step, variable or loop hands out. `from=price.rejected` stays, also if `price` now calls something without that output.
+    `from=n` stays if the `value=` or the type of `var n` changes. If one side changes `for-each shop in=shops` to `in=offices`, a new value
+    `from=shop.TillCount` in a step that is in the loop already comes without a question. Only a new step in the loop asks
   - C# behind words that the reader does not know as C#, such as `when=`, and names in `.cs`, `.sql` and `.function` files
 - **Answering a question.** The result is a file or a list. A question that comes only from the third part is not shown while there
   are others, so answering the first ones can bring new ones.

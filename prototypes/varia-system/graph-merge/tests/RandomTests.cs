@@ -129,7 +129,7 @@ static class RandomTests
             var text = origin;
             for (var i = random.Next(1, 4); i > 0; i--)
             {
-                var (now, done) = Edit(text, random, mark, maker);
+                var (now, done) = Edit(text, origin, random, mark, maker);
                 if (now == text) continue;
                 // What S0-05 would refuse to open is no version to merge.
                 try { if (new GraphFile(KdlReader.Read(now)).Problems.Any(problem => problem.Key.StartsWith(GraphFile.SameId, StringComparison.Ordinal))) continue; } catch (Exception error) when (error is KdlException or GraphEditException) { continue; }
@@ -143,7 +143,7 @@ static class RandomTests
 
     static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop", "closing", "brace", "write", "condition of a container", "indentation"];
 
-    static (string Text, string What) Edit(string text, Random random, string mark, Maker maker)
+    static (string Text, string What) Edit(string text, string origin, Random random, string mark, Maker maker)
     {
         var editor = new GraphEditor(KdlText.Encode(text), () => $"{mark}{maker.Next()}");
         var kind = Kinds[random.Next(Kinds.Length)];
@@ -218,7 +218,11 @@ static class RandomTests
                 case "write":
                 {
                     var at = Line(line => line.StartsWith("step ", StringComparison.Ordinal) && line.EndsWith('{'));
-                    if (at < 0 || lines.Skip(at + 1).TakeWhile(line => !line.TrimStart().StartsWith('}')).Any(line => line.TrimStart().StartsWith("into ", StringComparison.Ordinal))) return (text, kind);
+                    if (at < 0) return (text, kind);
+                    // The merge knows the only into of a step by its word, and the oracle knows it by its tag. So it may not go and come back with another one.
+                    var step = lines[at].Split(' ').First(word => word.StartsWith("id=", StringComparison.Ordinal));
+                    bool Fills(IEnumerable<string> all) => all.SkipWhile(line => !line.TrimStart().StartsWith("step ", StringComparison.Ordinal) || !line.Split(' ').Contains(step)).Skip(1).TakeWhile(line => !line.TrimStart().StartsWith("step ", StringComparison.Ordinal)).Any(line => line.TrimStart().StartsWith("into ", StringComparison.Ordinal));
+                    if (Fills(lines) || Fills(origin.Split('\n'))) return (text, kind);
                     return (ByHand(at, line => $"{line}\n{Space(line)}  into {Variables[random.Next(Variables.Length)]} tag={maker.Tag()}"), kind);
                 }
                 // A sequence becomes a container without a name.

@@ -28,7 +28,12 @@ sealed class SourceTable
             var meaning = reading.Meaning!;
             if (!items.TryGetValue(meaning.Id, out var item)) continue;
             Source? source = meaning.Place.Length == 0 ? OfStep(item, reading.Owner) : IsVariable(meaning) ? OfVariable(item, writers[version.Canonical(meaning with { Rest = "" })].Distinct().ToList(), reading.Owner) : null;
-            if (source != null) All.TryAdd($"{key} {version.Means(reading)}", (source, reading));
+            if (source == null) continue;
+            // Where the reader of S0-05 sees only one of two things, the other one can be a step in a loop too.
+            var means = version.Means(reading);
+            foreach (var other in means.Split(" or #").Skip(1).Select(one => items.GetValueOrDefault(one.Split(' ')[0])).OfType<GraphItem>().Where(other => other != item).Select(other => OfStep(other, reading.Owner)).Where(other => other.Key.Length > 0))
+                source = new($"{source.Key} or {other.Key}", other.Text);
+            All.TryAdd($"{key} {means}", (source, reading));
         }
     }
 
@@ -49,7 +54,11 @@ sealed class SourceTable
         // What another step always overwrites before the reader comes is never seen.
         found = found.Where(one => !found.Exists(other => other.Writer != one.Writer && other.IsSure && (one.IsAfter ? one.Turns.All(loop => loop.Contains(other.Writer)) : IsBefore(one.Writer, other.Writer)))).ToList();
         var order = found.SelectMany(one => found.Where(other => other.Writer != one.Writer && IsBefore(one.Writer, other.Writer)).Select(other => $"{KeyOf(one.Writer)}<{KeyOf(other.Writer)}"));
-        return new(string.Join(", ", found.Select(one => $"{KeyOf(one.Writer)} {one.Key}").Concat(order)), found.Count == 0 ? "a value that no step before it fills" : $"the value of {string.Join(" and ", found.Select(one => Name(one.Writer) + one.Text))}");
+        var key = string.Join(", ", found.Select(one => $"{KeyOf(one.Writer)} {one.Key}").Concat(order));
+        var isAnyOrder = found.Exists(one => found.Exists(other => other.Writer != one.Writer && !one.IsAfter && !other.IsAfter && !IsBefore(one.Writer, other.Writer) && !IsBefore(other.Writer, one.Writer)));
+        // For a person, the first one stands first.
+        var said = found.OrderBy(one => found.Count(other => other.Writer != one.Writer && IsBefore(other.Writer, one.Writer))).Select(one => Name(one.Writer) + one.Text);
+        return new(key, found.Count == 0 ? "a value that no step before it fills" : $"the value of {string.Join(" and ", said)}{(isAnyOrder ? ", in any order" : "")}");
 
         Write Look(GraphItem writer)
         {

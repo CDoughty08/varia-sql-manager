@@ -60,8 +60,9 @@ sealed class Writer(Dictionary<string, Decision> decided, Version origin, Versio
     {
         Part? was = one.Was?.Head, mine = one.Mine?.Head, other = one.Other?.Head;
         if (mine == null || other == null) return (mine ?? other)!.Write(indentation);
+        if (mine.IsWrittenLike(other)) return Merger.Moved(was, mine, other)!.Write(indentation);
         if (mine.IsWrittenLike(was)) return other.Write(indentation);
-        if (other.IsWrittenLike(was) || mine.IsWrittenLike(other)) return mine.Write(indentation);
+        if (other.IsWrittenLike(was)) return mine.Write(indentation);
         if (was == null) return (string.CompareOrdinal(mine.Raw, other.Raw) <= 0 ? mine : other).Write(indentation);
         var from = one.Was!;
         var line = new StringBuilder(indentation).Append(from.Version.Text, from.At + from.Indentation.Length, from.Node!.Start - from.At - from.Indentation.Length).Append(one.Attributes["word"]!.Raw.Raw);

@@ -242,6 +242,20 @@ static class Oracle
             if (!Follows(was?.Behind, mine?.Behind, other?.Behind, now.Behind)) faults.Add($"the comment of {tag} is {now.Behind}");
         }
 
+        // One side deleted it, and the other side took something out of it or changed the order in it. Then too, only a person can say
+        // what is right. The merged file cannot show it, because what was taken out is gone on both sides.
+        foreach (var (tag, was) in origin.Tagged.Where(pair => !merged.Tagged.ContainsKey(pair.Key)))
+        {
+            var left = new[] { yours, theirs }.Where(page => page.Tagged.ContainsKey(tag)).ToList();
+            if (left is not [var page]) continue;
+            var held = was.Inside.Where(one => !one.IsItem).Select(one => (one.Word, Tag: origin.Tagged.FirstOrDefault(pair => pair.Value == one).Key)).Where(one => one.Tag != null).ToList();
+            foreach (var one in held.Where(one => !page.Tagged.ContainsKey(one.Tag))) faults.Add($"{one.Tag} was taken out of {tag}, which was deleted");
+            foreach (var word in held.Where(one => page.Tagged.ContainsKey(one.Tag)).GroupBy(one => one.Word).Where(word => !word.Select(one => page.Tagged[one.Tag].Number).SequenceEqual(word.Select(one => page.Tagged[one.Tag].Number).Order()))) faults.Add($"{tag} was deleted, and its {word.Key} lines changed places");
+            // A wire that went because the step at its other end was deleted too says nothing of its own.
+            foreach (var wire in origin.Wires.Where(wire => wire.Block.Parent == was && (wire.From.Length == 0 || page.Items.ContainsKey(wire.From.Split(' ')[0]))))
+                if (!page.Wires.Exists(one => one.To == wire.To && (wire.How == "rows" ? one.How == "rows" : one.From == wire.From || one.Block.Line == wire.Block.Line))) faults.Add($"the wire {wire.From} was taken from {tag}, which was deleted");
+        }
+
         // Every name in a value and in C#.
         foreach (var (tag, uses) in merged.Values)
         {

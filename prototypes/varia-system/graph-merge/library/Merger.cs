@@ -178,7 +178,7 @@ public sealed class Merger
         if (IsConflict(was, mine, other)) return null;
         bool iDid = Changed(was, mine), theyDid = Changed(was, other);
         if (iDid != theyDid) return (iDid ? mine : other) is { } changed ? new(changed, changed) : null;
-        var raw = IsSame(mine, was) ? other : IsSame(other, was) || IsSame(mine, other) ? mine : Longer(mine, other);
+        var raw = IsSame(mine, other) ? Moved(was, mine, other) : IsSame(mine, was) ? other : IsSame(other, was) ? mine : Longer(mine, other);
         var meant = mine?.Content == was?.Content ? other : mine;
         return raw == null || meant == null ? null : new(raw, meant);
 
@@ -195,8 +195,16 @@ public sealed class Merger
         bool iDid = !b.IsWrittenLike(a), theyDid = !c.IsWrittenLike(a);
         if (iDid != theyDid) return iDid ? b : c;
         // It reads the same on both sides, so it is what it is for the one who renamed the container.
-        return !b.IsWrittenLike(c) ? null : b.Content == a.Content ? c : b;
+        return !b.IsWrittenLike(c) ? null : b.Content == c.Content ? Moved(a, b, c) : b.Content == a.Content ? c : b;
     }
+
+    /// <summary>
+    /// Of two pieces that are written alike, the one that its side put into another indentation. A line left of its step stays where it is
+    /// there, but it would move along if the piece came from the other side.
+    /// </summary>
+    public static Part? Moved(Part? was, Part? mine, Part? other) =>
+        mine == null || other == null || mine.Indentation == was?.Indentation ? other : other.Indentation == was?.Indentation ? mine
+        : mine.Indentation.Length != other.Indentation.Length ? mine.Indentation.Length > other.Indentation.Length ? mine : other : string.CompareOrdinal(mine.Indentation, other.Indentation) <= 0 ? mine : other;
 
     IEnumerable<string> SettingsChanged(Element was, Element now, Element against) =>
         was.Children.Concat(now.Children).Where(child => child.Kind == ElementKind.Statement && !child.IsWire && child.Word is not ("title" or "doc")).Select(child => child.Key).Distinct()
@@ -259,7 +267,7 @@ public sealed class Merger
         // Its settings and what is in it go without saying when the step itself is new.
         if (what == "added" && place.Parent is { } parent && !origin.ByKey.ContainsKey(parent.Key)) return;
         if (!aboutDeleted.TryGetValue(top.Key, out var lists)) aboutDeleted[top.Key] = lists = ([], []);
-        (isMine ? lists.Other : lists.Mine).Add($"{what} {(place.Kind == ElementKind.Item || place.Parent == null || what != "changed" && place.Parent.Key == top.Key ? Name(place) : $"{Name(place)} of {Owner(place)}")}");
+        (isMine ? lists.Other : lists.Mine).Add($"{what} {(place.Kind == ElementKind.Item || place.Parent == null || what != "removed" && place.Parent.Key == top.Key ? Name(place) : $"{Name(place)} of {Owner(place)}")}");
     }
 
     /// <summary>The outermost thing that this side deleted together with it.</summary>
@@ -283,6 +291,8 @@ public sealed class Merger
             var isMine = gone.Mine == null;
             var top = Top(gone, isMine);
             if (was.Parent!.Key != left.Parent!.Key) what.Add("place");
+            what.AddRange(OtherOrder(was, left).Select(word => $"order of {word}"));
+            foreach (var one in was.Children.Where(child => IsTakenOut(child, left))) AboutDeleted(gone, decided[one.Key], "removed");
             if (what.Count == 0) continue;
             if (!aboutDeleted.TryGetValue(top.Key, out var lists)) aboutDeleted[top.Key] = lists = ([], []);
             var name2 = was.Kind == ElementKind.Item || top == gone ? Name(was) : $"{Name(was)} of {Owner(was)}";
@@ -295,6 +305,19 @@ public sealed class Merger
             Ask(one, " deleted", one.Mine == null ? deleted : string.Join(", ", mine.Distinct().Order(StringComparer.Ordinal)), one.Other == null ? deleted : string.Join(", ", other.Distinct().Order(StringComparer.Ordinal)));
         }
     }
+
+    /// <summary>
+    /// A setting, wire or lane that is gone from what one side kept. Both files are without it, since the other side deleted all of it, so
+    /// nothing else would notice this change. A wire goes along with the step that it came from, and says nothing of its own then.
+    /// </summary>
+    static bool IsTakenOut(Element child, Element left) =>
+        child.Kind is ElementKind.Statement or ElementKind.Lane && !left.Children.Exists(one => one.Key == child.Key)
+        && !(child.IsWire && child.Head!.Entries.Select(entry => entry.Meaning).OfType<GraphMeaning>().FirstOrDefault() is { } from && !left.Version.Graph.Items.Any(item => item.Id == from.Id));
+
+    /// <summary>The words of the settings and lanes that stand in another order now.</summary>
+    static IEnumerable<string> OtherOrder(Element was, Element now) =>
+        was.Children.Where(child => child.Kind is ElementKind.Statement or ElementKind.Lane && !child.IsWire && now.Children.Exists(one => one.Key == child.Key)).GroupBy(child => child.Word)
+            .Where(group => !now.Children.Select(child => child.Key).Where(key => group.Any(child => child.Key == key)).SequenceEqual(group.Select(child => child.Key))).Select(group => group.Key);
 
     /// <summary>A step reads from one of these. The merge knows of no other settings that exclude each other.</summary>
     static readonly string[] Sources = ["query", "table", "procedure"];

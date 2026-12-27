@@ -368,9 +368,10 @@ public sealed partial class Version
                         if (old.Find(before => before.Head!.Raw == one.Head!.Raw && !all.Exists(other => other.Key == before.Key)) is { } before) one.Key = before.Key;
                 if (level == 0) continue;
                 // Where all of a line is its key, a changed line would be one that went and one that came. The same goes for a line that is known
-                // by a variable, if that is renamed. If only one like it went and one came, it is the same.
-                foreach (var all in same)
+                // by a variable, if that is renamed. If only one like it went and one came, it is the same. First all of the line must be like it.
+                foreach (var all in same) for (var like = level; like > 0; like--)
                 {
+                    string Like(Element statement) => VariableName().Replace(Name(statement, like), "/$1|");
                     var gone = old.Where(before => !all.Exists(one => one.Key == before.Key)).ToLookup(Like);
                     foreach (var came in all.Where(one => !old.Exists(before => before.Key == one.Key) && known?.Contains(one.Key) != true).GroupBy(Like).Where(group => group.Count() == 1 && gone[group.Key].Count() == 1).ToList()) came.First().Key = gone[came.Key].First().Key;
                 }
@@ -380,8 +381,6 @@ public sealed partial class Version
 
         // No name in a file can hold this character, so v and a third v are not taken for a "v (3)".
         static string Numbered(Dictionary<string, int> seen, string key) { var number = seen[key] = seen.GetValueOrDefault(key) + 1; return number == 1 ? key : $"{key}\0({number})"; }
-
-        static string Like(Element statement) => VariableName().Replace(Name(statement, 1), "/$1|");
 
         static string Name(Element statement, int level)
         {
