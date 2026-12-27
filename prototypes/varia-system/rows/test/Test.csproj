@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.Rows.Test</AssemblyName>
+    <RootNamespace>Varia.Proof.Rows.Test</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../batch/Batch.csproj" />
+    <ProjectReference Include="../derive/Derive.csproj" />
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+  </ItemGroup>
+</Project>

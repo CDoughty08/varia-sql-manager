@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.Derive</AssemblyName>
+    <RootNamespace>Varia.Proof.Rows</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../batch/Batch.csproj" />
+  </ItemGroup>
+</Project>

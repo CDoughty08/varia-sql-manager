@@ -1,0 +1,13 @@
+{
+  "uses": ["extensions"],
+  "minutes": 20,
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "rows", "run": ["dotnet", "run", "-c", "Release", "--project", "test", "--", "cases"], "writesCases": true },
+        { "name": "time per row", "run": ["dotnet", "run", "-c", "Release", "--project", "test", "--", "measure"] }
+      ]
+    }
+  ]
+}
