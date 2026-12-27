@@ -82,6 +82,16 @@ internal static class Cases
                             Expect(!loaded.OtherDriver, "the program had loaded a driver of its own beside the extension");
                             return $"{rows} rows";
                         });
+            foreach (string way in Ways.Both)
+                await CaseAsync($"{way}: {table.Name}, with the blocking call, equals the source", async () =>
+                {
+                    await scratch.RunAsync($"DROP TABLE IF EXISTS dbo.Target; {table.Create("Target", key: false)}");
+                    Loaded loaded = await OneLoad.StartAsync(scratch, way, folder, table, "dbo.Target", "", rows, 0, warmUp: false, call: Ways.Blocking);
+                    Same(rows, loaded.Rows, "rows that the writer counted");
+                    Same(null, await scratch.DifferenceAsync(table.Schema, $"{table.Name}Source", "Target"), "difference");
+                    Same(Ways.Blocking, loaded.Call, "the call that was used");
+                    return $"{rows} rows";
+                });
         }
     }
 
