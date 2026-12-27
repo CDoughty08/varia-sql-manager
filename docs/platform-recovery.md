@@ -135,9 +135,15 @@ reason beside the mark, and you can change it.
 or a retry runs them again. The step warns about this and offers a transaction.
 
 **Inside a transaction,** SQL that starts a job, calls another server or ends the transaction itself can act
-before the commit. You must mark such SQL, so that the worker gets permission before it sends it. Before asking to commit,
-Rune checks that the transaction it opened is still open, and stops as Unknown if it is not. Then a person always decides,
-because another try would end the same way.
+before the commit. Such SQL is marked, so that the worker gets permission before it sends it. Rune leaves SQL unmarked
+only if it recognises every statement as plain: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and similar. It marks
+everything else by itself: SQL that it cannot read, every `EXEC`, `INSERT ... EXEC`, a procedure called without `EXEC`,
+SQL put together at run time, `COMMIT`, `ROLLBACK`, a call to another server, and SQL that starts a job. You can set the
+mark or take it away. The step says that a trigger that commits is not seen.
+
+Before asking to commit, Rune checks that the transaction it opened is still open, and stops as Unknown if it is not. Then
+a person always decides, because another try would end the same way. Rune also checks that the SQL left no transaction of
+its own open. If it did, Rune rolls back and the step fails.
 
 **No database driver or HTTP library** may repeat by itself what was sent with permission. [.NET's HTTP library
 does](platform-web.md#limits-and-failures) unless Rune prevents it.

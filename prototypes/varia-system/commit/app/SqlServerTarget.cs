@@ -189,7 +189,17 @@ sealed class SqlServerTarget(Server server) : ITarget
             catch (SqlException error) when (error.Class < 20 && error.Number > 0) { return ($"error {error.Number}", error.Errors.Cast<SqlError>().Any(one => one.Number == 266)); }
         }
 
-        public async Task<bool> WasCommittedAsync() => (int)(await ScalarAsync(connection, Current, $"SELECT count(*) FROM {EndTable}"))! > 0;
+        public async Task<bool?> WasCommittedAsync()
+        {
+            // During a bulk copy the driver does not notice that a trigger ended the transaction, and every later command gets error 3971. Its own
+            // rollback gets that error too, but afterwards the driver has let go of the transaction.
+            try { if (Current is not null) await transaction.RollbackAsync(); }
+            catch (Exception error) when (error is SqlException or InvalidOperationException) { }
+            try { return (int)(await ScalarAsync(connection, Current, $"SELECT count(*) FROM {EndTable}"))! > 0; }
+            // If the trigger then began a new transaction, the driver cannot get into it: error 3989. The server lives, and something went on.
+            catch (SqlException error) when (error.Number > 0 && error.Class < 20 && connection.State == ConnectionState.Open) { return true; }
+            catch (Exception error) when (error is SqlException or InvalidOperationException) { return null; }
+        }
 
         public async Task<string?> WhyAskFirstAsync(string? trigger, bool replaces, string? sql)
         {

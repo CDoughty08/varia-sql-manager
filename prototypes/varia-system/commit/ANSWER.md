@@ -12,19 +12,14 @@ the worst moment?
 
 **Change.** Permission to commit does what the page says, on SQL Server 2022 and 2025. No worker got permission after its
 attempt was closed, and in all 2,160 combinations of fault, point and choice no load was doubled or lost in silence. But
-those loads run no SQL of your own and fire no triggers. Four things get past the page:
+those loads run no SQL of your own and fire no triggers. Four things got past the page:
 
-- **SQL that commits by itself and is not marked** can double a load in silence, even after its attempt was closed. The page
-  asks you to mark such SQL, but it does not say what happens if you forget.
-- **A trigger that commits** does the same, without any `COMMIT` in your SQL. It also happens in a load without SQL of your
-  own, and there is nothing to mark there.
-- **Marked SQL that goes on after its transaction** can write its rows after somebody looked and found nothing. So the mark
-  alone does not make a load safe either.
-- **SQL that begins a transaction and never ends it** loses the load in silence, and Rune calls it committed. One more look
-  at a number that SQL Server already gives prevents that.
-
-What Rune should do about the first is a [question for the owner](#the-question-for-the-owner). The other three matter for
-the answer.
+| What | Now |
+| --- | --- |
+| **SQL that commits by itself and is not marked** doubles a load in silence, even after its attempt was closed | Solved, unless a person takes the mark away. The owner decided that [Rune marks it by itself](#what-rune-marks) |
+| **SQL that begins a transaction and never ends it** loses the load, and Rune calls it committed | Solved. Rune looks for it before the commit, rolls back, and the step fails |
+| **Marked SQL that goes on after its transaction** writes its rows after somebody looked and found nothing | Open. A proposal is tested. See [the question](#the-question-for-the-owner) |
+| **A trigger that commits** does the same as the first, without any `COMMIT` in the step, also in a load without SQL of your own | Open. A proposal is tested. See [the question](#the-question-for-the-owner) |
 
 ### Each sentence
 
@@ -32,14 +27,51 @@ Both versions gave the same answers.
 
 | Sentence | Result |
 | --- | --- |
-| A closed attempt can never commit | **Holds with a condition.** 0 of 396 closed attempts in the combinations left a row. 600 questions that arrived just as the limit closed their attempt got either a yes or a closed attempt, never both. **It fails** for SQL that commits by itself and is not marked, and for a trigger that commits, see below |
+| A closed attempt can never commit | **Holds with a condition.** 0 of 396 closed attempts in the combinations left a row. 600 questions that arrived just as the limit closed their attempt got either a yes or a closed attempt, never both. SQL that commits by itself is marked by Rune and gives Unknown. **It fails** for a trigger that commits, and if a person takes the mark away, see below |
 | No answer never means yes, and a second question saves again | **Holds.** The worker kept its transaction open until an answer came |
 | SQL Server shows an active transaction only with the right `VIEW SERVER PERFORMANCE STATE` | **Holds.** `VIEW SERVER STATE` includes it. `VIEW SERVER SECURITY STATE` and `VIEW DATABASE STATE` are not enough |
 | Without the right the result is *cannot tell* | **Holds** |
 | After a restart the old transaction cannot be seen | **Holds with a condition:** the start of the server must be read from `sys.dm_os_sys_info`. See [How to read the start](#how-to-read-the-start). The numbers do begin again: 320,932 before the restart and 5,305 after it on 2022, 330,560 and 1,951 on 2025 |
 | The marker blocks an old attempt | **Holds with a condition,** also for one that has not written its marker yet. While the old one still holds its marker, the check has to wait. **It fails** for marked SQL that goes on after its transaction |
-| SQL that ends the transaction itself gives Unknown | **Holds with a condition:** SQL that can fail, lose its worker or lose contact around its own `COMMIT` must be marked. A trigger that commits in a load without SQL of your own gives Failed |
+| SQL that ends the transaction itself gives Unknown | **Holds with a condition:** the SQL is marked, which Rune does by itself. **It fails** for a trigger that commits, which gives Failed |
 | A process that died before it noted that it was sending has sent nothing | **Holds.** 40 of 40, with permission given and no byte sent to the database |
+
+## What Rune marks
+
+`PlainSql.cs` reads the SQL with Microsoft's own parser, `Microsoft.SqlServer.TransactSql.ScriptDom`, in the version that the
+app uses. It lists what is plain, not what is dangerous. So a statement that is new, or that nobody thought of, is marked.
+
+**Plain** are only these, also inside each other:
+
+- `SELECT`, also with `INTO`, `INSERT`, `UPDATE`, `DELETE` and `MERGE`
+- `DECLARE` of a variable or a table variable, and `SET @variable`
+- `IF`, `WHILE`, `BREAK`, `CONTINUE`, `RETURN`, `BEGIN ... END` and `TRY ... CATCH`
+- `THROW`, `RAISERROR` and `PRINT`
+- `WAITFOR DELAY` and `WAITFOR TIME`
+- `SET NOCOUNT`
+
+They stay plain only if they read and write tables, views, functions, JSON and variables of this server. `INSERT ... EXEC`,
+a name with four parts, `OPENQUERY`, `OPENROWSET` and `OPENDATASOURCE` are marked. `TRUNCATE TABLE` and `CREATE TABLE` are
+marked too. They cannot commit either, but the list is short on purpose.
+
+**What the test did.** 77 texts that try to fool it, such as a `COMMIT` in a comment, a string or a quoted name, right
+behind a `SELECT 1` without a space, in a loop or put together at run time, a procedure call as the first statement, `GO`,
+`WAITFOR (RECEIVE ...)` and another server inside an `EXISTS`. All 77 were read as expected. The server then ran the plain ones and
+those that hide an end, and agreed with each. So it did for 127 unusual characters, such as those that look like a space or
+the end of a line, at five places of a `COMMIT`. By hand on one PC, with SQL Server 2025, I did the same with every
+character of 16 bits at 13 places. None hid a `COMMIT`.
+
+**What it cannot see:**
+
+- **a trigger that commits,** which the step says
+- **a view, function or synonym** that leads to a trigger, to another server or to code in .NET. The text has only its name
+- **what a function does.** A function cannot commit, but one in .NET can do something outside the database
+
+**What the mark costs.** A step whose worker is lost while marked SQL runs, or that loses contact, is Unknown and no longer
+closed. And there is a second price: **a procedure that fails with an ordinary error is Unknown too,** if the error ended the
+transaction, and *Stop at the first error* makes sure of that. After a `ROLLBACK` by an error nobody can tell if the
+procedure had committed before. With `SET XACT_ABORT OFF` in the SQL, the same procedure left the transaction open and
+gave Failed.
 
 ## Numbers
 
@@ -84,11 +116,13 @@ without the right to see old transactions. That makes 1,080 combinations for eac
 ## Run it again
 
 `node prototypes/varia-system/run.mjs commit` on Linux with Docker. It takes about 20 minutes in the workflow. Nothing has to
-be prepared. `COMMIT_LANES` sets how many loads run side by side.
+be prepared. Both versions run side by side, and the names of the cases begin with the container's. `COMMIT_LANES` sets how
+many loads run at once for each.
 
 For another database, write a class for `ITarget` and `ILoad` in `Target.cs` and name its kind in `ITarget.Of`. The coordinator,
-the relays, the faults, the combinations, the checker and most sentences then work as they are. `Proof.RunAsync` still names
-SQL Server and its port, and `Sentences.AllAsync` starts `SqlServerSentences`.
+the relays, the faults, the combinations, the checker and most sentences then work as they are. `WhyMarked` may say that all
+SQL is marked if nothing can read it. `Proof.OneAsync` still names SQL Server and its port, `Sentences.AllAsync` starts
+`SqlServerSentences`, and `OwnSql.cs` and `Proposals.cs` are about SQL Server only.
 
 ## Things the build has to know
 
@@ -103,7 +137,13 @@ SQL Server and its port, and `Sentences.AllAsync` starts `SqlServerSentences`.
 - **An early look** found nothing in a database with `READ_COMMITTED_SNAPSHOT`, and waited for the old transaction without it.
   So a check that looks too early may seem fine on one database and double rows on another.
 - **A trigger's error says less than it seems.** Error 3609 says that a trigger ended the transaction, and it is the same
-  whether the trigger committed or rolled back. So Rune cannot tell a harmless refusal from a load that is there.
+  whether the trigger committed or rolled back.
+- **The driver misses the end of a transaction during a bulk copy.** If a trigger ended it, the driver goes on as if it were
+  open, and every later command gets error 3971. After a `Rollback()`, which gets that error too, the connection can be
+  used again. If the trigger also began a new transaction, it cannot, with error 3989.
+- **The parser can take its process down.** SQL with 200 brackets or blocks inside each other was read, and with 2,000 the
+  process ended with a stack overflow, which no code can catch. The build needs a limit before it parses.
+- **Rune has to read each batch as it sends it.** The parser splits at `GO` by itself, but it cannot read `GO` with a count.
 - **A bulk copy that fires no triggers** needs the right to alter the target table if the table has any. In an earlier run
   of this proof every ordinary load failed because of that.
 - **An error that says more.** If your SQL is sent with values, the driver uses `sp_executesql`, and SQL Server then reports
@@ -129,7 +169,9 @@ look itself, so a login without it loses nothing.
 - Two faults in one load, a fault in a second attempt, and every order of messages. S1-56 does that for the real code
 - A database with delayed durability. There SQL Server confirms a commit before it is on the disk, so a power cut can lose a
   load that Rune calls committed
-- Triggers in the combinations. They ran in cases of their own
+- Triggers that commit, and your own SQL, in the combinations. They ran in cases of their own
+- For the proposals: a computer that vanishes without closing its connection, SQL that started a job or called another
+  server, and a login without the right in the 120 loads with a harmless trigger
 - SQL without a transaction, a transaction over several servers, and SQL that starts a job
 - A coordinator that is away for longer than the contact limit. The limit was 2 seconds here, not five minutes
 - The process beside the worker as a process of its own. It lived in the test here
@@ -139,90 +181,109 @@ look itself, so a login without it loses nothing.
 
 ## What would change in the design
 
-All in [platform-recovery.md](../../../docs/platform-recovery.md#your-own-sql). The first two are under *Your own SQL*. The
-new sentences are suggestions. Only the first and the sixth have been tried:
+All in [platform-recovery.md](../../../docs/platform-recovery.md). What the owner decided is in it, under *Your own SQL*. The
+rest are suggestions:
 
-1. *Before asking to commit, Rune checks that the transaction it opened is still open, and stops as Unknown if it is not.*
-   Add: *It also checks that the SQL has left no transaction of its own open inside it. If it has, Rune rolls back and the
-   step fails.*
-2. *You must mark such SQL, so that the worker gets permission before it sends it.* This waits for the
-   [owner's answer](#the-question-for-the-owner).
-3. In the table of states, three sentences are true only if nothing but Rune ends the transaction: *It can never commit
+1. In the table of states, three sentences are true only if nothing but Rune ends the transaction: *It can never commit
    afterwards*, *Failed: the target confirmed it did not happen, or the database itself answered your own SQL with an error*,
    and *A connection lost before permission was given counts as failed too, because nothing was committed*. For marked SQL,
-   add: *If the transaction is gone after an error, the result is Unknown.* For a trigger that commits, the page has to say
-   that Rune cannot protect the load.
-4. [Wait until the old attempt is over](../../../docs/platform-recovery.md#wait-until-the-old-attempt-is-over-then-look):
+   add: *If the transaction is gone after an error, the result is Unknown.* For triggers it depends on [the
+   question](#the-question-for-the-owner).
+2. *So its "not loaded" counts only once the old transaction is over* depends on the question too, and so does *If that
+   works, the old attempt can never commit*.
+3. [Wait until the old attempt is over](../../../docs/platform-recovery.md#wait-until-the-old-attempt-is-over-then-look):
    *when that database server last started* should say that this needs the same right as the look, and name
    `sys.dm_os_sys_info`.
-5. The same part says *its "not loaded" counts only once the old transaction is over*. For marked SQL a transaction that is
-   over proves nothing, because the SQL may still be running. Add: *For marked SQL it counts as "cannot tell" until the
-   connection of the old attempt is gone.* The same goes for *If that works, the old attempt can never commit* under
-   [Proof inside the target](../../../docs/platform-recovery.md#proof-inside-the-target-is-yours-to-build).
-6. [Did it arrive](../../../docs/platform-recovery.md#did-it-arrive): *If the old worker later reports something else than
+4. [Did it arrive](../../../docs/platform-recovery.md#did-it-arrive): *If the old worker later reports something else than
    was decided, an alert opens*. Say that this includes a late report that the SQL ended the transaction, after *not loaded*
-   or *Run it again*. The proof does this now.
-7. [Ask before committing](../../../docs/platform-recovery.md#ask-before-committing): say that a result which arrives while an
+   or *Run it again*. The proof does this.
+5. [Ask before committing](../../../docs/platform-recovery.md#ask-before-committing): say that a result which arrives while an
    Unknown is still open settles it.
 
 ## The question for the owner
 
-What should Rune do about SQL in a transaction that may commit by itself and is not marked? None of the choices has been
-tried, and the owner has not answered yet. The cases below show what each one would still miss.
+Two gaps are open, and no design page says anything about the proposals below. Both were tried on both versions, next to
+the same case without them.
 
-| Choice | What it would still miss |
-| --- | --- |
-| (a) Leave it to the person, and say on the page and in the step that a load can then be doubled in silence | Everything below, but you have been told. The warning has to name triggers too |
-| (b) Rune sets the mark by itself if the SQL contains `COMMIT` or `ROLLBACK` or calls a procedure, and you can take it away. More steps end as Unknown | A plain `INSERT`, `UPDATE`, `DELETE` or `MERGE` on a table with a trigger that commits (tried with `INSERT`). SQL that is put together at run time, unless every `EXEC` counts as calling a procedure |
-| (c) Every SQL of your own in a transaction gets permission first. The most steps end as Unknown | Nothing in your own SQL is sent without permission any more |
+### Marked SQL that goes on
 
-Two gaps stay with every choice:
+**Proposal.** For marked SQL, *not loaded* counts only once the **connection** of the old attempt is gone, not only its
+transaction. Before it asks for permission, the worker also reads the number of its session and when that session began.
 
-- A load into a table with a trigger that commits, without any SQL of your own. There is nothing to mark.
-- Marked SQL that goes on after its transaction. (b) and (c) rest on the mark, so they need point 5 above as well.
+- **It works.** The case that doubles today is loaded once: *My own check* waits, and then finds the rows. If the old process
+  dies, its SQL ends with the connection, and the step runs again safely. In 60 rounds for each version, SQL that wrote row
+  after row lost its line. Once its connection was no longer listed, no more rows came. It was gone after GONE at the longest.
+- **A session number that is used again** fools nobody. It came back at the next login, and the time of the login told the
+  two apart.
+- **The right** is the one the page already names, `VIEW SERVER PERFORMANCE STATE`, or `VIEW SERVER STATE`. A login without it
+  sees its own session only, and gets no error. So the start of the server, which needs the same right, must be read in the same statement.
+  Otherwise "I may not see it" would look like "it is gone". Without the right the answer is *cannot tell*, and a person
+  decides.
+- **After a restart** of the server the answer is *cannot tell*, as for the transaction.
+- **The marker is no longer enough for marked SQL.** It speaks only for the transaction it was in, and SQL that rolled back can
+  write its rows afterwards. So *the marker could be closed* counts as *cannot tell* there. A marker that is there still
+  means loaded.
 
-## Fails: SQL that is not marked and commits after the attempt was closed
+**What it costs.** Somebody waits for as long as the old connection lives. With a worker that hangs, that is until it is
+ended.
 
-The step's SQL is `WAITFOR DELAY '00:00:05'; COMMIT` in a transaction, and nobody marked it. While it runs, the worker's
-machine loses the coordinator. Rune gave no permission, so it closes the attempt, and at that moment no row is there. A little
-later the SQL commits, and 100 rows are there. The piece would have run again at once and loaded them a second
-time. If the worker finds the coordinator again, an alert opens, because the SQL ended without an error. If it
-ends with an error instead, the late report is only *Failed*, and no alert opens, as with [the trigger
-below](#fails-a-trigger-that-commits). Marked, the same SQL gives Unknown.
+**What it still misses.** Work that the SQL started elsewhere, such as a job, another server or a program. It goes on without
+the connection. And marked SQL can leave half of its rows, so a check that only asks if there are any would call that
+*loaded*.
 
-SQL that puts its `COMMIT` together at run time, `DECLARE @s varchar(20) = 'COM' + 'MIT'; ...; EXEC (@s)`, does the same,
-and nobody can find the word in it.
+### A trigger that commits
 
-The sentence is *It can never commit afterwards, so its piece runs again at once*.
+**Proposal, in two halves.**
 
-## Fails: SQL that is not marked, commits and then fails
+**1. Rune notices.** After an error it finds out how the transaction ended. Before the load it makes a temporary table that
+only its own connection has, and writes one row into it inside the transaction. If the row is there afterwards, the
+transaction was committed, and the result is Unknown. If it is gone, everything was rolled back, and the result is Failed as today.
 
-The step's SQL is `COMMIT; THROW 50000, 'no', 1;` in a transaction, and nobody marked it. The rows are there. Rune sees an
-error and no open transaction, which is also what every ordinary error looks like while *Stop at the first error* is on. So
-the step counts as failed, and its next try would load the rows a second time. Marked, the same SQL gives Unknown.
+- **The error number is not enough.** Error 3609 is the same for a trigger that committed and one that rolled back. A trigger
+  that commits and then fails by itself gives only its own error. The row was right in all of these cases.
+- An ordinary error, and a trigger that refuses a row by rolling back, stay Failed. Without the row, every ordinary error
+  would have to be Unknown.
+- **The right:** none. **The cost:** one small table in `tempdb` for each load, which goes away with the connection.
+- **It still misses** everything where the worker cannot ask: it died, or its line was cut. That is the second half. For
+  marked SQL it is not used, because such SQL can roll back and then write something of its own.
 
-The sentence is *Then a person always decides*. It is reached only if the SQL ends without an error.
+**2. Rune looks first.** Before the first row, and before plain SQL that writes, it looks for triggers on the tables. If there
+is one, or if it cannot tell, permission comes first, as for marked SQL. The rule about the connection above then holds too.
 
-## Fails: SQL that is not marked, commits and then loses its worker
+- **It works.** A trigger commits and the process dies, the line is cut or contact is lost: each gives Unknown. Today the
+  first is closed with 50 rows there, and the piece would run again.
+- **The right:** none more. A login that may write to a table sees the triggers on it.
+- **What hides a trigger, and what Rune then does.** A view does not list the triggers of its tables. A synonym may lead
+  elsewhere. A table in another database is not looked at. A login can be denied to see the table. A delete or an update can cascade
+  to a table that the login cannot see at all, and then only the property `TableHasForeignRef` says that there is one. In all of these permission comes first.
+- **What it costs.** A table with a harmless trigger, such as one that keeps a history, is treated the same. With every fault
+  at every point, the first attempt was Unknown in 60 of 120 loads instead of 45. All 120 were loaded once in the end. A
+  login without the right to see old transactions leaves more of them to a person. For a table without a trigger nothing changes.
+- **It still misses** a trigger that somebody creates after the look, and a trigger of the database on `SELECT ... INTO`. SQL
+  that a person unmarked is not looked at any differently: only its tables count, and they are seen only if Rune can read it.
+- A load that a trigger cut in two leaves half of its rows, so the person or the check has to compare the number.
 
-The step's SQL is `COMMIT`, nobody marked it, and the worker dies before it can look at the transaction. Rune gave no
-permission, so it closes the attempt and would run the piece again at once, which loads the rows a second time.
-Marked, the same SQL gives Unknown.
+### What I ask
 
-The sentence is the same as in the first case.
+1. Should *not loaded* wait for the connection, for marked SQL?
+2. Should Rune notice a trigger that committed, with a row in a temporary table of its own connection?
+3. Should Rune look for triggers first, and ask for permission before the first row if there is one or if it cannot tell?
+4. May a procedure that fails inside a transaction be Unknown? This follows from the mark that was decided. The page now says
+   Failed for every error that the database answers.
 
-It is also enough to lose the database. The step's SQL is `COMMIT; WAITFOR DELAY '00:00:05'`, and the line to the database is
-cut while it waits. The step counts as failed and 100 rows are there. The sentence is *A connection lost before permission
-was given counts as failed too, because nothing was committed*.
+I suggest yes to all four. Each closes a case that doubles a load in silence today, and the price is that a person looks
+more often. For the fourth, Failed would be wrong as soon as a procedure commits before it fails.
 
-## Fails: SQL that begins a transaction and leaves it open
+## Fails: SQL that commits, and a person took the mark away
 
-The step's SQL is `BEGIN TRANSACTION`. The transaction that Rune opened is still open, so the check of the page is content.
-But the commit then only ends the inner one. SQL Server answers it without an error, Rune says committed, and everything is
-rolled back when the connection closes. The load is lost in silence.
+The step's SQL is `WAITFOR DELAY '00:00:05'; COMMIT` in a transaction. Rune marked it, and a person took the mark away. While
+it runs, the worker's machine loses the coordinator. Rune gave no permission, so it closes the attempt, and at that moment
+no row is there. A little later the SQL commits, and 100 rows are there. The piece would have run again at once and loaded
+them a second time. If the worker finds the coordinator again, an alert opens.
 
-`@@TRANCOUNT` is 2 instead of 1 at the moment of the check. With a look at it, the step fails and nothing is lost, which is
-a case of its own that passes. The case that fails here leaves that look out on purpose.
+With Rune's mark the same SQL gives Unknown. So do SQL that puts its `COMMIT` together at run time, SQL that commits and then
+fails, loses its worker or loses the database, and a procedure that commits. This case stays to show what it means to take
+the mark away. The sentence is *It can never commit afterwards, so its piece runs again at once*.
 
 ## Fails: a trigger that commits
 
@@ -234,8 +295,10 @@ The target has a table with a trigger that runs `COMMIT`. SQL Server ends the tr
   and later 100 rows are there. The late report is *Failed*, so **no alert opens**.
 - There is no SQL of your own, and the load itself fires such a trigger. That is the default of [the fastest correct
   path](../../../docs/platform-proposal.md#the-fastest-correct-path). The step counts as failed, and the first 50 rows stay.
+- The same load, and its process dies while the trigger still runs. The attempt is closed with 50 rows there.
 
-Marked, the first two give Unknown. The third has nothing to mark. The sentences are *It can never commit afterwards* and
+If a person marks the first two, they give Unknown. The other two have nothing to mark. With the
+[proposal](#a-trigger-that-commits) all four give Unknown. The sentences are *It can never commit afterwards* and
 *the target confirmed it did not happen*.
 
 ## Fails: marked SQL that goes on after its transaction
@@ -247,7 +310,7 @@ load is there twice.
 
 The marker does not help. The `ROLLBACK` takes the marker away, the check can write *closed*, and the old attempt goes on.
 
-When the old worker reports, an alert opens. Before the review the coordinator raised it only for a closed attempt, so this
-was doubled in silence. If the old worker never reports, nobody hears of it.
+When the old worker reports, an alert opens. If it never reports, nobody hears of it. With the
+[proposal](#marked-sql-that-goes-on) it is loaded once, or a person decides.
 
 The sentence is *So its "not loaded" counts only once the old transaction is over*.

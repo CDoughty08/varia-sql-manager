@@ -4,8 +4,8 @@ using System.Net.Sockets;
 /// <summary>What a worker process is told on its first line of input. Sql runs after the rows, in the same transaction. Marked: the
 /// SQL can act before the commit, so permission comes first. Null if no person changed the mark, and then the target reads the SQL. Trigger:
 /// the load fires one that does this. BadRow: the second half breaks a rule of the table with the trigger. Proposal: what ANSWER.md asks the
-/// owner about. Mistake: a rule that is broken on purpose.</summary>
-record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool? Marked = null, bool WithValue = false, string? Trigger = null, bool BadRow = false, bool Proposal = false, string? Mistake = null)
+/// owner about. NoLook: only its half that needs no look for triggers. Mistake: a rule that is broken on purpose.</summary>
+record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool? Marked = null, bool WithValue = false, string? Trigger = null, bool BadRow = false, bool Proposal = false, bool NoLook = false, string? Mistake = null)
 {
     public const int Rows = 100;
 }
@@ -53,18 +53,13 @@ static class Worker
             return permitted;
         }
         // After an error, how did the transaction end that Rune did not end? Without the proposal, and without a line, nobody knows.
-        async Task<bool?> WasCommittedAsync()
-        {
-            if (!settings.Proposal || load is null) return null;
-            try { return !(await LookInsideAsync()).StillOpen && await load.WasCommittedAsync(); }
-            catch (Exception error) when (Expected(error)) { return null; }
-        }
+        async Task<bool?> WasCommittedAsync() => settings.Proposal && load is not null ? await load.WasCommittedAsync() : null;
         try
         {
             var target = ITarget.Of(settings.Server);
             load = await target.BeginAsync(settings.Step, settings.Attempt, settings.Proposal);
             await At("open");
-            if (settings.Proposal && await load.WhyAskFirstAsync(settings.Trigger, settings.Replace, null) is not null)
+            if (settings.Proposal && !settings.NoLook && await load.WhyAskFirstAsync(settings.Trigger, settings.Replace, null) is not null)
             {
                 if (!await AskAsync((await LookInsideAsync()).Old, first: true)) return (Outcome.Failed, "refused");
                 Console.WriteLine("sending");
@@ -77,7 +72,7 @@ static class Worker
             if (settings.Sql is not null)
             {
                 marked = settings.Marked ?? target.WhyMarked(settings.Sql) is not null;
-                if (!permitted && (marked || settings.Proposal && await load.WhyAskFirstAsync(null, false, settings.Sql) is not null))
+                if (!permitted && (marked || settings.Proposal && !settings.NoLook && await load.WhyAskFirstAsync(null, false, settings.Sql) is not null))
                 {
                     if (!await AskAsync((await LookInsideAsync()).Old, first: true)) return (Outcome.Failed, "refused");
                     Console.WriteLine("sending");

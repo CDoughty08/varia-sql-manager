@@ -24,8 +24,9 @@ interface ILoad : IAsyncDisposable
     /// <summary>Proposal: why permission has to come before the first row, or before the SQL if there is any, because the target may commit by
     /// itself. Null if it cannot.</summary>
     Task<string?> WhyAskFirstAsync(string? trigger, bool replaces, string? sql);
-    /// <summary>Proposal: how a transaction ended that Rune did not end. Only for a load that was begun with it, while its connection lives.</summary>
-    Task<bool> WasCommittedAsync();
+    /// <summary>Proposal, after an error: rolls back what is still open, and then says if the transaction had been committed before. True also if the
+    /// target answers but cannot tell. Null if it does not answer. Only for a load that was begun with knowsItsEnd.</summary>
+    Task<bool?> WasCommittedAsync();
     /// <summary>Failed only if the target itself said no. A lost line and a timeout are NoAnswer.</summary>
     Task<(Outcome Outcome, string? Why)> CommitAsync();
 }

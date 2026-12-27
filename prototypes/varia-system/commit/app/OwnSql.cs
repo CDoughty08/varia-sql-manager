@@ -20,11 +20,12 @@ static class OwnSql
         (Kind.Ends, "COMMIT"), (Kind.Ends, "ROLLBACK"), (Kind.Ends, "commit work"), (Kind.Ends, "BEGIN TRANSACTION"), (Kind.Ends, "SELECT 1 COMMIT"), (Kind.Ends, "SELECT 1COMMIT"), (Kind.Ends, "SELECT 1 a;;;COMMIT"),
         (Kind.Ends, "SELECT 'it''s' COMMIT"), (Kind.Ends, "SELECT ']' AS [a]]b] COMMIT"), (Kind.Ends, "/* /* */ */ COMMIT"), (Kind.Ends, "-- x\rCOMMIT"), (Kind.Ends, "(SELECT 1) COMMIT"),
         (Kind.Ends, "IF 1 = 1 COMMIT"), (Kind.Ends, "WHILE 1 = 1 BEGIN COMMIT BREAK END"), (Kind.Ends, "BEGIN TRY SELECT 1 / 0 END TRY BEGIN CATCH ROLLBACK END CATCH"), (Kind.Ends, "GOTO a; a: COMMIT"),
-        (Kind.Ends, "EXEC dbo.Commits"), (Kind.Ends, "dbo.Commits"), (Kind.Ends, "Commits; SELECT 1"), (Kind.Ends, "/* first */ dbo.Commits"), (Kind.Ends, "{call dbo.Commits}"), (Kind.Ends, "EXEC ('COMMIT')"),
+        (Kind.Ends, "EXEC dbo.Commits"), (Kind.Ends, "dbo.Commits"), (Kind.Ends, "Commits; SELECT 1"), (Kind.Ends, "/* first */ dbo.Commits"), (Kind.Ends, "EXEC ('COMMIT')"),
         (Kind.Ends, "EXEC sp_executesql N'COMMIT'"), (Kind.Ends, "DECLARE @p sysname = 'dbo.Commits'; EXEC @p"), (Kind.Ends, "DECLARE @s varchar(20) = 'COM' + 'MIT'; EXEC (@s)"),
         // It may act outside the transaction, or Rune cannot read it. Not all of it could run here.
         (Kind.Marked, "INSERT dbo.Quiet EXEC dbo.Works"), (Kind.Marked, "INSERT dbo.Quiet EXEC ('SELECT 1')"), (Kind.Marked, "SELECT 1\nGO\ndbo.Commits"), (Kind.Marked, "SELECT 1\nGO -- x\ndbo.Commits"), (Kind.Marked, "SELECT 1\nGO 2\nSELECT 2"),
-        (Kind.Marked, "SELECT 1; dbo.Commits"), (Kind.Marked, "EXEC msdb.dbo.sp_start_job 'x'"), (Kind.Marked, "EXEC (N'SELECT 1') AT anotherServer"), (Kind.Marked, "SELECT * FROM anotherServer.db.dbo.t"),
+        // The ODBC driver, and so sqlcmd, turns this into a call. The .NET driver does not.
+        (Kind.Marked, "{call dbo.Commits}"), (Kind.Marked, "SELECT 1; dbo.Commits"), (Kind.Marked, "EXEC msdb.dbo.sp_start_job 'x'"), (Kind.Marked, "EXEC (N'SELECT 1') AT anotherServer"), (Kind.Marked, "SELECT * FROM anotherServer.db.dbo.t"),
         (Kind.Marked, "INSERT anotherServer.db.dbo.t VALUES (1)"), (Kind.Marked, "SELECT 1 WHERE EXISTS (SELECT * FROM anotherServer.db.dbo.t)"), (Kind.Marked, "SELECT * FROM OPENQUERY(anotherServer, 'x')"),
         (Kind.Marked, "DELETE OPENQUERY(anotherServer, 'x')"), (Kind.Marked, "SELECT * FROM OPENROWSET('a', 'b', 'c')"), (Kind.Marked, "SELECT * FROM OPENDATASOURCE('a', 'b').d.dbo.t"),
         (Kind.Marked, "WAITFOR (RECEIVE * FROM q)"), (Kind.Marked, "SEND ON CONVERSATION @h ('x')"), (Kind.Marked, "SAVE TRANSACTION s"), (Kind.Marked, "SET IMPLICIT_TRANSACTIONS ON"), (Kind.Marked, "SET NOCOUNT, XACT_ABORT OFF"),
@@ -49,7 +50,7 @@ static class OwnSql
         await using var load = await target.BeginAsync("text", "text", knowsItsEnd: true);
         await load.RunAsync(sql, false);
         var inside = await load.LookInsideAsync();
-        bool rolledBack = !inside.StillOpen && !await load.WasCommittedAsync();
+        bool rolledBack = !inside.StillOpen && await load.WasCommittedAsync() == false;
         return (inside.Extra > 0 || !inside.StillOpen && !rolledBack, rolledBack);
     }
 

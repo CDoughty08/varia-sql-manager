@@ -146,25 +146,28 @@ static class Proposals
     {
         const string sentence = "proposal, a transaction that Rune did not end";
         const int all = WorkerSettings.Rows, half = all / 2;
+        var noLook = Proposed with { NoLook = true };
         (string Name, WorkerSettings Settings, State State, int Rows)[] cases =
         [
-            ("the load, a trigger commits", Proposed with { Trigger = "commit" }, State.Unknown, half),
-            ("the load, a trigger commits and then fails with an error of its own", Proposed with { Trigger = "commit, error" }, State.Unknown, half),
-            ("the load, a trigger commits and begins a new one, and a later row fails", Proposed with { Trigger = "commit, begin", BadRow = true }, State.Unknown, half),
-            ("the load, a trigger rolls back", Proposed with { Trigger = "rollback" }, State.Failed, 0),
-            ("the load, a trigger does no harm", Proposed with { Trigger = "nothing" }, State.Committed, all),
-            ("the load, a trigger does no harm, and a row fails", Proposed with { Trigger = "nothing", BadRow = true }, State.Failed, 0),
-            ("plain SQL, a trigger commits", Proposed with { Sql = OwnSql.Commits }, State.Unknown, all),
-            ("plain SQL, a trigger behind a view commits", Proposed with { Sql = "INSERT dbo.SideView VALUES ('commit')" }, State.Unknown, all),
-            ("plain SQL, a trigger behind a cascade commits", Proposed with { Sql = "INSERT dbo.Parent VALUES (1); INSERT dbo.Child VALUES (1); DELETE dbo.Parent WHERE id = 1" }, State.Unknown, all),
-            ("plain SQL, a trigger rolls back", Proposed with { Sql = "INSERT dbo.Side VALUES ('rollback')" }, State.Failed, 0),
-            ("plain SQL that fails without a trigger", Proposed with { Sql = "SELECT 1 / 0" }, State.Failed, 0),
+            ("the load, a trigger commits", noLook with { Trigger = "commit" }, State.Unknown, half),
+            ("the load, a trigger commits and then fails with an error of its own", noLook with { Trigger = "commit, error" }, State.Unknown, half),
+            ("the load, a trigger commits and begins a new one", noLook with { Trigger = "commit, begin" }, State.Unknown, half),
+            ("the load, a trigger rolls back", noLook with { Trigger = "rollback" }, State.Failed, 0),
+            ("the load, a trigger rolls back, with permission before the first row", Proposed with { Trigger = "rollback" }, State.Failed, 0),
+            ("the load, a trigger does no harm", noLook with { Trigger = "nothing" }, State.Committed, all),
+            ("the load, a trigger does no harm, and a row fails", noLook with { Trigger = "nothing", BadRow = true }, State.Failed, 0),
+            ("the load, a trigger does no harm, and a row fails, with permission before the first row", Proposed with { Trigger = "nothing", BadRow = true }, State.Failed, 0),
+            ("plain SQL, a trigger commits", noLook with { Sql = OwnSql.Commits }, State.Unknown, all),
+            ("plain SQL, a trigger behind a view commits", noLook with { Sql = "INSERT dbo.SideView VALUES ('commit')" }, State.Unknown, all),
+            ("plain SQL, a trigger behind a cascade commits", noLook with { Sql = "INSERT dbo.Parent VALUES (1); INSERT dbo.Child VALUES (1); DELETE dbo.Parent WHERE id = 1" }, State.Unknown, all),
+            ("plain SQL, a trigger rolls back", noLook with { Sql = "INSERT dbo.Side VALUES ('rollback')" }, State.Failed, 0),
+            ("plain SQL that fails without a trigger", noLook with { Sql = "SELECT 1 / 0" }, State.Failed, 0),
             ("marked SQL that rolls back, writes and then fails stays Unknown", Proposed with { Sql = "ROLLBACK; INSERT dbo.Loaded (step, attempt, n, note) VALUES (@step, @attempt, 1, ''); THROW 50000, 'no', 1;", WithValue = true }, State.Unknown, 1)
         ];
         await proof.SideBySideAsync(cases.Select(one => (Func<Task>)(async () =>
         {
             var run = await Sentences.OnceAsync(proof, coordinator, one.Settings);
-            proof.Case($"{sentence}: {one.Name}", run.Attempt.State == one.State && run.Rows == one.Rows, $"{run.Attempt.State}, {run.Rows} rows: {run.Attempt.Why?.ReplaceLineEndings(" ")}");
+            proof.Case($"{sentence}: {one.Name}", run.Attempt.State == one.State && run.Rows == one.Rows && (one.State != State.Unknown || run.Attempt.Reported == nameof(Outcome.Ended)), $"{run.Attempt.State}, reported {run.Attempt.Reported}, {run.Rows} rows: {run.Attempt.Why?.ReplaceLineEndings(" ")}");
         })));
     }
 
