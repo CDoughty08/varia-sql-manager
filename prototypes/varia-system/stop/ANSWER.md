@@ -31,6 +31,14 @@ own, and so has each piece that a flow tool in a Function runs beside others.
 - **After a Stop the core does not ask a container any more.** What runs goes on to its end, nothing new begins, and
   then the cleanup lane runs. So For each and Sequence did not have to change. A container may save lists in its last
   answer, as For each without items does. They are saved, and the cleanup lane still runs.
+- **A container that hangs while it answers does not hold back the cleanups beside it.** The core waits for each answer and
+  can begin nothing meanwhile. An earlier version let the container answer on the thread of the core. If it hung there, a
+  good cleanup beside it could not begin its next step, and ran out of time. Now each answer has a thread of its own, and so
+  has the expression for the result of a lane.
+  - **If it hangs in the work,** the Stop ends the waiting at once. Its own cleanup lane runs too. The process is ended
+    after the wait, because that code still runs.
+  - **If it hangs in a cleanup,** the core waits until the time of that cleanup is over. The cleanups beside it get this
+    time back. Those around it do not, because it is their own time.
 - **A library that never returns:** the process was ended after the wait, and a new one ran the lanes of the graph. The
   cleanup inside the Function was listed as still owed. If the library hangs in a cleanup, that lane has failed and the
   outer one runs in the new process. This also holds for a library that catches everything and keeps calling code of the
@@ -41,11 +49,16 @@ own, and so has each piece that a flow tool in a Function runs beside others.
 - **Only a repeat that ends well settles an unknown result.** One that is stopped, or that fails, such as at the login,
   says nothing about the first try. An earlier version took each error for an answer and dropped the step from the list.
   So a step can be listed although its repeat failed for a clear reason, and the real core must do the same.
+- **A lost reply is written down where it is lost,** as soon as its exception is made. An earlier version waited for the
+  exception to arrive at the end of the step. It often did not: a cleanup that failed replaced it, and For each in a Function
+  took it for a failed item. Now the step is listed in all these cases, and also if its code swallows the exception. The step
+  then fails with the lost reply as its error, and it is repeated if it is set to Run it again. If the cleanup of a Function
+  failed in the first try, it stays listed as owed after a good repeat.
 - **In a cleanup lane it is repeated also after a Stop,** with a lost reply only if it is set to Run it again, and
   always if the process died. The cleanup is there to put things back, and nobody else does it. The design does not name
   this exception.
 
-Seven things for those who build on this:
+Nine things for those who build on this:
 
 - **The time that code may ignore a Stop must not count while a cleanup is within its own time.** Otherwise the process
   is ended during a good cleanup of a Function, because 60 seconds of cleanup are longer than the 30 seconds that P44
@@ -67,7 +80,12 @@ Seven things for those who build on this:
   for a cleanup that ran out of time: the new process would begin it again and hang again.
 - **The core must run the cleanup of a container that it refuses.** The core of S0-09 ends a container that breaks a
   rule at once. The wrapper here helps only if the container throws an exception, or gives a value that cannot be turned
-  into JSON. For any other broken rule, the cleanup of that container does not run yet.
+  into JSON. For any other broken rule, the cleanup of that container does not run yet. It is listed as not cleaned up, if
+  something in the container had begun.
+- **Code of an extension must not run on the thread of the core.** The real core should go on with the other lanes while a
+  container answers. This one cannot, so the wrapper gives the time back instead.
+- **There must be a way to handle an unknown result by name.** The proof has none. So a step that catches a lost reply and
+  settles it itself is still listed as unknown, and fails.
 - **Whatever reads rows from SQL Server must cancel the command before it closes the reader,** if rows are left. The
   token is not enough, as described under the numbers.
 - **Never give one token to several pieces of work that run beside each other.** The flow tools of a Function do it right
@@ -97,38 +115,41 @@ and in a Function also before every step. After a Stop the check throws a `StopE
 - **Put cleanup into `finally` or `Dispose`, not into `catch`.** A loop in a `catch` block sees the Stop. A
   `DisposeAsync` must be marked `async`, with braces or with an arrow. Otherwise Varia does not make it a cleanup, and its
   loops and waits see the Stop too.
-- **Not hold on to the exception.** A `catch` that swallows it helps nobody: the next check throws again.
+- **Say that a reply was lost** with an `UnknownResultException`, made in the code of the step. It counts from then on,
+  whatever happens to it.
+- **Not hold on to the exception of a Stop.** A `catch` that swallows it helps nobody: the next check throws again.
 - **Expect that nothing runs after a wait in a library that never returns.** The process ends, and with it every
   `finally`.
 
 ## Numbers
 
 **From Stop to the end of the step,** 100 times each in one run of the program. There were four such runs one after the
-other, and a fifth later, after the last change to the wrapper. The middle is the highest of the five, and the longest
-is the longest of all 500. The last column is the time until the whole execution had ended, with a cleanup that waits
+other, and a fifth and a sixth later, each after a change to the wrapper. The middle is the highest of the six, and the
+longest is the longest of all 600. The last column is the time until the whole execution had ended, with a cleanup that waits
 for 20 ms.
 
 | Work | Middle | Longest | Longest with cleanup |
 | --- | --- | --- | --- |
-| **A loop in compiled code** | 5.4 ms | **98.7 ms** | 162.1 ms |
-| A file being read, in blocks of 1 MB | 6.2 ms | 118.1 ms | 171.4 ms |
-| A query that adds up, on one core | 7.3 ms | 124.1 ms | 175.1 ms |
-| The same, on as many cores as the server likes | 7.7 ms | 108.2 ms | 353.7 ms |
-| A query that sends rows | 7.0 ms | 204.1 ms | 717.9 ms |
-| A query that waits | 7.0 ms | 99.1 ms | 150.2 ms |
+| **A loop in compiled code** | 7.4 ms | **98.7 ms** | 162.1 ms |
+| A file being read, in blocks of 1 MB | 8.3 ms | 118.1 ms | 171.4 ms |
+| A query that adds up, on one core | 9.4 ms | 124.4 ms | 175.1 ms |
+| The same, on as many cores as the server likes | 9.3 ms | 144.7 ms | 353.7 ms |
+| A query that sends rows | 9.5 ms | 204.1 ms | 717.9 ms |
+| A query that waits | 7.5 ms | 99.1 ms | 150.2 ms |
 
 The loop decides: it had to end within one second, and it did each time. Saving the Stop on the disk is part of each
 time.
 
-**The longest times change a lot from run to run.** The longest loop took 52.8, 98.7, 15.8, 16.3 and 15.1 ms in these
-five runs, and between 14.7 and 139.9 ms in earlier ones. The 353.7 and 717.9 ms are from the third run, which looked
+**The longest times change a lot from run to run.** The longest loop took 52.8, 98.7, 15.8, 16.3, 15.1 and 87.9 ms in
+these six runs, and between 14.7 and 139.9 ms in earlier ones. The 353.7 and 717.9 ms are from the third run, which looked
 disturbed. So a fourth was taken, and there no execution took longer than 171.4 ms. The table has all of them. The longest
 time of a step, 249.9 ms, was a query in an earlier run. Whether all work shared one token or each piece had its own
 made no difference that could be seen, when both versions ran in turns.
 
 **The PC was not quite quiet.** The runs had the machine lock, but other programs were busy. The processor was at 15% in
-the middle and 48% at most during the first three runs, and at 16% and 48% during the fifth, this proof and the program
-that looked at it included. So the times are rather too long than too short.
+the middle and 48% at most during the first three runs, at 16% and 48% during the fifth, and at 50% and 80% during
+the sixth, this proof and the program that looked at it included. All the highest middles are from the sixth: in the first
+five the loop needed at most 5.4 ms in the middle. So the times are rather too long than too short.
 
 **A query that did not end.** An earlier version of the query step gave the token to the driver and did nothing else. Its
 query that sends rows then sometimes did not end within two minutes after a Stop. This made two runs of the times red,
@@ -147,27 +168,27 @@ one of them in the review. The review counted 5 of 14,137 executions with 8 at o
 
 A query still needs the rule that a process is ended after a wait, because other code can forget the `Cancel`.
 
-**Cost of the check,** 15 rounds in each run, the middles and the worst of all five runs:
+**Cost of the check,** 15 rounds in each run, the middles and the worst of all six runs:
 
 | | Without | With the check | Worst without, with |
 | --- | --- | --- | --- |
-| Turn of a loop that calculates | 0.77 to 0.80 ns | 0.77 to 0.86 ns | 0.85, 1.03 ns |
+| Turn of a loop that calculates | 0.77 to 0.84 ns | 0.77 to 0.86 ns | 1.06, 1.03 ns |
 | Turn of a loop that adds up a list | 0.20 to 0.21 ns | 0.21 to 0.22 ns | 0.24, 0.26 ns |
-| The first loop in a cleanup after a Stop | 0.78 to 0.85 ns | 2.06 to 2.20 ns | 1.08, 3.15 ns |
-| Adding up a list there, only in the fifth run | 0.20 ns | 2.15 ns | 0.23, 2.45 ns |
-| Calculating in an execution beside a stopped one, only in the fifth run | 0.82 ns | 2.09 ns | 0.92, 2.40 ns |
-| Adding up a list there, only in the fifth run | 0.21 ns | 2.04 ns | 0.24, 2.31 ns |
-| A `finally` block | 0.2 to 0.3 ns | 139 to 152 ns | 0.5, 252 ns |
-| A `finally` block after a Stop, which is also written down | 3.6 to 3.8 ns | 5.9 to 7.0 µs | 70.2 ns, 13.6 µs |
+| The first loop in a cleanup after a Stop | 0.78 to 1.04 ns | 2.06 to 2.80 ns | 1.27, 3.18 ns |
+| Adding up a list there, only in the last two runs | 0.20 to 0.25 ns | 2.15 to 2.58 ns | 0.30, 2.92 ns |
+| Calculating in an execution beside a stopped one, only in the last two runs | 0.82 to 1.03 ns | 2.09 to 2.64 ns | 1.37, 2.89 ns |
+| Adding up a list there, only in the last two runs | 0.21 to 0.24 ns | 2.04 to 2.35 ns | 0.38, 2.53 ns |
+| A `finally` block | 0.2 to 0.3 ns | 134 to 152 ns | 0.5, 252 ns |
+| A `finally` block after a Stop, which is also written down | 3.6 to 3.8 ns | 5.9 to 7.0 µs | 70.2 ns, 18.1 µs |
 
 As long as nothing was stopped in the process, the check cost at most 0.02 ns per turn in the middle of each run, but
-0.09 ns in one loop of the fourth. **After the first Stop in a process a turn of such a loop takes about 2 ns, for every
+0.09 ns in one loop of the fourth. **After the first Stop in a process a turn of such a loop takes 2 to 3 ns, for every
 execution in it and until the process ends,** because one field says for all that something was stopped. This matters if
 executions share a process: the real one could take the field back when the last stopped execution is over. A `finally`
 block inside a loop over rows would be noticed. To note that a Function owes a cleanup, and later that it is done, took
 4.9 to 6.5 µs.
 
-**The cases:** 170 in the workflow on each system and five queries on Linux. They have no limit in seconds. Two of them
+**The cases:** 196 in the workflow on each system and five queries on Linux. They have no limit in seconds. Two of them
 make the known mistake on purpose, and two let a second Stop end the cleanup. The table fails then at each of the four
 moments. Further mistakes were made by hand in the code. Cases failed when
 
@@ -184,6 +205,15 @@ moments. Further mistakes were made by hand in the code. Cases failed when
 - a cleanup that ran out of time was forgotten, by the new process or by the watching one
 - the cleanup lane did not run after a last answer that also saves a list, or that list was lost
 - a value of a container that cannot be turned into JSON was left to the core
+- a lost reply was only noticed when its exception arrived, or only by the exception itself and not inside another one
+- a step that swallowed a lost reply counted as good
+- a container answered on the thread of the core, or the execution did not wait for code that was left behind
+- the cleanups beside a hanging container did not get their time back, those around it did, or the watching process did not
+  know of it
+- code that was left behind could still read the file of the core
+- the variables of a lane that are nested too deep were left to the core
+- a cleanup lane that never began was not listed
+- the result of a step was turned into JSON outside its place, where it does not see the Stop
 - a repeat that was stopped or that failed settled the unknown result before it
 - a step began in spite of the Stop
 - a finished cleanup was not crossed off
@@ -220,7 +250,13 @@ and they create nothing.
 ## Not tried
 
 - **A time limit on a step or a container.** The limit here is for the whole execution
-- A container that breaks a rule without an exception, as said above
+- A container that breaks a rule without an exception, as said above. It is only listed
+- A lost reply in code that is called without the context of its step, if another exception replaces it there. Nothing can
+  say then which step it was. If its exception arrives, also inside another one, the step is listed
+- A lost reply that comes when the whole execution is over, from work that a step left behind
+- Hundreds of library calls that each hold a thread of .NET for ever. A cleanup needs such a thread to begin, and .NET adds
+  new ones slowly
+- A container that hangs before a Stop. It holds back the other lanes until the Stop or the time limit comes
 - Waiting for a person when a result is unknown. Here such a step counts as failed at once, and the cleanup begins
 - Catch, a retry of an execution that was stopped, failure wires, and permission to commit
 - Waiting for an old transaction to be over before the cleanup begins. Here it begins as soon as the step has ended
@@ -255,12 +291,14 @@ No decision changes. These sentences would say more:
   was stopped already".
 - The same table would add that an author who runs work beside other work must mark each piece, so that a cleanup in one
   does not hold back the Stop of the others.
+- [Functions](../../../docs/platform-functions.md#power-without-surprises): "an ordinary catch does not see it" would add
+  "and a cleanup that fails does not hide it". In C# a catch does see it, so the proof writes it down where it is lost.
 - [Functions](../../../docs/platform-functions.md#power-without-surprises): "Cleanup still runs after Stop" would add
   "unless the process had to be ended. Then the execution lists what is still owed".
 - [Not yet known](../../../docs/platform-extensions.md#not-yet-known): the point about Stop can go.
 
 ## By hand: the times
 
-Taken on the PC named above, with the results under [Numbers](#numbers). All seven cases passed in all five runs, the
-fifth with the code as it is now. Two runs with an earlier query step were red, because one query that sends rows did
+Taken on the PC named above, with the results under [Numbers](#numbers). All seven cases passed in all six runs, the
+sixth with the code as it is now. Two runs with an earlier query step were red, because one query that sends rows did
 not end.
