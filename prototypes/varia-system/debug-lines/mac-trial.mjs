@@ -37,8 +37,8 @@ if (process.platform === 'darwin') {
   const root = join(work, 'root'); mkdirSync(root)
   for (const f of ['host', 'shared']) symlinkSync(join(dirname(dotnet), f), join(root, f))
   cpSync(dotnet, join(root, 'dotnet')); kinds.push(['dotnet copied', [join(root, 'dotnet'), [hostFile]]])
-  const r2 = join(work, 'root2'); cpSync(root, r2, { recursive: true, verbatimSymlinks: true }); sign('dn', join(r2, 'dotnet'), [], false); kinds.push(['dotnet adhoc none', [join(r2, 'dotnet'), [hostFile]]])
-  const r3 = join(work, 'root3'); cpSync(root, r3, { recursive: true, verbatimSymlinks: true }); sign('dg', join(r3, 'dotnet'), ['get-task-allow'], false); kinds.push(['dotnet adhoc gta', [join(r3, 'dotnet'), [hostFile]]])
+  const r2 = join(work, 'root2'); cpSync(root, r2, { recursive: true, verbatimSymlinks: true }); execFileSync('codesign', ['--remove-signature', join(r2, 'dotnet')]); sign('dn', join(r2, 'dotnet'), [], false); kinds.push(['dotnet adhoc none', [join(r2, 'dotnet'), [hostFile]]])
+  const r3 = join(work, 'root3'); cpSync(root, r3, { recursive: true, verbatimSymlinks: true }); execFileSync('codesign', ['--remove-signature', join(r3, 'dotnet')]); sign('dg', join(r3, 'dotnet'), ['get-task-allow'], false); kinds.push(['dotnet adhoc gta', [join(r3, 'dotnet'), [hostFile]]])
 }
 for (const [name, args] of kinds) {
   try {
