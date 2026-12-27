@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'">
+    <title>A Function</title>
+    <link rel="stylesheet" href="../canvas/page.css">
+    <link rel="stylesheet" href="./page.css">
+  </head>
+  <body>
+    <header>
+      <nav aria-label="Path"></nav>
+      <div role="toolbar" aria-label="Edit">
+        <button data-edit="add">Add a node</button>
+        <button data-edit="undo" disabled>Undo</button>
+        <button data-edit="redo" disabled>Redo</button>
+        <button data-edit="remove" disabled>Delete</button>
+      </div>
+      <div role="toolbar" aria-label="Zoom">
+        <button data-zoom="0.8" aria-label="Zoom out">-</button>
+        <output aria-label="Zoom level"></output>
+        <button data-zoom="1.25" aria-label="Zoom in">+</button>
+        <button data-fit>Fit</button>
+      </div>
+    </header>
+    <div id="both">
+      <main tabindex="0" role="application" aria-label="Function" aria-describedby="here"></main>
+      <aside aria-label="Panel">
+        <form id="fields" aria-label="Fields"></form>
+        <section aria-label="Problems"><h2>Problems</h2><ul id="problems"></ul></section>
+        <section aria-label="C#"><h2>C#</h2><pre id="code"></pre></section>
+      </aside>
+    </div>
+    <p id="said" role="status" hidden></p>
+    <p id="here" aria-live="polite"></p>
+    <script type="module" src="./page.ts"></script>
+  </body>
+</html>

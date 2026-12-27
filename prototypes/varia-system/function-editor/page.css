@@ -1,0 +1,26 @@
+:root { color-scheme: dark }
+/* What the page of the canvas proof does not have: the panel beside the canvas. */
+#both { flex: 1; min-height: 0; display: flex }
+aside { flex: none; width: 460px; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid #262a31; background: #1c1f25 }
+aside h2 { margin: 0; padding: 10px 14px 4px; font-size: 13px }
+aside section { border-top: 1px solid #262a31 }
+aside section:last-child { flex: 1; min-height: 0; display: flex; flex-direction: column }
+#fields { max-height: 46%; overflow: auto; padding-bottom: 10px }
+#fields h3 { margin: 0; padding: 8px 14px 2px; font-size: 12px; font-weight: 600; color: #9298a4 }
+#fields label, #fields .line { display: flex; align-items: center; gap: 8px; padding: 3px 14px }
+#fields label > span, #fields .line > span { flex: none; width: 92px; color: #9298a4; overflow-wrap: anywhere }
+#fields input[type=text] { flex: 1; min-width: 0; padding: 4px 7px; border: 1px solid #3a404d; border-radius: 5px; background: #16181d; color: inherit; font: inherit; outline-color: #8f9cff }
+#fields input.code { font-family: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', monospace; font-size: 12px }
+#fields .choice { padding: 3px 0; gap: 4px }
+#fields .line { flex-wrap: wrap }
+#fields em { color: #9298a4 }
+#fields p { margin: 0; padding: 3px 14px; color: #9298a4 }
+#fields button { border-color: #3a404d }
+#problems { margin: 0; padding: 0 8px 8px; max-height: 150px; overflow: auto; list-style: none }
+#problems button { width: 100%; text-align: left; color: #f08a8a }
+#problems li:not(:has(button)) { padding: 3px 7px; color: #9298a4 }
+#code { flex: 1; min-height: 0; margin: 0; padding: 4px 0 12px; overflow: auto; font: 11.5px/17px 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', monospace }
+#code span { display: block; min-width: max-content; padding: 0 14px; min-height: 17px }
+#code span[data-node] { cursor: pointer }
+#code span[data-node]:hover { background: #262a32 }
+#code span.now { background: #2f3654 }
