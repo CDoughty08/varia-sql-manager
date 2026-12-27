@@ -1,7 +1,7 @@
-// Turns the graph, or one Data Flow of it, into places on one plane. In place and full size both come from here, so they
+// Turns the graph, or one container of it, into places on one plane. In place and full size both come from here, so they
 // cannot differ in what they show.
 import { SpatialIndex, union, type Rect } from '../../../src/renderer/src/plans/geometry.ts'
-import type { GraphIndex, GraphNode, GraphWire } from './model.ts'
+import { rowsOf, type GraphIndex, type GraphNode, type GraphWire } from './model.ts'
 
 export interface Point { readonly x: number; readonly y: number }
 export interface SceneNode extends Rect { readonly node: GraphNode; readonly depth: number }
@@ -14,7 +14,7 @@ export interface SceneWire extends Rect {
   readonly outside?: { readonly name: string; readonly at: Point }
 }
 export interface Scene {
-  /** The Data Flow that is shown full size, or none for the whole graph. */
+  /** The container that is shown full size, or none for the whole graph. */
   readonly root?: string
   readonly nodes: readonly SceneNode[]
   readonly wires: readonly SceneWire[]
@@ -24,13 +24,25 @@ export interface Scene {
 }
 
 const lead = 20, stubLength = 72
+const portDown = (height: number) => Math.min(height / 2, 60)
+
+export interface Port extends Point { readonly port?: string }
+/** Where wires leave a node. A step with several outputs has one place for each. */
+export function outputsOf({ node, x, y, width, height }: SceneNode): Port[] {
+  if (rowsOf(node) === 'in') return []
+  const names = node.kind === 'step' ? node.outputs : undefined
+  return names ? names.map((port, at) => ({ port, x: x + width, y: y + (at ? height - 10 : portDown(height)) })) : [{ x: x + width, y: y + portDown(height) }]
+}
+export const inputOf = ({ node, x, y, height }: SceneNode): Point | undefined => rowsOf(node) === 'out' ? undefined : { x, y: y + portDown(height) }
 
 /** From the right side of one box to the left side of another. A wire that cannot go straight runs in the gaps between the lines. */
-export function route(from: Rect, to: Rect): Point[] {
-  const x1 = from.x + from.width, y1 = from.y + Math.min(from.height / 2, 60), x2 = to.x, y2 = to.y + Math.min(to.height / 2, 60)
+export function route(from: Rect, to: Rect, down = portDown(from.height)): Point[] {
+  const x1 = from.x + from.width, y1 = from.y + down, x2 = to.x, y2 = to.y + portDown(to.height)
   if (x2 >= x1 + lead) {
     // Beside each other: turn right before the target, where the gap is.
-    if (Math.abs(y1 - y2) < 1) return x2 - x1 <= lead * 4 ? [{ x: x1, y: y1 }, { x: x2, y: y1 }] : under(x1, y1, x2, y2, Math.max(from.y + from.height, to.y + to.height) + 12)
+    if (Math.abs(y1 - y2) < 1 && x2 - x1 <= lead * 4) return [{ x: x1, y: y1 }, { x: x2, y: y1 }]
+    // Farther away something may stand in between, so it runs in the gap below or above.
+    if (x2 - x1 > lead * 4) return to.y >= from.y + from.height ? under(x1, y1, x2, y2, to.y - 12) : to.y + to.height <= from.y ? under(x1, y1, x2, y2, to.y + to.height + 12) : under(x1, y1, x2, y2, Math.max(from.y + from.height, to.y + to.height) + 12)
     return [{ x: x1, y: y1 }, { x: x2 - lead, y: y1 }, { x: x2 - lead, y: y2 }, { x: x2, y: y2 }]
   }
   return under(x1, y1, x2, y2, to.y > from.y ? to.y - 12 : Math.max(from.y + from.height, to.y + to.height) + 12)
@@ -54,7 +66,8 @@ export function sceneOf(index: GraphIndex, root?: string): Scene {
     const end = from ?? to!
     // Beside all steps, so that the name of the other end never covers one.
     const outside: Rect = { x: from ? all.x + all.width + stubLength : all.x - stubLength, y: end.y, width: 0, height: end.height }
-    const points = route(from ?? outside, to ?? outside)
+    const port = from && wire.kind === 'rows' && wire.port !== undefined ? outputsOf(from).find(item => item.port === wire.port) : undefined
+    const points = route(from ?? outside, to ?? outside, port && port.y - from!.y)
     const parent = index.byId.get(wire.from)!.parent
     return [{
       wire, points, ...union(points.map(point => ({ ...point, width: 0, height: 0 }))),

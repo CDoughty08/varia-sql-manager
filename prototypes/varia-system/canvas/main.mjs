@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, join, normalize, sep } from 'node:path'
 import { app, BrowserWindow, protocol } from 'electron'
 import { checkPage } from './page-check.mjs'
+import { checkEdits } from './page-edit.mjs'
 import { timePage } from './page-timing.mjs'
 
 const [mode, folder] = process.argv.slice(2)
@@ -43,7 +44,7 @@ async function run() {
     await window.loadURL(`proof://page/index.html?steps=${steps}`)
     return window.webContents.executeJavaScript('window.proof.opened')
   }
-  const cases = mode === 'check' ? await checkPage({ open, load }) : await timePage({ open, load })
+  const cases = await { check: checkPage, edit: checkEdits, time: timePage }[mode]({ open, load })
   for (const { name, passed, detail } of cases) if (!passed) console.log(`FAILED ${name}: ${detail ?? ''}`)
   mkdirSync(process.env.VARIA_PROOF_OUT, { recursive: true })
   writeFileSync(process.env.VARIA_PROOF_CASES, JSON.stringify(cases))

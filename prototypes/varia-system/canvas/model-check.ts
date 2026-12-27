@@ -32,7 +32,7 @@ check('another seed gives another graph', JSON.stringify(makeGraph({ seed: 2 }))
 
 // Each of these breaks one rule. If the checker did not see it, the lines above would prove nothing.
 const change = (nodes: (list: GraphNode[]) => void, wires: (list: GraphWire[]) => void = () => {}): Graph => {
-  const copy = structuredClone(graph) as { name: string; nodes: GraphNode[]; wires: GraphWire[] }
+  const copy = structuredClone(graph) as unknown as Omit<Graph, 'nodes' | 'wires'> & { nodes: GraphNode[]; wires: GraphWire[] }
   nodes(copy.nodes); wires(copy.wires)
   return copy
 }
@@ -46,6 +46,10 @@ const broken: Record<string, [Graph, string]> = {
   'rows that leave without a Stage': [change(() => {}, wires => { wires.push({ id: 'x', kind: 'rows', from: rowWire.from, to: stageWire.to }) }), 'does not come from a Stage'],
   'wires in a circle': [change(() => {}, wires => { wires.push({ id: 'x', kind: 'order', from: orderWire.to, to: orderWire.from, when: 'success' }) }), 'in a circle'],
   'a loop in a Data Flow': [change(nodes => { nodes.push({ kind: 'container', id: 'x', type: 'for-each', name: 'X', parent: flows[0]!.id, x: 0, y: 0, width: 1, height: 1 }) }), 'is no row step'],
+  'a second wire for the rows of one step': [change(() => {}, wires => { wires.push({ id: 'x', kind: 'rows', from: stageWire.from, to: rowWire.to }) }), 'second row wire'],
+  'a wire from an output that does not exist': [change(() => {}, wires => { wires[wires.findIndex(wire => wire.id === rowWire.id)] = { id: 'x', kind: 'rows', from: rowWire.from, to: rowWire.to, port: 'nowhere' } }), 'an output that does not exist'],
+  'two wires between the same nodes': [change(() => {}, wires => { wires.push({ ...orderWire, id: 'x' }) }), 'another wire already joins'],
+  'a variable that a step does not see': [change(nodes => { const at = nodes.findIndex(node => node.kind === 'step' && node.uses); nodes[at] = { ...nodes[at]!, parent: 'read-the-settings', x: 16, y: 48 } }), 'which it does not see'],
   'a step over another one': [change(nodes => { const [a, b] = nodes.filter(node => node.parent === flows[0]!.id); b!.x = a!.x + 10; b!.y = a!.y }), 'covers'],
   'a step outside its container': [change(nodes => { nodes.find(node => node.parent === flows[0]!.id)!.x = -500 }), 'sticks out']
 }

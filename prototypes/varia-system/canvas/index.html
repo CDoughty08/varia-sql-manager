@@ -9,6 +9,11 @@
   <body>
     <header>
       <nav aria-label="Path"></nav>
+      <div role="toolbar" aria-label="Edit">
+        <button data-edit="undo" disabled>Undo</button>
+        <button data-edit="redo" disabled>Redo</button>
+        <button data-edit="remove" disabled>Delete</button>
+      </div>
       <div role="toolbar" aria-label="Zoom">
         <button data-zoom="0.8" aria-label="Zoom out">-</button>
         <output aria-label="Zoom level"></output>
@@ -16,7 +21,9 @@
         <button data-fit>Fit</button>
       </div>
     </header>
-    <main tabindex="0" aria-label="Graph"></main>
+    <main tabindex="0" role="application" aria-label="Graph" aria-describedby="here"></main>
+    <p id="said" role="status" hidden></p>
+    <p id="here" aria-live="polite"></p>
     <script type="module" src="./page.ts"></script>
   </body>
 </html>

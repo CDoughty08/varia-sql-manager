@@ -1,4 +1,4 @@
-// Builds the page with the vite of the repository and opens it in its Electron: node open.mjs check|time
+// Builds the page with the vite of the repository and opens it in its Electron: node open.mjs check|edit|time
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

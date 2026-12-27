@@ -1,0 +1,171 @@
+// The checks of the edits on the data alone: thousands of random ones that keep the rules, undone and done again, and the
+// three warnings, each for a graph that needs it and for one that does not.
+import { writeFileSync } from 'node:fs'
+import { GraphHistory, isRefused, planCut, planDelete, planJoin, planMove, planNudge, type Choice, type Plan, type Planned } from './edit.ts'
+import { makeGraph } from './make-graph.ts'
+import { GraphIndex, problemsOf, type Graph, type GraphNode, type GraphWire } from './model.ts'
+
+const cases: { name: string; passed: boolean; detail?: string }[] = []
+const check = (name: string, passed: boolean, detail?: string) => { cases.push({ name, passed, ...detail && { detail: detail.slice(0, 600) } }) }
+
+// --- A second opinion on what a move does. It shares no code with the edits, only the data. ---
+
+const around = (parents: ReadonlyMap<string, string | undefined>, id: string): string[] => { const list = [id]; for (let at = parents.get(id); at !== undefined; at = parents.get(at)) list.unshift(at); return list }
+/** For each step the loops around it and all steps that end before it starts, as one text. */
+function starts(graph: Graph): Map<string, { readonly loops: string; readonly waits: Set<string> }> {
+  const parents = new Map(graph.nodes.map(node => [node.id, node.parent])), loops = new Set(graph.nodes.filter(node => node.type === 'for-each').map(node => node.id))
+  const paths = new Map(graph.nodes.map(node => [node.id, around(parents, node.id)])), steps = graph.nodes.filter(node => node.kind === 'step')
+  const pairs = graph.wires.map(wire => { const a = paths.get(wire.from)!, b = paths.get(wire.to)!, at = a.findIndex((id, place) => id !== b[place]); return [a[at]!, b[at]!] as const })
+  return new Map(steps.map(({ id }) => {
+    const before = new Set<string>(), open = [...paths.get(id)!]
+    for (const at of open) for (const [first, then] of pairs) if (then === at && !before.has(first)) { before.add(first); open.push(first) }
+    return [id, { loops: paths.get(id)!.filter(part => loops.has(part)).join(), waits: new Set(steps.filter(step => paths.get(step.id)!.some(part => before.has(part))).map(step => step.id)) }]
+  }))
+}
+/** What a change did, seen from outside: whether a wire went, a variable had to move, or a step starts at another time. */
+function effects(before: Graph, after: Graph): string {
+  const was = starts(before), now = starts(after), same = (a: Set<string>, b: Set<string>) => { const known = [...b].filter(id => was.has(id)); return a.size === known.length && known.every(id => a.has(id)) }
+  return [
+    before.wires.some(wire => !after.wires.some(other => other.id === wire.id && other.from === wire.from && other.to === wire.to)) && 'wire',
+    before.variables.some(variable => after.variables.find(other => other.id === variable.id)?.owner !== variable.owner) && 'variable',
+    [...was].some(([id, one]) => { const other = now.get(id)!; return other.loops !== one.loops || !same(one.waits, other.waits) }) && 'when'
+  ].filter(Boolean).join()
+}
+const kinds = (plan: Planned) => ['wire', 'variable', 'when'].filter(kind => plan.warnings.some(warning => warning.kind === kind)).join()
+
+// --- Random edits ---
+
+function freeze(graph: Graph): Graph { for (const list of [graph.nodes, graph.wires, graph.variables]) { for (const item of list) Object.freeze(item); Object.freeze(list) } return Object.freeze(graph) }
+
+function randomEdits(steps: number, count: number, seed: number): void {
+  let state = seed
+  const random = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296 }, pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!
+  const first = freeze(makeGraph({ steps, seed })), history = new GraphHistory(first), past = [JSON.stringify(first)], did: Record<string, number> = {}, wrong: string[] = []
+  let refused = 0, warned = 0, deepest = 0
+  const note = (what: string) => { did[what] = (did[what] ?? 0) + 1 }
+  for (let at = 0; at < count && wrong.length < 5; at++) {
+    const { graph, index } = history, node = () => pick(graph.nodes), boxes = graph.nodes.filter(item => item.kind === 'container')
+    // Often some that stand together, as people select them.
+    const several = (): string[] => { const one = node(), beside = index.children(one.parent); return random() < 0.3 ? [one, pick(beside), pick(beside)].map(item => item.id) : [one.id] }
+    const what = random(), place = () => ({ x: Math.floor(random() * 1200) - 100, y: Math.floor(random() * 700) - 100 })
+    let name: string, plan: Plan
+    if (what < 0.55) {
+      const ids = several(), parent = random() < 0.1 ? undefined : random() < 0.3 ? index.byId.get(ids[0]!)!.parent : pick(boxes)?.id
+      name = `move ${ids} into ${parent}`
+      plan = planMove(graph, { ids, parent, ...random() < 0.7 && { places: new Map(ids.map(id => [id, place()])) } })
+      if (!isRefused(plan)) {
+        const seen = effects(graph, plan.graph)
+        if (seen !== kinds(plan)) wrong.push(`${name}: warns of ${kinds(plan) || 'nothing'}, and really changes ${seen || 'nothing'}`)
+        if (plan.warnings.length && !plan.choices.length) wrong.push(`${name}: a warning without a choice`)
+        for (const choice of plan.choices) if (choice.id === 'beside' && effects(graph, choice.graph).includes('when')) wrong.push(`${name}: beside it, a step starts at another time`)
+        if (parent !== undefined && !plan.warnings.length) deepest = Math.max(deepest, index.depth(parent) + 1)
+      }
+    } else if (what < 0.65) { const ids = several(), [x, y] = pick([[16, 0], [-16, 0], [0, 16], [0, -16]] as const); name = `push ${ids}`; plan = planNudge(graph, ids, x, y); if (!isRefused(plan) && effects(graph, plan.graph)) wrong.push(`${name} changes ${effects(graph, plan.graph)}`) }
+    else if (what < 0.85) { const from = node(), to = random() < 0.7 ? pick(index.children(from.parent)) : node(); name = `join ${from.id} to ${to.id}`; plan = planJoin(graph, from.id, to.id, from.kind === 'step' && from.outputs ? pick(from.outputs) : undefined) }
+    else if (what < 0.9 && graph.wires.length) { const wire = pick(graph.wires).id; name = `cut ${wire}`; plan = planCut(graph, wire) }
+    else if (graph.nodes.length > steps / 2) { const id = node(); if (index.steps(id.id) > 12) continue; name = `delete ${id.id}`; plan = planDelete(graph, [id.id]) }
+    else continue
+    let next: Choice | Planned
+    if (isRefused(plan)) { refused++; if (!plan.refused) wrong.push(`${name}: refused without a reason`); if (!plan.offer) continue; next = plan.offer; note('offer') }
+    else if (plan.warnings.length) { warned++; next = pick(plan.choices); note(`choice ${(next as Choice).id}`) } else next = plan
+    note(name.split(' ')[0]!)
+    if (next.graph === graph) continue
+    const problems = problemsOf(next.graph, { emptyAllowed: true })
+    if (problems.length) wrong.push(`${at}, ${name}, ${'id' in next ? next.id : 'no question'}: ${problems.slice(0, 3).join('; ')}`)
+    // No container is larger or smaller than what is in it needs, up to its smallest size.
+    const after = new GraphIndex(next.graph)
+    for (const box of next.graph.nodes) if (box.kind === 'container') {
+      const inside = after.children(box.id), width = Math.max(224, ...inside.map(item => item.x + item.width + 16)), height = Math.max(108, ...inside.map(item => item.y + item.height + 16))
+      if (box.width !== width || box.height !== height) wrong.push(`${name}: ${box.id} is ${box.width} x ${box.height} and needs ${width} x ${height}`)
+    }
+    if (next.select.some(id => !after.byId.has(id))) wrong.push(`${name}: selects something that is gone`)
+    history.apply(freeze(next.graph), [], next.select)
+    past.push(JSON.stringify(next.graph))
+  }
+  const words = `${past.length - 1} changes (${Object.entries(did).map(([key, times]) => `${times} ${key}`).join(', ')}), ${refused} refused, ${warned} with a warning, up to ${deepest} deep`
+  console.log(`${steps} steps, seed ${seed}: ${words}`)
+  check(`${count} random edits of ${steps} steps keep every rule, and warn exactly when something changes (seed ${seed})`, !wrong.length && past.length > count / 4, wrong.join(' | ') || words)
+
+  const last = past.length - 1
+  let same = history.undos === last
+  for (let at = last - 1; at >= 0; at--) { history.undo(); if (JSON.stringify(history.graph) !== past[at]) { same = false; break } }
+  check(`undoing them one by one goes through every graph back to the first (${steps} steps, seed ${seed})`, same && history.undo() === undefined && JSON.stringify(history.graph) === JSON.stringify(makeGraph({ steps, seed })))
+  for (let at = 1; at <= last && same; at++) { history.redo(); if (JSON.stringify(history.graph) !== past[at]) same = false }
+  check(`redoing them ends at the last one (${steps} steps, seed ${seed})`, same && history.redo() === undefined && JSON.stringify(history.graph) === past[last])
+}
+for (const [steps, count, seed] of [[60, 1500, 3], [100, 1500, 4], [500, 300, 5]] as const) randomEdits(steps, count, seed)
+
+// --- The three warnings, one at a time ---
+
+const node = (id: string, kind: GraphNode['type'], parent: string | undefined, x: number, y: number, more = {}): GraphNode => ({ id, name: id, ...parent !== undefined && { parent }, x, y, ...kind === 'sequence' || kind === 'for-each' || kind === 'data-flow' ? { kind: 'container', type: kind, width: 720, height: 108 } : { kind: 'step', type: kind, detail: '', width: 192, height: 44 }, ...more } as GraphNode)
+const order = (from: string, to: string, when: 'success' | 'failure' | 'always' = 'success'): GraphWire => ({ id: `${from}>${to}`, kind: 'order', from, to, when }), rows = (from: string, to: string, port?: string): GraphWire => ({ id: `${from}=>${to}`, kind: 'rows', from, to, ...port && { port } })
+const small: Graph = freeze({
+  name: 'small', variables: [{ id: 'number', name: 'number', owner: 'box' }],
+  nodes: [
+    node('a', 'query', undefined, 0, 0), node('b', 'query', undefined, 248, 0), node('c', 'query', undefined, 496, 0), node('alone', 'query', undefined, 744, 0),
+    node('box', 'sequence', undefined, 0, 200), node('in-1', 'query', 'box', 16, 48), node('in-2', 'query', 'box', 264, 48, { uses: ['number'] }), node('in-3', 'query', 'box', 512, 48),
+    node('other', 'sequence', undefined, 0, 500), node('other-1', 'query', 'other', 512, 48),
+    node('loop', 'for-each', undefined, 0, 800), node('loop-1', 'query', 'loop', 512, 48),
+    node('first', 'data-flow', undefined, 0, 1100), node('read', 'read', 'first', 16, 48), node('change', 'function', 'first', 264, 48), node('keep', 'stage', 'first', 512, 48),
+    node('second', 'data-flow', undefined, 0, 1400), node('price', 'function', 'second', 16, 48), node('write', 'write', 'second', 512, 48)
+  ],
+  wires: [order('a', 'b'), order('b', 'c'), rows('read', 'change'), rows('change', 'keep'), rows('keep', 'price'), rows('price', 'write')]
+})
+check('the small graph follows the rules', !problemsOf(small).length, problemsOf(small).join('; '))
+const move = (ids: string[], parent: string | undefined, graph = small) => { const plan = planMove(graph, { ids, parent }); return isRefused(plan) ? { refused: plan.refused, kinds: 'refused', plan: undefined } : { refused: '', kinds: kinds(plan), plan } }
+const choice = (plan: Plan | undefined, id: Choice['id']) => plan && !isRefused(plan) ? plan.choices.find(item => item.id === id) : undefined
+const wires = (graph: Graph | undefined) => graph?.wires.map(wire => wire.id) ?? []
+
+// The variable: a step that reads it leaves its box, one that does not read it does the same.
+const reader = move(['in-2'], 'other'), plain = move(['in-3'], 'other')
+check('a step that would lose its variable is warned about, and one that uses none is not', reader.kinds === 'variable' && plain.kinds === '', `${reader.kinds}; ${plain.kinds}`)
+check('the offered fix moves the variable out to where both see it', reader.plan?.choices[0]?.id === 'join' && !problemsOf(reader.plan.choices[0].graph).length && reader.plan.choices[0].graph.variables[0]!.owner === undefined)
+check('no warning when the variable stays in sight', move(['in-2'], 'box').kinds === '' && move(['box'], 'other').kinds === '')
+
+// The wire: b stands between two others and goes into a box that nothing waits for. The wires join the box instead.
+const wired = move(['b'], 'other'), unwired = move(['alone'], 'other')
+check('a move that would break a wire warns, and the same move without a wire does not', wired.kinds.includes('wire') && unwired.kinds === '', `${wired.kinds}; ${unwired.kinds}`)
+check('its wires can join the edge of the container', wires(choice(wired.plan, 'anyway')?.graph).includes('a>other') && wires(choice(wired.plan, 'anyway')?.graph).includes('other>c'), wires(choice(wired.plan, 'anyway')?.graph).join())
+check('or go', !wires(choice(wired.plan, 'cut')?.graph).some(id => /^(a|b|other)>/.test(id)))
+const onlyWire = freeze({ ...small, nodes: small.nodes.filter(item => item.id !== 'other-1') })
+const alone = move(['b'], 'other', onlyWire)
+check('a move that breaks wires but changes no start warns only about the wires', alone.kinds === 'wire' && alone.plan?.choices[0]?.id === 'join', alone.kinds)
+
+// When it runs: into a loop, out of it, and into a box that waits for something.
+const loop = move(['alone'], 'loop')
+check('a step that comes into a loop is warned about, and one that comes into a plain box is not', loop.kinds === 'when' && move(['alone'], 'box').kinds === '', loop.kinds)
+check('the offered fix puts it beside the loop', loop.plan?.choices[0]?.id === 'beside' && loop.plan.choices[0].graph.nodes.find(item => item.id === 'alone')!.parent === undefined && effects(small, loop.plan.choices[0].graph) === '')
+check('out of a loop warns too, and offers to leave it', move(['loop-1'], undefined).kinds === 'when' && move(['loop-1'], undefined).plan?.choices[0]?.id === 'leave')
+const waiting = freeze({ ...small, wires: [...small.wires, order('c', 'other')] })
+check('a box that waits for something changes when the step starts', move(['alone'], 'other', waiting).kinds === 'when' && move(['alone'], 'box', waiting).kinds === '')
+
+// Rows: out of a Data Flow a step gets one of its own, and rows cross only through a Stage.
+const out = move(['change'], 'box'), made = choice(out.plan, 'anyway')?.graph ?? choice(out.plan, 'join')?.graph
+const flow = made?.nodes.find(item => item.id === made.nodes.find(other => other.id === 'change')!.parent)
+check('a row step outside a Data Flow gets one of its own', flow?.type === 'data-flow' && flow.parent === 'box')
+check('its rows come through a Stage, and the gap that it leaves is closed', !!made && made.nodes.some(item => item.name === 'Keep the rows of read') && wires(made).includes('read=>keep') && !problemsOf(made).length, wires(made).join())
+check('a plain step or a loop never goes into a Data Flow, and nothing goes into itself', [move(['a'], 'first'), move(['loop'], 'first'), move(['box'], 'box')].every(item => item.refused.length > 20), move(['a'], 'first').refused)
+
+// Wires that make no sense, each with its reason.
+const refusals: Record<string, [string, string, string, string?]> = {
+  'to itself': ['a', 'a', 'itself'], 'backwards': ['c', 'a', 'circle'], 'twice': ['a', 'b', 'already'], 'from a box into itself': ['box', 'in-1', 'is in'],
+  'across an edge': ['a', 'in-1', 'edge', 'a>box'], 'across two edges': ['in-1', 'other-1', 'edge', 'box>other'], 'rows without a Stage': ['read', 'write', 'gets its rows'],
+  'rows from a step that gives none': ['write', 'change', 'gives no rows'], 'rows into a step that takes none': ['change', 'read', 'takes no rows'], 'a Stage in its own Data Flow': ['keep', 'change', 'same one']
+}
+for (const [name, [from, to, words, offer]] of Object.entries(refusals)) {
+  const plan = planJoin(small, from, to), said = isRefused(plan) ? plan.refused : 'nothing', offered = isRefused(plan) ? wires(plan.offer?.graph).filter(id => !wires(small).includes(id)).join() : ''
+  check(`a wire ${name} is refused with its reason`, said.includes(words) && offered === (offer ?? ''), `${said} ${offered}`)
+}
+const free = freeze({ ...small, wires: small.wires.filter(wire => wire.id !== 'keep=>price') })
+const across = planJoin(free, 'keep', 'price'), needs = planJoin(free, 'change', 'price')
+check('a wire from a Stage goes over two edges', !isRefused(across) && wires(across.graph).includes('keep=>price') && !problemsOf(across.graph).length)
+check('from another step it offers the Stage', isRefused(needs) && !!needs.offer && !problemsOf(needs.offer.graph).length && needs.offer.graph.nodes.length === small.nodes.length + 1)
+
+const middle = planDelete(small, ['b']), end = planDelete(small, ['c'])
+check('deleting a step in the middle offers to close the gap, and at the end asks nothing', !isRefused(middle) && middle.choices[0]?.id === 'join' && wires(middle.choices[0].graph).includes('a>c') && !isRefused(end) && !end.warnings.length)
+const held = new GraphHistory(small)
+for (const merge of ['one', 'one', 'two']) { const plan = planNudge(held.graph, ['a'], 0, 16); if (!isRefused(plan)) held.apply(plan.graph, ['a'], ['a'], merge) }
+check('a key that is held down is one change to undo', held.undos === 2 && (held.undo(), held.graph.nodes[0]!.y === 32) && (held.undo(), JSON.stringify(held.graph) === JSON.stringify(small)))
+
+for (const { name, passed, detail } of cases) if (!passed) console.log(`FAILED ${name}: ${detail ?? ''}`)
+writeFileSync(process.env.VARIA_PROOF_CASES!, JSON.stringify(cases))

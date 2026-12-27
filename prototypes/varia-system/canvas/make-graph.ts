@@ -28,8 +28,8 @@ export function makeGraph({ steps = 500, seed = 1 }: { readonly steps?: number; 
     used.set(plain, times)
     return times === 1 ? plain : `${plain}-${times}`
   }
-  const step = (parent: Box | undefined, type: StepTypeId, name: string, detail: string): Step => {
-    const node: Step = { kind: 'step', id: idOf(name), type, name, detail, ...parent && { parent: parent.id }, x: 0, y: 0, width: sizes.width, height: sizes.height }
+  const step = (parent: Box | undefined, type: StepTypeId, name: string, detail: string, more: Pick<Step, 'outputs' | 'uses'> = {}): Step => {
+    const node: Step = { kind: 'step', id: idOf(name), type, name, detail, ...more, ...parent && { parent: parent.id }, x: 0, y: 0, width: sizes.width, height: sizes.height }
     nodes.push(node)
     return node
   }
@@ -63,7 +63,7 @@ export function makeGraph({ steps = 500, seed = 1 }: { readonly steps?: number; 
     const flow = box(parent, 'data-flow', `Price and load ${what}`)
     const line: Step[] = []
     if (!stage) line.push(step(flow, 'read', `Read ${what}`, `dbo.${capital(what).replace(/ (.)/g, (_, letter: string) => letter.toUpperCase())}`))
-    const clean = step(flow, 'blueprint', `Clean ${what}`, 'clean-address.blueprint')
+    const clean = step(flow, 'blueprint', `Clean ${what}`, 'clean-address.blueprint', { outputs: ['good', 'rejected'] })
     line.push(clean)
     const middle: readonly (readonly [StepTypeId, string, string])[] = [['function', 'Price line', 'price-line.function'], ['look', 'Look up the shelf', 'dbo.Shelf'], ['function', 'Round the amounts', 'round.function'], ['blueprint', 'Add the audit columns', 'audit.blueprint'], ['look', 'Look up the currency', 'dbo.Currency']]
     for (const [type, name, detail] of middle.slice(0, count - line.length - 2)) line.push(step(flow, type, name, detail))
@@ -125,8 +125,12 @@ export function makeGraph({ steps = 500, seed = 1 }: { readonly steps?: number; 
   const said = step(undefined, 'mail', 'Tell the others', 'stock-team'), failed = step(undefined, 'mail', 'Say what went wrong', 'on-call')
   order(settings, each); order(each, build); order(build, said); order(each, failed, 'failure')
 
+  // One variable, so that a move can take a step away from it. It belongs to the first area, and a step after its loop reads it.
+  const owner = nodes.find(node => node.name === capital(areas[0]!))!.id, reader = nodes.findIndex(node => node.name === `Count ${areas[0]}` || node.name === `Merge ${areas[0]}`)
+  nodes[reader] = { ...nodes[reader] as Step, uses: ['load-number'] }
+
   arrange(nodes)
-  return { name: 'stage-all-stores', nodes, wires }
+  return { name: 'stage-all-stores', nodes, wires, variables: [{ id: 'load-number', name: 'loadNumber', owner }] }
 }
 
 /** Places everything in lines from left to right, the innermost first. This is no layout for users: it only gives this graph its fixed places. */
