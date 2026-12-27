@@ -36,9 +36,9 @@ Both versions gave the same answers.
 | No answer never means yes, and a second question saves again | **Holds.** The worker kept its transaction open until an answer came |
 | SQL Server shows an active transaction only with the right `VIEW SERVER PERFORMANCE STATE` | **Holds.** `VIEW SERVER STATE` includes it. `VIEW SERVER SECURITY STATE` and `VIEW DATABASE STATE` are not enough |
 | Without the right the result is *cannot tell* | **Holds** |
-| After a restart the old transaction cannot be seen | **Holds with a condition:** the start of the server must be read from `sys.dm_os_sys_info`. See [How to read the start](#how-to-read-the-start). The numbers do begin again: 325,755 before the restart and 4,891 after it on 2022, 334,122 and 1,865 on 2025 |
+| After a restart the old transaction cannot be seen | **Holds with a condition:** the start of the server must be read from `sys.dm_os_sys_info`. See [How to read the start](#how-to-read-the-start). The numbers do begin again: 356,809 before the restart and 4,989 after it on 2022, 365,781 and 1,867 on 2025 |
 | The marker blocks an old attempt | **Holds with a condition,** also for one that has not written its marker yet. While the old one still holds its marker, the check has to wait. It does not count where permission came first |
-| SQL that ends the transaction itself gives Unknown | **Holds,** also for a trigger that commits |
+| SQL that ends the transaction itself gives Unknown | **Holds with a condition:** nobody took the mark away. It holds for a trigger that commits too |
 | A process that died before it noted that it was sending has sent nothing | **Holds.** 40 of 40, with permission given and no byte sent to the database |
 
 ## What Rune marks
@@ -67,9 +67,9 @@ variable is marked too: the owner of the message may have set it to be logged.
 ordinary. The error stops plain SQL, but SQL that catches it goes on, and then each statement commits by itself. The test
 ran a trigger that rolls back in nine forms of plain SQL. None went on. With `TRY ... CATCH` it did.
 
-**What the test did.** (pending) texts that try to fool it, such as a `COMMIT` in a comment, a string or a quoted name, right
+**What the test did.** 89 texts that try to fool it, such as a `COMMIT` in a comment, a string or a quoted name, right
 behind a `SELECT 1` without a space, in a loop or put together at run time, a procedure call as the first statement, `GO`,
-`WAITFOR (RECEIVE ...)` and another server inside an `EXISTS`. All (pending) were read as expected. The server then ran the plain
+`WAITFOR (RECEIVE ...)` and another server inside an `EXISTS`. All 89 were read as expected. The server then ran the plain
 ones and those that hide an end, and agreed with each. So it did for 127 unusual characters, such as those that look like
 a space or the end of a line, at five places of a `COMMIT`. By hand on one PC, with SQL Server 2025, I did the same with
 every character of 16 bits at 13 places, apart from the halves of pairs, of which I tried three. None hid a `COMMIT`.
@@ -98,7 +98,7 @@ attempt is gone, not only its transaction. The worker reads the number of its se
 - **It works.** SQL that rolls back, waits and then writes its rows is loaded once: *My own check* waits and then finds
   them. If the old process dies, its SQL ends with the connection, and the step runs again safely. In 60 rounds for each
   version, SQL that wrote row after row lost its line. Once its connection was no longer listed, no more rows came. It was
-  gone after (pending) ms at the longest on 2022, and after (pending) ms on 2025.
+  gone after 39 ms at the longest on 2022, and after 795 ms on 2025.
 - **A session number that is used again** fools nobody. It came back soon, and the time of the login told the two apart.
 - **The right** is the one the page already names. A login without it sees its own session only, and gets no error. So the
   start of the server, which needs the same right, must be read in the same statement. Otherwise "I may not see it" would
@@ -137,8 +137,9 @@ cannot tell, permission comes first, as for marked SQL.
 - **It asks too often** in two cases: a delete or an update in a table to which others refer without a cascade, and one
   that only reads a function in its `FROM` or its `WITH`.
 - **What it costs.** A table with a harmless trigger, such as one that keeps a history, is treated the same. With every
-  fault at every point, the first attempt was Unknown in (pending) of 120 loads. For a table without a trigger it is 45 of 120.
-  All of them were loaded once in the end. Without the right to see old transactions, (pending) of 120 waited for a person.
+  fault at every point, the first attempt was Unknown in 60 of 120 loads. For a table without a trigger it is 45 of 120. All
+  of them were loaded once in the end. Without the right to see old transactions, 19 of 120 waited for a person instead of
+  12.
 
 ### A procedure that fails
 
@@ -155,7 +156,8 @@ the transaction is still open, such as SQL with a typing mistake.
 - **A trigger that rolls back and then writes rows of the load itself.** To Rune it looks like one that refuses a row. See
   [below](#fails-a-trigger-that-rolls-back-and-then-writes).
 - **What SQL does whose mark a person took away.** Rune still looks for triggers on the tables it can read in it, but does
-  not ask first because of the rest.
+  not ask first because of the rest. If such SQL rolls back, writes and then fails, it can count as Failed with its rows
+  there. SQL with a procedure or `TRY ... CATCH` does not, see above.
 - **Work that marked SQL started elsewhere,** such as a job, another server or a program. It goes on without the
   connection.
 - **SQL that Rune cannot read** and that fails with its transaction still open counts as Failed. If it had called a
@@ -166,10 +168,10 @@ the transaction is still open, such as SQL with a typing mistake.
 ## Numbers
 
 All results on this page are from the proof workflow, [run
-(pending)](https://github.com/CDoughty08/varia-sql-manager/actions/runs/(pending)) on commit (pending), with all rules in place:
-(pending) cases passed and 4 failed as expected. The code has not changed since. Only the cost of the two rules is from a PC,
-see [below](#what-the-two-rules-cost). None of the numbers decides the answer except the zeros. A load is 100 rows in one
-transaction.
+52152516659](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52152516659) on commit b7f77b689, with all rules
+in place, unless a line says otherwise: 289 cases passed and 4 failed as expected. The code has not changed since. What the
+two rules cost was measured on a PC, see [below](#what-the-two-rules-cost). None of the numbers decides the answer except
+the zeros. A load is 100 rows in one transaction.
 
 There are 10 faults: the worker dies, its machine stalls and comes back, the coordinator dies, the line to the database is
 cut, held or drops what passes, and the line to the coordinator is cut, held, drops what passes or is down. There are 12
@@ -178,15 +180,15 @@ without the right to see old transactions. That makes 1,080 combinations for eac
 
 | | 2022 | 2025 |
 | --- | --- | --- |
-| Loaded once | 996 | 998 |
+| Loaded once | 997 | 998 |
 | Left as Unknown for a person | 24 | 24 |
-| Doubled by *Run it again* on a step that adds rows | 60 | 58 |
+| Doubled by *Run it again* on a step that adds rows | 59 | 58 |
 | Doubled or lost in silence | 0 | 0 |
 | First attempt committed, failed, closed, Unknown | 423, 54, 198, 405 | the same |
 
 - **The first attempt** ended in the state that the page says in all 2,160.
 - **Run it again on a step that adds rows** ran 240 times for each version, and its first attempt was Unknown in 90. So
-  about two of three Unknowns were doubled. That is the price of this choice. In 98 of the 118 cases the old worker came
+  about two of three Unknowns were doubled. That is the price of this choice. In 97 of the 117 cases the old worker came
   back and raised the alert. In the other 20 nobody would hear of it, so the warning beside the choice is needed. The
   number can change a little from run to run.
 - **Run it again on a step that replaces its rows** never doubled.
@@ -195,15 +197,19 @@ without the right to see old transactions. That makes 1,080 combinations for eac
 - **Rules broken on purpose** were caught every time, 40 of 40 for each version: a check that looks too early (15),
   permission after the attempt was closed (10), a lost reply that counts as failed (10), and an answer before it is saved
   (5).
-- **One permission** took 0.43 ms in the middle of 2,000, 3.32 ms at 99 % and 38.57 ms at the longest, with SQLite and one
+- **One permission** took 0.41 ms in the middle of 2,000, 6.39 ms at 99 % and 59.30 ms at the longest, with SQLite and one
   question after another.
 
-**Loads that get permission first** ran with every fault at every point too, for each version. In none was a load doubled
-or lost in silence:
+**Loads that get permission first** ran with every fault at every point too, with *Ask a person*. No load was doubled or
+lost in silence. Both versions gave the same numbers:
 
-| | Loads | 2022 | 2025 |
-| --- | --- | --- | --- |
-(pending)
+| | Loads for each version | Loaded once | Left for a person | First attempt Unknown |
+| --- | --- | --- | --- | --- |
+| A table with a harmless trigger | 120 | 120 | 0 | 60 |
+| The same, without the right | 120 | 101 | 19 | 60 |
+| A procedure that does no harm | 120 | 120 | 0 | 53 |
+| The same, without the right | 120 | 104 | 16 | 53 |
+| A table with a trigger that commits, at the 3 points before it does | 30 | 0 | 30 | 17 |
 
 ### What the two rules cost
 
@@ -212,10 +218,17 @@ the lock ran. The database had 3,000 tables, half of them with a trigger.
 
 | | In the middle | At 99 % |
 | --- | --- | --- |
-(pending)
+| A whole load without the temporary table, 1,480 times | 6.69 ms | 9.27 ms |
+| A whole load with it, by turns with the others | 7.03 ms | 10.12 ms |
+| 8 loads side by side, without it, 1,336 times | 19.94 ms | 29.54 ms |
+| 8 loads side by side, with it | 20.38 ms | 31.02 ms |
+| Asking after an error how the transaction ended, 260 times | 0.10 ms | 0.58 ms |
+| The look for one table, 1,460 times | 0.12 ms | 0.44 ms |
+| The look for SQL that names 20 tables | 1.70 ms | 3.60 ms |
 
-The rows of a load are few here on purpose. The table and the look cost the same for a large one. In the workflow, on a
-machine that is shared, a load took (pending) ms longer with the table.
+So the table adds about 0.3 to 0.4 ms to a load, and the look about 0.1 ms for each table, with the time to read the SQL.
+The rows of a load are few here on purpose, because the table and the look are the same for a large load. In the workflow, on a shared
+machine, the table added 0.3 and 0.5 ms to single loads of 87 and 16 ms, and the look took about 0.5 ms for one table.
 
 ## Machine and versions
 
@@ -229,7 +242,7 @@ machine that is shared, a load took (pending) ms longer with the table.
 
 ## Run it again
 
-`node prototypes/varia-system/run.mjs commit` on Linux with Docker. It takes (pending) minutes in the workflow. Nothing has
+`node prototypes/varia-system/run.mjs commit` on Linux with Docker. It takes 35 to 40 minutes in the workflow. Nothing has
 to be prepared. Both versions run side by side, and the names of the cases begin with the container's. `COMMIT_LANES` sets
 how many loads run at once for each.
 
@@ -239,9 +252,9 @@ scripts/machine-lock.mjs exclusive dotnet <path of Commit.dll> cost-here`. It ma
 For another database, write a class for `ITarget` and `ILoad` in `Target.cs` and name its kind in `ITarget.Of`. The
 coordinator, the relays, the faults, the combinations, the checker and most sentences then work as they are. `WhyMarked`
 may say that all SQL is marked if nothing can read it. `Proof.OneAsync` still names SQL Server and its port,
-`Sentences.AllAsync` starts `SqlServerSentences`, and `OwnSql.cs`, `Safeguards.cs` and
-`Cost.cs` are about SQL Server only. If the database can say how an old transaction ended, *rolled back* must not settle an
-attempt that got permission first: its SQL may have gone on.
+`Sentences.AllAsync` starts `SqlServerSentences`, and `OwnSql.cs`, `Safeguards.cs` and `Cost.cs` are about SQL Server only.
+If the database can say how an old transaction ended, *rolled back* must not settle an attempt that got permission first:
+its SQL may have gone on.
 
 ## Things the build has to know
 
@@ -261,8 +274,8 @@ attempt that got permission first: its SQL may have gone on.
   open, and every later command gets error 3971. After a `Rollback()`, which gets that error too, the connection can be
   used again. If the trigger also began a new transaction, it cannot, with error 3989.
 - **`SqlTransaction.Rollback()` can throw a `NullReferenceException`** when the line to the database was cut. It has to be
-  caught like a lost line. In the two runs before this one, 2 and 3 workers broke there, and no case showed it, because
-  the process beside them reported their death. Now every part of the proof counts the workers that broke.
+  caught like a lost line. In two earlier runs, 2 and 3 workers broke there, and no case showed it, because the process
+  beside them reported their death. Now every part of the proof counts the workers that broke.
 - **The parser can take its process down.** SQL with 200 brackets or blocks inside each other was read, and with 2,000 the
   process ended with a stack overflow, which no code can catch. The build needs a limit before it parses.
 - **The look is for every table that a step writes to,** also a second destination such as the table of the marker.
@@ -278,15 +291,17 @@ attempt that got permission first: its SQL may have gone on.
 
 Every login can see when `tempdb` was made, which happens at each start. It looks like a way to read the start without a
 right. It is wrong for a moment: a server that has just started accepts logins while it still shows the `tempdb` of the
-start before. In 3 of the 4 restarts of this run some logins of the first 5 seconds still read the old one: 34 of 260, 2
-of 56 and 2 of 56 reads. In earlier runs it was 1, 2 and 4 of 4. A server that is taken for the same one because of this
-makes a transaction that nobody can know about count as over. `sqlserver_start_time` in `sys.dm_os_sys_info` was right at
-the first login in all 4. It needs the same right as the look itself, so a login without it loses nothing.
+start before. In 3 of the 4 restarts of [an earlier
+run](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52058631901) some logins of the first 5 seconds still read
+the old one: 34 of 260, 2 of 56 and 2 of 56 reads. In other runs it was 1, 2 and 4 of 4, and in this
+one none. A server that is taken for the same one because of this makes a transaction that nobody can know about count as
+over. `sqlserver_start_time` in `sys.dm_os_sys_info` was right at the first login in all 4. It needs the same right as the
+look itself, so a login without it loses nothing.
 
 ## Not tried
 
 - PostgreSQL (S0-16), and a failover or a copy that is behind (S0-17)
-- SQL Server before 2022, Azure SQL Database, and SQL Server on Windows
+- SQL Server before 2022, Azure SQL Database, and SQL Server on Windows, where only the cost was measured
 - The death of the database server as one of the faults in the combinations. It was killed at two points only: before the
   commit arrived, and after it with the reply on its way
 - Two faults in one load, a fault in a second attempt, and every order of messages. S1-56 does that for the real code
