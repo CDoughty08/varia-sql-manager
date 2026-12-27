@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { hashOf, within } from './debugger.mjs'
 import { checked, fetchDebugger } from './fetch.mjs'
-import { change, holds, lineOf, madeUp, priceOf, runAsync, runGroups, same, standsAt, text } from './group.mjs'
+import { change, finish, holds, lineOf, madeUp, priceOf, runAsync, runGroups, same, standsAt, text } from './group.mjs'
 import { buildHost } from './target.mjs'
 
 // --- The groups ---
@@ -191,4 +191,4 @@ console.log(execFileSync(program, ['--version'], { encoding: 'utf8' }).trim())
 const scope = '/proc/sys/kernel/yama/ptrace_scope'
 if (existsSync(scope)) console.log(`ptrace_scope is ${readFileSync(scope, 'utf8').trim()}`)
 buildHost()
-await runGroups(program, groups, [refused])
+finish([refused, ...await runGroups(program, groups)])

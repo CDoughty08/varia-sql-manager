@@ -7,6 +7,9 @@ export const hashOf = bytes => createHash('sha256').update(bytes).digest('hex')
 
 const patience = 60_000
 
+/** How long things took, in milliseconds. */
+export const times = { attach: [], step: [] }
+
 /** Resolves with the promise, or fails with what was waited for. A debugger that never stops ends here. */
 export async function within(promise, what, limit = patience) {
   let timer
@@ -22,9 +25,11 @@ export class Debugger {
   #waiting = []
   #buffer = Buffer.alloc(0)
   #ended
+  #attachedAt = 0
 
-  constructor(program, options = []) {
-    this.#child = spawn(program, options, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, DNCDBG_STARTUP_TIMEOUT: '50000' } })
+  constructor(program) {
+    // Its own limit for an attach is 5 seconds, which is short for a busy machine.
+    this.#child = spawn(program, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, DNCDBG_STARTUP_TIMEOUT: '50000' } })
     this.errors = ''
     this.#child.stderr.on('data', data => { this.errors += data })
     this.#child.stdin.on('error', () => {})
@@ -49,7 +54,6 @@ export class Debugger {
       if (this.#buffer.length < head + 4 + length) return
       const message = JSON.parse(this.#buffer.toString('utf8', head + 4, head + 4 + length))
       this.#buffer = this.#buffer.subarray(head + 4 + length)
-      if (process.env.VARIA_DAP_LOG) console.log(JSON.stringify(message))
       if (message.type === 'response') {
         const { done, fail } = this.#open.get(message.request_seq) ?? {}
         this.#open.delete(message.request_seq)
@@ -96,7 +100,8 @@ export class Debugger {
     for (const [file, lines] of breakpoints) answers.push(await this.breakpoints(file, lines))
     await this.ask('configurationDone')
     await attached
-    this.attachMs = Math.round(performance.now() - begin)
+    this.#attachedAt = performance.now()
+    times.attach.push(this.#attachedAt - begin)
     return answers
   }
 
@@ -120,9 +125,14 @@ export class Debugger {
     return values
   }
 
+  /** Leaves the process, which goes on. */
   async detach() {
+    // On a Mac, a debugger that leaves less than about 300 ms after it came keeps the names of its semaphores behind. No
+    // other debugger can attach to that process then. ANSWER.md has the numbers. Nothing tells when it is safe.
+    if (process.platform === 'darwin') await new Promise(done => setTimeout(done, Math.max(0, this.#attachedAt + 2000 - performance.now())))
     await this.ask('disconnect', { terminateDebuggee: false })
-    await within(this.exited, 'the end of the debugger').catch(() => this.kill())
+    // The answer says that the process is free. DNCDbg sometimes stays on after it.
+    await within(this.exited, 'the end of the debugger', 5000).catch(() => { console.log('The debugger did not end by itself after it had left the process.'); this.kill() })
   }
 
   kill() { this.#child.kill('SIGKILL') }

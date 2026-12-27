@@ -3,7 +3,7 @@ import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFil
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Debugger, hashOf, within } from './debugger.mjs'
+import { Debugger, hashOf, times, within } from './debugger.mjs'
 import { Target } from './target.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -67,7 +67,13 @@ export async function group(program, work, host) {
       same(false, state.over, 'the run is over')
       return {
         stop,
-        async move(command) { await one.ask(command, { threadId: stop.threadId }); return one.stopped() },
+        async move(command) {
+          const begin = performance.now()
+          await one.ask(command, { threadId: stop.threadId })
+          const next = await one.stopped()
+          times.step.push(performance.now() - begin)
+          return next
+        },
         async go() { await one.ask('continue', { threadId: stop.threadId }); return one.stopped() },
         async finish() {
           await one.ask('continue', { threadId: stop.threadId })
@@ -93,9 +99,12 @@ export function change(file) {
   return before
 }
 
-/** Runs the groups side by side and writes their cases. Each group gets `add`, which runs one case, and may give it a host. */
-export async function runGroups(program, groups, first = []) {
-  const cases = [...first], work = mkdtempSync(join(realpathSync.native(tmpdir()), 'varia-debug-lines-'))
+/**
+ * Runs the groups side by side and returns their cases. A group has `steps`, which get `add` to run one case, and may have a
+ * `host`: another program and its arguments.
+ */
+export async function runGroups(program, groups) {
+  const cases = [], work = mkdtempSync(join(realpathSync.native(tmpdir()), 'varia-debug-lines-'))
   const add = async (name, check) => {
     try { cases.push({ name, passed: true, detail: await check() || undefined }) } catch (error) { cases.push({ name, passed: false, detail: error.message }) }
   }
@@ -108,6 +117,14 @@ export async function runGroups(program, groups, first = []) {
       } catch (error) { cases.push({ name: `the group ${name} gets to its end`, passed: false, detail: error.message }) } finally { await g?.end() }
     }))
   } finally { rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) }
-  if (!process.env.VARIA_PROOF_CASES) for (const { name, passed, detail } of cases) console.log(`${passed ? 'passed' : 'FAILED'}: ${name}${detail ? ` (${detail})` : ''}`)
-  else writeFileSync(process.env.VARIA_PROOF_CASES, JSON.stringify(cases))
+  return cases
+}
+
+export function finish(cases) {
+  for (const [what, all] of Object.entries(times)) if (all.length) {
+    const sorted = all.toSorted((a, b) => a - b).map(Math.round)
+    console.log(`Time for one ${what}, ${sorted.length} times: middle ${sorted[sorted.length >> 1]} ms, worst ${sorted.at(-1)} ms`)
+  }
+  if (process.env.VARIA_PROOF_CASES) writeFileSync(process.env.VARIA_PROOF_CASES, JSON.stringify(cases))
+  else for (const { name, passed, detail } of cases) console.log(`${passed ? 'passed' : 'FAILED'}: ${name}${detail ? ` (${detail})` : ''}`)
 }
