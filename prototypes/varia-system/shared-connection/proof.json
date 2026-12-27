@@ -1,0 +1,28 @@
+{
+  "uses": ["extensions"],
+  "minutes": 20,
+  "containers": [
+    {
+      "name": "sql",
+      "image": "mcr.microsoft.com/mssql/server:2022-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "2048" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa",
+      "testSql": true
+    }
+  ],
+  "phases": [
+    {
+      "systems": ["windows", "linux"],
+      "commands": [
+        { "name": "load", "run": ["dotnet", "run", "--project", "test", "--", "load"], "writesCases": true },
+        { "name": "transaction on Linux", "run": ["dotnet", "run", "--project", "test", "--", "transaction"], "systems": ["linux"], "containers": ["sql"], "writesCases": true },
+        { "name": "transaction on Windows", "run": ["dotnet", "run", "--project", "test", "--", "transaction"], "systems": ["windows"], "writesCases": true }
+      ]
+    }
+  ],
+  "byHand": [
+    { "command": "transaction on Windows", "needs": "a server", "heading": "By hand: the transaction on Windows" }
+  ]
+}
