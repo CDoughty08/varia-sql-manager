@@ -64,7 +64,7 @@ No time here decides anything. The kill test on the Windows PC, where each kill 
 | The same nested graph, killed twice | 1 and 1 | 276, 275 of them twice | 0 |
 | Counter in memory, Keep going | 1 | 127 | **45** |
 
-Extra tries of interrupted steps were between 29 and 525 for each graph.
+In this run, 29 to 525 extra tries of interrupted steps were counted for each graph.
 
 Time for one item whose step does nothing, one at a time, five runs, the middle and the worst. An item needs three saves,
 and each waits until the disk has it. Other programs were running.
