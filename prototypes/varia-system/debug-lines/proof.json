@@ -6,6 +6,7 @@
       "systems": ["windows", "linux", "mac"],
       "commands": [
         { "name": "debug sessions", "run": ["node", "session.mjs"], "writesCases": true },
+        { "name": "trial", "run": ["node", "mac-trial.mjs"] },
         { "name": "signatures on a Mac", "run": ["node", "mac.mjs"], "writesCases": true, "systems": ["mac"] }
       ]
     }

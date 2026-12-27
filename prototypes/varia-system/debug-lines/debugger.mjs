@@ -24,7 +24,7 @@ export class Debugger {
   #ended
 
   constructor(program, options = []) {
-    this.#child = spawn(program, options, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    this.#child = spawn(program, options, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, DNCDBG_STARTUP_TIMEOUT: '50000' } })
     this.errors = ''
     this.#child.stderr.on('data', data => { this.errors += data })
     this.#child.stdin.on('error', () => {})
@@ -89,13 +89,14 @@ export class Debugger {
 
   async attach(processId, breakpoints, options = {}) {
     this.can = await this.ask('initialize', { clientID: 'varia-proof', adapterID: 'coreclr', pathFormat: 'path', linesStartAt1: true, columnsStartAt1: true, supportsVariableType: true })
-    const attached = this.ask('attach', { processId, ...options })
+    const begin = performance.now(), attached = this.ask('attach', { processId, ...options })
     // Its failure is better to read than an event that never comes.
     await Promise.race([this.event('initialized'), attached.then(() => new Promise(() => {}))])
     const answers = []
     for (const [file, lines] of breakpoints) answers.push(await this.breakpoints(file, lines))
     await this.ask('configurationDone')
     await attached
+    this.attachMs = Math.round(performance.now() - begin)
     return answers
   }
 
