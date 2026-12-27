@@ -34,14 +34,21 @@ public sealed class Query : IGraphStep
         ("waits", "WAITFOR DELAY '10:00:00'")
     ];
 
+    /// <summary>What the last query was doing, for one that does not end.</summary>
+    public static volatile string At = "";
+
     public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
     {
+        At = "open";
         await using var connection = new SqlConnection(context.Setting<string>("connection"));
         await connection.OpenAsync(stop);
         await using var command = new SqlCommand(Kinds.Single(kind => kind.Name == context.Setting<string>("query")).Text, connection) { CommandTimeout = 0 };
         context.Point("began");
+        At = "execute";
         await using SqlDataReader reader = await command.ExecuteReaderAsync(stop);
-        while (await reader.ReadAsync(stop)) { }
+        At = "read";
+        try { while (await reader.ReadAsync(stop)) { } }
+        finally { At = "close"; }
         return null;
     }
 

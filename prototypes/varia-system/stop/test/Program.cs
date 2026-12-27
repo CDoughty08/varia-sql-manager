@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.Data.SqlClient;
 using Varia.Proof.Contract;
 using Varia.Proof.Core;
 using Varia.Proof.Extensions;
@@ -280,19 +281,22 @@ async Task<Ended> EndsAsync(Tools tools, string what, string? setting, Func<Task
     long stopped = 0, stepEnded = 0;
     StopRun? running = null;
     var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    string last = "";
     Task<Ran> run = RunAsync(tools, log => new("ends", new Lane(Graphs.Sequence("outer", new Lane(what switch
     {
         "loop" => Graphs.Work(log, "it", "loops"),
         "file" => Graphs.Step("Read file", log, "it", null, ("file", _ => setting)),
         _ => Graphs.Step("Query", log, "it", null, ("connection", _ => setting), ("query", _ => what))
     }), new Lane(Graphs.PutBack(log, "outer cleanup"))))), enough, (_, line) => { if (line.EndsWith("began") && !line.StartsWith("outer")) began.TrySetResult(); }, first: run => running = run,
-        point: name => { if (name.StartsWith("end ") && name.EndsWith("/it: nothing written")) stepEnded = Stopwatch.GetTimestamp(); });
+        point: name => { last = name; if (name.StartsWith("end ") && name.EndsWith("/it: nothing written")) stepEnded = Stopwatch.GetTimestamp(); });
     if (await Task.WhenAny(began.Task, run) == run) throw new CaseFailed($"it ended before the Stop: {(await run).Report.Report.Error}");
     if (before is not null) await before();
     await Task.Delay(100 + wait);
     stopped = Stopwatch.GetTimestamp();
     running!.Stop(Stopped);
-    Ran ran = await run.WaitAsync(late);
+    Ran ran;
+    try { ran = await run; }
+    catch (TimeoutException) { throw new CaseFailed($"it did not end within {late.TotalSeconds:0} seconds. The last point of the core: \"{last}\"; the token of the work is {(running.Work.Token.IsCancellationRequested ? "" : "not ")}stopped{(what is "loop" or "file" ? "" : $"; the query was at \"{Query.At}\", and {await Query.RunningAsync(Query.Connection("varia-proof-look"), new SqlConnectionStringBuilder(setting).ApplicationName)} run on the server")}"); }
     TimeSpan whole = Stopwatch.GetElapsedTime(stopped);
     Expect(ran.Lines is [.., "outer cleanup began", "outer cleanup ended"], $"the cleanup did not run: {string.Join(", ", ran.Lines)}");
     Same(Stopped, ran.Report.Stopped);
@@ -378,10 +382,15 @@ void AddTimes(Tools tools)
         {
             string? setting = what switch { "loop" => null, "file" => BigFile(1024), _ => Query.Connection("varia-proof") };
             List<Ended> times = [];
-            for (int round = 0; round < Rounds; round++) times.Add(await EndsAsync(tools, what, setting, wait: random.Next(200)));
+            List<string> never = [];
+            for (int round = 0; round < Rounds; round++)
+            {
+                try { times.Add(await EndsAsync(tools, what, setting, wait: random.Next(200))); }
+                catch (CaseFailed error) { never.Add($"{Environment.NewLine}round {round + 1}: {error.Message}"); }
+            }
             double[] step = [.. times.Select(time => time.Step.TotalMilliseconds).Order()], whole = [.. times.Select(time => time.Whole.TotalMilliseconds).Order()];
-            string detail = $"{Rounds} times: the step ended after {step[Rounds / 2]:0.0} ms in the middle and {step[^1]:0.0} ms at the longest, the execution with its cleanup of 20 ms after {whole[Rounds / 2]:0.0} and {whole[^1]:0.0} ms";
-            Expect(step[^1] < 1000, detail);
+            string detail = $"{times.Count} times: the step ended after {step[step.Length / 2]:0.0} ms in the middle and {step[^1]:0.0} ms at the longest, the execution with its cleanup of 20 ms after {whole[whole.Length / 2]:0.0} and {whole[^1]:0.0} ms{string.Concat(never)}";
+            Expect(never.Count == 0 && step[^1] < 1000, detail);
             return detail;
         });
 }
