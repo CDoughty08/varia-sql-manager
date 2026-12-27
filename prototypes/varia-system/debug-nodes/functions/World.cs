@@ -66,7 +66,7 @@ public sealed class World(TimeSpan wait)
     public string[] Log { get { lock (log) return [.. log]; } }
     public string[] OutOfRotation { get { lock (log) return [.. outOfRotation.Order()]; } }
 
-    /// <summary>What a person wants to know first: the server was taken out, then the answer took a while.</summary>
+    /// <summary>The server is out at once, and the answer takes a while. So a Stop during the wait leaves something to clean up.</summary>
     public Task RemoveAsync(Server server, CancellationToken stop)
     {
         Write($"{server.Id} out", () => { outOfRotation.Add(server.Id); MostAtOnce = Math.Max(MostAtOnce, outOfRotation.Count); });

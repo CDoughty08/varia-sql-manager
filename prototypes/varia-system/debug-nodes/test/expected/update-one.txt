@@ -105,4 +105,7 @@ paused before update-servers / put-back [web-02] (next)
   server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
 > next
   . web-02 back
+paused before update-servers / return (next)
+  updated (read only): long = 2
+> next
 done: updated 2

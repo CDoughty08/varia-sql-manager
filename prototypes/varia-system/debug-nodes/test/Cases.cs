@@ -29,7 +29,7 @@ public static class Cases
             // Five at once.
             ("five at once, one paused: the others run to their end", OthersRunAsync),
             ("five at once, a pause that all reach: five pause, one steps, four stay", AllReachAsync),
-            ("five at once, a step past the end of an item does not pause in another item", PastTheEndAsync),
+            ("five at once, a step past the end of an item pauses after the loop, not in another item", PastTheEndAsync),
             ("five at once, holding the others: they stop at their next node and go on together", HoldAsync),
             ("holding the others: a step past the end of an item finds the loop waiting for the held ones", HoldPastTheEndAsync),
             ("a pause longer than a time limit of the Function does not use it up", () => ClockAsync(standsStill: true)),
@@ -61,7 +61,7 @@ public static class Cases
     private static async Task<string?> EveryNodeAsync()
     {
         // How often stop points are passed. The measurement divides by the same counts.
-        (string Function, int Pauses)[] examples = [("price-line", 10 + 5), ("count-parts", 3 * 3 + 7 * 2), ("update-servers", 1 + 8 * (4 + 1 + 7) + 4 * 8)];
+        (string Function, int Pauses)[] examples = [("price-line", 10 + 5), ("count-parts", 3 * 3 + 7 * 2), ("add-up", 3 + 1000), ("update-servers", 2 + 8 * (4 + 1 + 7) + 4 * 8)];
         foreach ((string function, int pauses) in examples)
         {
             Outcome alone = await AloneAsync(stops: false, function);
@@ -189,10 +189,11 @@ public static class Cases
         string file = NewFile();
         await using Session session = await StartAsync(file, "update-servers", "put-back", "server.Id == \"web-01\"");
         FromRun paused = (await session.PausedAsync())!;
-        bool again = false;
-        session.Heard += message => again |= message.Kind == "paused";
         session.Go("next", paused.Flow);
-        if (await session.PausedAsync() is { } other || again) return $"paused again: {Where(session)}";
+        FromRun? after = await session.PausedAsync();
+        if (after is null || after.Why != "next" || after.Calls![0].Node != "return" || after.Calls[0].Item is not null) return $"then came {after?.Calls![0].Item} {after?.Calls![0].Node} {after?.Why}";
+        if (session.Log.Count(line => line.EndsWith("back")) != 8) return "it paused before all servers were done";
+        session.Go();
         return await AsWithoutAsync(file);
     }
 
@@ -227,6 +228,9 @@ public static class Cases
         // The next server takes the free place and is held at its first node.
         await session.UntilAsync(one => ended && one.Paused.Length == 5, "web-01 ended and another one held");
         if (session.Paused.Any(one => one.Why != "held")) return Where(session);
+        session.Go();
+        // Now the step can end, after the loop.
+        if (await session.PausedAsync() is not { Why: "next" } after || after.Calls![0].Node != "return") return "the step did not end after the loop";
         session.Go();
         return await AsWithoutAsync(file);
     }

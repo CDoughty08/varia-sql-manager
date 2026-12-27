@@ -4,7 +4,7 @@ namespace Varia.Proof.DebugNodes;
 public static class UpdateServers
 {
 #if STOPS
-    private const int EachServer = 0, UpdateOne = 1, Remove = 2, EachPackage = 3, IfOutdated = 4, Install = 5, AddUpdated = 6, PutBack = 7;
+    private const int EachServer = 0, UpdateOne = 1, Remove = 2, EachPackage = 3, IfOutdated = 4, Install = 5, AddUpdated = 6, PutBack = 7, ReturnNode = 8;
     public static readonly FunctionMap Map = new("update-servers",
         new("each-server", "For each server, at once", Var.Of<int>("atOnce")),
         new("update-one", "Sequence Update one server", Var.Of<Server>("server")),
@@ -13,7 +13,8 @@ public static class UpdateServers
         new("if-outdated", "If package.IsOutdated", Var.Of<Server>("server"), Var.Of<Package>("package"), Var.Of<int>("packageTurn")),
         new("install", "Call install-package", Var.Of<Server>("server"), Var.Of<Package>("package"), Var.Of<int>("packageTurn")) { IsCall = true },
         new("add-updated", "Add 1 to updated", Var.Of<Server>("server"), Var.Of<Package>("package"), Var.Of<int>("packageTurn")),
-        new("put-back", "Finally: LoadBalancer.Add", Var.Of<Server>("server")));
+        new("put-back", "Finally: LoadBalancer.Add", Var.Of<Server>("server")),
+        new("return", "Return updated", Var.Of<long>("updated")));
 #endif
 
     public static async Task<long> CallAsync(IReadOnlyList<Server> servers, int atOnce, TimeSpan timeLimit, World world, Run run)
@@ -77,6 +78,9 @@ public static class UpdateServers
                 await world.AddAsync(server, cleanup.Token);
             }
         }, run.Stop); // server
+#if STOPS
+        if (at.Stops(ReturnNode)) { at.Show("updated", updated.Total); await at.PauseAsync(run.Stop); }
+#endif
         return updated.Total;
     }
 }
