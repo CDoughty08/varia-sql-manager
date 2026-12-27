@@ -116,12 +116,11 @@ times. One load at the start of each session never counts, because the files of 
 - Before the first session, a try with a tenth of the rows looked for mistakes in the program, while other programs used at
   least 30% of the processor. Its 81 loads are not in RUNS.md. They had no differences. That try still had a limit of 2
   processors, and none of its runs met it. The limit became 25% afterwards, before any load of full size.
-
 - **Tries with a tenth of the rows, after the timed loads.** Five of them had one round each, all in the same order. In all
   five the extension took longer for Narrow with a clustered key, by 12% to 22%, where it always came before built in. The
   other loads differed by -9% to +15%. Another try mixed the order over 12 rounds with the two Narrow loads. There it was
-  +2.4% with the key and +0.6% without, so the order was the likely cause. These tries did not take the lock, are not in
-  RUNS.md and had no differences.
+  +2.4% with the key and +0.6% without, so the order was the likely cause. These tries did not take the lock and are
+  not in RUNS.md. In the loads that compare the two ways there was no difference to the source.
 
 ## By hand: the timed loads
 
