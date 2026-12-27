@@ -88,8 +88,11 @@ no longer in the folder, in [this run](https://github.com/CDoughty08/varia-sql-m
 ## Machine and versions
 
 - Windows PC: Intel Core Ultra 9 285K, 64 GB memory, NVMe SSD, Windows 11 Pro build 26300, .NET 11.0.0
-- GitHub's `windows-latest` (Windows Server 2025, build 26100, x64), `ubuntu-24.04` (Ubuntu 24.04.5, x64) and
-  `macos-latest` (macOS 26.7.3, Arm64), each with the .NET SDK 11.0.101. Their processors, memory and disks were not looked up
+- GitHub's machines, each with the .NET SDK 11.0.101. The hardware is what a later run printed. The disks were not looked
+  up:
+  - `windows-latest`: Windows Server 2025, build 26100, x64, AMD EPYC 9V74 80-Core Processor, 4 processors, 16 GB memory
+  - `ubuntu-24.04`: Ubuntu 24.04.5, x64, AMD EPYC 9V74 80-Core Processor, 4 processors, 16 GB memory
+  - `macos-latest`: macOS 26.7.3, Arm64, Apple M1 (Virtual), 3 processors, 7 GB memory
 - DNCDbg 1.4.1, MIT, the files and hashes in [dncdbg.json](dncdbg.json). Node.js 24
 
 On Linux, `ptrace_scope` was 1, the default of Ubuntu, and nothing had to be changed.
