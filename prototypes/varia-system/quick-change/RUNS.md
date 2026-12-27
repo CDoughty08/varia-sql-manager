@@ -8,6 +8,7 @@ Milliseconds for each change, from the changed text, as [ANSWER.md](ANSWER.md) e
 | PC, run 2 | 2026-12-27 06:56 | 13 % and 10 % |
 | PC, run 3 | 2026-12-27 06:59 | 11 % and 13 % |
 | PC, run 4 | 2026-12-27 08:31 | 11 % and 12 % |
+| PC, run 5 | 2026-12-27 09:08 | 11 % and 18 % |
 | GitHub, Windows | 2026-12-27 07:05 | 3 % and 8 % |
 | GitHub, Linux | 2026-12-27 07:04 | 0 % and 0 % |
 
@@ -114,6 +115,31 @@ PC, run 4:
 | changed.high | 48 | 574 | 50 | 35 | 86 | 793 | 802 |
 | rejects.path | 47 | 563 | 49 | 32 | 82 | 772 | 779 |
 | save.high | 48 | 563 | 48 | 33 | 90 | 782 | 784 |
+
+PC, run 5:
+
+| Changed | Compiler starts | Compiles | Execution starts | Loads | Runs | First row | Graph ended |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| derive.LineTotal | 47 | 617 | 50 | 44 | 92 | 849 | 882 |
+| derive.Vat | 53 | 612 | 49 | 34 | 92 | 841 | 874 |
+| derive.Country | 50 | 623 | 49 | 36 | 91 | 850 | 886 |
+| derive.OrderDay | 51 | 621 | 49 | 43 | 91 | 854 | 890 |
+| derive.Size | 50 | 630 | 50 | 35 | 90 | 855 | 889 |
+| split.rejected | 49 | 610 | 50 | 33 | 90 | 831 | 868 |
+| split.good | 48 | 610 | 50 | 35 | 93 | 836 | 869 |
+| changed.high | 51 | 575 | 53 | 36 | 91 | 807 | 832 |
+| rejects.path | 49 | 588 | 58 | 40 | 94 | 828 | 851 |
+| save.high | 49 | 566 | 50 | 38 | 115 | 817 | 819 |
+| derive.LineTotal | 48 | 633 | 48 | 42 | 96 | 867 | 908 |
+| derive.Vat | 48 | 629 | 47 | 33 | 87 | 845 | 870 |
+| derive.Country | 47 | 656 | 52 | 34 | 94 | 882 | 913 |
+| derive.OrderDay | 49 | 622 | 50 | 34 | 91 | 845 | 875 |
+| derive.Size | 48 | 635 | 51 | 34 | 89 | 857 | 886 |
+| split.rejected | 49 | 611 | 57 | 42 | 91 | 851 | 880 |
+| split.good | 48 | 611 | 51 | 43 | 92 | 845 | 871 |
+| changed.high | 50 | 564 | 50 | 44 | 85 | 792 | 801 |
+| rejects.path | 50 | 587 | 52 | 34 | 82 | 804 | 811 |
+| save.high | 47 | 580 | 53 | 34 | 87 | 802 | 804 |
 
 GitHub, Windows:
 
@@ -267,6 +293,31 @@ PC, run 4:
 | rejects.path | 103 | 49 | 35 | 83 | 271 | 278 |
 | save.high | 104 | 54 | 34 | 87 | 279 | 281 |
 
+PC, run 5:
+
+| Changed | Compiles | Execution starts | Loads | Runs | First row | Graph ended |
+| --- | --- | --- | --- | --- | --- | --- |
+| derive.LineTotal | 111 | 52 | 35 | 113 | 311 | 345 |
+| derive.Vat | 434 | 53 | 34 | 92 | 613 | 646 |
+| derive.Country | 120 | 51 | 33 | 96 | 300 | 336 |
+| derive.OrderDay | 123 | 50 | 35 | 97 | 305 | 340 |
+| derive.Size | 105 | 52 | 35 | 110 | 303 | 342 |
+| split.rejected | 117 | 51 | 34 | 102 | 303 | 342 |
+| split.good | 115 | 50 | 35 | 100 | 300 | 333 |
+| changed.high | 99 | 50 | 33 | 90 | 272 | 297 |
+| rejects.path | 65 | 51 | 33 | 89 | 238 | 263 |
+| save.high | 82 | 51 | 35 | 112 | 280 | 283 |
+| derive.LineTotal | 118 | 51 | 35 | 91 | 295 | 320 |
+| derive.Vat | 93 | 52 | 36 | 92 | 273 | 299 |
+| derive.Country | 142 | 50 | 35 | 94 | 320 | 352 |
+| derive.OrderDay | 119 | 53 | 36 | 97 | 304 | 335 |
+| derive.Size | 126 | 53 | 35 | 94 | 308 | 338 |
+| split.rejected | 122 | 52 | 35 | 93 | 303 | 331 |
+| split.good | 108 | 49 | 33 | 90 | 281 | 306 |
+| changed.high | 81 | 50 | 34 | 83 | 248 | 256 |
+| rejects.path | 98 | 47 | 33 | 80 | 258 | 265 |
+| save.high | 100 | 51 | 34 | 85 | 269 | 272 |
+
 GitHub, Windows:
 
 | Changed | Compiles | Execution starts | Loads | Runs | First row | Graph ended |
@@ -419,6 +470,31 @@ PC, run 4:
 | rejects.path | 996 | 50 | 36 | 83 | 1164 | 1172 |
 | save.high | 1002 | 50 | 34 | 88 | 1173 | 1176 |
 
+PC, run 5:
+
+| Changed | Compile and its start | Execution starts | Loads | Runs | First row | Graph ended |
+| --- | --- | --- | --- | --- | --- | --- |
+| derive.LineTotal | 1179 | 50 | 34 | 93 | 1357 | 1390 |
+| derive.Vat | 1176 | 51 | 44 | 91 | 1362 | 1395 |
+| derive.Country | 1166 | 50 | 32 | 181 | 1429 | 1466 |
+| derive.OrderDay | 1201 | 49 | 33 | 91 | 1375 | 1411 |
+| derive.Size | 1181 | 48 | 33 | 91 | 1354 | 1389 |
+| split.rejected | 1183 | 53 | 33 | 94 | 1363 | 1399 |
+| split.good | 1191 | 50 | 33 | 91 | 1366 | 1399 |
+| changed.high | 1009 | 47 | 33 | 90 | 1178 | 1204 |
+| rejects.path | 1038 | 52 | 34 | 91 | 1214 | 1240 |
+| save.high | 1009 | 51 | 34 | 112 | 1206 | 1209 |
+| derive.LineTotal | 1231 | 56 | 39 | 94 | 1420 | 1446 |
+| derive.Vat | 1246 | 50 | 33 | 89 | 1419 | 1444 |
+| derive.Country | 1202 | 50 | 33 | 91 | 1376 | 1406 |
+| derive.OrderDay | 1214 | 50 | 33 | 90 | 1388 | 1417 |
+| derive.Size | 1217 | 49 | 34 | 92 | 1391 | 1420 |
+| split.rejected | 1226 | 53 | 39 | 98 | 1416 | 1446 |
+| split.good | 1230 | 48 | 32 | 92 | 1402 | 1427 |
+| changed.high | 1037 | 51 | 34 | 81 | 1202 | 1210 |
+| rejects.path | 984 | 50 | 32 | 81 | 1147 | 1156 |
+| save.high | 1014 | 52 | 33 | 100 | 1200 | 1203 |
+
 GitHub, Windows:
 
 | Changed | Compile and its start | Execution starts | Loads | Runs | First row | Graph ended |
@@ -477,6 +553,7 @@ GitHub, Linux:
 | PC, run 2 | 604, 598, 593, 565, 573, 593, 591, 551, 548, 529 |
 | PC, run 3 | 603, 597, 600, 583, 569, 594, 602, 559, 545, 537 |
 | PC, run 4 | 622, 616, 608, 577, 594, 603, 615, 552, 552, 536 |
+| PC, run 5 | 614, 612, 602, 579, 574, 598, 603, 546, 549, 527 |
 | GitHub, Windows | 958, 1284, 1040, 913, 967, 950, 948, 859, 861, 833 |
 | GitHub, Linux | 609, 606, 599, 584, 575, 599, 609, 548, 543, 522 |
 

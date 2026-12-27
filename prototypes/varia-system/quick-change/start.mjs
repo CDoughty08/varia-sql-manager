@@ -52,10 +52,14 @@ function alone(...args) {
 const [mode, ...rest] = process.argv.slice(2)
 if (mode === 'build') build()
 else if (mode === 'cases') dotnet([test, 'cases'])
-else if (mode === 'series') alone('series')
-else if (mode === 'pause') {
+else if (mode === 'series') {
+  // Quick if nothing changed, and --by-hand leaves out the command that builds. Not under the lock.
+  build()
+  alone('series')
+} else if (mode === 'pause') {
   const [count, minutes] = [Number(rest[0] ?? 5), Number(rest[1] ?? 10)]
   const session = join(results, 'pause-session')
+  build()
   dotnet([test, 'prepare', session])
   for (let at = 0; at < count; at++) {
     const begin = Date.now()

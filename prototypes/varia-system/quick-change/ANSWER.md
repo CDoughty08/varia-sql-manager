@@ -10,7 +10,7 @@ written, compiled and deployed](../../../docs/platform-extensions.md#written-com
 ## Answer
 
 **Keep.** On the owner's PC, all 20 changes in a row took less than one second, from the changed text to the first row that
-shows it. The slowest of 80 changes in 4 runs took 877 ms. The run right after a restart of the PC is
+shows it. The slowest of 100 changes in 5 runs took 882 ms. The run right after a restart of the PC is
 [still open](#by-hand-after-a-restart-not-done), and only the owner can do it.
 
 - **The graph is load-orders without its mail:** three single steps, and two Data Flows with six row steps. It has ten
@@ -50,6 +50,7 @@ run is in [RUNS.md](RUNS.md), and none was left out.
 | PC, run 2 | 48, 60 | 603, 633 | 49, 66 | 41, 45 | 91, 122 | 836, 866 |
 | PC, run 3 | 47, 55 | 605, 618 | 50, 58 | 41, 44 | 90, 110 | 828, 847 |
 | PC, run 4 | 48, 60 | 612, 640 | 50, 61 | 35, 45 | 92, 110 | 839, 877 |
+| PC, run 5 | 49, 53 | 612, 656 | 50, 58 | 36, 44 | 91, 115 | 845, 882 |
 | GitHub, Windows | 57, 62 | 993, 1048 | 58, 63 | 47, 54 | 175, 228 | 1327, 1406 |
 | GitHub, Linux | 14, 17 | 663, 684 | 15, 19 | 32, 39 | 80, 104 | 803, 830 |
 
@@ -69,6 +70,7 @@ The time to the first row in other ways, and the time until a mistake comes back
 | PC, run 2 | 269, 301 | 1341, 1458 | 582, 604 |
 | PC, run 3 | 274, 316 | 1354, 1659 | 588, 603 |
 | PC, run 4 | 277, 309 | 1357, 1404 | 599, 622 |
+| PC, run 5 | 300, 613 | 1364, 1429 | 588, 614 |
 | GitHub, Windows | 426, 467 | 2330, 2474 | 949, 1284 |
 | GitHub, Linux | 213, 282 | 1411, 1473 | 592, 609 |
 
@@ -114,9 +116,9 @@ process. The pages do not say yet that Varia ships its compiler as machine code.
 
 ## By hand: 20 changes in a row
 
-All 80 changes in 4 runs took less than 2 seconds, and the slowest took 877 ms. Before the first change of a run, the graph
+All 100 changes in 5 runs took less than 2 seconds, and the slowest took 882 ms. Before the first change of a run, the graph
 had been compiled and run once, and the program that stands for Varia was open. Each run had the machine lock. Other
-programs and sessions still used 10 to 13 % of all cores shortly before and after. For run 1 that was not written down.
+programs and sessions still used 10 to 18 % of all cores shortly before and after. For run 1 that was not written down.
 
 ## By hand: after a pause
 
