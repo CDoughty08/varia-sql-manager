@@ -7,8 +7,11 @@ public sealed record GraphClip(string Text, string Indentation, IReadOnlyList<Gr
     public sealed record Outside(string Owner, string Statement, string Value, string? Id, string Name);
 }
 
-/// <summary>Where something is put: inside a container, a lane of it or the graph, and behind a step there. Without a step it comes last, or first if First is set.</summary>
-public sealed record GraphSpot(string Id, string? Lane = null, string? Behind = null, bool First = false);
+/// <summary>
+/// Where something is put: inside a container, a lane of it or the graph, and behind a step there. Without a step it comes last, or
+/// first if First is set. A Switch has several lanes "case", so LaneName is what stands behind the word.
+/// </summary>
+public sealed record GraphSpot(string Id, string? Lane = null, string? Behind = null, bool First = false, string? LaneName = null);
 
 public sealed partial class GraphEditor
 {
@@ -27,7 +30,12 @@ public sealed partial class GraphEditor
     GraphItem Scope(GraphSpot spot)
     {
         var item = graph.Item(spot.Id);
-        if (spot.Lane != null) item = item.Items.FirstOrDefault(lane => lane.IsLane && lane.Word == spot.Lane) ?? throw new GraphEditException($"{item.Label} has no lane \"{spot.Lane}\"");
+        if (spot.Lane != null)
+        {
+            var found = item.Items.Where(lane => lane.IsLane && lane.Word == spot.Lane && (spot.LaneName == null || lane.Node.Arguments.FirstOrDefault()?.Value.Text == spot.LaneName)).ToList();
+            if (found.Count > 1) throw new GraphEditException($"{item.Label} has {found.Count} lanes \"{spot.Lane}\". Say which one");
+            item = found.FirstOrDefault() ?? throw new GraphEditException($"{item.Label} has no lane \"{spot.Lane}{(spot.LaneName == null ? "" : " " + spot.LaneName)}\"");
+        }
         return item.HoldsItems ? item : throw new GraphEditException($"{item.Label} is a step, so nothing can be put into it");
     }
 
@@ -346,6 +354,7 @@ public sealed partial class GraphEditor
     /// <summary>Takes a copy of steps with their notes. The file does not change.</summary>
     public GraphClip Copy(IReadOnlyList<string> ids)
     {
+        CheckIds();
         var items = graph.Items.Where(item => ids.Contains(item.Id) && !item.IsRoot).ToList();
         // What is inside a copied container is in the copy already.
         items = items.Where(item => !items.Any(other => other != item && other.Contains(item))).ToList();

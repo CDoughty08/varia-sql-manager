@@ -458,6 +458,8 @@ public sealed class KdlReader
         var lines = new List<(int Start, string Text)>();
         int lineStart = at;
         var line = new StringBuilder();
+        // Where each escape stands. A line of the value may be joined from several lines of the file.
+        var escapes = new Queue<int>();
         while (!At(close))
         {
             if (AtEnd) throw Wrong("This text is never closed", quote);
@@ -473,6 +475,7 @@ public sealed class KdlReader
             else if (!SkipEscapedSpace())
             {
                 // Kept as written until the space in front is off. The character behind it may be a quote, which closes nothing.
+                escapes.Enqueue(at);
                 line.Append(text[at++]);
                 if (!AtEnd && !KdlText.IsLineEnd(Now)) line.Append(text[at++]);
             }
@@ -490,21 +493,22 @@ public sealed class KdlReader
             if (content.All(KdlText.IsSpace)) continue;
             if (!content.StartsWith(before, StringComparison.Ordinal)) throw Wrong("This line must begin with the same space as the line of the closing quotes", start);
             if (hashes > 0) value.Append(content, before.Length, content.Length - before.Length);
-            else AppendUnescaped(value, content[before.Length..], start);
+            else AppendUnescaped(value, content[before.Length..], escapes);
         }
         at = after;
         return value.ToString();
     }
 
-    void AppendUnescaped(StringBuilder value, string content, int lineStart)
+    void AppendUnescaped(StringBuilder value, string content, Queue<int> places)
     {
         if (!content.Contains('\\')) { value.Append(content); return; }
-        // The escapes are read from a text of their own. The place of a wrong one is then that of its line.
+        // The escapes are read from a text of their own, in the order in which they stand in the file.
         var inner = new KdlReader(content);
         while (!inner.AtEnd)
         {
             if (inner.Now != '\\') { value.Append(content[inner.at++]); continue; }
-            try { inner.AppendEscape(value); } catch (KdlException error) { throw Wrong(error.Problem, lineStart); }
+            var place = places.Dequeue();
+            try { inner.AppendEscape(value); } catch (KdlException error) { throw Wrong(error.Problem, place); }
         }
     }
 }

@@ -37,6 +37,13 @@ Two things came out of it that the design does not say yet:
 | Change a note | Only the lines of the note that differ |
 | Change or rename a parameter or variable | Its line, and for a new name the values and `into` lines that name it |
 
+### Steps without an id
+
+An edit finds a step by its id, and a person can forget the id in the text view. Such a file opens, and the step or container is
+listed as a problem with its line. Until the id is there, every edit and copy in that file is refused, as when an id is there
+twice. Otherwise an unwrap could take the step away, or a move could leave a wrong wire, and nothing would say so. A step or
+container is known by its word, or by the steps in it.
+
 ### Uses in C# that an edit does not change
 
 C# names a step like a value does: `last` beside it, `versions.last` from outside the container. So its name in C# changes
@@ -58,7 +65,7 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 108 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 122 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
@@ -74,13 +81,17 @@ A review then found two faults that these tests had missed, both in texts with e
 be written wrongly, and a move could change the value. Both are corrected. A changed text is now read back before it is
 accepted. The random texts with escapes above were added for this, and they fail with either fault.
 
+A second review found that a step without an id could be lost. It also took two kinds of names out of the reader of the graph,
+`undoes` and names in nested settings, and no test failed. There are cases for all of it now. Eight faults put in by hand in
+these places, one at a time, were all caught.
+
 Times, only to show the size. Other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 
 | | 60 steps, 13 KB | 531 steps, 115 KB |
 | --- | --- | --- |
-| Open | 0.5 ms, 3.6 ms | 7 ms, 52 ms |
-| Change a setting | 0.9 ms, 4.8 ms | 13 ms, 44 ms |
-| Wrap two steps and unwrap them | 2.6 ms, 11 ms | 46 ms, 96 ms |
+| Open | 0.4 ms, 3.3 ms | 5 ms, 31 ms |
+| Change a setting | 0.7 ms, 5.7 ms | 16 ms, 78 ms |
+| Wrap two steps and unwrap them | 3.0 ms, 34 ms | 74 ms, 151 ms |
 
 ## Machine and versions
 
@@ -109,6 +120,9 @@ times, or `read <files>` to read any KDL files.
   neither changed nor listed. In the sample, the switched-off step `archive` still says `after old-files` after a rename of
   `old-files`.
 - **The full list of words.** `after`, `undoes`, `restart-if-changed` and `into` count as naming something. P13 may add others.
+  The words of steps, containers and lanes are those of the design pages too. A lane with an unknown word counts as a container
+  without an id if it holds steps.
+- **A step inside a step.** Rune has no such thing. The inner one is read as a setting of the outer one, and no edit finds it.
 - **A name that the project declares.** If a step gets the name of a project parameter that the graph uses, `from=` then means
   the step. Only a check that knows the project can see that.
 - **A file that changes on disk while it is open,** and bytes that are not UTF-8, which are refused.

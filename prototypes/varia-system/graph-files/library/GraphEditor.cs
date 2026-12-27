@@ -77,7 +77,7 @@ public sealed partial class GraphEditor
         groups = [];
         try
         {
-            if (oldGraph.Problems.FirstOrDefault(problem => problem.Key.StartsWith(GraphFile.SameId, StringComparison.Ordinal)) is { } twice) throw new GraphEditException($"{twice.Text}. Correct this in the text first");
+            CheckIds();
             var id = edit();
             if (graph.Problems.ExceptBy(oldGraph.Problems.Select(old => old.Key), problem => problem.Key).FirstOrDefault() is { } problem) throw new GraphEditException(problem.Text);
             if (text != oldText) { done.Push(new Change(what, groups)); undone.Clear(); }
@@ -90,6 +90,12 @@ public sealed partial class GraphEditor
             if (error is KdlException wrong) throw new GraphEditException($"This would break the file. {wrong.Message}");
             throw;
         }
+    }
+
+    /// <summary>An edit finds steps by their id. One without an id could go or lose a wire, and nothing could say so.</summary>
+    void CheckIds()
+    {
+        if (graph.Problems.FirstOrDefault(problem => problem.Key.StartsWith(GraphFile.SameId, StringComparison.Ordinal) || problem.Key.StartsWith(GraphFile.NoId, StringComparison.Ordinal)) is { } wrong) throw new GraphEditException($"{wrong.Text}. Correct this in the text first");
     }
 
     public string? Undo() => Back(done, undone, group => group.Select((splice, i) => new Splice(splice.Start + group.Take(i).Sum(earlier => earlier.After.Length - earlier.Before.Length), splice.After, splice.Before)).ToArray(), reverse: true);
@@ -150,16 +156,15 @@ public sealed partial class GraphEditor
     /// <summary>The C# that named something by a path which is another one now, or none: after a rename, but also after a move, a wrap or a delete.</summary>
     static List<GraphPlace> InCode(GraphFile old, GraphFile now)
     {
-        static string ScopeKey(GraphItem item) => item.Id ?? (item.Parent == null ? "" : $"{ScopeKey(item.Parent)}/{item.Word}{item.Parent.Items.TakeWhile(lane => lane != item).Count(lane => lane.IsLane && lane.Word == item.Word)}");
         // A declaration has no id. After a rename the old one is simply gone.
-        static string Key(GraphName name) => name.Item != null ? ScopeKey(name.Item) : $"{ScopeKey(name.Scope)}/{name.Name}";
+        static string Key(GraphName name) => name.Item != null ? name.Item.Key : $"{name.Scope.Key}/{name.Name}";
         static List<string>? PathFrom(GraphName name, GraphItem owner, bool header) => Path(name, owner.Parent != null && (header || !owner.HoldsItems) ? owner.Parent : owner, item => item.Parent);
         var known = old.Names.ToLookup(name => GraphFile.CodeName(name.Name));
         var names = now.Names.DistinctBy(Key).ToDictionary(Key);
-        var owners = old.Root.WithAllInside.DistinctBy(ScopeKey).ToDictionary(ScopeKey);
+        var owners = old.Root.WithAllInside.DistinctBy(item => item.Key).ToDictionary(item => item.Key);
         bool Differs(GraphItem owner, KdlNode node, string code)
         {
-            if (!owners.TryGetValue(ScopeKey(owner), out var was)) return false;
+            if (!owners.TryGetValue(owner.Key, out var was)) return false;
             foreach (var name in Words().Matches(code).Select(word => word.Value).Distinct().SelectMany(word => known[word]))
             {
                 if (PathFrom(name, was, node == owner.Node) is not { } before) continue;

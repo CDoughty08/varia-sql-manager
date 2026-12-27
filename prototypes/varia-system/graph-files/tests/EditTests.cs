@@ -138,6 +138,7 @@ static class EditTests
         // The step that is switched off with /- is a comment for KDL, so its wire stays as it is.
         Edit(cases, "rename a step that others and a switched-off step name", p => p.Change(p.At("step old-files"), "old-files", "aged").Change(p.In("step count-files", "after"), "old-files", "aged").Change(p.In("step remove-old", "after"), "old-files", "aged").Change(p.At("files from=old-files"), "old-files", "aged"), e => e.Rename("s5o1e", "aged"));
         Edit(cases, "rename a step that a lane and a setting name", p => p.Change(p.At("step mark-ended"), "mark-ended", "ended").Change(p.At("after mark-ended"), "mark-ended", "ended").Change(p.At("restart-if-changed"), "mark-ended", "ended"), e => e.Rename("s1u7k", "ended"));
+        Edit(cases, "rename a step that another one undoes", p => p.Change(p.At("step lock-stock"), "lock-stock", "hold-stock").Change(p.At("after lock-stock"), "lock-stock", "hold-stock").Change(p.At("undoes lock-stock"), "lock-stock", "hold-stock"), e => e.Rename("sl3k9", "hold-stock"));
         Edit(cases, "rename a stage that is read from another Data Flow", p => p.Change(p.At("stage keep"), "keep", "real-sales").Change(p.At("in rows from=extract.keep"), "keep", "real-sales"), e => e.Rename("s1k8d", "real-sales"));
         Edit(cases, "rename a container", p => p.Change(p.At("dataflow extract"), "extract", "collect").Change(p.At("} // extract"), "extract", "collect").Change(p.At("after extract"), "extract", "collect").Change(p.At("in rows from=extract.keep"), "extract", "collect"), e => e.Rename("d3f7a", "collect"));
         Edit(cases, "rename a container with a text over several lines", p => p.Change(p.At("sequence prepare"), "prepare", "get-ready").Change(p.At("} // prepare"), "prepare", "get-ready").Change(p.At("after prepare"), "prepare", "get-ready"), e =>
@@ -415,6 +416,9 @@ static class EditTests
             G + "  sequence b id=q1 {\n    step c id=s2\n    step a id=s1 {\n      query \"\"\"\n   SELECT 1\n     FROM t\n   \"\"\"\n    }\n  } // b\n  step d id=s3 {\n    query \"\"\"\n   SELECT 2\n     FROM u\n   \"\"\"\n  }\n}\n");
         Odd("a loose comment at the end of a container does not become a note", G + "  sequence a id=q1 {\n    step b id=s1\n    // loose\n  } // a\n  step c id=s2\n}\n", e => { e.Unwrap("q1"); Check.That(e.NoteOf(new GraphAddress("s2")) == null, "It became a note"); }, G + "  step b id=s1\n  // loose\n\n  step c id=s2\n}\n");
         Odd("a value keeps the name that only its own step knows", G + "  step orders id=s1\n  step read id=s2 {\n    format json {\n      rows orders at=x\n      rows lines at=y {\n        parent OrderId from=orders.Id\n      }\n    }\n  }\n}\n", e => e.Rename("s1", "c"), G + "  step c id=s1\n  step read id=s2 {\n    format json {\n      rows orders at=x\n      rows lines at=y {\n        parent OrderId from=orders.Id\n      }\n    }\n  }\n}\n");
+        Odd("a name inside a nested setting changes with its step", G + "  step last id=s1\n  step read id=s2 {\n    format json {\n      rows lines at=y {\n        parent OrderId from=last.Id\n      }\n    }\n  }\n}\n", e => e.Rename("s1", "c"), G + "  step c id=s1\n  step read id=s2 {\n    format json {\n      rows lines at=y {\n        parent OrderId from=c.Id\n      }\n    }\n  }\n}\n");
+        NoId(cases, G);
+        Lanes(cases, G);
         cases.Run("a value that lost its step inside a container is in the result", () =>
         {
             var editor = new GraphEditor(KdlText.Encode(G + "  sequence a id=q1 {\n    step b id=s1\n  } // a\n  step c id=s2 {\n    bind x from=a.b.Rows\n  }\n}\n"));
@@ -513,6 +517,71 @@ static class EditTests
             Check.That(Check.Throws<GraphEditException>(() => editor.Delete("s2"), "The delete").Message.StartsWith("Line 2, column 17:", StringComparison.Ordinal), "The place is wrong");
             editor.SetSetting(A("s2", "to"), NewValue.Text("y"));
             Check.That(editor.Text == "graph g id=g1 {\n  step a id=s1; step b id=s2 { to \"y\"; }\n}\n", editor.Text);
+        });
+    }
+
+    /// <summary>A person forgot the id in the text view. No edit may lose such a step, or a wire of it, without a word.</summary>
+    static void NoId(Cases cases, string start)
+    {
+        foreach (var (what, line, inside) in new[]
+        {
+            ("step", 5, "    // written by hand\n    step b tool=sql.run {\n      after a on=success\n      query \"DELETE FROM t\"\n    }\n"),
+            ("step without braces", 4, "    step b tool=sql.run\n"),
+            ("step with an empty id", 4, "    step b id=\"\"\n"),
+            ("stage", 4, "    stage b\n"),
+            ("container", 4, "    sequence b {\n      step c id=s3\n    } // b\n"),
+            ("empty container", 4, "    if \"x\" {\n    }\n"),
+            ("container that this reader does not know", 4, "    together b {\n      around {\n        step c id=s3\n      }\n    }\n"),
+            ("step in a lane", 5, "    finally {\n      step b\n    }\n")
+        })
+            cases.Run($"without an id there is a problem, and no edit is made: {what}", () =>
+            {
+                var text = start + "  sequence q id=q1 {\n    step a id=s1\n" + inside + "  } // q\n  step last id=s9\n}\n";
+                var editor = new GraphEditor(KdlText.Encode(text), Ids());
+                Check.That(editor.Graph.Problems.Any(problem => problem.Text.StartsWith($"Line {line}: ", StringComparison.Ordinal) && problem.Text.EndsWith("has no id", StringComparison.Ordinal)), "The problems are: " + string.Join("; ", editor.Graph.Problems.Select(problem => problem.Text)));
+                foreach (var edit in new Action[]
+                {
+                    () => editor.Unwrap("q1"), () => editor.Wrap(["s1"], Sequence("w")), () => editor.Move("s1", new GraphSpot("g1")), () => editor.Delete("s1"), () => editor.Rename("s1", "c"), () => editor.Connect("q1", "s9"),
+                    () => editor.SetSetting(A("s1", "to"), NewValue.Text("x")), () => editor.Copy(["q1"])
+                })
+                {
+                    Check.That(Check.Throws<GraphEditException>(edit, "The edit").Message.Contains("has no id"), "It says something else");
+                    Check.That(editor.Text == text, "The refused edit changed the text");
+                }
+            });
+        cases.Run("a graph without an id is a problem, and no edit can add a step without one", () =>
+        {
+            Check.That(new GraphEditor(KdlText.Encode("graph g {\n  finally {\n    step a\n  }\n}\n")).Graph.Problems.Count == 2, "Not two problems");
+            var editor = new GraphEditor(KdlText.Encode(start + "  sequence q id=q1\n}\n"));
+            Check.That(Check.Throws<GraphEditException>(() => editor.SetSetting(A("q1", "step", "b"), NewValue.Word("x")), "The setting").Message.Contains("has no id"), "It says something else");
+        });
+    }
+
+    /// <summary>A Switch has several lanes with one word.</summary>
+    static void Lanes(Cases cases, string start)
+    {
+        var text = start + "  step a id=s1\n  switch \"a.Kind\" id=w1 {\n    case \"a.One\" {\n      step b id=s2\n    }\n    case \"a.Two\" {\n      step c id=s3\n    }\n    otherwise {\n      step d id=s4\n    }\n  } // switch\n  step e id=s5\n}\n";
+        cases.Run("steps go into the lane of a Switch that was meant", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(text), Ids());
+            editor.Add(new GraphSpot("w1", "case", LaneName: "a.Two"), new NewItem("step", "f", [], []));
+            editor.Move("s5", new GraphSpot("w1", "case", "s3", LaneName: "a.Two"));
+            Check.That(editor.Text == text.Replace("  step e id=s5\n", "").Replace("      step c id=s3\n", "      step c id=s3\n      step e id=s5\n      step f id=new1\n"), editor.Text);
+            while (editor.CanUndo) editor.Undo();
+            Check.That(editor.Text == text, "The undo gave another text");
+            Check.That(Check.Throws<GraphEditException>(() => editor.Move("s5", new GraphSpot("w1", "case")), "The move").Message.Contains("Say which one"), "It says something else");
+            Check.That(Check.Throws<GraphEditException>(() => editor.Move("s5", new GraphSpot("w1", "case", LaneName: "x")), "The move").Message.Contains("has no lane \"case x\""), "It says something else");
+        });
+        cases.Run("C# of a Switch and its lanes is in the result", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(text), Ids());
+            var found = editor.Rename("s1", "z").InCode;
+            Check.That(found.Select(place => place.Text).SequenceEqual(["a.Kind", "a.One", "a.Two"]), string.Join(", ", found));
+        });
+        cases.Run("a problem in a second lane is not taken for the one in the first", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(text.Replace("step b id=s2", "step b id=s2\n      step b id=s6")), Ids());
+            Check.That(Check.Throws<GraphEditException>(() => { editor.Rename("s5", "g"); editor.Add(new GraphSpot("w1", "case", LaneName: "a.Two"), new NewItem("step", "b", [], [])); editor.Add(new GraphSpot("w1", "case", LaneName: "a.Two"), new NewItem("step", "b", [], [])); }, "The second b").Message.Contains("there twice"), "It says something else");
         });
     }
 }

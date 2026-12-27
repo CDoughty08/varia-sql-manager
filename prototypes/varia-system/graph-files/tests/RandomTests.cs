@@ -3,8 +3,9 @@ using System.Diagnostics;
 namespace Varia.Proofs.GraphFiles.Tests;
 
 /// <summary>
-/// 200 random edits in a row, of every kind. What each may not change is checked after each, by meaning and by lines, without
-/// asking the editor. Then all of them are taken back and done again.
+/// 200 random edits in a row, of every kind. What each may not change is checked after each, by meaning and by lines, on a text
+/// that is read again. Then all of them are taken back and done again. Who names whom comes from the same reader of the graph as in
+/// the editor, so a word that it does not know as a name is not noticed here. The single edits have a case for each such word.
 /// </summary>
 static class RandomTests
 {

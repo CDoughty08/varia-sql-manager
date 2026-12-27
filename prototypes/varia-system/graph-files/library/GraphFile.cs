@@ -12,8 +12,8 @@ public sealed record GraphPlace(int Line, string What, string Text);
 public sealed record GraphProblem(string Key, string Text);
 
 /// <summary>
-/// The whole graph, a step, a container, or a lane such as catch. An item is a statement with an id. A lane has none and is
-/// recognised by its word or by the items in it.
+/// The whole graph, a step, a container, or a lane such as catch. A lane is recognised by its word and has no id. Everything else
+/// must have one. Where it is missing, the item is still read as what it is, and that is a problem of the graph.
 /// </summary>
 public sealed class GraphItem
 {
@@ -21,7 +21,7 @@ public sealed class GraphItem
     public required GraphItem? Parent { get; init; }
     public required bool IsLane { get; init; }
     public string Word => Node.Name;
-    public string? Id => IsLane ? null : Node.Property("id")?.Value.Text;
+    public string? Id => IsLane || Node.Property("id")?.Value.Text is not { Length: > 0 } id ? null : id;
     public string? Name { get; init; }
     public List<GraphItem> Items { get; } = [];
     public bool IsRoot => Parent == null;
@@ -32,6 +32,8 @@ public sealed class GraphItem
     /// <summary>Its own statements: settings, wires and declarations, but no items and lanes.</summary>
     public List<KdlNode> Settings { get; } = [];
     public IEnumerable<GraphItem> WithAllInside => Items.SelectMany(item => item.WithAllInside).Prepend(this);
+    /// <summary>Its id, or its place if it has none: finally of q1 is q1/finally0, and a second case is q1/case1.</summary>
+    public string Key => Id ?? (Parent == null ? "" : $"{Parent.Key}/{Word}{Parent.Items.TakeWhile(item => item != this).Count(item => item.Id == null && item.Word == Word)}");
     public bool Contains(GraphItem other) { for (var item = other; item != null; item = item.Parent) if (item == this) return true; return false; }
 }
 
@@ -52,12 +54,14 @@ public sealed record GraphUse(GraphItem Owner, KdlNode Statement, KdlEntry Entry
 /// </summary>
 public sealed partial class GraphFile
 {
-    public const string SameId = "same id";
+    public const string SameId = "same id", NoId = "no id";
 
     static readonly HashSet<string> LaneWords = ["catch", "finally", "after-batch", "else", "case", "otherwise"];
+    /// <summary>These are a step or a container also when somebody forgot the id, and so is every other statement with steps in it.</summary>
+    static readonly HashSet<string> ItemWords = ["step", "stage", "sequence", "dataflow", "for", "for-each", "for-each-target", "if", "switch", "while", "install"];
     static readonly HashSet<string> DeclarationWords = ["parameter", "var", "input"];
     /// <summary>Their first argument is C#, so they have no name.</summary>
-    static readonly HashSet<string> WordsWithoutName = ["if", "while", "switch"];
+    static readonly HashSet<string> WordsWithoutName = ["if", "while", "switch", "case"];
     /// <summary>The arguments of these statements are names of steps, containers or variables.</summary>
     static readonly HashSet<string> NamingWords = ["after", "undoes", "restart-if-changed", "into"];
     static readonly HashSet<string> CodeKeys = ["value", "in", "key"];
@@ -97,12 +101,17 @@ public sealed partial class GraphFile
         if (!item.HoldsItems) { item.Settings.AddRange(node.Children); return item; }
         foreach (var child in node.Children)
         {
-            if (child.Property("id") != null) item.Items.Add(Read(child, item, false));
-            else if (LaneWords.Contains(child.Name) || child.Children.Any(inner => inner.Property("id") != null)) item.Items.Add(Read(child, item, true));
+            if (IsItem(child)) item.Items.Add(Read(child, item, false));
+            else if (LaneWords.Contains(child.Name)) item.Items.Add(Read(child, item, true));
+            else if (HoldsAnItem(child)) item.Items.Add(Read(child, item, false));
             else item.Settings.Add(child);
         }
         return item;
     }
+
+    static bool IsItem(KdlNode node) => node.Property("id") != null || ItemWords.Contains(node.Name);
+
+    static bool HoldsAnItem(KdlNode node) => node.Children.Any(inner => IsItem(inner) || HoldsAnItem(inner));
 
     static Dictionary<string, GraphName> NamesIn(GraphItem scope)
     {
@@ -162,7 +171,8 @@ public sealed partial class GraphFile
 
     IEnumerable<GraphProblem> FindProblems(List<GraphItem> all)
     {
-        static GraphProblem Problem(string kind, GraphItem at, string with, string text) => new($"{kind} {at.Id ?? at.Parent!.Id + "/" + at.Word} {with}", text);
+        static GraphProblem Problem(string kind, GraphItem at, string with, string text) => new($"{kind} {at.Key} {with}", text);
+        foreach (var item in all.Where(item => !item.IsLane && item.Id == null)) yield return Problem(NoId, item, "", $"Line {KdlText.Position(Document.Text, item.Node.Start).Line}: {(item.Name == null ? item.Word : $"{item.Word} {item.Name}")} has no id");
         foreach (var same in all.Where(item => item.Id != null).GroupBy(item => item.Id).Where(group => group.Count() > 1)) yield return Problem(SameId, same.First(), "", $"The id {same.Key} is there {same.Count()} times");
         foreach (var scope in all.Where(item => item.HoldsItems))
         {
@@ -177,14 +187,14 @@ public sealed partial class GraphFile
         {
             var (owner, inFlow) = (use.Owner, use.Owner.Parent?.Word == "dataflow");
             if (use.IsOrderWire && inFlow) yield return Problem("order in flow", owner, "", $"{Say(owner)} has an order wire inside a Data Flow");
-            if (use.IsOrderWire && use.Target is { } before && (before.Item == null || before.Scope != owner.Parent)) yield return Problem("no neighbours", owner, before.Item?.Id ?? before.Name, $"The order wire from {before.Name} to {Say(owner)} does not join two neighbours");
+            if (use.IsOrderWire && use.Target is { } before && (before.Item == null || before.Scope != owner.Parent)) yield return Problem("no neighbours", owner, before.Item?.Key ?? before.Name, $"The order wire from {before.Name} to {Say(owner)} does not join two neighbours");
             if (Root.Word == "graph" && use.IsRowWire && !inFlow) yield return Problem("rows outside", owner, "", $"{Say(owner)} takes rows outside a Data Flow");
-            if (use.IsRowWire && use.Target is { Item: { } source } && source.Parent != owner.Parent && source.Word != "stage") yield return Problem("no stage", owner, source.Id!, $"The row wire from {source.Name} to {Say(owner)} leaves a Data Flow without a Stage");
+            if (use.IsRowWire && use.Target is { Item: { } source } && source.Parent != owner.Parent && source.Word != "stage") yield return Problem("no stage", owner, source.Key, $"The row wire from {source.Name} to {Say(owner)} leaves a Data Flow without a Stage");
         }
         if (Root.Word == "graph") foreach (var stage in all.Where(item => item.Word == "stage" && item.Parent?.Word != "dataflow")) yield return Problem("stage outside", stage, "", $"{Say(stage)} is outside a Data Flow");
     }
 
-    static string Say(GraphItem item) => item.IsLane ? $"{item.Word} of {Say(item.Parent!)}" : item.Name != null ? $"{item.Name} ({item.Id})" : $"{item.Word} ({item.Id})";
+    static string Say(GraphItem item) => item.IsLane ? $"{item.Word} of {Say(item.Parent!)}" : item.Name != null ? $"{item.Name} ({item.Id ?? "no id"})" : $"{item.Word} ({item.Id ?? "no id"})";
 
     /// <summary>The items of a scope that wait for each other. Each of them can be reached from itself.</summary>
     IEnumerable<string> Circles(GraphItem scope)
@@ -196,7 +206,7 @@ public sealed partial class GraphFile
             var open = new Stack<GraphItem>(next[start]);
             while (open.TryPop(out var item)) if (item == start) return true; else if (seen.Add(item)) foreach (var after in next[item]) open.Push(after);
             return false;
-        }).Select(item => item.Id).ToList();
+        }).Select(item => item.Key).ToList();
         if (inCircle.Count > 0) yield return string.Join(", ", inCircle);
     }
 
