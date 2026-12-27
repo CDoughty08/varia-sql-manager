@@ -28,8 +28,8 @@ the publisher's promise.
 | In progress | The worker has no permission to commit yet | Wait. If contact is lost for five minutes, unless you change that, the attempt is closed. It can never commit afterwards, so its piece runs again at once, apart from the Functions described below |
 | May commit | Permission given, no result yet | Wait for the worker. If contact is lost, the result is unknown. One exception is below |
 | Committed | The target confirmed it | Skip on retry |
-| Failed | The target confirmed it did not happen, or the database itself answered [your own SQL](#your-own-sql) with an error. A connection lost before permission was given counts as failed too, because nothing was committed. After permission, a lost connection, or a timeout that the database did not confirm, is no answer and gives Unknown | Try again as often as you set |
-| **Unknown** | Permission was given and the result was lost, or [your own SQL](#your-own-sql) ended Rune's transaction | What you chose on the step decides. In the second case, always a person |
+| Failed | The target confirmed it did not happen, or the database itself answered [your own SQL](#your-own-sql) with an error and nothing had been committed. A connection lost before permission was given counts as failed too, because nothing was committed. After permission, a lost connection, or a timeout that the database did not confirm, is no answer and gives Unknown | Try again as often as you set |
+| **Unknown** | Permission was given and the result was lost, [your own SQL](#your-own-sql) or a [trigger](#triggers) ended Rune's transaction, or SQL failed that [hides what it did](#your-own-sql) | What you chose on the step decides. In the other cases, always a person |
 
 - **Losing contact.** Each execution has a process of its own on the worker, and a separate process tells the server every
   few seconds that the worker is alive. So busy code cannot block that signal. Time when no server is running, or its
@@ -87,15 +87,22 @@ old attempt](#proof-inside-the-target-is-yours-to-build). Rune finds out by read
 Before it asks for permission, the worker reads the transaction's number, the name of the database server and when that
 database server last started. On SQL Server it also reads [what a restore would
 change](platform-executions.md#was-the-target-restored). It sends them with the request, and the step shows that it reads
-them. The request also carries the step's results and changed variables, which count once the commit is confirmed. SQL
-without a transaction has no result yet at that moment. If it turns out to be loaded and a later step needs the result, a
-person types it.
+them.
+
+**If permission came before your SQL or before the first row,** the old transaction is not enough, because marked SQL can
+end it and write rows afterwards. Then *not loaded* counts only once the old connection is gone too. The worker also sends
+its session number and when it signed in, because the server gives the number again. If the old worker hangs, everyone
+waits until it is ended.
+
+The request also carries the step's results and changed variables, which count once the commit is confirmed. SQL without a
+transaction has no result yet at that moment. If it turns out to be loaded and a later step needs the result, a person
+types it.
 
 - **PostgreSQL** can say what became of a recent transaction, through `pg_xact_status`. That should settle most lost
   replies without anyone.
-- **SQL Server** can say only whether a transaction is still active, and only to a login with `VIEW SERVER STATE`, or
-  `VIEW SERVER PERFORMANCE STATE` from 2022. The setup guide mentions this right as optional, and says that it also
-  shows what everyone else on that server is running.
+- **SQL Server** can say only whether a transaction is still active or a connection still there, and only to a login with
+  `VIEW SERVER STATE`, or `VIEW SERVER PERFORMANCE STATE` from 2022. The setup guide mentions this right as optional, and
+  says that it also shows what everyone else on that server is running.
 - **After a restart, or a failover to a copy,** Rune counts the old transaction as one it cannot see. A copy that was
   behind may never have received that transaction, and may since have given its number to a different one.
 - **A web call, or SQL without a transaction,** cannot be seen at all: *not active* may mean *not arrived yet*.
@@ -110,6 +117,9 @@ as a second destination marked [commit together](platform-proposal.md#the-canvas
 *closed* under the same id. If that works, the old attempt can never commit, so you tick *this check blocks the old
 attempt* and Rune need not wait. If the marker is already there, the load is done. On SQL Server, with a stalled worker,
 this gave the right answer each time. Rune ships it as an example to copy.
+
+It does not work where [permission came first](#wait-until-the-old-attempt-is-over-then-look). The marker speaks only for
+its transaction, and marked SQL can go on after it. There, *closed* counts as *cannot tell*.
 
 ## Your own SQL
 
@@ -135,12 +145,38 @@ reason beside the mark, and you can change it.
 or a retry runs them again. The step warns about this and offers a transaction.
 
 **Inside a transaction,** SQL that starts a job, calls another server or ends the transaction itself can act
-before the commit. You must mark such SQL, so that the worker gets permission before it sends it. Before asking to commit,
-Rune checks that the transaction it opened is still open, and stops as Unknown if it is not. Then a person always decides,
-because another try would end the same way.
+before the commit. Such SQL is marked, so that the worker gets permission before it sends it. Rune leaves SQL unmarked
+only if it recognises every statement as plain: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and similar. It marks
+everything else by itself: SQL that it cannot read, every `EXEC`, `INSERT ... EXEC`, a procedure called without `EXEC`,
+SQL put together at run time, `COMMIT`, `ROLLBACK`, a call to another server, and SQL that starts a job. It also marks
+`TRY ... CATCH`, because a trigger may refuse a row by rolling back, and SQL that catches this goes on without a
+transaction. You can set the mark or take it away.
+
+**A procedure, or SQL with `TRY ... CATCH`, that fails** inside a transaction gives Unknown and not Failed, also if you
+took the mark away. Rune cannot see what it did before the error, so a person decides.
+
+Before asking to commit, Rune checks that the transaction it opened is still open, and stops as Unknown if it is not. Then
+a person always decides, because another try would end the same way. Rune also checks that the SQL left no transaction of
+its own open. If it did, Rune rolls back and the step fails.
 
 **No database driver or HTTP library** may repeat by itself what was sent with permission. [.NET's HTTP library
 does](platform-web.md#limits-and-failures) unless Rune prevents it.
+
+### Triggers
+
+A trigger in your database can commit Rune's transaction, also in a load without SQL of your own. Rune does two things
+about that, inside a transaction:
+
+- **It looks first.** If a table that the step writes to has a trigger, permission comes before the first row, or before
+  your SQL. The same goes if Rune cannot tell, for example with a view, a function, a new table, a table in another
+  database, or a delete that may cascade. If the worker is then lost, the result is Unknown, also for a harmless trigger.
+- **It checks after an error.** On SQL Server, Rune writes one row into a temporary table of its own connection, in the
+  same transaction. If the row is still there after an error, the transaction was committed, and the result is Unknown.
+  If the connection is lost before Rune can look, the result is Unknown too where permission came first. The table takes a
+  little room in `tempdb` and goes away with the connection.
+
+Rune does not see a trigger that somebody creates after the look, or one that rolls back and then writes rows of the load
+itself. The step says so.
 
 ## Files
 

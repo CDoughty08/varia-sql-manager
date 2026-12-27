@@ -1,0 +1,41 @@
+{
+  "minutes": 90,
+  "containers": [
+    {
+      "name": "sql2022",
+      "image": "mcr.microsoft.com/mssql/server:2022-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "3072" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa"
+    },
+    {
+      "name": "sql2025",
+      "image": "mcr.microsoft.com/mssql/server:2025-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "3072" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa"
+    }
+  ],
+  "phases": [
+    {
+      "systems": ["linux"],
+      "commands": [
+        { "name": "time of one permission", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "time"], "writesCases": true },
+        { "name": "combinations", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "combinations", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
+        { "name": "mistakes", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "mistakes", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
+        { "name": "sentences", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "sentences", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
+        { "name": "own SQL", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "own-sql", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
+        { "name": "safeguards", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "safeguards", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
+        { "name": "cost", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "cost", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true }
+      ]
+    }
+  ],
+  "expectedToFail": [
+    { "command": "own SQL", "case": "sql2022: a closed attempt can never commit: SQL that commits, and a person took the mark away", "systems": ["linux"], "heading": "Fails: SQL that commits, and a person took the mark away" },
+    { "command": "safeguards", "case": "sql2022: a transaction that Rune did not end: the load, a trigger rolls back and then writes a row of the load", "systems": ["linux"], "heading": "Fails: a trigger that rolls back and then writes" },
+    { "command": "own SQL", "case": "sql2025: a closed attempt can never commit: SQL that commits, and a person took the mark away", "systems": ["linux"], "heading": "Fails: SQL that commits, and a person took the mark away" },
+    { "command": "safeguards", "case": "sql2025: a transaction that Rune did not end: the load, a trigger rolls back and then writes a row of the load", "systems": ["linux"], "heading": "Fails: a trigger that rolls back and then writes" }
+  ]
+}
