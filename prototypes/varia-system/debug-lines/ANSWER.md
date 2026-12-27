@@ -42,8 +42,9 @@ What a script saw, over the debugger's protocol, on each system:
 2. **Compile with `Debug` what somebody wants to stop in.** In optimized code that was loaded before the debugger came,
    no breakpoint stops. DNCDbg only writes a warning. If the debugger is there before the code is loaded, and is told to
    turn the optimization off (`suppressJITOptimizations`), it stops there too.
-3. **End the debugger yourself after it has left.** In 11 of about 320 cases it was still running 5 seconds after it had
-   said that it was done, at least once on each system. Where another debugger came afterwards, it could attach.
+3. **End the debugger yourself after it has left.** On the Windows PC, 2 of 200 debuggers were still running 5 seconds
+   after they had said that they were done. The next one could attach both times. Trials on GitHub's Windows, Linux and
+   Mac showed the same now and then. The script that counted this is no longer in the folder.
 4. **On a Mac, do not leave right after attaching.** See below.
 
 ### What a Mac needs before a debugger may attach
@@ -88,7 +89,7 @@ no longer in the folder, in [this run](https://github.com/CDoughty08/varia-sql-m
 
 - Windows PC: Intel Core Ultra 9 285K, 64 GB memory, NVMe SSD, Windows 11 Pro build 26300, .NET 11.0.0
 - GitHub's `windows-latest` (Windows Server 2025, build 26100, x64), `ubuntu-24.04` (Ubuntu 24.04.5, x64) and
-  `macos-latest` (macOS 26.7.3, Arm64), each with .NET 11.0.1. Their processors, memory and disks were not looked up
+  `macos-latest` (macOS 26.7.3, Arm64), each with the .NET SDK 11.0.101. Their processors, memory and disks were not looked up
 - DNCDbg 1.4.1, MIT, the files and hashes in [dncdbg.json](dncdbg.json). Node.js 24
 
 On Linux, `ptrace_scope` was 1, the default of Ubuntu, and nothing had to be changed.
