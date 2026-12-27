@@ -1,0 +1,43 @@
+// The Electron side: opens the built page in the sandbox as the app does, then runs the checks or the timing.
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { extname, join, normalize, sep } from 'node:path'
+import { app, BrowserWindow, protocol } from 'electron'
+import { checkPage } from './page-check.mjs'
+import { timePage } from './page-timing.mjs'
+
+const [mode, folder] = process.argv.slice(2)
+const kinds = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' }
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'proof', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
+app.enableSandbox()
+// A new profile each time, so no cache is left from an earlier start.
+app.setPath('userData', join(folder, '..', 'profile'))
+
+async function run() {
+  protocol.handle('proof', async request => {
+    const file = normalize(join(folder, decodeURIComponent(new URL(request.url).pathname)))
+    if (!file.startsWith(normalize(folder) + sep)) return new Response('', { status: 404 })
+    try { return new Response(await readFile(file), { headers: { 'content-type': kinds[extname(file)] ?? 'application/octet-stream' } }) } catch { return new Response('', { status: 404 }) }
+  })
+  const open = async ({ steps = 500, ...options } = {}) => {
+    const window = new BrowserWindow({ width: 1440, height: 900, useContentSize: true, backgroundColor: '#16181d', ...options })
+    window.setMenu(null)
+    window.webContents.on('console-message', ({ level, message }) => { if (level === 'error') console.log(`page: ${message}`) })
+    window.webContents.on('render-process-gone', (_event, { reason }) => { console.error(`The page ended: ${reason}`); app.exit(1) })
+    await load(window, steps)
+    return window
+  }
+  const load = async (window, steps) => {
+    await window.loadURL(`proof://page/index.html?steps=${steps}`)
+    return window.webContents.executeJavaScript('window.proof.opened')
+  }
+  const cases = mode === 'check' ? await checkPage({ open, load }) : await timePage({ open, load })
+  for (const { name, passed, detail } of cases) if (!passed) console.log(`FAILED ${name}: ${detail ?? ''}`)
+  mkdirSync(process.env.VARIA_PROOF_OUT, { recursive: true })
+  writeFileSync(process.env.VARIA_PROOF_CASES, JSON.stringify(cases))
+  app.exit(0)
+}
+
+app.on('window-all-closed', () => {})
+app.whenReady().then(run).catch(error => { console.error(error); app.exit(1) })

@@ -1,0 +1,12 @@
+* { box-sizing: border-box }
+html, body { height: 100%; margin: 0; overflow: hidden }
+body { display: flex; flex-direction: column; background: #16181d; color: #d9dce3; font: 13px 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif }
+header { display: flex; align-items: center; justify-content: space-between; height: 40px; flex: none; padding: 0 12px; background: #111317; border-bottom: 1px solid #262a31 }
+nav { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap }
+nav span + span::before, nav button + span::before, nav button + button::before, nav span + button::before { content: '›'; margin-right: 6px; color: #9298a4 }
+button { background: none; border: 1px solid transparent; border-radius: 5px; color: inherit; font: inherit; padding: 3px 7px }
+button:hover { background: #262a32 }
+button:focus-visible { outline: 2px solid #8f9cff }
+output { display: inline-block; width: 48px; text-align: center }
+main { flex: 1; min-height: 0; position: relative; overflow: hidden; outline: none; touch-action: none }
+main canvas { display: block; position: absolute; inset: 0 }
