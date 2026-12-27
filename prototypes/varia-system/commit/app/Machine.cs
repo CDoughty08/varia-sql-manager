@@ -131,8 +131,8 @@ sealed class Machine : IAsyncDisposable
         }
         catch (Exception error) { _ended.TrySetException(error); return; }
         if (done) return;
-        using var line2 = new CoordinatorLine(() => new(IPAddress.Loopback, Beside.Port), 500);
-        try { await line2.AskUntilAnsweredAsync(new Request("died", _attempt, _name, Noted: noted), _over.Token); } catch (OperationCanceledException) { }
+        using var beside = new CoordinatorLine(() => new(IPAddress.Loopback, Beside.Port), 500);
+        try { await beside.AskUntilAnsweredAsync(new Request("died", _attempt, _name, Noted: noted), _over.Token); } catch (OperationCanceledException) { }
     }
 
     private async Task BeatAsync()
