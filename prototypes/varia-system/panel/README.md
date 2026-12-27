@@ -1,7 +1,8 @@
 # A panel from a description
 
-The proof of S0-18. It draws the panel for writing to SQL Server from data that was read out of a compiled extension.
-[ANSWER.md](ANSWER.md) says what it found.
+It draws panels from data that was read out of a compiled extension: one that writes to SQL Server, a loop, and one that
+reads a text file. [ANSWER.md](ANSWER.md) says what it found, and [tasks/](tasks/README.md) has the three tasks that compare
+it with SSIS Studio.
 
 ## Open it
 
@@ -19,10 +20,12 @@ panel with an empty step. When you close the window, it drops the database. The 
 | `--server <name>` | Another server than `localhost` |
 | `--database <name>` | A database of your own instead of `--scratch`. It is only read |
 | without `--new` | Goes on with the step as you left it |
+| `--step loop` | *For each*. It needs no `--scratch` |
+| `--step file` | *Read a text file*. The connection is called `landing`. Its files are in `artifacts/varia-panel/project-file/files`, and you can add your own |
 | `--step labels` | The made-up step, in the same panel |
 | `--without` | Leaves the compiled extension out |
 
-It signs in with Windows, or with `VARIA_TEST_SQL_USER` and `VARIA_TEST_SQL_PASSWORD`.
+One step can be open in one window at a time. It signs in with Windows, or with `VARIA_TEST_SQL_USER` and `VARIA_TEST_SQL_PASSWORD`.
 
 ## Keys
 
@@ -31,6 +34,7 @@ It signs in with Windows, or with `VARIA_TEST_SQL_USER` and `VARIA_TEST_SQL_PASS
 | Tab | To the next control, also out of a code box |
 | Down | Opens a list. Enter picks, Escape closes. You can always type the value |
 | Up and Down in the column mapping | Another row. Enter changes what fills it, Delete leaves it empty |
+| The arrow keys in a list of columns | Another cell. Enter changes it, Delete takes the column away |
 | Enter on the small button at the end of a row | Fixed, Variable or C# |
 | Ctrl+Z, Ctrl+Y | Undo and redo, for the whole panel |
 
@@ -39,10 +43,12 @@ It signs in with Windows, or with `VARIA_TEST_SQL_USER` and `VARIA_TEST_SQL_PASS
 | Folder | What it holds |
 | --- | --- |
 | `sdk/` | The attributes, and the types that the methods of an extension use |
-| `extensions/` | The step that writes to SQL Server, a made-up one, and one that leaves a file when its code runs |
+| `extensions/` | The step that writes to SQL Server, the loop, the text file, a made-up one, and two for the tests: one leaves a file when its code runs, one answers nonsense |
 | `reader/` | Turns a compiled extension into a description without loading it |
 | `host/` | The process that runs the code of one extension |
 | `app/` | The window and the panel. `app/description.ts` is the format of the description |
+| `samples/` | The text files of the connection `landing`. `broken.csv` has a mistake in seven of its lines |
+| `tasks/` | The three tasks, the test table and the counting |
 | `scratch/`, `test/` | The scratch database and the tests. `test/WriteToSqlServer.json` is a whole description |
 
 `node prototypes/varia-system/run.mjs panel` runs the tests. Those with a database need Docker on Linux, or:

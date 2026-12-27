@@ -6,7 +6,7 @@ import type { Incoming, Mapping } from '../../description'
 import Combo, { listOf, Moves } from './Combo'
 import type { MappedColumn } from './model'
 
-export interface AskState { readonly busy?: boolean; readonly failed?: { readonly why: string; readonly message: string } }
+export interface AskState { readonly busy?: boolean; /** What a button says it did. */ readonly did?: string; readonly failed?: { readonly why: string; readonly message: string } }
 interface Props {
   readonly id: string
   readonly label: string

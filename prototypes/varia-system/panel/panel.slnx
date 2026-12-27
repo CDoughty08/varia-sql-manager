@@ -1,4 +1,6 @@
 <Solution>
+  <Project Path="extensions/files/Files.csproj" />
+  <Project Path="extensions/loops/Loops.csproj" />
   <Project Path="extensions/parcels/Parcels.csproj" />
   <Project Path="extensions/sql-server/SqlServer.csproj" />
   <Project Path="extensions/tripwire/Tripwire.csproj" />

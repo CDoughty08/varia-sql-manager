@@ -1,0 +1,3 @@
+Id	Name	City
+1	Blåbær AS	Tromsø
+2	Café Ål	Ålesund

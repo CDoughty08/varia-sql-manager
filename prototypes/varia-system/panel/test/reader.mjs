@@ -16,7 +16,7 @@ await runCases({
   },
   'reading a description runs none of its code': () => {
     const file = compiled('Tripwire')
-    check(JSON.parse(describe(file)).steps.length === 1, 'The step was not read.')
+    check(JSON.parse(describe(file)).steps.length === 2, 'The steps were not read.')
     check(!existsSync(file + '.ran'), 'The code of the extension ran.')
   },
   'a description that names a missing method is refused': () => {
@@ -33,13 +33,17 @@ await runCases({
   'the code of the panel has no word about SQL Server or a step': () => {
     // What the steps are made of: their ids, labels, methods and the values of their choices.
     const steps = descriptions().flatMap(file => file.steps)
-    const names = steps.flatMap(step => [step.id, step.name, ...step.views.flatMap(view => [view.method, view.name, view.language]), ...step.settings.flatMap(item => [item.id, item.label, item.list, item.kind, item.section, item.describe?.method, ...(item.choices ?? []).flatMap(choice => [choice.value, choice.label])])]).filter(Boolean)
+    const names = steps.flatMap(step => [step.id, step.name, ...step.views.flatMap(view => [view.method, view.name, view.language]), ...step.samples.flatMap(sample => [sample.method, sample.name]), ...step.settings.flatMap(item => [item.id, item.label, item.list, item.kind, item.section, item.describe?.method, item.button?.method, item.button?.name, ...(item.choices ?? []).flatMap(choice => [choice.value, choice.label])])]).filter(Boolean)
     const forbidden = new Set([...names.map(wordsOf), ...'sql server database schema dbo tsql merge truncate insert identity transaction batch lock primary foreign parcel printer'.split(' ')])
     // Names of one word that the panel needs itself: its kinds of controls, plain English, and words of the web and of JavaScript.
     for (const word of 'add c columns connection fields how is it json key keep label map mode name names never plaintext replace request small target template text what which'.split(' ')) forbidden.delete(word)
+    for (const word of 'adjust code error file fill first folder format header item items lines missing none nothing path pipe rows second space stop tab utf windows'.split(' ')) forbidden.delete(word)
+    // These are also plain English in a comment, or two names that stand side by side. As a name they would have another spelling.
+    for (const words of ['at once', 'error row', 'for each']) forbidden.delete(words)
+    const spelled = steps.flatMap(step => [step.name, step.id, step.id.split('.')[1]])
     const files = readdirSync(join(here, 'app'), { recursive: true }).filter(file => /\.(tsx?|mjs|cjs|css|html)$/.test(file))
     check(files.length > 12 && forbidden.size > 40, 'The files of the panel or the names of the steps were not found.')
-    const found = files.flatMap(file => { const words = ` ${wordsOf(readFileSync(join(here, 'app', file), 'utf8'))} `; return [...forbidden].filter(name => words.includes(` ${name} `)).map(name => `${file}: ${name}`) })
+    const found = files.flatMap(file => { const text = readFileSync(join(here, 'app', file), 'utf8'), words = ` ${wordsOf(text.replaceAll(/<\/?table>|\.sample-lines table/g, ''))} `; return [...[...forbidden].filter(name => words.includes(` ${name} `)), ...spelled.filter(name => text.includes(name))].map(name => `${file}: ${name}`) })
     same(found, [])
   }
 })

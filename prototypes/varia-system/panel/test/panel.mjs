@@ -1,10 +1,10 @@
-// The panel on every system, without a database: a made-up step, an extension that is not there, one that leaves a mark
-// when its code runs, one that hangs, and a server that does not answer.
+// The panel on every system, without a database: a made-up step, a loop, a text file, an extension that is not there, one
+// that leaves a mark when its code runs, one that hangs, one that answers nonsense, and a server that does not answer.
 import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { ExtensionProcess } from '../app/extension-process.mjs'
-import { connectionText, launch, makeProject, savedStep, steps, work } from '../project.mjs'
+import { connectionText, launch, makeProject, OpenElsewhere, refresh, savedStep, steps, work } from '../project.mjs'
 import { check, runCases, same, until } from './cases.mjs'
 import { openPanel, withoutName } from './keyboard.mjs'
 
@@ -67,6 +67,79 @@ const filled = {
   Printer: fixed('Printer 102'), Paper: fixed('Roll'), Cut: fixed(false), Greeting: fixed('Takk'), Template: fixed('[1]'), Places: fixed({ Street: 'Region' }), SortBy: fixed(['Name']),
   GiveUp: { mode: 'code', text: 'limit * 2' }, Copies: fixed('3')
 }
+
+/** Every setting of the loop, filled with the keyboard. */
+async function fillLoop({ hands: { reach, press, type, retype, find } }) {
+  await reach('combobox', 'Loop over')
+  await press('ArrowDown')
+  await find('option', /^files/).waitFor()
+  await press('ArrowDown', 'Enter')
+  await reach('textbox', 'Call each one')
+  await retype('file')
+  await reach('textbox', 'Key, C#')
+  await type('file.Path')
+  await reach('textbox', 'At the same time')
+  await retype('4')
+  await reach('radio', 'Stop the loop')
+  await press('ArrowRight')
+  await reach('textbox', 'Failures allowed')
+  await type('5')
+  await reach('textbox', 'Time limit for one')
+  await type('10 min')
+  await reach('radio', 'Only what is missing')
+  await press('ArrowRight')
+}
+const filledLoop = {
+  Items: { mode: 'variable', text: 'files' }, Item: fixed('file'), Key: { mode: 'code', text: 'file.Path' }, AtOnce: fixed('4'), Failure: fixed('KeepGoing'), MostFailures: fixed('5'), Limit: fixed('10 min'), Retry: fixed('Everything')
+}
+
+const focused = (what, locator) => until(`the focus on ${what}`, () => locator.evaluate(element => element === document.activeElement))
+/** Picks a file, reads the names of its columns, and gives them types. All with the keyboard. */
+async function fillFile({ hands: { reach, press, type, retype, find } }, file) {
+  await reach('combobox', 'Connection')
+  await press('ArrowDown')
+  await find('option', 'landing').waitFor()
+  await press('ArrowDown', 'Enter')
+  await reach('combobox', 'File')
+  await type(file)
+  await find('option', file).waitFor()
+  await press('ArrowDown', 'Enter')
+  await reach('textbox', 'Other lines start with')
+  await type('TRAILER')
+  await reach('button', 'Read the names from the file')
+  await press('Enter')
+  await find('gridcell', 'Name of OrderNo: OrderNo').waitFor()
+  await reach('gridcell', 'Name of OrderNo: OrderNo', 'Shift+Tab')
+  await press('ArrowRight')
+  for (const [name, wanted] of [['Customer', 'int'], ['Amount', 'decimal(12,2)'], ['OrderDate', 'date']]) {
+    await press('ArrowDown', 'Enter')
+    await find('combobox', `Type of ${name}`).waitFor()
+    await retype(wanted)
+    await press('Enter')
+    await focused(`the type of ${name}`, find('gridcell', `Type of ${name}: ${wanted}`))
+  }
+  await press('ArrowRight', 'Enter')
+  await find('textbox', 'Looks like of OrderDate').waitFor()
+  await type('dd.MM.yyyy')
+  await press('Enter')
+  await focused('how the date looks', find('gridcell', 'Looks like of OrderDate: dd.MM.yyyy'))
+}
+const filledFile = file => ({
+  Folder: fixed('landing'), Path: fixed(file), OtherLines: fixed('TRAILER'),
+  Columns: fixed([{ name: 'OrderNo', type: 'text' }, { name: 'Customer', type: 'int' }, { name: 'Amount', type: 'decimal(12,2)' }, { name: 'OrderDate', type: 'date', format: 'dd.MM.yyyy' }, { name: 'Note', type: 'text' }])
+})
+/** The rows of the sample as they are drawn, once it has read the lines with the settings as they are now. */
+async function sampleOf(page, wanted) {
+  // An older sample stays on the screen until the new one is here, and it may say the same.
+  await page.locator('.sample', { has: page.locator('.sample-lines:not([data-old])') }).getByText(wanted, { exact: true }).waitFor()
+  return page.locator('.sample tbody tr').evaluateAll(rows => rows.map(row => [...row.children].map(cell => cell.textContent)))
+}
+const undoAll = async ({ press, find }) => {
+  let changes = 0
+  for (; await find('button', 'Undo').getAttribute('aria-disabled') !== 'true'; changes++) { check(changes < 50, 'Undo never came to an end.'); await press('ControlOrMeta+z') }
+  return changes
+}
+const redoAll = async ({ press, find }) => { while (await find('button', 'Redo').getAttribute('aria-disabled') !== 'true') await press('ControlOrMeta+y') }
 const names = async (page, where) => { const { count, bad } = await withoutName(page); check(count > 5, `Only ${count} controls were found ${where}.`); same([where, ...bad], [where]) }
 
 await runCases({
@@ -83,6 +156,112 @@ await runCases({
     same(changes, 10)
     while (await redo.getAttribute('aria-disabled') !== 'true') await press('ControlOrMeta+y')
     await savedAs(filled)
+  }),
+
+  'a loop is filled, undone and redone with the keyboard only, and runs no code': () => using('loop', {}, async panel => {
+    const { page, hands, starts } = panel
+    await names(page, 'in the new loop')
+    await fillLoop(panel)
+    await savedAs(filledLoop)
+    same(await hands.find('radio', 'Errors (0)').count(), 1)
+    await names(page, 'in the loop')
+    same(await undoAll(hands), 8)
+    await savedAs({})
+    await redoAll(hands)
+    await savedAs(filledLoop)
+    same(await starts(), 0)
+  }),
+
+  'a loop takes only a list, and a name that is free': () => using('loop', {}, async ({ page, hands: { reach, press, type, retype, find } }) => {
+    const says = async text => { await page.locator('.panel-rows').getByText(text).waitFor() }
+    await says('Pick a variable.')
+    await reach('combobox', 'Loop over')
+    await press('ArrowDown')
+    await find('option', /^regions/).waitFor()
+    same(await page.getByRole('option').count(), 2)
+    await type('batchSize')
+    await press('Enter')
+    await says('batchSize is of type int. list is needed here.')
+    await reach('textbox', 'Call each one')
+    await retype('regions')
+    await says('There is already a variable called regions.')
+    await retype('2nd')
+    await says('Write a name with letters, digits and _ that does not start with a digit.')
+    same(await find('button', /^Key: /).count(), 0)
+    await reach('button', 'Loop over: Variable')
+    await press('Enter')
+    await find('menuitemradio', /^Variable/).waitFor()
+    same(await page.getByRole('menuitemradio').count(), 2)
+  }),
+
+  'a text file is filled, undone and redone with the keyboard only': () => using('file', {}, async panel => {
+    const { page, hands } = panel
+    await names(page, 'in the new text file')
+    await fillFile(panel, 'orders.csv')
+    await savedAs(filledFile('orders.csv'))
+    same(await sampleOf(page, '5 rows, 0 errors'), [
+      ['1', 'OrderNo;Customer;Amount;OrderDate;Note', 'header'],
+      ['2', 'A-1001;17;1234,50;03.11.2026;', 'A-1001', '17', '1234.50', '2026-11-03', 'null'],
+      ['3', 'A-1002;4;99,00;03.11.2026;"Ring først; porten er låst"', 'A-1002', '4', '99.00', '2026-11-03', 'Ring først; porten er låst'],
+      ['4', 'A-1003;17;0,75;04.11.2026;""', 'A-1003', '17', '0.75', '2026-11-04', 'empty text'],
+      ['5', 'A-1004;203;18250,00;05.11.2026;"To linjer\ni samme felt"', 'A-1004', '203', '18250.00', '2026-11-05', 'To linjer\ni samme felt'],
+      ['7', 'A-1005;8;-40,00;05.11.2026;Retur', 'A-1005', '8', '-40.00', '2026-11-05', 'Retur'],
+      ['8', 'TRAILER;5;;;', 'not a row']
+    ])
+    same(await hands.find('radio', 'Errors (0)').count(), 1)
+    await names(page, 'in the text file')
+    await hands.press('Enter')
+    await hands.find('textbox', 'Looks like of OrderDate').waitFor()
+    await names(page, 'in the list of columns')
+    await hands.press('Escape')
+    // The connection, the file, the other lines, the names from the file as one, three types, and how the date looks.
+    same(await undoAll(hands), 8)
+    await savedAs({})
+    await redoAll(hands)
+    await savedAs(filledFile('orders.csv'))
+    // The lines were read with these settings before, so nothing is asked again.
+    same((await sampleOf(page, '5 rows, 0 errors')).length, 7)
+    same(await page.getByText('These lines were read with other settings.').count(), 0)
+  }),
+
+  'the sample shows a broken line as an error beside its raw text': () => using('file', {}, async panel => {
+    const { page, hands: { reach, press } } = panel
+    await fillFile(panel, 'broken.csv')
+    same(await sampleOf(page, '2 rows, 7 errors'), [
+      ['1', 'OrderNo;Customer;Amount;OrderDate;Note', 'header'],
+      ['2', 'B-2001;17;120,00;03.11.2026;Fine', 'B-2001', '17', '120.00', '2026-11-03', 'Fine'],
+      ['3', 'B-2002;4;99.00;03.11.2026;A point instead of a comma', 'Amount: "99.00" is not a number.'],
+      ['4', 'B-2003;17;45,00;31.11.2026;There is no such day', 'OrderDate: "31.11.2026" is not a date like dd.MM.yyyy.'],
+      ['5', 'B-2004;203;12,00', 'The line has 3 values, and 5 are expected.'],
+      ['6', 'B-2005;8;15,00;05.11.2026;"The quote is never closed', 'A quote is opened and never closed.'],
+      ['7', 'B-2006;8;1,999;05.11.2026;Three decimals', 'Amount: "1,999" has more than 2 decimals.'],
+      ['8', 'B-2007;x;10,00;05.11.2026;A customer that is no number', 'Customer: "x" is not a whole number.'],
+      ['9', 'B-2008;8;20,00;05.11.2026;Bl\ufffd is not UTF-8 here', 'The bytes E5 do not fit the encoding.'],
+      ['10', 'B-2009;8;25,00;05.11.2026;Fine again', 'B-2009', '8', '25.00', '2026-11-05', 'Fine again']
+    ])
+    await reach('button', 'Next error')
+    await press('Enter')
+    check(await page.locator('.sample tr[data-error]').first().evaluate(row => row === document.activeElement), 'The first error has not the focus.')
+    // Another way to read them changes the rows at once.
+    await reach('radio', 'Error row', 'Shift+Tab')
+    await press('ArrowRight')
+    const filled = (await sampleOf(page, '3 rows, 6 errors'))[4]
+    same(filled, ['5', 'B-2004;203;12,00', 'B-2004', '203', '12.00', 'null', 'null'])
+    await reach('radio', 'UTF-8', 'Shift+Tab')
+    await press('ArrowRight')
+    same((await sampleOf(page, '4 rows, 5 errors'))[8].at(-1), 'Blå is not UTF-8 here')
+  }),
+
+  'the button that reads the names keeps what was settled': () => using('file', {
+    prepare: () => writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: steps.file, described: {}, values: { Folder: fixed('landing'), Path: fixed('orders.csv'), Columns: fixed([{ name: 'amount', type: 'decimal(9,2)' }, { name: 'Customer', type: 'nonsense' }, { name: 'Gone', type: 'int' }]) } }))
+  }, async ({ page, hands: { reach, press, find } }) => {
+    await find('radio', 'Errors (1)').waitFor()
+    await reach('button', 'Read the names from the file')
+    await press('Enter')
+    await page.getByText('The file has 5 columns, and 3 of them are new here. It does not have Gone.').waitFor()
+    const text = name => ({ name, type: 'text' })
+    same(saved().Columns, fixed([text('OrderNo'), { name: 'Customer', type: 'nonsense' }, { name: 'amount', type: 'decimal(9,2)' }, text('OrderDate'), text('Note'), { name: 'Gone', type: 'int' }]))
+    await page.locator('.sample').getByText('The header of the file has no column Gone.').waitFor()
   }),
 
   'undo takes back the typing in a cell before it takes back a change': () => using('labels', {}, async ({ hands: { reach, press, type, retype, find } }) => {
@@ -316,6 +495,85 @@ await runCases({
       await savedAs({ ...values, Table: fixed('dbo.Other') })
       same(await starts(), 0)
     })
+  },
+
+  'without their extensions the loop and the text file open with all values too': async () => {
+    const without = values => ({ prepare: () => { rmSync(join(folder, 'extensions'), { recursive: true }); writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: values.step, values: values.values, described: {} })) } })
+    await using('loop', without({ step: steps.loop, values: filledLoop }), async ({ page, hands: { find } }) => {
+      same(await find('combobox', 'Loop over').inputValue(), 'files')
+      same(await find('textbox', 'Failures allowed').inputValue(), '5')
+      check((await page.locator('.code-box').innerText()).includes('file.Path'), 'The key is not there.')
+      check(await find('radio', 'All of it again').isChecked(), 'The choice is not there.')
+      same(await find('radio', 'Errors (0)').count(), 1)
+      await savedAs(filledLoop)
+    })
+    await using('file', without({ step: steps.file, values: filledFile('orders.csv') }), async ({ page, hands: { find, reach, press }, starts }) => {
+      same(await find('combobox', 'File').inputValue(), 'orders.csv')
+      same(await find('gridcell', 'Looks like of OrderDate: dd.MM.yyyy').count(), 1)
+      same(await find('radio', 'Errors (0)').count(), 1)
+      const message = page.getByText('The extension is not installed here', { exact: false })
+      same(await message.count(), 0)
+      await reach('button', 'Read the names from the file')
+      await press('Enter')
+      await until('the button to say so', async () => await message.count() === 1)
+      await reach('button', 'Read First lines again')
+      await press('Enter')
+      await until('the sample to say so', async () => await message.count() === 2)
+      await savedAs(filledFile('orders.csv'))
+      same(await starts(), 0)
+    })
+  },
+
+  'opening the panel of a text file runs no code': () => using('file', {
+    prepare: () => writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: steps.file, values: filledFile('orders.csv'), described: {} }))
+  }, async ({ page, hands: { press, reach }, starts }) => {
+    for (let stop = 0; stop < 40; stop++) await press('Tab')
+    await page.locator('.sample').getByText('Not read yet').waitFor()
+    same(await starts(), 0)
+    await reach('button', 'Read First lines again')
+    await press('Enter')
+    await sampleOf(page, '5 rows, 0 errors')
+    same(await starts(), 1)
+  }),
+
+  'an answer of the wrong shape is an error at its place, and nothing stays at Loading': () => using('careless', {}, async ({ page, hands: { reach, press, type }, starts }) => {
+    const wrong = 'The extension answered with something else than what belongs here.', popup = page.locator('.combo-popup')
+    for (const [label, message] of [['No answer', wrong], ['Holes in the answer', wrong], ['Something between the answers', 'The extension sent something that is not an answer and was stopped.']]) {
+      await reach('combobox', label)
+      await press('ArrowDown')
+      await popup.getByText(message, { exact: false }).waitFor()
+      same(await popup.getByText('Loading').count(), 0)
+      await press('Escape')
+    }
+    await reach('button', 'Write the text')
+    await press('Enter')
+    await page.locator('.panel-button').getByText(wrong).waitFor()
+    await savedAs({})
+    await reach('textbox', 'Text', 'Shift+Tab')
+    await type('a')
+    await press('Tab')
+    await page.locator('.mapper').getByText(wrong).waitFor()
+    await page.locator('.sample').getByText(wrong).waitFor()
+    await reach('button', 'Code')
+    await press('Enter')
+    await page.locator('.text-view').getByText(wrong).waitFor()
+    // Only the noise ended a process.
+    same(await starts(), 2)
+  }),
+
+  'a step that is open in a window is left alone by a second one': async () => {
+    await using('labels', {}, async () => {
+      for (const again of [makeProject, refresh]) {
+        let refused
+        try { again(folder, {}) } catch (error) { refused = error }
+        check(refused instanceof OpenElsewhere && refused.message.startsWith('This step is open in another window. Close that one first.'), `It said: ${refused?.message}`)
+      }
+      check(existsSync(join(folder, 'context.json')), 'The project was emptied.')
+    })
+    check(!existsSync(join(folder, 'open.pid')), 'The closed window still counts as open.')
+    // The number of a process that is long gone.
+    writeFileSync(join(folder, 'open.pid'), '4194303')
+    makeProject(folder, {})
   },
 
   'opening a panel runs no code of its extension, and opening a list does': () => using('watched', {}, async ({ page, hands: { reach, press, type, find }, starts }) => {

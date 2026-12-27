@@ -1,0 +1,10 @@
+OrderNo;Customer;Amount;OrderDate;Note
+B-2001;17;120,00;03.11.2026;Fine
+B-2002;4;99.00;03.11.2026;A point instead of a comma
+B-2003;17;45,00;31.11.2026;There is no such day
+B-2004;203;12,00
+B-2005;8;15,00;05.11.2026;"The quote is never closed
+B-2006;8;1,999;05.11.2026;Three decimals
+B-2007;x;10,00;05.11.2026;A customer that is no number
+B-2008;8;20,00;05.11.2026;Blå is not UTF-8 here
+B-2009;8;25,00;05.11.2026;Fine again

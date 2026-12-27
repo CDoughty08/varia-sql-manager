@@ -1,6 +1,7 @@
-# The SQL Server write panel, drawn from a description
+# Panels drawn from a description
 
-S0-18 started this page. S0-19 adds two more panels and the owner's three tasks, and only then gives the answer.
+S0-18 started this page with the panel that writes to SQL Server. S0-19 added a loop and a text file, and compares the first
+panel with the one in SSIS Studio.
 
 ## Question
 
@@ -10,19 +11,39 @@ and [forms and looks](../../../docs/platform-extensions.md#forms-and-looks).
 
 ## Answer
 
-**Not given yet.** Whether the panel is at least as quick and clear as the one in SSIS Studio is for the owner to say, in
-S0-19. What S0-18 shows so far:
+**Not given yet.** Whether the panel is at least as quick and clear as the one in SSIS Studio is for the owner to say, after
+[the three tasks](tasks/README.md). That has not been done. What the proof shows so far:
 
-- The write panel can be described and drawn. No code of the panel names SQL Server or the step, and a made-up step with
-  other settings works in the same code.
+- The three panels can be described and drawn. No code of the panel names SQL Server or a step. *For each* and *Read a text
+  file* needed new kinds of controls, which any step can use.
 - Every setting can be filled, undone and redone with the keyboard only, and every control has a role and a name.
-- Without its extension the panel opens with all values. Only the lists, the columns and the SQL say that they need it.
+- Without its extension a panel opens with all values. Only the lists, the columns, the sample and the SQL say that they
+  need it.
 - Opening a panel starts no code of the extension. Opening a list does, in a process of its own.
+- The sample of a text file shows each line beside the row it gives, or beside what is wrong with it.
+- The shortest way through each task takes fewer keys and clicks than in SSIS Studio.
 - The list of controls in the design is not complete. See [What would change in the design](#what-would-change-in-the-design).
 
 ## Numbers
 
 None of these decide anything. The gate has no time for this panel.
+
+The shortest way we know through each task, in clicks + keys. Counting starts when the editor is open. A double click is two
+clicks, and Shift is a key.
+
+| Task | New panel | SSIS Studio |
+| --- | --- | --- |
+| 1. Pick the connection and the table, and add rows | 4 + 0 | 4 + 10 |
+| 2. Map one column by hand, and keep the identity numbers | 3 + 0 | 5 + 9 |
+| 3. Turn the table lock on, and change the batch size | 3 + 5 | 4 + 5 |
+| Change to a merge with a key, and show its SQL | 4 + 0 | It has no merge |
+
+Both programs were counted twice, with the same result. What to know about the numbers:
+
+- In SSIS Studio the name of the table is typed, as `Orders`. It has no list of tables there. With `dbo.Orders` it is 4 more.
+- The names of the target columns are typed there too, because a new destination does not know them.
+- *Apply Changes* is one of the clicks. Saving the package with Ctrl+S is not counted. The new panel saves by itself.
+- One key of task 1 is there only because of a fault: the editor forgets the first change of a list.
 
 - A search in 5,002 tables took 235 ms in the middle of nine runs and 358 ms at the longest, from the first key to the
   answer. That includes 150 ms in which the panel waits for the next key.
@@ -43,7 +64,10 @@ run the tests with your own SQL Server.
 - A real screen reader. The roles and names were read from what Chromium hands to one.
 - *Show values for*, the Values list and where a value comes from. A variable shows one made-up value.
 - Checking C#. The box takes any text and shows no error.
-- The *Check*, *Button* and *Sample* methods, a sample view, a tree, fields made from an answer, and a *part*.
+- The *Check* methods, a tree, fields made from an answer, and a *part*.
+- Reading a whole text file, guessing the types from it, columns of a fixed width, and more than three encodings. The sample
+  reads the first 200 lines, or 1 MB, and shows every type as text.
+- The loop as it stands in a graph. Nothing runs, and a name used in the steps inside is not followed.
 - A mapping with C# in one column. All of the mapping can be a variable or C#, not a single row of it.
 - Views, and tables in another database than that of the connection. Such a name is refused.
 - What to do with extra incoming columns, foreign keys and triggers under Replace, and the warnings that go with them.
@@ -56,7 +80,7 @@ run the tests with your own SQL Server.
 ## What would change in the design
 
 In [platform-extensions.md, Forms and looks](../../../docs/platform-extensions.md#forms-and-looks), **The controls Varia
-offers** lacks four that the write panel needs:
+offers** lacks some that the three panels need:
 
 | Missing | Where the write panel uses it |
 | --- | --- |
@@ -64,6 +88,9 @@ offers** lacks four that the write panel needs:
 | Yes or no | Lock the whole table |
 | A connection of the project. The list comes from Varia and not from the extension, and only one kind fits | Connection |
 | Some of the columns, in an order. The design has *a column* and a *column list*, which is a grid that describes columns | Key columns |
+| A setting without a fixed value, only a variable or C#. It may also be C# alone, which runs for each item | Loop over and Key, in *For each* |
+| The name of a new variable. It has to be free, and a name that C# takes | Call each one, in *For each* |
+| A number or a time that may stay empty, with a word for what then holds | Failures allowed and Time limit for one, in *For each* |
 
 *Plain fields* may be meant to hold *yes or no*, and a number with a range (batch size). The list does not say so.
 
@@ -81,3 +108,35 @@ The same section would also have to say:
   takes it as the same column, unless the table has both.
 - **When *Choices* runs.** Typing in a picker searches, so it starts the extension too, also if you only want to type the
   value.
+- **What a column list offers.** The extension names the types, and which of them need to say how a value is written, such as
+  `dd.MM.yyyy` for a date. The panel then checks each column without code of the step.
+- **When a *Sample* runs.** After a setting got a new value by hand, or when you press Refresh. Never because the panel opened,
+  and not after an undo: the earlier sample comes back, or the panel says that the lines were read with other settings.
+- **What a *Button* changes.** Its own setting, as one change that one undo takes back. If somebody changed the setting while
+  it worked, nothing is written. Reading the names from a file must keep the types that were settled before.
+- **Answers are not trusted.** An extension can answer with anything, so the app looks at the shape of every answer before the
+  panel gets it.
+
+## By hand: the count in SSIS Studio
+
+Done on the computer above, with the app and the Release backend built by `npm run build:smoke`:
+`node prototypes/varia-system/run.mjs panel --by-hand` with `VARIA_TEST_SQL_SERVER` set. Passed, and the numbers are in the
+table [above](#numbers). It looks at the saved package, so all three tasks ended as asked.
+
+## By hand: the three tasks
+
+**Not done yet.** Only the owner can do them: `node prototypes/varia-system/panel/tasks/try.mjs`, as
+[tasks/README.md](tasks/README.md) says. The table that it prints goes here.
+
+| Task | New panel | SSIS Studio | Remarks on the new panel | Remarks on SSIS Studio |
+| --- | --- | --- | --- | --- |
+| 1. Pick and add | not done | not done | not done | not done |
+| 2. Map and identity | not done | not done | not done | not done |
+| 3. Change a finished step | not done | not done | not done | not done |
+
+Merge and its SQL, in the new panel alone: not done.
+
+## By hand: the verdict of the owner
+
+**Not done yet.** Nobody but the owner says whether the new panel is at least as quick and clear. Until then this proof has no
+answer.

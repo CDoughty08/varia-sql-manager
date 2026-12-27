@@ -1,6 +1,7 @@
 // The write panel against a real SQL Server, in a scratch database with 5,000 tables. Uses the VARIA_TEST_SQL_* variables.
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { connectionText, makeProject, savedStep, tool, work } from '../project.mjs'
+import { connectionText, here, makeProject, savedStep, tool, work } from '../project.mjs'
 import { check, runCases, same, until } from './cases.mjs'
 import { openPanel, withoutName } from './keyboard.mjs'
 
@@ -134,6 +135,20 @@ try {
       await press('ArrowDown', 'Enter')
       await find('gridcell', /^Line no\.: empty/).waitFor()
     }),
+    'the scripts of the tasks take the test table away and make it again': () => {
+      const sql = (text, where = database) => tool('Scratch', ['sql', where], { input: text }).trim(), script = name => readFileSync(join(here, 'tasks', name), 'utf8')
+      const identity = "SELECT COALESCE((SELECT name FROM sys.identity_columns WHERE object_id = OBJECT_ID(N'dbo.Orders')), N'no table')"
+      same(sql(identity), 'OrderId')
+      sql(script('drop-table.sql'))
+      same(sql(identity), 'no table')
+      sql(script('make-table.sql'))
+      same(sql(identity), 'OrderId')
+      for (const name of ['make-table.sql', 'drop-table.sql']) {
+        let refused = ''
+        try { sql(`USE tempdb;\n${script(name)}`) } catch (error) { refused = error.message }
+        check(refused.includes('This is not a scratch database.'), `${name} said: ${refused}`)
+      }
+    },
     'the shown SQL of a merge does what the panel says': () => using(async panel => {
       await fill(panel)
       // The editor draws only what is in view, so the text comes from the same question that the view asked.

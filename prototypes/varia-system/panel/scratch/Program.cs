@@ -1,6 +1,7 @@
 // Makes a scratch database with tables to pick from, and drops it again. Uses the VARIA_TEST_SQL_* variables.
 //   dotnet Scratch.dll make <number of extra tables>     prints the name of the database
 //   dotnet Scratch.dll drop <database>
+//   dotnet Scratch.dll sql <database>                    runs the SQL from standard input and prints the first column
 //   dotnet Scratch.dll run <database>                    runs the SQL from standard input with @rows from VARIA_PANEL_ROWS,
 //                                                        and prints the rows of dbo.Orders as JSON
 using System.Security.Cryptography;
@@ -37,10 +38,10 @@ if (args[0] == "make")
     {
         await Run(name, """
             EXEC sys.sp_addextendedproperty @name = N'varia.scratch', @value = N'1';
-            CREATE TABLE dbo.Orders (OrderId int IDENTITY(1, 1) NOT NULL PRIMARY KEY, OrderNo nvarchar(20) NOT NULL UNIQUE, CustomerId int NOT NULL, Amount decimal(12, 2) NOT NULL,
-                Region nvarchar(40) NULL, LoadedAt datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME(), AmountWithTax AS Amount * 1.25, Version rowversion);
             CREATE TABLE dbo.[Ordrelinjer på Øya, 2026] (OrderNo nvarchar(20) NOT NULL, [Line no.] int NOT NULL, Amount decimal(12, 2) NULL);
             """);
+        using var table = new StreamReader(typeof(Program).Assembly.GetManifestResourceStream("make-table.sql")!);
+        await Run(name, await table.ReadToEndAsync());
         if (args.Length > 1) await Run(name, "SET NOCOUNT ON; DECLARE @n int = 1, @sql nvarchar(200); WHILE @n <= @count BEGIN SET @sql = CONCAT(N'CREATE TABLE dbo.Extra_', FORMAT(@n, '00000'), N' (Id int NOT NULL);'); EXEC (@sql); SET @n += 1; END", ("@count", int.Parse(args[1])));
     }
     catch { await Drop(name); throw; }
@@ -48,6 +49,7 @@ if (args[0] == "make")
 }
 else if (!Regex.IsMatch(args[1], "^VariaScratch_[0-9]{14}_[0-9a-f]{8}$")) throw new InvalidOperationException("That is not a scratch database of this proof.");
 else if (args[0] == "drop") await Drop(args[1]);
+else if (args[0] == "sql") Console.WriteLine(await Run(args[1], await new StreamReader(Console.OpenStandardInput()).ReadToEndAsync()));
 else if (args[0] == "run")
 {
     await Run(args[1], await new StreamReader(Console.OpenStandardInput()).ReadToEndAsync(), ("@rows", Environment.GetEnvironmentVariable("VARIA_PANEL_ROWS") ?? "[]"));

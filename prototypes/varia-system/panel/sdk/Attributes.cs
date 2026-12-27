@@ -30,6 +30,24 @@ public sealed class DefaultAttribute(object value) : Attribute { public object V
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class FixedAttribute(string reason) : Attribute { public string Reason { get; } = reason; }
 
+/// <summary>The setting has no fixed value: it is a variable or C#, such as the list that a loop goes over.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class NeverFixedAttribute : Attribute
+{
+    /// <summary>A variable of the graph makes no sense either, because the value differs each time it is asked for.</summary>
+    public bool OnlyCSharp { get; set; }
+    /// <summary>When the C# runs, if not just before the step starts.</summary>
+    public string? When { get; set; }
+}
+
+/// <summary>The setting may stay empty. The panel shows what then holds.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class WhenEmptyAttribute(string text) : Attribute { public string Text { get; } = text; }
+
+/// <summary>The text becomes a variable, so it must be a name that C# takes and that is not in use.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class VariableNameAttribute : Attribute;
+
 /// <summary>Shows the setting only while another one has one of these values.</summary>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class ShowIfAttribute(string setting, params object[] values) : Attribute
@@ -86,5 +104,33 @@ public sealed class ViewAttribute(string name, string language) : Attribute
 {
     public string Name { get; } = name;
     public string Language { get; } = language;
+    public string? Help { get; set; }
+}
+
+/// <summary>A type that the columns of a <see cref="ColumnList"/> can have. Digits in it, as in <c>decimal(18,2)</c>, stand for
+/// any number.</summary>
+[AttributeUsage(AttributeTargets.Property, AllowMultiple = true)]
+public sealed class ColumnTypeAttribute(string name) : Attribute
+{
+    public string Name { get; } = name;
+    /// <summary>An example of how the values are written. Then each column of this type must say it.</summary>
+    public string? Format { get; set; }
+}
+
+/// <summary>A button under the setting that changes it. The method is
+/// <c>Task&lt;Change&gt; M(Draft&lt;T&gt;, CancellationToken)</c>.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class ButtonAttribute(string name, string method) : Attribute
+{
+    public string Name { get; } = name;
+    public string Method { get; } = method;
+}
+
+/// <summary>Some of the data, with the raw text beside the typed values. On a method
+/// <c>Task&lt;Sample&gt; M(Draft&lt;T&gt;, CancellationToken)</c>.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class SampleAttribute(string name) : Attribute
+{
+    public string Name { get; } = name;
     public string? Help { get; set; }
 }

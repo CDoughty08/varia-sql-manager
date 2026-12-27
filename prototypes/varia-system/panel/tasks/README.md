@@ -1,0 +1,51 @@
+# The three tasks
+
+They compare the new panel for writing to SQL Server with the editor of *OLE DB Destination* in SSIS Studio.
+
+| Task | What to do |
+| --- | --- |
+| 1 | From an empty step, pick the connection `warehouse` and the table `dbo.Orders`, and add the rows. Columns with the same name go together |
+| 2 | Fill the column `OrderNo` from the incoming column `order_no`. Keep the incoming numbers in the identity column `OrderId` |
+| 3 | Turn the table lock on, and change the batch size from 5000 to 20000 |
+
+Each task starts where the one before it ended, in both programs, also if you did it in another way. After the three,
+you change the step to a merge with a key and look at its SQL, in the new panel alone.
+
+## Do them
+
+On Windows, with Node.js 24, the .NET 11 SDK and a SQL Server on the same computer that you can sign in to with Windows.
+In the folder of the repository:
+
+```sh
+node prototypes/varia-system/panel/tasks/try.mjs
+```
+
+It builds both programs, makes a scratch database with the test table, and opens SSIS Studio with a package made for this.
+That is the app of this repository with a profile folder of its own, so your own Varia and its settings are not touched.
+Then it says what to do, one task after the other. Press Enter in the terminal when you start a task and when you are done.
+It takes the time, asks for a remark, and looks at whether the task ended as asked. Plan about 15 minutes.
+
+At the end it asks for your verdict, prints everything as a table, and writes it to
+`artifacts/varia-panel/tasks-result.md`. It belongs in [ANSWER.md](../ANSWER.md), under the two headings *By hand* of the
+owner. The scratch database is dropped at the end, and also after Ctrl+C.
+
+Set `VARIA_TEST_SQL_SERVER` for another server than `localhost`.
+
+**Known fault in SSIS Studio:** the editor forgets the first change of a list, if nothing else was changed before it. The
+connection in task 1 is such a list, so you may have to pick it twice.
+
+## What happens in the scratch database
+
+[make-table.sql](make-table.sql) makes the test table, and [drop-table.sql](drop-table.sql) takes it away. Both refuse to run
+in a database that is not a scratch database. The three tasks change only the step and the package. They load no rows.
+
+## Count the keys and clicks
+
+```sh
+VARIA_TEST_SQL_SERVER=localhost node prototypes/varia-system/panel/tasks/count.mjs panel
+npm run build:smoke
+VARIA_TEST_SQL_SERVER=localhost node prototypes/varia-system/panel/tasks/count.mjs studio
+```
+
+Each does the tasks in the shortest way we know, twice, and fails if the second count is another one or if a task does not
+end as asked. Counting starts when the editor is open, and *Apply Changes* counts.

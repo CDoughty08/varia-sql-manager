@@ -42,15 +42,16 @@ public sealed class DescriptionReader(MetadataReader metadata)
             settings.Add(ReadSetting(property, found, section, Method, Setting));
         }
 
-        var views = new JsonArray();
+        JsonArray views = [], samples = [];
         foreach (var method in methods)
         {
-            if (!Attributes(method.GetCustomAttributes()).TryGetValue(nameof(ViewAttribute), out var view)) continue;
-            views.Add(WithoutEmpty(new JsonObject { ["method"] = metadata.GetString(method.Name), ["name"] = Text(view), ["language"] = Text(view, 1), ["help"] = Named(view, nameof(ViewAttribute.Help)) }));
+            var on = Attributes(method.GetCustomAttributes());
+            if (on.TryGetValue(nameof(SampleAttribute), out var sample)) samples.Add(WithoutEmpty(new JsonObject { ["method"] = metadata.GetString(method.Name), ["name"] = Text(sample), ["help"] = Named(sample, nameof(SampleAttribute.Help)) }));
+            if (on.TryGetValue(nameof(ViewAttribute), out var view)) views.Add(WithoutEmpty(new JsonObject { ["method"] = metadata.GetString(method.Name), ["name"] = Text(view), ["language"] = Text(view, 1), ["help"] = Named(view, nameof(ViewAttribute.Help)) }));
         }
         return WithoutEmpty(new JsonObject
         {
-            ["id"] = id, ["name"] = Text(step), ["icon"] = Named(step, nameof(StepAttribute.Icon)), ["help"] = Named(step, nameof(StepAttribute.Help)), ["settings"] = settings, ["views"] = views
+            ["id"] = id, ["name"] = Text(step), ["icon"] = Named(step, nameof(StepAttribute.Icon)), ["help"] = Named(step, nameof(StepAttribute.Help)), ["settings"] = settings, ["samples"] = samples, ["views"] = views
         });
     }
 
@@ -66,6 +67,7 @@ public sealed class DescriptionReader(MetadataReader metadata)
             var on = Attributes(member.Attributes);
             return (JsonNode)WithoutEmpty(new JsonObject { ["value"] = member.Name, ["label"] = on.TryGetValue(nameof(LabelAttribute), out var label) ? Text(label) : Words(member.Name), ["help"] = on.TryGetValue(nameof(HelpAttribute), out var help) ? Text(help) : null });
         }).ToArray();
+        var neverFixed = found.TryGetValue(nameof(NeverFixedAttribute), out var worked);
         var control = type switch
         {
             _ when choices is not null => "choice",
@@ -78,9 +80,16 @@ public sealed class DescriptionReader(MetadataReader metadata)
             "string[]" => "columns",
             "Panel.Sdk.Connection" => "connection",
             "Panel.Sdk.ColumnMap" => "mapper",
+            "Panel.Sdk.ColumnList" => "fields",
+            "Panel.Sdk.ItemList" when neverFixed => "none",
             _ => throw new InvalidDescriptionException($"The setting {name} has the type {type}, for which there is no control.")
         };
         if (control is "picker" or "code" && type != "string") throw new InvalidDescriptionException($"The setting {name} has the type {type}, but this control needs text.");
+
+        if (neverFixed && found.ContainsKey(nameof(FixedAttribute))) throw new InvalidDescriptionException($"The setting {name} is always fixed and never fixed.");
+        var types = property.GetCustomAttributes().Select(handle => Read(metadata.GetCustomAttribute(handle))).Where(attribute => attribute.Name == nameof(ColumnTypeAttribute))
+            .Select(attribute => (JsonNode)WithoutEmpty(new JsonObject { ["name"] = Text(attribute.Value), ["format"] = Named(attribute.Value, nameof(ColumnTypeAttribute.Format)) })).ToArray();
+        if (control == "fields" && types.Length == 0) throw new InvalidDescriptionException($"The setting {name} is a list of columns, but names no {nameof(ColumnTypeAttribute)}.");
 
         return WithoutEmpty(new JsonObject
         {
@@ -89,10 +98,14 @@ public sealed class DescriptionReader(MetadataReader metadata)
             ["help"] = Arg(nameof(HelpAttribute)),
             ["section"] = section,
             ["control"] = control,
-            ["type"] = type[(type.LastIndexOf('.') + 1)..],
+            ["type"] = control == "none" ? "list" : type[(type.LastIndexOf('.') + 1)..],
             ["needed"] = found.ContainsKey("RequiredMemberAttribute") || found.ContainsKey(nameof(NeededAttribute)) ? true : null,
             ["default"] = found.TryGetValue(nameof(DefaultAttribute), out var value) ? Value(value.FixedArguments[0]) : null,
             ["fixed"] = Arg(nameof(FixedAttribute)),
+            ["modes"] = !neverFixed ? null : worked.NamedArguments.Any(argument => argument is { Name: nameof(NeverFixedAttribute.OnlyCSharp), Value: true }) ? new JsonArray("code") : new JsonArray("variable", "code"),
+            ["when"] = neverFixed ? Named(worked, nameof(NeverFixedAttribute.When)) : null,
+            ["whenEmpty"] = Arg(nameof(WhenEmptyAttribute)),
+            ["variableName"] = found.ContainsKey(nameof(VariableNameAttribute)) ? true : null,
             ["showIf"] = found.TryGetValue(nameof(ShowIfAttribute), out var show) ? new JsonObject { ["setting"] = setting(Text(show)), ["values"] = List(show, 1) } : null,
             ["range"] = found.TryGetValue(nameof(RangeAttribute), out var range) ? new JsonArray(Value(range.FixedArguments[0]), Value(range.FixedArguments[1])) : null,
             ["kind"] = Arg(nameof(ConnectionKindAttribute)),
@@ -100,6 +113,8 @@ public sealed class DescriptionReader(MetadataReader metadata)
             ["choices"] = choices is null ? null : new JsonArray(choices),
             ["list"] = Arg(nameof(ChoicesAttribute)) is { } list ? method(list) : null,
             ["columnsOf"] = found.TryGetValue(nameof(ColumnsOfAttribute), out var of) ? new JsonObject { ["map"] = setting(Text(of)), ["onlyFilled"] = of.NamedArguments.Any(argument => argument is { Name: nameof(ColumnsOfAttribute.OnlyFilled), Value: true }) } : null,
+            ["types"] = types.Length > 0 ? new JsonArray(types) : null,
+            ["button"] = found.TryGetValue(nameof(ButtonAttribute), out var button) ? new JsonObject { ["name"] = Text(button), ["method"] = method(Text(button, 1)) } : null,
             ["describe"] = found.TryGetValue(nameof(DescribeAttribute), out var describe)
                 ? new JsonObject { ["method"] = method(Text(describe)), ["reads"] = new JsonArray([.. Items(describe, 1).Select(item => (JsonNode)setting((string)item.Value!))]) } : null
         });
@@ -113,14 +128,16 @@ public sealed class DescriptionReader(MetadataReader metadata)
     private Dictionary<string, CustomAttributeValue<string>> Attributes(CustomAttributeHandleCollection handles)
     {
         var found = new Dictionary<string, CustomAttributeValue<string>>(StringComparer.Ordinal);
-        foreach (var attribute in handles.Select(metadata.GetCustomAttribute))
-        {
-            var type = attribute.Constructor.Kind == HandleKind.MemberReference ? metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent : default;
-            if (type.Kind != HandleKind.TypeReference) continue;
-            var name = names.Of((TypeReferenceHandle)type);
-            if (name.StartsWith("Panel.Sdk.", StringComparison.Ordinal) || name == "System.Runtime.CompilerServices.RequiredMemberAttribute") found[name[(name.LastIndexOf('.') + 1)..]] = attribute.DecodeValue(names);
-        }
+        foreach (var (name, value) in handles.Select(handle => Read(metadata.GetCustomAttribute(handle)))) if (name is not null) found[name] = value;
         return found;
+    }
+
+    private (string? Name, CustomAttributeValue<string> Value) Read(CustomAttribute attribute)
+    {
+        var type = attribute.Constructor.Kind == HandleKind.MemberReference ? metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent : default;
+        if (type.Kind != HandleKind.TypeReference) return default;
+        var name = names.Of((TypeReferenceHandle)type);
+        return name.StartsWith("Panel.Sdk.", StringComparison.Ordinal) || name == "System.Runtime.CompilerServices.RequiredMemberAttribute" ? (name[(name.LastIndexOf('.') + 1)..], attribute.DecodeValue(names)) : default;
     }
 
     private static string Text(CustomAttributeValue<string> attribute, int index = 0) => (string?)attribute.FixedArguments[index].Value ?? "";

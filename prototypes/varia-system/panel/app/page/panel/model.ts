@@ -1,16 +1,16 @@
 // What the panel works out from a description and the values, without drawing anything.
-import type { Context, Described, DraftOf, Fixed, Incoming, Mapping, Setting, Step, TargetColumn, Values, Written } from '../../description'
+import type { Context, Described, DraftOf, Field, Fixed, Incoming, Mapping, Setting, Step, TargetColumn, Values, Written } from '../../description'
 
 const emptyOf = (setting: Setting): Fixed => {
   if (setting.default !== undefined) return typeof setting.default === 'boolean' ? setting.default : String(setting.default)
   switch (setting.control) {
     case 'switch': return false
-    case 'columns': return []
+    case 'columns': case 'fields': return []
     case 'mapper': return {}
     default: return ''
   }
 }
-export const valueOf = (setting: Setting, values: Values): Written => values[setting.id] ?? { mode: 'fixed', value: emptyOf(setting) }
+export const valueOf = (setting: Setting, values: Values): Written => values[setting.id] ?? (setting.modes ? { mode: setting.modes[0], text: String(setting.default ?? '') } : { mode: 'fixed', value: emptyOf(setting) })
 
 /** Hidden settings keep their values, so a look at another choice loses nothing. */
 export function isShown(setting: Setting, step: Step, values: Values): boolean {
@@ -98,17 +98,32 @@ function chosenOf(setting: Setting, chosen: readonly string[], facts: Facts): re
   return [...new Set(chosen.map(name => spelled(name, names) ?? name))]
 }
 
+// --- A list of columns ---
+
+const typeLike = (name: string) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\d+/g, '\\d+')}$`)
+/** The type that is offered and that this one is an example of: decimal(9,2) is one of decimal(18,2). */
+export const typeOf = (setting: Setting, type: string) => setting.types?.find(item => typeLike(item.name).test(type))
+/** What is wrong with each column, in their order. */
+export function fieldErrors(setting: Setting, fields: readonly Field[]): (string | undefined)[] {
+  return fields.map(field => {
+    if (fields.filter(other => other.name.toLowerCase() === field.name.toLowerCase()).length > 1) return 'There are two columns with this name.'
+    const type = typeOf(setting, field.type)
+    if (!type) return `${field.type || 'Nothing'} is not one of the types.`
+    return type.format && !field.format ? `Write how it looks, such as ${type.format}.` : undefined
+  })
+}
+
 // --- Errors and values ---
 
 export function errorOf(setting: Setting, facts: Facts): string | undefined {
   const now = valueOf(setting, facts.values)
   if (now.mode === 'variable') {
-    if (!now.text.trim()) return 'Pick a variable.'
+    if (!now.text.trim()) return mayBeEmpty(setting) ? undefined : 'Pick a variable.'
     const variable = facts.context.variables.find(item => item.name === now.text.trim())
     if (!variable) return `There is no variable called ${now.text.trim()}.`
     return fits(variable.type, setting.type) ? undefined : `${variable.name} is of type ${variable.type}. ${setting.type} is needed here.`
   }
-  if (now.mode === 'code') return now.text.trim() ? undefined : 'Write an expression.'
+  if (now.mode === 'code') return now.text.trim() || mayBeEmpty(setting) ? undefined : 'Write an expression.'
   const { value } = now
   if (setting.control === 'mapper') {
     const wrong = mappedBy(setting, facts).filter(row => row.error).length
@@ -123,9 +138,18 @@ export function errorOf(setting: Setting, facts: Facts): string | undefined {
     const bare = setting.columnsOf?.onlyFilled ? chosen.find(name => !rows.find(row => row.name === name)?.from) : undefined
     return bare === undefined ? undefined : `${bare} gets no value in ${map.label}.`
   }
+  if (setting.control === 'fields') {
+    const fields = value as readonly Field[], wrong = fieldErrors(setting, fields).filter(Boolean).length
+    if (setting.needed && !fields.length) return 'Add at least one column.'
+    return wrong ? `${wrong} ${wrong === 1 ? 'column needs' : 'columns need'} a look.` : undefined
+  }
   if (typeof value !== 'string') return undefined
-  if (!value.trim()) return setting.needed || setting.control === 'number' || setting.control === 'duration' ? `${setting.label} is needed.` : undefined
+  if (!value.trim()) return setting.needed || setting.whenEmpty === undefined && (setting.control === 'number' || setting.control === 'duration') ? `${setting.label} is needed.` : undefined
   if (setting.control === 'connection' && !facts.context.connections.some(item => item.name === value && item.kind === setting.kind)) return `The project has no connection called ${value} that fits here.`
+  if (setting.variableName) {
+    if (!/^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(value)) return 'Write a name with letters, digits and _ that does not start with a digit.'
+    if (facts.context.variables.some(item => item.name === value)) return `There is already a variable called ${value}.`
+  }
   if (setting.control === 'choice' && !setting.choices?.some(item => item.value === value)) return `${value} is not one of the choices.`
   if (setting.control === 'duration' && secondsOf(value) === undefined) return 'Write a time such as 90 s, 5 min or 1 h 30 min.'
   if (setting.control === 'number') {
@@ -135,7 +159,10 @@ export function errorOf(setting: Setting, facts: Facts): string | undefined {
   }
   return undefined
 }
-const fits = (from: string, to: string) => from === to || from === 'int' && to === 'long'
+/** A setting without a fixed value starts empty, and that is only wrong if it is needed. */
+const mayBeEmpty = (setting: Setting) => setting.modes !== undefined && !setting.needed
+/** A variable of the first type can be used where the second is asked for. A list of any type is a list. */
+export const fits = (from: string, to: string) => from === to || from === 'int' && to === 'long' || to === 'list' && from.startsWith('list<')
 
 export function variableNow(name: string, context: Context): string | undefined {
   const variable = context.variables.find(item => item.name === name.trim())
@@ -145,6 +172,7 @@ export function variableNow(name: string, context: Context): string | undefined 
 /** The C# that means the same as a fixed value, to start from when somebody changes to C#. */
 export function asCode(setting: Setting, value: Fixed): string {
   if (typeof value === 'boolean') return String(value)
+  if (setting.control === 'fields') return `[${(value as readonly Field[]).map(field => `new(${[field.name, field.type, ...field.format ? [field.format] : []].map(item => JSON.stringify(item)).join(', ')})`).join(', ')}]`
   if (Array.isArray(value)) return `[${value.map(item => JSON.stringify(item)).join(', ')}]`
   if (typeof value === 'object') return Object.keys(value).length ? `new() { ${Object.entries(value).map(([to, from]) => `[${JSON.stringify(to)}] = ${JSON.stringify(from)}`).join(', ')} }` : ''
   const text = value as string
@@ -165,11 +193,18 @@ export function draftOf(facts: Facts): DraftOf {
     if (!isShown(setting, facts.step, facts.values)) continue
     const now = valueOf(setting, facts.values)
     if (setting.control === 'mapper') { const items = columnsOf(setting, facts); if (items) described[setting.id] = { items } }
+    if (now.mode !== 'fixed' && !now.text.trim() && mayBeEmpty(setting)) continue
     if (now.mode !== 'fixed') { settings[setting.id] = { written: now.text }; continue }
     if (setting.control === 'mapper') { settings[setting.id] = { value: { pairs: mappedBy(setting, facts).filter(row => row.from).map(row => ({ to: row.name, from: row.from })) } }; continue }
+    if (setting.control === 'fields') { settings[setting.id] = { value: { columns: now.value } }; continue }
     if (now.value === '') continue
     if (typeof now.value === 'string' && errorOf(setting, facts)) { if (now.value.trim()) settings[setting.id] = { wrong: now.value }; continue }
     settings[setting.id] = { value: setting.control === 'number' ? Number(now.value) : setting.control === 'duration' ? secondsOf(now.value as string) : setting.control === 'columns' ? chosenOf(setting, now.value as readonly string[], facts) : now.value }
   }
   return { settings, described, incoming: facts.context.incoming }
+}
+/** The value that a button gave, as the panel keeps it. Its shape was looked at before it came here. */
+export function changedTo(setting: Setting, value: unknown): Fixed | undefined {
+  if (value === undefined || value === null) return undefined
+  return setting.control === 'fields' ? (value as { columns: readonly Field[] }).columns.map(({ name, type, format }) => ({ name, type, ...format ? { format } : {} })) : typeof value === 'number' ? String(value) : value as Fixed
 }

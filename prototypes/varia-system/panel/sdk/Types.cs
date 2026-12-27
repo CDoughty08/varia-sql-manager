@@ -39,6 +39,28 @@ public sealed record OpenIf(string Setting, string Value, string Otherwise);
 /// <summary>A text to read, and the parts of it that are known only during a run.</summary>
 public sealed record Shown(string Text, IReadOnlyList<string> Unknown);
 
+/// <summary>The type of a setting that takes a list of any type. It has no value until the graph runs.</summary>
+public sealed class ItemList { private ItemList() { } }
+
+/// <summary>The columns of the rows that a step makes, as the user wrote them.</summary>
+public sealed record ColumnList(IReadOnlyList<RowColumn> Columns);
+public sealed record RowColumn(string Name, string Type, string? Format = null);
+
+/// <summary>What a button did: a new value for its setting, or only a message. One undo takes the value back.</summary>
+public sealed record Change(object? Value, string Message, string? Missing = null)
+{
+    public static Change AskFor(string setting) => new(null, "", setting);
+}
+
+/// <summary>The first lines of some data. <see cref="Note"/> says what the reader must know, such as where it stopped.</summary>
+public sealed record Sample(IReadOnlyList<string> Columns, IReadOnlyList<SampleLine> Lines, string? Note = null, string? Missing = null)
+{
+    public static Sample AskFor(string setting) => new([], [], null, setting);
+}
+
+/// <summary>One row, or the line that gave none. It has values, an error, or the reason why it is skipped.</summary>
+public sealed record SampleLine(int Number, string Raw, IReadOnlyList<string?>? Values = null, string? Error = null, string? Skipped = null);
+
 /// <summary>
 /// The settings as they stand in the panel. A setting can be a variable or C#, and then it has no value until the graph
 /// runs. So an extension asks whether a value is known, and never gets a guess.
