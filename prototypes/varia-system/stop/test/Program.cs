@@ -458,8 +458,8 @@ async Task<string> ProcessAsync(ProcessCase one, int number)
         if (one.StopAt != "")
         {
             await LinesAsync(one.StopAt.Split(", "));
-            StopRun.SaveStop(folder, Stopped);
-            await current!.StandardInput.WriteLineAsync(Stopped);
+            StopRun.SaveStop(folder, one.Why);
+            await current!.StandardInput.WriteLineAsync(one.Why);
         }
         if (one.KillAt != "")
         {
@@ -485,7 +485,7 @@ async Task<string> ProcessAsync(ProcessCase one, int number)
     Same(string.Join(", ", one.Unknown), string.Join(", ", report.Unknown));
     Same($"{one.Processes}", $"{watched.Processes}");
     Same($"{(one.KillAt == "" ? one.Processes - 1 : 0)}", $"{watched.Ended}");
-    Same(one.StopAt != "" ? Stopped : one.Limit > 0 ? LimitReached : null, report.Stopped);
+    Same(one.StopAt != "" ? one.Why : one.Limit > 0 ? LimitReached : null, report.Stopped);
     return $"{watched.Processes} processes, {watched.Ended} ended by force, exit codes {string.Join(", ", watched.ExitCodes)}";
 
     string Joined(string[] all) => string.Join(", ", one.AnyOrder ? all.Order(StringComparer.Ordinal) : all);

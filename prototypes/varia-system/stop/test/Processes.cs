@@ -8,7 +8,7 @@ namespace Varia.Proof.Stop;
 /// <param name="Expected">The lines of the log. Those of lanes beside each other are compared in any order.</param>
 /// <param name="Limit">The time limit in seconds, for a run that is not stopped from outside.</param>
 /// <param name="KillAt">The line of the log after which the process is killed as if it had crashed.</param>
-internal sealed record ProcessCase(string Name, string StopAt, string[] Expected, int Processes, string[] NotCleanedUp, string[] Unknown, Func<string, Graph> Graph, double Limit = 0, string KillAt = "", bool AnyOrder = false)
+internal sealed record ProcessCase(string Name, string StopAt, string[] Expected, int Processes, string[] NotCleanedUp, string[] Unknown, Func<string, Graph> Graph, double Limit = 0, string KillAt = "", bool AnyOrder = false, string Why = "The execution was stopped.")
 {
     public static readonly TimeSpan Wait = TimeSpan.FromSeconds(1.5), Allowance = TimeSpan.FromSeconds(5);
 
@@ -16,8 +16,8 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
 
     public static IEnumerable<ProcessCase> All()
     {
-        foreach (string how in new[] { "library spins", "library sleeps" })
-            yield return new($"a library that never returns in the work of a graph: {how}", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", how)));
+        foreach ((string how, string why) in new[] { ("library spins", "The execution was stopped."), ("library sleeps", "The execution was canceled.") })
+            yield return new($"a library that never returns in the work of a graph: {how}", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", how)), Why: why);
         yield return new("a library that never returns, ended by the time limit", "", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", "library spins")), Limit: 1);
         yield return new("a library that never returns in a Function: its cleanup is owed, and that of the graph runs", "work began", ["work began", .. Cleanups], 2,
             ["outer.steps[\"\"]/inner.steps[\"\"]/call: deep", "outer.steps[\"\"]/inner.steps[\"\"]/call: wide"], ["outer.steps[\"\"]/inner.steps[\"\"]/call"], log => Nested(log, Graphs.Call(log, "NeverReturns")));
