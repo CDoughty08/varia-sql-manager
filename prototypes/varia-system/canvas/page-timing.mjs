@@ -154,8 +154,8 @@ export async function timePage({ open, load }) {
   const good = (path, steps = 500) => runs.filter(run => run.counts && run.path === path && run.steps === steps)
   const cases = [
     { name: 'the script ends and writes its file', passed: paths.every(path => runs.some(run => run.path === path && run.page.frames > 0)) },
-    { name: 'each frame of a run drew the canvas', passed: runs.every(run => !run.work || run.draws >= run.times.length - 1), detail: runs.map(run => `${run.draws} of ${run.times.length}`).join(', ').slice(0, 300) },
-    { name: 'the camera or the step in the hand moves in each frame of a run', passed: runs.every(run => !run.work || run.still === 0), detail: runs.map(run => `${run.path}: ${run.still} still`).join(', ').slice(0, 300) },
+    { name: 'each frame of a run drew the canvas', passed: runs.every(run => controls.includes(run.path) || run.draws >= run.times.length - 1), detail: runs.map(run => `${run.draws} of ${run.times.length}`).join(', ').slice(0, 300) },
+    { name: 'the camera or the step in the hand moves in each frame of a run', passed: runs.every(run => controls.includes(run.path) || run.still === 0), detail: runs.map(run => `${run.path}: ${run.still} still`).join(', ').slice(0, 300) },
     { name: 'a control draws nothing, and one of them has no canvas on its page', passed: controls.every(path => runs.some(run => run.path === path)) && runs.filter(run => controls.includes(run.path)).every(run => !run.draws && run.canvases === (run.path === withoutCanvas ? 0 : 1)), detail: runs.filter(run => controls.includes(run.path)).map(run => `${run.path}: ${run.draws} draws, ${run.canvases} canvases`).join(', ').slice(0, 300) }
   ]
   // Where no real screen is attached the browser may report nothing about it. 100 ms can be seen as five refreshes of 16.7
