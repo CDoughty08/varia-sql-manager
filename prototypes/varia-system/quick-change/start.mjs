@@ -8,7 +8,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus, freemem, uptime } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -40,7 +40,7 @@ async function timed(args, about = {}) {
   const result = { at: at.toISOString(), processor: cpus()[0].model.trim(), cores: cpus().length, before, after, ...about, times: JSON.parse(readFileSync(own, 'utf8')) }
   rmSync(own)
   writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`)
-  console.log(`Busy before ${before.busyPercent} %, after ${after.busyPercent} % of all cores. Free memory ${after.freeGigabytes} GB. Written to ${file.replace(repository, '').replaceAll('\\', '/').slice(1)}`)
+  console.log(`Busy before ${before.busyPercent} %, after ${after.busyPercent} % of all cores. Free memory ${after.freeGigabytes} GB. Written to ${relative(repository, file).replaceAll('\\', '/')}`)
 }
 
 /** The same script again, alone on this computer as far as the other sessions take the lock. In CI the lock does nothing. */
