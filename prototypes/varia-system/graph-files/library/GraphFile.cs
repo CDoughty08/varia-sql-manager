@@ -42,14 +42,40 @@ public sealed class GraphItem
 /// <summary>Something that has a name in this file: an item, or a parameter, variable or input.</summary>
 public sealed record GraphName(string Name, GraphItem Scope, GraphItem? Item, KdlNode Node);
 
-/// <summary>A place that names an item or a declaration: an order wire, a row wire, or a value such as from=last.Version.</summary>
-public sealed record GraphUse(GraphItem Owner, KdlNode Statement, KdlEntry Entry, GraphItem Scope, IReadOnlyList<GraphName> Path)
+/// <summary>
+/// A place that names an item or a declaration: an order wire, a row wire, or a value such as from=last.Version. Near holds the names
+/// that its own statement brings, such as rows orders in a format. They come before all others.
+/// </summary>
+public sealed record GraphUse(GraphItem Owner, KdlNode Statement, KdlEntry Entry, GraphItem Scope, IReadOnlyList<GraphName> Path, IReadOnlyList<string> Near)
 {
     public bool IsOrderWire => Statement.Name == "after" && Owner.Settings.Contains(Statement);
     public bool IsRowWire => Statement.Name == "in" && Entry.Key == "from" && Owner.Settings.Contains(Statement);
-    /// <summary>A value inside a loop that means the loop's current item, or a field of it.</summary>
-    public bool IsItem => Entry.Key == "from" && !IsRowWire && Target?.Item is { IsLoop: true } loop && loop.Contains(Scope);
+    public bool IsWire => IsOrderWire || IsRowWire;
+    public bool IsValue => Entry.Key == "from" && !IsRowWire;
+    public bool IsNear(string path) => Near.Contains(path.Split('.')[0]);
     public GraphName? Target => Path.Count == 0 ? null : Path[^1];
+}
+
+/// <summary>
+/// What a name stands for, said without the names of steps, so that it can be compared before and after an edit. A step is its id. A
+/// parameter or variable is the id of its container, its lane if it is in one, and its own name. IsItem says that a loop's current
+/// item is meant. Rest is what the path says behind that, such as .Rows.
+/// </summary>
+public sealed record GraphMeaning(string Id, string Place, bool IsItem, string Rest);
+
+/// <summary>Where a name stands: the step or container, and the number of the statement and value in it. An edit elsewhere does not change it.</summary>
+public readonly record struct GraphSlot(string Id, string Place);
+
+/// <summary>One name in the file and what it means there. Use is null in C#, where the name is one of the paths in the code.</summary>
+public sealed record GraphReading(GraphSlot Slot, GraphItem Owner, KdlNode Statement, KdlEntry Entry, GraphUse? Use, GraphMeaning? Meaning);
+
+/// <summary>
+/// What an edit was asked to change: the text from Start to End, or the name of a declaration. All else must mean the same
+/// afterwards.
+/// </summary>
+public sealed record GraphAsked(int Start, int End, KdlNode? Renamed = null, string? NewName = null)
+{
+    public bool Holds(int start, int end) => start >= Start && end <= End;
 }
 
 /// <summary>
@@ -78,7 +104,8 @@ public sealed partial class GraphFile
     /// <summary>What is wrong with the graph although it is KDL. An edit may leave these, but never add one.</summary>
     public IReadOnlyList<GraphProblem> Problems { get; }
 
-    readonly Dictionary<GraphItem, Dictionary<string, GraphName>> names = [];
+    readonly Dictionary<GraphItem, Dictionary<string, GraphName>> names = [], codeNames = [];
+    readonly Dictionary<KdlEntry, GraphUse> useOf = new(ReferenceEqualityComparer.Instance);
 
     public GraphFile(KdlDocument document)
     {
@@ -88,8 +115,14 @@ public sealed partial class GraphFile
         Root = Read(top[0], null, false);
         var all = Root.WithAllInside.ToList();
         Items = all.Where(item => !item.IsLane).ToList();
-        foreach (var scope in all.Where(item => item.HoldsItems)) names[scope] = NamesIn(scope);
+        foreach (var scope in all.Where(item => item.HoldsItems))
+        {
+            names[scope] = NamesIn(scope);
+            codeNames[scope] = [];
+            foreach (var name in names[scope].Values) codeNames[scope].TryAdd(CodeName(name.Name), name);
+        }
         Uses = all.SelectMany(UsesOf).ToList();
+        foreach (var use in Uses) useOf[use.Entry] = use;
         Problems = FindProblems(all).DistinctBy(problem => problem.Key).ToList();
     }
 
@@ -143,19 +176,22 @@ public sealed partial class GraphFile
         if (!names) return null;
         // A wire of a container starts beside it. Its other settings also see what is inside.
         var wire = setting.Name is "after" or "in" && setting != owner.Node;
-        var scope = owner.HoldsItems && !wire && setting != owner.Node || owner.IsRoot ? owner : owner.Parent!;
-        var first = entry.Value.Text.Split('.')[0];
+        var scope = ScopeOf(owner, setting);
         // rows orders is a name that only its own statement knows, such as format, and other rows beside it. A wire never means it.
-        var near = setting == owner.Node ? [] : setting.Name == "rows" ? owner.Settings : [setting];
-        if (near.SelectMany(EntriesIn).Any(other => other.Node.Name == "rows" && other.Entry is { Key: null, Disabled: false } && other.Entry.Value.Text == first && other.Node != statement)) return new GraphUse(owner, statement, entry, scope, []);
-        return new GraphUse(owner, statement, entry, scope, Resolve(entry.Value.Text, scope, isValue: entry.Key == "from" && !wire));
+        var around = setting == owner.Node ? [] : setting.Name == "rows" ? owner.Settings : [setting];
+        var near = around.SelectMany(EntriesIn).Where(other => other.Node.Name == "rows" && other.Entry is { Key: null, Disabled: false } && other.Node != statement).Select(other => other.Entry.Value.Text).ToList();
+        var use = new GraphUse(owner, statement, entry, scope, [], near);
+        return use.IsNear(entry.Value.Text) ? use : use with { Path = Resolve(entry.Value.Text, scope, entry.Key == "from" && !wire, this.names) };
     }
+
+    /// <summary>Where the names in a statement are looked up first. A wire and the line of the item itself stand beside it, its other settings also see what is inside.</summary>
+    static GraphItem ScopeOf(GraphItem owner, KdlNode setting) => owner.IsRoot || owner.HoldsItems && setting != owner.Node && setting.Name is not ("after" or "in") ? owner : owner.Parent!;
 
     /// <summary>
     /// Finds the first name from the inside out. A name behind it, as in extract.keep, is looked up in that container. But inside a
     /// loop, a value that names the loop means its current item, so order.lines is a field there and never the step lines.
     /// </summary>
-    IReadOnlyList<GraphName> Resolve(string path, GraphItem from, bool isValue)
+    static IReadOnlyList<GraphName> Resolve(string path, GraphItem from, bool isValue, Dictionary<GraphItem, Dictionary<string, GraphName>> names)
     {
         var parts = path.Split('.');
         for (var scope = from; scope != null; scope = scope.Parent)
@@ -164,7 +200,8 @@ public sealed partial class GraphFile
             var chain = new List<GraphName> { found };
             for (var i = 1; i < parts.Length && chain[^1].Item is { HoldsItems: true } container && !(isValue && container.IsLoop && container.Contains(from)); i++)
             {
-                if (Inside(container, parts[i]) is not { } inner) break;
+                // A step in a lane has no name outside that lane: whether it ran at all depends on how the rest ended.
+                if (!names[container].TryGetValue(parts[i], out var inner) || inner.Item == null) break;
                 chain.Add(inner);
             }
             return chain;
@@ -172,8 +209,81 @@ public sealed partial class GraphFile
         return [];
     }
 
-    /// <summary>A step in a lane has no name outside that lane: whether it ran at all depends on how the rest ended.</summary>
-    GraphName? Inside(GraphItem container, string name) => names[container].TryGetValue(name, out var found) && found.Item != null ? found : null;
+    /// <summary>What this path means, or would mean, in the place of a use.</summary>
+    public GraphMeaning? Meaning(GraphUse use, string path, GraphAsked? asked = null)
+    {
+        var (id, place) = PlaceOf(use.Owner);
+        return use.IsNear(path) ? new GraphMeaning(id, $"{place}/rows", false, path) : Meaning(path, use.Scope, use.IsValue, asked: asked);
+    }
+
+    /// <summary>What a path means from here, or null if it names nothing in this file. C# uses the same rules, and its own spelling of a name.</summary>
+    public GraphMeaning? Meaning(string path, GraphItem from, bool isValue, bool code = false, GraphAsked? asked = null)
+    {
+        var chain = Resolve(path, from, isValue, code ? codeNames : names);
+        if (chain.Count == 0) return null;
+        var target = chain[^1];
+        var (id, place) = PlaceOf(target.Item ?? target.Scope);
+        if (target.Item == null) place += $"/{target.Node.Name} {(asked?.Renamed == target.Node ? asked.NewName : target.Name)}";
+        return new GraphMeaning(id, place, isValue && target.Item is { IsLoop: true } loop && loop.Contains(from), string.Concat(path.Split('.').Skip(chain.Count).Select(part => "." + part)));
+    }
+
+    /// <summary>The id of an item, and for a lane its place in the container with that id.</summary>
+    static GraphSlot PlaceOf(GraphItem item)
+    {
+        if (item.Id != null || item.Parent == null) return new(item.Id ?? "", "");
+        var (id, place) = PlaceOf(item.Parent);
+        return new(id, $"{place}/{item.Word}{item.Parent.Items.TakeWhile(other => other != item).Count(other => other.Id == null && other.Word == item.Word)}");
+    }
+
+    /// <summary>
+    /// Every name in the file with what it means: in values, in wires, and in C#, where a word inside a string counts too, because only
+    /// the compiler can tell. What was asked to change is left out, and what is removed does not count in the numbers of the slots.
+    /// </summary>
+    public IEnumerable<GraphReading> Readings(GraphAsked? asked = null)
+    {
+        foreach (var item in Root.WithAllInside)
+        {
+            var (id, place) = PlaceOf(item);
+            foreach (var reading in In(item.Node, item.Node, place + "/", false)) yield return reading;
+            var numbers = new Dictionary<string, int>();
+            foreach (var setting in item.Settings.Where(setting => asked?.Holds(setting.Start, setting.End) != true))
+            {
+                // Wires come and go, so they are counted apart from the settings.
+                var kind = setting.Name switch { "after" => "after", "in" => $"in {setting.Arguments.FirstOrDefault()?.Value.Text}", _ => "" };
+                var number = numbers[kind] = numbers.GetValueOrDefault(kind) + 1;
+                foreach (var reading in In(setting, setting, $"{place}/{kind}{number}", true)) yield return reading;
+            }
+
+            IEnumerable<GraphReading> In(KdlNode node, KdlNode setting, string at, bool deep)
+            {
+                var entries = node.Entries.Where(entry => !entry.Disabled).ToList();
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i];
+                    if (asked?.Holds(entry.Start, entry.End) == true) continue;
+                    var slot = $"{at}:{entry.Key}{entries.Take(i).Count(other => other.Key == entry.Key)}";
+                    var scope = ScopeOf(item, setting);
+                    if (useOf.GetValueOrDefault(entry) is { } use)
+                        yield return new(new(id, slot), item, node, entry, use, Meaning(use, entry.Value.Text, asked));
+                    else if (entry.Value.Kind == KdlValueKind.Text && (entry.Key != null ? CodeKeys.Contains(entry.Key) : WordsWithoutName.Contains(node.Name)))
+                    {
+                        var number = 0;
+                        foreach (Match match in CodePath().Matches(entry.Value.Text))
+                            yield return new(new(id, $"{slot}~{number++}"), item, node, entry, null, Meaning(string.Join('.', Word().Matches(match.Value).Select(word => word.Value)), scope, true, true, asked));
+                    }
+                }
+                if (deep) foreach (var (child, i) in node.Children.Select((child, i) => (child, i))) foreach (var reading in In(child, setting, $"{at}.{i}", true)) yield return reading;
+            }
+        }
+    }
+
+    /// <summary>What a wire is, without the names of steps: what it leads to, on which condition or into which input, and from what.</summary>
+    public string WireKey(GraphUse use)
+    {
+        var (id, place) = PlaceOf(use.Owner);
+        var how = use.IsRowWire ? "rows " + use.Statement.Arguments.FirstOrDefault()?.Value.Text : string.Join(' ', use.Statement.Entries.Where(entry => !entry.Disabled && entry.Key != null).Select(entry => $"{entry.Key}={entry.Value.Text}").Order(StringComparer.Ordinal));
+        return $"{id}{place} {how} {Meaning(use, use.Entry.Value.Text)?.ToString() ?? use.Entry.Value.Text}";
+    }
 
     // --- What is wrong ---
 
@@ -221,26 +331,17 @@ public sealed partial class GraphFile
         if (inCircle.Count > 0) yield return string.Join(", ", inCircle);
     }
 
-    public IEnumerable<GraphName> Names => names.Values.SelectMany(scope => scope.Values);
-
-    /// <summary>The C# in this file, in the order of the file, with the item that it belongs to.</summary>
-    public IEnumerable<(GraphItem Item, KdlNode Node, KdlEntry Entry)> Code() =>
-        Root.WithAllInside.SelectMany(item => item.Settings.SelectMany(EntriesIn).Concat(item.Node.Entries.Select(entry => (Node: item.Node, Entry: entry))).Select(place => (Item: item, place.Node, place.Entry)))
-            .Where(place => !place.Entry.Disabled && place.Entry.Value.Kind == KdlValueKind.Text)
-            .Where(place => place.Entry.Key != null ? CodeKeys.Contains(place.Entry.Key) : WordsWithoutName.Contains(place.Node.Name))
-            .OrderBy(place => place.Entry.Start);
-
-    /// <summary>
-    /// Whether C# seems to use this path, such as a.b in a.b.Rows. In x.a.b it is something else, but not in the range 0..a.b.
-    /// A word inside a C# string counts too, because only the compiler can tell.
-    /// </summary>
-    public static bool UsedIn(string code, IEnumerable<string> path) =>
-        Regex.IsMatch(code, $@"(?<!\w)(?<!(?<!\.)\.){string.Join(@"\s*[?!]?\s*\.\s*", path.Select(name => Regex.Escape(CodeName(name))))}(?!\w)", RegexOptions.CultureInvariant);
-
     public GraphPlace Place(int at, string what, string text) => new(KdlText.Position(Document.Text, at).Line, what, text);
 
     /// <summary>A name such as batch-size is batchSize in C#.</summary>
     public static string CodeName(string name) => DashAndLetter().Replace(name, match => match.Groups[1].Value.ToUpperInvariant());
+
+    /// <summary>A path in C#, such as a.b.Rows or a?.b. In f().a the a is something else, but not in the range 0..a.b.</summary>
+    [GeneratedRegex(@"(?<!\w)(?<!(?<!\.)\.\s*)\w+(?:\s*[?!]?\s*\.\s*\w+)*")]
+    private static partial Regex CodePath();
+
+    [GeneratedRegex(@"\w+")]
+    private static partial Regex Word();
 
     [GeneratedRegex("-(.)")]
     private static partial Regex DashAndLetter();

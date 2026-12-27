@@ -26,7 +26,7 @@ static class RandomTests
                     catch (Exception error) when (error is not CheckFailed) { throw new CheckFailed($"Row {seed}: {error}"); }
                 }
             });
-        cases.Run($"{rows * 500} single edits on small graphs with variables and loops: each value means the same, or is in the result", () => SmallGraphs.Run(rows * 500));
+        cases.Run($"{rows * 500} small graphs, two edits on each: every name, wire and comment is the same, or is in the result", () => SmallGraphs.Run(rows * 500));
         cases.Run("every kind of edit was among them", () =>
         {
             foreach (var (kind, (done, refused)) in counts) Console.WriteLine($"  {kind,-18}{done,6} done {refused,6} refused");
@@ -272,111 +272,6 @@ static class RandomTests
             }).Where(wire => wire != default).ToHashSet();
             var found = now.Where(wire => !fresh.Contains(wire.To) || kind == "wrap").Where(wire => kind != "paste" || !fresh.Contains(wire.From)).ToHashSet();
             Check.That(found.SetEquals(expected), $"The wires are not right. Missing: {string.Join(", ", expected.Except(found))}. Too many: {string.Join(", ", found.Except(expected))}");
-        }
-    }
-}
-
-/// <summary>
-/// The sample has no variables in containers, and no field of a loop's item that is also the name of a step. These graphs have
-/// many. What a value means is worked out here and not by the reader of the graph.
-/// </summary>
-static class SmallGraphs
-{
-    static readonly string[] Names = ["a", "b", "c", "d", "e", "f"], Variables = ["low", "high"];
-
-    public static void Run(int count)
-    {
-        int done = 0, listed = 0, items = 0;
-        for (var seed = 0; seed < count; seed++)
-        {
-            var random = new Random(seed);
-            var text = Make(random);
-            var n = 0;
-            var editor = new GraphEditor(KdlText.Encode(text), () => $"new{++n}");
-            var before = Meanings(editor.Graph);
-            items += before.Values.Count(meaning => meaning.Means.StartsWith("the item", StringComparison.Ordinal));
-            var all = editor.Graph.Items.Skip(1).ToList();
-            GraphItem one = all[random.Next(all.Count)], box = editor.Graph.Items.Where(item => item.HoldsItems).OrderBy(_ => random.Next()).First();
-            GraphEditResult result;
-            try
-            {
-                result = random.Next(5) switch
-                {
-                    0 or 1 => editor.Move(one.Id!, new GraphSpot(box.Id!, box.Items.Any(item => item.IsLane) && random.Next(3) == 0 ? "finally" : null)),
-                    2 => editor.Wrap([one.Id!], new NewItem("sequence", "w", [], [])),
-                    3 => one.IsContainer ? editor.Unwrap(one.Id!) : editor.Delete(one.Id!),
-                    _ => editor.Rename(one.Id!, "z")
-                };
-            }
-            catch (GraphEditException) { Check.That(editor.Text == text, $"Graph {seed}: a refused edit changed the text"); continue; }
-            done++;
-            var lines = editor.Text.Split('\n');
-            foreach (var (value, now) in Meanings(new GraphEditor(editor.Bytes).Graph))
-            {
-                var was = before[value];
-                if (was == now || was.Means == "") continue;
-                Check.That(result.Broken.Any(place => lines[place.Line - 1].Contains($"bind {value} ", StringComparison.Ordinal)), $"Graph {seed}, {editor.LastEdit}: {value} was {was} and is {now}, and nothing says so\n{text}\n{editor.Text}");
-                listed++;
-            }
-        }
-        Console.WriteLine($"Small graphs: {done} edits done, {listed} values in the result, {items} fields of a loop's item");
-        Check.That(done > count / 2 && listed > count / 20 && items > count / 10, "Too few edits, or too few values that changed, to say anything");
-    }
-
-    static string Make(Random random)
-    {
-        int ids = 0, values = 0;
-        return "graph g id=g1 {\n" + Block(0, "  ", []) + "}\n";
-
-        // Names around a block are not used in it again, because hiding one is a problem of the file.
-        string Block(int depth, string space, IReadOnlyList<string> around)
-        {
-            var text = "";
-            var free = Variables.Concat(Names).Except(around).ToList();
-            var here = new List<string>();
-            foreach (var name in free.Intersect(Variables).Where(_ => random.Next(3) == 0)) { here.Add(name); text += $"{space}var {name} value=1\n"; }
-            var steps = free.Intersect(Names).OrderBy(_ => random.Next()).Take(random.Next(1, 4)).ToList();
-            here.AddRange(steps);
-            foreach (var name in steps)
-            {
-                var word = depth < 3 ? random.Next(5) switch { 0 or 1 => "for-each", 2 => "sequence", _ => "step" } : "step";
-                text += $"{space}{word} {name}{(word == "for-each" ? " in=\"list\"" : "")} id=i{++ids} {{\n";
-                if (word == "step") for (var i = random.Next(1, 4); i > 0; i--) text += $"{space}  bind v{++values} from={Value([.. around, .. here])}\n";
-                else
-                {
-                    text += Block(depth + 1, space + "  ", [.. around, .. here]);
-                    if (random.Next(3) == 0) text += $"{space}  finally {{\n{space}    step last{ids} id=i{++ids} {{\n{space}      bind v{++values} from={Value([.. around, .. here])}\n{space}    }}\n{space}  }}\n";
-                }
-                text += $"{space}}}{(word == "step" ? "" : " // " + name)}\n";
-            }
-            return text;
-        }
-
-        // Any path will do. It may name a step, a variable, a field of an item, or nothing.
-        string Value(IReadOnlyList<string> known) => string.Join('.', Enumerable.Range(0, random.Next(1, 4)).Select(i => i == 0 ? known[random.Next(known.Count)] : Names[random.Next(Names.Length)]));
-    }
-
-    /// <summary>What each value names, by an id or a place, and what is left of its path.</summary>
-    static Dictionary<string, (string Means, string Behind)> Meanings(GraphFile graph)
-    {
-        var found = new Dictionary<string, (string, string)>();
-        foreach (var step in graph.Items) foreach (var bind in step.Settings.Where(node => node.Name == "bind")) found[bind.Arguments.First().Value.Text] = Meaning(step, bind.Property("from")!.Value.Text.Split('.'));
-        return found;
-
-        static (string, string) Meaning(GraphItem step, string[] path)
-        {
-            for (var scope = step.Parent; scope != null; scope = scope.Parent)
-            {
-                if (scope.Settings.Any(node => node.Name == "var" && node.Arguments.First().Value.Text == path[0])) return ($"{path[0]} of {scope.Id}", string.Join('.', path[1..]));
-                if (scope.Items.Find(item => item.Name == path[0]) is not { } item) continue;
-                var at = 1;
-                bool IsTheItem() => item.Word == "for-each" && item.Contains(step);
-                while (at < path.Length && !IsTheItem() && item.Items.Find(inner => inner.Name == path[at]) is { } next) { item = next; at++; }
-                if (IsTheItem()) return ($"the item of {item.Id}", string.Join('.', path[at..]));
-                // Outside a loop its name alone means nothing, because there is no current item. Nor does a name that a container does not hold.
-                return item.Word == "for-each" || item.Word == "sequence" && at < path.Length ? ("", "") : (item.Id!, string.Join('.', path[at..]));
-            }
-            return ("", "");
         }
     }
 }

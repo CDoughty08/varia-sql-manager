@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace Varia.Proofs.GraphFiles;
 
 /// <summary>
@@ -15,11 +13,12 @@ public sealed record NewSetting(string Word, string? Name, NewValue Value);
 public sealed record NewItem(string Word, string? Name, IReadOnlyList<(string Key, NewValue Value)> Header, IReadOnlyList<NewSetting> Settings);
 
 /// <summary>
-/// What a person should hear about an edit. Broken names stood for something before the edit and do not any more, such as the item
-/// of a loop outside that loop. InCode is C# that seems to use a name which is now another one, or gone. Nothing changes C# here:
-/// that needs the C# compiler.
+/// What a person should hear about an edit. Broken values mean something else than before, or nothing, or something where they meant
+/// nothing, such as the item of a loop outside that loop. In a paste, wires inside the copy count too. InCode is the same for names
+/// in C#. Nothing changes C# here: that needs the C# compiler. NewWires are wires that were not there before. Gone is what was there
+/// before: wires, comments, and steps in the lanes of an unwrapped container. Its lines are those of the file before the edit.
 /// </summary>
-public sealed record GraphEditResult(string? NewId, IReadOnlyList<GraphPlace> Broken, IReadOnlyList<GraphPlace> InCode);
+public sealed record GraphEditResult(string? NewId, IReadOnlyList<GraphPlace> Broken, IReadOnlyList<GraphPlace> InCode, IReadOnlyList<GraphPlace> NewWires, IReadOnlyList<GraphPlace> Gone);
 
 /// <summary>
 /// Changes a graph file in place. Every edit is a list of small replacements. The text is read again after each group of them,
@@ -39,12 +38,16 @@ public sealed partial class GraphEditor
     GraphFile graph;
     Lines lines;
     List<Splice[]> groups = [];
+    GraphFile before;
+    GraphAsked? asked;
+    // What the names in pasted steps meant where they were copied, with the new ids.
+    Dictionary<GraphSlot, GraphMeaning?> pasted = [];
 
     public GraphEditor(byte[] bytes, Func<string>? newId = null)
     {
         saved = bytes;
         text = KdlText.Decode(bytes);
-        graph = new GraphFile(KdlReader.Read(text));
+        before = graph = new GraphFile(KdlReader.Read(text));
         lines = new Lines(graph.Document);
         this.newId = newId ?? (() => string.Concat(Random.Shared.GetItems<char>("abcdefghijklmnopqrstuvwxyz0123456789", 4).Prepend('s')));
     }
@@ -72,18 +75,22 @@ public sealed partial class GraphEditor
 
     // --- One edit, undo and redo ---
 
-    GraphEditResult Edit(string what, Func<string?> edit, Func<(List<GraphPlace> Broken, List<GraphPlace> InCode)>? more = null)
+    GraphEditResult Edit(string what, Func<string?> edit)
     {
         var (oldText, oldGraph, oldLines) = (text, graph, lines);
-        groups = [];
+        (groups, before, asked, pasted) = ([], graph, null, []);
         try
         {
             CheckIds();
             var id = edit();
+            // In a paste, what the names in the copy meant at their old place counts too.
+            var readings = before.Readings(asked).ToList();
+            var was = readings.Select(reading => KeyValuePair.Create(reading.Slot, reading.Meaning)).Concat(pasted).ToDictionary();
+            var now = KeepMeanings(was);
             if (graph.Problems.ExceptBy(oldGraph.Problems.Select(old => old.Key), problem => problem.Key).FirstOrDefault() is { } problem) throw new GraphEditException(problem.Text);
+            var result = Compare(id, readings, was, now);
             if (text != oldText) { done.Push(new Change(what, groups)); undone.Clear(); }
-            var (broken, inCode) = more?.Invoke() ?? ([], []);
-            return new GraphEditResult(id, [.. Broken(oldGraph).Union(broken).OrderBy(place => place.Line)], [.. InCode(oldGraph, graph), .. inCode]);
+            return result;
         }
         catch (Exception error)
         {
@@ -148,49 +155,7 @@ public sealed partial class GraphEditor
     Splice Replace((int Start, int End) place, string with) => Replace(place.Start, place.End, with);
     static Splice Insert(int at, string what) => new(at, "", what);
     Splice RemoveWithComments(KdlNode node) => Replace(lines.WithCommentsAbove(node), lines.Of(node).End, "");
-
-    /// <summary>Names that meant something before and now mean nothing, or something else: a.b still finds a when b is gone.</summary>
-    List<GraphPlace> Broken(GraphFile old)
-    {
-        static string Key(GraphUse use) => $"{use.Owner.Key}|{use.Statement.Name}|{use.Statement.Arguments.FirstOrDefault()?.Value.Text}|{use.Entry.Value.Text}";
-        // Containers side by side may have variables with the same name, so the name alone does not say which one it is.
-        static string? Meant(GraphUse use) => use.Target is not { } target ? null : target.Item?.Id ?? $"{target.Name} of {target.Scope.Key}";
-        // The name of a loop also finds it from outside, but only inside is there a current item.
-        static string? NoItem(GraphUse use) => use.Entry.Key == "from" && use.Target?.Item is { IsLoop: true } loop && !loop.Contains(use.Owner) ? $"{use.Owner.Id ?? use.Owner.Parent?.Id}|{use.Statement.Name}|{use.Statement.Arguments.FirstOrDefault()?.Value.Text}|{loop.Id}" : null;
-        var before = old.Uses.ToLookup(Key, Meant);
-        var outside = old.Uses.Select(NoItem).ToHashSet();
-        return graph.Uses.Where(use => NoItem(use) is { } item && !outside.Contains(item) || (before[Key(use)].FirstOrDefault() is { } was ? was != Meant(use) : use.Target == null && !before.Contains(Key(use))))
-            .Select(Place).ToList();
-    }
-
-    GraphPlace Place(GraphUse use) => graph.Place(use.Entry.Start, $"{use.Statement.Name} of {use.Owner.Label}", use.Entry.Value.Text);
-
-    /// <summary>The C# that named something by a path which is another one now, or none: after a rename, but also after a move, a wrap or a delete.</summary>
-    static List<GraphPlace> InCode(GraphFile old, GraphFile now)
-    {
-        // A declaration has no id. After a rename the old one is simply gone.
-        static string Key(GraphName name) => name.Item != null ? name.Item.Key : $"{name.Scope.Key}/{name.Name}";
-        static List<string>? PathFrom(GraphName name, GraphItem owner, bool header) => Path(name, owner.Parent != null && (header || !owner.HoldsItems) ? owner.Parent : owner, item => item.Parent);
-        var known = old.Names.ToLookup(name => GraphFile.CodeName(name.Name));
-        var names = now.Names.DistinctBy(Key).ToDictionary(Key);
-        var owners = old.Root.WithAllInside.DistinctBy(item => item.Key).ToDictionary(item => item.Key);
-        bool Differs(GraphItem owner, KdlNode node, string code)
-        {
-            if (!owners.TryGetValue(owner.Key, out var was)) return false;
-            foreach (var name in Words().Matches(code).Select(word => word.Value).Distinct().SelectMany(word => known[word]))
-            {
-                if (PathFrom(name, was, node == owner.Node) is not { } before) continue;
-                if (names.TryGetValue(Key(name), out var same) && PathFrom(same, owner, node == owner.Node) is { } after && after.SequenceEqual(before) && !(name.Item is { IsLoop: true } loop && loop.Contains(was) && !same.Item!.Contains(owner))) continue;
-                if (GraphFile.UsedIn(code, before)) return true;
-            }
-            return false;
-        }
-        return now.Code().Where(place => Differs(place.Item, place.Node, place.Entry.Value.Text))
-            .Select(place => now.Place(place.Entry.Start, $"{place.Node.Name} of {place.Item.Label}", place.Entry.Value.Text)).ToList();
-    }
-
-    [GeneratedRegex(@"\w+")]
-    private static partial Regex Words();
+    GraphAsked WithComments(KdlNode node) => new(lines.WithCommentsAbove(node), lines.Of(node).End);
 
     // --- Settings, wires and notes ---
 
@@ -213,12 +178,12 @@ public sealed partial class GraphEditor
         {
             if (value != null) AddStatement(address.Id, false, (indentation, lineEnd) => SettingText(new NewSetting(address.Word, address.Name, value), indentation, lineEnd));
         }
-        else if (value == null) Apply([RemoveWithComments(node)]);
+        else if (value == null) { asked = WithComments(node); Apply([RemoveWithComments(node)]); }
         else
         {
             var values = node.Entries.Where(entry => !entry.Disabled).Where(entry => entry.Key is "from" or "value" or "file" or "secret" || entry.Key == null && (address.Name == null || entry != node.Arguments.First())).ToList();
             if (values.Count > 1) throw new GraphEditException($"{address.Word} has {values.Count} values. Change it in the text");
-            if (values.Count == 1) Apply([ReplaceValue(node, values[0], value)]);
+            if (values.Count == 1) { asked = new(values[0].Start, values[0].End); Apply([ReplaceValue(node, values[0], value)]); }
             else Apply([Insert(node.End, " " + ValueText(node, value))]);
         }
         return null;
@@ -238,6 +203,7 @@ public sealed partial class GraphEditor
     {
         if (node.Property(key) is { } entry)
         {
+            asked = new(entry.Start, entry.End);
             if (value != null) { Apply([ReplaceValue(node, entry, value with { Key = key })]); return; }
             var before = graph.Document.Pieces[graph.Document.PieceAt(entry.Start - 1)];
             Apply([Replace(before.Kind == KdlPieceKind.Space ? before.Start : entry.Start, entry.End, "")]);
@@ -347,6 +313,7 @@ public sealed partial class GraphEditor
         int same = 0, sameEnd = 0;
         while (same < was.Count && same < now.Count && NoteLine(was[same].Text) == now[same]) same++;
         while (sameEnd < was.Count - same && sameEnd < now.Count - same && NoteLine(was[^(sameEnd + 1)].Text) == now[^(sameEnd + 1)]) sameEnd++;
+        asked = new(start, end);
         var from = start + was.Take(same).Sum(line => line.Length);
         Apply([Replace(from, end - was.TakeLast(sameEnd).Sum(line => line.Length), string.Concat(now[same..^sameEnd].Select(line => $"{indentation}//{(line.Length == 0 ? "" : " ")}{line}{lineEnd}")))]);
         return null;
@@ -418,6 +385,7 @@ public sealed partial class GraphEditor
             if (address.Word is not ("parameter" or "var" or "input") || address.Name == null) throw new GraphEditException("This is not a parameter or variable");
             if (address.Name == name) return null;
             CheckName(name);
+            asked = new(-1, -1, node, name);
             Apply(RenameUses(node, name));
             return null;
         });
@@ -430,6 +398,7 @@ public sealed partial class GraphEditor
         {
             var place = use.Path.ToList().FindIndex(step => step.Node == named);
             if (place < 0) continue;
+            if (place == 0 && use.IsNear(name)) throw new GraphEditException($"{use.Statement.Name} of {use.Owner.Label} names this too, and {name} would mean the rows {name} of its own statement there");
             yield return ReplacePart(use.Entry, use.Path.Take(place).Sum(step => step.Name.Length + 1), use.Path[place].Name.Length, name);
         }
     }
@@ -456,15 +425,17 @@ public sealed partial class GraphEditor
     {
         if (node.Body == null) return null;
         var end = lines.Of(node).End;
-        for (var i = graph.Document.PieceAt(node.Body.Close) + 1; i < graph.Document.Pieces.Count && graph.Document.Pieces[i].Start < end; i++)
-        {
-            var piece = graph.Document.Pieces[i];
-            if (piece.Kind == KdlPieceKind.LineComment)
-            {
-                var comment = text[(piece.Start + 2)..piece.End];
-                return comment.Trim() == was ? Replace(piece.Start + 2 + comment.IndexOf(was, StringComparison.Ordinal), piece.Start + 2 + comment.IndexOf(was, StringComparison.Ordinal) + was.Length, now) : null;
-            }
-        }
-        return Insert(node.End, $" // {now}");
+        if (CommentBehind(graph.Document, node) is not { } piece || piece.Start >= end) return Insert(node.End, $" // {now}");
+        var comment = text[(piece.Start + 2)..piece.End];
+        var at = piece.Start + 2 + comment.IndexOf(was, StringComparison.Ordinal);
+        return comment.Trim() == was ? Replace(at, at + was.Length, now) : null;
+    }
+
+    /// <summary>The // comment on the line of the closing brace.</summary>
+    static KdlPiece? CommentBehind(KdlDocument document, KdlNode node)
+    {
+        for (var i = node.Body == null ? document.Pieces.Count : document.PieceAt(node.Body.Close) + 1; i < document.Pieces.Count && document.Pieces[i].Kind != KdlPieceKind.LineEnd; i++)
+            if (document.Pieces[i].Kind == KdlPieceKind.LineComment) return document.Pieces[i];
+        return null;
     }
 }

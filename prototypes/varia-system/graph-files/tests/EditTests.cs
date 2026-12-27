@@ -422,6 +422,7 @@ static class EditTests
         NoId(cases, G);
         Lanes(cases, G);
         Leftovers(cases, G, Odd);
+        Meanings(cases, G, Odd);
         cases.Run("a value that lost its step inside a container is in the result", () =>
         {
             var editor = new GraphEditor(KdlText.Encode(G + "  sequence a id=q1 {\n    step b id=s1\n  } // a\n  step c id=s2 {\n    bind x from=a.b.Rows\n  }\n}\n"));
@@ -441,7 +442,8 @@ static class EditTests
             }
             Lists("A rename of the step", e => e.Rename("s1", "f"), 5, 9, 10);
             Lists("A rename of the container", e => e.Rename("q1", "f"), 9, 10, 11);
-            Lists("A move out", e => e.Move("s1", new GraphSpot("g1", First: true)), 9, 10);
+            // The c in line 11 meant nothing in this file before, and now finds the step.
+            Lists("A move out", e => e.Move("s1", new GraphSpot("g1", First: true)), 9, 10, 11);
             Lists("A move of the reader", e => e.Move("s2", new GraphSpot("g1", First: true)), 3);
             Lists("A wrap", e => e.Wrap(["s1"], Sequence("w")), 7, 11, 12);
             Lists("An unwrap", e => e.Unwrap("q1"), 7, 8, 9);
@@ -663,10 +665,73 @@ static class EditTests
             Lists("A move that stays outside", editor.Move("st4r7", new GraphSpot("q6t9s", Behind: "sj2f9")), "", "");
             Lists("A move out of the loop over shops", editor.Move("sp1n6", new GraphSpot("g4n8c2vb")), "connection of ping shop.Server", "");
             Lists("A rename afterwards", editor.Rename("sp1n6", "ping-one"), "", "");
-            Lists("A move back", editor.Move("sp1n6", new GraphSpot("l7r3x")), "", "");
+            Lists("A move back", editor.Move("sp1n6", new GraphSpot("l7r3x")), "connection of ping-one shop.Server", "");
             Lists("A paste outside", editor.Paste(new GraphSpot("g4n8c2vb"), editor.Copy(["sp1n6"])), "connection of ping-one-2 shop.Server", "");
             Lists("A wrap inside the loop", editor.Wrap(["sp1n6"], Sequence("around")), "", "");
         });
+    }
+
+    /// <summary>What an edit must leave alone, and what it must say. The random small graphs look for the same without a list of cases.</summary>
+    static void Meanings(Cases cases, string start, Action<string, string, Action<GraphEditor>, string> odd)
+    {
+        static string Said(IEnumerable<GraphPlace> places) => string.Join(", ", places.Select(place => $"{place.Line} {place.What}: {place.Text}"));
+        void Lists(string what, string text, Func<GraphEditor, GraphEditResult> edit, string broken = "", string code = "", string wires = "", string gone = "") => cases.Run("the result says " + what, () =>
+        {
+            var result = edit(new GraphEditor(KdlText.Encode(text), Ids()));
+            var found = new[] { Said(result.Broken), Said(result.InCode), Said(result.NewWires), Said(result.Gone) };
+            Check.That(found.SequenceEqual([broken, code, wires, gone]), string.Join(" | ", found));
+        });
+
+        const string load = "  sequence load id=l1 {\n    step count id=c1\n    step write id=w1 {\n      bind rows from=load.count.Rows\n    }\n    dataflow f id=f1 {\n      stage keep id=k1\n    } // f\n    dataflow f2 id=f2 {\n      step read id=r1 {\n        in rows from=load.f.keep\n      }\n    } // f2\n  } // load\n";
+        const string other = "  step other id=o1\n", more = "  step more id=m1\n", box = "  sequence box id=b1 {\n  } // box\n";
+        odd("a longer path elsewhere stays as it is in a move into a container", start + load + other + more + box + "}\n", e => e.Move("o1", new GraphSpot("b1")), start + load + more + "  sequence box id=b1 {\n    step other id=o1\n  } // box\n}\n");
+        odd("a longer path elsewhere stays as it is in a move beside", start + load + other + more + box + "}\n", e => e.Move("m1", new GraphSpot("g1", Behind: "l1")), start + load + more + other + box + "}\n");
+        odd("a longer path elsewhere stays as it is in a wrap", start + load + other + more + box + "}\n", e => e.Wrap(["o1"], Sequence("w")), start + load + "  sequence w id=new1 {\n    step other id=o1\n  } // w\n" + more + box + "}\n");
+        odd("a longer path elsewhere stays as it is in an unwrap", start + load + other + more + box + "}\n", e => e.Unwrap("b1"), start + load + other + more + "}\n");
+
+        const string prep = "  sequence prep id=p1 {\n    step switch id=sw\n    step settings id=set2\n  } // prep\n  if \"x\" id=if1 {\n    step settings id=set1\n";
+        odd("a longer path that still finds its step moves as it is", start + prep + "    step s id=s1 {\n      restart-if-changed prep.switch settings\n    }\n  } // if\n}\n", e => Check.That(e.Move("s1", new GraphSpot("p1")).Broken is [{ Line: 6, Text: "settings" }], "The second name is not in the result"),
+            start + prep.Replace("  } // prep\n", "    step s id=s1 {\n      restart-if-changed prep.switch settings\n    }\n  } // prep\n") + "  } // if\n}\n");
+        odd("two names on one line are looked at one by one", start + prep + "    step s id=s1 {\n      restart-if-changed settings prep.switch.x settings\n    }\n    step t id=t1\n  } // if\n}\n", e => Check.That(e.Rename("sw", "turn").Broken.Count == 0, "Something is broken"),
+            start + prep.Replace("step switch", "step turn") + "    step s id=s1 {\n      restart-if-changed settings prep.turn.x settings\n    }\n    step t id=t1\n  } // if\n}\n");
+        var attach = start + "  step orders id=s1\n  step mail id=s2 {\n    attach a {\n      rows orders\n      column Total from=orders.Total\n    }\n    attach b {\n      column Total from=orders.Total\n    }\n  }\n}\n";
+        Lists("which of two like values lost its step", attach, e => e.Delete("s1"), "8 column of mail: orders.Total");
+        var hidden = start + "  step top id=o1\n  sequence a id=q1 {\n    step t id=t1\n    catch {\n      step t id=t2\n      step r id=r1 {\n        bind x from=a.t.Rows\n      }\n    }\n  } // a\n  sequence b id=q2 {\n  } // b\n}\n";
+        odd("a longer path that goes round a hidden name stays as it is", hidden, e => Check.That(e.Move("o1", new GraphSpot("q2")).Broken.Count == 0, "Something is broken"), hidden.Replace("  step top id=o1\n", "").Replace("  } // b", "    step top id=o1\n  } // b"));
+        odd("a new path goes round a hidden name", hidden, e => Check.That(e.Rename("q1", "z").Broken.Count + e.Wrap(["q1"], Sequence("w")).Broken.Count == 0, "Something is broken"),
+            start + "  step top id=o1\n  sequence w id=new1 {\n    sequence z id=q1 {\n      step t id=t1\n      catch {\n        step t id=t2\n        step r id=r1 {\n          bind x from=z.t.Rows\n        }\n      }\n    } // z\n  } // w\n  sequence b id=q2 {\n  } // b\n}\n");
+        var near = start + "  sequence f id=q1 {\n    step c id=s1\n    step d id=s3\n  } // f\n  step e id=s2 {\n    attach a {\n      rows c\n      column x from=f.c.x\n    }\n  }\n}\n";
+        odd("a new path is not one that the statement knows as its own rows", near, e => Check.That(e.Unwrap("q1").Broken is [{ Text: "f.c.x" }], "It is not in the result"), near.Replace("  sequence f id=q1 {\n    step c id=s1\n    step d id=s3\n  } // f\n", "  step c id=s1\n  step d id=s3\n"));
+
+        cases.Run("a new name is refused if a statement would take it for its own rows", () =>
+        {
+            foreach (var id in new[] { "q1", "" })
+            {
+                var text = start + $"  {(id == "" ? "var c value=1" : "step c id=q1")}\n  step e id=s2 {{\n    attach a {{\n      rows d\n      column x from=c.x\n    }}\n  }}\n}}\n";
+                var editor = new GraphEditor(KdlText.Encode(text), Ids());
+                Check.That(Check.Throws<GraphEditException>(() => _ = id == "" ? editor.RenameDeclaration(A("g1", "var", "c"), "d") : editor.Rename(id, "d"), "The rename").Message.Contains("would mean the rows d"), "It says something else");
+                Check.That(editor.Text == text, "A refused edit changed the text");
+            }
+        });
+
+        var order = start + "  sequence box id=q1 {\n    // Its own note.\n    title \"T\"\n    step a id=s1\n    step b id=s2 {\n      after a on=success\n    }\n    catch {\n      step c id=s3\n    }\n  } // box\n  step alarm id=s4 {\n    after box on=failure\n  }\n}\n";
+        Lists("where the wires of an unwrapped container go, and what goes with it", order, e => e.Unwrap("q1"), wires: "7 after of alarm: after b on=failure", gone: "3 comment: // Its own note., 10 step in catch: c, 14 after of alarm: after box on=failure");
+        Lists("nothing about the container itself when it is unwrapped in a lane", start + "  sequence box id=q1 {\n    finally {\n      sequence in id=q2 {\n        step c id=s3\n      } // in\n    }\n  } // box\n}\n", e => e.Unwrap("q2"));
+        Lists("which wire a move takes away with its note", start + "  step a id=s1\n  sequence q id=q1 {\n    // Why.\n    after a on=success\n    step b id=s2\n  } // q\n}\n", e => e.Move("s1", new GraphSpot("q1")), gone: "4 comment: // Why., 5 after of q: after a on=success");
+        Lists("which wires a wrap changes", start + "  step a id=s1\n  step b id=s2 {\n    after a on=any\n  }\n  step c id=s3 {\n    after b on=failure\n  }\n}\n", e => e.Wrap(["s2"], Sequence("w")), wires: "4 after of w: after a on=any, 9 after of c: after w on=failure", gone: "4 after of b: after a on=any, 7 after of c: after b on=failure");
+        Lists("what waits for nothing after a delete", start + "  step a id=s1\n  step b id=s2\n  step x id=s5 {\n    after a on=success\n    after b on=success\n  }\n  step c id=s3 {\n    after x on=success\n  }\n}\n", e => e.Delete("s5"), gone: "9 after of c: after x on=success");
+        Lists("that a wire which named nothing finds a step", start + "  step b id=s2 {\n    after gone on=success\n    bind x from=gone.Rows\n  }\n}\n", e => e.Add(new GraphSpot("g1"), new NewItem("step", "gone", [], [])), broken: "4 bind of b: gone.Rows", wires: "3 after of b: after gone on=success", gone: "3 after of b: after gone on=success");
+        Lists("that a wire has another condition", start + "  step a id=s1\n  step b id=s2 {\n    after a on=success\n  }\n}\n", e => e.SetProperty(A("s2", "after", "a"), "on", NewValue.Word("any")), wires: "4 after of b: after a on=any", gone: "4 after of b: after a on=success");
+        Lists("nothing about a rename that reached everything", start + load + "}\n", e => e.Rename("c1", "sum"));
+        Lists("which of two like comments is gone", start + "  sequence q id=q1 {\n    // TODO\n    title \"T\"\n    // TODO\n    step a id=s1\n  } // q\n  // TODO\n  step b id=s2\n}\n", e => e.Unwrap("q1"), gone: "3 comment: // TODO");
+
+        var inside = start + "  sequence a id=q1 {\n    step t id=s1\n    step u id=s2 {\n      bind x value=\"a.t.Rows + t.Rows\"\n    }\n  } // a\n}\n";
+        Lists("C# that names a step by the longer path", inside.Replace(" + t.Rows", ""), e => e.Rename("s1", "z"), code: "5 bind of u: a.t.Rows");
+        Lists("C# with a longer path that another container breaks", inside.Replace(" + t.Rows", ""), e => e.Rename("q1", "z"), code: "5 bind of u: a.t.Rows");
+        Lists("nothing about C# with a longer path that still finds its step", inside.Replace(" + t.Rows", ""), e => e.Wrap(["q1"], Sequence("w")));
+        Lists("C# in a copy that names something outside it", inside.Replace("a.t.Rows + ", ""), e => e.Paste(new GraphSpot("g1"), e.Copy(["s2"])), code: "9 bind of u2: t.Rows");
+        Lists("which variable a value lost", start + "  var low value=1\n  step a id=s1 {\n    bind x from=low\n    bind y from=other\n  }\n}\n", e => e.SetSetting(A("g1", "var", "low"), null), broken: "3 bind of a: low");
+        Lists("nothing about the value that was changed", start + "  step a id=s1\n  step b id=s2 {\n    bind x from=a.Rows\n    bind y from=a.Rows\n  }\n}\n", e => e.SetSetting(A("s2", "bind", "x"), NewValue.From("low")));
     }
 
     /// <summary>A person forgot the id in the text view. No edit may lose such a step, or a wire of it, without a word.</summary>

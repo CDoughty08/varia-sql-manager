@@ -1,18 +1,7 @@
 namespace Varia.Proofs.GraphFiles;
 
-/// <summary>Copied steps: their lines as they stood, and the ids of the steps on the outside that their values name.</summary>
-public sealed record GraphClip(string Text, string Indentation, IReadOnlyList<GraphClip.Outside> Names)
-{
-    /// <summary>
-    /// This value, in a statement of this step, meant the step with this id, or a parameter or variable if there is no id. IsItem
-    /// says that it meant the current item of the loop with this id.
-    /// </summary>
-    public sealed record Outside(string Owner, string Statement, string Value, string? Id, string Name, string Scope, bool IsItem)
-    {
-        /// <summary>Whether a value means the same thing now. A parameter has no id, so it is the one with this name in the same place.</summary>
-        public bool Is(GraphName? found) => found != null && found.Item?.Id == Id && (Id != null || found.Name == Name && found.Scope.Key == Scope);
-    }
-}
+/// <summary>Copied steps: their lines as they stood, and what each name in them meant there.</summary>
+public sealed record GraphClip(string Text, string Indentation, IReadOnlyDictionary<GraphSlot, GraphMeaning?> Names);
 
 /// <summary>
 /// Where something is put: inside a container, a lane of it or the graph, and behind a step there. Without a step it comes last, or
@@ -94,6 +83,7 @@ public sealed partial class GraphEditor
     /// </summary>
     public GraphEditResult Delete(string id) => Edit($"Delete {graph.Item(id).Label}", () =>
     {
+        asked = WithComments(graph.Item(id).Node);
         Remove(graph.Item(id));
         return null;
     });
@@ -151,8 +141,10 @@ public sealed partial class GraphEditor
     {
         GraphItem source = graph.Item(from), target = graph.Item(to);
         if (Find(new GraphAddress(to, "in", input)) != null) throw new GraphEditException($"The input {input} of {target.Label} already has a wire");
-        var path = Path(new GraphName(source.Name ?? "", source.Parent!, source, source.Node), target.Parent!, item => item.Parent) ?? throw new GraphEditException($"{source.Label} cannot be named from {target.Label}");
-        AddStatement(to, true, (indentation, lineEnd) => $"{indentation}in {Word(input)} from={Word(string.Join('.', output == null ? path : path.Append(output)))}{lineEnd}");
+        output = output == null ? "" : "." + output;
+        var path = target.IsRoot ? null : PathTo(new GraphMeaning(from, "", false, output), name => graph.Meaning(name, target.Parent!, isValue: false));
+        if (path == null) throw new GraphEditException($"{source.Label} cannot be named from {target.Label}");
+        AddStatement(to, true, (indentation, lineEnd) => $"{indentation}in {Word(input)} from={Word(path + output)}{lineEnd}");
         return null;
     });
 
@@ -165,72 +157,38 @@ public sealed partial class GraphEditor
         return null;
     });
 
-    // --- Names and wires after something moved ---
-
-    /// <summary>How a thing is named from a scope: extract.keep from beside extract, keep from inside it. Null if a container on the way has no name, if it is in a lane, or if a name has a dot.</summary>
-    static List<string>? Path(GraphName target, GraphItem from, Func<GraphItem, GraphItem?> parent)
-    {
-        var path = new List<string> { target.Name };
-        for (var scope = target.Item != null ? parent(target.Item) : target.Scope; scope != null; scope = parent(scope))
-        {
-            for (var around = from; around != null; around = parent(around)) if (around == scope) return path.Exists(name => name.Contains('.')) ? null : path;
-            if (scope.IsLane || scope.Name == null || target.Item == null) return null;
-            path.Insert(0, scope.Name);
-        }
-        return null;
-    }
+    // --- Order wires after something moved ---
 
     /// <summary>
-    /// Changes names and wires for a new shape, while everything still stands at its old place. A value gets the new path of what
-    /// it names. An order wire that would cross the edge of a container ends at that edge instead. Returns the wires that need a
-    /// line in another item, in the order of the file.
+    /// Changes order wires for a new shape, while everything still stands at its old place. A wire that would cross the edge of a
+    /// container ends at that edge instead. Returns the wires that need a line in another item, in the order of the file.
     /// </summary>
     (List<Splice> Splices, List<(GraphItem To, string Text)> NewWires) Reshape(Func<GraphItem, GraphItem?> parent, Func<GraphUse, bool> skip)
     {
         var splices = new List<Splice>();
         var newWires = new List<(GraphItem To, string Text)>();
         var wires = new HashSet<(GraphItem, string)>(graph.Uses.Where(use => use.IsOrderWire && use.Target != null && !skip(use) && Ends(use) is var (from, to) && from == use.Target?.Item && to == use.Owner).Select(use => (use.Owner, Written(use, use.Entry.Value.Text))));
-        foreach (var use in graph.Uses.Where(use => use.Target != null && !skip(use)))
+        foreach (var use in graph.Uses.Where(use => use.IsOrderWire && !skip(use)))
         {
-            if (use.IsOrderWire)
+            // A wire that crossed an edge before, or names no step, is not this edit's business.
+            if (use.Target?.Item is not { } before || before.Parent != use.Owner.Parent) continue;
+            var (from, to) = Ends(use);
+            if (from == before && to == use.Owner) continue;
+            // Between a container and what is now inside it there is no wire.
+            if (from == null || to == null) { splices.Add(RemoveWire(use.Statement)); continue; }
+            if (from.IsLane || to.IsLane) throw new GraphEditException($"The wire from {before.Name} to {use.Owner.Label} would lead into or out of a lane. Disconnect them first");
+            if (from.Name == null) throw new GraphEditException($"{use.Owner.Label} comes after {before.Name}, but a container \"{from.Word}\" has no name to wait for. Disconnect them first");
+            if (!wires.Add((to, Written(use, from.Name)))) splices.Add(RemoveWire(use.Statement));
+            else if (to == use.Owner) splices.Add(ReplacePart(use.Entry, 0, use.Entry.Value.Text.Length, from.Name));
+            else
             {
-                // A wire that crossed an edge before, or names no step, is not this edit's business.
-                if (use.Target!.Item is not { } before || before.Parent != use.Owner.Parent) continue;
-                var (from, to) = Ends(use);
-                if (from == use.Target.Item && to == use.Owner) continue;
-                // Between a container and what is now inside it there is no wire.
-                if (from == null || to == null) { splices.Add(RemoveWire(use.Statement)); continue; }
-                if (from.IsLane || to.IsLane) throw new GraphEditException($"The wire from {use.Target.Name} to {use.Owner.Label} would lead into or out of a lane. Disconnect them first");
-                if (from.Name == null) throw new GraphEditException($"{use.Owner.Label} comes after {use.Target.Name}, but a container \"{from.Word}\" has no name to wait for. Disconnect them first");
-                var written = Written(use, from.Name);
-                if (!wires.Add((to, written))) splices.Add(RemoveWire(use.Statement));
-                else if (to == use.Owner) splices.Add(ReplacePart(use.Entry, 0, use.Entry.Value.Text.Length, from.Name));
-                else
-                {
-                    splices.Add(RemoveWire(use.Statement));
-                    int start = lines.WithCommentsAbove(use.Statement), end = lines.Of(use.Statement).End;
-                    var name = ReplacePart(use.Entry, 0, use.Entry.Value.Text.Length, from.Name);
-                    var line = text[start..name.Start] + name.After + text[(name.Start + name.Before.Length)..end];
-                    newWires.Add((to, line));
-                }
-                continue;
+                splices.Add(RemoveWire(use.Statement));
+                int start = lines.WithCommentsAbove(use.Statement), end = lines.Of(use.Statement).End;
+                var name = ReplacePart(use.Entry, 0, use.Entry.Value.Text.Length, from.Name);
+                newWires.Add((to, text[start..name.Start] + name.After + text[(name.Start + name.Before.Length)..end]));
             }
-            var inside = use.Scope != use.Owner.Parent;
-            var home = inside ? use.Scope : parent(use.Owner)!;
-            // The current item has no name outside its loop. A path to the loop would be another thing, so the value stays and is listed.
-            if (use.IsItem && !Holds(use.Target!.Item!, home)) continue;
-            if (Path(use.Target!, home, parent) is not { } path)
-            {
-                // A value that lost its name is shown to the person. A wire that did would change what runs, so it is refused.
-                if (use.IsRowWire) throw new GraphEditException($"{use.Owner.Label} takes rows from {use.Target!.Name}, which has no name from there. Disconnect them first");
-                continue;
-            }
-            var old = string.Join('.', use.Path.Select(step => step.Name));
-            if (string.Join('.', path) != old) splices.Add(ReplacePart(use.Entry, 0, old.Length, string.Join('.', path)));
         }
         return (splices, newWires);
-
-        bool Holds(GraphItem outer, GraphItem inner) { for (GraphItem? item = inner; item != null; item = parent(item)) if (item == outer) return true; return false; }
 
         // The two neighbours that a wire joins in the new shape: each end, or the container that holds it.
         (GraphItem? From, GraphItem? To) Ends(GraphUse use)
@@ -328,7 +286,7 @@ public sealed partial class GraphEditor
         var first = kids.Where(kid => between.All(use => use.Owner != kid)).ToList();
         var last = kids.Where(kid => between.All(use => use.Target!.Item != kid)).ToList();
         bool Gone(GraphItem item) => item == box || box.Items.Any(lane => lane.IsLane && lane.Contains(item));
-        var (splices, moved) = Reshape(any => any != box && any.Parent == box ? home : any.Parent, use => Gone(use.Owner) || use.Target!.Item == box);
+        var (splices, moved) = Reshape(any => any != box && any.Parent == box ? home : any.Parent, use => Gone(use.Owner) || use.Target?.Item == box);
         if (moved.Count > 0) throw new InvalidOperationException("A wire ended somewhere else than at a step that was inside.");
         var wires = new List<(string To, string Text, string Indentation)>();
         var noted = new HashSet<KdlNode>();
@@ -404,56 +362,37 @@ public sealed partial class GraphEditor
         if (items.Any(item => item.Parent != items[0].Parent)) throw new GraphEditException("Select steps that are in the same container");
         var indentation = lines.Indentation(items[0].Node);
         var copy = string.Concat(items.Select(item => lines.Moved(lines.WithCommentsAbove(item.Node), lines.Of(item.Node).End, lines.Indentation(item.Node), indentation)));
-        var names = graph.Uses.Where(use => use.Target != null && items.Any(item => item.Contains(use.Owner)) && !items.Any(item => use.Target.Item != null ? item.Contains(use.Target.Item) : item.Contains(use.Target.Scope)))
-            .Select(use => new GraphClip.Outside(OwnerId(use), use.Statement.Name, use.Entry.Value.Text, use.Target!.Item?.Id, use.Target.Name, use.Target.Scope.Key, use.IsItem)).Distinct().ToList();
-        return new GraphClip(copy, indentation, names);
+        return new GraphClip(copy, indentation, graph.Readings().Where(reading => items.Any(item => item.Contains(reading.Owner))).ToDictionary(reading => reading.Slot, reading => reading.Meaning));
     }
-
-    static string OwnerId(GraphUse use) => use.Owner.Id ?? use.Owner.Parent!.Id!;
 
     /// <summary>
     /// Pastes a copy, also from another file. Every step gets a new id, and a new name if the file already has one like it. Wires
     /// between the copied steps come along, wires from outside do not. Values that named something outside still do, if it is here
     /// and has a name from there. If not, the value stays as it is and is in the result, also if it now finds something else.
     /// </summary>
-    public GraphEditResult Paste(GraphSpot spot, GraphClip clip)
-    {
-        List<GraphPlace> broken = [], inCode = [];
-        return Edit("Paste", () => Paste(spot, clip, broken, inCode), () => (broken, inCode));
-    }
-
-    string? Paste(GraphSpot spot, GraphClip clip, List<GraphPlace> broken, List<GraphPlace> inCode)
+    public GraphEditResult Paste(GraphSpot spot, GraphClip clip) => Edit("Paste", () =>
     {
         EnsureBody(Scope(spot));
-        var home = Scope(spot);
         var (at, indentation) = Place(spot);
         var lineEnd = lines.LineEndBefore(at);
 
         // The copy is made ready in a small graph of its own. A blueprint may hold any step, so nothing is refused there.
         const string around = "blueprint copied id=copied {\n";
         var copy = new GraphEditor(KdlText.Encode(around + clip.Text + "}\n"));
-        var outside = copy.graph.Uses.Where(use => use.Target == null && (use.IsOrderWire || use.IsRowWire) && use.Owner.Parent!.IsRoot).Select(use => use.Statement).Distinct().ToList();
+        var copied = copy.graph.Items.Skip(1).Select(item => item.Id!).ToList();
+        var readings = copy.graph.Readings().Select(reading => (Reading: reading, Meaning: clip.Names[reading.Slot])).ToList();
+        var outside = readings.Where(pair => pair.Reading.Use?.IsWire == true && pair.Reading.Owner.Parent!.IsRoot && (pair.Meaning == null || !copied.Contains(pair.Meaning.Id))).Select(pair => pair.Reading.Statement).ToHashSet();
         copy.Apply(outside.Select(copy.RemoveWithComments));
-        var retarget = new List<Splice>();
-        // What each value meant, in the order of the copy. The new ids, names and paths below do not change that order.
-        var meanings = copy.graph.Uses.Select(use => use.Target != null ? null : clip.Names.FirstOrDefault(name => name.Owner == OwnerId(use) && name.Statement == use.Statement.Name && name.Value == use.Entry.Value.Text)).ToList();
-        foreach (var (use, meaning) in copy.graph.Uses.Zip(meanings))
-        {
-            if (meaning is not { } meant) continue;
-            var target = meant.Id != null ? graph.Items.FirstOrDefault(item => item.Id == meant.Id) is { Name: { } name } found ? new GraphName(name, found.Parent!, found, found.Node) : null : null;
-            // As in a move, the item of a loop has no name outside it.
-            if (target == null || meant.IsItem && !target.Item!.Contains(home) || Path(target, home, item => item.Parent) is not { } path) continue;
-            // The path before was as long as the part up to the name that was meant.
-            var parts = use.Entry.Value.Text.Split('.').ToList();
-            var length = parts.IndexOf(meant.Name) + 1;
-            if (length > 0) retarget.Add(copy.ReplacePart(use.Entry, 0, string.Join('.', parts.Take(length)).Length, string.Join('.', path)));
-        }
-        copy.Apply(retarget);
+        // The same names as before in the same order, but some wires are gone, so others may have another number.
+        var meanings = copy.graph.Readings().Zip(readings.Where(pair => !outside.Contains(pair.Reading.Statement)), (now, was) => (now.Slot, was.Meaning)).ToList();
+
         var ids = new HashSet<string>();
         copy.Apply(copy.graph.Items.Skip(1).Select(item => item.Node.Property("id")!).Select(id => copy.Replace(id.ValueStart, id.End, FreshId(ids))));
+        var fresh = copied.Zip(copy.graph.Items.Skip(1)).ToDictionary(pair => pair.First, pair => pair.Second.Id!);
+        pasted = meanings.ToDictionary(pair => pair.Slot with { Id = fresh[pair.Slot.Id] }, pair => pair.Meaning is { } meant ? meant with { Id = fresh.GetValueOrDefault(meant.Id, meant.Id) } : null);
+
         var taken = graph.Items.Select(item => item.Name).Concat(graph.Root.WithAllInside.SelectMany(item => item.Settings).Where(node => node.Name is "parameter" or "var" or "input").Select(node => node.Arguments.FirstOrDefault()?.Value.Text)).ToHashSet();
-        var named = copy.graph;
-        foreach (var id in copy.graph.Items.Skip(1).Select(item => item.Id!).ToList())
+        foreach (var id in fresh.Values)
         {
             var name = copy.graph.Item(id).Name;
             if (name == null || !taken.Contains(name)) continue;
@@ -466,17 +405,10 @@ public sealed partial class GraphEditor
                 break;
             }
         }
-        // The copy begins on the second line of its small graph.
-        var line = graph.Place(at, "", "").Line - 2;
-        inCode.AddRange(InCode(named, copy.graph).Select(place => place with { Line = place.Line + line }));
         var body = copy.graph.Root.Node.Body!;
         var ready = copy.text[copy.lines.BodyStart(body)..copy.lines.CloseStart(body)];
-        ready = Shifted(ready, clip.Indentation, indentation).ReplaceLineEndings(lineEnd);
-        var pasted = copy.graph.Root.Items[0].Id;
-        Apply([Insert(at, ready)]);
-        var uses = graph.Uses.Where(use => ids.Contains(OwnerId(use))).ToList();
-        if (uses.Count != meanings.Count) throw new InvalidOperationException("The copy does not name as many things as before.");
-        broken.AddRange(uses.Zip(meanings).Where(pair => pair.Second?.Is(pair.First.Target) == false).Select(pair => Place(pair.First)));
-        return pasted;
-    }
+        Apply([Insert(at, Shifted(ready, clip.Indentation, indentation).ReplaceLineEndings(lineEnd))]);
+        // What names something outside gets its path from here in the same way as after a move.
+        return fresh[copied[0]];
+    });
 }

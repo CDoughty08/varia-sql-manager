@@ -1,16 +1,17 @@
 using System.Text.Json;
 using Varia.Proofs.GraphFiles.Tests;
 
-// reader, edits or random is one command of proof.json each. random takes the number of rows. timing and read <file>... are for a person.
+// reader, edits or random is one command of proof.json each. random takes the number of rows. small <number>, timing and read <file>... are for a person.
 var cases = new Cases();
 switch (args.FirstOrDefault())
 {
     case "reader": ReaderTests.Run(cases); break;
     case "edits": EditTests.Run(cases); break;
     case "random": RandomTests.Run(cases, args.Length > 1 ? int.Parse(args[1]) : 10); break;
+    case "small": cases.Run("small graphs", () => SmallGraphs.Run(int.Parse(args[1]))); break;
     case "timing": Timing.Run(); return 0;
     case "read": return ReaderTests.ReadFiles(args[1..]);
-    default: Console.Error.WriteLine("Say what to run: reader, edits, random, timing or read <files>"); return 2;
+    default: Console.Error.WriteLine("Say what to run: reader, edits, random, small <number>, timing or read <files>"); return 2;
 }
 return cases.Write();
 
