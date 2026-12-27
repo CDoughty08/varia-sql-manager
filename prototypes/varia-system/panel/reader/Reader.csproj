@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Only for the names of the attributes. The reader never loads an extension. -->
+    <ProjectReference Include="../sdk/Panel.Sdk.csproj" />
+  </ItemGroup>
+</Project>
