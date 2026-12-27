@@ -24,14 +24,17 @@ sealed unsafe partial class OpenSslMethods : IMethods
 
     public static string Version => Marshal.PtrToStringUTF8(OpenSSL_version(FullVersion))!;
 
-    /// <summary>The file that the system says the called code is in. Only on a Mac.</summary>
-    public static string LoadedPath
+    /// <summary>The folder for settings that this copy was built with. Another copy of the same version has another one.</summary>
+    public static string SettingsFolder => Marshal.PtrToStringUTF8(OpenSSL_version(Folder))!;
+
+    /// <summary>Every function of OpenSSL that this class can call.</summary>
+    public static string[] Functions => [.. typeof(OpenSslMethods).GetMethods(BindingFlags.Static | BindingFlags.NonPublic).Where(method => method.GetCustomAttribute<LibraryImportAttribute>()?.LibraryName == Library).Select(method => method.Name)];
+
+    /// <summary>The file that the system says the code of a function is in. Only on a Mac.</summary>
+    public static string FileOf(string function)
     {
-        get
-        {
-            if (dladdr(NativeLibrary.GetExport(loaded, nameof(EVP_PKEY_encapsulate)), out var info) == 0) throw new InvalidOperationException("The system does not know where the function is.");
-            return Marshal.PtrToStringUTF8(info.File)!;
-        }
+        if (dladdr(NativeLibrary.GetExport(loaded, function), out var info) == 0) throw new InvalidOperationException($"The system does not know where {function} is.");
+        return Marshal.PtrToStringUTF8(info.File)!;
     }
 
     /// <summary>Every libcrypto in this process, whoever loaded it. Only on a Mac.</summary>
@@ -148,7 +151,7 @@ sealed unsafe partial class OpenSslMethods : IMethods
         return new CryptographicException($"OpenSSL: {System.Text.Encoding.UTF8.GetString(text).TrimEnd('\0')}");
     }
 
-    const int FullVersion = 7;
+    const int Folder = 4, FullVersion = 7;
     const uint OctetString = 5;
 
     struct Parameter

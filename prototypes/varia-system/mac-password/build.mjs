@@ -11,9 +11,10 @@ const source = `https://github.com/openssl/openssl/releases/download/openssl-${v
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error(`This builds only on a Mac with Apple silicon, not on ${process.platform} ${process.arch}.`)
 const work = mkdtempSync(join(tmpdir(), 'varia-openssl-'))
-// The oldest macOS that .NET 11 runs on. Without it the file would need the macOS of this machine.
-const env = { ...process.env, MACOSX_DEPLOYMENT_TARGET: '14.0' }
-const run = (program, args, options = {}) => execFileSync(program, args, { cwd: work, env, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options })
+// The oldest macOS that .NET 11 supports. Without it the file would need the macOS of this machine.
+const env = { ...process.env, MACOSX_DEPLOYMENT_TARGET: '15.0' }
+// What a program says about an error is part of the message when it fails. OpenSSL's build also writes much there that is none.
+const run = (program, args, options = {}) => execFileSync(program, args, { cwd: work, env, stdio: 'pipe', encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options })
 
 async function download() {
   for (let attempt = 1; ; attempt++) {
@@ -37,8 +38,8 @@ try {
   const folder = join(work, `openssl-${version}`)
   console.log(`License: ${readFileSync(join(folder, 'LICENSE.txt'), 'utf8').split('\n').slice(0, 3).map(line => line.trim()).filter(Boolean).join(', ')}`)
 
-  // no-autoload-config and the empty folder: this copy never reads a settings file of the machine. no-dso: it never loads
-  // another library.
+  // no-autoload-config and a folder that does not exist: this copy never reads a settings file of the machine. The program
+  // also asks for this folder, to know the copy again. no-dso: it never loads another library.
   const options = ['darwin64-arm64-cc', 'shared', 'no-apps', 'no-docs', 'no-tests', 'no-legacy', 'no-dso', 'no-autoload-config', '--prefix=/var/empty/varia', '--openssldir=/var/empty/varia']
   console.log(`Options: ${options.join(' ')}`)
   const started = Date.now()

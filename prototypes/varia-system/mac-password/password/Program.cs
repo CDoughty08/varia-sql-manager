@@ -5,11 +5,12 @@ using System.Text;
 using System.Text.Json;
 
 const int Servers = 1000;
-const string LibraryFile = "libcrypto.3.dylib", ExpectedVersion = "3.5.10";
+const string LibraryFile = "libcrypto.3.dylib", ExpectedVersion = "3.5.10", ExpectedFolder = "/var/empty/varia";
+const int NotLoaded = 3;
 if (args is ["load", var file])
 {
-    NativeLibrary.Load(file);
-    return;
+    try { NativeLibrary.Load(file); return 0; }
+    catch (DllNotFoundException error) { Console.WriteLine(error.Message); return NotLoaded; }
 }
 
 var cases = new List<object>();
@@ -17,9 +18,11 @@ void Case(string name, bool passed, string? detail = null) => cases.Add(new { na
 
 string system = Variable("VARIA_PROOF_SYSTEM"), other = system == "mac" ? "windows" : "mac", files = Variable("VARIA_PROOF_FILES"), own = Variable("VARIA_PROOF_OUT");
 string library = Path.GetFullPath(args[0] == "make" ? Path.Combine(own, LibraryFile) : Path.Combine(files, "1", "mac", LibraryFile));
+string[] before = system == "mac" ? OpenSslMethods.LoadedCopies : [];
 IMethods methods = system == "mac" ? new OpenSslMethods(library) : new DotNetMethods();
 Console.WriteLine($"{RuntimeInformation.OSDescription}, {RuntimeInformation.ProcessArchitecture}, {Environment.ProcessorCount} processors, {GC.GetGCMemoryInfo().TotalAvailableMemoryBytes >> 20} MB memory, {RuntimeInformation.FrameworkDescription}");
-if (system == "mac") foreach (string name in (string[])["machdep.cpu.brand_string", "kern.osproductversion"]) Console.WriteLine($"{name}: {Output("/usr/sbin/sysctl", "-n", name)}");
+if (system == "mac") Console.WriteLine(Output("/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"));
+else Console.WriteLine(Output("reg", "query", @"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "/v", "ProcessorNameString").Split("REG_SZ")[^1].Trim());
 Console.WriteLine($".NET's own ML-KEM: {(MLKem.IsSupported ? "yes" : "no")}, ML-DSA: {(MLDsa.IsSupported ? "yes" : "no")}. Used here: {(system == "mac" ? "OpenSSL" : ".NET")}");
 
 switch (args[0])
@@ -43,6 +46,7 @@ switch (args[0])
 // Last, so that it also sees what was loaded by then.
 if (system == "mac") CheckLibrary();
 File.WriteAllText(Variable("VARIA_PROOF_CASES"), JsonSerializer.Serialize(cases));
+return 0;
 
 void Encrypt(SignedKey[] keys)
 {
@@ -98,11 +102,15 @@ void Open(byte[][] privateKeys, SentPassword[] sent)
 
 void CheckLibrary()
 {
-    string path = OpenSslMethods.LoadedPath;
     Case($"the loaded library is version {ExpectedVersion}", OpenSslMethods.Version == ExpectedVersion, OpenSslMethods.Version);
-    Case("the loaded library is this copy", RealPath(path) == RealPath(library), path);
-    string[] copies = OpenSslMethods.LoadedCopies;
-    Case("no other libcrypto is loaded", copies.Length == 1 && RealPath(copies[0]) == RealPath(library), string.Join(", ", copies));
+    // The machine may have the same version, so the version alone does not show which copy this is.
+    Case("the loaded library was built with the settings folder of this proof", OpenSslMethods.SettingsFolder == $"OPENSSLDIR: \"{ExpectedFolder}\"", OpenSslMethods.SettingsFolder);
+    string[] functions = OpenSslMethods.Functions, usedFiles = [.. functions.Select(OpenSslMethods.FileOf).Distinct()];
+    Case("every called function is in this copy", functions.Length > 0 && usedFiles.Length == 1 && RealPath(usedFiles[0]) == RealPath(library), $"{functions.Length} functions in {string.Join(", ", usedFiles)}");
+    // macOS itself loads its LibreSSL into the process, under another name. Any other copy would be a surprise.
+    string[] added = [.. OpenSslMethods.LoadedCopies.Except(before)];
+    Console.WriteLine($"Loaded before this copy: {(before.Length == 0 ? "no libcrypto" : string.Join(", ", before))}");
+    Case("this copy is the only libcrypto that the program added", added.Length == 1 && RealPath(added[0]) == RealPath(library), string.Join(", ", added));
     foreach (string found in (string[])["/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/bin/openssl"]) if (File.Exists(found)) Console.WriteLine($"Already on this machine: {found}, {Output(found, "version")}");
     if (args[0] != "make") return;
 
@@ -114,7 +122,7 @@ void CheckLibrary()
         Output("/usr/bin/codesign", "--remove-signature", unsigned);
         var (withCode, _) = Run(Environment.ProcessPath!, "load", library);
         var (withoutCode, text) = Run(Environment.ProcessPath!, "load", unsigned);
-        Case("macOS loads the file only with its signature", withCode == 0 && withoutCode != 0, $"with it exit code {withCode}, without it {withoutCode}");
+        Case("macOS loads the file only with its signature", withCode == 0 && withoutCode == NotLoaded, $"with it exit code {withCode}, without it {withoutCode}");
         Console.WriteLine($"Without the signature: {text}");
     }
     finally { File.Delete(unsigned); }
