@@ -36,7 +36,7 @@ Both versions gave the same answers.
 | No answer never means yes, and a second question saves again | **Holds.** The worker kept its transaction open until an answer came |
 | SQL Server shows an active transaction only with the right `VIEW SERVER PERFORMANCE STATE` | **Holds.** `VIEW SERVER STATE` includes it. `VIEW SERVER SECURITY STATE` and `VIEW DATABASE STATE` are not enough |
 | Without the right the result is *cannot tell* | **Holds** |
-| After a restart the old transaction cannot be seen | **Holds with a condition:** the start of the server must be read from `sys.dm_os_sys_info`. See [How to read the start](#how-to-read-the-start). The numbers do begin again: 356,809 before the restart and 4,989 after it on 2022, 365,781 and 1,867 on 2025 |
+| After a restart the old transaction cannot be seen | **Holds with a condition:** the start of the server must be read from `sys.dm_os_sys_info`. See [How to read the start](#how-to-read-the-start). The numbers do begin again: 355,756 before the restart and 5,052 after it on 2022, 364,800 and 1,894 on 2025 |
 | The marker blocks an old attempt | **Holds with a condition,** also for one that has not written its marker yet. While the old one still holds its marker, the check has to wait. It does not count where permission came first |
 | SQL that ends the transaction itself gives Unknown | **Holds with a condition:** nobody took the mark away. It holds for a trigger that commits too |
 | A process that died before it noted that it was sending has sent nothing | **Holds.** 40 of 40, with permission given and no byte sent to the database |
@@ -98,7 +98,7 @@ attempt is gone, not only its transaction. The worker reads the number of its se
 - **It works.** SQL that rolls back, waits and then writes its rows is loaded once: *My own check* waits and then finds
   them. If the old process dies, its SQL ends with the connection, and the step runs again safely. In 60 rounds for each
   version, SQL that wrote row after row lost its line. Once its connection was no longer listed, no more rows came. It was
-  gone after 39 ms at the longest on 2022, and after 795 ms on 2025.
+  gone after 103 ms at the longest on 2022, and after 882 ms on 2025.
 - **A session number that is used again** fools nobody. It came back soon, and the time of the login told the two apart.
 - **The right** is the one the page already names. A login without it sees its own session only, and gets no error. So the
   start of the server, which needs the same right, must be read in the same statement. Otherwise "I may not see it" would
@@ -159,7 +159,8 @@ already done something elsewhere, see [below](#what-can-still-not-be-known).
 
 ## What can still not be known
 
-- **A trigger that somebody creates after the look.** If the worker is lost, its attempt can be closed with rows there.
+- **A trigger that somebody creates after the look.** If the worker or its line is lost, its attempt can be closed or
+  Failed with rows there.
 - **A trigger that rolls back and then writes rows of the load itself.** To Rune it looks like one that refuses a row. See
   [below](#fails-a-trigger-that-rolls-back-and-then-writes).
 - **What SQL does whose mark a person took away.** Rune still looks for triggers on the tables it can read in it, but does
@@ -177,8 +178,8 @@ already done something elsewhere, see [below](#what-can-still-not-be-known).
 ## Numbers
 
 All results on this page are from the proof workflow, [run
-52152516659](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52152516659) on commit b7f77b689, with all rules
-in place, unless a line says otherwise: 289 cases passed and 4 failed as expected. The code has not changed since. What the
+52163259190](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52163259190) on commit b2bb6ad52, with all rules
+in place, unless a line says otherwise: 297 cases passed and 4 failed as expected. The code has not changed since. What the
 two rules cost was measured on a PC, see [below](#what-the-two-rules-cost). None of the numbers decides the answer except
 the zeros. A load is 100 rows in one transaction.
 
@@ -189,15 +190,15 @@ without the right to see old transactions. That makes 1,080 combinations for eac
 
 | | 2022 | 2025 |
 | --- | --- | --- |
-| Loaded once | 997 | 998 |
+| Loaded once | 997 | 999 |
 | Left as Unknown for a person | 24 | 24 |
-| Doubled by *Run it again* on a step that adds rows | 59 | 58 |
+| Doubled by *Run it again* on a step that adds rows | 59 | 57 |
 | Doubled or lost in silence | 0 | 0 |
 | First attempt committed, failed, closed, Unknown | 423, 54, 198, 405 | the same |
 
 - **The first attempt** ended in the state that the page says in all 2,160.
 - **Run it again on a step that adds rows** ran 240 times for each version, and its first attempt was Unknown in 90. So
-  about two of three Unknowns were doubled. That is the price of this choice. In 97 of the 117 cases the old worker came
+  about two of three Unknowns were doubled. That is the price of this choice. In 96 of the 116 cases the old worker came
   back and raised the alert. In the other 20 nobody would hear of it, so the warning beside the choice is needed. The
   number can change a little from run to run.
 - **Run it again on a step that replaces its rows** never doubled.
@@ -206,7 +207,7 @@ without the right to see old transactions. That makes 1,080 combinations for eac
 - **Rules broken on purpose** were caught every time, 40 of 40 for each version: a check that looks too early (15),
   permission after the attempt was closed (10), a lost reply that counts as failed (10), and an answer before it is saved
   (5).
-- **One permission** took 0.41 ms in the middle of 2,000, 6.39 ms at 99 % and 59.30 ms at the longest, with SQLite and one
+- **One permission** took 0.43 ms in the middle of 2,000, 7.59 ms at 99 % and 36.06 ms at the longest, with SQLite and one
   question after another.
 
 **Loads that get permission first** ran with every fault at every point too, with *Ask a person*. No load was doubled or
@@ -227,21 +228,22 @@ the lock ran. The database had 3,000 tables, half of them with a trigger.
 
 | | In the middle | At 99 % |
 | --- | --- | --- |
-| A whole load without the temporary table, 1,480 times | 6.69 ms | 9.27 ms |
-| A whole load with it, by turns with the others | 7.03 ms | 10.12 ms |
-| 8 loads side by side, without it, 1,336 times | 19.94 ms | 29.54 ms |
-| 8 loads side by side, with it | 20.38 ms | 31.02 ms |
-| Asking after an error how the transaction ended, 260 times | 0.10 ms | 0.58 ms |
-| The look for one table, 1,460 times | 0.12 ms | 0.44 ms |
-| The look for SQL that names 20 tables | 1.70 ms | 3.60 ms |
+| A whole load without the temporary table, 1,480 times | 6.41 ms | 10.04 ms |
+| A whole load with it, by turns with the others | 6.94 ms | 10.30 ms |
+| 8 loads side by side, without it, 1,336 times | 18.42 ms | 31.63 ms |
+| 8 loads side by side, with it | 18.89 ms | 29.30 ms |
+| Asking after an error how the transaction ended, 260 times | 0.10 ms | 0.36 ms |
+| The look for one table, 1,460 times | 0.13 ms | 0.39 ms |
+| The look for SQL that writes to 20 tables | 1.83 ms | 3.51 ms |
 
-So the table adds about 0.3 to 0.4 ms to a load, and the look about 0.1 ms for each table, with the time to read the SQL.
-The rows of a load are few here on purpose, because the table and the look are the same for a large load. In the workflow, on a shared
-machine, the table added 0.3 and 0.5 ms to single loads of 87 and 16 ms, and the look took about 0.5 ms for one table.
+So the table adds about 0.5 ms to a load, and the look about 0.1 ms for each table, with the time to read the SQL.
+The rows of a load are few here on purpose, because the table and the look are the same for a large load. In the
+workflow, on a shared machine, the table added 0.3 and 0.8 ms to single loads of 86 and 14 ms, and the look took about 0.4
+ms for one table.
 
 ## Machine and versions
 
-- GitHub's `ubuntu-24.04` with 4 processors (AMD EPYC 7763) and 15 GB of memory. The kind of disk is not known
+- GitHub's `ubuntu-24.04` with 4 processors (Intel Xeon Platinum 8573C) and 15 GB of memory. The kind of disk is not known
 - SQL Server 2022 (16.0.4335.5) and 2025 (17.0.5075.4), Developer edition, in containers on the same machine
 - For the cost of the two rules: a PC with an Intel Core Ultra 9 285K, 64 GB of memory, an NVMe disk, Windows 11, and SQL
   Server 2025 (17.0.1000.7), Developer edition
@@ -251,7 +253,7 @@ machine, the table added 0.3 and 0.5 ms to single loads of 87 and 16 ms, and the
 
 ## Run it again
 
-`node prototypes/varia-system/run.mjs commit` on Linux with Docker. It takes 35 to 40 minutes in the workflow. Nothing has
+`node prototypes/varia-system/run.mjs commit` on Linux with Docker. It takes 30 to 40 minutes in the workflow. Nothing has
 to be prepared. Both versions run side by side, and the names of the cases begin with the container's. `COMMIT_LANES` sets
 how many loads run at once for each.
 
@@ -302,8 +304,7 @@ Every login can see when `tempdb` was made, which happens at each start. It look
 right. It is wrong for a moment: a server that has just started accepts logins while it still shows the `tempdb` of the
 start before. In 3 of the 4 restarts of [an earlier
 run](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52058631901) some logins of the first 5 seconds still read
-the old one: 34 of 260, 2 of 56 and 2 of 56 reads. In other runs it was 1, 2 and 4 of 4, and in this
-one none. A server that is taken for the same one because of this makes a transaction that nobody can know about count as
+the old one: 34 of 260, 2 of 56 and 2 of 56 reads. In other runs it was none, 1, 2 and 4 of 4, and in this one 2. A server that is taken for the same one because of this makes a transaction that nobody can know about count as
 over. `sqlserver_start_time` in `sys.dm_os_sys_info` was right at the first login in all 4. It needs the same right as the
 look itself, so a login without it loses nothing.
 
