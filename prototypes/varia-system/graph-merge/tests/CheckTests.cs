@@ -259,7 +259,7 @@ static class CheckTests
 
         const string Left = "graph g id=g1 {\n  step s id=s1 {\n  x 1\n    y 1\n  }\n}\n", Right = "graph g id=g1 {\n  step s id=s1 {\n    x 1\n    y 1\n  }\n}\n", Out = "graph g id=g1 {\n  step s id=s1 {\n x 1\n    y 1\n  }\n}\n";
         File("a setting moved left of its step", Out, Right.Replace("y 1", "y 2"), Out.Replace("y 1", "y 2"), Right);
-        File("the same, and nobody else changed anything", Out, Right, Out, Right);
+        File("a setting moved left of its step, and nobody else changed anything", Out, Right, Out, Right);
         File("a setting as far left as its step", Left, Right.Replace("y 1", "y 2"), Left.Replace("y 1", "y 2"), Right);
         File("a setting moved back from the left", Right, Out.Replace("y 1", "y 2"), Right.Replace("y 1", "y 2"), Out);
 
