@@ -48,7 +48,7 @@ async function draw(by, window, check) {
   }
   const middle = selector => run(`const element = document.querySelector(${text(selector)}); element.scrollIntoView({ block: 'nearest' }); await frames(1); const box = element.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }`)
   const undos = () => run('return editing.history.undos')
-  /** The panel cuts nothing off, and the list has the row that is wanted. */
+  /** Where a row of the open list is, where the choice is now, and why the row cannot be chosen. */
   const rowOf = name => run(`const rows = [...document.querySelectorAll('.pick [role=option]')], at = rows.findIndex(row => row.firstChild.textContent === ${text(name)}); return { at, now: rows.findIndex(row => row.getAttribute('aria-selected') === 'true'), no: rows[at]?.getAttribute('aria-disabled') === 'true' && rows[at].lastChild.textContent }`)
   const name = id => run(`return index.byId.get(${text(id)}).name`)
   const additions = await run('return Object.fromEntries(window.proof.additions.map(item => [item.id, item.name]))')
