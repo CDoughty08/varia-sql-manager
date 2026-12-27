@@ -116,6 +116,11 @@ export function fieldErrors(setting: Setting, fields: readonly Field[]): (string
 
 // --- Errors and values ---
 
+/** The words that C# keeps for itself. Others, such as var and record, have a meaning only in some places and can be names. */
+const wordsOfCSharp = new Set(('abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern '
+  + 'false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public '
+  + 'readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while').split(' '))
+
 export function errorOf(setting: Setting, facts: Facts): string | undefined {
   const now = valueOf(setting, facts.values)
   if (now.mode === 'variable') {
@@ -149,6 +154,7 @@ export function errorOf(setting: Setting, facts: Facts): string | undefined {
   if (setting.control === 'connection' && !facts.context.connections.some(item => item.name === value && item.kind === setting.kind)) return `The project has no connection called ${value} that fits here.`
   if (setting.variableName) {
     if (!/^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(value)) return 'Write a name with letters, digits and _ that does not start with a digit.'
+    if (wordsOfCSharp.has(value)) return `${value} is a word of C# itself. Write another name.`
     if (facts.context.variables.some(item => item.name === value)) return `There is already a variable called ${value}.`
   }
   if (setting.control === 'choice' && !setting.choices?.some(item => item.value === value)) return `${value} is not one of the choices.`

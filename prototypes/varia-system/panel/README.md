@@ -13,7 +13,7 @@ node prototypes/varia-system/panel/open.mjs --scratch --new
 ```
 
 It installs the Node packages if they are missing, builds, makes a scratch database with two tables, and opens the
-panel with an empty step. When you close the window, it drops the database. The connection is called `warehouse`.
+panel with an empty step. When you close the window or press Ctrl+C, it drops the database. The connection is called `warehouse`.
 
 | Option | What it does |
 | --- | --- |

@@ -41,7 +41,7 @@ public sealed class ReadTextFile
     [Label("Header lines"), Default(1), Range(0, 100), Help("The last of them has the names, and columns are matched by name. With 0 they are matched by place.")]
     public int Header { get; set; }
 
-    [Label("Other lines start with"), WhenEmpty("there are none"), Help("Lines that are no rows, such as a last line with totals.")]
+    [Label("Other lines start with"), WhenEmpty("there are none"), Help("Lines after the last row that are no rows, such as one with totals.")]
     public string? OtherLines { get; set; }
 
     [Label("Wrong number of values"), Default(WrongCount.Error)]

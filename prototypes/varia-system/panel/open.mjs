@@ -23,8 +23,9 @@ try { refuseIfOpen(folder) } catch (error) { if (!(error instanceof OpenElsewher
 await prepare()
 const server = options.server ?? process.env.VARIA_TEST_SQL_SERVER ?? 'localhost', env = { ...process.env, VARIA_TEST_SQL_SERVER: server }
 let database = options.database ?? 'master', scratch
-// Ctrl+C in the terminal also ends the window. Living on for a moment leaves the time to drop the database.
-process.on('SIGINT', () => {})
+// Ctrl+C in the terminal ends the window, which does not hear of it by itself on Windows. Living on leaves the time to drop the database.
+let window, stopped = false
+process.on('SIGINT', () => { stopped = true; window?.kill() })
 try {
   if (options.scratch) {
     scratch = database = tool('Scratch', ['make'], { env }).trim()
@@ -35,7 +36,7 @@ try {
   if (options.without) rmSync(join(folder, 'extensions'), { recursive: true, force: true })
   console.log('The window is open. This command ends when you close it.')
   const { default: electron } = await import('electron'), { args, env: started } = launch(folder, options.step, connections)
-  process.exitCode = await new Promise((done, failed) => spawn(electron, args, { env: started, stdio: 'inherit' }).on('error', failed).on('exit', code => done(code ?? 1)))
+  if (!stopped) process.exitCode = await new Promise((done, failed) => { window = spawn(electron, args, { env: started, stdio: 'inherit' }).on('error', failed).on('exit', code => done(stopped ? 0 : code ?? 1)) })
 } finally {
   if (scratch) { tool('Scratch', ['drop', scratch], { env }); console.log(`Dropped ${scratch}.`) }
 }

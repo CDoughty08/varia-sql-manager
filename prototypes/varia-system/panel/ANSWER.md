@@ -29,13 +29,14 @@ and [forms and looks](../../../docs/platform-extensions.md#forms-and-looks).
 None of these decide anything. The gate has no time for this panel.
 
 The shortest way we know through each task, in clicks + keys. Counting starts when the editor is open. A double click is two
-clicks, and Shift is a key.
+clicks, and Shift is a key. Text is changed by clicking between two letters, never by dragging the mouse over some of them.
+With dragging, some of these counts would be lower.
 
 | Task | New panel | SSIS Studio |
 | --- | --- | --- |
 | 1. Pick the connection and the table, and add rows | 4 + 0 | 4 + 10 |
-| 2. Map one column by hand, and keep the identity numbers | 3 + 0 | 5 + 9 |
-| 3. Turn the table lock on, and change the batch size | 3 + 5 | 4 + 5 |
+| 2. Map one column by hand, and keep the identity numbers | 3 + 0 | 5 + 7 |
+| 3. Turn the table lock on, and change the batch size | 2 + 3 | 3 + 3 |
 | Change to a merge with a key, and show its SQL | 4 + 0 | It has no merge |
 
 Both programs were counted twice, with the same result. What to know about the numbers:
@@ -44,7 +45,10 @@ Both programs were counted twice, with the same result. What to know about the n
 - The names of the target columns are typed there too, because a new destination does not know them.
   *Refresh Metadata*, outside the editor, was not used.
 - *Apply Changes* is one of the clicks. Saving the package with Ctrl+S is not counted. The new panel saves by itself.
-- One key of task 1 is there only because of a fault: the editor forgets the first change of a list.
+- One key of task 1 is there only because of a fault: each time the editor opens, it can lose the first change in a list or a
+  text field. In tasks 2 and 3 a checkbox is changed first, which is not lost. Whoever begins with the text there gets
+  `order_norderNo` or `50000000` and has to put it right, so the times of the owner can hold more than these counts.
+  [tasks/README.md](tasks/README.md#do-them) shows each case.
 
 A search in 5,002 tables took 235 ms in the middle of nine runs and 358 ms at the longest, from the first key to the
 answer. That includes 150 ms in which the panel waits for the next key.
@@ -66,6 +70,8 @@ run the tests with your own SQL Server.
 - *Show values for*, the Values list and where a value comes from. A variable shows one made-up value.
 - Checking C#. The box takes any text and shows no error.
 - The *Check* methods, a tree, fields made from an answer, and a *part*.
+- Finding the lines after the last row in a file that is longer than the sample. The sample then says that they are no rows
+  unless rows follow.
 - Reading a whole text file, guessing the types from it, columns of a fixed width, and more than three encodings. The sample
   reads the first 200 lines, or 1 MB, and the button gives every new column the type text.
 - The loop as it stands in a graph. Nothing runs, and a name used in the steps inside is not followed.
@@ -129,15 +135,15 @@ table [above](#numbers). It looks at the saved package, so all three tasks ended
 **Not done yet.** Only the owner can do them: `node prototypes/varia-system/panel/tasks/try.mjs`, as
 [tasks/README.md](tasks/README.md) says. The table that it prints goes here.
 
-| Task | New panel | SSIS Studio | Remarks on the new panel | Remarks on SSIS Studio |
-| --- | --- | --- | --- | --- |
-| 1. Pick and add | not done | not done | not done | not done |
-| 2. Map and identity | not done | not done | not done | not done |
-| 3. Change a finished step | not done | not done | not done | not done |
+| Task | New panel | SSIS Studio | Remarks on the new panel | Remarks on SSIS Studio | At least as quick and clear? |
+| --- | --- | --- | --- | --- | --- |
+| 1. Pick and add | not done | not done | not done | not done | not done |
+| 2. Map and identity | not done | not done | not done | not done | not done |
+| 3. Change a finished step | not done | not done | not done | not done | not done |
 
 Merge and its SQL, in the new panel alone: not done.
 
 ## By hand: the verdict of the owner
 
-**Not done yet.** Nobody but the owner says whether the new panel is at least as quick and clear. Until then this proof has no
-answer.
+**Not done yet.** Nobody but the owner says whether the new panel is at least as quick and clear, for each task in the last
+column above. It is a keep only with a yes for all three. Until then this proof has no answer.

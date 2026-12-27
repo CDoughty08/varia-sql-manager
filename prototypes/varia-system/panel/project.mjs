@@ -43,6 +43,14 @@ export async function prepare(...commands) {
   await build()
 }
 
+/** Removes a folder. Windows holds the files of a program for a moment after it has ended, so this waits for them. */
+export function remove(folder) {
+  for (let left = 100; ; left--) {
+    try { rmSync(folder, { recursive: true, force: true }); return } catch (error) { if (!left || !['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(error.code)) throw error }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+  }
+}
+
 /** The graph around the step is made up: the rows that arrive, and some variables. */
 const context = (names, incoming) => ({
   connections: [...names.map(name => ({ name, kind: 'sql-server' })), { name: 'landing', kind: 'files' }],
@@ -69,7 +77,7 @@ export class OpenElsewhere extends Error {}
  * rows that arrive, if they are other ones than usual. */
 export function makeProject(folder, connections, incoming) {
   refuseIfOpen(folder)
-  rmSync(folder, { recursive: true, force: true })
+  remove(folder)
   refresh(folder, connections, incoming)
 }
 /** Renews everything in the project except the step that the user has filled in. */
@@ -78,7 +86,7 @@ export function refresh(folder, connections, incoming) {
   mkdirSync(join(folder, 'descriptions'), { recursive: true })
   for (const name of Object.keys(extensions)) {
     writeFileSync(join(folder, 'descriptions', `${name}.json`), describe(compiled(name)))
-    rmSync(join(folder, 'extensions', name), { recursive: true, force: true })
+    remove(join(folder, 'extensions', name))
     cpSync(dirname(compiled(name)), join(folder, 'extensions', name), { recursive: true })
   }
   writeFileSync(join(folder, 'context.json'), JSON.stringify(context(Object.keys(connections), incoming), null, 2))

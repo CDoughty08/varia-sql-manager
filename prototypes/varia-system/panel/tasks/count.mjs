@@ -3,11 +3,11 @@
 //   node tasks/count.mjs studio    SSIS Studio, from the built app of this repository
 // It needs VARIA_TEST_SQL_SERVER, and makes and drops a scratch database there. A click is one press of the mouse button, so
 // a double click is two. Every key that goes down is one, Shift too. Both editors are open before the counting starts.
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { _electron } from '@playwright/test'
 import { backendReady, dialogWindow } from '../../../../scripts/fixtures/ui.mjs'
-import { connectionText, repository, savedStep, tool, work } from '../project.mjs'
+import { connectionText, remove, repository, savedStep, tool, work } from '../project.mjs'
 import { check, runCases, same, until } from '../test/cases.mjs'
 import { openPanel } from '../test/keyboard.mjs'
 import { makePanelTask, makeStudioPackage, panelValues, studioSaved, studioValues, tasks } from './tasks.mjs'
@@ -27,6 +27,21 @@ const listen = page => page.evaluate(() => {
 const counted = page => page.evaluate(() => globalThis.counted)
 /** Playwright types a capital letter without Shift. A person cannot. */
 async function type(page, text) { for (const sign of text) await page.keyboard.press(/[A-Z]/.test(sign) ? `Shift+${sign}` : sign) }
+/** Clicks into the text of a field, behind this many of its characters. */
+async function clickBehind(field, characters) {
+  const x = await field.evaluate((input, characters) => {
+    const { font, letterSpacing, paddingLeft, borderLeftWidth } = getComputedStyle(input), canvas = Object.assign(document.createElement('canvas').getContext('2d'), { font, letterSpacing })
+    return parseFloat(borderLeftWidth) + parseFloat(paddingLeft) + canvas.measureText(input.value.slice(0, characters)).width
+  }, characters)
+  await field.click({ position: { x: x + 1, y: 8 } })
+  same(await field.evaluate(input => [input.selectionStart, input.selectionEnd]), [characters, characters])
+}
+/** From 5000 to 20000. */
+async function changeBatchSize(page, field) {
+  await clickBehind(field, 0)
+  await page.keyboard.press('Delete')
+  await type(page, '20')
+}
 
 // --- The new panel ---
 
@@ -45,8 +60,7 @@ const inPanel = [
   },
   async ({ page, hands: { find } }) => {
     await find('switch', 'Lock the whole table').click()
-    await find('textbox', 'Batch size').dblclick()
-    await type(page, '20000')
+    await changeBatchSize(page, find('textbox', 'Batch size'))
   }
 ]
 async function countPanel(index, then) {
@@ -82,8 +96,8 @@ const inStudio = [
   async page => {
     // The name has the focus when the editor opens. The list of connections is the next stop.
     await page.keyboard.press('Tab')
-    // The editor loses the first change of a list (onInputCapture in SsisEditorModal.tsx draws it again too early), so the
-    // key is pressed twice. When that is repaired, this check fails, and one key can go.
+    // The editor loses the first change of a list or a text field (onInputCapture in SsisEditorModal.tsx draws it again too
+    // early), so the key is pressed twice. The other tasks begin with a checkbox, which is not lost. When that is repaired, this check fails, and one key can go.
     await page.keyboard.press('ArrowDown')
     const connection = page.getByRole('combobox', { name: 'OLE DB Destination Connection Manager', exact: true })
     same(await connection.inputValue(), '')
@@ -97,18 +111,25 @@ const inStudio = [
   async page => {
     await page.getByRole('checkbox', { name: 'Keep identity', exact: true }).click()
     await page.getByRole('tab', { name: /^Column Mappings/ }).click()
-    await field(page, 'Destination external column').first().dblclick()
-    await type(page, 'OrderNo')
+    // From order_no to OrderNo.
+    const target = field(page, 'Destination external column').first()
+    await clickBehind(target, 0)
+    await page.keyboard.press('Delete')
+    await type(page, 'O')
+    await clickBehind(target, 5)
+    await page.keyboard.press('Delete')
+    await page.keyboard.press('Delete')
+    await type(page, 'N')
+    same(await target.inputValue(), 'OrderNo')
   },
   async page => {
     await page.getByRole('checkbox', { name: 'Table lock (TABLOCK)', exact: true }).click()
-    await field(page, 'Rows per batch').dblclick()
-    await type(page, '20000')
+    await changeBatchSize(page, field(page, 'Rows per batch'))
   }
 ]
 async function countStudio() {
   const folder = join(work, 'count-studio'), file = makeStudioPackage(join(folder, 'package'), { server, database }), { ELECTRON_RUN_AS_NODE: _, ...env } = process.env
-  rmSync(join(folder, 'profile'), { recursive: true, force: true })
+  remove(join(folder, 'profile'))
   const app = await _electron.launch({ cwd: repository, args: ['.', file], env: { ...env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: join(folder, 'profile'), VARIA_TEST_SAFE_STORAGE: 'test' }, chromiumSandbox: process.getuid?.() !== 0 })
   try {
     const page = await app.firstWindow(), counts = []

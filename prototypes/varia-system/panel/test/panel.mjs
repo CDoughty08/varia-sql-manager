@@ -187,6 +187,14 @@ await runCases({
     await says('There is already a variable called regions.')
     await retype('2nd')
     await says('Write a name with letters, digits and _ that does not start with a digit.')
+    for (const word of ['class', 'foreach', 'int']) {
+      await retype(word)
+      await says(`${word} is a word of C# itself. Write another name.`)
+    }
+    // This one is a word only in some places.
+    await retype('record')
+    await savedAs({ Items: { mode: 'variable', text: 'batchSize' }, Item: fixed('record') })
+    same(await page.getByText('is a word of C# itself').count(), 0)
     same(await find('button', /^Key: /).count(), 0)
     await reach('button', 'Loop over: Variable')
     await press('Enter')
@@ -250,6 +258,25 @@ await runCases({
     await reach('radio', 'UTF-8', 'Shift+Tab')
     await press('ArrowRight')
     same((await sampleOf(page, '4 rows, 5 errors'))[8].at(-1), 'Blå is not UTF-8 here')
+  }),
+
+  'a line like the last one is a row in the middle of a file': () => using('file', {
+    prepare: () => {
+      const row = 'A-1;1;1,00;03.11.2026;', header = 'OrderNo;Customer;Amount;OrderDate;Note'
+      writeFileSync(join(folder, 'files/middle.csv'), [header, row, 'TRAILER-hitch;notanumber', row, 'TRAILER;1', 'TRAILER;2', ''].join('\n'))
+      // The sample ends with the line that looks like the last one, and a row follows.
+      writeFileSync(join(folder, 'files/long.csv'), [header, ...Array(198).fill(row), 'TRAILER;198', row].join('\n'))
+      writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: steps.file, described: {}, values: filledFile('middle.csv') }))
+    }
+  }, async ({ page, hands: { reach, press, retype } }) => {
+    await reach('button', 'Read First lines again')
+    await press('Enter')
+    const lines = await sampleOf(page, '2 rows, 1 error')
+    same(lines.slice(2).map(line => [line[0], line.at(-1)]), [['3', 'The line has 2 values, and 5 are expected.'], ['4', 'null'], ['5', 'not a row'], ['6', 'not a row']])
+    await reach('combobox', 'File', 'Shift+Tab')
+    await retype('long.csv')
+    await press('Tab')
+    same((await sampleOf(page, '198 rows, 0 errors')).at(-1), ['200', 'TRAILER;198', 'not a row, unless rows follow'])
   }),
 
   'a mark cannot be used for decimals and for thousands': () => using('file', {

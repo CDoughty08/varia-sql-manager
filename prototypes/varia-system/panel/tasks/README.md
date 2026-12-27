@@ -23,16 +23,25 @@ node prototypes/varia-system/panel/tasks/try.mjs
 It builds both programs, makes a scratch database with the test table, and opens SSIS Studio with a package made for this.
 That is the app of this repository with a profile folder of its own, so your own Varia and its settings are not touched.
 Then it says what to do, one task after the other. Press Enter in the terminal when you start a task and when you are done.
-It takes the time, asks for a remark, and looks at whether the task ended as asked.
+It takes the time, asks for a remark, and looks at whether the task ended as asked. After each task it asks whether the new
+panel was at least as quick and clear.
 
-At the end it asks for your verdict, prints everything as a table, and writes it to
-`artifacts/varia-panel/tasks-result.md`. It belongs in [ANSWER.md](../ANSWER.md), under the two headings *By hand* of the
-owner. The scratch database is dropped at the end, and also after Ctrl+C.
+Everything you did is written at once into `artifacts/varia-panel/tasks-result.md`, also if you stop halfway. If you start
+again, the next number is added to the name, and the earlier file stays. The table belongs in [ANSWER.md](../ANSWER.md), under
+the headings *By hand* of the owner. The scratch database is dropped at the end, and also after Ctrl+C.
 
 Set `VARIA_TEST_SQL_SERVER` for another server than `localhost`.
 
-**Known fault in SSIS Studio:** the editor forgets the first change of a list, if nothing else was changed before it. The
-connection in task 1 is such a list, so you may have to pick it twice.
+**Known fault in SSIS Studio:** each time an editor opens, it can lose the first change you make in a list or a text field.
+Look at what stands there after your first change, and put it right. It happens only once for each opening, and not if a
+checkbox was the first thing you changed.
+
+| First change | What you see |
+| --- | --- |
+| Pick a connection | The list jumps back, so pick it again |
+| Type `Orders` as the table | `rders` |
+| Double-click `order_no` and type `OrderNo` | `order_norderNo` |
+| Double-click `5000` and type `20000` | `50000000` |
 
 ## What happens in the scratch database
 
@@ -47,5 +56,5 @@ npm run build:smoke
 VARIA_TEST_SQL_SERVER=localhost node prototypes/varia-system/panel/tasks/count.mjs studio
 ```
 
-Each does the tasks in the shortest way we know, twice, and fails if the second count is another one or if a task does not
+Each does the tasks in the shortest way we know without dragging the mouse, twice, and fails if the second count is another one or if a task does not
 end as asked. Counting starts when the editor is open, and *Apply Changes* counts.

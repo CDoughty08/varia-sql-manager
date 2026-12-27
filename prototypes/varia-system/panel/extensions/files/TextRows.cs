@@ -70,12 +70,14 @@ internal sealed class TextRows(TextFormat format, FirstLines file)
 
         var lines = new List<SampleLine>();
         var count = names?.Count ?? (typed ? columns.Count : 0);
+        var footer = FooterStart();
         for (var index = 0; index < file.Lines.Count;)
         {
             var number = index + 1;
             var fits = TryDecode(file.Lines[index], out var raw, out var wrong);
             if (index < format.Header) { lines.Add(new(number, raw, Skipped: index == format.Header - 1 ? "header" : "above the header")); index++; continue; }
-            if (format.OtherLines is { Length: > 0 } other && raw.StartsWith(other, StringComparison.Ordinal)) { lines.Add(new(number, raw, Skipped: "not a row")); index++; continue; }
+            // Nobody knows here whether a row follows after the sample.
+            if (index >= footer && IsOther(raw)) { lines.Add(new(number, raw, Skipped: file.More ? "not a row, unless rows follow" : "not a row")); index++; continue; }
             if (!fits) { lines.Add(new(number, raw, Error: wrong)); index++; continue; }
 
             // A row may go on in the next line while a quote is open. After a mistake, reading goes on at the line after the one where the row began.
@@ -108,6 +110,22 @@ internal sealed class TextRows(TextFormat format, FirstLines file)
         var unlisted = typed && names is not null ? names.Where(name => !columns.Any(column => Same(column.Name, name))).ToList() : [];
         string[] notes = [file.More ? $"Only the first {file.Lines.Count} lines are read here." : "", unlisted.Count > 0 ? $"Not in the list of columns: {string.Join(", ", unlisted)}." : "", typed ? "" : "All values are text until the columns are listed."];
         return new([.. typed ? columns.Select(column => column.Name) : names ?? Enumerable.Range(1, count).Select(place => $"Column {place}")], lines, string.Join(' ', notes.Where(note => note != "")));
+    }
+
+    private bool IsOther(string line) => format.OtherLines is { Length: > 0 } other && line.StartsWith(other, StringComparison.Ordinal);
+
+    /// <summary>Where the lines after the last row begin. Such a line in the middle of the file is a row like any other, so it is
+    /// never left out without a word. Empty lines at the end change nothing.</summary>
+    private int FooterStart()
+    {
+        var start = file.Lines.Count;
+        for (var index = start - 1; index >= format.Header; index--)
+        {
+            TryDecode(file.Lines[index], out var line, out _);
+            if (IsOther(line)) start = index;
+            else if (line.Length > 0) break;
+        }
+        return start;
     }
 
     private const string OpenQuote = "A quote is opened and never closed.";

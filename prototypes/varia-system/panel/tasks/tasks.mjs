@@ -1,9 +1,9 @@
 // The three tasks: what the person reads, where each one starts, and how it has to end. Both programs start each task
 // where the task before it ended, so a slip in one task does not spoil the next one.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ExtensionProcess } from '../app/extension-process.mjs'
-import { launch, makeProject, steps } from '../project.mjs'
+import { launch, makeProject, remove, steps } from '../project.mjs'
 
 export const tasks = [
   { name: 'Pick and add', text: 'From an empty step, pick the connection "warehouse" and the table dbo.Orders, and add the rows. Columns with the same name go together.' },
@@ -71,7 +71,7 @@ function flow(index) {
 
 /** One package with one data flow. Its three destinations are called Task 1, Task 2 and Task 3, and stand where those tasks start. */
 export function makeStudioPackage(folder, { server, database }) {
-  rmSync(folder, { recursive: true, force: true })
+  remove(folder)
   mkdirSync(folder, { recursive: true })
   const flows = tasks.map((_, index) => flow(index)), file = join(folder, 'LoadOrders.dtsx')
   writeFileSync(file, `<?xml version="1.0"?>
