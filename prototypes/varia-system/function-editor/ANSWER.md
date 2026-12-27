@@ -12,7 +12,7 @@ containers](../../../docs/platform-functions.md#containers).
 **Keep.** A script draws price-line from an empty canvas by mouse, and once more with keys only. Both drawings have the same
 nodes, fields and wires, and give the same C#, byte for byte. It compiles without a warning and gives the ten results that
 were worked out by hand. All 5 white wires and all 5 value wires could be drawn both ways, and in the picture no wire
-runs through a node or along another one.
+runs through a node, and no two wires cross or run along each other.
 
 Two things are left to a person, in S0-23: whether the drawing is easy to follow, and whether the C# reads well.
 
@@ -32,7 +32,8 @@ Two things are left to a person, in S0-23: whether the drawing is easy to follow
 3. **A value from the start that is used at the end needs a long wire.** The one of *TaxRate* goes down and all the way under
    the loop. Typing `line.TaxRate` would be shorter. Which of the two is better is not decided by the design.
 4. **The canvas proof's way for a wire was not enough.** Here wires for values cross the edges of containers, and a node has
-   several of them. They needed code that looks for a way around nodes and other wires.
+   several of them. They needed code that looks for a way around nodes and other wires. One pass was not enough:
+   the wires of *DiscountCodes* and *TaxRate* crossed twice, so now each wire looks again when all of them are there.
 5. **What runs first in an If has no node to start from.** A short white line from its edge shows it. Nobody draws that
    line. A loop has a node for it, *Each discount*, which also gives the item.
 6. **By keyboard a node jumps over its neighbour.** Alt and an arrow move it by 16 points, or over all of what stands in the
@@ -65,6 +66,9 @@ is, and those ways are not counted. Neither script saw the drawing or had to thi
 - **1,801 random changes** always left a drawing that follows the rules, and undo went back through all of them. 187 of the
   drawings were whole, with 42 different C# texts. All were compiled. Every message of the compiler, such as one for a
   variable that does not exist, led to a node
+- **Names that the C# needs itself.** A column called *Line* or *ToString*, or a Function called *Sum*, gives C# that does not
+  compile, although no node is wrong. The page refuses such names. 34 names were tried for a column that comes in, for one
+  that goes out and for the Function, and the C# of every one that the page takes compiles
 - **From the C# back to the drawing.** Each place where a debugger can stop in price-line leads to a node, except the braces
   and the line for Stop. Each node has such a place
 
@@ -104,7 +108,8 @@ On a Mac Cmd stands for Ctrl. The keys are not final.
 - **People.** Only scripts drew it. Nobody has said yet whether it is easy to learn or to read
 - **A larger Function.** price-line has 10 nodes. How the wires look with 50, or in loops inside loops, is not known
 - **The C# that somebody types is not checked on the page.** A name that does not exist is found only by the compiler. The
-  test shows that the message leads to the node, but the page does not run a compiler
+  test shows that the message leads to the node, but the page does not run a compiler. It also does not see a change that is
+  hidden in typed C#, such as `running++`. Only a *Set* counts as a change
 - Reading and writing `.function` files, Remember, cleanup, parallel work, events, dry run, own types, awaits, named exits,
   recursion, For, While, Switch and Sequence
 - Methods that do something, such as a call to a server. Both here only compute, so neither has a white wire
@@ -123,5 +128,5 @@ Two things are open there, and this proof chose for itself:
   that follows, so here it is a field of the node. Rune could take it from the compiler
 - **A node that only computes and has two readers.** As the
   [design says](../../../docs/platform-functions.md#compared-with-unreal-blueprints), it runs once before the first one. If a
-  variable could change in between, the page asks for a second node. The file has no place for a value with two readers, so
-  it would have to become a variable there
+  variable could change in between, the page asks for a second node, also if the variable comes in through other nodes that
+  only compute. The file has no place for a value with two readers, so it would have to become a variable there

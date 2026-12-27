@@ -61,16 +61,18 @@ Place?[] found = [.. typing.Messages.Select(message => Place.Of(PlacesOf("typing
 Check("a typing mistake in the C# of a node is an error at that node", typing.Assembly is null && found.Length == 1 && found[0] is { Node: "set", Input: "value" }, string.Join("; ", typing.Messages));
 
 int whole = 0, noted = 0;
-List<string> lost = [];
+List<string> lost = [], names = [];
 foreach (string file in Directory.EnumerateFiles(compile, "*.cs").Order(StringComparer.Ordinal))
 {
     string name = Path.GetFileNameWithoutExtension(file);
     Compiled one = Compiler.Compile(File.ReadAllText(file));
     if (one.Messages.Count == 0) whole++; else noted++;
     lost.AddRange(one.Messages.Where(message => Place.Of(PlacesOf(name), message) is null).Select(message => $"{name}: {message}"));
+    if (name.StartsWith("name-", StringComparison.Ordinal)) names.Add(string.Join("; ", one.Messages.Select(message => $"{name}: {message}")));
 }
 Console.WriteLine($"{whole} Functions compile without a message. {noted} have messages, such as a variable that does not exist");
 Check("every message of the compiler for a random Function leads to a node", whole > 0 && noted > 0 && lost.Count == 0, string.Join("; ", lost.Take(4)));
+Check("every name of a column or a Function that the page takes compiles without a message", names.Count > 0 && names.All(text => text.Length == 0), string.Join("; ", names.Where(text => text.Length > 0).Take(4)));
 
 foreach (Case one in cases.Where(one => !one.Passed)) Console.WriteLine($"FAILED {one.Name}: {one.Detail}");
 File.WriteAllText(Environment.GetEnvironmentVariable("VARIA_PROOF_CASES")!, JsonSerializer.Serialize(cases, web));

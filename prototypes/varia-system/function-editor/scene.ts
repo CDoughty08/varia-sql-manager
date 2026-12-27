@@ -71,14 +71,16 @@ export function wayFor(from: Point, to: Point, boxes: readonly Rect[], others: r
   for (const y of levels) for (const x1 of out) for (const x2 of into) ways.push([from, { x: x1, y: from.y }, { x: x1, y }, { x: x2, y }, { x: x2, y: to.y }, to])
   if (!ways.length) ways.push([from, { x: from.x + beside, y: from.y }, { x: from.x + beside, y: (from.y + to.y) / 2 }, { x: to.x - beside, y: (from.y + to.y) / 2 }, { x: to.x - beside, y: to.y }, to])
   let best = ways[0]!, least = Infinity
-  for (const way of ways) {
-    const lines = linesOf(way)
-    let cost = lines.reduce((sum, [a, b]) => sum + Math.abs(a.x - b.x) + Math.abs(a.y - b.y), 0) + way.length * turnCost
-    if (cost >= least) continue
-    for (const line of lines) { for (const box of boxes) if (hits(line, box)) cost += 1000; for (const other of others) cost += 80 * meets(line, other) }
-    if (cost < least) { best = way; least = cost }
-  }
+  for (const way of ways) { const cost = costOf(way, boxes, others, least); if (cost < least) { best = way; least = cost } }
   return best
+}
+/** How bad a way is. It stops counting once that is `most` or more. */
+function costOf(way: readonly Point[], boxes: readonly Rect[], others: readonly Line[], most = Infinity): number {
+  const lines = linesOf(way)
+  let cost = lines.reduce((sum, [a, b]) => sum + Math.abs(a.x - b.x) + Math.abs(a.y - b.y), 0) + way.length * turnCost
+  if (cost >= most) return cost
+  for (const line of lines) { for (const box of boxes) if (hits(line, box)) cost += 1000; for (const other of others) cost += 80 * meets(line, other) }
+  return cost
 }
 
 export function sceneOf(index: Drawing, root?: string): Scene {
@@ -91,10 +93,11 @@ export function sceneOf(index: Drawing, root?: string): Scene {
     }
   }
   add(root, 0, 0, 0)
-  const all = union(nodes), drawn: Line[] = []
+  const all = union(nodes)
+  interface Way { readonly wire: Wire; readonly from?: SceneNode | undefined; readonly to?: SceneNode | undefined; readonly a: Point; readonly b: Point; readonly type?: string | undefined; readonly boxes: readonly Rect[]; points: readonly Point[] }
   // White wires first, because they are the shortest and stay straight. Then short wires for values before long ones.
   const far = (wire: ValueWire) => { const a = byId.get(wire.from), b = byId.get(wire.to); return a && b ? Math.abs(a.x - b.x) + Math.abs(a.y - b.y) : 0 }
-  const wires = [...index.graph.wires, ...index.graph.values.toSorted((a, b) => far(a) - far(b) || (a.id < b.id ? -1 : 1))].flatMap((wire): SceneWire[] => {
+  const ways = [...index.graph.wires, ...index.graph.values.toSorted((a, b) => far(a) - far(b) || (a.id < b.id ? -1 : 1))].flatMap((wire): Way[] => {
     const from = byId.get(wire.from), to = byId.get(wire.to), value = isValue(wire)
     if (!from && !to) return []
     const start = from && pinsOf(index, from).find(pin => pin.side === 'out' && (value ? pin.value?.name === wire.port : !pin.value)), end = to && pinsOf(index, to).find(pin => pin.side === 'in' && (value ? pin.value?.name === wire.input : !pin.value))
@@ -104,14 +107,25 @@ export function sceneOf(index: Drawing, root?: string): Scene {
     const around = new Set([wire.from, wire.to].flatMap(id => index.path(id).map(node => node.id)))
     // The two nodes themselves are in the way too, except where the wire touches them.
     const others = nodes.filter(item => !around.has(item.node.id) && item !== from && item !== to), ends = [from, to].filter(item => item !== undefined).map(item => ({ x: item.x + 4, y: item.y, width: item.width - 8, height: item.height }))
-    const points = wayFor({ x: a.x, y: a.y }, { x: b.x, y: b.y }, [...others, ...ends], drawn)
-    drawn.push(...linesOf(points))
-    const parent = index.byId.get(wire.from)!.parent, type = start?.value?.type ?? (value ? outputsOf(index.graph, index.byId.get(wire.from)!).find(output => output.name === wire.port)?.type : undefined)
-    return [{
+    const type = start?.value?.type ?? (value ? outputsOf(index.graph, index.byId.get(wire.from)!).find(output => output.name === wire.port)?.type : undefined)
+    return [{ wire, from, to, a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, type, boxes: [...others, ...ends], points: [] }]
+  })
+  // The first wires do not know the later ones, so each one looks again, until none finds a better way.
+  for (let round = 0, better = true; better && round < 4; round++) {
+    better = false
+    for (const way of ways) {
+      const others = ways.flatMap(other => other === way ? [] : linesOf(other.points)), points = wayFor(way.a, way.b, way.boxes, others)
+      if (way.points.length && costOf(points, way.boxes, others) >= costOf(way.points, way.boxes, others)) continue
+      way.points = points; better = true
+    }
+  }
+  const wires = ways.map(({ wire, from, to, points, type }): SceneWire => {
+    const parent = index.byId.get(wire.from)!.parent
+    return {
       wire, points, type, ...union(points.map(point => ({ ...point, width: 0, height: 0 }))),
       ...parent !== undefined && parent === index.byId.get(wire.to)!.parent && { within: parent },
       ...(!from || !to) && { outside: { name: index.byId.get(from ? wire.to : wire.from)!.name, at: from ? points.at(-1)! : points[0]! } }
-    }]
+    }
   })
   const starts = nodes.flatMap(({ node, x }): Start[] => {
     if (node.what !== 'if') return []

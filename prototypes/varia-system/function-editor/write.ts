@@ -1,6 +1,6 @@
 // Turns a drawing into C#, or says what is wrong at which node. The C# follows from the wires, the containers and what was
 // typed, never from where something stands. For each node it notes the place of its C#, so that a line leads back to the drawing.
-import { csharpOf, fits, methods } from './library.ts'
+import { csharpOf, fits, members, methods } from './library.ts'
 import { inputsOf, isPure, outputName, outputsOf, startsHere, typeFrom, variableTypes, whole, type Drawing, type FunctionNode, type Input } from './model.ts'
 
 /** Something wrong. Without a node it belongs to the Function itself. */
@@ -11,6 +11,10 @@ export interface Written { readonly problems: readonly Problem[]; readonly code?
 
 const keywords = new Set('abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while'.split(' '))
 const isName = (text: string | undefined): text is string => !!text && /^[A-Za-z_]\w{0,99}$/.test(text) && !keywords.has(text)
+/** Every record of C# has these members, so no column can have their names. The compiler makes some others that begin with get_, set_ or op_. */
+const ofRecords = new Set(['Clone', 'Deconstruct', 'EqualityContract', 'Equals', 'GetHashCode', 'GetType', 'MemberwiseClone', 'PrintMembers', 'ReferenceEquals', 'ToString'])
+/** The types and the method that the C# uses by name. A Function with such a name would hide them. */
+const ofTypes = new Set(['Line', 'Row', 'OnRow', 'IOutput', 'Sum', 'Sql', 'CancellationToken', ...methods.map(method => method.name.split('.')[0]!), ...Object.keys(members)])
 const quoted = (name: string) => `"${name}"`
 /** The names that a piece of C# may read. Text in quotes counts too, which is only ever too careful. */
 const namesIn = (code: string) => new Set([...code.matchAll(/(?<![\w.])[A-Za-z_]\w*/g)].map(([name]) => name))
@@ -45,9 +49,11 @@ export function writeFunction(index: Drawing): Written {
 
   // --- What it takes and gives ---
   if (!className(graph.name) || !isName(className(graph.name))) say('The Function needs a name that begins with a letter.')
+  else if (ofTypes.has(className(graph.name))) say(`The Function cannot be called ${quoted(graph.name)}, because its C# uses the name ${quoted(className(graph.name))} for something else.`)
   for (const [what, list] of [['takes', signature.takes], ['gives', signature.gives]] as const) {
     for (const { name, type } of list) {
       if (!isName(name)) say(`A column that it ${what} has no name that C# can use: ${quoted(name)}.`)
+      else if (ofRecords.has(name) || /^(get|set|op)_/.test(name) || name === 'Line' || (what === 'gives' && name === 'Row')) say(`A column that it ${what} cannot be called ${quoted(name)}, because its C# uses that name for something else.`)
       if (!csharpOf(type)) say(`The column ${quoted(name)} has the type ${quoted(type)}, which this proof does not know.`)
     }
     if (new Set(list.map(column => column.name)).size !== list.length) say(`Two columns that it ${what} have the same name.`)
@@ -86,6 +92,7 @@ export function writeFunction(index: Drawing): Written {
     if (what === 'variable' && !isName(fields.name)) say('The variable needs a name that C# can use.', node)
     if (what === 'variable' && !variableTypes.some(type => type === fields.type)) say('The variable needs a type.', node)
     if (what === 'each' && !isName(fields.item)) say('The item needs a name that C# can use.', node)
+    for (const name of [what === 'variable' && fields.name, what === 'each' && fields.item]) if (name && outside.includes(name)) say(`${quoted(name)} is already the name of something that the Function takes or gives.`, node)
     if (what === 'call' && !methods.some(method => method.name === fields.method)) say(`There is no ${fields.method}.`, node)
     if (what === 'add' && !signature.results.includes(fields.result ?? '')) say(fields.result ? `The Function has no result ${quoted(fields.result)}.` : 'Choose a result.', node)
     if (isPure(node) && !graph.values.some(wire => wire.from === node.id)) say('Nothing reads its value. Join it, or delete it.', node)
@@ -108,6 +115,13 @@ export function writeFunction(index: Drawing): Written {
   /** Whether the white wires lead to a node at all. If not, that is the problem to tell, and not what follows from it. */
   const reached = (node: FunctionNode): boolean => position(node) >= 0 && (node.parent === undefined || reached(index.byId.get(node.parent)!))
   const within = (node: FunctionNode) => index.within(node.id) as FunctionNode[]
+  /** The names that a node reads, also through the nodes that only compute and whose values reach it. */
+  const namesOf = (node: FunctionNode): Set<string> => {
+    const names = new Set<string>(), seen = new Set([node])
+    // A set that grows while it is walked also takes in what was added, and a circle ends.
+    for (const at of seen) for (const { text, wire } of values.get(at.id)!) { for (const name of namesIn(text ?? '')) names.add(name); if (wire && isPure(wire.from)) seen.add(wire.from) }
+    return names
+  }
   for (const node of graph.nodes) {
     const anchor = anchorOf(node)
     if (isPure(node) && readers.has(node.id) && !anchor) say('The values go in a circle here.', node)
@@ -120,7 +134,7 @@ export function writeFunction(index: Drawing): Written {
     }
     if (!isPure(node)) continue
     // Two readers get the same value. If a variable in it could change in between, somebody has to say which value is meant.
-    const names = namesIn(values.get(node.id)!.map(value => value.text ?? '').join(' '))
+    const names = namesOf(node)
     for (const reader of new Set(readers.get(node.id))) {
       const last = anchorOf(reader)
       if (!last || last === anchor) continue

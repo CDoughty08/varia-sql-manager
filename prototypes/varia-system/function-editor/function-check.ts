@@ -5,6 +5,7 @@ import { problemsOf } from '../canvas/model.ts'
 import { additions, FunctionHistory, planAdd, planCutAny, planDeleteAll, planField, planMoveTo, planNext, planSignature, planValue, type Plan } from './edit.ts'
 import { Drawing, emptyFunction, inputsOf, outputsOf, whole, type FunctionGraph } from './model.ts'
 import { priceLine, wrong } from './price-line.mjs'
+import { sceneOf, type SceneWire } from './scene.ts'
 import { writeFunction } from './write.ts'
 
 const cases: { name: string; passed: boolean; detail?: string }[] = [], check = (name: string, passed: boolean, detail?: unknown) => { cases.push({ name, passed, ...!passed && detail !== undefined && { detail: (typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 700) } }) }
@@ -34,6 +35,30 @@ check('its C# is the one in the folder', written.code === committed, written.cod
 keep('PriceLine', good)
 for (const [name, actions] of Object.entries(wrong) as unknown as [string, Action[]][]) { const graph = draw(actions); check(`the drawing with the mistake "${name}" has no problems of its own`, !write(graph).problems.length, write(graph).problems); keep(name, graph) }
 keep('typing-mistake', must(planField(good, 'set', 'value', 'running * (1 - discount.Rat)')))
+
+// --- The ways of the wires ---
+/** Every pair of wires that cross, touch or run over each other. Two wires from one output may share their way. */
+function meeting(wires: readonly SceneWire[]): string[] {
+  const parts = wires.map(({ points }) => points.slice(1).map((end, at) => { const start = points[at]!; return { x1: Math.min(start.x, end.x), x2: Math.max(start.x, end.x), y1: Math.min(start.y, end.y), y2: Math.max(start.y, end.y) } }))
+  return wires.flatMap((one, at) => wires.slice(at + 1).filter((_, next) => parts[at]!.some(a => parts[at + 1 + next]!.some(b => a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2))).map(two => `${one.wire.id} and ${two.wire.id}`))
+}
+for (const [name, root] of [['the drawing', undefined], ['the loop at full size', 'for-each'], ['the If at full size', 'if']] as const) { const { wires } = sceneOf(new Drawing(good), root), found = meeting(wires); check(`no two wires meet in ${name}`, (root !== undefined || wires.length === 10) && !found.length, found) }
+
+// --- Names that the C# needs itself ---
+{
+  // What the page takes goes to the test that compiles it. There a name that is missing in write.ts gives a message.
+  const refusedNames: Record<'takes' | 'gives' | 'name', string[]> = { takes: [], gives: [], name: [] }
+  let count = 0
+  for (const name of 'Line Row line row rows stop OnRow Clone Deconstruct EqualityContract Equals GetHashCode GetType MemberwiseClone PrintMembers ReferenceEquals ToString Finalize get_Quantity op_Equality IOutput Sum Sql CancellationToken Discount Discounts TaxRules PriceLine System Decimal value record var _'.split(' ')) for (const what of ['takes', 'gives', 'name'] as const) {
+    let graph: FunctionGraph = what === 'name' ? { ...good, name } : must(planSignature(good, { ...good.signature, [what]: [...good.signature[what], { name, type: 'int' }] }, []))
+    if (what === 'gives') graph = must(planField(graph, 'send-row', name, '1'))
+    if (write(graph).code === undefined) refusedNames[what].push(name); else keep(`name-${++count}`, graph)
+  }
+  const records = 'Clone Deconstruct EqualityContract Equals GetHashCode GetType MemberwiseClone PrintMembers ReferenceEquals ToString get_Quantity op_Equality'
+  check('a column cannot have a name that the C# needs', refusedNames.takes.join(' ') === `Line ${records}` && refusedNames.gives.join(' ') === `Line Row ${records}`, refusedNames)
+  check('the Function cannot have one either', refusedNames.name.join(' ') === 'Line Row line row OnRow IOutput Sum Sql CancellationToken Discount Discounts TaxRules _', refusedNames.name)
+  for (const name of ['line', 'rows', 'stop', 'priced']) check(`a variable and an item called ${name} are problems at their nodes`, at(must(planField(good, 'variable', 'name', name))).includes('variable') && at(must(planField(good, 'for-each', 'item', name))).includes('for-each'))
+}
 
 // --- Something is missing ---
 const wires = [...good.wires, ...good.values]
@@ -75,6 +100,29 @@ const add = (graph: FunctionGraph, what: string, into?: string) => must(planAdd(
   const code = text(own)
   check('one that cannot change is computed once, before the first reader', code.split('TaxRules.Net').length === 2 && code.indexOf('TaxRules.Net') < code.indexOf('foreach'), code)
   keep('one-value-for-two', own)
+}
+{
+  // The same, but running comes in through a second Net, and through a third one before that.
+  for (const count of [2, 3]) {
+    let graph = add(good, 'variable')
+    graph = must(planField(graph, 'variable-2', 'name', 'early'))
+    graph = must(planCutAny(graph, 'variable>for-each'))
+    graph = must(planNext(must(planNext(graph, 'variable', 'variable-2')), 'variable-2', 'for-each'))
+    graph = must(planField(must(planCutAny(graph, 'on-row.TaxRate=>taxrules-net.rate')), 'taxrules-net', 'rate', '2'))
+    graph = must(planField(graph, 'taxrules-net', 'gross', ''))
+    for (let at = 2; at <= count; at++) {
+      const id = `taxrules-net-${at}`
+      graph = must(planField(add(graph, 'TaxRules.Net'), id, 'rate', '1'))
+      graph = must(planValue(graph, id, 'value', at === 2 ? 'taxrules-net' : `taxrules-net-${at - 1}`, 'gross'))
+    }
+    const last = `taxrules-net-${count}`
+    graph = must(planValue(graph, 'taxrules-net', 'value', 'variable-2', 'value'))
+    const changing = write(must(planField(graph, last, 'gross', 'running')))
+    check(`the same question comes if the variable goes through ${count} nodes that only compute`, changing.code === undefined && changing.problems.some(problem => problem.node === 'taxrules-net' && /"running" can change before "Send row"/.test(problem.text)), changing.problems)
+    const still = must(planField(graph, last, 'gross', 'line.UnitPrice'))
+    check(`and none comes if nothing changes in ${count} of them`, text(still).split('TaxRules.Net').length === count + 1, text(still))
+    keep(`chain-of-${count}`, still)
+  }
 }
 {
   // A second Net only for the loop runs in the loop.
