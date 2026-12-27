@@ -39,7 +39,8 @@ Four things for those who build on this:
 - **The core must run the cleanup of a container that it refuses.** The core of S0-09 ends a container that breaks a
   rule at once. The wrapper here helps only if the container throws an exception. For any other broken rule, the cleanup
   of that container does not run yet.
-- **30 seconds of patience are enough** for the ordinary work that was measured here. See the numbers.
+- **30 seconds of patience are enough** for the ordinary work that was measured here: the longest needed 0.2 seconds. Only
+  one query did not end at all, as described under the numbers.
 
 ### How an extension learns of a Stop, and what its author must do
 
@@ -52,7 +53,7 @@ and in a Function also before every step. After a Stop the check throws a `StopE
 - **In a cleanup, ask for the token again** with `StopSign.Token`. The token that the step was given is stopped by then,
   and a wait with it ends at once.
 - **Put cleanup into `finally` or `Dispose`, not into `catch`.** A loop in a `catch` block sees the Stop. A
-  `DisposeAsync` must be `async`, otherwise it counts as over before it is.
+  `DisposeAsync` must be marked `async`. Otherwise Varia does not make it a cleanup, and its loops see the Stop too.
 - **Not hold on to the exception.** A `catch` that swallows it helps nobody: the next check throws again.
 - **Expect that nothing runs after a wait in a library that never returns.** The process ends, and with it every
   `finally`.
