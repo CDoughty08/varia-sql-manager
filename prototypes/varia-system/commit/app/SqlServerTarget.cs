@@ -128,13 +128,19 @@ sealed class SqlServerTarget(Server server) : ITarget
               IF @does = 'commit, error' BEGIN; THROW 50000, 'no', 1; END;
               IF @does = 'commit, wait' WAITFOR DELAY '00:00:04';
               IF @does = 'commit, begin' BEGIN TRANSACTION;
-              IF @does = 'rollback' ROLLBACK;
+              IF @does LIKE 'rollback%'
+              BEGIN
+                DECLARE @step nvarchar(40), @attempt nvarchar(40);
+                SELECT TOP (1) @step = step, @attempt = attempt FROM inserted;
+                ROLLBACK;
+                IF @does = 'rollback, write' INSERT dbo.Loaded (step, attempt, n, note) VALUES (@step, @attempt, 1, '');
+              END
             END
             """);
         string[] more =
         [
             "CREATE TRIGGER dbo.ChildCommits ON dbo.Child AFTER DELETE AS COMMIT", "CREATE TRIGGER dbo.QuietCommits ON dbo.Quiet AFTER INSERT AS COMMIT", "DISABLE TRIGGER dbo.QuietCommits ON dbo.Quiet",
-            "CREATE VIEW dbo.SideView AS SELECT does FROM dbo.Side", "CREATE PROCEDURE dbo.Commits AS COMMIT", "CREATE PROCEDURE dbo.Works AS SELECT 1 AS one", "CREATE PROCEDURE dbo.Fails AS THROW 50000, 'no', 1"
+            "CREATE SEQUENCE dbo.Numbers", "CREATE VIEW dbo.SideView AS SELECT does FROM dbo.Side", "CREATE PROCEDURE dbo.Commits AS COMMIT", "CREATE PROCEDURE dbo.Works AS SELECT 1 AS one", "CREATE PROCEDURE dbo.Fails AS THROW 50000, 'no', 1"
         ];
         foreach (string sql in more) await ScalarAsync(connection, null, sql);
         return (server with { User = "sees", Password = password }, server with { User = "blind", Password = password });
@@ -192,9 +198,10 @@ sealed class SqlServerTarget(Server server) : ITarget
         public async Task<bool?> WasCommittedAsync()
         {
             // During a bulk copy the driver does not notice that a trigger ended the transaction, and every later command gets error 3971. Its own
-            // rollback gets that error too, but afterwards the driver has let go of the transaction.
+            // rollback gets that error too, but afterwards the driver has let go of the transaction. If the line was cut, it can end in a
+            // NullReferenceException inside the driver.
             try { if (Current is not null) await transaction.RollbackAsync(); }
-            catch (Exception error) when (error is SqlException or InvalidOperationException) { }
+            catch (Exception error) when (error is SqlException or InvalidOperationException or NullReferenceException) { }
             try { return (int)(await ScalarAsync(connection, Current, $"SELECT count(*) FROM {EndTable}"))! > 0; }
             // If the trigger then began a new transaction, the driver cannot get into it: error 3989. The server lives, and something went on.
             catch (SqlException error) when (error.Number > 0 && error.Class < 20 && connection.State == ConnectionState.Open) { return true; }
@@ -203,25 +210,24 @@ sealed class SqlServerTarget(Server server) : ITarget
 
         public async Task<string?> WhyAskFirstAsync(string? trigger, bool replaces, string? sql)
         {
-            var read = sql is null ? new PlainSql(null, [(Into(trigger), false)], true, !replaces) : PlainSql.Read(sql);
+            var read = sql is null ? new PlainSql(null, [Into(trigger)], true, !replaces) : PlainSql.Read(sql);
             if (!read.Writes) return null;
-            foreach (var (name, mayBeAlias) in read.Tables)
-                if (await ScalarAsync(connection, transaction, WhyTable, ("@name", name), ("@alias", mayBeAlias), ("@onlyAdds", read.OnlyAdds)) is string why) return $"{name} {why}";
+            foreach (string name in read.Tables)
+                if (await ScalarAsync(connection, transaction, WhyTable, ("@name", name), ("@onlyAdds", read.OnlyAdds)) is string why) return $"{name} {why}";
             return null;
         }
 
         // It says no only for a table of this database that it can see. A login that may change a table sees the triggers on it, but it may not
-        // see the table that a cascade reaches, and then only the property says that there is one.
+        // see every table that refers to it. Only the property says that there is one, so any of them may cascade.
         private const string WhyTable = """
             DECLARE @id int = OBJECT_ID(@name), @full nvarchar(1035) = @name;
             SELECT @full = base_object_name FROM sys.synonyms WHERE object_id = @id;
             SET @id = IIF(PARSENAME(@full, 4) IS NULL AND ISNULL(PARSENAME(@full, 3), DB_NAME()) = DB_NAME(), OBJECT_ID(@full), NULL);
             SELECT CASE
-              WHEN @id IS NULL THEN IIF(@alias = 1, NULL, 'cannot be seen here')
+              WHEN @id IS NULL THEN 'cannot be seen here'
               WHEN NOT EXISTS (SELECT * FROM sys.tables WHERE object_id = @id) THEN 'is not a table'
               WHEN EXISTS (SELECT * FROM sys.triggers WHERE parent_id = @id AND is_disabled = 0) THEN 'has a trigger'
-              WHEN @onlyAdds = 0 AND OBJECTPROPERTY(@id, 'TableHasForeignRef') = 1 AND (HAS_PERMS_BY_NAME(NULL, 'DATABASE', 'VIEW DEFINITION') = 0
-                OR EXISTS (SELECT * FROM sys.foreign_keys WHERE referenced_object_id = @id AND (delete_referential_action > 0 OR update_referential_action > 0))) THEN 'may cascade' END
+              WHEN @onlyAdds = 0 AND OBJECTPROPERTY(@id, 'TableHasForeignRef') = 1 THEN 'may cascade' END
             """;
 
         public async Task<Inside> LookInsideAsync()

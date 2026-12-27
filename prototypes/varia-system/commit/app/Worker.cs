@@ -97,7 +97,7 @@ static class Worker
         }
         catch (Exception error) when (Expected(error))
         {
-            // Marked SQL may have written something of its own after its ROLLBACK, so there "not committed" is not enough.
+            // Marked SQL may have written something of its own after the ROLLBACK, so there "not committed" is not enough. Plain SQL has stopped.
             if (!marked && await WasCommittedAsync() is { } committed) return (committed ? Outcome.Ended : Outcome.Failed, error.Message);
             // Without permission nothing was sent that lasts. With it, only the target itself can say no.
             return (permitted ? Outcome.NoAnswer : Outcome.Failed, error.Message);

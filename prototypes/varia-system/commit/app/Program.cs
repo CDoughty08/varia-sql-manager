@@ -35,6 +35,8 @@ sealed class Proof
         var clock = Stopwatch.StartNew();
         string?[] places = containers.Length == 0 ? [null] : [.. containers];
         var proofs = await Task.WhenAll(places.Select(container => OneAsync(container, part)));
+        // An error that the worker did not expect ends it like a fault, and the case around it may pass all the same.
+        if (containers.Length > 0) proofs[0].Case("no worker of this part broke", Machine.Broken == 0, $"{Machine.Broken} broke");
         string processor = File.ReadLines("/proc/cpuinfo").FirstOrDefault(line => line.StartsWith("model name", StringComparison.Ordinal))?.Split(':')[1].Trim() ?? "?";
         Console.WriteLine($"  took {clock.Elapsed.TotalSeconds:0} s on {Environment.ProcessorCount} processors, {processor}, {GC.GetGCMemoryInfo().TotalAvailableMemoryBytes >> 30} GB");
         await File.WriteAllTextAsync(Variable("VARIA_PROOF_CASES"), Json.Write(proofs.SelectMany(proof => proof._cases)));

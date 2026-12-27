@@ -30,7 +30,7 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
     public List<string> Story { get; } = [];
     public State FirstState { get; private set; }
     public string? FirstWhy { get; private set; }
-    /// <summary>No worker had to be ended by the test.</summary>
+    /// <summary>No worker had to be ended by the test, and none broke.</summary>
     public bool AllEnded { get; private set; } = true;
     private readonly ITarget _target = ITarget.Of(login);
     private readonly Stopwatch _clock = Stopwatch.StartNew();

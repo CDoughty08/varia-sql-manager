@@ -78,7 +78,8 @@ sealed class Machine : IAsyncDisposable
     private readonly string _attempt, _name;
     private readonly Func<Machine, string, Task> _atPoint;
     private readonly Task _reading, _beating;
-    private volatile bool _frozen;
+    private volatile bool _frozen, _done;
+    private static int s_broken;
 
     public string Step { get; }
     public Relay Database { get; }
@@ -89,6 +90,8 @@ sealed class Machine : IAsyncDisposable
     /// <summary>The worker's process is over, however it ended.</summary>
     public Task Ended => _ended.Task;
     public bool Killed { get; private set; }
+    /// <summary>How many workers of all tests ended without a result, although nobody had killed them.</summary>
+    public static int Broken => s_broken;
 
     private Machine(CoordinatorHost coordinator, WorkerSettings settings, Func<Machine, string, Task> atPoint)
     {
@@ -114,24 +117,25 @@ sealed class Machine : IAsyncDisposable
 
     private async Task ReadAsync()
     {
-        bool noted = false, done = false;
+        bool noted = false;
         try
         {
             while (await _process.StandardOutput.ReadLineAsync() is { } line)
             {
                 Said.Add(line);
                 if (line == "sending") noted = true;
-                if (line.StartsWith("done ", StringComparison.Ordinal)) done = true;
+                if (line.StartsWith("done ", StringComparison.Ordinal)) _done = true;
                 if (!line.StartsWith("at ", StringComparison.Ordinal)) continue;
                 await _atPoint(this, line[3..]);
                 if (Killed) continue;
                 try { await _process.StandardInput.WriteLineAsync("go"); await _process.StandardInput.FlushAsync(); } catch (IOException) { }
             }
             await _process.WaitForExitAsync();
+            if (!_done && !Killed) Interlocked.Increment(ref s_broken);
             _ended.SetResult();
         }
         catch (Exception error) { _ended.TrySetException(error); return; }
-        if (done) return;
+        if (_done) return;
         using var beside = new CoordinatorLine(() => new(IPAddress.Loopback, Beside.Port), 500);
         try { await beside.AskUntilAnsweredAsync(new Request("died", _attempt, _name, Noted: noted), _over.Token); } catch (OperationCanceledException) { }
     }
@@ -171,11 +175,12 @@ sealed class Machine : IAsyncDisposable
 
     public void CoordinatorMoved(int port) => Worker.TargetPort = Beside.TargetPort = port;
 
-    /// <summary>For the end of a test. It says if the worker had to be killed, because each one should come to its own end.</summary>
+    /// <summary>For the end of a test. Each worker should come to its own end: the test did not have to kill it, and no error that it did not expect
+    /// ended it.</summary>
     public async Task<bool> EndAsync()
     {
-        bool byItself = await Task.WhenAny(Ended, Task.Delay(30_000)) == Ended;
-        if (!byItself) Kill();
+        bool byItself = await Task.WhenAny(Ended, Task.Delay(30_000)) == Ended && (_done || Killed);
+        if (!Ended.IsCompleted) Kill();
         await Ended;
         // What a dead worker had sent still arrives.
         await Database.EmptyAsync();

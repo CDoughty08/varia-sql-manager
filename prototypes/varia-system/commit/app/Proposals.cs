@@ -22,7 +22,7 @@ static class Proposals
     /// <summary>Marked SQL ends the transaction and writes its rows later. In between the old transaction is over, and nothing is there.</summary>
     private static async Task GoesOnAsync(Proof proof, CoordinatorHost coordinator)
     {
-        const string sql = "ROLLBACK; WAITFOR DELAY '00:00:08'; INSERT dbo.Loaded (step, attempt, n, note) SELECT @step, @attempt, value, '' FROM GENERATE_SERIES(1, 100)";
+        const string sql = "ROLLBACK; WAITFOR DELAY '00:00:08'; " + OwnSql.Rows;
         Way own = Way.All.First(way => way is { Choice: Choice.MyOwnCheck, Sees: true }), ownBlind = Way.All.First(way => way is { Choice: Choice.MyOwnCheck, Sees: false }), markerBlind = Way.All.First(way => way.Choice == Choice.MarkerCheck);
         var marker = new Way("my own check with a marker, with the right", Choice.MarkerCheck, true);
         // With the proposal: loaded once and settled by the look, or left for a person.
@@ -154,6 +154,8 @@ static class Proposals
             ("the load, a trigger commits and begins a new one", noLook with { Trigger = "commit, begin" }, State.Unknown, half),
             ("the load, a trigger rolls back", noLook with { Trigger = "rollback" }, State.Failed, 0),
             ("the load, a trigger rolls back, with permission before the first row", Proposed with { Trigger = "rollback" }, State.Failed, 0),
+            // It stays Failed, and the next try writes the row again. ANSWER.md says so.
+            ("the load, a trigger rolls back and then writes a row of the load, which is missed", noLook with { Trigger = "rollback, write" }, State.Failed, 1),
             ("the load, a trigger does no harm", noLook with { Trigger = "nothing" }, State.Committed, all),
             ("the load, a trigger does no harm, and a row fails", noLook with { Trigger = "nothing", BadRow = true }, State.Failed, 0),
             ("the load, a trigger does no harm, and a row fails, with permission before the first row", Proposed with { Trigger = "nothing", BadRow = true }, State.Failed, 0),
@@ -161,6 +163,7 @@ static class Proposals
             ("plain SQL, a trigger behind a view commits", noLook with { Sql = "INSERT dbo.SideView VALUES ('commit')" }, State.Unknown, all),
             ("plain SQL, a trigger behind a cascade commits", noLook with { Sql = "INSERT dbo.Parent VALUES (1); INSERT dbo.Child VALUES (1); DELETE dbo.Parent WHERE id = 1" }, State.Unknown, all),
             ("plain SQL, a trigger rolls back", noLook with { Sql = "INSERT dbo.Side VALUES ('rollback')" }, State.Failed, 0),
+            ("SQL that catches the error of a trigger that rolled back, writes and then fails", Proposed with { Sql = $"{OwnSql.Caught}; {OwnSql.Rows}; THROW 50000, 'no', 1;", WithValue = true }, State.Unknown, all),
             ("plain SQL that fails without a trigger", noLook with { Sql = "SELECT 1 / 0" }, State.Failed, 0),
             ("marked SQL that rolls back, writes and then fails stays Unknown", Proposed with { Sql = "ROLLBACK; INSERT dbo.Loaded (step, attempt, n, note) VALUES (@step, @attempt, 1, ''); THROW 50000, 'no', 1;", WithValue = true }, State.Unknown, 1)
         ];
@@ -202,6 +205,9 @@ static class Proposals
         var admin = (SqlServerTarget)proof.Target;
         var narrow = await new SqlServerSentences(proof, null!).LoginAsync("narrow", "");
         await admin.ScalarAsync("GRANT INSERT, DELETE ON dbo.Parent TO narrow; GRANT INSERT ON dbo.Triggered TO narrow; GRANT INSERT ON dbo.Side TO narrow; DENY VIEW DEFINITION ON dbo.Side TO narrow; GRANT INSERT ON dbo.SideByAnotherName TO narrow");
+        // It may see every table except the one that the delete cascades to.
+        var denied = await new SqlServerSentences(proof, null!).LoginAsync("denied", "VIEW DEFINITION");
+        await admin.ScalarAsync("GRANT DELETE ON dbo.Parent TO denied; DENY VIEW DEFINITION ON dbo.Child TO denied");
         const string trigger = "has a trigger", unseen = "cannot be seen here", cascade = "may cascade";
         (ITarget Login, string Sql, string? Why)[] cases =
         [
@@ -210,14 +216,20 @@ static class Proposals
             (ITarget.Of(proof.Sees), "INSERT dbo.SideView VALUES ('x')", "is not a table"), (ITarget.Of(proof.Sees), "INSERT dbo.Elsewhere VALUES (1)", unseen), (ITarget.Of(proof.Sees), "INSERT master.dbo.t VALUES (1)", unseen),
             (ITarget.Of(proof.Sees), "DELETE dbo.Parent", cascade), (ITarget.Of(proof.Sees), "INSERT dbo.Parent VALUES (2)", null), (ITarget.Of(proof.Sees), "INSERT dbo.Quiet VALUES (1)", null), (ITarget.Of(proof.Sees), "INSERT varia_proof_commit.dbo.Quiet VALUES (1)", null),
             (ITarget.Of(proof.Sees), "UPDATE q SET id = 1 FROM dbo.Quiet AS q", null), (ITarget.Of(proof.Sees), "INSERT #t VALUES (1)", null), (ITarget.Of(proof.Sees), "DECLARE @t table (a int); INSERT @t VALUES (1)", null), (ITarget.Of(proof.Sees), "SELECT * FROM dbo.Side", null),
-            (narrow, "INSERT dbo.Triggered (n) VALUES (1)", trigger), (narrow, "INSERT dbo.Side VALUES ('x')", unseen), (narrow, "INSERT dbo.SideByAnotherName VALUES ('x')", unseen), (narrow, "DELETE dbo.Parent", cascade), (narrow, "INSERT dbo.Parent VALUES (2)", null)
+            (narrow, "INSERT dbo.Triggered (n) VALUES (1)", trigger), (narrow, "INSERT dbo.Side VALUES ('x')", unseen), (narrow, "INSERT dbo.SideByAnotherName VALUES ('x')", unseen), (narrow, "DELETE dbo.Parent", cascade), (narrow, "INSERT dbo.Parent VALUES (2)", null),
+            (denied, "DELETE dbo.Parent", cascade),
+            // A short name that is also the name of a table that this login may not see.
+            (narrow, "INSERT Side SELECT 'x' FROM dbo.Parent AS Side", unseen), (narrow, "MERGE Side AS s USING dbo.Parent AS Side ON 1 = 0 WHEN NOT MATCHED THEN INSERT VALUES ('x');", unseen),
+            (narrow, "UPDATE Side SET does = 'x' WHERE EXISTS (SELECT * FROM dbo.Triggered AS Side)", unseen), (narrow, "WITH a AS (SELECT * FROM Side), Side AS (SELECT 1 AS x) DELETE a", unseen), (narrow, "INSERT Side VALUES ('x'); WITH Side AS (SELECT 1 AS x) SELECT * FROM Side", unseen),
+            // And one that is only a short name.
+            (ITarget.Of(proof.Sees), "WITH q AS (SELECT * FROM dbo.Quiet), r AS (SELECT * FROM q) DELETE r", null), (ITarget.Of(proof.Sees), "DELETE q FROM (dbo.Quiet AS p JOIN dbo.Quiet AS q ON p.id = q.id)", null)
         ];
         var bad = new List<string>();
         foreach (var (login, sql, why) in cases)
         {
             await using var load = await login.BeginAsync("look", "look");
             string? found = await load.WhyAskFirstAsync(null, false, sql);
-            if (why is null ? found is not null : found?.EndsWith(why, StringComparison.Ordinal) != true) bad.Add($"{(login == narrow ? "narrow: " : "")}{sql} gave {found ?? "nothing"}");
+            if (why is null ? found is not null : found?.EndsWith(why, StringComparison.Ordinal) != true) bad.Add($"{(login == narrow ? "narrow: " : login == denied ? "denied: " : "")}{sql} gave {found ?? "nothing"}");
         }
         proof.Case("proposal, the look finds a trigger, or says that it cannot see", bad.Count == 0, $"{cases.Length - bad.Count} of {cases.Length}{string.Concat(bad.Select(one => "; " + one))}");
         int behindView = (int)(await admin.ScalarAsync("SELECT count(*) FROM sys.triggers WHERE parent_id = OBJECT_ID('dbo.SideView')"))!;
@@ -234,7 +246,7 @@ static class Proposals
         {
             var all = from fault in Enum.GetValues<Fault>() from point in Enum.GetValues<Point>() select (fault, point, person);
             var results = await Combinations.RunAsync(proof.Admin, proof.Sees, proof.Blind, all, special: Proposed with { Trigger = trigger });
-            var bad = results.Where(result => result.Verdict != Verdict.Right || !result.Struck).ToList();
+            var bad = results.Where(result => result.Verdict != Verdict.Right || !result.Struck || !result.AllEnded).ToList();
             foreach (var result in bad.Take(10)) proof.Say($"{result.Fault} at {result.Point}: {result.First} ({result.FirstWhy}), {result.Verdict}, {result.What}. {result.Story}");
             proof.Case($"proposal, every fault at every point: {(trigger is null ? "a table without a trigger" : "a table with a harmless trigger")}", bad.Count == 0,
                 $"{results.Count - bad.Count} of {results.Count} loaded once, {results.Count(result => result.First == State.Unknown)} first attempts Unknown");
