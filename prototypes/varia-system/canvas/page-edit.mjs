@@ -147,7 +147,7 @@ async function doAll({ by, page, check, command }) {
     async move({ ids, into, at }) {
       await byKeyboard.select(ids)
       const how = await run(`const parent = index.byId.get(${text(ids[0])}).parent; return parent === ${text(into)} ? 'stay' : index.byId.get(parent).parent === ${text(into)} ? 'out' : 'list'`)
-      if (how === 'out') key('Up', 'alt', 'shift'); else if (how === 'list') await (await pickRow(into, 'M'))(); else await settleAt({ ids, into, at })
+      if (how === 'out') key('Up', 'alt', 'shift'); else if (how === 'list') await (await pickRow(into, 'M'))(); else await stepTo({ ids, into, at })
     },
     async join({ from, to, port }) {
       await goTo(from)
@@ -199,13 +199,16 @@ async function doAll({ by, page, check, command }) {
     if (!mouse) { key('Escape'); await until('!editing.busy') }
   }
   /** Goes on to the exact place, as somebody would who wants it there: by a second drag, or with Alt and the arrows. */
-  async function settleAt({ ids, into, at }) {
-    if (!at) return
+  async function stepTo({ ids, into, at }) {
     const off = () => run(`const node = editing.history.index.byId.get(${text(ids[0])}); return [${at[0]} - node.x, ${at[1]} - node.y]`)
     let [x, y] = await off()
     if (mouse) { if (x || y) { await view(into); const from = await press(ids[0]), scale = await run('return canvas.view.scale'); await drag(from, { x: from.x + x * scale, y: from.y + y * scale }); await until('!editing.busy') } }
     else for (const [far, plus, minus] of [[x, 'Right', 'Left'], [y, 'Down', 'Up']]) for (let step = 0; step < Math.abs(far) / 16; step++) { const undos = await run('return editing.history.undos'); key(far > 0 ? plus : minus, 'alt'); await until(`editing.history.undos > ${undos}`); if ((await off()).every(value => !value)) break }
-    ;[x, y] = await off()
+    return off()
+  }
+  async function settleAt(edit) {
+    if (!edit.at) return
+    const [x, y] = await stepTo(edit), { ids } = edit
     check(`by ${by}: "${ids[0]}" stands exactly where it should`, !x && !y, `${x}, ${y} away`)
   }
 
