@@ -43,7 +43,7 @@ export class Target {
       if (error === undefined) done(text)
       else fail(new Error(error))
     })
-    target.processId = Number(await within(first, 'the start of the process'))
+    try { target.processId = Number(await within(first, 'the start of the process')) } catch (error) { await target.end(); throw error }
     return target
   }
 

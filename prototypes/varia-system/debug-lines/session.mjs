@@ -2,6 +2,7 @@
 // fails takes no other along.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { cpus, totalmem } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { hashOf, within } from './debugger.mjs'
 import { checked, fetchDebugger } from './fetch.mjs'
@@ -186,7 +187,7 @@ const refused = { name: 'a debugger file with another hash is refused', passed: 
 try { checked(Buffer.from('something else'), { name: 'dncdbg.zip', sha256: hashOf('the right one') }) } catch (error) { Object.assign(refused, { passed: error.message.includes('was not unpacked'), detail: error.message }) }
 
 const program = await fetchDebugger()
-console.log(execFileSync(program, ['--version'], { encoding: 'utf8' }).trim())
+console.log(`${execFileSync(program, ['--version'], { encoding: 'utf8' }).trim()}, ${cpus()[0].model.trim()}, ${cpus().length} processors, ${Math.round(totalmem() / 2 ** 30)} GB memory`)
 // 1 means that a process may only look into its own children. The debugger here is not a parent of the process.
 const scope = '/proc/sys/kernel/yama/ptrace_scope'
 if (existsSync(scope)) console.log(`ptrace_scope is ${readFileSync(scope, 'utf8').trim()}`)

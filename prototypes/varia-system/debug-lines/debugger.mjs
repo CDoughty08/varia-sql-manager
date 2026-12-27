@@ -78,33 +78,32 @@ export class Debugger {
   }
 
   /** The next event with this name that nobody has taken yet. */
-  event(name, matches = () => true, limit = patience) {
-    const wanted = message => message.event === name && matches(message.body ?? {})
+  event(name) {
+    const wanted = message => message.event === name
     const index = this.#events.findIndex(wanted)
     if (index >= 0) return Promise.resolve(this.#events.splice(index, 1)[0].body ?? {})
     if (this.#ended) return Promise.reject(this.#ended)
     const entry = { matches: wanted }
     const came = new Promise((done, fail) => { Object.assign(entry, { done, fail }); this.#waiting.push(entry) })
-    return within(came, `the event ${name}`, limit).finally(() => { this.#waiting = this.#waiting.filter(item => item !== entry) })
+    return within(came, `the event ${name}`).finally(() => { this.#waiting = this.#waiting.filter(item => item !== entry) })
   }
 
   /** All events with this name that came and nobody has taken. They stay. */
   seen(name) { return this.#events.filter(message => message.event === name).map(message => message.body ?? {}) }
 
   async attach(processId, breakpoints, options = {}) {
-    this.can = await this.ask('initialize', { clientID: 'varia-proof', adapterID: 'coreclr', pathFormat: 'path', linesStartAt1: true, columnsStartAt1: true, supportsVariableType: true })
+    await this.ask('initialize', { clientID: 'varia-proof', adapterID: 'coreclr', pathFormat: 'path', linesStartAt1: true, columnsStartAt1: true, supportsVariableType: true })
     const begin = performance.now(), attached = this.ask('attach', { processId, ...options })
     // Its failure is better to read than an event that never comes.
     await Promise.race([this.event('initialized'), attached.then(() => new Promise(() => {}))])
-    const answers = []
-    for (const [file, lines] of breakpoints) answers.push(await this.breakpoints(file, lines))
+    for (const [file, lines] of breakpoints) await this.breakpoints(file, lines)
     await this.ask('configurationDone')
     await attached
     this.#attachedAt = performance.now()
     times.attach.push(this.#attachedAt - begin)
-    return answers
   }
 
+  /** Replaces the breakpoints of a file. The old ones go first, because DNCDbg keeps one on the same line where it was. */
   async breakpoints(path, lines, checksums = [{ algorithm: 'SHA256', checksum: hashOf(readFileSync(path)) }]) {
     await this.ask('setBreakpoints', { source: { path }, breakpoints: [] })
     if (!lines.length) return []
@@ -112,10 +111,10 @@ export class Debugger {
   }
 
   /** Where it stands, once it has stopped: the reason, the call stack, and the local variables of the first frame. */
-  async stopped(limit) {
-    const { reason, threadId, description, text } = await this.event('stopped', undefined, limit)
+  async stopped() {
+    const { reason, threadId } = await this.event('stopped')
     const { stackFrames } = await this.ask('stackTrace', { threadId, startFrame: 0, levels: 50 })
-    return { reason, text: text ?? description, threadId, frames: stackFrames, locals: await this.locals(stackFrames[0]) }
+    return { reason, threadId, frames: stackFrames, locals: await this.locals(stackFrames[0]) }
   }
 
   async locals(frame) {
