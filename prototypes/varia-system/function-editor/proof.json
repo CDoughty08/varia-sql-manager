@@ -1,0 +1,16 @@
+{
+  "uses": ["canvas"],
+  "nodePackages": true,
+  "minutes": 20,
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "types", "run": ["node", "../../../node_modules/typescript/bin/tsc", "--project", "."], "systems": ["linux"] },
+        { "name": "edits and C#", "run": ["node", "function-check.ts"], "writesCases": true },
+        { "name": "mouse and keyboard", "run": ["node", "open.mjs", "draw"], "writesCases": true },
+        { "name": "ten rows", "run": ["dotnet", "run", "-c", "Release", "--project", "test", "--", "rows.json"], "writesCases": true }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+[
+  { "quantity": 3, "unitPrice": 249.0000, "discountCodes": "", "taxRate": 25, "netAmount": 597.60, "byHand": "3 * 249 = 747. No discount. 747 / 1.25 = 597.60" },
+  { "quantity": 10, "unitPrice": 10.0000, "discountCodes": "VOLUME10", "taxRate": 25, "netAmount": 72.00, "byHand": "100 less 10% = 90. 90 / 1.25 = 72" },
+  { "quantity": 1, "unitPrice": 100.0000, "discountCodes": "VOLUME10 XMAS20", "taxRate": 20, "netAmount": 60.00, "byHand": "100 less 10% = 90, less 20% = 72. 72 / 1.2 = 60" },
+  { "quantity": 1, "unitPrice": 100.0000, "discountCodes": "SUMMER50", "taxRate": 25, "netAmount": 80.00, "byHand": "The code is not valid any more, so 100 stays. 100 / 1.25 = 80" },
+  { "quantity": 1, "unitPrice": 100.0000, "discountCodes": "XMAS20 XMAS20", "taxRate": 0, "netAmount": 64.00, "byHand": "100 less 20% = 80, less 20% = 64. No tax" },
+  { "quantity": 1, "unitPrice": 0.1250, "discountCodes": "", "taxRate": 0, "netAmount": 0.13, "byHand": "0.125 is a half, which goes away from zero" },
+  { "quantity": -1, "unitPrice": 0.1250, "discountCodes": "", "taxRate": 0, "netAmount": -0.13, "byHand": "-0.125 is a half, which goes away from zero" },
+  { "quantity": 0, "unitPrice": 99.9900, "discountCodes": "VOLUME10", "taxRate": 25, "netAmount": 0.00, "byHand": "Nothing was bought" },
+  { "quantity": 1, "unitPrice": 100.0000, "discountCodes": "UNKNOWN", "taxRate": 19, "netAmount": 84.03, "byHand": "The code is not known, so 100 stays. 100 / 1.19 = 84.0336..." },
+  { "quantity": 7, "unitPrice": 19.9900, "discountCodes": "VOLUME10 SUMMER50 XMAS20", "taxRate": 5.5, "netAmount": 95.50, "byHand": "139.93 less 10% = 125.937, SUMMER50 is not valid, less 20% = 100.7496. 100.7496 / 1.055 = 95.4972..." }
+]

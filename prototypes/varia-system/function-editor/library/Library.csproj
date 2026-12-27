@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.FunctionEditor.Library</AssemblyName>
+    <RootNamespace>Varia.Proof.FunctionEditor</RootNamespace>
+  </PropertyGroup>
+</Project>
