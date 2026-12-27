@@ -98,8 +98,8 @@ one of them in the review. The review counted 5 of 14,137 executions with 8 at o
 - **The driver alone does it too:** 7 of 10,828 rounds hung in a small program with 8 at once, each stopped in the middle
   of fast reading. With `command.Cancel()` before closing, 0 of 44,384 did.
 - **In code that Varia compiles it is not rare.** Its loop has the check, which often throws between two reads. The step
-  of the proof has that check now. Without the `Cancel`, the first Stop that was tried hung, and a Stop between two rows always
-  must. The queries of the workflow have a case for it.
+  of the proof has that check now. Without the `Cancel`, the first Stop that was tried hung, and a Stop between two rows
+  always must. The queries of the workflow have a case for it.
 
 A query still needs the rule that a process is ended after a wait, because other code can forget the `Cancel`.
 
