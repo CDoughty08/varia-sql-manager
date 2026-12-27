@@ -12,8 +12,8 @@ and [In C#](../../../docs/platform-rows.md#in-c).
 **Keep.** One Derive step used two columns and added one. It was compiled once, before the two tables existed. Then it ran on
 both, which have 8 and 11 extra columns with other names, types and order.
 
-- **The compiled file stayed the same.** Its hash, the files beside it and their times did not change, and no other code was
-  loaded meanwhile.
+- **The compiled file stayed the same.** Its hash, the files beside it and their times did not change, and nothing but
+  parts of .NET itself was loaded meanwhile.
 - **Every value came out bit for bit, with the same type:** `decimal(38,10)`, `datetime2(7)`, `datetimeoffset`, text of 4
   million characters, 3 MB of binary, `bit`, `bigint`, and nulls in each. A column with only nulls and a table without rows
   kept their types too.
