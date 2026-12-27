@@ -178,11 +178,12 @@ already done something elsewhere, see [below](#what-can-still-not-be-known).
 
 ## Numbers
 
-All results on this page are from the proof workflow, [run
+All results of this part are from the proof workflow, [run
 52163259190](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52163259190) on commit b2bb6ad52, with all rules
-in place, unless a line says otherwise: 297 cases passed and 4 failed as expected. The code has not changed since. What the
-two rules cost was measured on a PC, see [below](#what-the-two-rules-cost). None of the numbers decides the answer except
-the zeros. A load is 100 rows in one transaction.
+in place, unless a line says otherwise: 297 cases passed and 4 failed as expected. S0-16 has since changed the code that both
+databases share, and [the run after that](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52178800343) gave the
+same 297 and 4. What the two rules cost was measured on a PC, see [below](#what-the-two-rules-cost). None of the numbers
+decides the answer except the zeros. A load is 100 rows in one transaction.
 
 There are 10 faults: the worker dies, its machine stalls and comes back, the coordinator dies, the line to the database is
 cut, held or drops what passes, and the line to the coordinator is cut, held, drops what passes or is down. There are 12
@@ -362,7 +363,7 @@ change or be added:
 | --- | --- |
 | **The start of the server is not enough.** When one process of PostgreSQL crashes, all connections end and the server repairs itself, but it keeps its start time. The old number can then go to somebody else's transaction, and the answer *committed* is wrong | Also read [when the statistics began](#which-server-is-it) |
 | **A step that deletes its rows and loads them again** was doubled, if Rune could not see the old transaction | [A lock for the step](#a-step-that-replaces-its-rows) |
-| **SQL goes on for as long as it takes** after its line was cut. So the old connection would never be gone | [A setting of the connection](#settings-of-the-connection) |
+| **SQL goes on for as long as it takes** after its line was cut. Until then the old connection is not gone, and everybody waits | [A setting of the connection](#settings-of-the-connection) |
 | **A commit can be confirmed before it is on the disk,** if the database is set so. A crash then lost it in 10 of 10 tries | [A setting of the connection](#settings-of-the-connection) |
 
 Three cases still fail. They have headings of their own at the end of this page.
@@ -406,10 +407,10 @@ These are findings and suggestions. The page is not changed.
 
 PostgreSQL refuses every statement that would end the transaction if it is run from inside a `DO` block with `EXECUTE`. So
 Rune could send your SQL in one, and would need no parser to be sure that it cannot commit. All 50 texts of the test, 17 of
-them with an end, left the transaction Rune's. SQL that was still waiting when its attempt was closed, and then
-tried to commit, got an error and left no row. With every fault at every point, 45 of 120 first attempts were Unknown, and the database settled all
-of them. Marked SQL gave 53, and the database could settle none, because *rolled back* says nothing about what came
-afterwards.
+them with an end, left the transaction Rune's. SQL that was still waiting when its attempt was closed, and then tried to
+commit, got an error and left no row. With every fault at every point, 45 of 120 first attempts were Unknown, and the
+database settled all of them. Marked SQL gave 53, and the database could settle none, because *rolled back* says nothing
+about what came afterwards.
 
 **What it costs.** The rows that a query returns are lost, values cannot be sent beside the SQL in the usual way, and
 savepoints are refused too. It does not stop `dblink`. So it can replace the mark only for *ends the transaction itself*,
@@ -447,37 +448,38 @@ behind the same address, and each gave the old number to another transaction, wh
 
 A `DELETE` on PostgreSQL does not see the rows of a transaction that is still open, and does not wait for it. On SQL Server
 it waits. So if Rune cannot see that the old attempt still runs, the new one deletes nothing, loads, and then the old one
-commits too. This happened in 4 of 120 loads. It needs somebody who took the right to call `pg_xact_status` away. After a
+commits too. This happened in 5 of 120 loads. It needs somebody who took the right to call `pg_xact_status` away. After a
 restart Rune cannot see the old attempt either, but then its connection is gone and it cannot commit any more.
 
 If every attempt first takes a lock that belongs to the step, `pg_advisory_xact_lock`, the new one waits for the old.
-Then all 120 were loaded once, also without the right. The lock makes nothing in the database and ends with the transaction. Its
-cost: a stalled worker holds up the next attempt until its connection is gone.
+Then all 120 were loaded once, also without the right. The lock makes nothing in the database and
+ends with the transaction. Its cost: a stalled worker holds up the next attempt until its connection is gone.
 
 ### Settings of the connection
 
 Each login may set these for its own connection:
 
 - **`client_connection_check_interval`,** here 1 second. Without it, SQL that writes row after row still wrote 5 seconds
-  after its line was cut. With it, the connection was gone after 1,030 ms at the longest in 60 rounds, and nothing was
+  after its line was cut. With it, the connection was gone after 1,067 ms at the longest in 60 rounds, and nothing was
   written afterwards.
 - **`synchronous_commit = on`,** if the database has it off. With `off`, a crash took a confirmed row away in 10 of 10 tries.
   With `on` it was 0 of 10. Rune would call such a load *committed*, so nobody would hear of it.
 
 ### Numbers for PostgreSQL
 
-From the proof workflow, [run 52176965713](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52176965713), unless
-a line says otherwise. None of them decides the answer except the zeros. The right means the right to call
+From the proof workflow, [run 52178800343](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52178800343) on
+commit 21b4a3225: 115 cases passed and 3 failed as expected. The code has not changed since. None of the numbers decides the
+answer except the zeros. The right means the right to call
 `pg_xact_status`. Everybody has it, and the proof took it away from one login on purpose. What that login shows is also what
 is left whenever the answer is *cannot tell*.
 
 | | With the right | Without |
 | --- | --- | --- |
 | Combinations | 480 | 600 |
-| Loaded once | 480 | 542 |
+| Loaded once | 480 | 541 |
 | Left as Unknown for a person | 0 | 24 |
 | Doubled by *Run it again* on a step that adds rows | 0 | 30 |
-| Doubled in silence | 0 | 4, [explained above](#a-step-that-replaces-its-rows) |
+| Doubled by *Run it again* on a step that replaces its rows | 0 | 5, [explained above](#a-step-that-replaces-its-rows) |
 
 - **The first attempt** ended in the state that the page says in all 1,080: 423 committed, 54 failed, 198 closed, 405
   Unknown.
@@ -485,14 +487,14 @@ is left whenever the answer is *cannot tell*.
   counts the rows once the old connection is gone, settled all 53. After a restart 0.
 - **Rules broken on purpose** were caught every time, 40 of 40.
 - **What the extra steps cost,** on the shared machine of the workflow, so only to see that none is large, 500 times each:
-  the savepoint nothing that could be measured, reading what the request carries 1.8 ms in the middle, writing the number to
-  the disk 0.5 ms, and asking what became of it 7 ms, with a new connection.
+  the savepoint nothing that could be measured, reading what the request carries 1.6 ms in the middle, writing the number to
+  the disk 0.4 ms, and asking what became of it 5.8 ms, with a new connection.
 
-**Machine and versions.** GitHub's `ubuntu-24.04` with 4 processors (AMD EPYC 7763) and 15 GB of memory. PostgreSQL 19.0 in
+**Machine and versions.** GitHub's `ubuntu-24.04` with 4 processors (AMD EPYC 9V74) and 15 GB of memory. PostgreSQL 19.0 in
 the official image, on Debian 13, pinned by digest in `proof.json`. Npgsql 11.0.0, under the PostgreSQL License. The
 files that build the image are under the MIT License, and what is inside it has licenses of its own. Both are used only here.
 
-**Run it again:** `node prototypes/varia-system/run.mjs commit --phase 2` on Linux with Docker. It takes about 15 minutes.
+**Run it again:** `node prototypes/varia-system/run.mjs commit --phase 2` on Linux with Docker. It takes 11 to 15 minutes.
 
 ### Things the build has to know about PostgreSQL
 
@@ -529,8 +531,8 @@ Suggestions for [platform-recovery.md](../../../docs/platform-recovery.md):
    on PostgreSQL only if Rune sees the old transaction or takes a lock for the step.
 4. [Your own SQL](../../../docs/platform-recovery.md#your-own-sql) and
    [Triggers](../../../docs/platform-recovery.md#triggers): say that these rules are about SQL Server. For PostgreSQL the
-   look for triggers and Unknown for a procedure that fails can go. Marking needs a parser, which is a new package and a question
-   for the owner. Until then all SQL is marked, or runs in a `DO` block.
+   look for triggers and Unknown for a procedure that fails can go. Marking needs a parser, which is a new package and a
+   question for the owner. Until then all SQL is marked, or runs in a `DO` block.
 5. [Ask before committing](../../../docs/platform-recovery.md#ask-before-committing): *the target confirmed it* needs
    `synchronous_commit` on, and a look at the answer to `COMMIT`.
 6. [What each step can promise](../../../docs/platform-recovery.md#what-each-step-can-promise): a step that adds rows in
