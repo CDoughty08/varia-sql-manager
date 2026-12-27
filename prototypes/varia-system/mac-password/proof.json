@@ -1,0 +1,22 @@
+{
+  "minutes": 40,
+  "phases": [
+    {
+      "systems": ["windows", "mac"],
+      "commands": [
+        { "name": "build OpenSSL", "run": ["node", "build.mjs"], "systems": ["mac"] },
+        { "name": "make keys", "run": ["dotnet", "run", "--project", "password", "--", "make"], "writesCases": true }
+      ]
+    },
+    {
+      "systems": ["windows", "mac"],
+      "inputs": ["1/windows/keys.json", "1/mac/keys.json", "1/mac/libcrypto.3.dylib"],
+      "commands": [{ "name": "encrypt passwords", "run": ["dotnet", "run", "--project", "password", "--", "encrypt"], "writesCases": true }]
+    },
+    {
+      "systems": ["windows", "mac"],
+      "inputs": ["1/windows/private-test-keys.json", "1/mac/private-test-keys.json", "1/mac/libcrypto.3.dylib", "2/windows/passwords.json", "2/mac/passwords.json"],
+      "commands": [{ "name": "open passwords", "run": ["dotnet", "run", "--project", "password", "--", "open"], "writesCases": true }]
+    }
+  ]
+}
