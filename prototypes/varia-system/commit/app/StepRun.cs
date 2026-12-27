@@ -30,6 +30,8 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
     public List<string> Story { get; } = [];
     public State FirstState { get; private set; }
     public string? FirstWhy { get; private set; }
+    /// <summary>The database said how the transaction of the first attempt ended, so nobody was asked.</summary>
+    public bool FirstSettledByTarget { get; private set; }
     /// <summary>No worker had to be ended by the test, and none broke.</summary>
     public bool AllEnded { get; private set; } = true;
     private readonly ITarget _target = ITarget.Of(login);
@@ -82,13 +84,20 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
         }
     }
 
+    /// <summary>What the target knows by itself comes before what the step is set to do.</summary>
+    private Decision? SaidByTarget(Attempt attempt, Sight sight)
+    {
+        if (attempt.AlwaysPerson || sight is not (Sight.Committed or Sight.RolledBack)) return null;
+        if (attempt.Id == Attempts[0]) FirstSettledByTarget = true;
+        return sight == Sight.Committed ? Decision.Loaded : Decision.NotLoaded;
+    }
+
     private async Task<Decision> DecideAsync(Attempt attempt)
     {
         // The database may know by itself. SQL Server never says how a transaction ended.
         var sight = attempt.Old is null ? Sight.CannotSee : await _target.LookAsync(attempt.Old);
         Note($"the old transaction: {sight}");
-        if (!attempt.AlwaysPerson && sight == Sight.Committed) return Decision.Loaded;
-        if (!attempt.AlwaysPerson && sight == Sight.RolledBack) return Decision.NotLoaded;
+        if (SaidByTarget(attempt, sight) is { } said) return said;
         var choice = attempt.AlwaysPerson ? Choice.AskAPerson : way.Choice;
         if (choice == Choice.MarkerCheck)
         {
@@ -104,6 +113,7 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
         }
         if (mistake == "looks too early") return await _target.CountAsync(Step) > 0 ? Decision.Loaded : Decision.NotLoaded;
         while (sight == Sight.Active) { await Task.Delay(50); sight = await _target.LookAsync(attempt.Old!); }
+        if (SaidByTarget(attempt, sight) is { } saidLater) return saidLater;
         if (choice == Choice.RunItAgain) return Decision.RunAgain;
         // Rows that are there have been committed. Rows that are missing mean something only once the old transaction is over, and
         // the look comes after that. A person who is told that it may still be running does the same, and otherwise waits.

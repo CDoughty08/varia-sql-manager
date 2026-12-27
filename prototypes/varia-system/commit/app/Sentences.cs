@@ -27,6 +27,11 @@ static class Sentences
         await NoAnswerAsync(proof, coordinator);
         await DiedBeforeTheNoteAsync(proof, coordinator);
         await MarkerAsync(proof, coordinator);
+        if (proof.Target is PostgresTarget)
+        {
+            await PostgresSentences.AllAsync(proof, coordinator);
+            return;
+        }
         var read = (await OnceAsync(proof, coordinator, Plain with { Server = proof.Blind })).Attempt.Old!;
         proof.Case("before it asks, the worker reads the number, the server and what a restore would change, also without the right", read is { Number.Length: > 0, Server.Length: > 0, Started: null, RestoreMark.Length: > 30 });
         await new SqlServerSentences(proof, coordinator).AllAsync();

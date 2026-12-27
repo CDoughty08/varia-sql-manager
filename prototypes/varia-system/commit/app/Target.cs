@@ -1,4 +1,4 @@
-/// <summary>Where a target is and who signs in. Kind picks the class, so that S0-16 can add PostgreSQL.</summary>
+/// <summary>Where a target is and who signs in. Kind picks the class.</summary>
 record Server(string Kind, string Host, int Port, string User, string Password, string Database);
 
 /// <summary>What a target can say about an old transaction. Only some can say Committed or RolledBack.</summary>
@@ -37,6 +37,7 @@ interface ITarget
     static ITarget Of(Server server) => server.Kind switch
     {
         "sqlserver" => new SqlServerTarget(server),
+        "postgres" => new PostgresTarget(server),
         _ => throw new ArgumentException($"No target of the kind {server.Kind}.")
     };
 

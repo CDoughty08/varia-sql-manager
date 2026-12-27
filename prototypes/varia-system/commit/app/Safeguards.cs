@@ -10,7 +10,7 @@ static class Safeguards
     public static async Task AllAsync(Proof proof)
     {
         await using var coordinator = await CoordinatorHost.StartAsync();
-        await GoesOnAsync(proof, coordinator);
+        await GoesOnAsync(proof, coordinator, "ROLLBACK; WAITFOR DELAY '00:00:08'; " + OwnSql.Rows);
         await ConnectionAsync(proof);
         await GoneIsGoneAsync(proof);
         await TriggersAsync(proof, coordinator);
@@ -20,9 +20,8 @@ static class Safeguards
     }
 
     /// <summary>Marked SQL ends the transaction and writes its rows later. In between the old transaction is over, and nothing is there.</summary>
-    private static async Task GoesOnAsync(Proof proof, CoordinatorHost coordinator)
+    public static async Task GoesOnAsync(Proof proof, CoordinatorHost coordinator, string sql)
     {
-        const string sql = "ROLLBACK; WAITFOR DELAY '00:00:08'; " + OwnSql.Rows;
         Way own = Way.All.First(way => way is { Choice: Choice.MyOwnCheck, Sees: true }), ownBlind = Way.All.First(way => way is { Choice: Choice.MyOwnCheck, Sees: false }), markerBlind = Way.All.First(way => way.Choice == Choice.MarkerCheck);
         var marker = new Way("my own check with a marker, with the right", Choice.MarkerCheck, true);
         // Loaded once and settled by the look, or left for a person. Without the rule, doubled.
@@ -98,7 +97,7 @@ static class Safeguards
         foreach (var connection in open) await connection.DisposeAsync();
     }
 
-    private static async Task<Sight> UntilOverAsync(ITarget target, OldTransaction old)
+    public static async Task<Sight> UntilOverAsync(ITarget target, OldTransaction old)
     {
         var waited = Stopwatch.StartNew();
         while (true)
@@ -315,6 +314,11 @@ static class Safeguards
             ("a procedure that does no harm, without the right", Plain with { Sql = "EXEC dbo.Works" }, blind, Enum.GetValues<Point>(), [Verdict.Right, Verdict.Unknown]),
             ("a table with a trigger that commits", Plain with { Trigger = "commit" }, sees, beforeTheRows, [Verdict.Unknown])
         ];
+        await FaultsAsync(proof, groups);
+    }
+
+    public static async Task FaultsAsync(Proof proof, (string Name, WorkerSettings Settings, Way Way, Point[] Points, Verdict[] Good)[] groups)
+    {
         foreach (var (name, settings, way, points, good) in groups)
         {
             var all = from fault in Enum.GetValues<Fault>() from point in points select (fault, point, way);
@@ -322,7 +326,7 @@ static class Safeguards
             var bad = results.Where(result => !good.Contains(result.Verdict) || !result.Struck || !result.AllEnded).ToList();
             foreach (var result in bad.Take(10)) proof.Say($"{result.Fault} at {result.Point}: {result.First} ({result.FirstWhy}), {result.Verdict}, {result.What}. {result.Story}");
             proof.Case($"every fault at every point: {name}", results.Count > 0 && bad.Count == 0,
-                $"{results.Count - bad.Count} of {results.Count}: {Combinations.Count(results)}, {results.Count(result => result.First == State.Unknown)} first attempts Unknown");
+                $"{results.Count - bad.Count} of {results.Count}: {Combinations.Count(results)}, {results.Count(result => result.First == State.Unknown)} first attempts Unknown{(proof.Target is PostgresTarget ? $", {results.Count(result => result.SettledByTarget)} settled by the database" : "")}");
         }
     }
 }

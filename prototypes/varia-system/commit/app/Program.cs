@@ -10,7 +10,8 @@ switch (args[0])
     case "combinations": await Proof.RunAsync(args[1..], Combinations.AllAsync); break;
     case "mistakes": await Proof.RunAsync(args[1..], Combinations.MistakesAsync); break;
     case "sentences": await Proof.RunAsync(args[1..], Sentences.AllAsync); break;
-    case "own-sql": await Proof.RunAsync(args[1..], OwnSql.AllAsync); break;
+    case "own-sql": await Proof.RunAsync(args[1..], proof => proof.Target is PostgresTarget ? PostgresOwnSql.AllAsync(proof) : OwnSql.AllAsync(proof)); break;
+    case "servers": await Proof.RunAsync(args[1..], PostgresServers.AllAsync); break;
     case "safeguards": await Proof.RunAsync(args[1..], Safeguards.AllAsync); break;
     case "cost": await Proof.RunAsync(args[1..], proof => Cost.MeasureAsync((SqlServerTarget)proof.Target, 400, proof.Say, proof.Case)); break;
     case "cost-here": await Cost.HereAsync(); break;
@@ -23,6 +24,7 @@ sealed class Proof
 {
     private readonly List<object> _cases = [];
     private string _container = "", _name = "";
+    private Func<int, int> _port = null!;
 
     public Server Admin { get; private set; } = null!;
     /// <summary>The login of a step, with and without the right to see old transactions.</summary>
@@ -50,9 +52,12 @@ sealed class Proof
         if (container is not null)
         {
             proof._name = $"{container}: ";
-            string Value(string name) => Variable($"VARIA_PROOF_{container.ToUpperInvariant().Replace('-', '_')}_{name}");
+            string Name(string name) => $"VARIA_PROOF_{container.ToUpperInvariant().Replace('-', '_')}_{name}";
+            string Value(string name) => Variable(Name(name));
             proof._container = Value("CONTAINER");
-            proof.Admin = new Server("sqlserver", Value("HOST"), int.Parse(Value("PORT_1433")), Value("USER"), Value("PASSWORD"), "varia_proof_commit");
+            bool postgres = Environment.GetEnvironmentVariable(Name("PORT_5432")) is not null;
+            proof._port = inside => int.Parse(Value($"PORT_{inside}"));
+            proof.Admin = new Server(postgres ? "postgres" : "sqlserver", Value("HOST"), proof._port(postgres ? 5432 : 1433), Value("USER"), Value("PASSWORD"), "varia_proof_commit");
             (proof.Sees, proof.Blind) = await proof.Target.SetUpAsync();
             proof.Say($"{await proof.Target.VersionAsync()}");
         }
@@ -84,17 +89,32 @@ sealed class Proof
     /// <summary>Kills the database's container and starts it again. Its port outside stays the same.</summary>
     public async Task RestartAsync()
     {
-        foreach (string action in new[] { "kill", "start" })
-        {
-            using var docker = Process.Start(new ProcessStartInfo("docker", [action, _container]) { RedirectStandardOutput = true })!;
-            await docker.WaitForExitAsync();
-            if (docker.ExitCode != 0) throw new InvalidOperationException($"docker {action} ended with {docker.ExitCode}.");
-        }
+        await DockerAsync("kill", _container);
+        await DockerAsync("start", _container);
+        await UntilItAnswersAsync();
+    }
+
+    /// <summary>The server behind another port of the same container, with the same administrator.</summary>
+    public Server Other(int port, string? database = null) => Admin with { Port = _port(port), Database = database ?? Admin.Database };
+
+    /// <summary>Runs a script in the container, as the user of the database.</summary>
+    public Task ShellAsync(string script) => DockerAsync("exec", "--user", "postgres", _container, "sh", "-ec", script);
+
+    private static async Task DockerAsync(params string[] arguments)
+    {
+        using var docker = Process.Start(new ProcessStartInfo("docker", arguments) { RedirectStandardOutput = true })!;
+        string said = await docker.StandardOutput.ReadToEndAsync();
+        await docker.WaitForExitAsync();
+        if (docker.ExitCode != 0) throw new InvalidOperationException($"docker {arguments[0]} ended with {docker.ExitCode}. {said}");
+    }
+
+    public async Task UntilItAnswersAsync()
+    {
         var waited = Stopwatch.StartNew();
         while (true)
         {
             try { await Target.CountAsync("nothing"); return; }
-            catch (System.Data.Common.DbException) when (waited.Elapsed.TotalMinutes < 3) { await Task.Delay(500); }
+            catch (System.Data.Common.DbException) when (waited.Elapsed.TotalMinutes < 3) { await Task.Delay(100); }
         }
     }
 }
