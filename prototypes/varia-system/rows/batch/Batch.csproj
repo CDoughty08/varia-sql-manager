@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.Rows</AssemblyName>
+    <RootNamespace>Varia.Proof.Rows</RootNamespace>
+    <!-- Also in a debug build, because other proofs measure with this. Without it a row took eight times as long. -->
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+</Project>
