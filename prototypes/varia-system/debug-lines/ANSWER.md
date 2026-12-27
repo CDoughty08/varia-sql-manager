@@ -51,8 +51,9 @@ What a script saw, over the debugger's protocol, on each system:
 
 - **The program must be signed with the right `com.apple.security.get-task-allow`.** Microsoft's `dotnet` is, so a
   process started as `dotnet <file>.dll` needs nothing more. A program of our own is not: the .NET SDK signs it without
-  that right. With the right added it worked, also as a hardened program. Nobody needs a certificate to try this, an ad
-  hoc signature is enough.
+  that right. With the right added it worked. A hardened program worked too, but it had two more rights:
+  `com.apple.security.cs.allow-jit` and `com.apple.security.cs.disable-library-validation`. Nobody needs a certificate to
+  try this, an ad hoc signature is enough.
 - **Without that right, macOS asks a person for a password.** The attach fails after 15 seconds. As long as the question
   is open, no debugger gets into any other process on that Mac either, not even into `dotnet`. This happened although
   developer mode was on, the user was in the group `_developer`, and System Integrity Protection was off. I did not see
@@ -108,6 +109,7 @@ your own Mac** the second command leaves a question for a password open. Cancel 
 - Visual Studio, VS Code and Rider. Whether they have the same trouble with two versions of one file is not known
 - The other two debuggers of the design, netcoredbg and SharpDbg, because DNCDbg did not fail. Nor DNCDbg 1.4.2, which
   came out on 2026-12-26
+- A hardened program on a Mac with `get-task-allow` alone, or with only one of the other two rights
 - Whether Apple accepts a program with `get-task-allow` that is signed for others and checked by Apple (*notarized*).
   Look into this before Varia ships its own engine program for a Mac
 - Answering the question for a password on a Mac, a Mac with an Intel processor, and one with System Integrity
