@@ -43,18 +43,19 @@ static class PostgresOwnSql
     {
         foreach (bool guarded in new[] { false, true })
         {
-            var bad = new List<string>();
+            List<string> bad = [], harmless = [];
             foreach (var (kind, sql) in Texts)
             {
                 await using var load = await ITarget.Of(proof.Admin).BeginAsync("text", "text");
                 var (error, _) = await load.RunAsync(guarded ? PostgresTarget.Guarded(sql) : sql, false);
                 bool open = (await load.LookInsideAsync()).StillOpen;
                 bool right = guarded ? open && (kind != Kind.Ends || error is not null) : kind switch { Kind.Ends => !open, Kind.Stays => open && error is null, _ => open && error is not null };
+                if (guarded && kind == Kind.Stays && error is not null) harmless.Add(Short(sql));
                 if (!right) bad.Add($"{Short(sql)} ({(open ? "still open" : "ended")}, {error ?? "no error"})");
             }
             if (!guarded) await ((PostgresTarget)proof.Target).ScalarAsync("ROLLBACK PREPARED 'varia_text'");
             proof.Case(guarded ? "inside a DO block no SQL ends the transaction, and what tries to gets an error" : "only a statement of its own ends the transaction: a procedure, a function, a trigger and a DO block cannot", bad.Count == 0,
-                $"{Texts.Length} texts, {Texts.Count(text => text.Kind == Kind.Ends)} of them with an end{string.Concat(bad.Select(one => "; wrong: " + one))}");
+                $"{Texts.Length} texts, {Texts.Count(text => text.Kind == Kind.Ends)} of them with an end{(harmless.Count > 0 ? $"; also refused, although it does no harm: {string.Join(" and ", harmless)}" : "")}{string.Concat(bad.Select(one => "; wrong: " + one))}");
         }
     }
 
