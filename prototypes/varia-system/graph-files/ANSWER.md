@@ -31,7 +31,7 @@ Two things came out of it that the design does not say yet:
 | Delete | The step with the comments directly above it, and the wires to it. If one wire came in and one went out, the second is changed into a wire past the gap, as in the mock |
 | Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line |
 | Connect, disconnect | One line in the step that receives the wire |
-| Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. A value that names a moved step gets its new path |
+| Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. It goes away, with its note, if the same wire is there already, or if it joined the step and the container that the step moves into. A value that names a moved step gets its new path |
 | Wrap | As for a move, and a new first and last line |
 | Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
 | Change a note | Only the lines of the note that differ |
