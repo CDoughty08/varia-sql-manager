@@ -45,7 +45,7 @@ others* can be a button for later.
   nothing was wrong with it. So every limit that Rune writes has to be known to the stop points.
 - **Cancel first, then end the pauses.** Until this was fixed, a Stop in the same moment as a pause let the node after it
   run.
-- **After a Stop nothing pauses any more.** Otherwise a pause in the cleanup would use up its 60 seconds.
+- **After a Stop nothing pauses any more.** Otherwise the cleanup could pause again, and the Function would not end.
 - **A pause needs three ends besides *Go on*:** the client's end of the line is closed, the client has been silent for too
   long, and a longest time for a pause. Here a client says every second that it is there.
 - **On Windows, a client written in Node takes the Function with it.** I tried this by hand. Node ends its child processes
@@ -71,8 +71,8 @@ processes of each build in turn, 15 rounds in each, the middle and the worst rou
 - **A stop point that is not used costs 0.1 to 1.7 ns.** This is the difference of the middle rounds, divided by the nodes
   that were passed. It includes what each call of a Function sets up. An earlier run of the same measurement gave up to 0.25
   ns for `add-up` and 1.5 ns for `price-line`.
-- **For a whole Function that is 6% to 17% more time,** and twice the time for `count-parts`, which does almost nothing but
-  call itself. A million rows through `price-line` take 0.13 seconds instead of 0.12.
+- **For a whole Function that is 7% more time for `install-package` and 11% for `price-line`.** The two that do almost nothing
+  show it more: twice the time for `count-parts`, and 17% for `add-up`, which was 71% in the earlier run. A million rows through `price-line` take 0.13 seconds instead of 0.12.
 - **With a pause somewhere else it is 1.3 to 6.3 ns for each node.**
 - **A condition that is false costs about 60 ns** each time it is asked in `price-line`, and 36 ns in `add-up`.
 
@@ -111,6 +111,7 @@ twice. `stops/` is what the stop points call, `client/` the terminal client, and
 - A condition that never ends. Neither Stop nor the end of the client can end it, only ending the process
 - Joining a Function that was started without a client. A pause that is set while it runs does work
 - Masked columns. The client shows every value
+- Long text, long lists and properties that fail. There is code to show them, but no test
 - A client on another computer, and a computer that goes to sleep during a pause
 - Typing into the client at a real terminal. In every run its commands came from a file or a test, and the owner has not
   tried it
