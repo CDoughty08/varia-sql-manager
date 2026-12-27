@@ -1,5 +1,5 @@
 // What the scripted sessions share: a process with its own copy of the samples, and what a stop must look like.
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -95,7 +95,7 @@ export function change(file) {
 
 /** Runs the groups side by side and writes their cases. Each group gets `add`, which runs one case, and may give it a host. */
 export async function runGroups(program, groups, first = []) {
-  const cases = [...first], work = mkdtempSync(join(tmpdir(), 'varia-debug-lines-'))
+  const cases = [...first], work = mkdtempSync(join(realpathSync.native(tmpdir()), 'varia-debug-lines-'))
   const add = async (name, check) => {
     try { cases.push({ name, passed: true, detail: await check() || undefined }) } catch (error) { cases.push({ name, passed: false, detail: error.message }) }
   }

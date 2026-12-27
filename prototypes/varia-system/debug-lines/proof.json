@@ -1,6 +1,6 @@
 {
   "uses": ["extensions"],
-  "minutes": 20,
+  "minutes": 12,
   "phases": [
     {
       "systems": ["windows", "linux", "mac"],
