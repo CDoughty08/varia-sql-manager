@@ -1,0 +1,13 @@
+{
+  "minutes": 20,
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "reader", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "reader"], "writesCases": true },
+        { "name": "edits", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "edits"], "writesCases": true },
+        { "name": "random edits", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "random"], "writesCases": true }
+      ]
+    }
+  ]
+}

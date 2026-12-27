@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proofs.GraphFiles</AssemblyName>
+    <RootNamespace>Varia.Proofs.GraphFiles</RootNamespace>
+  </PropertyGroup>
+</Project>

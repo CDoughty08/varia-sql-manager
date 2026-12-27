@@ -1,0 +1,460 @@
+// Runs every night at 02:00, after the shops have closed.
+// TODO: ask finance if Sunday can be skipped.
+graph nightly-close id=g4n8c2vb {
+  doc "Close the day: collect sales and stock from every shop, price them, and tell finance"
+
+  // How many rows one batch holds. Above 10000 the log fills up.
+  parameter batchSize type=int default=5000
+  parameter region type=string default="NO"
+  parameter closing-day type=date nullable=#true
+  var shops type="list<Shop>"
+  var written type=int value=0
+
+  /* The first four steps find out what there is to do.
+     They only read. */
+
+  step last tool=sql.query id=s2w5n {
+    connection warehouse
+    query "SELECT Version FROM etl.LoadedTo WHERE Name = 'sales'"
+    returns one-row
+  }
+  step now tool=sql.query id=s5j9p {
+    connection sales
+    query "SELECT MIN_ACTIVE_ROWVERSION() AS Version"
+    returns one-row
+  }
+  // The shops that are open today.
+  // A shop without a till is left out.
+  step list-shops tool=sql.query id=sh4p1 {
+    title "Which shops?"
+    // Not before the version is known.
+    after last on=success
+    connection warehouse
+    query """
+      SELECT s.ShopId, s.Name, s.Server
+      FROM dbo.Shops AS s
+        JOIN dbo.Tills AS t ON t.ShopId = s.ShopId
+
+      WHERE s.Region = @region
+      """
+    bind region from=region
+    into shops
+  }
+  step free-space tool=host.facts id=sf6d2 {
+    connection warehouse-host // the machine, not the database
+  }
+
+  // One transaction, so that nobody sees half of it.
+  sequence prepare id=q1p7r {
+    title "Prepare staging"
+    after list-shops on=success
+    after free-space on=success
+    one-transaction warehouse
+
+    step empty-staging tool=sql.run id=se3m5 {
+      connection warehouse
+      query #"""
+        -- The path C:\temp\"old" is only text here.
+        DELETE FROM stg.Sales WHERE Region = '\' + @region;
+          DELETE FROM stg.Stock;
+        """#
+      bind region from=region
+    }
+    // Finance reads this table while the load runs.
+    step mark-started tool=sql.run id=sm8k4 {
+      after empty-staging on=success
+      connection warehouse
+      query "INSERT INTO etl.Runs (Name, Started) VALUES ('nightly', SYSUTCDATETIME())"
+    }
+    step count-old tool=sql.query id=sc9v3 {
+      after mark-started on=success
+      connection warehouse
+      query "SELECT COUNT(*) AS Rows FROM dbo.Sales"
+      returns one-row
+    }
+    // Nothing else belongs in this transaction.
+  } // prepare
+
+  dataflow extract id=d3f7a {
+    after prepare on=success
+    step changed tool=sql.read id=s4hx1 {
+      connection sales
+      query file="./changed-sales.sql"
+      bind low from=last.Version
+      bind high from=now.Version
+    }
+    step only-real tool=rows.filter id=sr2t6 {
+      in rows from=changed.rows
+      condition value="row.Quantity != 0 && row.ShopId > 0"
+    }
+    // A retry starts here and does not read the source again.
+    stage keep id=s1k8d {
+      in rows from=only-real.rows
+    }
+    step odd tool=file.write id=so5w8 {
+      in rows from=only-real.rejected
+      connection landing
+      path value=#"$"odd/{last.Version}-{region}.csv""#
+    }
+  } // extract
+
+  for-each shop in=shops key="shop.ShopId" id=l7r3x {
+    at-once 8
+    keep-going #true
+    after extract on=success
+
+    step ping tool=wait.ready id=sp1n6 {
+      connection from=shop.Server
+      limit "2m" then=fail
+    }
+    if "shop.HasStock" id=c8w4r {
+      after ping on=success
+      step lock-stock tool=sql.run id=sl3k9 {
+        connection from=shop.Server
+        query "EXEC dbo.LockStock"
+      }
+      dataflow copy-stock id=d4h6m {
+        after lock-stock on=success
+        if-unknown run-again
+        step read-stock tool=sql.read id=s8n2q {
+          connection from=shop.Server
+          table "dbo.Stock"
+          schema programmatic
+        }
+        step add-shop tool=rows.derive id=sa7d4 {
+          in rows from=read-stock.rows
+          column ShopId value="shop.ShopId"
+          column CountedAt value="DateTime.UtcNow"
+        }
+        step write-stock tool=sql.write id=s3b7f {
+          in rows from=add-shop.rows
+          connection warehouse
+          target "stg.Stock"
+          mode append
+          batch-size from=batchSize
+        }
+      } // copy-stock
+      step free-stock tool=sql.run id=su5x2 {
+        after copy-stock on=any
+        undoes lock-stock
+        connection from=shop.Server
+        query "EXEC dbo.UnlockStock"
+      }
+    } // if
+    sequence tills id=q6t9s {
+      after ping on=success
+      time-limit "20m"
+      for-each till in="shop.Tills" key="till.Number" id=l2c8y {
+        at-once 2
+        step read-till tool=file.read id=st4r7 {
+          connection landing
+          path value=#"$"tills/{shop.Name}/{till.Number}.csv""#
+          format delimited separator=";" quote="\"" encoding=utf-8 header=1
+        }
+        step check-till tool=sql.check id=sk6h1 {
+          after read-till on=success
+          connection warehouse
+          table "stg.Tills"
+          rows min=1
+          // Two sales with one number were a real fault in March.
+          unique SaleNumber
+        }
+        step sum-till tool=sql.query id=sz8q5 {
+          after check-till on=success
+          connection warehouse
+          query """
+            SELECT SUM(Amount) AS Total
+            FROM stg.Tills
+            WHERE Till = @till
+            """
+          returns one-row
+        }
+      } // till
+      step compare-tills tool=script.run id=sj2f9 {
+        after till on=success
+        code file="./CompareTills.cs"
+      }
+      finally {
+        step close-tills tool=sql.run id=sy9e3 {
+          connection warehouse
+          query "EXEC etl.CloseTills"
+        }
+      }
+    } // tills
+    catch {
+      step note-shop tool=sql.run id=sn5g8 {
+        connection warehouse
+        query "INSERT INTO etl.ShopErrors (ShopId, Message) VALUES (@shop, @message)"
+        bind shop value="shop.ShopId"
+        bind message value="error.Message"
+      }
+    }
+  } // shop
+
+  // Prices come before the load, because discounts end at midnight.
+  dataflow price-and-load id=d8m2e {
+    after shop on=success
+    if-unknown run-again
+    step clean call="../shared/clean-address.blueprint" ref=b9q3tz id=s8c2p {
+      in rows from=extract.keep
+      map Address from=ShipAddress
+      set default-country "NO"
+    }
+    /* Prices are a Function, so that
+         the shop system can use them too. */
+    step price call="./price-line.function" ref=f2w8nd id=s3v7r {
+      // Only lines that passed the address check.
+      in rows from=clean.good
+    }
+    step add-day tool=rows.derive id=sd1y4 {
+      in rows from=price.rows
+      column ClosingDay value="closingDay ?? DateOnly.FromDateTime(DateTime.UtcNow)"
+    }
+    step split-size tool=rows.split id=sx3u7 {
+      in rows from=add-day.rows
+      output large value="row.NetAmount > 100000"
+      output normal value="row.NetAmount <= 100000"
+    }
+    // TODO: ask finance before raising the batch size.
+    // Above 10000 the night load fills the log.
+    step load tool=sql.write id=sm51d {
+      in rows from=split-size.normal
+      connection warehouse
+      target "dbo.SalesLines"
+      mode merge key=SalesLineId
+      batch-size from=batchSize
+    }
+    step load-large tool=sql.write id=sg7i2 {
+      in rows from=split-size.large
+      connection warehouse
+      target "dbo.LargeSales"
+      mode merge key=SalesLineId
+    }
+    step rejects tool=file.write id=sw0rb {
+      in rows from=clean.rejected
+      connection landing
+      path value=#"$"rejects/sales-{Convert.ToHexString(last.Version)}.csv""#
+      write temporary-name=#true
+      if-exists replace
+    }
+  } // price-and-load
+
+  sequence publish id=q8c3w {
+    after price-and-load on=success
+    one-transaction warehouse
+    step swap-stock tool=sql.run id=s1a6v {
+      connection warehouse
+      query file="./swap-stock.sql"
+    }
+    step close-day tool=sql.run id=s2b7w {
+      after swap-stock on=success
+      connection warehouse
+      query "EXEC dbo.CloseDay @day"
+      bind day from=closing-day
+    }
+    sequence checks id=q5v2e {
+      after close-day on=success
+      step sales-ok tool=sql.check id=s7c3m {
+        connection warehouse
+        table "dbo.SalesLines"
+        rows min=1000
+        unique SalesLineId
+        not-empty CustomerId ShopId
+        fresh ModifiedAt within="6h" clock=utc on-fail=warn
+      }
+      step stock-ok tool=sql.check id=s9d5k {
+        connection warehouse
+        table "dbo.Stock"
+        range Quantity min=0
+        condition "Counted today" sql="CountedAt >= CAST(SYSUTCDATETIME() AS date)"
+      }
+      step both-ok tool=script.run id=s4e8p {
+        after sales-ok on=success
+        after stock-ok on=success
+        code file="./BothOk.cs"
+      }
+    } // checks
+    step save tool=sql.run id=s9r4c {
+      after checks on=success
+      connection warehouse
+      query file="./save-loaded-to.sql"
+      bind high from=now.Version
+      saves-progress #true
+      if-unknown run-again
+    }
+  } // publish
+
+  sequence reports id=q3h7s {
+    after publish on=success
+    keep-going #true
+    step daily-sales tool=sql.query id=s5f1t {
+      connection warehouse
+      query file="./daily-sales.sql"
+    }
+    step weekly-sales tool=sql.query id=s6g2u {
+      connection warehouse
+      query file="./weekly-sales.sql"
+    }
+    step build-sheet tool=file.write id=s7h3x {
+      after daily-sales on=success
+      after weekly-sales on=success
+      connection landing
+      path value=#"$"reports/{region}-{DateTime.UtcNow:yyyyMMdd}.xlsx""#
+    }
+    step send-sheet tool=mail.send id=s8i4y {
+      after build-sheet on=success
+      connection mail
+      to "finance@example.com"
+      subject value=#"$"Sales of {region} since {last.Version}""#
+      body """
+        Good morning,
+
+        The sheet has the sales of yesterday.
+          Shops that did not answer are on the second page.
+
+        "Varia"
+        """
+    }
+    step upload-sheet tool=http.call id=s9j5z {
+      after build-sheet on=success
+      connection intranet
+      post "/reports"
+      header "Accept" "application/json"
+    }
+  } // reports
+
+  dataflow history id=d5q9u {
+    after publish on=success
+    step read-lines tool=sql.read id=s1k6a {
+      connection warehouse
+      table "dbo.SalesLines"
+    }
+    step by-day tool=rows.group id=s2l7b {
+      in rows from=read-lines.rows
+      key ShopId ClosingDay
+      column Total value="group.Sum(row => row.NetAmount)"
+    }
+    step join-names tool=rows.lookup id=s3m8c {
+      in rows from=by-day.rows
+      connection warehouse
+      table "dbo.Shops"
+      key ShopId
+    }
+    step write-history tool=sql.write id=s4n9d {
+      in rows from=join-names.rows
+      connection warehouse
+      target "dbo.SalesHistory"
+      mode merge key=ShopId
+    }
+  } // history
+
+  dataflow find-differences id=d6k2v {
+    after history on=success
+    step orders tool=rows.compare id=s4m8r {
+      left {
+        connection sales
+        // The live table, so a few late sales may differ.
+        table "dbo.Sales"
+      }
+      right {
+        connection warehouse
+        table "dbo.SalesLines"
+      }
+      key SalesLineId
+      column Weight tolerance=0.001
+    }
+    stage fixes id=s2p6t {
+      in rows from=orders.changes
+    }
+    step show-same tool=file.write id=s3q7u {
+      in rows from=orders.same
+      connection landing
+      path "same.csv"
+    }
+  } // find-differences
+
+  for-each-target host in=web id=t7f3a {
+    batches 1 "10%" "rest"
+    after publish on=success
+    step facts tool=host.facts id=s5d2n {
+      connection from=host.shell
+    }
+    if #"facts.Os.Id == "ubuntu" && facts.Os.Version >= "24.04""# id=c2x5z {
+      after facts on=success
+      step clear-cache tool=host.service id=s1w9m {
+        connection from=host.shell
+        elevate #true
+        name "shop-cache"
+        state running
+      }
+      step warm-cache tool=http.call id=s2x1n {
+        after clear-cache on=success
+        connection shop-api
+        get "/v2/products"
+      }
+    } // if
+    after-batch {
+      step answers tool=wait.ready id=w9c4t {
+        address "https://shop.example/health"
+        limit "2m" then=fail
+      }
+    }
+  } // host
+
+  step old-files tool=file.list id=s5o1e {
+    after reports on=success
+    connection landing
+    path "odd/*.csv"
+    older-than "30d"
+  }
+  step count-files tool=script.run id=s3w9m {
+    after old-files on=success
+    code file="./CountFiles.cs"
+  }
+  step remove-old tool=file.delete id=s6p2f {
+    after old-files on=success
+    connection landing
+    files from=old-files.Files
+  }
+  /- step archive tool=file.copy id=s7q3g {
+    after old-files on=success
+    connection landing
+  }
+  step rebuild-index tool=sql.run id=s8r4h {
+    after history on=success
+    connection warehouse
+    query "ALTER INDEX ALL ON dbo.SalesHistory REORGANIZE"
+    time-limit "1h"
+  }
+  step update-stats tool=sql.run id=s9s5i {
+    after rebuild-index on=any
+    connection warehouse
+    query "UPDATE STATISTICS dbo.SalesHistory"
+  }
+  // Finance starts at 07:00 and wants this mail before that.
+  step notify tool=mail.send id=s6t4y {
+    // Either way, so that a failed report is told too.
+    after reports on=any
+    after remove-old on=success
+    after update-stats on=success
+    connection mail
+    to "data-team@example.com"
+    subject "The day is closed"
+    if-unknown run-again
+  }
+  finally {
+    step mark-ended tool=sql.run id=s1u7k {
+      connection warehouse
+      query "UPDATE etl.Runs SET Ended = SYSUTCDATETIME() WHERE Ended IS NULL"
+    }
+    step free-host tool=host.service id=s2v8l {
+      after mark-ended on=any
+      connection warehouse-host
+      name "nightly-lock"
+      state stopped
+      restart-if-changed mark-ended
+    }
+  }
+
+  // The end. Nothing may run after the finally lane.
+}
