@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.DebugLines.Host</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+    <ProjectReference Include="../shared/Shared.csproj" />
+  </ItemGroup>
+</Project>
