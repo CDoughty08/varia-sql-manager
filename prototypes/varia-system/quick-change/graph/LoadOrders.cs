@@ -71,21 +71,44 @@ public static partial class LoadOrders
     }
 
     /// <summary>
-    /// Where a compile error is, as the person who wrote the expression knows it: "derive.LineTotal(1,5): error CS1061: ...".
-    /// The compiler sees a missing bracket only after the end of the expression, in a line that Varia made. That is then the end of the
-    /// last expression before it.
+    /// The errors of one part, each with its place as the person who wrote the expression knows it: "derive.LineTotal(1,5): error
+    /// CS1061: ...". The compiler sees some mistakes only in a line that Varia made:
+    /// - If there is no expression, for example only a comment, it is the line that opens it. The place is the start of the expression.
+    /// - If a bracket is missing or one too many, it is a line after the end. The place is the end of the last expression before it.
+    ///   The compiler may then take what follows for something else and blame expressions that are right. So only the errors of the
+    ///   expression that it names first are kept. A mistake in another one comes back once this one is right.
     /// </summary>
-    public static string ErrorOf(Part part, string error)
+    public static IReadOnlyList<string> ErrorsOf(Part part, IReadOnlyList<string> errors)
     {
-        if (InMadeLine().Match(error) is not { Success: true } made) return error;
         string[] lines = part.Source.Split('\n');
-        int line = Math.Min(int.Parse(made.Groups["line"].Value), lines.Length) - 1;
-        while (line >= 0 && !lines[line].StartsWith("#line 1 ", StringComparison.Ordinal)) line--;
-        if (line < 0) return error;
-        int end = Array.IndexOf(lines, "#line default", line);
-        return $"{lines[line].Split('"')[1]}({end - line - 1},{lines[end - 1].TrimEnd('\r').Length + 1}): {made.Groups["rest"].Value}";
+        bool brokeOut = false;
+        (string Name, string Text)[] placed = [.. errors.Select(Placed)];
+        return [.. placed.Where(one => !brokeOut || one.Name == placed[0].Name).Select(one => one.Text).Distinct()];
+
+        (string Name, string Text) Placed(string error)
+        {
+            if (Place().Match(error) is not { Success: true } match) return ("", error);
+            (string file, int line, string rest) = (match.Groups["file"].Value, int.Parse(match.Groups["line"].Value), match.Groups["rest"].Value);
+            int opens = Array.FindIndex(lines, text => NameOf(text) == file);
+            // A text that is never closed goes on after the end of its expression.
+            if (opens >= 0) return line < EndOf(opens) - opens ? (file, error) : AtEnd(opens, rest);
+            line = Math.Min(line, lines.Length) - 1;
+            if (line + 1 < lines.Length && NameOf(lines[line + 1]) is { } empty) return (empty, $"{empty}(1,1): {rest}");
+            opens = Array.FindLastIndex(lines, line, text => NameOf(text) is not null);
+            if (opens < 0) return ("", error);
+            brokeOut = true;
+            return AtEnd(opens, rest);
+        }
+        (string, string) AtEnd(int opens, string rest)
+        {
+            string name = NameOf(lines[opens])!;
+            int end = EndOf(opens);
+            return (name, $"{name}({end - opens - 1},{lines[end - 1].TrimEnd('\r').Length + 1}): {rest}");
+        }
+        int EndOf(int opens) => Array.IndexOf(lines, "#line default", opens);
+        static string? NameOf(string line) => line.StartsWith("#line 1 ", StringComparison.Ordinal) ? line.Split('"')[1] : null;
     }
 
-    [GeneratedRegex(@"^.*\.cs\((?<line>\d+),\d+\): (?<rest>.*)$", RegexOptions.Singleline)]
-    private static partial Regex InMadeLine();
+    [GeneratedRegex(@"^(?<file>.*?)\((?<line>\d+),\d+\): (?<rest>error .*)$", RegexOptions.Singleline)]
+    private static partial Regex Place();
 }

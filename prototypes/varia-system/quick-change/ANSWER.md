@@ -36,8 +36,11 @@ Four things for those who build on this:
   S0-08 is used as it is. It reads all reference files and runs the generators of .NET each time, also for one expression.
 - **A process that stays open is not needed.** It would save more than half a second, but source that crashes the compiler
   would then end it for the next change too.
-- **A missing bracket is reported outside the expression,** in a line that Varia made, because only there the compiler
-  notices it. S0-11 has the same. Here such an error is moved to the end of the expression.
+- **Some mistakes are reported outside the expression,** in a line that Varia made, because only there the compiler notices
+  them. S0-11 has the same. Here a missing bracket is moved to the end of the expression, and an expression that is empty or
+  only a comment gets its start as the place. After a bracket too many, the compiler also blames expressions that are right.
+  So if a mistake reaches past the end of its expression, only the errors of the one named first are shown. A mistake in
+  another expression of the step comes back in the next try.
 
 ## Numbers
 

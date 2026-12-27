@@ -26,7 +26,7 @@ public sealed class Builder(string folder, Func<CompileRequest, Task<CompileResu
         Dictionary<string, string> folders = parts.ToDictionary(part => part.Name, part => Path.Combine(folder, "parts", $"{part.Name}-{Hash(part)}"));
         Part[] missing = [.. parts.Where(part => !File.Exists(Path.Combine(folders[part.Name], Manifest.FileName)))];
         CompileResult[] made = await Task.WhenAll(missing.Select(part => CompileAsync(part, folders[part.Name])));
-        string[] errors = [.. missing.Zip(made).SelectMany(one => one.Second.Errors.Select(error => LoadOrders.ErrorOf(one.First, error)))];
+        string[] errors = [.. missing.Zip(made).SelectMany(one => LoadOrders.ErrorsOf(one.First, one.Second.Errors))];
         return new(errors.Length == 0 ? folders : new(), [.. missing.Zip(made, (part, result) => (part.Name, result.ProcessId))], errors);
     }
 

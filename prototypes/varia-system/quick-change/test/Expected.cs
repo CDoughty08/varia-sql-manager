@@ -85,7 +85,7 @@ public sealed class Expected
         new("save.high", "Math.Min(now.Version, last.Version + 700)", "save", it => it.Saved = (last, now) => Math.Min(now, last + 700))
     ];
 
-    /// <summary>One mistake in each expression, and the start of the message that must come back.</summary>
+    /// <summary>One mistake in each expression, and the start of the message that must come back. The time of these ten is taken.</summary>
     public static readonly (string Expression, string Text, string Error)[] Mistakes =
     [
         ("derive.LineTotal", "row.Quantty * row.UnitPrice", "derive.LineTotal(1,5): error CS1061"),
@@ -98,5 +98,22 @@ public sealed class Expected
         ("changed.high", "now.Version + later", "changed.high(1,15): error CS0103"),
         ("rejects.path", "$\"rejects/orders-{last.Versoin}.csv\"", "rejects.path(1,24): error CS1061"),
         ("save.high", "now.Version)", "save.high(1,13): error CS1002")
+    ];
+
+    /// <summary>
+    /// Texts that the compiler reports in a line that Varia made, or past their end: nothing there, only a comment, a bracket too many,
+    /// and a text that is never closed. In the first expression of a step and in a later one, and in a setting.
+    /// </summary>
+    public static readonly (string Expression, string Text, string Error)[] Unfinished =
+    [
+        ("derive.LineTotal", "", "derive.LineTotal(1,1): error CS1525"),
+        ("derive.Country", "", "derive.Country(1,1): error CS1525"),
+        ("derive.Country", "// row.ShipCountry ?? \"NO\"", "derive.Country(1,1): error CS1525"),
+        ("split.good", "// row.LineTotal > 0", "split.good(1,1): error CS1525"),
+        ("save.high", "", "save.high(1,1): error CS1525"),
+        ("save.high", "// now.Version", "save.high(1,1): error CS1525"),
+        ("derive.Vat", "(row.Quantity * 0.25m))", "derive.Vat(1,24): error CS1002"),
+        ("split.rejected", "row.LineTotal <= 0)", "split.rejected(1,20): error CS1002"),
+        ("derive.Size", "\"\"\"\nbulk", "derive.Size(2,5): error CS8997")
     ];
 }

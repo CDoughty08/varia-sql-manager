@@ -104,8 +104,13 @@ async Task CasesAsync()
 
     await CaseAsync("a mistake in any expression comes back with its place, and nothing can run", async () =>
     {
-        var builds = await Task.WhenAll(Expected.Mistakes.Select(async one => (one, Build: await session.Builder.BuildAsync(LoadOrders.Parts(session.Texts.SetItem(one.Expression, one.Text))))));
-        Same("", string.Join("; ", builds.Where(made => made.Build.Folders.Count > 0 || !made.Build.Errors.Any(error => error.StartsWith(made.one.Error, StringComparison.Ordinal))).Select(made => $"{made.one.Error} expected, not {string.Join(" and ", made.Build.Errors)}")));
+        var builds = await Task.WhenAll(Expected.Mistakes.Concat(Expected.Unfinished).Select(async one => (one, Build: await session.Builder.BuildAsync(LoadOrders.Parts(session.Texts.SetItem(one.Expression, one.Text))))));
+        Same("", string.Join("; ", builds.Where(made => made.Build.Folders.Count > 0 || !made.Build.Errors.Any(error => error.StartsWith(made.one.Error, StringComparison.Ordinal))
+            // No other expression is blamed, because all others are right.
+            || !made.Build.Errors.All(error => error.StartsWith($"{made.one.Expression}(", StringComparison.Ordinal))).Select(made => $"{made.one.Error} expected, not {string.Join(" and ", made.Build.Errors)}")));
+        // Two mistakes in one step both come back.
+        Build two = await session.Builder.BuildAsync(LoadOrders.Parts(session.Texts.SetItem("derive.LineTotal", "row.Quantty").SetItem("derive.Country", "")));
+        Same("derive.Country(1,1): error CS1525, derive.LineTotal(1,5): error CS1061", string.Join(", ", two.Errors.Select(error => error[..error.IndexOf(": ", error.IndexOf("error", StringComparison.Ordinal), StringComparison.Ordinal)]).Order(StringComparer.Ordinal)));
         Build back = await session.Builder.BuildAsync(LoadOrders.Parts(session.Texts));
         Same("", Names(back));
         return builds[0].Build.Errors[0];
