@@ -14,13 +14,29 @@ public sealed class UnknownResultException(string message) : Exception(message);
 /// </summary>
 public static class StopSign
 {
-    internal sealed record Place(StopScope Scope, string Step);
+    /// <summary>
+    /// Where a piece of work runs. Each has a source of its own for the token: a source tells its waiters one after the
+    /// other, and .NET may go on with their code in between, also with a cleanup that takes long or never returns.
+    /// </summary>
+    internal sealed class Place(StopScope scope, string step)
+    {
+        private CancellationTokenSource? source;
+
+        public StopScope Scope => scope;
+        public string Step => step;
+        public CancellationToken Token => (Volatile.Read(ref source) ?? scope.Lend(ref source)).Token;
+
+        public void Leave()
+        {
+            if (Volatile.Read(ref source) is { } lent) scope.TakeBack(lent);
+        }
+    }
 
     // It follows await, Task.Run and new threads.
     private static readonly AsyncLocal<Place?> here = new();
 
     /// <summary>For everything that takes a token. In a cleanup it is another one than in the work, so ask again there.</summary>
-    public static CancellationToken Token => here.Value?.Scope.Token ?? CancellationToken.None;
+    public static CancellationToken Token => here.Value?.Token ?? CancellationToken.None;
 
     public static bool Stopped => here.Value?.Scope.Why is not null;
 
@@ -43,8 +59,14 @@ public static class StopSign
         if (here.Value is not { } place) return default;
         StopScope scope = place.Scope.Run.BeginCleanup();
         here.Value = new(scope, place.Step);
-        return new(place, scope);
+        return new(place, here.Value, scope);
     }
+
+    /// <summary>
+    /// Everything until the end of this learns of a Stop by itself, and not after the work beside it. For work that runs
+    /// beside other work in one step: put it around each piece, and ask for the token inside it.
+    /// </summary>
+    public static Entered Apart() => here.Value is { } place ? Enter(place.Scope, place.Step) : default;
 
     /// <summary>Notes that a cleanup must run later, so that it can be listed if the process ends before. Not after a Stop.</summary>
     public static Debt Owe(string name)
@@ -57,21 +79,21 @@ public static class StopSign
     {
         Place? before = here.Value;
         here.Value = new(scope, step);
-        return new(before, null);
+        return new(before, here.Value, null);
     }
 
     public readonly struct Entered : IDisposable
     {
-        private readonly Place? before;
+        private readonly Place? before, place;
         private readonly StopScope? cleanup;
-        private readonly bool entered;
 
-        internal Entered(Place? before, StopScope? cleanup) => (this.before, this.cleanup, entered) = (before, cleanup, true);
+        internal Entered(Place? before, Place place, StopScope? cleanup) => (this.before, this.place, this.cleanup) = (before, place, cleanup);
 
         public void Dispose()
         {
-            if (!entered) return;
+            if (place is null) return;
             here.Value = before;
+            place.Leave();
             cleanup?.Run.EndCleanup(cleanup.Id);
         }
     }
@@ -96,7 +118,10 @@ public static class StopSign
 /// <summary>The work of an execution, or one run of one cleanup. Each is stopped by itself.</summary>
 public sealed class StopScope
 {
-    private readonly CancellationTokenSource source = new();
+    private readonly Lock key = new();
+    // They are used again and never thrown away: work that a step left behind may still wait for one.
+    private readonly List<CancellationTokenSource> sources = [];
+    private readonly Stack<CancellationTokenSource> free = [];
     private volatile string? why;
 
     internal StopScope(StopRun run, string id) => (Run, Id) = (run, id);
@@ -105,14 +130,36 @@ public sealed class StopScope
     public string Id { get; }
     /// <summary>Why it was stopped, or null.</summary>
     public string? Why => why;
-    internal CancellationToken Token => source.Token;
+
+    internal CancellationTokenSource Lend(ref CancellationTokenSource? place)
+    {
+        lock (key)
+        {
+            if (place is not null) return place;
+            if (!free.TryPop(out CancellationTokenSource? source))
+            {
+                sources.Add(source = new());
+                if (why is not null) source.Cancel();
+            }
+            Volatile.Write(ref place, source);
+            return source;
+        }
+    }
+
+    internal void TakeBack(CancellationTokenSource source)
+    {
+        lock (key) free.Push(source);
+    }
 
     internal void Trip(string reason)
     {
-        if (why is not null) return;
-        why = reason;
-        Volatile.Write(ref StopSign.Raised.Any, true);
-        // On a thread of its own: what a library hangs on a token runs here, and may never return.
-        new Thread(() => { try { source.Cancel(); } catch (AggregateException) { } }) { IsBackground = true, Name = "stop" }.Start();
+        lock (key)
+        {
+            if (why is not null) return;
+            why = reason;
+            Volatile.Write(ref StopSign.Raised.Any, true);
+            // Each on a thread of its own: what hangs on a token runs there, and may never return.
+            foreach (CancellationTokenSource source in sources) new Thread(() => { try { source.Cancel(); } catch (AggregateException) { } }) { IsBackground = true, Name = "stop" }.Start();
+        }
     }
 }

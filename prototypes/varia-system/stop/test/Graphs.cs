@@ -71,6 +71,33 @@ internal static class Graphs
 
     public static Node PutBack(string log, string id, double seconds = 0.02, string library = "", string? after = null) => Step("Put back", log, id, after, ("name", _ => id), ("seconds", _ => seconds), ("library", _ => library));
 
+    /// <summary>The ways to wait after which the code goes on, on the thread that tells of the Stop.</summary>
+    public static readonly string[] GoesOnAtOnce = ["waits with WaitAsync", "waits with a timer", "waits with a callback"];
+
+    /// <summary>Five pieces of work beside each other. The cleanup of each holds its thread until all five have begun.</summary>
+    public static Graph Meeting(string log, string place, string how)
+    {
+        return place switch
+        {
+            "Functions in a graph" => new("meeting", new Lane(Each("items", 5, 5, true, new Lane(Call(log, MeetingName("One", how))), null))),
+            "Function" => Calls(log, MeetingName("Five", how)),
+            _ => new("meeting", new Lane(Step("Five beside each other", log, "five", null, ("name", _ => $"{place} {how}"), ("how", _ => how))))
+        };
+    }
+
+    public static IEnumerable<Function> MeetingFunctions() => GoesOnAtOnce.SelectMany(how =>
+    {
+        Statement One(string place) => Tool("one", Do("work", how), new Call($"Varia.StopTools.Acts.Meet({Text($"{place} {how}")}, note)"));
+        return new[]
+        {
+            new Function(MeetingName("One", how), [("Action<string>", "note")], "object", "0", One("One")),
+            new Function(MeetingName("Five", how), [("Action<string>", "note")], "object", "0", new UseTool("items", "For each",
+                new Dictionary<string, string> { ["in"] = "Enumerable.Range(1, 5)", ["at-once"] = "5", ["keep-going"] = "true" }, new Dictionary<string, Statement> { ["each"] = One("Five") }))
+        };
+    });
+
+    private static string MeetingName(string start, string how) => start + how.Split(' ')[^1];
+
     public static Node Call(string log, string function, string id = "call") => Step("Function", log, id, null, ("function", _ => function));
 
     public static Node Step(string tool, string log, string id, string? after = null, params (string Name, Func<Scope, object?> Value)[] settings) => new(id, tool)

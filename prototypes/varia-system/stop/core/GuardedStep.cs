@@ -26,7 +26,7 @@ public sealed class GuardedStep : IGraphStep
             try
             {
                 object? result;
-                using (StopSign.Enter(scope, context.Path)) result = await execution.Tools.Make<IGraphStep>(context.Setting<string>(Guarded.Tool)).RunAsync(context, scope.Token);
+                using (StopSign.Enter(scope, context.Path)) result = await execution.Tools.Make<IGraphStep>(context.Setting<string>(Guarded.Tool)).RunAsync(context, StopSign.Token);
                 execution.Run.MarkKnown(context.Path);
                 // Work that ended well in spite of a Stop did its work. A cleanup that ran out of time has failed.
                 return scope != execution.Run.Work && scope.Why is { } late ? throw new StopException(late) : result;

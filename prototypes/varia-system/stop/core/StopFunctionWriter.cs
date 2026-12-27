@@ -37,7 +37,15 @@ public sealed class StopFunctionWriter(Toolbox tools) : FunctionWriter(tools)
                     });
                 });
                 break;
+            // Each piece learns of a Stop by itself, so the cleanup of one cannot hold back the others.
+            case Together { Body: not Apart } together: base.Write(together with { Body = new Apart(together.Body) }); break;
+            case Apart apart:
+                Line($"using ({Sign}.Apart())");
+                Braces(() => Write(apart.Body));
+                break;
             default: base.Write(statement); break;
         }
     }
+
+    private sealed record Apart(Statement Body) : Statement;
 }

@@ -165,6 +165,23 @@ void AddCases(Tools tools)
             if (name == "graph") Same("items.each[\"1\"], items.each[\"2\"]", string.Join(", ", ran.Report.Report.Lanes.Select(lane => lane.Path).Where(path => path.EndsWith("]") && path.StartsWith("items.each") && !path.Contains('/'))));
             return Same(Stopped, ran.Report.Stopped);
         });
+    foreach (string place in new[] { "Functions in a graph", "Function", "C# of an author" })
+        foreach (string how in Graphs.GoesOnAtOnce)
+            Case($"the cleanup of one piece of work does not hold back the Stop of those beside it: {place}, {how}", async () =>
+            {
+                int began = 0;
+                // The last one has only said that it begins, so it gets a moment to wait too.
+                Ran ran = await RunAsync(tools, log => Graphs.Meeting(log, place, how), TimeSpan.FromSeconds(20), (run, line) => { if (line == "work began" && Interlocked.Increment(ref began) == 5) _ = Task.Delay(100).ContinueWith(_ => run.Stop(Stopped)); });
+                Same("", string.Join(", ", ran.Report.NotCleanedUp));
+                Same(Stopped, ran.Report.Stopped);
+                Same(string.Join(", ", new[] { "cleanup began", "cleanup ended", "work began" }.SelectMany(line => Enumerable.Repeat(line, 5))), string.Join(", ", ran.Lines.Order(StringComparer.Ordinal)));
+                return "all five cleanups ran at the same time";
+            });
+    Case("what began in a piece of work that is over still learns of a Stop", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => new("later", new Lane(Graphs.Sequence("outer", new Lane(Graphs.Step("Wait later", log, "work")), new Lane(Graphs.PutBack(log, "outer cleanup"))))), enough, At("work began", run => run.Stop(Stopped)));
+        return Clean(ran, "work began", "outer cleanup began", "outer cleanup ended");
+    });
     foreach (string kind in (string[])Load("StopTools").Assembly.GetType("Varia.StopTools.Endless")!.GetField("Kinds")!.GetValue(null)!)
         Case($"an endless loop in compiled code ends: {kind}", async () =>
         {
@@ -316,7 +333,7 @@ async Task<Ended> EndsAsync(Tools tools, string what, string? setting, Func<Task
     running!.Stop(Stopped);
     Ran ran;
     try { ran = await run; }
-    catch (TimeoutException) { throw new CaseFailed($"it did not end within {late.TotalSeconds:0} seconds. The last point of the core: \"{last}\"; the token of the work is {(running.Work.Token.IsCancellationRequested ? "" : "not ")}stopped{(what is "loop" or "file" ? "" : $"; the query was at \"{Query.At}\", and {await Query.RunningAsync(Query.Connection("varia-proof-look"), new SqlConnectionStringBuilder(setting).ApplicationName)} run on the server")}"); }
+    catch (TimeoutException) { throw new CaseFailed($"it did not end within {late.TotalSeconds:0} seconds. The last point of the core: \"{last}\"{(what is "loop" or "file" ? "" : $"; the query was at \"{Query.At}\", and {await Query.RunningAsync(Query.Connection("varia-proof-look"), new SqlConnectionStringBuilder(setting).ApplicationName)} run on the server")}"); }
     TimeSpan whole = Stopwatch.GetElapsedTime(stopped);
     Expect(ran.Lines is [.., "outer cleanup began", "outer cleanup ended"], $"the cleanup did not run: {string.Join(", ", ran.Lines)}");
     Same(Stopped, ran.Report.Stopped);
@@ -526,7 +543,7 @@ async Task CompileAllAsync()
     await CompileAsync("StopTools", ["Library"], Directory.GetFiles(Path.Combine(here, "test/tools"), "*.cs"));
 
     var writer = new StopFunctionWriter(new Toolbox().Add(Load("Loops").Assembly).Add(Load("Group").Assembly));
-    List<Function> functions = [.. ProcessCase.Functions(), Graphs.NestedFunction(Name("never", "ends"), "never", "ends"), Graphs.NestedFunction(Name("during the work", "fails"), "during the work", "fails"), Graphs.NestedFunction(Name("during the work", Ignores), "during the work", Ignores),
+    List<Function> functions = [.. ProcessCase.Functions(), .. Graphs.MeetingFunctions(), Graphs.NestedFunction(Name("never", "ends"), "never", "ends"), Graphs.NestedFunction(Name("during the work", "fails"), "during the work", "fails"), Graphs.NestedFunction(Name("during the work", Ignores), "during the work", Ignores),
         .. Graphs.Moments.SelectMany(moment => Hows(moment).Select(how => Graphs.NestedFunction(Name(moment, how), moment, how))),
         Slow("SlowWait", Graphs.PutBackCode("inner cleanup", 600)), Slow("SlowLoop", Graphs.Do("inner cleanup", "loops")), Slow("SlowEnd", Graphs.Do("inner cleanup", "ends after its time")),
         new("Items", [("Action<string>", "note")], "object", "0", new UseTool("items", "For each",

@@ -30,6 +30,10 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
             log => new("beside", new Lane(
                 Graphs.Sequence("left", new Lane(Graphs.Work(log, "left work", "waits for the token")), new Lane(Graphs.PutBack(log, "left cleanup", 3))),
                 Graphs.Sequence("right", new Lane(Graphs.Work(log, "right work", "library spins")), new Lane(Graphs.PutBack(log, "right cleanup"))))), AnyOrder: true);
+        // The first step lets the other one wait first. .NET tells the last one that waits first.
+        yield return new("a library that never returns in the cleanup of one Function does not hold back the cleanup of another", "hanging work began, other work began",
+            ["first began", "first ended", "other work began", "hanging work began", "hanging cleanup began", "other cleanup began", "other cleanup ended"], 2, ["hangs: own"], ["hangs"],
+            log => new("beside", new Lane(Graphs.Work(log, "first", "ends in spite of the Stop"), Graphs.Step("Function", log, "hangs", "first", ("function", _ => "Hangs")), Graphs.Call(log, "Other", "other"))), AnyOrder: true);
         yield return new("the process dies during a cleanup: the cleanup begins again and runs to its end", "work began", ["work began", "inner cleanup began", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended"], 2, [], [],
             log => Nested(log, Graphs.Work(log, "work", "waits for the token"), Graphs.PutBack(log, "inner cleanup", 2)), KillAt: "inner cleanup began");
         yield return new("the process dies in a step that is not set to Run it again, without a Stop: it is not repeated", "", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
@@ -45,7 +49,9 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
     public static IEnumerable<Function> Functions() =>
     [
         Function("NeverReturns", "library spins", 0.02),
-        Function("SlowCleanup", "waits for the token", 2)
+        Function("SlowCleanup", "waits for the token", 2),
+        new("Hangs", [("Action<string>", "note")], "object", "0", Graphs.Tool("own", Graphs.Do("hanging work", "waits with WaitAsync"), Graphs.Do("hanging cleanup", "library sleeps"))),
+        new("Other", [("Action<string>", "note")], "object", "0", Graphs.Tool("own", Graphs.Do("other work", "waits with WaitAsync"), Graphs.PutBackCode("other cleanup")))
     ];
 
     private static Function Function(string name, string how, double seconds) => new(name, [("Action<string>", "note")], "object", "0",

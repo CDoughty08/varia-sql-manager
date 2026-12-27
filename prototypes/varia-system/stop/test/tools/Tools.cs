@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Varia.Proof.Contract;
@@ -13,6 +15,7 @@ namespace Varia.StopTools;
 public static class Acts
 {
     private static readonly Lock key = new();
+    private static readonly ConcurrentDictionary<string, CountdownEvent> meetings = [];
 
     /// <summary>The Functions of the test, by their names.</summary>
     public static Dictionary<string, Func<Action<string>, Task<object>>> Functions { get; } = [];
@@ -27,6 +30,15 @@ public static class Acts
             // As a library that takes its time. It comes to its end, but too late.
             case "ends after its time": SpinWait.SpinUntil(() => StopSign.Stopped); break;
             case "waits for the token": await Task.Delay(Timeout.Infinite, StopSign.Token); break;
+            // With these three, .NET goes on with the code after them on the thread that tells of the Stop.
+            case "waits with WaitAsync": await new TaskCompletionSource().Task.WaitAsync(StopSign.Token); break;
+            case "waits with a timer":
+                using (var timer = new PeriodicTimer(TimeSpan.FromDays(1))) await timer.WaitForNextTickAsync(StopSign.Token);
+                break;
+            case "waits with a callback":
+                var called = new TaskCompletionSource();
+                using (StopSign.Token.Register(() => called.TrySetCanceled())) await called.Task;
+                break;
             case "loops": for (long turn = 0; ; turn++) { }
             case "fails": throw new InvalidOperationException($"{name} failed.");
             case "library spins": Library.Spin(); break;
@@ -47,6 +59,16 @@ public static class Acts
         while (turns > 0) turns--;
         note($"{name} ended");
         return 1;
+    }
+
+    /// <summary>A cleanup that holds its thread until five with this name have begun.</summary>
+    public static void Meet(string name, Action<string> note)
+    {
+        CountdownEvent five = meetings.GetOrAdd(name, _ => new(5));
+        note("cleanup began");
+        five.Signal();
+        five.Wait(StopSign.Token);
+        note("cleanup ended");
     }
 
     public static Action<string> NoteFor(IStepContext context)
@@ -80,6 +102,43 @@ public sealed class PutBack : IGraphStep
 public sealed class CallFunction : IGraphStep
 {
     public Task<object?> RunAsync(IStepContext context, CancellationToken stop) => Acts.Functions[context.Setting<string>("function")](Acts.NoteFor(context))!;
+}
+
+/// <summary>An author who runs five pieces beside each other in one step.</summary>
+[Tool("Five beside each other")]
+public sealed class FiveBeside : IGraphStep
+{
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        Action<string> note = Acts.NoteFor(context);
+        string name = context.Setting<string>("name"), how = context.Setting<string>("how");
+        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Task.Run(async () =>
+        {
+            using (StopSign.Apart())
+            {
+                try { await Acts.WorkAsync("work", how, note); }
+                finally { Acts.Meet(name, note); }
+            }
+        })));
+        return null;
+    }
+}
+
+/// <summary>Waits for work that began in pieces which are over.</summary>
+[Tool("Wait later")]
+public sealed class WaitLater : IGraphStep
+{
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        List<Task> waiting = [];
+        for (int piece = 0; piece < 3; piece++)
+        {
+            using (StopSign.Apart()) waiting.Add(Task.Delay(Timeout.Infinite, StopSign.Token));
+        }
+        Acts.NoteFor(context)("work began");
+        await Task.WhenAll(waiting);
+        return null;
+    }
 }
 
 /// <summary>Does not know what became of its first try.</summary>
@@ -153,7 +212,7 @@ public sealed class Endless : IGraphStep
                     try { Forever(); }
                     catch (Exception) { turns = 0; }
                 }
-            case "in an iterator": System.Linq.Enumerable.Count(Numbers(), number => number == 0); break;
+            case "in an iterator": Enumerable.Count(Numbers(), number => number == 0); break;
             case "in parallel": Parallel.For(0, 2, _ => Forever()); break;
             default: throw new ArgumentException("No such kind.");
         }
