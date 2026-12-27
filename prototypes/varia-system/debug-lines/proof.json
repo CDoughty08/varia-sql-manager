@@ -4,7 +4,10 @@
   "phases": [
     {
       "systems": ["windows", "linux", "mac"],
-      "commands": [{ "name": "fetch the debugger", "run": ["node", "fetch.mjs"] }]
+      "commands": [
+        { "name": "debug sessions", "run": ["node", "session.mjs"], "writesCases": true },
+        { "name": "signatures on a Mac", "run": ["node", "mac.mjs"], "writesCases": true, "systems": ["mac"] }
+      ]
     }
   ]
 }
