@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Functions with a stop point at each node, as in a debug build. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.DebugNodes.With</AssemblyName>
+    <RootNamespace>Varia.Proof.DebugNodes</RootNamespace>
+    <DefineConstants>$(DefineConstants);STOPS</DefineConstants>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../functions/*.cs;../stops/*.cs" />
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+  </ItemGroup>
+</Project>

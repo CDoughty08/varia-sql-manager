@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The same Functions, from the same files, without a stop point. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.DebugNodes.Without</AssemblyName>
+    <RootNamespace>Varia.Proof.DebugNodes</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../functions/*.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,63 @@
+> pause count-parts/call
+> start
+paused before count-parts / call (pause)
+  box (read only): Box = { Name = "outer", Parts = [{ Name = "cup", Parts = ... }, { Name = "middle", Parts = ... }, { Name = "plate", Parts = ... }] }
+  count: int = 1
+  part (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+> into
+paused before count-parts / count (into)
+  box (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+> next
+paused before count-parts / each-part (next)
+  box (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+  count: int = 0
+> next
+paused before count-parts / if-box (next)
+  box (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+  count: int = 0
+  part (read only): Box = { Name = "spoon", Parts = [] }
+> next
+paused before count-parts / add-one (next)
+  box (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+  count: int = 0
+  part (read only): Box = { Name = "spoon", Parts = [] }
+> next
+paused before count-parts / if-box (next)
+  box (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+  count: int = 1
+  part (read only): Box = { Name = "inner", Parts = [{ Name = "ring", Parts = ... }, { Name = "coin", Parts = ... }] }
+> next
+paused before count-parts / call (pause)
+  box (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+  count: int = 1
+  part (read only): Box = { Name = "inner", Parts = [{ Name = "ring", Parts = ... }, { Name = "coin", Parts = ... }] }
+> calls
+count-parts / call
+  box (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+  count: int = 1
+  part (read only): Box = { Name = "inner", Parts = [{ Name = "ring", Parts = ... }, { Name = "coin", Parts = ... }] }
+count-parts / call
+  box (read only): Box = { Name = "outer", Parts = [{ Name = "cup", Parts = ... }, { Name = "middle", Parts = ... }, { Name = "plate", Parts = ... }] }
+  count: int = 1
+  part (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+> remove count-parts/call
+> next
+paused before count-parts / return (next)
+  box (read only): Box = { Name = "middle", Parts = [{ Name = "spoon", Parts = ... }, { Name = "inner", Parts = ... }] }
+  count: int = 3
+> out
+paused before count-parts / if-box (out)
+  box (read only): Box = { Name = "outer", Parts = [{ Name = "cup", Parts = ... }, { Name = "middle", Parts = ... }, { Name = "plate", Parts = ... }] }
+  count: int = 4
+  part (read only): Box = { Name = "plate", Parts = [] }
+> next
+paused before count-parts / add-one (next)
+  box (read only): Box = { Name = "outer", Parts = [{ Name = "cup", Parts = ... }, { Name = "middle", Parts = ... }, { Name = "plate", Parts = ... }] }
+  count: int = 4
+  part (read only): Box = { Name = "plate", Parts = [] }
+> next
+paused before count-parts / return (next)
+  box (read only): Box = { Name = "outer", Parts = [{ Name = "cup", Parts = ... }, { Name = "middle", Parts = ... }, { Name = "plate", Parts = ... }] }
+  count: int = 5
+> go
+done: 5

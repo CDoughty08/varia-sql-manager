@@ -1,0 +1,13 @@
+{
+  "uses": ["extensions"],
+  "minutes": 20,
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "stop points", "run": ["dotnet", "run", "-c", "Release", "--project", "test", "--", "cases"], "writesCases": true },
+        { "name": "cost of a stop point", "run": ["dotnet", "run", "-c", "Release", "--project", "test", "--no-build", "--", "measure"] }
+      ]
+    }
+  ]
+}
