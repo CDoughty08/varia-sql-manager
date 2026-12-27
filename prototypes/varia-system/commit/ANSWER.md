@@ -13,8 +13,8 @@ the worst moment?
 **Change.** Permission to commit does what the page says, on SQL Server 2022 and 2025. No worker got permission after its
 attempt was closed, and in all 2,160 combinations of fault, point and choice no load was doubled or lost in silence. But a
 closed attempt can still commit if its SQL does that by itself, without having been marked. So what has to change is the
-part about [your own SQL](../../../docs/platform-recovery.md#your-own-sql) inside a transaction. As the
-page stands, two kinds of SQL get past it:
+part about [your own SQL](../../../docs/platform-recovery.md#your-own-sql) inside a transaction. As the page stands, two
+kinds of SQL get past it:
 
 - SQL that commits by itself and is not marked can double a load in silence, even after its attempt was closed. The page asks
   you to mark such SQL, but it does not say what happens if you forget.
@@ -145,8 +145,8 @@ All in [platform-recovery.md](../../../docs/platform-recovery.md#your-own-sql). 
 
 The step's SQL is `WAITFOR DELAY '00:00:05'; COMMIT` in a transaction, and nobody marked it. While it runs, the worker's
 machine loses the coordinator. Rune gave no permission, so it closes the attempt, and at that moment no row is there. A little
-later the SQL commits, and 100 rows are there. By then the piece runs again and loads them a second time. If the worker
-finds the coordinator again, an alert opens. Marked, the same SQL gives Unknown.
+later the SQL commits, and 100 rows are there. The piece would have run again at once and loaded them a second
+time. If the worker finds the coordinator again, an alert opens. Marked, the same SQL gives Unknown.
 
 The sentence is *It can never commit afterwards, so its piece runs again at once*.
 
@@ -154,14 +154,14 @@ The sentence is *It can never commit afterwards, so its piece runs again at once
 
 The step's SQL is `COMMIT; THROW 50000, 'no', 1;` in a transaction, and nobody marked it. The rows are there. Rune sees an
 error and no open transaction, which is also what every ordinary error looks like while *Stop at the first error* is on. So
-the step counts as failed, and its next try loads the rows a second time. Marked, the same SQL gives Unknown.
+the step counts as failed, and its next try would load the rows a second time. Marked, the same SQL gives Unknown.
 
 The sentence is *Then a person always decides*. It is reached only if the SQL ends without an error.
 
 ## Fails: SQL that is not marked, commits and then loses its worker
 
 The step's SQL is `COMMIT`, nobody marked it, and the worker dies before it can look at the transaction. Rune gave no
-permission, so it closes the attempt and runs the piece again at once, which loads the rows a second time.
+permission, so it closes the attempt and would run the piece again at once, which loads the rows a second time.
 Marked, the same SQL gives Unknown.
 
 The sentence is the same as in the first case.
