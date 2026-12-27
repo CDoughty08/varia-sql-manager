@@ -21,36 +21,45 @@ both, which have 8 and 11 extra columns with other names, types and order.
   looks for a list, does not compile. The compiler's error gives the place in the expression.
 - **`row.Extra` works by name and by type, and can write too,** as in the example of the design. A step that writes gets a
   copy of that column, so the source and other steps keep the old one.
-- **A wrong type or a missing column in fixed text is an error before the first row.** It is found when the compiled step
-  meets the columns of a source, which needs no row.
+- **A wrong type or a missing column in fixed text is an error before the first row,** except in the forms named below. It is
+  found when the compiled step meets the columns of a source, which needs no row.
 - **An added column wins over an extra one of the same name,** ignoring case, with one warning for each source.
 
-Three things for those who build on this:
+Four things for those who build on this:
 
 - **Passing on is free because nothing is copied.** Batches hold rows by column, and a column never changes once it is made,
   so the step hands on the same object. This is what Derive needs. A step that drops or reorders rows must copy, and was not
   tried.
 - **Fixed text is found in the compiled code, not in the source.** That takes no second compiler, and finds constants and
-  calls inside lambdas too, with and without optimization. A call in a class outside the step is not found. There, and for a
-  name that is worked out, the error comes at the row that asks.
+  calls inside lambdas too, with and without optimization. Some forms are missed, and their error comes at the row that asks:
+  - a name that is worked out, also a choice between two fixed ones, as in `Get<string>(old ? "A" : "B")`
+  - a generic helper, as in `T? Ask<T>() => row.Extra.Get<T>("Weight")`
+  - `Get` handed over as a method, as in `names.Select(row.Extra.Get<string>)`
+  - a call in a class outside the step
 - **Wide numbers begin at 29 digits.** .NET's `decimal` holds every number of 28 digits, but not every one of 29. So a
   `decimal(38,10)` is never a `decimal` in C#, and `Get<decimal>` on it is an error, even if all its values are small. Our own
   type can be carried, compared, also with an ordinary number, and printed.
+- **A used number that grows past 28 digits stops the step** before the first row. A step made for `decimal(18,4)` takes a
+  source with `decimal(28,4)` and refuses `decimal(29,4)`. The design says that lax [carries on within the same
+  kind](../../../docs/platform-rows.md#schemas) and checks each value. For that, someone has to turn each wide value into a
+  `decimal` before the step, or stop at one that does not fit. This proof has no such part.
 
 ## Numbers
 
 They decide nothing. Time per row for the step, in batches of 10,000 rows. 15 rounds of 2 million rows each, after five
 rounds that did not count. The first value is the middle one, the second the worst.
 
-| Extra columns | None asked for | One read by its name |
-| --- | --- | --- |
-| 0 | 9.6 ns, 10.1 ns | |
-| 10 | 9.4 ns, 16.1 ns | 43.2 ns, 52.7 ns |
-| 40 | 9.6 ns, 12.2 ns | 44.9 ns, 53.0 ns |
+| Extra columns | None asked for | One read by its name | All text columns read | All text columns trimmed |
+| --- | --- | --- | --- | --- |
+| 0 | 9.2 ns, 14.0 ns | | 49.5 ns, 59.5 ns | 46.4 ns, 63.1 ns |
+| 10, 2 of them text | 9.6 ns, 10.5 ns | 43.6 ns, 53.6 ns | 100.0 ns, 120.6 ns | 109.4 ns, 147.9 ns |
+| 40, 8 of them text | 9.6 ns, 12.6 ns | 47.0 ns, 53.6 ns | 232.3 ns, 337.0 ns | 331.1 ns, 420.8 ns |
 
-So the number of extra columns does not matter. Reading one by name looks the name up for every row, and also adds the value
-to the total, which together took about 34 ns. The multiplication alone, over two plain lists, took 6.5 ns. The workflow
-measures again in each run, on all three systems, and writes it in its log.
+So the number of extra columns does not matter to a step that asks for none, and hardly to one that asks by name. It does
+matter to `row.Extra.Of<string>()`, the loop of the design, which goes through all extra columns again for every row.
+Reading one by name looks the name up for every row, and also adds the value to the total, which together took 34 to 37 ns.
+The multiplication alone, over two plain lists, took 5.1 ns. The workflow measures again in each run, on all three systems,
+and writes it in its log.
 
 ## Machine and versions
 
@@ -68,18 +77,29 @@ another proof.
 - Reading from or writing to a database. The tables are made up
 - Any step besides Derive, several steps in one loop, and a Blueprint around them
 - Strict and programmatic schemas, and optional columns
-- A used column whose type changed within its kind, such as `int` to `bigint`. Here `decimal(10,2)` was taken for
-  `decimal(18,4)`, because C# has one type for both, but no value was checked against the old type
+- A Derive that replaces a column. The design has it, but here a name that is both used and added is refused
+- Used or added columns whose names C# cannot take, such as `Order No`, or that have other letters than a to z, such as
+  `Straße`. The step refuses them, and a few names that its own code needs, such as `Extra`. As extra columns they pass
+- A used column whose type changed within its kind, such as `int` to `bigint`. Up to 28 digits, any `decimal` is taken for
+  another, because C# has one type for all, but no value was checked against the old type
 - Other types, such as `int`, `float`, `date`, `uniqueidentifier`, `varchar` and `xml`
 - Arithmetic with wide numbers
 - Code that wants to get around the limit, for example with reflection. The design says that this stops mistakes, not theft
 
 ## What would change in the design
 
-Nothing has to change. The pages leave these open, and the proof had to pick something:
+Nothing has to change for extra columns. Two sentences promise more than this proof does, so stage 1a builds the rest or the
+page says less:
 
-- **A missing column in `row.Extra.Get` with fixed text** stops before the first row, like a used column that is gone. [In
-  C#](../../../docs/platform-rows.md#in-c) says so only for the wrong type.
+- **Lax carries on within the same kind,** in [Schemas](../../../docs/platform-rows.md#schemas). Here a number that grows
+  past 28 digits stops.
+- **Rune finds a wrong type before the first row if the name is fixed text,** in [In
+  C#](../../../docs/platform-rows.md#in-c). Here the forms named above are missed.
+
+The pages leave these open, and the proof had to pick something:
+
+- **A missing column in `row.Extra.Get` with fixed text** stops before the first row, like a used column that is gone. The
+  page says so only for the wrong type.
 - **`Get<decimal>` on an empty value** is an error at that row. `Get<decimal?>` gives null.
 - **Two source columns whose names differ only in case** are refused. A database that tells such names apart can have them.
 - **A result with more decimals than its declared column** is an error at that row, and never rounded. The author writes the

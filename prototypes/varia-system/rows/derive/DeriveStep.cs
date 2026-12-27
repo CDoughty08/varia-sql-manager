@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Varia.Proof.Rows;
 
@@ -17,7 +18,8 @@ public sealed record DeriveStep(string Name, IReadOnlyList<UsedColumn> Uses, IRe
     {
         string[] names = [Name, .. Uses.Select(column => column.Name), .. Adds.Select(column => column.Name)];
         if (names.FirstOrDefault(name => !IsIdentifier(name)) is { } odd) throw new ArgumentException($"{odd} cannot be a name in C#.");
-        if (Uses.Any(column => column.Name == "Extra")) throw new ArgumentException("A used column cannot be named Extra.");
+        // These are names of the made row itself. Other letters, such as extra, are no clash in C#.
+        if (Uses.FirstOrDefault(column => Regex.IsMatch(column.Name, "^(Extra|Row_|rows_|row_|used[0-9]+_)$")) is { } own) throw new ArgumentException($"A used column cannot be named {own.Name}.");
         if (names.Skip(1).GroupBy(name => name, StringComparer.OrdinalIgnoreCase).FirstOrDefault(group => group.Count() > 1) is { } twice) throw new ArgumentException($"{twice.Key} is used or added twice.");
 
         var text = new StringBuilder();
@@ -27,10 +29,10 @@ public sealed record DeriveStep(string Name, IReadOnlyList<UsedColumn> Uses, IRe
         text.AppendLine($"    public IReadOnlyList<UsedColumn> Uses {{ get; }} = [{string.Join(", ", Uses.Select(column => $"new(\"{column.Name}\", {Code(column.Type)}, {(column.Nullable ? "true" : "false")})"))}];");
         text.AppendLine($"    public IReadOnlyList<ColumnInfo> Adds {{ get; }} = [{string.Join(", ", Adds.Select(column => $"new(\"{column.Name}\", {Code(column.Type)})"))}];").AppendLine();
 
-        text.AppendLine("    public readonly struct Row").AppendLine("    {");
+        text.AppendLine("    public readonly struct Row_").AppendLine("    {");
         text.AppendLine("        private readonly StepBatch rows_;").AppendLine("        private readonly int row_;");
         for (int place = 0; place < Uses.Count; place++) text.AppendLine($"        private readonly Column<{Net(Uses[place].Type)}> used{place}_;");
-        text.AppendLine($"        internal Row(StepBatch rows, int row{string.Concat(Uses.Select((column, place) => $", Column<{Net(column.Type)}> used{place}"))})").AppendLine("        {");
+        text.AppendLine($"        internal Row_(StepBatch rows, int row{string.Concat(Uses.Select((column, place) => $", Column<{Net(column.Type)}> used{place}"))})").AppendLine("        {");
         text.AppendLine("            rows_ = rows; row_ = row;");
         for (int place = 0; place < Uses.Count; place++) text.AppendLine($"            used{place}_ = used{place};");
         text.AppendLine("        }");
@@ -47,7 +49,7 @@ public sealed record DeriveStep(string Name, IReadOnlyList<UsedColumn> Uses, IRe
         for (int place = 0; place < Uses.Count; place++) text.AppendLine($"        var used{place}_ = rows_.Used<{Net(Uses[place].Type)}>({place});");
         for (int place = 0; place < Adds.Count; place++) text.AppendLine($"        var added{place}_ = rows_.Added<{Net(Adds[place].Type)}>({place});");
         text.AppendLine("        int row_ = 0;").AppendLine("        try").AppendLine("        {").AppendLine("            for (; row_ < rows_.Count; row_++)").AppendLine("            {");
-        text.AppendLine($"                var row = new Row(rows_, row_{string.Concat(Uses.Select((_, place) => $", used{place}_"))});");
+        text.AppendLine($"                var row = new Row_(rows_, row_{string.Concat(Uses.Select((_, place) => $", used{place}_"))});");
         if (Before.Length > 0) text.AppendLine($"#line 1 \"{Name}\"").AppendLine(Before).AppendLine("#line default");
         for (int place = 0; place < Adds.Count; place++)
         {

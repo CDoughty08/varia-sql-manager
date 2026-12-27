@@ -5,9 +5,10 @@ namespace Varia.Proof.Rows;
 
 /// <summary>
 /// A call of <c>row.Extra.Get&lt;T&gt;("Name")</c> with fixed text, found in the compiled code of a step. It is read from there
-/// and not from the source, so constants, helper methods and lambdas inside the step are found too, and no second compiler
-/// runs. In compiled code fixed text is loaded right before the call. A name that is worked out is not found here, nor is a
-/// call in a class outside the step: their faults come at the row that asks.
+/// and not from the source, so constants, ordinary helper methods and lambdas inside the step are found too, and no second
+/// compiler runs. In compiled code fixed text is loaded right before the call. These are not found here, and their faults come
+/// at the row that asks: a name that is worked out, also a choice between two fixed ones; a call in a class outside the step; a
+/// generic helper, whose code does not say what T is; and Get handed over as a method, as in Select(row.Extra.Get&lt;string&gt;).
 /// </summary>
 internal sealed record FixedAsk(string Name, Type Type)
 {

@@ -66,6 +66,8 @@ async Task CasesAsync()
             Batch output = new BoundStep(lineTotal, input.Schema).Run(input);
             SameBits(expected, Bits.Of(output), "LineTotal");
             SameBits(expected, Bits.Of(input));
+            // Passing on is free only because the column is handed over and not copied.
+            for (int place = 0; place < input.Columns.Count; place++) Expect(ReferenceEquals(input.Columns[place], output.Columns[place]), $"{input.Schema.Columns[place].Name} was copied");
             Same(string.Join(",", input.Schema.Columns.Select(column => column.Name).Append("LineTotal")), string.Join(",", output.Schema.Columns.Select(column => column.Name)));
             return $"{expected.Count} columns, {input.Count} rows";
         });
@@ -142,6 +144,16 @@ async Task CasesAsync()
         return Same("UnitPrice is nvarchar(max) in the source, and the step was compiled for decimal(18,4).", Fault<SchemaException>(() => new BoundStep(lineTotal, other)));
     });
 
+    Case("a used number may grow to 28 digits, and above that the step stops before the first row", () =>
+    {
+        // The design lets a type grow within its kind. Here it cannot, because C# has another type from 29 digits on.
+        Schema With(int digits) => new(new ColumnInfo("Quantity", ColumnType.BigInt), new ColumnInfo("UnitPrice", ColumnType.Decimal(digits, 4)));
+        Batch input = Tables.Make(("Quantity", Tables.Of<long>(ColumnType.BigInt, 2)), ("UnitPrice", Tables.Of<decimal>(ColumnType.Decimal(28, 4), 1.5m)));
+        Same("3.0", Totals(new BoundStep(lineTotal, With(28)).Run(input)));
+        Same("UnitPrice is decimal(38,4) in the source, and the step was compiled for decimal(18,4).", Fault<SchemaException>(() => new BoundStep(lineTotal, With(38))));
+        return Same("UnitPrice is decimal(29,4) in the source, and the step was compiled for decimal(18,4).", Fault<SchemaException>(() => new BoundStep(lineTotal, With(29))));
+    });
+
     Case("a batch with other columns than at the start is refused", () => Same("The batch has other columns than the source had at the start.", Fault<SchemaException>(() => new BoundStep(lineTotal, Tables.Orders().Schema).Run(Tables.Parcels()))));
 
     await CaseAsync("code that names a column which the step does not use does not compile", async () =>
@@ -161,7 +173,7 @@ async Task CasesAsync()
         string Members(Type type) => string.Join(", ", type.GetMembers(open).Where(member => member is not MethodInfo { IsSpecialName: true }).Select(member => member.Name).Order(StringComparer.Ordinal));
         Same("Added, Count, Extra, ExtraCount, Used", Members(typeof(StepBatch)));
         Same("Get, Of", Members(typeof(ExtraColumns)));
-        return Same("Extra, Quantity, UnitPrice", Members(lineTotal.GetType().GetNestedType("Row")!));
+        return Same("Extra, Quantity, UnitPrice", Members(lineTotal.GetType().GetNestedType("Row_")!));
     });
 
     Extension asking = Load(await CompileAsync("Asking", Steps.Asking));
@@ -187,6 +199,7 @@ async Task CasesAsync()
         expected["RowNo"][2 + 4] = Bits.Of(-5L);
         expected["Letter"][2 + 6] = Bits.Of("line\r\nline");
         SameBits(expected, found, "Answer");
+        Same("OrderNo,Letter,RowNo", string.Join(",", input.Schema.Columns.Where((_, place) => !ReferenceEquals(input.Columns[place], output.Columns[place])).Select(column => column.Name)));
         return Same("a-1", (string?)output.Columns[^1].ValueAt(1));
     });
 
@@ -221,6 +234,28 @@ async Task CasesAsync()
             Same("4000000", Answers(from, "RightAtRow")[0]);
         }
         return "row 2";
+    });
+
+    Case("a wrong type in a generic helper, or in Get handed over as a method, is an error only at the row that asks", () =>
+    {
+        // Fixed text that the look at the compiled code misses. ANSWER.md names both.
+        foreach (Extension from in new[] { asking, debug })
+            foreach (string step in new[] { "WrongInGeneric", "WrongHandedOver" })
+            {
+                _ = new BoundStep(Step(from, step), Tables.Orders().Schema);
+                Same("Row 0: Weight is decimal(38,10), which is WideNumber in C#, and the code asks for String.", Fault<BadRowException>(() => Answers(from, step)));
+            }
+        return "row 0";
+    });
+
+    Case("a Derive takes a used column named Row, and refuses names that it cannot take", () =>
+    {
+        Batch input = Tables.Make(("Row", Tables.Of<long>(ColumnType.BigInt, 5)));
+        Same("5", (string?)new BoundStep(Step(asking, "NamedRow"), input.Schema).Run(input).Columns[^1].ValueAt(0));
+        string Refused(string used, string added = "Answer") => Fault<ArgumentException>(() => new DeriveStep("Any", [new(used, ColumnType.BigInt, Nullable: false)], [new(added, ColumnType.BigInt, "1")]).Source());
+        foreach (string own in new[] { "Extra", "Row_", "rows_", "row_", "used0_" }) Same($"A used column cannot be named {own}.", Refused(own));
+        foreach (string odd in new[] { "Order No", "Straße" }) Same($"{odd} cannot be a name in C#.", Refused(odd));
+        return Same("Quantity is used or added twice.", Refused("Quantity", "Quantity"));
     });
 
     Case("an empty value for code that cannot take one is an error at its row", () =>
@@ -306,13 +341,15 @@ async Task MeasureAsync()
     const int rows = 10_000, batches = 200, rounds = 15;
     Console.WriteLine($"{RuntimeInformation.OSDescription}, {RuntimeInformation.ProcessArchitecture}, {Environment.ProcessorCount} processors, .NET {Environment.Version}");
     Console.WriteLine($"{rows} rows in a batch, {batches} batches in a round, {rounds} rounds. Middle and worst, in ns per row.");
-    Extension timed = Extension.Load(await CompileAsync("Timed", [Steps.LineTotal, Steps.WithOneAsk]), shared: [typeof(IRowStep).Assembly], canUnload: false);
+    Extension timed = Extension.Load(await CompileAsync("Timed", [Steps.LineTotal, Steps.WithOneAsk, Steps.ReadsText, Steps.TrimsText]), shared: [typeof(IRowStep).Assembly], canUnload: false);
     var runs = new List<(string Name, BoundStep Step, Batch Input, List<double> Times)>();
     foreach (int extra in new[] { 0, 10, 40 })
     {
         Batch input = Wide(rows, extra);
         runs.Add(($"{extra} extra columns, none asked for", new BoundStep(Step(timed, Steps.LineTotal.Name), input.Schema), input, []));
         if (extra > 0) runs.Add(($"{extra} extra columns, one read by name", new BoundStep(Step(timed, Steps.WithOneAsk.Name), input.Schema), input, []));
+        runs.Add(($"{extra} extra columns, those with text read by type", new BoundStep(Step(timed, Steps.ReadsText.Name), input.Schema), input, []));
+        runs.Add(($"{extra} extra columns, those with text trimmed", new BoundStep(Step(timed, Steps.TrimsText.Name), input.Schema), input, []));
     }
     // In turn, so that a busy moment does not hit only one of them. The first rounds let .NET finish its own compile.
     for (int round = -5; round < rounds; round++)

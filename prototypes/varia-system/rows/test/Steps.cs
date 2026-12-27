@@ -25,12 +25,15 @@ internal static class Steps
         Text("Missing", """row.Extra.Get<string>("Discount")"""),
         Text("NamedAnyway", """row.Extra.Get<long>("Quantity").ToString()"""),
 
-        // Not fixed text, so the fault comes at the row that asks.
+        // Not fixed text, or fixed text in a form that is missed, so the fault comes at the row that asks.
         Text("WrongAtRow", """row.Extra.Get<string>(row.Quantity == -2 ? "Weight" : "OrderNo")"""),
         Text("RightAtRow", """row.Extra.Get<string>(row.Quantity < -100 ? "OrderNo" : "Letter")?.Length.ToString()"""),
+        Text("WrongInGeneric", "Ask<string>()", "T? Ask<T>() => row.Extra.Get<T>(\"Weight\");"),
+        Text("WrongHandedOver", """new[] { "Weight" }.Select(row.Extra.Get<string>).First()"""),
         Text("EmptyAtRow", """row.Extra.Get<bool>("Paid").ToString()"""),
 
         new("NoneEmpty", [UnitPrice with { Nullable = false }], [new("Half", ColumnType.Decimal(28, 5), "row.UnitPrice / 2")]),
+        new("NamedRow", [new("Row", ColumnType.BigInt, Nullable: false)], [new("Answer", ColumnType.Text(), "row.Row.ToString()")]),
         new("TooLarge", [Quantity], [new("Power", ColumnType.BigInt, "row.Quantity * 10_000_000_000")]),
         new("Compare", [new("Weight", ColumnType.Decimal(38, 10), Nullable: true)], [new("Heavy", ColumnType.Bit, "row.Weight > 1.1m"), new("Same", ColumnType.Decimal(38, 10), "row.Weight")])
     ];
@@ -42,4 +45,8 @@ internal static class Steps
 
     /// <summary>For the timing: the step of the proof, and the same one that also reads one extra column by its name.</summary>
     public static readonly DeriveStep WithOneAsk = LineTotal with { Name = "OneAskStep", Adds = [new("LineTotal", ColumnType.Decimal(28, 4), "row.Quantity * row.UnitPrice + row.Extra.Get<long>(\"Extra1\")")] };
+
+    /// <summary>For the timing: they go through all extra columns that hold text, in every row, as the example of the design does.</summary>
+    public static readonly DeriveStep ReadsText = LineTotal with { Name = "ReadsTextStep", Before = "long letters = 0;\nforeach (var column in row.Extra.Of<string>())\n    letters += column.Value?.Length ?? 0;", Adds = [new("LineTotal", ColumnType.Decimal(28, 4), "row.Quantity * row.UnitPrice + letters")] };
+    public static readonly DeriveStep TrimsText = LineTotal with { Name = "TrimsTextStep", Before = "foreach (var column in row.Extra.Of<string>())\n    column.Value = column.Value?.Trim();" };
 }
