@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Varia.Proofs.GraphMerge.Tests</RootNamespace>
+    <!-- The random graphs run on all processors at once. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../library/GraphMerge.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,309 @@
+namespace Varia.Proofs.GraphMerge.Tests;
+
+/// <summary>
+/// What a small graph means, read line by line from the text. It shares no code with the merge or with the reader of S0-05: names, wires
+/// and notes are worked out here a second time, by the rules of the design. A setting is known by its tag, such as v7, which no edit
+/// changes, so the oracle never has to guess which line of one file is which line of another one.
+/// </summary>
+sealed class Page
+{
+    public sealed class Block
+    {
+        public required string[] Words { get; init; }
+        public required string Line { get; init; }
+        public required int Number { get; init; }
+        public required Block? Parent { get; init; }
+        public required string Note { get; init; }
+        public string Behind { get; init; } = "";
+        public string Closing { get; set; } = "";
+        public List<Block> Inside { get; } = [];
+        public string Word => Words[0];
+        public string? Property(string key) => Words.FirstOrDefault(word => word.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..].Trim('"');
+        public string? Id => Property("id");
+        public bool IsLane => Word is "catch" or "finally";
+        public bool IsItem => Id != null;
+        public bool Holds => IsLane || IsItem && Word is not ("step" or "stage");
+        public string? Name => Word is "if" or "catch" or "finally" ? null : Words[1];
+        /// <summary>The id, and for a lane that of its container with the word of the lane.</summary>
+        public string Label => Id ?? Parent!.Label + "/" + Word;
+        public Block Owner => IsItem || IsLane ? this : Parent!.Owner;
+        public IEnumerable<Block> All => Inside.SelectMany(inner => inner.All).Prepend(this);
+        public bool Contains(Block other) { for (var at = other; at != null; at = at.Parent) if (at == this) return true; return false; }
+    }
+
+    /// <summary>One name. Kind is code, map or from. Said is the path as it is written, with the names of C# in its own spelling.</summary>
+    public sealed record Use(string Tag, Block Block, string Path, string Kind, string Means);
+
+    public string Text { get; }
+    public Block Root { get; }
+    public Dictionary<string, Block> Items { get; }
+    /// <summary>By tag, all names of that line together with what they mean.</summary>
+    public Dictionary<string, List<Use>> Values { get; } = [];
+    public Dictionary<string, Block> Tagged { get; } = [];
+    public List<(Block Block, string From, string To, string How)> Wires { get; } = [];
+    public List<string> Loose { get; } = [];
+
+    public Page(string text)
+    {
+        Text = text;
+        Block? root = null, now = null;
+        List<string> above = [];
+        var lines = text.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i].Trim();
+            if (line.StartsWith("//", StringComparison.Ordinal)) { above.Add(line); continue; }
+            if (line.Length == 0 || line[0] == '}')
+            {
+                Loose.AddRange(above.Select(comment => $"{now?.Label} {comment}"));
+                above = [];
+                if (line.Length > 0) { now!.Closing = line[1..].Trim(); now = now.Parent; }
+                continue;
+            }
+            var behind = line.IndexOf(" //", StringComparison.Ordinal) is var at && at >= 0 ? line[(at + 1)..] : "";
+            var said = at >= 0 ? line[..at].Trim() : line;
+            // A space between quotes is a part of the word.
+            var words = said.TrimEnd('{', ' ').Split('"').SelectMany((part, n) => n % 2 == 1 ? [part.Replace(' ', '\t')] : new[] { part }).Aggregate((left, right) => left + "\"" + right).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(word => word.Replace('\t', ' ')).ToArray();
+            var block = new Block { Words = words, Line = said.TrimEnd('{', ' '), Number = i, Parent = now, Note = string.Join('\n', above), Behind = behind };
+            above = [];
+            now?.Inside.Add(block);
+            root ??= block;
+            if (said.EndsWith('{')) now = block;
+        }
+        Root = root!;
+        Items = Root.All.Where(block => block.IsItem).ToDictionary(block => block.Id!);
+        foreach (var block in Root.All) Read(block);
+    }
+
+    void Read(Block block)
+    {
+        if (block.Word == "after" && !block.IsItem) { Wires.Add((block, Means(block, block.Words[1], "wire"), block.Owner.Label, string.Join(' ', block.Words[2..]))); return; }
+        if (block.Word == "in" && !block.IsItem) { Wires.Add((block, Means(block, block.Property("from")!, "wire"), block.Owner.Label, "rows")); return; }
+        var tag = block.IsItem || block.IsLane ? block.Label : block.Words.FirstOrDefault(word => word.Length > 1 && word[0] == 'v' && word[1..].All(char.IsAsciiDigit)) ?? block.Property("tag") ?? $"{block.Owner.Label} {block.Word} {(block.Words.Length > 1 ? block.Words[1] : "")}";
+        if (block != Root) Tagged[tag] = block;
+        var uses = new List<Use>();
+        if (block.Word == "undoes") foreach (var path in block.Words[1..^1]) Add(path, "naming");
+        else if (block.Word == "if") Code(block.Words[1].Trim('"'));
+        else if (block.Word == "for-each") Code(block.Property("in")!);
+        else if (block.Word == "map") Add(block.Property("from")!, "map");
+        else if (block.Property("from") is { } from) Add(from, "from");
+        else if (block.Property("value") is { } code) Code(code);
+        if (uses.Count > 0) Values[tag] = uses;
+
+        void Code(string code) { foreach (var path in code.Split(" + ")) Add(path, "code"); }
+        void Add(string path, string kind) => uses.Add(new(tag, block, path, kind, Means(block, path, kind)));
+    }
+
+    static string InCode(string name) => string.Concat(name.Split('-').Select((part, i) => i == 0 || part.Length == 0 ? part : char.ToUpperInvariant(part[0]) + part[1..]));
+
+    /// <summary>What a path means from a line: an id, a variable of a container, or the item of a loop, and the rest of the path. Empty if it is nothing.</summary>
+    public string Means(Block block, string path, string kind)
+    {
+        var parts = path.Split('.');
+        var isCode = kind == "code";
+        bool Is(string? name, string part) => name != null && (isCode ? InCode(name) == part : name == part);
+        // A wire and the line of a step itself stand beside the step. Its other lines also see what is inside.
+        var start = kind == "wire" || block.IsItem ? block.Owner.Parent! : block.Owner.Holds ? block.Owner : block.Owner.Parent!;
+        for (var scope = start; scope != null; scope = scope.Parent)
+        {
+            if (scope.Inside.Find(one => one.Word == "var" && Is(one.Words[1], parts[0])) is { } variable) return $"{scope.Label} var {variable.Words[1]} {string.Join('.', parts[1..])}";
+            if (scope.Inside.Find(one => one.IsItem && Is(one.Name, parts[0])) is not { } item) continue;
+            for (var at = 1; ; at++)
+            {
+                if (kind is "code" or "from" or "map" && item.Word == "for-each" && item.Contains(start)) return $"{item.Id} item {string.Join('.', parts[at..])}";
+                if (at == parts.Length || !item.Holds || item.Inside.Find(one => one.IsItem && Is(one.Name, parts[at])) is not { } next)
+                    // A step without a field behind it is no value, so in a map it is a column.
+                    return kind == "map" && at == parts.Length ? "" : $"{item.Id} step {string.Join('.', parts[at..])}";
+                item = next;
+            }
+        }
+        return "";
+    }
+
+    /// <summary>Whether what stands in this block runs only after the step that it names: 2 after its success, 1 after its end, 0 if not.</summary>
+    public int Waits(Block block, string id) => Waits(block, id, true) ? 2 : Waits(block, id, false) ? 1 : 0;
+
+    bool Waits(Block block, string id, bool onlySuccess)
+    {
+        Block target = Items[id], owner = block.Owner;
+        if (target.Contains(owner) || owner.Contains(target)) return true;
+        var around = owner.Parent!;
+        while (!around.Contains(target)) around = around.Parent!;
+        Block Below(Block at) { while (at.Parent != around) at = at.Parent!; return at; }
+        Block from = Below(target), to = Below(owner);
+        if (to.IsLane) return true;
+        var reached = new HashSet<string> { from.Label };
+        for (var count = 0; count < reached.Count;)
+        {
+            count = reached.Count;
+            foreach (var wire in Wires.Where(wire => wire.Block.Owner.Parent == around && (!onlySuccess || wire.How is "rows" or "on=success") && wire.From.Length > 0 && reached.Contains(wire.From.Split(' ')[0])).ToList()) reached.Add(wire.To);
+        }
+        return reached.Contains(to.Label);
+    }
+
+    /// <summary>Two names in one container that are the same in C#.</summary>
+    public HashSet<string> Twins => Root.All.Where(block => block.Holds).SelectMany(scope => scope.Inside.Where(one => one.IsItem && one.Name != null || one.Word == "var").Select(one => one.Words[1]).Distinct().GroupBy(InCode).Where(group => group.Count() > 1).Select(group => scope.Label + " " + string.Join(' ', group.Order(StringComparer.Ordinal)))).ToHashSet();
+
+    /// <summary>Neighbours with exactly the same name, and how many.</summary>
+    public Dictionary<string, int> SameNames => Root.All.Where(block => block.Holds).SelectMany(scope => scope.Inside.Where(one => one.IsItem && one.Name != null || one.Word == "var").GroupBy(one => one.Words[1]).Where(group => group.Count() > 1).Select(group => (Name: $"{scope.Label} {group.Key}", Count: group.Count()))).ToDictionary(same => same.Name, same => same.Count);
+
+    /// <summary>Order wires that do not join two neighbours, by what they join. One that names nothing is not among them.</summary>
+    public HashSet<string> Strangers => Wires.Where(wire => wire.How != "rows" && wire.From.Length > 0 && (wire.From.Split(' ') is not [var id, "step", ..] || Items[id].Parent != wire.Block.Owner.Parent)).Select(wire => $"{wire.From} {wire.To}").ToHashSet();
+
+    public bool HasCircle => Items.Values.Where(item => item.Parent != null).Any(item =>
+    {
+        var reached = new HashSet<string>();
+        for (var count = -1; count < reached.Count;)
+        {
+            count = reached.Count;
+            foreach (var wire in Wires.Where(wire => wire.Block.Owner.Parent == item.Parent && wire.From.Split(' ')[0] is var from && (from == item.Id || reached.Contains(from)) && Items.TryGetValue(from, out var source) && source.Parent == item.Parent).ToList()) reached.Add(wire.To);
+        }
+        return reached.Contains(item.Id!);
+    });
+}
+
+/// <summary>Compares a merged file with what the three files say, thing by thing. It gives every fault that it finds, and every point where only a person can decide.</summary>
+static class Oracle
+{
+    public static List<string> Faults(Page origin, Page yours, Page theirs, Page merged)
+    {
+        var faults = new List<string>();
+
+        // Steps and settings: none lost, none that nobody wrote, none twice.
+        foreach (var tag in new[] { origin, yours, theirs, merged }.SelectMany(page => page.Tagged.Keys).Distinct())
+        {
+            Page.Block? was = origin.Tagged.GetValueOrDefault(tag), mine = yours.Tagged.GetValueOrDefault(tag), other = theirs.Tagged.GetValueOrDefault(tag), now = merged.Tagged.GetValueOrDefault(tag);
+            var stays = was == null ? mine != null || other != null : mine != null && other != null;
+            if (stays != (now != null)) { faults.Add($"{tag} {(now == null ? "is gone" : "is there")}"); continue; }
+            // Deleted by one side, changed by the other: only a person can say what is right.
+            if (!stays && was != null && (mine ?? other) is { } left && (Said(origin, was) != Said(mine == null ? theirs : yours, left) && was.Line != left.Line || was.Note != left.Note || was.Behind != left.Behind || was.Parent!.Label != left.Parent!.Label && was.IsItem)) faults.Add($"{tag} was deleted and changed");
+            if (now == null) continue;
+            if (now.IsItem || now.IsLane)
+            {
+                if (!Follows(was?.Parent?.Label, mine?.Parent?.Label, other?.Parent?.Label, now.Parent?.Label) && !StandsBetween(now)) faults.Add($"{tag} stands in {now.Parent?.Label}");
+                if (!Follows(was?.Name, mine?.Name, other?.Name, now.Name)) faults.Add($"{tag} is called {now.Name}");
+                if (!Follows(was?.Property("tool"), mine?.Property("tool"), other?.Property("tool"), now.Property("tool"))) faults.Add($"{tag} runs {now.Property("tool")}");
+                var label = now.Word is "step" or "stage" or "catch" or "finally" ? "" : "// " + (now.Name ?? now.Word);
+                if (now.Closing != label && now.Closing != mine?.Closing && now.Closing != other?.Closing) faults.Add($"{tag} ends with {now.Closing}");
+            }
+            else if (now.Owner.Label != (mine ?? other)!.Owner.Label) faults.Add($"{tag} went to {now.Owner.Label}");
+            if (!Follows(was?.Note, mine?.Note, other?.Note, now.Note)) faults.Add($"the note of {tag} is {now.Note}");
+            if (!Follows(was?.Behind, mine?.Behind, other?.Behind, now.Behind)) faults.Add($"the comment of {tag} is {now.Behind}");
+        }
+
+        // Every name in a value and in C#.
+        foreach (var (tag, uses) in merged.Values)
+        {
+            List<Page.Use>? was = origin.Values.GetValueOrDefault(tag), mine = yours.Values.GetValueOrDefault(tag), other = theirs.Values.GetValueOrDefault(tag);
+            string? a = Meant(was), b = Meant(mine), c = Meant(other), now = Meant(uses);
+            // A line that only one person changed means what it does there. One that nobody changed follows whoever changed the names.
+            bool iDid = Text(was) != Text(mine) && a != b, theyDid = Text(was) != Text(other) && a != c;
+            var expected = b == null || c == null ? b ?? c : iDid == theyDid ? b == a ? c : c == a || b == c ? b : null : iDid ? b : c;
+            if (expected != now) faults.Add($"{tag} means {now} and not {expected ?? "what a person must decide"}");
+        }
+
+        // Wires by what they join. The condition belongs to them, and a wire with another condition is the same wire changed. A line
+        // that is as it was is the same wire too, also if its name leads nowhere now.
+        foreach (var owner in merged.Tagged.Keys.Where(tag => !tag.StartsWith('v')))
+        {
+            List<Page.Use>? Rows(Page page) => page.Wires.Where(wire => wire.To == owner && wire.How == "rows").Select(wire => new Page.Use(owner, wire.Block, wire.Block.Property("from")!, "from", wire.From)).ToList() is { Count: > 0 } all ? all : null;
+            Wire("rows", Rows(origin), Rows(yours), Rows(theirs), Rows(merged));
+
+            var first = Orders(origin, null);
+            Dictionary<string, List<Page.Use>> mine = Orders(yours, first), other = Orders(theirs, first), now = Orders(merged, first);
+            foreach (var key in first.Keys.Union(mine.Keys).Union(other.Keys).Union(now.Keys)) Wire(key, first.GetValueOrDefault(key), mine.GetValueOrDefault(key), other.GetValueOrDefault(key), now.GetValueOrDefault(key));
+
+            Dictionary<string, List<Page.Use>> Orders(Page page, Dictionary<string, List<Page.Use>>? before)
+            {
+                var all = new Dictionary<string, List<Page.Use>>();
+                foreach (var wire in page.Wires.Where(wire => wire.To == owner && wire.How != "rows"))
+                {
+                    var key = wire.From.Length > 0 ? wire.From : "? " + wire.Block.Words[1];
+                    // The line of before, whose name leads elsewhere now, is still that wire.
+                    if (before != null && !before.ContainsKey(key) && before.FirstOrDefault(pair => pair.Value.Exists(one => one.Block.Line == wire.Block.Line)) is { Key: not null } same) key = same.Key;
+                    if (!all.TryGetValue(key, out var list)) all[key] = list = [];
+                    // What a wire says is its condition, so that stands in the place of the path.
+                    list.Add(new(owner, wire.Block, wire.Block.Line, "code", wire.From));
+                }
+                return all;
+            }
+
+            void Wire(string key, List<Page.Use>? was, List<Page.Use>? mine, List<Page.Use>? other, List<Page.Use>? now)
+            {
+                // Two wires between the same steps on two conditions are two things. Each comes and goes by itself.
+                if (new[] { was, mine, other, now }.Any(list => list?.Count > 1))
+                {
+                    foreach (var one in new[] { was, mine, other, now }.SelectMany(list => list ?? []).Select(wire => Joins([wire])!).Distinct())
+                    {
+                        bool In(List<Page.Use>? list) => list?.Exists(wire => Joins([wire]) == one) == true;
+                        if (In(now) != (In(mine) == In(was) ? In(other) : In(mine))) faults.Add($"the wire {one} of {owner} is {(In(now) ? "there" : "gone")}");
+                    }
+                    return;
+                }
+                string? a = Joins(was), b = Joins(mine), c = Joins(other), found = Joins(now);
+                bool iDid = Text(was) != Text(mine) && a != b, theyDid = Text(was) != Text(other) && a != c;
+                var expected = iDid == theyDid ? b == a ? c : c == a || b == c ? b : "what a person must decide" : iDid ? b : c;
+                if (expected != found) faults.Add($"the wire {key} of {owner} is {found} and not {expected}");
+            }
+            // What it joins and on which condition, without the name.
+            static string? Joins(List<Page.Use>? wires) => wires == null ? null : string.Join(" & ", wires.Select(wire => $"{(wire.Kind == "code" ? string.Join(' ', wire.Block.Words[2..]) : "")} {(wire.Means.Length > 0 ? wire.Means : "? " + wire.Block.Words[1])}").Order(StringComparer.Ordinal));
+        }
+
+        // Comments that belong to nothing.
+        foreach (var comment in new[] { origin, yours, theirs, merged }.SelectMany(page => page.Loose).Distinct())
+        {
+            int Count(Page page) => page.Loose.Count(one => one == comment);
+            if (Count(merged) != Math.Max(0, Count(yours) + Count(theirs) - Count(origin)) && Count(merged) != Math.Max(Count(yours), Count(theirs))) faults.Add($"the comment {comment} is there {Count(merged)} times");
+        }
+
+        // What neither side had.
+        foreach (var twin in merged.Twins.Except(yours.Twins).Except(theirs.Twins)) faults.Add($"one name in C#: {twin}");
+        foreach (var (name, count) in merged.SameNames) if (count > Math.Max(yours.SameNames.GetValueOrDefault(name), theirs.SameNames.GetValueOrDefault(name))) faults.Add($"one name: {name} {count} times");
+        foreach (var wire in merged.Strangers.Except(yours.Strangers).Except(theirs.Strangers)) faults.Add($"no neighbours: {wire}");
+        if (merged.HasCircle && !yours.HasCircle && !theirs.HasCircle) faults.Add("a circle");
+        foreach (var use in merged.Values.Values.SelectMany(uses => uses).Where(use => use.Means.Split(' ') is [_, "step", ..]))
+        {
+            var id = use.Means.Split(' ')[0];
+            int? Waits(Page page) => page.Values.GetValueOrDefault(use.Tag)?.Find(one => one.Means == use.Means) is { } one ? page.Waits(one.Block, id) : null;
+            if (Waits(merged) is { } now && !(Waits(yours) <= now) && !(Waits(theirs) <= now) && id != merged.Root.Id) faults.Add($"{use.Tag} no longer waits for {id}");
+        }
+
+        // Two settings with one word keep the order that they have, or get the one that a side gave them. The same goes for steps that
+        // no side moved.
+        foreach (var block in merged.Root.All)
+        {
+            var inside = block.Inside.Select(TagOf).OfType<string>().Where(tag => merged.Tagged[tag] is { IsLane: false, Word: not "in" }).ToList();
+            for (var i = 0; i < inside.Count; i++)
+                for (var j = i + 1; j < inside.Count; j++)
+                {
+                    bool? Before(Page page) => page.Tagged.TryGetValue(inside[i], out var one) && page.Tagged.TryGetValue(inside[j], out var next) && one.Parent!.Label == block.Label && next.Parent!.Label == block.Label && one.Word == merged.Tagged[inside[i]].Word && next.Word == merged.Tagged[inside[j]].Word ? one.Number < next.Number : null;
+                    bool? was = Before(origin), mine = Before(yours), other = Before(theirs);
+                    var isOneWord = merged.Tagged[inside[i]].Word == merged.Tagged[inside[j]].Word && !merged.Tagged[inside[i]].IsItem;
+                    if (isOneWord ? (mine == null || other == null ? mine ?? other ?? true : mine == other || other == was ? mine : other) == false : was == false && mine == false && other == false) faults.Add($"{inside[i]} and {inside[j]} changed places");
+                }
+        }
+        return faults;
+
+        string? TagOf(Page.Block block) => merged.Tagged.FirstOrDefault(pair => pair.Value == block).Key;
+
+        // A new step between two that the other side wrapped can only stand in that wrapping.
+        bool StandsBetween(Page.Block step)
+        {
+            if (!step.IsItem || origin.Items.ContainsKey(step.Id!) || step.Parent is not { Word: "sequence" } box || origin.Items.ContainsKey(box.Id!) || new[] { yours, theirs }.Count(page => page.Items.ContainsKey(box.Id!)) != 1) return false;
+            var maker = yours.Items.ContainsKey(box.Id!) ? theirs : yours;
+            if (!maker.Items.TryGetValue(step.Id!, out var there) || there.Parent!.Label != box.Parent!.Label) return false;
+            bool Leads(bool forward)
+            {
+                var reached = new HashSet<string> { step.Id! };
+                for (var count = 0; count < reached.Count;) { count = reached.Count; foreach (var wire in merged.Wires) { var (from, to) = (wire.From.Split(' ')[0], wire.To); if (reached.Contains(forward ? from : to)) reached.Add(forward ? to : from); } }
+                return reached.Any(id => origin.Items.ContainsKey(id) && merged.Items.TryGetValue(id, out var one) && one.Parent == box);
+            }
+            return box.Inside.All(one => one.IsItem || one.Word is "after") && Leads(true) && Leads(false);
+        }
+    }
+
+    static string? Meant(List<Page.Use>? uses) => uses == null ? null : string.Join(" & ", uses.Select(use => use.Means.Length > 0 ? use.Kind is "code" or "map" ? use.Path + " = " + use.Means : use.Means : "? " + use.Path));
+    static string? Text(List<Page.Use>? uses) => uses == null ? null : string.Join(" & ", uses.Select(use => $"{use.Kind} {use.Path}"));
+    static string Said(Page page, Page.Block block) => page.Values.TryGetValue(page.Tagged.First(pair => pair.Value == block).Key, out var uses) && !block.IsItem ? Meant(uses)! : block.Line;
+    static bool Follows(string? was, string? mine, string? other, string? now) => mine == null || other == null ? now == (mine ?? other) : now == (mine == was ? other : other == was || other == mine ? mine : "\0");
+}

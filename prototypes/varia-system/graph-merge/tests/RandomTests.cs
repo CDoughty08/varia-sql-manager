@@ -1,0 +1,268 @@
+using Varia.Proofs.GraphFiles;
+
+namespace Varia.Proofs.GraphMerge.Tests;
+
+/// <summary>
+/// Small random graphs that two people change at random, with the editor of S0-05 and by hand in the text. A merged file must say
+/// what the oracle expects, and swapping the two people must give the same bytes or the same questions.
+/// </summary>
+static class RandomTests
+{
+    public static void Run(Cases cases, int count, int first)
+    {
+        cases.Run("random edits on both sides", () =>
+        {
+            int files = 0, asked = 0, more = 0;
+            string? failed = null;
+            var lowest = int.MaxValue;
+            Parallel.For(first, first + count, seed =>
+            {
+                try { One(seed); }
+                // The same seed is reported every time, whichever thread was first.
+                catch (Exception error) { lock (cases) if (seed < lowest) (lowest, failed) = (seed, error.Message); }
+            });
+            Check.That(failed == null, failed!);
+            Console.WriteLine($"Random edits: {files} files, {asked} with questions, {more} of these only because of what the two versions mean together");
+            Check.That(files > count / 4 && asked > count / 20 && more > count / 50, "Too few files or questions to say anything");
+
+            void One(int seed)
+            {
+                var (origin, yours, theirs, what) = Make(seed);
+                string Say(string text) => $"Graph {seed}, {what}: {text}\n--- base\n{origin}\n--- yours\n{yours}\n--- theirs\n{theirs}";
+                MergeResult result;
+                try { result = Merger.Merge(origin, yours, theirs); } catch (Exception error) { throw new CheckFailed(Say(error.ToString())); }
+                var swapped = Merger.Merge(origin, theirs, yours);
+                Check.That(result.Text == swapped.Text, Say($"The other way round it is another file\n--- merged\n{result.Text}\n--- swapped\n{swapped.Text}"));
+                Check.That(result.Questions.Select(question => question.Swapped).SequenceEqual(swapped.Questions), Say($"The other way round it asks something else\n{string.Join("\n", result.Questions)}\n---\n{string.Join("\n", swapped.Questions)}"));
+                foreach (var (mine, other, only) in new[] { (yours, origin, yours), (origin, theirs, theirs), (yours, yours, yours) })
+                {
+                    var alone = Merger.Merge(origin, mine, other);
+                    Check.That(alone.Text == only, Say($"Only one side changed something, and that did not come out\n{string.Join("\n", alone.Questions)}\n{alone.Text}"));
+                }
+                Page a = new(origin), b = new(yours), c = new(theirs);
+                if (result.Text == null)
+                {
+                    Interlocked.Increment(ref asked);
+                    if (result.Questions.All(question => question.Merged != null)) Interlocked.Increment(ref more);
+                    foreach (var question in result.Questions.Where(question => question.Key.EndsWith(" note", StringComparison.Ordinal))) Check.That(question.Merged == null, Say($"It asks about a note that only one side changed: {question}"));
+                    return;
+                }
+                Interlocked.Increment(ref files);
+                List<string> faults;
+                try { faults = Oracle.Faults(a, b, c, new Page(result.Text)); } catch (Exception error) { throw new CheckFailed(Say($"{error}\n--- merged\n{result.Text}")); }
+                Check.That(faults.Count == 0, Say($"{string.Join("\n", faults)}\n--- merged\n{result.Text}"));
+            }
+        });
+    }
+
+    /// <summary>
+    /// The sample of S0-05 has what the small graphs lack, such as raw strings, texts over several lines and block comments. The oracle
+    /// cannot read these, so here only the bytes count.
+    /// </summary>
+    public static void OnTheSample(Cases cases, int count) => cases.Run("random edits on the sample", () =>
+    {
+        int files = 0;
+        for (var seed = 0; seed < count; seed++)
+        {
+            var (origin, yours, theirs, what) = Make(seed, Sample.Nightly);
+            MergeResult result = Merger.Merge(origin, yours, theirs), swapped = Merger.Merge(origin, theirs, yours);
+            Check.That(result.Text == swapped.Text && result.Questions.Select(question => question.Swapped).SequenceEqual(swapped.Questions), $"Seed {seed}, {what}: the other way round it is another result");
+            foreach (var (mine, other, only) in new[] { (yours, origin, yours), (origin, theirs, theirs), (yours, yours, yours) })
+            {
+                var alone = Merger.Merge(origin, mine, other);
+                Check.That(alone.Text != null, $"Seed {seed}, {what}: only one side changed something, and it asked {string.Join("\n", alone.Questions)}");
+                Check.Same(only, alone.Text!, $"Seed {seed}, {what}, only one side");
+            }
+            if (result.Text == null) continue;
+            files++;
+            // A line without a name that all three have is still there, only its indentation may be another one.
+            ILookup<string, string> Lines(string text) => text.Split('\n').Select(line => line.Trim()).Where(line => !line.Contains("from=", StringComparison.Ordinal) && !line.StartsWith("after ", StringComparison.Ordinal) && !line.StartsWith('}')).ToLookup(line => line);
+            ILookup<string, string>[] all = [Lines(origin), Lines(yours), Lines(theirs)];
+            var now = Lines(result.Text);
+            foreach (var line in all[0]) Check.That(now[line.Key].Count() >= all[1][line.Key].Count() + all[2][line.Key].Count() - line.Count(), $"Seed {seed}, {what}: a line is gone: {line.Key}\n{result.Text}");
+            // Every text over several lines still has its value.
+            HashSet<string> Texts(string text) => [.. new GraphFile(KdlReader.Read(text)).Root.WithAllInside.SelectMany(item => item.Settings).SelectMany(setting => setting.Entries).Select(entry => entry.Value.Text).Where(value => value.Contains('\n'))];
+            Check.That(Texts(result.Text).IsSubsetOf(Texts(yours).Union(Texts(theirs))), $"Seed {seed}, {what}: a text over several lines changed");
+        }
+        Console.WriteLine($"On the sample: {files} files, {count - files} with questions");
+        Check.That(files > count / 2, "Too few files to say anything");
+    });
+
+    /// <summary>The same edits in Git, judged by the oracle.</summary>
+    public static void BesideGit(int count)
+    {
+        var table = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        for (var seed = 0; seed < count; seed++)
+        {
+            var (origin, yours, theirs, _) = Make(seed);
+            if (yours == origin || theirs == origin || yours == theirs) continue;
+            var (text, asks) = Git.Merge(origin, yours, theirs);
+            var git = asks ? "asks" : IsRight(origin, yours, theirs, text) ? "right" : "wrong";
+            var merged = Merger.Merge(origin, yours, theirs).Text;
+            var here = merged == null ? "asks" : IsRight(origin, yours, theirs, merged) ? "right" : "wrong";
+            var key = $"Git {git}, this merge {here}";
+            table[key] = table.GetValueOrDefault(key) + 1;
+        }
+        foreach (var (key, times) in table) Console.WriteLine($"{times,6} {key}");
+    }
+
+    static bool IsRight(string origin, string yours, string theirs, string merged)
+    {
+        try { return Oracle.Faults(new(origin), new(yours), new(theirs), new(merged)).Count == 0; } catch (Exception) { return false; }
+    }
+
+    // --- Making the three files ---
+
+    static readonly string[] Names = ["a", "b", "c", "d", "e-f", "eF"], Variables = ["low", "e-f"];
+
+    static (string Origin, string Yours, string Theirs, string What) Make(int seed, string? sample = null)
+    {
+        var random = new Random(seed);
+        // Every second graph is tiny, so that the two sides meet more often.
+        var maker = new Maker(random, seed % 2 == 0);
+        var origin = sample ?? maker.Graph();
+        var what = new List<string>();
+        string Side(string mark)
+        {
+            var text = origin;
+            for (var i = random.Next(1, 4); i > 0; i--)
+            {
+                var (now, done) = Edit(text, random, mark, maker);
+                if (now == text) continue;
+                // What S0-05 would refuse to open is no version to merge.
+                try { if (new GraphFile(KdlReader.Read(now)).Problems.Any(problem => problem.Key.StartsWith(GraphFile.SameId, StringComparison.Ordinal))) continue; } catch (Exception error) when (error is KdlException or GraphEditException) { continue; }
+                text = now;
+                what.Add($"{mark}: {done}");
+            }
+            return text;
+        }
+        return (origin, Side("y"), Side("t"), string.Join(", ", what));
+    }
+
+    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop"];
+
+    static (string Text, string What) Edit(string text, Random random, string mark, Maker maker)
+    {
+        var editor = new GraphEditor(KdlText.Encode(text), () => $"{mark}{maker.Next()}");
+        var kind = Kinds[random.Next(Kinds.Length)];
+        var items = editor.Graph.Items.Skip(1).ToList();
+        if (items.Count == 0) return (text, kind);
+        GraphItem one = items[random.Next(items.Count)], box = Any(editor.Graph.Items.Where(item => item.HoldsItems))!;
+        var id = one.Id!;
+        var beside = one.Parent!.Items.Where(item => !item.IsLane && (item == one || random.Next(3) == 0)).Select(item => item.Id!).ToList();
+        var lines = text.Split('\n').ToList();
+        T? Any<T>(IEnumerable<T> all) => all.OrderBy(_ => random.Next()).FirstOrDefault();
+        string Name() => Names[random.Next(Names.Length)];
+        int Line(Func<string, bool> which) => Any(Enumerable.Range(0, lines.Count).Where(i => which(lines[i].Trim()))) is var i && i > 0 && which(lines[i].Trim()) ? i : -1;
+        bool IsSetting(string line) => line.Contains(" v", StringComparison.Ordinal) && !line.Contains("id=", StringComparison.Ordinal) && !line.StartsWith("//", StringComparison.Ordinal);
+        string ByHand(int at, Func<string, string> change) { if (at < 0) return text; lines[at] = change(lines[at]); return string.Join('\n', lines); }
+        var known = Names.Concat(Variables).Distinct().ToList();
+        try
+        {
+            switch (kind)
+            {
+                case "move": editor.Move(id, new GraphSpot(box.Id!)); break;
+                case "wrap": editor.Wrap(beside, new NewItem(random.Next(4) == 0 ? "for-each" : "sequence", random.Next(3) == 0 ? Name() : "w", [], [])); return (System.Text.RegularExpressions.Regex.Replace(editor.Text, @"for-each (\S+) id", "for-each $1 in=\"low\" id"), kind);
+                case "unwrap": if (one.IsContainer) editor.Unwrap(id); break;
+                case "delete": editor.Delete(id); break;
+                case "rename": editor.Rename(id, random.Next(2) == 0 ? "z" : Name()); break;
+                case "rename variable": if (Any(editor.Graph.Items.SelectMany(item => item.Settings.Where(node => node.Name == "var").Select(node => (item.Id, Name: node.Arguments.First().Value.Text)))) is { Id: not null } variable) editor.RenameDeclaration(new GraphAddress(variable.Id, "var", variable.Name), "least"); break;
+                case "add":
+                {
+                    var added = editor.Add(new GraphSpot(box.Id!), new NewItem(box.Word == "dataflow" ? random.Next(3) == 0 ? "stage" : "step" : "step", random.Next(3) == 0 ? mark : Name(), [], [])).NewId!;
+                    editor.SetSetting(new GraphAddress(added, "bind", maker.Tag()), NewValue.From(maker.Path(known)));
+                    if (box.Word != "dataflow" && Any(box.Items.Where(item => !item.IsLane && item.Name != null)) is { } from) editor.Connect(from.Id!, added);
+                    break;
+                }
+                case "add between":
+                {
+                    if (Any(editor.Graph.Uses.Where(use => use.IsOrderWire && use.Target?.Item?.Parent == use.Owner.Parent)) is not { } wire) break;
+                    var (from, to) = (wire.Target!.Item!.Id!, wire.Owner.Id!);
+                    var added = editor.Add(new GraphSpot(wire.Owner.Parent!.Id ?? wire.Owner.Parent.Parent!.Id!, wire.Owner.Parent.IsLane ? wire.Owner.Parent.Word : null, from), new NewItem("step", mark + "m", [], [])).NewId!;
+                    editor.Disconnect(from, to);
+                    editor.Connect(from, added);
+                    editor.Connect(added, to);
+                    break;
+                }
+                case "connect": if (Any(one.Parent.Items.Where(item => !item.IsLane && item != one && item.Name != null)) is { } source && one.Parent.Word != "dataflow") editor.Connect(source.Id!, id, random.Next(3) == 0 ? "any" : "success"); break;
+                case "connect rows": if (one.Parent.Word == "dataflow" && Any(one.Parent.Items.Where(item => item != one)) is { } row) editor.ConnectRows(row.Id!, "rows", id); break;
+                case "disconnect": if (Any(editor.Graph.Uses.Where(use => use.IsWire && use.Target?.Item != null)) is { } cut) editor.Disconnect(cut.Target!.Item!.Id!, cut.Owner.Id!); break;
+                case "note": editor.SetNote(new GraphAddress(id), random.Next(4) == 0 ? null : $"note {mark}{maker.Next()}"); break;
+                case "set": return (ByHand(Line(line => line.StartsWith("bind", StringComparison.Ordinal) || line.StartsWith("map", StringComparison.Ordinal)), line => random.Next(4) == 0 ? line[..line.IndexOf('=')].Replace(" from", " value").Replace("map", "bind") + $"=\"{maker.Code(known)}\"" : line[..line.IndexOf('=')].Replace(" value", " from") + $"={maker.Path(known)}"), kind);
+                case "remove": { var at = Line(IsSetting); if (at > 0) lines.RemoveAt(at); return (string.Join('\n', lines), kind); }
+                case "condition": return (ByHand(Line(line => line.StartsWith("after ", StringComparison.Ordinal)), line => line[..line.IndexOf('=')] + (random.Next(2) == 0 ? "=any" : "=failure")), kind);
+                case "rename by hand": return (ByHand(Line(line => line.StartsWith("step ", StringComparison.Ordinal)), line => { var words = line.TrimStart().Split(' '); words[1] = Name(); return line[..(line.Length - line.TrimStart().Length)] + string.Join(' ', words); }), kind);
+                case "swap": { var at = Line(IsSetting); if (at > 0 && IsSetting(lines[at + 1].Trim()) && !lines[at].Contains('{') && !lines[at + 1].Contains('{')) (lines[at], lines[at + 1]) = (lines[at + 1], lines[at]); return (string.Join('\n', lines), kind); }
+                case "comment": return (ByHand(Line(line => IsSetting(line) || line.StartsWith("step ", StringComparison.Ordinal) || line.StartsWith("after ", StringComparison.Ordinal)), line => (line.IndexOf(" //", StringComparison.Ordinal) is var at && at > 0 ? line[..at] : line) + $" // {mark}{maker.Next()}"), kind);
+                case "tool": return (ByHand(Line(line => line.Contains(" tool=", StringComparison.Ordinal)), line => line.Replace("tool=t", "tool=" + mark)), kind);
+                case "variable":
+                    var opening = Line(line => line.EndsWith('{') && (line.StartsWith("graph", StringComparison.Ordinal) || line.StartsWith("sequence", StringComparison.Ordinal) || line.StartsWith("for-each", StringComparison.Ordinal)));
+                    if (opening < 0) return (text, kind);
+                    var space = lines[opening][..(lines[opening].Length - lines[opening].TrimStart().Length)];
+                    var declared = $"{space}  var {Variables[random.Next(Variables.Length)]} value=1";
+                    // The oracle cannot tell two lines apart that are the same. CheckTests has a case for these.
+                    if (lines.Skip(opening + 1).TakeWhile(line => !line.StartsWith(space + "}", StringComparison.Ordinal)).Any(line => line.StartsWith(declared, StringComparison.Ordinal))) return (text, kind);
+                    return (ByHand(opening, line => $"{line}\n{declared}"), kind);
+                case "lane": return (ByHand(Line(line => line.StartsWith("} // ", StringComparison.Ordinal) && line.Length > 5), line => { var before = line[..(line.Length - line.TrimStart().Length)]; return $"{before}  finally {{\n{before}    step {Name()} id={mark}{maker.Next()} {{\n{before}      bind {maker.Tag()} from={maker.Path(known)}\n{before}    }}\n{before}  }}\n{line}"; }), kind);
+                case "loop": return (ByHand(Line(line => line.StartsWith("sequence ", StringComparison.Ordinal)), line => line.Replace("sequence ", "for-each ").Replace(" id=", " in=\"rows\" id=")), kind);
+                case "loose": return (ByHand(Line(line => line.StartsWith("step ", StringComparison.Ordinal)), line => $"{line[..(line.Length - line.TrimStart().Length)]}// loose {mark}{maker.Next()}\n\n{line}"), kind);
+            }
+        }
+        catch (GraphEditException) { }
+        return (editor.Text, kind);
+    }
+
+    /// <summary>Writes a graph with one statement on each line, which the oracle can read.</summary>
+    sealed class Maker(Random random, bool tiny)
+    {
+        int ids, values;
+
+        public int Next() => ++ids;
+        public string Tag() => $"v{++values}";
+        public string Graph() => "graph g id=g1 {\n" + Block(0, "  ", []) + "}\n";
+        public string Path(IReadOnlyList<string> known) => string.Join('.', Enumerable.Range(0, random.Next(1, 4)).Select(i => i == 0 && random.Next(10) > 0 && known.Count > 0 ? known[random.Next(known.Count)] : Names[random.Next(Names.Length)]));
+        // In C# a name has no dash.
+        public string Code(IReadOnlyList<string> known) => Path(known).Replace("e-f", "eF") + (random.Next(2) == 0 ? "" : " + " + Path(known).Replace("e-f", "eF"));
+
+        string Note(string space) => random.Next(5) == 0 ? $"{space}// note {Next()}\n" : "";
+
+        string Block(int depth, string space, IReadOnlyList<string> around, bool isFlow = false)
+        {
+            var text = "";
+            var here = new List<string>();
+            if (random.Next(3) == 0) { var name = Variables[random.Next(Variables.Length)]; here.Add(name); text += $"{space}var {name} value=1\n"; }
+            var steps = Names.Except(random.Next(6) == 0 ? here : [.. here, .. around]).OrderBy(_ => random.Next()).Take(tiny ? 2 : random.Next(2, 5)).ToList();
+            here.AddRange(steps);
+            List<string> known = [.. around, .. here], before = [];
+            foreach (var name in steps)
+            {
+                var word = isFlow ? random.Next(4) == 0 ? "stage" : "step" : depth < (tiny ? 1 : 2) ? random.Next(9) switch { 0 => "for-each", 1 or 2 => "sequence", 3 => "dataflow", 4 => "if", _ => "step" } : "step";
+                if (random.Next(8) == 0) text += $"\n{space}// loose {Next()}\n\n";
+                else if (random.Next(5) == 0) text += "\n";
+                text += $"{Note(space)}{space}{word}{word switch { "if" => $" \"{Code(known)}\"", "for-each" => $" {name} in=\"{Code(known)}\"", "step" => $" {name} tool=t{random.Next(3)}", _ => " " + name }} id=i{Next()} {{\n";
+                var inner = space + "  ";
+                if (!isFlow) foreach (var from in before.Where(_ => random.Next(2) == 0)) text += $"{Note(inner)}{inner}after {from} on={(random.Next(4) switch { 0 => "failure", 1 => "any", _ => "success" })}\n";
+                else if (before.Count > 0 && random.Next(3) > 0) text += $"{Note(inner)}{inner}in rows from={before[random.Next(before.Count)]}.rows\n";
+                if (word is "step" or "stage") for (var i = random.Next(0, 4); i > 0; i--) text += Setting(inner, known);
+                else text += Block(depth + 1, inner, known, word == "dataflow");
+                if (word is "sequence" or "for-each" && random.Next(4) == 0) text += $"{Note(inner)}{inner}finally {{\n{Block(3, inner + "  ", known)}{inner}}}\n";
+                text += $"{space}}}{(word is "step" or "stage" ? "" : " // " + (word == "if" ? word : name))}\n";
+                if (word != "if") before.Add(name);
+            }
+            return text;
+        }
+
+        string Setting(string space, IReadOnlyList<string> known)
+        {
+            var tag = Tag();
+            return Note(space) + random.Next(7) switch
+            {
+                0 => $"{space}undoes {Path(known)} {Path(known)} tag={tag}\n",
+                1 => $"{space}map {tag} from={Path(known)}\n",
+                2 or 3 => $"{space}bind {tag} value=\"{Code(known)}\"\n",
+                4 => $"{space}attach {tag} {{\n{space}  column {Tag()} from={Path(known)}\n{space}  column {Tag()} from={Path(known)}\n{space}}}\n",
+                _ => $"{space}bind {tag} from={Path(known)}\n"
+            };
+        }
+    }
+}

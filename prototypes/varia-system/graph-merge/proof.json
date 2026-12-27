@@ -1,0 +1,14 @@
+{
+  "uses": ["graph-files"],
+  "minutes": 20,
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "cases", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "cases"], "writesCases": true },
+        { "name": "checks", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "checks"], "writesCases": true },
+        { "name": "random edits", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "random"], "writesCases": true }
+      ]
+    }
+  ]
+}
