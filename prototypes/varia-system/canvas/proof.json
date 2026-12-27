@@ -7,13 +7,16 @@
       "commands": [
         { "name": "types", "run": ["node", "../../../node_modules/typescript/bin/tsc", "--project", "."], "systems": ["linux"] },
         { "name": "model", "run": ["node", "model-check.ts"], "writesCases": true },
+        { "name": "edits", "run": ["node", "edit-check.ts"], "writesCases": true },
         { "name": "page", "run": ["node", "open.mjs", "check"], "writesCases": true },
+        { "name": "mouse and keyboard", "run": ["node", "open.mjs", "edit"], "writesCases": true },
         { "name": "frame times", "run": ["node", "open.mjs", "time"], "writesCases": true }
       ]
     }
   ],
   "byHand": [
     { "command": "frame times", "case": "panning 500 steps drops no frame", "needs": "a quiet PC", "heading": "By hand: the pan" },
+    { "command": "frame times", "case": "dragging a step over 500 steps drops no frame", "needs": "a quiet PC", "heading": "By hand: the drag" },
     { "command": "frame times", "case": "the zoom over 500 steps is written down", "needs": "a quiet PC", "heading": "By hand: the zoom" }
   ]
 }

@@ -2,7 +2,7 @@
 html, body { height: 100%; margin: 0; overflow: hidden }
 body { display: flex; flex-direction: column; background: #16181d; color: #d9dce3; font: 13px 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif }
 header { display: flex; align-items: center; justify-content: space-between; height: 40px; flex: none; padding: 0 12px; background: #111317; border-bottom: 1px solid #262a31 }
-nav { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap }
+nav { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap }
 nav span + span::before, nav button + span::before, nav button + button::before, nav span + button::before { content: '›'; margin-right: 6px; color: #9298a4 }
 button { background: none; border: 1px solid transparent; border-radius: 5px; color: inherit; font: inherit; padding: 3px 7px }
 button:hover { background: #262a32 }
@@ -10,3 +10,19 @@ button:focus-visible { outline: 2px solid #8f9cff }
 output { display: inline-block; width: 48px; text-align: center }
 main { flex: 1; min-height: 0; position: relative; overflow: hidden; outline: none; touch-action: none }
 main canvas { display: block; position: absolute; inset: 0 }
+button:disabled { opacity: 0.45 }
+#said { position: fixed; left: 16px; bottom: 16px; max-width: 560px; margin: 0; padding: 7px 11px; border: 1px solid #3a404d; border-radius: 6px; background: #1c1f25; pointer-events: none }
+#here { position: fixed; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
+.over { position: fixed; z-index: 1; width: 460px; padding: 12px 14px; border: 1px solid #3a404d; border-radius: 8px; background: #1c1f25; box-shadow: 0 8px 28px #0009 }
+.over h2 { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere }
+.over ul { margin: 0 0 10px; padding-left: 18px; color: #c4c8d0 }
+.over li { margin: 3px 0; overflow-wrap: anywhere }
+.answers { display: flex; flex-wrap: wrap; gap: 6px }
+.answers button { border-color: #3a404d; background: #262a32 }
+.answers button:first-child { border-color: #8f9cff }
+.pick input { width: 100%; padding: 6px 8px; border: 1px solid #3a404d; border-radius: 5px; background: #16181d; color: inherit; font: inherit; outline-color: #8f9cff }
+.pick [role=listbox] { max-height: 280px; margin-top: 8px; overflow: auto }
+.pick [role=option] { display: flex; flex-direction: column; padding: 5px 8px; border-radius: 5px }
+.pick [role=option] span { color: #9298a4; font-size: 11px }
+.pick [role=option][aria-disabled=true] { opacity: 0.6 }
+.pick [role=option][aria-selected=true] { background: #2b3040 }

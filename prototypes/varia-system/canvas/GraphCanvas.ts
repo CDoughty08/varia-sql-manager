@@ -1,6 +1,7 @@
-// The one canvas: it draws the whole graph, or one Data Flow of it full size, with the same code. All shapes are drawn
-// once when a scene opens. After that a frame only moves the camera, chooses how much detail to show and places texts, so
-// the work of a frame hardly grows with the graph. The Pixi host, the camera and the text helpers are those of the app.
+// The one canvas: it draws the whole graph, or one container of it full size, with the same code. All shapes are drawn
+// once when a scene opens, and after a change only those of the containers that look different. A frame only moves the
+// camera, chooses how much detail to show and places texts, so its work hardly grows with the graph.
+// The Pixi host, the camera and the text helpers are those of the app.
 import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle, Texture, TilingSprite, type Application } from 'pixi.js'
 import { PixiCanvasHost, computeTextResolution, prunePixiTextCache, quantizeTextResolution, snapWorldPosition } from '../../../src/renderer/src/core/pixi-canvas'
 import { uiFontFamily } from '../../../src/renderer/src/fonts'
@@ -9,8 +10,8 @@ import { iconStroke, svgIcons } from '../../../src/shared/icons.ts'
 import { colors, tones } from './colors.ts'
 import { LabelLayer, perFrame } from './labels.ts'
 import { sizes } from './make-graph.ts'
-import { containerTypes, isDataFlow, stepTypes, type GraphIndex } from './model.ts'
-import { sceneOf, type Point, type Scene, type SceneNode, type SceneWire } from './scene.ts'
+import { containerTypes, stepTypes, type GraphIndex } from './model.ts'
+import { inputOf, outputsOf, sceneOf, type Point, type Port, type Scene, type SceneNode, type SceneWire } from './scene.ts'
 
 /** From close to far: everything; one large sign instead of the texts of a step; steps as plain blocks and wires without arrows. */
 export type Detail = 'near' | 'middle' | 'far'
@@ -30,7 +31,7 @@ export interface Drawn { readonly root?: string; readonly scale: number; readonl
 export interface GraphCanvasOptions {
   readonly root: HTMLElement
   readonly index: GraphIndex
-  /** The camera, what is shown full size or the selection changed. */
+  /** The camera, what is shown full size, the graph or the selection changed. */
   changed(): void
   failed(): void
 }
@@ -38,7 +39,10 @@ export interface GraphCanvasOptions {
 interface Layers {
   readonly dots: TilingSprite; readonly world: Container; readonly frames: Container; readonly wires: Container; readonly steps: Container; readonly arrows: Container
   readonly near: Container; readonly signs: Container; readonly blocks: Container; readonly selection: Graphics; readonly labels: LabelLayer; readonly names: Container
+  readonly behind: Graphics; readonly target: Graphics; readonly thread: Graphics; readonly lifted: Container
 }
+/** The shapes of one kind in one container, drawn from its corner. `key` says all that they show, so an equal key needs no new drawing. */
+interface Picture { readonly key: string; readonly parts: readonly Graphics[] }
 
 export class GraphCanvas {
   private readonly host: PixiCanvasHost
@@ -50,34 +54,29 @@ export class GraphCanvas {
   private camera: Camera = { x: 0, y: 0, scale: 1 }
   private smallest = 0.05
   private placed = false
-  private selectedId?: string
-  private readonly drawnSteps: SceneNode[] = []
-  private readonly drawnContainers: SceneNode[] = []
-  private readonly drawnWires: SceneWire[] = []
+  private selectedIds: readonly string[] = []
+  private selectedWireId?: string
+  private hovered?: string
+  private index: GraphIndex
+  private pictures = new Map<string, Picture>()
   private readonly names = new Map<string, { readonly plate: Graphics; readonly text: Text }>()
   private readonly widths = new Map<string, number>()
   private lastScale = 0
   private copy?: CanvasRenderingContext2D
+  private namesHidden = false
   private settle?: ReturnType<typeof setTimeout>
-  private drag?: { readonly id: number; x: number; y: number }
   /** For the timing: how often it drew, how long the processor worked on the last frame, and how many texts that frame lacked. */
-  readonly stats = { draws: 0, work: 0, waiting: 0 }
+  readonly stats = { draws: 0, work: 0, waiting: 0, /** How many pictures the last change drew anew. */ redrawn: 0 }
 
   constructor(options: GraphCanvasOptions) {
     this.options = options
+    this.index = options.index
     this.scene = sceneOf(options.index)
     const { root } = options
-    root.addEventListener('wheel', this.wheel, { passive: false })
-    root.addEventListener('pointerdown', this.down)
-    root.addEventListener('pointermove', this.move)
-    root.addEventListener('pointerup', this.up)
-    root.addEventListener('pointercancel', this.up)
-    root.addEventListener('dblclick', this.doubleClick)
-    root.addEventListener('keydown', this.key)
     this.host = new PixiCanvasHost({
       root,
       onReady: app => this.build(app),
-      onRelease: () => { this.layers = undefined; this.names.clear() },
+      onRelease: () => { this.layers = undefined; this.names.clear(); this.pictures.clear() },
       onResize: width => {
         this.smallest = Math.min(0.1, fit(this.scene.bounds, this.host.width, this.host.height).scale)
         if (!this.placed && width > 1) { this.placed = true; this.fit() }
@@ -93,7 +92,10 @@ export class GraphCanvas {
   get size(): { readonly width: number; readonly height: number } { return { width: this.host.width, height: this.host.height } }
   get view(): Camera { return this.camera }
   get shownRoot(): string | undefined { return this.scene.root }
-  get selected(): string | undefined { return this.selectedId }
+  /** The one that the keys go on from: the last that was selected. */
+  get selected(): string | undefined { return this.selectedIds.at(-1) }
+  get selection(): readonly string[] { return this.selectedIds }
+  get selectedWire(): string | undefined { return this.selectedWireId }
   get current(): Scene { return this.scene }
 
   setCamera(camera: Camera): void {
@@ -109,20 +111,56 @@ export class GraphCanvas {
     this.setCamera(zoomAt(this.camera, x, y, scale / this.camera.scale))
   }
   fit(): void { this.setCamera(fit(this.scene.bounds, this.host.width, this.host.height)) }
-  select(id: string | undefined): void { this.selectedId = id; this.drawSelection(); this.options.changed(); this.host.invalidate() }
+  select(id: string | undefined): void { this.selectAll(id === undefined ? [] : [id]) }
+  /** Selects nodes, and one wire if it is given. What the open scene does not show is left out. */
+  selectAll(ids: readonly string[], wire?: string): void {
+    this.selectedIds = ids.filter(id => this.scene.byId.has(id))
+    this.selectedWireId = this.scene.wires.some(item => item.wire.id === wire) ? wire : undefined
+    this.drawSelection(); this.options.changed(); this.host.invalidate()
+  }
+  /** Brings a node into the view, with as little movement as that takes. */
+  reveal(id: string): void {
+    const box = this.screen(id), margin = 48
+    if (!box) return
+    const move = (from: number, size: number, room: number) => from < margin || size > room - 2 * margin ? margin - from : Math.min(0, room - margin - from - size)
+    const x = move(box.x, box.width, this.host.width), y = move(box.y, box.height, this.host.height)
+    if (x || y) this.panBy(x, y)
+  }
 
-  /** Shows one Data Flow full size, or the whole graph again. */
+  /** Shows the graph after a change. The camera stays, and only what looks different is drawn again. */
+  show(index: GraphIndex): void {
+    // If the container that is open is gone, the nearest one around it opens, or the whole graph.
+    let root = this.scene.root
+    const around = root === undefined ? [] : this.index.path(root).map(node => node.id)
+    while (root !== undefined && !index.byId.has(root)) root = around.pop()
+    const moved = root !== this.scene.root
+    this.index = index
+    this.counts.clear()
+    this.scene = sceneOf(index, root)
+    this.smallest = Math.min(0.1, fit(this.scene.bounds, this.host.width, this.host.height).scale)
+    this.hovered = undefined
+    if (this.layers) this.drawPictures()
+    this.selectAll(this.selectedIds, this.selectedWireId)
+    if (moved) this.fit()
+  }
+
+  /** Shows one container full size, or the whole graph again. */
   open(id: string | undefined): void {
-    if (id === this.scene.root || (id !== undefined && !isDataFlow(this.options.index.byId.get(id)))) return
+    if (id === this.scene.root || (id !== undefined && this.index.byId.get(id)?.kind !== 'container')) return
     this.left.set(this.scene.root, this.camera)
-    this.selectedId = id ?? this.scene.root
-    this.scene = sceneOf(this.options.index, id)
+    // The way back selects what was open. Full size, the first arrow selects the first step.
+    const select = id === undefined && this.scene.root !== undefined ? [this.scene.root] : []
+    this.scene = sceneOf(this.index, id)
     this.smallest = Math.min(0.1, fit(this.scene.bounds, this.host.width, this.host.height).scale)
     if (this.host.app && this.layers) this.build(this.host.app)
-    // A Data Flow always opens fitted. Its place on the graph is kept.
+    this.selectAll(select)
+    // A container always opens fitted. Its place on the graph is kept.
     const back = id === undefined ? this.left.get(undefined) : undefined
     if (back) this.setCamera(back); else this.fit()
   }
+
+  /** For the timing: draws an empty picture in each frame, but works the same on the page. */
+  clear(): void { for (const child of this.host.app?.stage.children ?? []) child.renderable = false; this.host.invalidate() }
 
   /** Takes the canvas off the page and gives the graphics card back. Nothing can be drawn afterwards. */
   remove(): void { clearTimeout(this.settle); this.host.dispose() }
@@ -130,7 +168,7 @@ export class GraphCanvas {
   /** What was put on the picture and lies in the view. */
   drawn(): Drawn {
     const view = viewport(this.camera, this.host.width, this.host.height), seen = <T extends Rect>(list: readonly T[]) => list.filter(item => intersects(item, view))
-    return { ...this.scene.root !== undefined && { root: this.scene.root }, scale: this.camera.scale, detail: detailAt(this.camera.scale), steps: seen(this.drawnSteps).map(item => item.node.id), containers: seen(this.drawnContainers).map(item => item.node.id), wires: seen(this.drawnWires).map(item => item.wire.id) }
+    return { ...this.scene.root !== undefined && { root: this.scene.root }, scale: this.camera.scale, detail: detailAt(this.camera.scale), steps: seen(this.scene.nodes).filter(item => item.node.kind === 'step').map(item => item.node.id), containers: seen(this.scene.nodes).filter(item => item.node.kind === 'container').map(item => item.node.id), wires: seen(this.scene.wires).map(item => item.wire.id) }
   }
   /** The texts that are on the canvas now, by key. */
   labels(): string[] { return this.layers?.labels.keys() ?? [] }
@@ -138,9 +176,11 @@ export class GraphCanvas {
     const box = this.scene.byId.get(id), { x, y, scale } = this.camera
     return box && { x: x + box.x * scale, y: y + box.y * scale, width: box.width * scale, height: box.height * scale }
   }
-  /** Draws now and reads back what stands on the screen in this rectangle, four bytes per point. */
-  pixels(area: Rect): { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray } {
+  /** Draws now and reads back what stands on the screen in this rectangle, four bytes per point. `names: false` leaves out the names that cover what is behind them. */
+  pixels(area: Rect, { names = true } = {}): { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray } {
+    this.namesHidden = !names
     this.draw()
+    this.namesHidden = false
     const { canvas, renderer: { resolution } } = this.host.app!
     const width = Math.max(1, Math.round(area.width * resolution)), height = Math.max(1, Math.round(area.height * resolution))
     // Through a second canvas, because Pixi draws without WebGL where a computer has none.
@@ -156,34 +196,56 @@ export class GraphCanvas {
     this.layers?.dots.texture.destroy(true)
     for (const child of app.stage.removeChildren()) child.destroy({ children: true })
     this.names.clear()
-    this.drawnSteps.length = 0; this.drawnContainers.length = 0; this.drawnWires.length = 0
+    this.pictures.clear()
     // A render group moves on the graphics card, so a pan does not touch what is in it. Each layer is one too, so showing
     // or hiding one leaves the others as they are.
-    const world = new Container({ isRenderGroup: true }), layer = () => world.addChild(new Container({ isRenderGroup: true }))
+    const world = new Container({ isRenderGroup: true }), layer = () => world.addChild(new Container({ isRenderGroup: true, sortableChildren: true }))
     const dots = app.stage.addChild(new TilingSprite({ texture: dotTexture(this.host.ownerDocument), width: 1, height: 1 }))
     app.stage.addChild(world)
-    const frames = layer(), wires = layer(), blocks = layer(), steps = layer(), arrows = layer(), near = layer(), signs = layer(), labels = new LabelLayer(), selection = new Graphics()
-    world.addChild(labels.layer, selection)
-    this.layers = { dots, world, frames, wires, steps, arrows, near, signs, blocks, labels, selection, names: app.stage.addChild(new Container({ isRenderGroup: true })) }
+    const frames = layer(), wires = layer(), blocks = layer(), steps = layer(), arrows = layer(), near = layer(), signs = layer(), labels = new LabelLayer(), selection = new Graphics(), behind = new Graphics(), target = new Graphics(), thread = new Graphics(), lifted = new Container({ isRenderGroup: true })
+    world.addChild(labels.layer, behind, target, selection, thread, lifted)
+    this.layers = { dots, world, frames, wires, steps, arrows, near, signs, blocks, labels, selection, behind, target, thread, lifted, names: app.stage.addChild(new Container({ isRenderGroup: true })) }
 
-    // One picture per container and layer, so a change will only have to draw the containers again that it touched.
-    const within = <T>(list: readonly T[], of: (item: T) => string | undefined) => { const groups = new Map<string | undefined, T[]>(); for (const item of list) { const group = groups.get(of(item)); if (group) group.push(item); else groups.set(of(item), [item]) } return groups.values() }
-    const parent = (item: SceneNode) => item.node.parent
-    for (const group of within(this.scene.nodes.filter(item => item.node.kind === 'container'), parent)) {
-      const shape = frames.addChild(new Graphics()), detail = near.addChild(new Graphics())
-      for (const item of group) this.drawContainer(shape, detail, item)
-    }
-    for (const group of within(this.scene.nodes.filter(item => item.node.kind === 'step'), parent)) {
-      const shape = steps.addChild(new Graphics()), detail = near.addChild(new Graphics()), sign = signs.addChild(new Graphics()), block = blocks.addChild(new Graphics())
-      for (const item of group) this.drawStep(shape, detail, sign, block, item)
-    }
-    for (const group of within(this.scene.wires, item => item.within)) {
-      const line = wires.addChild(new Graphics()), head = arrows.addChild(new Graphics()), detail = near.addChild(new Graphics())
-      for (const item of group) this.drawWire(line, head, detail, item)
-    }
+    this.drawPictures()
     this.drawSelection()
     // The card gets all shapes now, also those of the other levels of detail. Otherwise the first zoom would wait for them.
     app.render()
+  }
+
+  /** One picture per container and kind, drawn from the corner of the container. So a container that only moved keeps its pictures. */
+  private drawPictures(): void {
+    const { layers, scene } = this, before = this.pictures, after = new Map<string, Picture>()
+    if (!layers) return
+    let redrawn = 0
+    const draw = <T extends Rect>(kind: string, list: readonly T[], of: (item: T) => string | undefined, places: readonly Container[], from: (item: T, x: number, y: number) => T, keyOf: (item: T) => string, paint: (item: T, parts: readonly Graphics[]) => void) => {
+      const groups = new Map<string | undefined, T[]>()
+      for (const item of list) { const group = groups.get(of(item)); if (group) group.push(item); else groups.set(of(item), [item]) }
+      for (const [parent, group] of groups) {
+        const corner = parent === undefined ? undefined : scene.byId.get(parent), x = corner?.x ?? 0, y = corner?.y ?? 0, id = `${kind}:${parent ?? ''}`
+        const local = group.map(item => from(item, x, y)), key = local.map(keyOf).join('|')
+        let picture = before.get(id)
+        if (picture?.key === key) before.delete(id)
+        else {
+          picture = { key, parts: places.map(place => place.addChild(new Graphics())) }
+          for (const item of local) paint(item, picture.parts)
+          redrawn++
+        }
+        // In the order of the graph, so that a container never covers what is in it, also if only one of them is new.
+        for (const part of picture.parts) { part.position.set(x, y); part.zIndex = after.size }
+        after.set(id, picture)
+      }
+    }
+    const node = (item: SceneNode, x: number, y: number): SceneNode => ({ ...item, x: item.x - x, y: item.y - y }), nodeKey = ({ node: { id, type }, x, y, width, height }: SceneNode) => `${id} ${type} ${x} ${y} ${width} ${height}`, parent = (item: SceneNode) => item.node.parent
+    draw('containers', scene.nodes.filter(item => item.node.kind === 'container'), parent, [layers.frames, layers.near], node, nodeKey, (item, [shape, detail]) => this.drawContainer(shape!, detail!, item))
+    draw('steps', scene.nodes.filter(item => item.node.kind === 'step'), parent, [layers.steps, layers.near, layers.signs, layers.blocks], node, nodeKey, (item, [shape, detail, sign, block]) => this.drawStep(shape!, detail!, sign!, block!, item))
+    const point = (at: Point, x: number, y: number) => ({ x: at.x - x, y: at.y - y })
+    draw('wires', scene.wires, item => item.within, [layers.wires, layers.arrows, layers.near],
+      (item, x, y): SceneWire => { const points = item.points.map(at => point(at, x, y)); return { ...item, x: item.x - x, y: item.y - y, points, ...item.outside && { outside: { ...item.outside, at: item.outside.at === item.points[0] ? points[0]! : points.at(-1)! } } } },
+      item => `${item.wire.id} ${wireColor(item)} ${wireText(item) ?? ''} ${item.points.map(at => `${at.x},${at.y}`).join(' ')}`, (item, [line, head, detail]) => this.drawWire(line!, head!, detail!, item))
+    // What is left in the old list looks different now or is gone.
+    for (const { parts } of before.values()) for (const part of parts) part.destroy()
+    this.pictures = after
+    this.stats.redrawn = redrawn
   }
 
   private icon(graphics: Graphics, id: string, x: number, y: number, color: string, size = 1): void {
@@ -197,7 +259,6 @@ export class GraphCanvas {
     shape.roundRect(x, y, width, height, 8).fill({ color: tone, alpha: 0.05 }).stroke({ color: tone, width: 1, alpha: 0.7 })
     detail.moveTo(x, y + sizes.header).lineTo(x + width, y + sizes.header).stroke({ color: tone, width: 1, alpha: 0.35 })
     this.icon(detail, type.icon, x + 10, y + 8, tone)
-    this.drawnContainers.push(item)
   }
   private drawStep(shape: Graphics, detail: Graphics, sign: Graphics, block: Graphics, item: SceneNode): void {
     const { x, y, width, height, node } = item
@@ -208,7 +269,6 @@ export class GraphCanvas {
     this.icon(detail, type.icon, x + 12, y + 14, tone)
     this.icon(sign, type.icon, x + width / 2 - 16, y + height / 2 - 16, tone, 2)
     block.rect(x, y, width, height).fill({ color: tone, alpha: 0.55 })
-    this.drawnSteps.push(item)
   }
   private drawWire(line: Graphics, head: Graphics, detail: Graphics, item: SceneWire): void {
     const { points } = item, color = wireColor(item), end = points.at(-1)!
@@ -224,7 +284,6 @@ export class GraphCanvas {
     head.moveTo(end.x, end.y).lineTo(end.x - 8, end.y - 4.5).lineTo(end.x - 8, end.y + 4.5).closePath().fill(color)
     const chip = this.chip(item)
     if (chip) detail.roundRect(chip.x, chip.y, chip.width, 16, 8).fill(colors.background).stroke({ color, width: 1, alpha: 0.6 })
-    this.drawnWires.push(item)
   }
   private chip(item: SceneWire): (Rect & { readonly text: string }) | undefined {
     const text = wireText(item)
@@ -243,10 +302,14 @@ export class GraphCanvas {
     return { text, width, height: 16, x: (points[0]!.x + points.at(-1)!.x - width) / 2, y: points[0]!.y - 20 }
   }
   private drawSelection(): void {
-    const graphics = this.layers?.selection, box = this.selectedId === undefined ? undefined : this.scene.byId.get(this.selectedId)
+    const graphics = this.layers?.selection
     if (!graphics) return
     graphics.clear()
-    if (box) graphics.roundRect(box.x - 3, box.y - 3, box.width + 6, box.height + 6, 9).stroke({ color: colors.accent, width: 2 })
+    for (const id of this.selectedIds) { const box = this.scene.byId.get(id); if (box) graphics.roundRect(box.x - 3, box.y - 3, box.width + 6, box.height + 6, 9).stroke({ color: colors.accent, width: this.selectedWireId === undefined ? 2 : 1 }) }
+    const wire = this.scene.wires.find(item => item.wire.id === this.selectedWireId)
+    if (wire) { graphics.moveTo(wire.points[0]!.x, wire.points[0]!.y); for (const { x, y } of wire.points.slice(1)) graphics.lineTo(x, y); graphics.stroke({ color: colors.accent, width: 3.5 }) }
+    const over = this.hovered === undefined ? undefined : this.scene.byId.get(this.hovered)
+    if (over) for (const [end, filled] of [...outputsOf(over).map(port => [port, true] as const), [inputOf(over), false] as const]) if (end) graphics.circle(end.x, end.y, 5).fill(filled ? colors.accent : colors.card).stroke({ color: colors.accent, width: 1.5 })
   }
 
   // --- One frame ---
@@ -288,7 +351,7 @@ export class GraphCanvas {
       }
     }
     const more = labels.end()
-    const missingNames = this.placeNames(layers.names, scale < namesGrowFrom)
+    const missingNames = this.placeNames(layers.names, scale < namesGrowFrom && !this.namesHidden)
     app.render()
     prunePixiTextCache(app)
     this.stats.draws++; this.stats.waiting = labels.waiting + missingNames; this.stats.work = performance.now() - start
@@ -327,7 +390,7 @@ export class GraphCanvas {
   private readonly counts = new Map<string, string>()
   private count({ node }: SceneNode): string {
     let text = this.counts.get(node.id)
-    if (text === undefined) { const steps = this.options.index.steps(node.id); text = steps === 1 ? '1 step' : `${steps} steps`; this.counts.set(node.id, text) }
+    if (text === undefined) { const steps = this.index.steps(node.id); text = steps === 1 ? '1 step' : `${steps} steps`; this.counts.set(node.id, text) }
     return text
   }
   private width(text: string, by: TextStyle): number {
@@ -337,48 +400,91 @@ export class GraphCanvas {
     return width
   }
 
-  // --- Mouse and keys ---
+  // --- What is where ---
 
+  world({ x, y }: Point): Point { return { x: (x - this.camera.x) / this.camera.scale, y: (y - this.camera.y) / this.camera.scale } }
   /** The innermost node at a point of the screen, and whether the point is on the header of a container. */
   at(screenX: number, screenY: number): { readonly item: SceneNode; readonly header: boolean } | undefined {
-    const { x, y, scale } = this.camera, point = { x: (screenX - x) / scale, y: (screenY - y) / scale, width: 0, height: 0 }
+    const point = { ...this.world({ x: screenX, y: screenY }), width: 0, height: 0 }
     const item = this.scene.index.query(point).toSorted((a, b) => b.depth - a.depth)[0]
     return item && { item, header: item.node.kind === 'container' && point.y <= item.y + sizes.header }
   }
-  private local(event: MouseEvent): Point { const box = this.options.root.getBoundingClientRect(); return { x: event.clientX - box.left, y: event.clientY - box.top } }
-  private wheel = (event: WheelEvent) => {
-    event.preventDefault()
-    const by = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.host.height : 1, { x, y } = this.local(event)
-    if (event.ctrlKey || event.metaKey) this.zoomAt(x, y, Math.exp(-event.deltaY * by * 0.005))
-    else if (event.shiftKey && !event.deltaX) this.panBy(-event.deltaY * by, 0)
-    else this.panBy(-event.deltaX * by, -event.deltaY * by)
+  /** The innermost container at a point, apart from the ones that are being moved and what is in them. */
+  containerAt(screenX: number, screenY: number, except: ReadonlySet<string>): string | undefined {
+    const point = { ...this.world({ x: screenX, y: screenY }), width: 0, height: 0 }, moving = (id: string) => except.has(id) || this.index.path(id).some(node => except.has(node.id))
+    return this.scene.index.query(point).filter(({ node }) => node.kind === 'container' && !moving(node.id)).toSorted((a, b) => b.depth - a.depth)[0]?.node.id ?? this.scene.root
   }
-  private down = (event: PointerEvent) => {
-    if (this.drag || event.button > 1) return
-    this.options.root.setPointerCapture(event.pointerId)
-    this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY }
-    if (event.button === 0) { const { x, y } = this.local(event); this.select(this.at(x, y)?.item.node.id) }
+  /** The end of a step where a wire can start, close to a point of the screen. */
+  portAt(screenX: number, screenY: number): { readonly item: SceneNode; readonly port: Port } | undefined {
+    if (detailAt(this.camera.scale) === 'far') return undefined
+    const { x, y } = this.world({ x: screenX, y: screenY }), by = Math.min(14, 10 / this.camera.scale)
+    let best: { item: SceneNode; port: Port } | undefined, least = by
+    for (const item of this.scene.index.query({ x: x - by, y: y - by, width: by * 2, height: by * 2 })) for (const port of outputsOf(item)) {
+      const far = Math.hypot(port.x - x, port.y - y)
+      if (far <= least) { least = far; best = { item, port } }
+    }
+    return best
   }
-  private move = (event: PointerEvent) => {
-    if (this.drag?.id !== event.pointerId) return
-    this.panBy(event.clientX - this.drag.x, event.clientY - this.drag.y)
-    this.drag.x = event.clientX; this.drag.y = event.clientY
+  /** The wire that runs within a few points of a point of the screen. */
+  wireAt(screenX: number, screenY: number): SceneWire | undefined {
+    const { x, y } = this.world({ x: screenX, y: screenY }), by = 6 / this.camera.scale
+    let best: SceneWire | undefined, least = by
+    for (const item of this.scene.wires) {
+      if (!intersects(item, { x: x - by, y: y - by, width: by * 2, height: by * 2 })) continue
+      for (let at = 1; at < item.points.length; at++) {
+        const a = item.points[at - 1]!, b = item.points[at]!, wide = b.x - a.x, high = b.y - a.y, part = Math.max(0, Math.min(1, ((x - a.x) * wide + (y - a.y) * high) / (wide * wide + high * high || 1)))
+        const far = Math.hypot(a.x + part * wide - x, a.y + part * high - y)
+        if (far <= least) { least = far; best = item }
+      }
+    }
+    return best
   }
-  private up = (event: PointerEvent) => { if (this.drag?.id === event.pointerId) this.drag = undefined }
-  private doubleClick = (event: MouseEvent) => {
-    const { x, y } = this.local(event), hit = this.at(x, y)
-    if (hit?.header) this.open(hit.item.node.id)
+
+  // --- What is only there while something is dragged ---
+
+  /** Takes a picture of the nodes that follows the pointer, and greys out the ones that stay behind. */
+  lift(ids: readonly string[]): void {
+    const { layers } = this
+    if (!layers) return
+    this.putDown()
+    for (const id of ids) {
+      const item = this.scene.byId.get(id)
+      if (!item) continue
+      const { node, x, y, width, height } = item, tone = tones[(node.kind === 'step' ? stepTypes[node.type] : containerTypes[node.type]).tone], card = new Graphics()
+      card.roundRect(x, y, width, height, 6).fill({ color: colors.card, alpha: 0.9 }).stroke({ color: colors.accent, width: 1.5 }).rect(x, y + 4, 3, height - 8).fill(tone)
+      const text = new Text({ text: node.name, style: styles.title, resolution: computeTextResolution(this.host.app!.renderer.resolution, this.camera.scale) })
+      text.position.set(x + 36, y + 5)
+      layers.lifted.addChild(card, text)
+      layers.behind.roundRect(x, y, width, height, 6).fill({ color: colors.background, alpha: 0.6 })
+    }
+    this.host.invalidate()
   }
-  private key = (event: KeyboardEvent) => {
-    const middle = [this.host.width / 2, this.host.height / 2] as const
-    if (event.key === 'Escape' && this.scene.root !== undefined) this.open(undefined)
-    else if (event.key === 'Enter' && this.selectedId !== undefined) this.open(this.selectedId)
-    else if (event.key === '+' || event.key === '=') this.zoomAt(...middle, 1.25)
-    else if (event.key === '-') this.zoomAt(...middle, 0.8)
-    else if (event.key === '0') this.fit()
-    else return
-    event.preventDefault()
+  carry(x: number, y: number): void { this.layers?.lifted.position.set(x, y); this.host.invalidate() }
+  get carried(): Point { const { x = 0, y = 0 } = this.layers?.lifted.position ?? {}; return { x, y } }
+  /** Shows where something would go: a container, the open canvas, or a step for a wire. */
+  mark(target: { readonly id: string | undefined; readonly fits: boolean } | undefined): void {
+    const graphics = this.layers?.target
+    if (!graphics) return
+    graphics.clear()
+    const box = target && (target.id === undefined || target.id === this.scene.root ? undefined : this.scene.byId.get(target.id))
+    if (box) graphics.roundRect(box.x, box.y, box.width, box.height, 8).fill({ color: target!.fits ? colors.accent : colors.failure, alpha: 0.1 }).stroke({ color: target!.fits ? colors.accent : colors.failure, width: 2 / Math.min(1, this.camera.scale) })
+    this.host.invalidate()
   }
+  /** The wire that is being drawn, from a port to the pointer. */
+  thread(from: Point, to: Point, fits: boolean): void {
+    this.layers?.thread.clear().moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: fits ? colors.accent : colors.failure, width: 2 / Math.min(1, this.camera.scale) })
+    this.host.invalidate()
+  }
+  putDown(): void {
+    const { layers } = this
+    if (!layers) return
+    for (const child of layers.lifted.removeChildren()) child.destroy({ children: true })
+    layers.lifted.position.set(0, 0)
+    for (const graphics of [layers.behind, layers.target, layers.thread]) graphics.clear()
+    this.host.invalidate()
+  }
+  /** Shows the ends of the node under the pointer, where a wire can start or arrive. */
+  hover(id: string | undefined): void { if (id !== this.hovered) { this.hovered = id; this.drawSelection(); this.host.invalidate() } }
 }
 
 /** One dot per 16 points, drawn at twice the size so that it stays round. */
