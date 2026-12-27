@@ -34,7 +34,7 @@ public static class LoopChecks
                 case MethodDeclarationSyntax method when IsCleanup(method):
                     if (method.Body is { } body) Inside(body);
                     // "=> Close();" of a method without a result
-                    else if (method.ExpressionBody is { } arrow && method.ReturnType is PredefinedTypeSyntax)
+                    else if (method.ExpressionBody is { } arrow && IsVoid(method))
                     {
                         arrows.Add(new(arrow.ArrowToken.Span, $"{{ {Cleanup} {{"));
                         Put(method.SemicolonToken.Span.End, " } }", last: true);
@@ -68,8 +68,10 @@ public static class LoopChecks
     // Dispose, and the parts that the usual pattern has. One that answers with a task must be async: otherwise it returns before it is done.
     private static bool IsCleanup(MethodDeclarationSyntax method) => method.Identifier.Text switch
     {
-        "Dispose" => method.ParameterList.Parameters.Count <= 1 && method.ReturnType is PredefinedTypeSyntax,
+        "Dispose" => method.ParameterList.Parameters.Count <= 1 && IsVoid(method),
         "DisposeAsync" or "DisposeAsyncCore" => method.ParameterList.Parameters.Count == 0 && method.Modifiers.Any(SyntaxKind.AsyncKeyword),
         _ => false
     };
+
+    private static bool IsVoid(MethodDeclarationSyntax method) => method.ReturnType is PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword };
 }

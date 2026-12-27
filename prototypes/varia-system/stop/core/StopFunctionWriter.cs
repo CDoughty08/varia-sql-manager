@@ -15,17 +15,10 @@ public sealed class StopFunctionWriter(Toolbox tools) : FunctionWriter(tools)
     {
         switch (statement)
         {
-            // Nothing new begins after a Stop, also outside a loop.
+            // Nothing new begins after a Stop, also outside a loop. This also ends a Function whose catch took the exception of a Stop.
             case Assign or Call:
                 Line($"{Sign}.Check();");
                 base.Write(statement);
-                break;
-            // An ordinary catch must not go on after a Stop.
-            case Catch one:
-                Line("try");
-                Braces(() => Write(one.Body));
-                Line($"catch (Exception {one.Error}) when (!{Sign}.Stopped)");
-                Braces(() => Write(one.Handler));
                 break;
             // What the tool declares cannot be read after it, because it is in a block now.
             case UseTool use when use.Lanes.TryGetValue("finally", out Statement? cleanup):
