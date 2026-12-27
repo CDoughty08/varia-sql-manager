@@ -98,12 +98,14 @@ sealed class SqlServerTarget(Server server) : ITarget
             ALTER INDEX ALL ON dbo.Loaded SET (ALLOW_PAGE_LOCKS = OFF);
             CREATE TABLE dbo.Marker (attempt nvarchar(40) PRIMARY KEY, what varchar(10) NOT NULL);
             CREATE TABLE dbo.Side (does varchar(10) NOT NULL);
+            CREATE TABLE dbo.Triggered (step nvarchar(40) NOT NULL, attempt nvarchar(40) NOT NULL, n int NOT NULL, note nvarchar(200) NOT NULL);
             CREATE USER sees; CREATE USER blind;
             GRANT SELECT, INSERT, DELETE ON SCHEMA::dbo TO sees; GRANT SELECT, INSERT, DELETE ON SCHEMA::dbo TO blind;
             """);
-        // Triggers of the target's owner that end the transaction. Only a load that asks for it fires the second one.
+        // Triggers of the target's owner that end the transaction. Dbo.Triggered is a table of its own, because a bulk copy that fires no
+        // triggers needs the right to alter the table as soon as it has one.
         await ScalarAsync(connection, null, "CREATE TRIGGER dbo.SideEnds ON dbo.Side AFTER INSERT AS IF EXISTS (SELECT * FROM inserted WHERE does = 'commit') COMMIT ELSE ROLLBACK");
-        await ScalarAsync(connection, null, "CREATE TRIGGER dbo.LoadedCommits ON dbo.Loaded AFTER INSERT AS IF EXISTS (SELECT * FROM inserted WHERE note = 'commits') COMMIT");
+        await ScalarAsync(connection, null, "CREATE TRIGGER dbo.TriggeredCommits ON dbo.Triggered AFTER INSERT AS COMMIT");
         return (server with { User = "sees", Password = password }, server with { User = "blind", Password = password });
     }
 
@@ -117,7 +119,7 @@ sealed class SqlServerTarget(Server server) : ITarget
             await Task.Delay(20);
         }
         var rows = new Dictionary<string, int>();
-        await using var command = new SqlCommand("SELECT attempt, count(*) FROM dbo.Loaded WHERE step = @step GROUP BY attempt", connection);
+        await using var command = new SqlCommand("SELECT attempt, count(*) FROM (SELECT step, attempt FROM dbo.Loaded UNION ALL SELECT step, attempt FROM dbo.Triggered) AS both WHERE step = @step GROUP BY attempt", connection);
         command.Parameters.AddWithValue("@step", step);
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) rows[reader.GetString(0)] = reader.GetInt32(1);
@@ -135,8 +137,8 @@ sealed class SqlServerTarget(Server server) : ITarget
         {
             using var rows = new DataTable();
             foreach (var (name, type) in new[] { ("step", typeof(string)), ("attempt", typeof(string)), ("n", typeof(int)), ("note", typeof(string)) }) rows.Columns.Add(name, type);
-            for (int n = from; n < from + count; n++) rows.Rows.Add(step, attempt, n, triggers ? "commits" : new string('x', 100));
-            using var copy = new SqlBulkCopy(connection, SqlBulkCopyOptions.CheckConstraints | (triggers ? SqlBulkCopyOptions.FireTriggers : 0), transaction) { DestinationTableName = "dbo.Loaded" };
+            for (int n = from; n < from + count; n++) rows.Rows.Add(step, attempt, n, new string('x', 100));
+            using var copy = new SqlBulkCopy(connection, SqlBulkCopyOptions.CheckConstraints | (triggers ? SqlBulkCopyOptions.FireTriggers : 0), transaction) { DestinationTableName = triggers ? "dbo.Triggered" : "dbo.Loaded" };
             foreach (DataColumn column in rows.Columns) copy.ColumnMappings.Add(column.ColumnName, column.ColumnName);
             await copy.WriteToServerAsync(rows);
         }

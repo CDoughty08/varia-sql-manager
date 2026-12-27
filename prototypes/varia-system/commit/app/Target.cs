@@ -15,7 +15,7 @@ interface ILoad : IAsyncDisposable
 {
     /// <summary>Deletes the rows of this step, for a step that is designed to be repeated.</summary>
     Task ClearAsync();
-    /// <summary>With triggers, the target has one that commits as soon as rows arrive.</summary>
+    /// <summary>With triggers, the rows go to a table with one that commits.</summary>
     Task AddRowsAsync(int from, int count, bool triggers = false);
     Task MarkAsync();
     /// <summary>Runs SQL of your own. WithValue: it is sent with the step and the attempt as @step and @attempt. EndedIt: the target itself says that the SQL ended the transaction.</summary>

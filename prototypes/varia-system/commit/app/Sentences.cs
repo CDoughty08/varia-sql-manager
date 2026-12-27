@@ -123,7 +123,9 @@ static class Sentences
         async Task Sql(string name, string? sql, State expected, int rows, bool marked = false, bool withValue = false, string? mistake = null, bool dies = false, bool triggers = false)
         {
             var run = await OnceAsync(proof, coordinator, Plain with { Sql = sql, Marked = marked, WithValue = withValue, Triggers = triggers, Mistake = mistake }, dies ? "ran" : null, (machine, _) => { machine.Kill(); return Task.CompletedTask; });
-            proof.Case(name, run.Attempt.State == expected && run.Rows == rows, $"{run.Attempt.State}, {run.Rows} rows: {run.Attempt.Why}");
+            // A load that failed for another reason proves nothing about the SQL.
+            bool because = expected != State.Failed || run.Attempt.Why?.StartsWith("the SQL", StringComparison.Ordinal) == true;
+            proof.Case(name, run.Attempt.State == expected && run.Rows == rows && because, $"{run.Attempt.State}, {run.Rows} rows: {run.Attempt.Why}");
         }
         const string sentence = "SQL that ends the transaction gives Unknown";
         const int all = WorkerSettings.Rows;
@@ -185,7 +187,7 @@ static class Sentences
                 return Task.CompletedTask;
             });
             proof.Case(name, marked ? late.Attempt.State == State.Unknown && late.Rows == all : late.Attempt.State == State.Closed && late.Rows == 0,
-                $"{late.Attempt.State} with {await atClosing.Task} rows, and later {late.Rows} rows, {(late.Attempt.Alert is null ? "no alert" : "an alert")}");
+                $"{late.Attempt.State} with {await atClosing.Task.WaitAsync(TimeSpan.FromSeconds(30))} rows, and later {late.Rows} rows, {(late.Attempt.Alert is null ? "no alert" : "an alert")}");
         }
         await GoesOnAsync(proof, coordinator);
 
