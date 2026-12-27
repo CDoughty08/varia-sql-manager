@@ -126,6 +126,8 @@ static class EditTests
             InCode(result, "path of odd, path of rejects, subject of send-sheet");
         }, _ => { });
         Edit(cases, "delete a container", p => p.Remove(p.Block("sequence prepare"), above: 1).Remove(p.At("after prepare on=success")), e => e.Delete("q1p7r"));
+        // Order wires and row wires are counted apart: the loop still waits for what came before the Data Flow.
+        Edit(cases, "delete a Data Flow whose Stage is read elsewhere", p => p.Remove(p.Block("dataflow extract")).Change(p.At("after extract on=success"), "extract", "prepare").Remove(p.At("in rows from=extract.keep")), e => e.Delete("d3f7a"));
     }
 
     static void Names(Cases cases)
@@ -534,6 +536,34 @@ static class EditTests
         odd("an empty lane takes a moved step and a copy", start + "  sequence q id=q1 {\n    step a id=s1\n    catch {}\n    finally\n  } // q\n  step b id=s2\n}\n", e => { e.Move("s2", new GraphSpot("q1", "catch")); e.Paste(new GraphSpot("q1", "finally"), e.Copy(["s1"])); }, start + "  sequence q id=q1 {\n    step a id=s1\n    catch {\n      step b id=s2\n    }\n    finally {\n      step a2 id=new1\n    }\n  } // q\n}\n");
         odd("a copy of a container with spaces in its name gets a name like it", start + "  sequence \"Do it\" id=q1 {\n    step a id=s1\n  } // Do it\n}\n", e => e.Paste(new GraphSpot("g1"), e.Copy(["q1"])), start + "  sequence \"Do it\" id=q1 {\n    step a id=s1\n  } // Do it\n  sequence \"Do it2\" id=new1 {\n    step a2 id=new2\n  } // Do it2\n}\n");
         odd("a copy of a container with a line end in its name keeps its closing line", start + "  sequence \"a\\nb\" id=q1 {\n  }\n}\n", e => e.Paste(new GraphSpot("g1"), e.Copy(["q1"])), start + "  sequence \"a\\nb\" id=q1 {\n  }\n  sequence \"\"\"\na\nb2\n\"\"\" id=new1 {\n  } // a b2\n}\n");
+        odd("a deleted step gives on its order and its rows, each by itself", "blueprint g id=g1 {\n  step a id=s1\n  step b id=s2 {\n    after a on=any\n    in rows from=a.rows\n  }\n  step c id=s3 {\n    // Then c.\n    after b on=success\n    in data from=b.rows\n  }\n}\n", e => e.Delete("s2"),
+            "blueprint g id=g1 {\n  step a id=s1\n  step c id=s3 {\n    // Then c.\n    after a on=any\n    in data from=a.rows\n  }\n}\n");
+        odd("loose comments of a container with nothing but lanes lose one level", start + "  sequence q id=q1 {\n    // loose\n\n    /- step off id=s9 {\n      to x\n    }\n    finally {\n      step a id=s1\n    }\n  } // q\n}\n", e => e.Unwrap("q1"), start + "  // loose\n\n  /- step off id=s9 {\n    to x\n  }\n}\n");
+        odd("a loose comment that is alone in a container loses one level", start + "  sequence q id=q1 {\n\n    // loose\n  } // q\n}\n", e => e.Unwrap("q1"), start + "\n  // loose\n}\n");
+        cases.Run("a delete is refused if one line names the step and another one", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(start + "  step a id=s1\n  step x id=s2\n  step b id=s3 {\n    after a\n  }\n  step c id=s4 {\n    after b x\n  }\n}\n"));
+            Check.That(Check.Throws<GraphEditException>(() => editor.Delete("s3"), "The delete").Message.Contains("names one step"), "It says something else");
+        });
+        cases.Run("a pasted value that now finds something else is in the result", () =>
+        {
+            var text = start + "  parameter region\n  sequence p id=q1 {\n    var low\n    step w id=s0\n    catch {\n      step find id=s1\n      step tell id=s2 {\n        bind x from=find.Rows\n        bind y from=low\n        bind z from=region\n        bind v from=w.Rows\n      }\n    }\n  } // p\n  sequence r id=q2 {\n    var low\n    step v id=s8\n    catch {\n      step find id=s3\n    }\n  } // r\n}\n";
+            void Lists(string what, GraphEditor from, GraphEditor into, GraphSpot spot, params string[] names)
+            {
+                var result = into.Paste(spot, from.Copy(["s2"]));
+                Check.That(result.Broken.Select(place => place.Text).SequenceEqual(names), $"{what} lists: {string.Join(", ", result.Broken)}\n{into.Text}");
+                foreach (var place in result.Broken) Check.That(into.Text.Split('\n')[place.Line - 1].EndsWith("from=" + place.Text, StringComparison.Ordinal) && place.What == $"bind of {into.Graph.Item(result.NewId!).Name}", $"{what}: the place is not the one of {place}");
+            }
+            GraphEditor Open(string file) => new(KdlText.Encode(file), Ids());
+            var one = Open(text);
+            Lists("A paste into another lane", one, one, new GraphSpot("q2", "catch"), "find.Rows", "low");
+            one = Open(text);
+            Lists("A paste beside the step", one, one, new GraphSpot("q1", "catch"));
+            one = Open(text);
+            Lists("A paste where the names mean nothing", one, one, new GraphSpot("g1"), "find.Rows", "low");
+            // In another file a value goes by its name, and the person hears of each one.
+            Lists("A paste into another file", Open(text), Open("graph other id=g2 {\n  parameter region\n  step find id=s1x\n}\n"), new GraphSpot("g2"), "find.Rows", "low", "region", "w.Rows");
+        });
         cases.Run("a step that leaves its loop is in the result with what names the loop's item", () =>
         {
             var editor = new GraphEditor(KdlText.Encode(Night), Ids());

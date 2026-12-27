@@ -27,8 +27,8 @@ Two things came out of it that the design does not say yet:
 | Edit | Its lines |
 | --- | --- |
 | Change, add or remove a setting | Its own line. In a text over several lines, only the lines that differ. If escapes in such a text join or add lines and a changed line cannot be told apart safely, all lines of that text are written again. A step without braces gets them |
-| Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces |
-| Delete | The step with the comments directly above it, and the wires to it. If one wire came in and one went out, the second is changed into a wire past the gap, as in the mock |
+| Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces. A value in the copy that names something outside it gets the path from the new place, [if there is one](#values-that-a-paste-cannot-keep) |
+| Delete | The step with the comments directly above it, and the wires to it. If one order wire came in and one went out, the second is changed into a wire past the gap. The same goes for row wires. The mock counts both kinds together |
 | Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line |
 | Connect, disconnect | One line in the step that receives the wire |
 | Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. It goes away, with its note, if the same wire is there already, or if it joined the step and the container that the step moves into. A value that names a moved step gets its new path |
@@ -43,6 +43,13 @@ An edit finds a step by its id, and a person can forget the id in the text view.
 listed as a problem with its line. Until the id is there, every edit and copy in that file is refused, as when an id is there
 twice. Otherwise an unwrap could take the step away, or a move could leave a wrong wire, and nothing would say so. A step or
 container is known by its word, or by the steps in it.
+
+### Values that a paste cannot keep
+
+A copied value may name a step that has no name from the new place, because it is in an If or a lane, or is not in this file.
+Then the value stays as it is, and the result lists it. That also holds if the name now finds another step, parameter or
+variable. So after a paste into another file every value is listed that named something outside the copy, also
+`from=region` where both files have a `region`. The person decides if it is the right one.
 
 ### Uses in C# that an edit does not change
 
@@ -69,7 +76,7 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 130 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 136 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
@@ -93,7 +100,12 @@ A third review found that an unwrap lost the note of the container's own wire, a
 of its own. It also found that a step could leave its loop without a word, and two edits that stopped with a poor error. All
 are corrected. The eight new cases failed before that, and 11 faults put in by hand in these places were all caught.
 
-Times, only to show the size. They are from before the last correction, and other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
+A fourth review found that deleting a Data Flow whose Stage is read elsewhere lost the order around it, that a pasted value could
+take its data from another step without a word, and that loose comments of an unwrapped container with nothing but lanes stood
+one level too deep. All are corrected. The five new cases for them fail with the code from before. Eight faults put in by hand in
+these places were all caught. The random test now also checks the order around a deleted step.
+
+Times, only to show the size. They are from before the last two corrections, and other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 
 | | 60 steps, 13 KB | 531 steps, 115 KB |
 | --- | --- | --- |

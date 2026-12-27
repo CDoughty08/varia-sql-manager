@@ -249,6 +249,10 @@ static class RandomTests
             var now = after.Wires();
             if (kind is "unwrap" or "delete")
             {
+                // Whoever came after a deleted step now comes after what that one came after, if there was one of each.
+                static bool Order((string From, string To, string How) wire) => wire.How.StartsWith("on=", StringComparison.Ordinal);
+                if (kind is "delete" && was.Where(wire => Order(wire) && gone.Contains(wire.To) && !gone.Contains(wire.From)).ToList() is [var first] && was.Where(wire => Order(wire) && gone.Contains(wire.From) && !gone.Contains(wire.To)).ToList() is [var last])
+                    Check.That(now.Any(wire => Order(wire) && wire.From == first.From && wire.To == last.To), $"{last.To} does not wait for {first.From}");
                 was = was.Where(wire => !gone.Contains(wire.From) && !gone.Contains(wire.To)).ToList();
                 Check.That(was.All(now.Contains), "A wire between others was lost");
                 return;

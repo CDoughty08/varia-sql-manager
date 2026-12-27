@@ -4,7 +4,11 @@ namespace Varia.Proofs.GraphFiles;
 public sealed record GraphClip(string Text, string Indentation, IReadOnlyList<GraphClip.Outside> Names)
 {
     /// <summary>This value, in a statement of this step, meant the step with this id, or a parameter or variable if there is no id.</summary>
-    public sealed record Outside(string Owner, string Statement, string Value, string? Id, string Name);
+    public sealed record Outside(string Owner, string Statement, string Value, string? Id, string Name, string Scope)
+    {
+        /// <summary>Whether a value means the same thing now. A parameter has no id, so it is the one with this name in the same place.</summary>
+        public bool Is(GraphName? found) => found != null && found.Item?.Id == Id && (Id != null || found.Name == Name && found.Scope.Key == Scope);
+    }
 }
 
 /// <summary>
@@ -82,8 +86,8 @@ public sealed partial class GraphEditor
     }
 
     /// <summary>
-    /// Removes a step with its note and its wires. If one wire came in and one of the same kind went out, they become one. Values
-    /// that named the step stay, and are in the result, also those in C#.
+    /// Removes a step with its note and its wires. If one order wire came in and one went out, they become one, and so do two row
+    /// wires. The two kinds are counted apart. Values that named the step stay, and are in the result, also those in C#.
     /// </summary>
     public GraphEditResult Delete(string id) => Edit($"Delete {graph.Item(id).Label}", () =>
     {
@@ -94,18 +98,26 @@ public sealed partial class GraphEditor
     void Remove(GraphItem item)
     {
         if (item.IsRoot) throw new GraphEditException("The graph itself cannot be deleted");
-        bool Wire(GraphUse use) => use.IsOrderWire || use.IsRowWire;
-        var into = graph.Uses.Where(use => Wire(use) && use.Owner == item).ToList();
-        var from = graph.Uses.Where(use => Wire(use) && !item.Contains(use.Owner) && use.Path.Any(step => step.Item == item)).ToList();
-        var splices = from.Select(use => use.Statement).Distinct().Select(RemoveWire).ToList();
-        if (into.Count == 1 && from.Count == 1 && into[0].IsOrderWire == from[0].IsOrderWire && from[0].Owner.Parent == item.Parent && into[0].Target is { Item: { } first } && first.Parent == item.Parent)
-        {
-            // The name of an input that takes the rows stays the one of the receiver.
-            var (old, next) = (into[0], from[0]);
-            var there = graph.Uses.Any(use => use.Owner == next.Owner && use != next && use.IsOrderWire == next.IsOrderWire && Wire(use) && use.Entry.Value.Text == old.Entry.Value.Text);
-            if (!there) splices = [old.IsOrderWire ? Replace(next.Statement.Start, next.Statement.End, text[old.Statement.Start..old.Statement.End]) : ReplacePart(next.Entry, 0, next.Entry.Value.Text.Length, old.Entry.Value.Text)];
-        }
+        var gone = graph.Uses.Where(use => (use.IsOrderWire || use.IsRowWire) && !item.Contains(use.Owner) && use.Path.Any(step => step.Item == item)).ToList();
+        var splices = new List<Splice>();
+        Bridge(use => use.IsOrderWire);
+        Bridge(use => use.IsRowWire);
         Apply(splices.Append(RemoveWithComments(item.Node)));
+
+        void Bridge(Func<GraphUse, bool> kind)
+        {
+            var into = graph.Uses.Where(use => kind(use) && use.Owner == item).ToList();
+            var from = gone.Where(kind).ToList();
+            var cuts = from.Select(use => use.Statement).Distinct().Select(RemoveWire).ToList();
+            if (into.Count == 1 && from.Count == 1 && from[0].Owner.Parent == item.Parent && into[0].Target is { Item: { } first } && first.Parent == item.Parent)
+            {
+                // The name of an input that takes the rows stays the one of the receiver.
+                var (old, next) = (into[0], from[0]);
+                var there = graph.Uses.Any(use => use.Owner == next.Owner && use != next && kind(use) && use.Entry.Value.Text == old.Entry.Value.Text);
+                if (!there) cuts = [old.IsOrderWire ? Replace(next.Statement.Start, next.Statement.End, text[old.Statement.Start..old.Statement.End]) : ReplacePart(next.Entry, 0, next.Entry.Value.Text.Length, old.Entry.Value.Text)];
+            }
+            splices.AddRange(cuts);
+        }
     }
 
     Splice RemoveWire(KdlNode wire)
@@ -345,7 +357,8 @@ public sealed partial class GraphEditor
         var (boxStart, boxEnd) = (lines.WithCommentsAbove(node), lines.Of(node).End);
         if (node.Body == null || text[(node.Body.Open + 1)..node.Body.Close].All(KdlText.IsSpace)) { Apply([Replace(boxStart, boxEnd, "")]); return null; }
         var (bodyStart, closeStart) = (lines.BodyStart(node.Body), lines.CloseStart(node.Body));
-        var inner = box.Items.FirstOrDefault(item => !item.IsLane) is { } any ? lines.Indentation(any.Node) : indentation;
+        // Without a step of its own, its first line says how deep its lines stand.
+        var inner = box.Items.FirstOrDefault(item => !item.IsLane) is { } any ? lines.Indentation(any.Node) : SpaceOf(LinesOf(text[bodyStart..closeStart]).Select(line => line.Text).FirstOrDefault(line => line.Trim().Length > 0) ?? "");
         var pieces = new List<Splice>();
         var at = bodyStart;
         foreach (var gone in box.Settings.Concat(box.Items.Where(item => item.IsLane).Select(lane => lane.Node)).OrderBy(gone => gone.Start))
@@ -382,7 +395,7 @@ public sealed partial class GraphEditor
         var indentation = lines.Indentation(items[0].Node);
         var copy = string.Concat(items.Select(item => lines.Moved(lines.WithCommentsAbove(item.Node), lines.Of(item.Node).End, lines.Indentation(item.Node), indentation)));
         var names = graph.Uses.Where(use => use.Target != null && items.Any(item => item.Contains(use.Owner)) && !items.Any(item => use.Target.Item != null ? item.Contains(use.Target.Item) : item.Contains(use.Target.Scope)))
-            .Select(use => new GraphClip.Outside(OwnerId(use), use.Statement.Name, use.Entry.Value.Text, use.Target!.Item?.Id, use.Target.Name)).Distinct().ToList();
+            .Select(use => new GraphClip.Outside(OwnerId(use), use.Statement.Name, use.Entry.Value.Text, use.Target!.Item?.Id, use.Target.Name, use.Target.Scope.Key)).Distinct().ToList();
         return new GraphClip(copy, indentation, names);
     }
 
@@ -390,15 +403,16 @@ public sealed partial class GraphEditor
 
     /// <summary>
     /// Pastes a copy, also from another file. Every step gets a new id, and a new name if the file already has one like it. Wires
-    /// between the copied steps come along, wires from outside do not. Values that named something outside still do, if it is here.
+    /// between the copied steps come along, wires from outside do not. Values that named something outside still do, if it is here
+    /// and has a name from there. If not, the value stays as it is and is in the result, also if it now finds something else.
     /// </summary>
     public GraphEditResult Paste(GraphSpot spot, GraphClip clip)
     {
-        List<GraphPlace> inCode = [];
-        return Edit("Paste", () => Paste(spot, clip, inCode), () => inCode);
+        List<GraphPlace> broken = [], inCode = [];
+        return Edit("Paste", () => Paste(spot, clip, broken, inCode), () => (broken, inCode));
     }
 
-    string? Paste(GraphSpot spot, GraphClip clip, List<GraphPlace> inCode)
+    string? Paste(GraphSpot spot, GraphClip clip, List<GraphPlace> broken, List<GraphPlace> inCode)
     {
         EnsureBody(Scope(spot));
         var home = Scope(spot);
@@ -411,9 +425,11 @@ public sealed partial class GraphEditor
         var outside = copy.graph.Uses.Where(use => use.Target == null && (use.IsOrderWire || use.IsRowWire) && use.Owner.Parent!.IsRoot).Select(use => use.Statement).Distinct().ToList();
         copy.Apply(outside.Select(copy.RemoveWithComments));
         var retarget = new List<Splice>();
-        foreach (var use in copy.graph.Uses.Where(use => use.Target == null))
+        // What each value meant, in the order of the copy. The new ids, names and paths below do not change that order.
+        var meanings = copy.graph.Uses.Select(use => use.Target != null ? null : clip.Names.FirstOrDefault(name => name.Owner == OwnerId(use) && name.Statement == use.Statement.Name && name.Value == use.Entry.Value.Text)).ToList();
+        foreach (var (use, meaning) in copy.graph.Uses.Zip(meanings))
         {
-            if (clip.Names.FirstOrDefault(name => name.Owner == OwnerId(use) && name.Statement == use.Statement.Name && name.Value == use.Entry.Value.Text) is not { } meant) continue;
+            if (meaning is not { } meant) continue;
             var target = meant.Id != null ? graph.Items.FirstOrDefault(item => item.Id == meant.Id) is { Name: { } name } found ? new GraphName(name, found.Parent!, found, found.Node) : null : null;
             if (target == null || Path(target, home, item => item.Parent) is not { } path) continue;
             // The path before was as long as the part up to the name that was meant.
@@ -447,6 +463,9 @@ public sealed partial class GraphEditor
         ready = Shifted(ready, clip.Indentation, indentation).ReplaceLineEndings(lineEnd);
         var pasted = copy.graph.Root.Items[0].Id;
         Apply([Insert(at, ready)]);
+        var uses = graph.Uses.Where(use => ids.Contains(OwnerId(use))).ToList();
+        if (uses.Count != meanings.Count) throw new InvalidOperationException("The copy does not name as many things as before.");
+        broken.AddRange(uses.Zip(meanings).Where(pair => pair.Second?.Is(pair.First.Target) == false).Select(pair => Place(pair.First)));
         return pasted;
     }
 }

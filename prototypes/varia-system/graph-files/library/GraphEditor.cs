@@ -72,7 +72,7 @@ public sealed partial class GraphEditor
 
     // --- One edit, undo and redo ---
 
-    GraphEditResult Edit(string what, Func<string?> edit, Func<IReadOnlyList<GraphPlace>>? inCode = null)
+    GraphEditResult Edit(string what, Func<string?> edit, Func<(List<GraphPlace> Broken, List<GraphPlace> InCode)>? more = null)
     {
         var (oldText, oldGraph, oldLines) = (text, graph, lines);
         groups = [];
@@ -82,7 +82,8 @@ public sealed partial class GraphEditor
             var id = edit();
             if (graph.Problems.ExceptBy(oldGraph.Problems.Select(old => old.Key), problem => problem.Key).FirstOrDefault() is { } problem) throw new GraphEditException(problem.Text);
             if (text != oldText) { done.Push(new Change(what, groups)); undone.Clear(); }
-            return new GraphEditResult(id, Broken(oldGraph), [.. InCode(oldGraph, graph), .. inCode?.Invoke() ?? []]);
+            var (broken, inCode) = more?.Invoke() ?? ([], []);
+            return new GraphEditResult(id, [.. Broken(oldGraph).Union(broken).OrderBy(place => place.Line)], [.. InCode(oldGraph, graph), .. inCode]);
         }
         catch (Exception error)
         {
@@ -154,8 +155,10 @@ public sealed partial class GraphEditor
         var before = old.Uses.ToLookup(Key, Meant);
         var outside = old.Uses.Select(NoItem).ToHashSet();
         return graph.Uses.Where(use => NoItem(use) is { } item && !outside.Contains(item) || (before[Key(use)].FirstOrDefault() is { } was ? was != Meant(use) : use.Target == null && !before.Contains(Key(use))))
-            .Select(use => graph.Place(use.Entry.Start, $"{use.Statement.Name} of {use.Owner.Label}", use.Entry.Value.Text)).ToList();
+            .Select(Place).ToList();
     }
+
+    GraphPlace Place(GraphUse use) => graph.Place(use.Entry.Start, $"{use.Statement.Name} of {use.Owner.Label}", use.Entry.Value.Text);
 
     /// <summary>The C# that named something by a path which is another one now, or none: after a rename, but also after a move, a wrap or a delete.</summary>
     static List<GraphPlace> InCode(GraphFile old, GraphFile now)
