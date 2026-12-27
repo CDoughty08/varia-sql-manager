@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -60,14 +61,16 @@ public static class Acts
         finally { Thread.Sleep(cleanup); }
     }
 
-    /// <summary>A cleanup with many small ones inside it, one after the other. Together they need 3 seconds.</summary>
+    /// <summary>A cleanup with many small ones inside it, one after the other. It takes 3 seconds, however long a pause is on this system.</summary>
     public static void PutManyBack(string name, Action<string> note)
     {
         note($"{name} began");
-        for (int part = 0; part < 150; part++)
+        long begin = Stopwatch.GetTimestamp();
+        // More than a step may have in a row, right at the beginning.
+        for (int part = 0; part < 150 || Stopwatch.GetElapsedTime(begin).TotalSeconds < 3; part++)
         {
             try { }
-            finally { Thread.Sleep(20); }
+            finally { if (part >= 150) Thread.Sleep(20); }
         }
         note($"{name} ended");
     }
