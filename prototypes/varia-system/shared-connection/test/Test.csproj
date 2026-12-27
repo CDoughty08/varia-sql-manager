@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.SharedConnection</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- No driver here: only the extensions bring one. -->
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+    <ProjectReference Include="../contract/Contract.csproj" />
+    <AssemblyMetadata Include="Extensions" Value="$(MSBuildThisFileDirectory)../extensions" />
+  </ItemGroup>
+</Project>
