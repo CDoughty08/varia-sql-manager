@@ -201,10 +201,46 @@ static class Safeguards
         proof.Case("permission before the first row: a trigger commits, and contact is lost", late.Attempt.State == State.Unknown && late.Rows == WorkerSettings.Rows / 2, $"{late.Attempt.State}, {late.Rows} rows");
         (late, _) = await OwnSql.LoseAsync(proof, coordinator, Plain with { Sql = "WAITFOR DELAY '00:00:05'; " + OwnSql.Commits }, asks: true);
         proof.Case("permission before plain SQL: a trigger commits after contact was lost", late.Attempt.State == State.Unknown && late.Rows == WorkerSettings.Rows, $"{late.Attempt.State}, {late.Rows} rows");
+        await LostQuestionAsync(proof, coordinator);
         var none = await Sentences.OnceAsync(proof, coordinator, Plain, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
         proof.Case("permission before the first row: a table without a trigger is closed", none.Attempt.State == State.Closed && none.Rows == 0, $"{none.Attempt.State}, {none.Rows} rows");
         var harmless = await Sentences.OnceAsync(proof, coordinator, Plain with { Trigger = "nothing" }, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
         proof.Case("the price of the look: a table with a harmless trigger is Unknown", harmless.Attempt.State == State.Unknown && harmless.Rows == 0, $"{harmless.Attempt.State}, {harmless.Rows} rows");
+    }
+
+    /// <summary>The worker got the error, and its line is cut before it can ask how the transaction ended.</summary>
+    private static async Task LostQuestionAsync(Proof proof, CoordinatorHost coordinator)
+    {
+        const string name = "a trigger commits, and the line is cut between the error and the question how it ended";
+        const int all = WorkerSettings.Rows;
+        var sql = Plain with { Sql = "WAITFOR DELAY '00:00:02'; " + OwnSql.Commits };
+        // It holds the next request after the one that gets the error.
+        Task CutTheQuestion(Machine machine, bool rows)
+        {
+            long before = machine.Database.Passed(Direction.Request);
+            _ = Task.Run(async () =>
+            {
+                while (rows ? await proof.Target.CountAsync(machine.Step) == 0 : machine.Database.Passed(Direction.Request) == before) await Task.Delay(20);
+                await machine.Database.HoldNext(Direction.Request);
+                machine.Database.Cut();
+                machine.Database.Set(Line.Pass);
+            });
+            return Task.CompletedTask;
+        }
+        var plain = await Sentences.OnceAsync(proof, coordinator, sql, "asking", (machine, _) => CutTheQuestion(machine, false));
+        proof.Case($"plain SQL: {name}", plain.Attempt is { State: State.Unknown, Reported: nameof(Outcome.NoAnswer), Why: "the SQL got error 3609" } && plain.Rows == all, $"{plain.Attempt.State}, reported {plain.Attempt.Reported}, {plain.Rows} rows: {plain.Attempt.Why}");
+        var load = await Sentences.OnceAsync(proof, coordinator, Plain with { Trigger = "commit, wait" }, "asking", (machine, _) => CutTheQuestion(machine, true));
+        proof.Case($"the load: {name}", load.Attempt is { State: State.Unknown, Reported: nameof(Outcome.NoAnswer) } && load.Attempt.Why?.Contains("ended in the trigger") == true && load.Rows == all / 2, $"{load.Attempt.State}, reported {load.Attempt.Reported}, {load.Rows} rows: {load.Attempt.Why?.ReplaceLineEndings(" ")}");
+
+        var way = Way.All.First(way => way is { Choice: Choice.MyOwnCheck, Sees: true });
+        foreach (string? mistake in new[] { null, "calls a lost question failed" })
+        {
+            var step = new StepRun(coordinator, proof.Sees, way, mistake);
+            await step.RunAsync(special: sql, atPoint: (machine, said) => said == "asking" ? CutTheQuestion(machine, false) : Task.CompletedTask);
+            var (verdict, what) = await Checker.JudgeAsync(coordinator, proof.Target, step, way);
+            if (mistake is null) proof.Case($"a whole step is not doubled: {name}", verdict == Verdict.Right && step.Attempts.Count == 1, $"{verdict}, {what}, {step.Attempts.Count} attempts");
+            else proof.Case("mistake: a question that got no answer counts as not committed, and the step is doubled", verdict == Verdict.Wrong && what.Contains("doubled"), $"{verdict}, {what}, {step.Attempts.Count} attempts");
+        }
     }
 
     /// <summary>What the look finds, and what it only knows that it cannot see.</summary>
@@ -227,7 +263,15 @@ static class Safeguards
             (ITarget.Of(proof.Sees), "MERGE dbo.SideFunction() AS s USING (VALUES (1)) AS v (a) ON 1 = 0 WHEN NOT MATCHED THEN INSERT VALUES ('x');", function), (ITarget.Of(proof.Sees), "UPDATE f SET does = 'x' FROM dbo.SideFunction() AS f", function), (ITarget.Of(proof.Sees), "DELETE SideFunction FROM dbo.SideFunction()", function),
             (ITarget.Of(proof.Sees), "WITH f AS (SELECT * FROM dbo.SideFunction()) INSERT f VALUES ('x')", function), (ITarget.Of(proof.Sees), "WITH f AS (SELECT * FROM dbo.SideFunction()) MERGE f USING (VALUES (1)) AS v (a) ON 1 = 0 WHEN NOT MATCHED THEN INSERT VALUES ('x');", function), (ITarget.Of(proof.Sees), "DELETE f FROM (SELECT * FROM dbo.SideFunction()) AS f", function),
             (ITarget.Of(proof.Sees), "INSERT dbo.Quiet SELECT 1 FROM dbo.SideFunction()", null), (ITarget.Of(proof.Sees), "SELECT * FROM dbo.SideFunction()", null),
-            (ITarget.Of(proof.Sees), "INSERT dbo.Quiet OUTPUT 'x' INTO dbo.Side VALUES (1)", trigger),
+            (ITarget.Of(proof.Sees), "INSERT dbo.Quiet OUTPUT 'x' INTO dbo.Side VALUES (1)", trigger), (ITarget.Of(proof.Sees), "DELETE q OUTPUT 'x' INTO dbo.Side FROM dbo.Quiet AS q", trigger),
+            // Only read, so it does not matter what it is.
+            (ITarget.Of(proof.Sees), "INSERT dbo.Quiet SELECT 1 FROM dbo.Side", null), (ITarget.Of(proof.Sees), "INSERT Quiet SELECT 1 FROM dbo.SideView", null), (ITarget.Of(proof.Sees), "INSERT dbo.Quiet SELECT database_id FROM master.sys.databases", null),
+            (ITarget.Of(proof.Sees), "UPDATE q SET id = 1 FROM dbo.Quiet AS q JOIN dbo.Side AS s ON 1 = 1", null), (ITarget.Of(proof.Sees), "DELETE dbo.Quiet WHERE EXISTS (SELECT * FROM dbo.SideView)", null),
+            (ITarget.Of(proof.Sees), "MERGE dbo.Quiet AS q USING dbo.Side AS s ON 1 = 0 WHEN NOT MATCHED THEN INSERT VALUES (1);", null), (ITarget.Of(proof.Sees), "WITH s AS (SELECT * FROM dbo.Side) INSERT dbo.Quiet SELECT 1 FROM s", null),
+            // Written to, however it is called.
+            (ITarget.Of(proof.Sees), "INSERT dbo.Quiet VALUES (1); INSERT dbo.Side SELECT 'x' FROM dbo.Quiet", trigger), (ITarget.Of(proof.Sees), "UPDATE s SET does = 'x' FROM dbo.Quiet AS q JOIN dbo.Side AS s ON 1 = 1", trigger), (ITarget.Of(proof.Sees), "DELETE Side FROM dbo.Quiet CROSS JOIN dbo.Side", trigger),
+            (ITarget.Of(proof.Sees), "DELETE Quiet FROM work.Quiet", trigger), (ITarget.Of(proof.Sees), "DELETE Quiet FROM dbo.Side AS Quiet", trigger), (ITarget.Of(proof.Sees), "UPDATE S SET does = 'x' FROM dbo.Side AS s", unseen),
+            (ITarget.Of(proof.Sees), "DELETE d FROM (SELECT * FROM dbo.Side) AS d", trigger), (ITarget.Of(proof.Sees), "WITH s AS (SELECT * FROM dbo.Side), t AS (SELECT * FROM s) UPDATE t SET does = 'x'", trigger), (ITarget.Of(proof.Sees), "WITH S AS (SELECT * FROM dbo.Side) DELETE s", trigger),
             (ITarget.Of(proof.Sees), "INSERT dbo.Elsewhere VALUES (1)", unseen), (ITarget.Of(proof.Sees), "INSERT master.dbo.t VALUES (1)", unseen),
             (ITarget.Of(proof.Sees), "DELETE dbo.Parent", cascade), (ITarget.Of(proof.Sees), "INSERT dbo.Parent VALUES (2)", null), (ITarget.Of(proof.Sees), "INSERT dbo.Quiet VALUES (1)", null), (ITarget.Of(proof.Sees), "INSERT varia_proof_commit.dbo.Quiet VALUES (1)", null),
             (ITarget.Of(proof.Sees), "UPDATE q SET id = 1 FROM dbo.Quiet AS q", null), (ITarget.Of(proof.Sees), "INSERT #t VALUES (1)", null), (ITarget.Of(proof.Sees), "DECLARE @t table (a int); INSERT @t VALUES (1)", null), (ITarget.Of(proof.Sees), "SELECT * FROM dbo.Side", null),
@@ -245,6 +289,10 @@ static class Safeguards
             await using var load = await login.BeginAsync("look", "look");
             string? found = await load.WhyAskFirstAsync(null, false, sql);
             if (why is null ? found is not null : found?.EndsWith(why, StringComparison.Ordinal) != true) bad.Add($"{(login == narrow ? "narrow: " : login == denied ? "denied: " : "")}{sql} gave {found ?? "nothing"}");
+            if (why is not null) continue;
+            // The server has to agree that nothing ends the transaction.
+            await load.RunAsync(sql, false);
+            if (await load.WasCommittedAsync() != false) bad.Add($"{sql} was committed");
         }
         proof.Case("the look finds a trigger, or says that it cannot see", bad.Count == 0, $"{cases.Length - bad.Count} of {cases.Length}{string.Concat(bad.Select(one => "; " + one))}");
         int behindView = (int)(await admin.ScalarAsync("SELECT count(*) FROM sys.triggers WHERE parent_id = OBJECT_ID('dbo.SideView')"))!;

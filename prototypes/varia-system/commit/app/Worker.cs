@@ -59,8 +59,15 @@ static class Worker
             permitted = (await line.AskUntilAnsweredAsync(new Request("may commit", settings.Attempt, settings.Process, Old: old))).Yes;
             return permitted;
         }
-        // After an error, how did the transaction end that Rune did not end? Without a line nobody knows.
-        async Task<bool?> WasCommittedAsync() => Holds(Rule.End) && load is not null ? await load.WasCommittedAsync() : null;
+        // After an error, how did the transaction end that Rune did not end? Marked SQL may have written something of its own after a ROLLBACK, so
+        // there "not committed" says nothing. Without an answer it is like any lost line: without permission nothing was sent that lasts, and
+        // with it only the target itself can say no.
+        async Task<Outcome> HowItEndedAsync()
+        {
+            bool? committed = marked || hiding || load is null ? null : Holds(Rule.End) ? await load.WasCommittedAsync() : false;
+            if (settings.Mistake == "calls a lost question failed") committed ??= false;
+            return committed switch { true => Outcome.Ended, false => Outcome.Failed, null => permitted ? Outcome.NoAnswer : Outcome.Failed };
+        }
         try
         {
             var target = ITarget.Of(settings.Server);
@@ -88,9 +95,10 @@ static class Worker
                 var (error, endedIt) = await load.RunAsync(settings.Sql, settings.WithValue);
                 if (error is not null)
                 {
+                    string got = $"the SQL got {error}";
                     // Most errors roll the transaction back, so its end alone says nothing. Only for marked SQL it may have been a commit.
-                    bool unknown = hiding || (marked || endedIt) && !(await LookInsideAsync()).StillOpen || !marked && await WasCommittedAsync() == true;
-                    return (unknown ? Outcome.Ended : Outcome.Failed, $"the SQL got {error}");
+                    if (hiding || (marked || endedIt) && !(await LookInsideAsync()).StillOpen) return (Outcome.Ended, got);
+                    return (marked ? Outcome.Failed : await HowItEndedAsync(), got);
                 }
                 hiding = false;
                 await At("ran");
@@ -110,11 +118,7 @@ static class Worker
         }
         catch (Exception error) when (Expected(error))
         {
-            if (hiding && !permitted) return (Outcome.Ended, error.Message);
-            // Marked SQL may have written something of its own after the ROLLBACK, so there "not committed" is not enough. Plain SQL has stopped.
-            if (!marked && !hiding && await WasCommittedAsync() is { } committed) return (committed ? Outcome.Ended : Outcome.Failed, error.Message);
-            // Without permission nothing was sent that lasts. With it, only the target itself can say no.
-            return (permitted ? Outcome.NoAnswer : Outcome.Failed, error.Message);
+            return (hiding && !permitted ? Outcome.Ended : await HowItEndedAsync(), error.Message);
         }
         finally
         {

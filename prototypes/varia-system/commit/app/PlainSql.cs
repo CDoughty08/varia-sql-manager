@@ -1,7 +1,7 @@
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 
-/// <summary>What the text of T-SQL says. Why: the reason to mark it, or null if every statement in it is plain. Tables: every table it names.
-/// Writes and OnlyAdds are about its own statements. CannotTell: it writes somewhere that a look at its tables does not find. Hides: it calls a
+/// <summary>What the text of T-SQL says. Why: the reason to mark it, or null if every statement in it is plain. Tables: the tables it may
+/// write to. Writes and OnlyAdds are about its own statements. CannotTell: it writes somewhere that a look at its tables does not find. Hides: it calls a
 /// procedure or has TRY ... CATCH, so its error does not say what it did before.</summary>
 sealed record PlainSql(string? Why, IReadOnlyList<string> Tables, bool Writes, bool OnlyAdds, string? CannotTell = null, bool Hides = false)
 {
@@ -12,7 +12,7 @@ sealed record PlainSql(string? Why, IReadOnlyList<string> Tables, bool Writes, b
         if (errors.Count > 0 || tree is null) return new PlainSql("it cannot be read", [], true, false);
         var visitor = new Visitor();
         tree.Accept(visitor);
-        return new PlainSql(visitor.Why, [.. visitor.Tables.Select(Quoted).Distinct()], visitor.Adds || visitor.Changes, !visitor.Changes, visitor.CannotTell, visitor.Hides);
+        return new PlainSql(visitor.Why, [.. visitor.WrittenTo().Select(Quoted).Distinct()], visitor.Adds || visitor.Changes, !visitor.Changes, visitor.CannotTell, visitor.Hides);
     }
 
     private static string Quoted(SchemaObjectName name) => string.Join('.', name.Identifiers.Select(part => part.Value == "" ? "" : $"[{part.Value.Replace("]", "]]")}]"));
@@ -20,7 +20,9 @@ sealed record PlainSql(string? Why, IReadOnlyList<string> Tables, bool Writes, b
     private sealed class Visitor : TSqlFragmentVisitor
     {
         public string? Why { get; private set; }
-        public List<SchemaObjectName> Tables { get; } = [];
+        // Looked through at the end, once every short name is known.
+        private readonly List<(DataModificationSpecification Change, StatementWithCtesAndXmlNamespaces? Statement)> _changes = [];
+        private StatementWithCtesAndXmlNamespaces? _statement;
         // Names that the statement itself gave to something. The table behind it is in the list on its own.
         private readonly HashSet<TSqlFragment> _shortNames = [];
         public bool Adds { get; private set; }
@@ -57,6 +59,7 @@ sealed record PlainSql(string? Why, IReadOnlyList<string> Tables, bool Writes, b
 
         public override void Visit(DataModificationSpecification node)
         {
+            _changes.Add((node, _statement));
             WritesTo(node.Target);
             // The target can be a name from the FROM, and that one can be a function.
             if (node is UpdateDeleteSpecificationBase { FromClause: { } from }) WritesTo(from);
@@ -75,8 +78,36 @@ sealed record PlainSql(string? Why, IReadOnlyList<string> Tables, bool Writes, b
                 or SchemaObjectFunctionTableReference or GlobalFunctionTableReference or BuiltInFunctionTableReference or VariableMethodCallTableReference
                 or PivotedTableReference or UnpivotedTableReference or OpenJsonTableReference;
             if (!plain) Mark(node);
-            if (node is NamedTableReference named && !_shortNames.Contains(named) && !named.SchemaObject.BaseIdentifier.Value.StartsWith('#')) Tables.Add(named.SchemaObject);
         }
+
+        /// <summary>A table that is only read cannot fire a trigger. What a statement writes to is clear if it names a table, or gives one a name in its
+        /// FROM. Otherwise every table of the statement counts, so that none is missed.</summary>
+        public IEnumerable<SchemaObjectName> WrittenTo() => _changes.SelectMany(one => WrittenTo(one.Change, one.Statement))
+            .Where(table => !_shortNames.Contains(table) && !table.SchemaObject.BaseIdentifier.Value.StartsWith('#')).Select(table => table.SchemaObject);
+
+        private static List<NamedTableReference> WrittenTo(DataModificationSpecification change, StatementWithCtesAndXmlNamespaces? statement)
+        {
+            var tables = change.OutputIntoClause?.IntoTable is NamedTableReference copy ? new List<NamedTableReference> { copy } : [];
+            var from = (change as UpdateDeleteSpecificationBase)?.FromClause;
+            if (change.Target is VariableTableReference) return tables;
+            if (change.Target is NamedTableReference target)
+            {
+                // A name of two parts or more is always a table. One alone can be a name from the WITH or the FROM.
+                if (Single(target) is not { } name || from is null && statement?.WithCtesAndXmlNamespaces is null) return [.. tables, target];
+                if (statement?.WithCtesAndXmlNamespaces is null && from!.TableReferences.SelectMany(one => Called(one, name)).ToList() is [NamedTableReference only]) return [.. tables, target, only];
+            }
+            return [.. tables, .. Found<NamedTableReference>.In((TSqlFragment?)statement ?? change)];
+        }
+
+        /// <summary>What a FROM calls by a name, which is its short name or else its own.</summary>
+        private static IEnumerable<TableReference> Called(TableReference table, string name) => table switch
+        {
+            JoinTableReference join => Called(join.FirstTableReference, name).Concat(Called(join.SecondTableReference, name)),
+            JoinParenthesisTableReference join => Called(join.Join, name),
+            NamedTableReference { Alias: null } one => one.SchemaObject.BaseIdentifier.Value == name ? [one] : [],
+            TableReferenceWithAlias one => one.Alias?.Value == name ? [one] : [],
+            _ => []
+        };
 
         /// <summary>Only a kind of value that is listed is plain. AI_GENERATE_EMBEDDINGS, for example, calls the address of its model.</summary>
         public override void Visit(ScalarExpression node)
@@ -96,6 +127,7 @@ sealed record PlainSql(string? Why, IReadOnlyList<string> Tables, bool Writes, b
         /// <summary>The name of a WITH counts after it, and in the ones that follow. The case has to be the same, because a database may care.</summary>
         public override void Visit(StatementWithCtesAndXmlNamespaces node)
         {
+            _statement = node;
             var with = node.WithCtesAndXmlNamespaces?.CommonTableExpressions;
             if (with is not { Count: > 0 }) return;
             var names = new HashSet<string>();

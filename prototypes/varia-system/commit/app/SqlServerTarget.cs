@@ -151,7 +151,7 @@ sealed class SqlServerTarget(Server server) : ITarget
             "CREATE FUNCTION dbo.SideFunction() RETURNS TABLE AS RETURN (SELECT does FROM dbo.Side)",
             // It answers only tables with this name, and SELECT ... INTO makes one.
             "CREATE TRIGGER MadeCommits ON DATABASE FOR CREATE_TABLE AS IF EVENTDATA().value('(/EVENT_INSTANCE/ObjectName)[1]', 'sysname') LIKE 'Made%' COMMIT",
-            "CREATE SCHEMA work", "GRANT CREATE TABLE TO sees; GRANT ALTER ON SCHEMA::work TO sees",
+            "CREATE SCHEMA work", "CREATE TABLE work.Quiet (id int NOT NULL)", "CREATE TRIGGER work.OtherCommits ON work.Quiet AFTER DELETE AS COMMIT", "GRANT CREATE TABLE TO sees; GRANT ALTER ON SCHEMA::work TO sees",
             "CREATE SEQUENCE dbo.Numbers", "CREATE VIEW dbo.SideView AS SELECT does FROM dbo.Side", "CREATE PROCEDURE dbo.Commits AS COMMIT", "CREATE PROCEDURE dbo.Works AS SELECT 1 AS one", "CREATE PROCEDURE dbo.Fails AS THROW 50000, 'no', 1"
         ];
         foreach (string sql in more) await ScalarAsync(connection, null, sql);

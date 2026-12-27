@@ -41,7 +41,7 @@ sealed class Relay : IDisposable
     public int Port { get; }
     public int TargetPort { get; set; }
 
-    /// <summary>The bytes that went through one way so far.</summary>
+    /// <summary>The bytes that went through one way so far. They count just before they go on, so whoever got a reply knows that its request is in it.</summary>
     public long Passed(Direction way) => Interlocked.Read(ref _passed[(int)way]);
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -123,7 +123,7 @@ sealed class Relay : IDisposable
         {
             int count;
             while ((count = await from.ReceiveAsync(buffer)) > 0)
-                if (await MayPassAsync(way, true) && !link.Closed) { await SendAllAsync(to, buffer.AsMemory(0, count)); Interlocked.Add(ref _passed[(int)way], count); }
+                if (await MayPassAsync(way, true) && !link.Closed) { Interlocked.Add(ref _passed[(int)way], count); await SendAllAsync(to, buffer.AsMemory(0, count)); }
         }
         catch (Exception error) when (error is SocketException or ObjectDisposedException) { }
         // The end waits like the bytes before it, so the commit of a dead process still arrives.

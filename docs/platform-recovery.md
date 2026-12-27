@@ -172,7 +172,8 @@ about that, inside a transaction:
   database, or a delete that may cascade. If the worker is then lost, the result is Unknown, also for a harmless trigger.
 - **It checks after an error.** On SQL Server, Rune writes one row into a temporary table of its own connection, in the
   same transaction. If the row is still there after an error, the transaction was committed, and the result is Unknown.
-  The table takes a little room in `tempdb` and goes away with the connection.
+  If the connection is lost before Rune can look, the result is Unknown too where permission came first. The table takes a
+  little room in `tempdb` and goes away with the connection.
 
 Rune does not see a trigger that somebody creates after the look, or one that rolls back and then writes rows of the load
 itself. The step says so.

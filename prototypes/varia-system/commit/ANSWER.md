@@ -119,13 +119,15 @@ the transaction was rolled back. Plain SQL stops there, so the result is Failed.
   trigger that commits and then fails by itself gives only its own error. The row was right in all of these cases.
 - An ordinary error, and a trigger that refuses a row by rolling back, stay Failed.
 - **It needs no right** and no message of its own to the server. It takes 16 KB in `tempdb` until the connection ends.
-- Where the worker cannot ask, because it died or its line was cut, the look below has to help. For marked SQL the row is
-  not used, because such SQL can roll back and then write.
+- **If the worker cannot ask,** because its line was cut after the error, the result is Unknown where permission came first,
+  as for any lost line. Counted as *not committed*, it doubled the load. Without permission it is Failed, because the look
+  below found no trigger. If the worker died, the look has to help too.
+- For marked SQL the row is not used, because such SQL can roll back and then write.
 
 ### Look for triggers first
 
-Before the first row, and before plain SQL that writes, Rune looks for triggers on the tables. If there is one, or if it
-cannot tell, permission comes first, as for marked SQL.
+Before the first row, and before plain SQL that writes, Rune looks for triggers on the tables that are written to. If there
+is one, or if it cannot tell, permission comes first, as for marked SQL.
 
 - **It works.** A trigger commits and the process dies, the line is cut or contact is lost: each gives Unknown.
 - **It needs no more rights.** A login that may write to a table sees the triggers on it.
@@ -134,8 +136,12 @@ cannot tell, permission comes first, as for marked SQL.
   looked at. A login can be denied to see the table. `SELECT ... INTO` makes a table, and a trigger of the database may
   answer that. A delete or an update can cascade to a table that the login cannot see, and only the property
   `TableHasForeignRef` says that some table refers to this one. In all of these permission comes first.
-- **It asks too often** in two cases: a delete or an update in a table to which others refer without a cascade, and one
-  that only reads a function in its `FROM` or its `WITH`.
+- **What is only read does not count,** such as a view, a table with a trigger or a table in another database. The server ran
+  each statement of the test for which the look found nothing, and none was committed.
+- **It asks too often** in three cases: a delete or an update in a table to which others refer without a cascade, one that
+  only reads a function in its `FROM` or its `WITH`, and one where the text does not say plainly which table is written to.
+  That is so if the target is a query in the `FROM`, or has a name of one part in SQL with a `WITH`. Then every table of the
+  statement counts.
 - **What it costs.** A table with a harmless trigger, such as one that keeps a history, is treated the same. With every
   fault at every point, the first attempt was Unknown in 60 of 120 loads. For a table without a trigger it is 45 of 120. All
   of them were loaded once in the end. Without the right to see old transactions, 19 of 120 waited for a person instead of
@@ -146,7 +152,8 @@ cannot tell, permission comes first, as for marked SQL.
 A procedure, SQL that is put together at run time and SQL with `TRY ... CATCH` are Unknown if they fail, whatever the
 error was. Rune cannot see if they had committed before, had rolled back and then written something, or had started a job.
 That is so if the error left the transaction open, and also if a person took the mark away. Other marked SQL is Failed if
-the transaction is still open, such as SQL with a typing mistake.
+the transaction is still open, such as SQL with a typing mistake, and the step is tried again. That holds also if it had
+already done something elsewhere, see [below](#what-can-still-not-be-known).
 
 **What it costs.** Every ordinary error in a procedure needs a person, also if the `CATCH` has only a `THROW`.
 
@@ -160,8 +167,10 @@ the transaction is still open, such as SQL with a typing mistake.
   there. SQL with a procedure or `TRY ... CATCH` does not, see above.
 - **Work that marked SQL started elsewhere,** such as a job, another server or a program. It goes on without the
   connection.
-- **SQL that Rune cannot read** and that fails with its transaction still open counts as Failed. If it had called a
-  procedure that started a job, the next try starts it again.
+- **What marked SQL did elsewhere before it failed.** Without a procedure or `TRY ... CATCH`, and with its transaction still
+  open, it counts as Failed and is tried again. The load is not doubled, but the rest can be. `RAISERROR ... WITH LOG`
+  writes to the log of the server at each try, and an alert can start its job each time. SQL that Rune cannot read may
+  even have called a procedure that started a job.
 - **How much of a load is there.** A trigger that commits leaves a part of it, and so can marked SQL. So a check has to
   compare the number of rows. One that only asks if there are any would call that *loaded*.
 
