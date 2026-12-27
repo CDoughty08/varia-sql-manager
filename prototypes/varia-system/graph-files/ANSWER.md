@@ -29,8 +29,8 @@ Two things came out of it that the design does not say yet:
 | Change, add or remove a setting | Its own line. In a text over several lines, only the lines that differ. If escapes in such a text join or add lines and a changed line cannot be told apart safely, all lines of that text are written again. A step without braces gets them |
 | Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces. In a copy, a value that names something outside it gets the path from the new place, [if there is one](#values-that-a-paste-cannot-keep). Wires from outside to the copied steps are not copied, and the result does not list them. Refused if one line waits for a copied step and for one outside, as in `after a b`, because half of a line cannot be copied |
 | Delete | The step with the comments directly above it, and the wires to it. If one order wire came in and one went out, the second is changed into a wire past the gap. The same goes for row wires. The mock counts both kinds together. If the same order wire is there already, the second goes away with its note |
-| Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line. Refused if a value that names it stands beside its own `rows` with the new name, because it would then mean those |
-| Connect, disconnect | One line in the step that receives the wire. A person can write two row wires into one input in the text view. Then a disconnect or delete takes only the one from that step |
+| Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line. Refused if a value that names it stands beside its own `rows` with the new name, because it would then mean those. A name in a `map` [stays](#what-from-names) |
+| Connect, disconnect | One line in the step that receives the wire. A person can write two row wires into one input in the text view. Then a disconnect or delete takes only the one from that step. The rows of a blueprint's own input are connected and disconnected in the same way, with the blueprint as the step they come from |
 | Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. It goes away, with its note, if the same wire is there already, or if it joined the step and the container that the step moves into. A value whose path no longer finds the same thing gets its new, shortest path. All other values stay as they are, also with a path that could be shorter |
 | Wrap | As for a move, and a new first and last line |
 | Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. The note of a wire goes along once, to the first of these steps. If no steps are inside, or only in lanes, what waited for the container now waits for what the container waited for. A wire goes away, with its note, if the same wire is there already or if there is nothing left to wait for. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
@@ -62,6 +62,24 @@ These lists do not judge. An unwrap can change when a step runs: if `alarm` ran 
 `b`, it now waits for the failure of `b`, and does not run if `a` fails, because `b` then never starts. The result lists the old
 wire and the new one, and the designer can show both. It does not say which of them make a difference.
 
+### What `from=` names
+
+`from=` is mostly the name of a step, parameter or variable, but not always. These are all its uses in the design pages:
+
+| Statement | What it names | In an edit |
+| --- | --- | --- |
+| `in rows from=changed.rows` | The step, Stage or input of the blueprint that gives the rows | A wire |
+| `in rows from=...` inside an `output` of a blueprint | The step that fills the output | Changed and listed like a value, but not a wire that can be connected or disconnected |
+| `output good type=rows from=rows` | An input of the blueprint or Function | Changed, or listed |
+| `parent OrderId from=orders.Id` in a format | The `rows orders` beside it | Stays, because its own statement knows the name |
+| `map Address from=ShipAddress` | A column of the rows that come in. The mock also allows a variable there, if no column has that name | Stays, and is listed if it may have been a variable |
+| All others: `bind`, `set`, `param`, `connection`, `address`, `table`, `target`, `body`, `batch-size`, `artifact` and so on | A parameter, a variable, a field of a step or the item of a loop | Changed, or listed |
+
+The file does not have the columns that come in, so it cannot say what a `map` names. An edit therefore never changes that name. If it
+may be a parameter, a variable, the item of a loop, or a field such as `last.Version`, and an edit changes what it finds, the result lists
+it, as with C#. It can then be a column all the same, and the person sees one line too many. A step without a field behind it is no value,
+so in a `map` that is always a column, and is not listed. The designer knows the columns and could decide it.
+
 ### Steps without an id, and names with a dot
 
 An edit finds a step by its id, and a person can forget the id in the text view. Such a file opens, and the step or container is
@@ -76,8 +94,12 @@ dots, so `after a.b` would be a wire from `a`. The name is listed as a problem, 
 
 A copied value may name a step that has no name from the new place, because it is in an If or a lane, or is not in this file.
 Then the value stays as it is, and the result lists it. That also holds if the name now finds another step, parameter or
-variable, and for a wire deeper in the copy. So after a paste into another file every value is listed that named something outside
+variable, and for a wire deeper in the copy. So after a paste into another graph every value is listed that named something outside
 the copy, also `from=region` where both files have a `region`. The person decides if it is the right one.
+
+What is the same is decided by the id. Two versions of one graph, or a file and its copy, have the same ids. A paste between them
+takes a step with the same id for the same step, also under another name: `from=last.V` becomes `from=first.V`, and nothing is listed.
+The same goes for a parameter or variable with the same name in the same container.
 
 ### Uses in C# that an edit does not change
 
@@ -107,13 +129,13 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 197 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 208 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
 - 5,000 small random graphs with two edits on each. They have variables in containers, loops, lanes, Data Flows, C#, long paths,
-  several names on one line, up to three row wires into one input, wires that name nothing, and in a quarter of them names that
-  hide others. The test reads the text with a few lines of its own and has its own rules for names. The result had to list exactly what changed, and nothing else. A value
+  several names on one line, up to three row wires into one input, names in a `map`, wires that name nothing,
+  and in a quarter of them names that hide others. The test reads the text with a few lines of its own and has its own rules for names. The result had to list exactly what changed, and nothing else. A value
   was changed only if its old path did not find the same thing, and was listed only if no path did. By hand, 900,000 also passed
 - 20,000 damaged texts were read whole or refused with a place, and 20,000 random values came back the same
 - Of 20,000 random texts over several lines with escapes, 14,473 were valid. Each kept its value through a move, a wrap and an
@@ -123,6 +145,7 @@ These decide the answer. They are counts, so they do not depend on the machine:
 To see whether the tests notice a fault, 13 faults were put into this check and what it uses, by hand and one at a time. The last
 run of the tests notices each of them. One, a wire with another condition, was only noticed after a case was added for it. Eight
 more were put into how wires are cut and copied, and into the paths of variables. The tests noticed all eight.
+The same goes for eight in how a `map` is read and in the inputs of a blueprint.
 
 Times, only to show the size. Other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 
@@ -162,6 +185,8 @@ times, or `read <files>` to read any KDL files.
   The words of steps, containers and lanes are those of the design pages too. A lane with an unknown word counts as a container
   without an id if it holds steps.
 - **A step inside a step.** Rune has no such thing. The inner one is read as a setting of the outer one, and no edit finds it.
+- **A name that Rune itself brings.** In a catch lane that is `error`. If a step is called `error` too, `from=error.Message` is taken for the
+  step. The design does not say yet that a step cannot have this name.
 - **A name that the project declares.** If a step gets the name of a project parameter that the graph uses, `from=` then means
   the step. The result lists the value, but cannot say that it meant the parameter. Only a check that knows the project can.
 - **A file that changes on disk while it is open,** and bytes that are not UTF-8, which are refused.
@@ -178,3 +203,6 @@ name outside the lane.
   While too, so that a wire or a row reader can name it. S1-03 writes down the words, so it is the place to decide this.
 - The same page, "An edit touches only the lines it needs": add that a step which crosses the edge of a container also changes
   the wires that would cross it, and the values that name it. C# that names it needs the same new path.
+- [platform-designer.md](../../../docs/platform-designer.md#settings-that-are-not-fixed), "Here `from=` is always a name": in a
+  `map` it is a column. If a `map` can take a variable too, as in the mock, the two should look different in the file. Then an
+  edit could change the one and leave the other. S1-03 is the place for this too.

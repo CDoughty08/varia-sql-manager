@@ -14,8 +14,9 @@ public sealed record NewItem(string Word, string? Name, IReadOnlyList<(string Ke
 
 /// <summary>
 /// What a person should hear about an edit. Broken values mean something else than before, or nothing, or something where they meant
-/// nothing, such as the item of a loop outside that loop. In a paste, wires inside the copy count too. InCode is the same for names
-/// in C#. Nothing changes C# here: that needs the C# compiler. NewWires are wires that were not there before. Gone is what was there
+/// nothing, such as the item of a loop outside that loop. The name in a map may be a column, but counts if it may
+/// have been one of these. In a paste, wires inside the copy count too. InCode is the same for names in C#. Nothing changes C# here:
+/// that needs the C# compiler. NewWires are wires that were not there before. Gone is what was there
 /// before: wires, comments, and steps in the lanes of an unwrapped container. Its lines are those of the file before the edit.
 /// </summary>
 public sealed record GraphEditResult(string? NewId, IReadOnlyList<GraphPlace> Broken, IReadOnlyList<GraphPlace> InCode, IReadOnlyList<GraphPlace> NewWires, IReadOnlyList<GraphPlace> Gone);
@@ -361,7 +362,7 @@ public sealed partial class GraphEditor
         if (name.Length == 0 || !char.IsLetter(name[0]) || !name.All(c => char.IsLetterOrDigit(c) || c is '-' or '_') || KdlText.IdentifierProblem(name) != null) throw new GraphEditException($"\"{name}\" cannot be a name. Use letters, digits, - and _, and begin with a letter");
     }
 
-    /// <summary>Gives a step or container a new name, and changes every wire and value that names it, and its closing line.</summary>
+    /// <summary>Gives a step or container a new name, and changes every wire and value that names it, and its closing line. A map is only listed.</summary>
     public GraphEditResult Rename(string id, string name) => Rename(id, name, plain: true);
 
     /// <summary>A name that was made from one in the file may hold what that one holds, such as a space.</summary>
@@ -397,7 +398,7 @@ public sealed partial class GraphEditor
     IEnumerable<Splice> RenameUses(KdlNode named, string name)
     {
         yield return ReplacePart(named.Arguments.First(), 0, named.Arguments.First().Value.Text.Length, name);
-        foreach (var use in graph.Uses)
+        foreach (var use in graph.Uses.Where(use => !use.MayBeColumn))
         {
             var place = use.Path.ToList().FindIndex(step => step.Node == named);
             if (place < 0) continue;

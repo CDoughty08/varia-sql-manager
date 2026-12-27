@@ -755,6 +755,38 @@ static class EditTests
         var scoped = start + "  sequence s id=q1 {\n    var low value=1\n  } // s\n  step a id=s1 {\n    bind x from=s.low\n  }\n}\n";
         Lists("nothing about a value outside, because a variable of a container has no path from there", scoped, e => e.RenameDeclaration(A("q1", "var", "low"), "least"));
         odd("a path from outside that ends like a variable of a container does not name it", scoped, e => e.RenameDeclaration(A("q1", "var", "low"), "least"), scoped.Replace("var low", "var least"));
+        // In a map, the name is a column of the rows, or a variable. The example of the design has map Address from=ShipAddress.
+        const string rows = "  parameter region type=string\n  step last id=s0\n  dataflow f id=f1 {\n    step price id=s1\n    step load id=s2 {\n      in rows from=price.rows\n", mapped = "      map UnitPrice from=price\n", close = "    }\n  } // f\n}\n";
+        Action<GraphEditor> Silent(Func<GraphEditor, GraphEditResult> edit, int wires = 0) => e => Check.That(edit(e) is { Broken.Count: 0, InCode.Count: 0 } result && result.NewWires.Count == wires, "Something is in the result");
+        odd("a column in a map with the name of a step stays in a rename", start + rows + mapped + close, Silent(e => e.Rename("s1", "price-line")), start + rows.Replace("step price", "step price-line").Replace("from=price.", "from=price-line.") + mapped + close);
+        odd("a column in a map with the name of a step stays in a copy", start + rows + mapped + close, Silent(e => e.Paste(new GraphSpot("f1"), e.Copy(["s1", "s2"]))),
+            start + rows + mapped + "    }\n    step price2 id=new1\n    step load2 id=new2 {\n      in rows from=price2.rows\n" + mapped + close);
+        odd("a column in a map with the name of a step stays in a wrap", start + rows + "      map Loaded from=last\n" + close, Silent(e => e.Wrap(["s0"], Sequence("w"))),
+            start + rows.Replace("  step last id=s0\n", "  sequence w id=new1 {\n    step last id=s0\n  } // w\n") + "      map Loaded from=last\n" + close);
+        var maybe = start + rows + "      map Region from=region\n      map Version from=last.Version\n" + close;
+        odd("a name in a map that may be a variable stays and is in the result", maybe, e => Check.That(e.RenameDeclaration(A("g1", "parameter", "region"), "area").Broken is [{ Line: 8, Text: "region" }] && e.Rename("s0", "first").Broken is [{ Line: 9, Text: "last.Version" }], "It is not in the result"),
+            maybe.Replace("parameter region", "parameter area").Replace("step last", "step first"));
+        Lists("that a column in a map now has the name of a variable", start + rows + "      map UnitPrice from=cost\n" + close, e => e.RenameDeclaration(A("g1", "parameter", "region"), "cost"), broken: "8 map of load: cost");
+        Lists("the item of a loop in a map outside that loop", start + "  for-each shop in=\"x\" id=l1 {\n    step b id=s2 {\n      map Shop from=shop\n    }\n  } // shop\n}\n", e => e.Move("s2", new GraphSpot("g1")), broken: "5 map of b: shop");
+
+        // The rows that a blueprint takes in come from the blueprint itself.
+        const string blueprint = "blueprint clean id=b1 {\n  input rows type=rows\n  step a id=a1 {\n    in rows from=rows\n  }\n}\n";
+        odd("the rows of a blueprint's input are connected", blueprint, e => Check.That(e.ConnectRows("b1", "rows", "a1", "more").NewWires is [{ Line: 5, Text: "in more from=rows" }], "The result says something else"), blueprint.Replace("from=rows\n", "from=rows\n    in more from=rows\n"));
+        odd("the rows of a blueprint's input are disconnected, and it can go", blueprint, e => { Check.That(e.Disconnect("b1", "a1").Gone is [{ Line: 4 }], "The result says something else"); e.SetSetting(A("b1", "input", "rows"), null); }, blueprint.Replace("    in rows from=rows\n", "").Replace("  input rows type=rows\n", ""));
+        odd("a new name of a blueprint's input is not another wire", blueprint, e => Check.That(e.RenameDeclaration(A("b1", "input", "rows"), "lines") is { Broken.Count: 0, NewWires.Count: 0, Gone.Count: 0 }, "Something is in the result"), blueprint.Replace("input rows", "input lines").Replace("from=rows", "from=lines"));
+        cases.Run("only an input of the blueprint gives rows from outside", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(blueprint.Replace("  step a", "  parameter size type=int\n  step a")), Ids());
+            foreach (var output in new[] { "size", "other", null }) Check.That(Check.Throws<GraphEditException>(() => editor.ConnectRows("b1", output, "a1", "more"), "The wire").Message.Contains("cannot name an input"), "It says something else");
+        });
+
+        cases.Run("a paste between two versions of one graph goes by the ids", () =>
+        {
+            const string version = "graph g id=g1 {\n  parameter region type=string\n  step last id=s1\n  step b id=s2 {\n    bind x from=last.V\n    bind y from=region\n  }\n}\n";
+            var other = new GraphEditor(KdlText.Encode(version.Replace("last", "first").Replace("step b", "step c")), Ids());
+            var result = other.Paste(new GraphSpot("g1"), new GraphEditor(KdlText.Encode(version)).Copy(["s2"]));
+            Check.That(other.Text.Contains("  step b id=new1 {\n    bind x from=first.V\n    bind y from=region\n  }\n") && result.Broken.Count == 0, other.Text);
+        });
         Lists("which variable a value lost", start + "  var low value=1\n  step a id=s1 {\n    bind x from=low\n    bind y from=other\n  }\n}\n", e => e.SetSetting(A("g1", "var", "low"), null), broken: "3 bind of a: low");
         Lists("nothing about the value that was changed", start + "  step a id=s1\n  step b id=s2 {\n    bind x from=a.Rows\n    bind y from=a.Rows\n  }\n}\n", e => e.SetSetting(A("s2", "bind", "x"), NewValue.From("low")));
     }

@@ -142,22 +142,37 @@ public sealed partial class GraphEditor
         return null;
     });
 
-    /// <summary>Sends the rows of one output to an input of a step. Without an output, the step before is a Stage.</summary>
+    /// <summary>
+    /// Sends the rows of one output to an input of a step. Without an output, the step before is a Stage. From the blueprint itself,
+    /// the output is the name of one of its own inputs.
+    /// </summary>
     public GraphEditResult ConnectRows(string from, string? output, string to, string input = "rows") => Edit("Connect rows", () =>
     {
         GraphItem source = graph.Item(from), target = graph.Item(to);
         if (Find(new GraphAddress(to, "in", input)) != null) throw new GraphEditException($"The input {input} of {target.Label} already has a wire");
-        output = output == null ? "" : "." + output;
-        var path = target.IsRoot ? null : PathTo(new GraphMeaning(from, "", false, output), name => graph.Meaning(name, target.Parent!, isValue: false));
-        if (path == null) throw new GraphEditException($"{source.Label} cannot be named from {target.Label}");
-        AddStatement(to, true, (indentation, lineEnd) => $"{indentation}in {Word(input)} from={Word(path + output)}{lineEnd}");
+        string? path;
+        if (source.IsRoot)
+        {
+            // An input has no other path than its name.
+            var meant = new GraphMeaning(from, $"/input {output}", false, "");
+            path = output != null && !target.IsRoot && graph.Meaning(output, target.Parent!, isValue: false) == meant ? output : throw new GraphEditException($"{target.Label} cannot name an input \"{output}\" of {source.Label}");
+        }
+        else
+        {
+            output = output == null ? "" : "." + output;
+            path = target.IsRoot ? null : PathTo(new GraphMeaning(from, "", false, output), name => graph.Meaning(name, target.Parent!, isValue: false));
+            if (path == null) throw new GraphEditException($"{source.Label} cannot be named from {target.Label}");
+            path += output;
+        }
+        AddStatement(to, true, (indentation, lineEnd) => $"{indentation}in {Word(input)} from={Word(path)}{lineEnd}");
         return null;
     });
 
-    /// <summary>Removes every wire from one step to another, with their notes.</summary>
+    /// <summary>Removes every wire from one step to another, with their notes. From the blueprint itself, these are the wires from its inputs.</summary>
     public GraphEditResult Disconnect(string from, string to) => Edit("Disconnect", () =>
     {
-        var wires = graph.Uses.Where(use => (use.IsOrderWire || use.IsRowWire) && use.Owner == graph.Item(to) && use.Target?.Item == graph.Item(from)).Select(use => use.Statement).Distinct().ToList();
+        GraphItem source = graph.Item(from), target = graph.Item(to);
+        var wires = graph.Uses.Where(use => use.IsWire && use.Owner == target && (source.IsRoot ? use.Target is { Item: null } input && input.Scope == source : use.Target?.Item == source)).Select(use => use.Statement).Distinct().ToList();
         if (wires.Count == 0) throw new GraphEditException("There is no wire between these two");
         Apply(wires.Select(RemoveWire));
         return null;

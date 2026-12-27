@@ -8,8 +8,8 @@ public sealed partial class GraphEditor
 {
     /// <summary>
     /// Gives a value or row wire that means something else now a path to what it meant. One that still means the same is not touched,
-    /// even if there is a shorter path. Order wires are not values: each kind of edit says where they end. Returns every name as it is
-    /// afterwards.
+    /// even if there is a shorter path. The name in a map may be a column, so it stays and is only listed. Order wires are not values:
+    /// each kind of edit says where they end. Returns every name as it is afterwards.
     /// </summary>
     List<GraphReading> KeepMeanings(Dictionary<GraphSlot, GraphMeaning?> was)
     {
@@ -17,7 +17,7 @@ public sealed partial class GraphEditor
         var readings = graph.Readings().ToList();
         foreach (var now in readings)
         {
-            if (now.Use is not { IsOrderWire: false } use || !was.TryGetValue(now.Slot, out var meant) || meant == null || meant == now.Meaning) continue;
+            if (now.Use is not { IsOrderWire: false, MayBeColumn: false } use || !was.TryGetValue(now.Slot, out var meant) || meant == null || meant == now.Meaning) continue;
             if (PathTo(meant, path => graph.Meaning(use, path)) is { } better) splices.Add(ReplacePart(now.Entry, 0, now.Entry.Value.Text.Length - meant.Rest.Length, better));
             // A value that lost its name is shown to the person. A wire that did would change what runs, so it is refused.
             else if (use.IsRowWire && !pasted.ContainsKey(now.Slot) && graph.Items.FirstOrDefault(item => item.Id == meant.Id) is { } source) throw new GraphEditException($"{use.Owner.Label} takes rows from {source.Label}, which has no name from there. Disconnect them first");
@@ -57,8 +57,8 @@ public sealed partial class GraphEditor
         // A wire between two steps that both went or both came goes without saying. A step without a wire to it is in neither list.
         bool Among(GraphUse wire, HashSet<string?> others) => !others.Contains(IdOf(wire.Owner)) && wire.Target != null && !others.Contains(IdOf(wire.Target.Item ?? wire.Target.Scope));
         List<GraphUse> wiresBefore = before.Uses.Where(use => use.IsWire).ToList(), wiresNow = graph.Uses.Where(use => use.IsWire).ToList();
-        var newWires = Missing(wiresNow, wiresBefore, graph.WireKey, before.WireKey).Where(wire => !Among(wire, old) && !(pasted.Count > 0 && wire.Target == null)).Select(wire => PlaceOf(graph, wire));
-        var gone = Missing(wiresBefore, wiresNow, before.WireKey, graph.WireKey).Where(wire => !Asked(wire.Statement.Start, wire.Statement.End) && !Among(wire, left)).Select(wire => PlaceOf(before, wire))
+        var newWires = Missing(wiresNow, wiresBefore, use => graph.WireKey(use), use => before.WireKey(use, asked)).Where(wire => !Among(wire, old) && !(pasted.Count > 0 && wire.Target == null)).Select(wire => PlaceOf(graph, wire));
+        var gone = Missing(wiresBefore, wiresNow, use => before.WireKey(use, asked), use => graph.WireKey(use)).Where(wire => !Asked(wire.Statement.Start, wire.Statement.End) && !Among(wire, left)).Select(wire => PlaceOf(before, wire))
             .Concat(before.Items.Where(item => !left.Contains(item.Id) && item.Parent is { IsLane: true, Parent: { } box } && !left.Contains(IdOf(box)) && !Asked(item.Node.Start, item.Node.End)).Select(item => before.Place(item.Node.Start, $"{item.Word} in {item.Parent!.Word}", item.Label)))
             .Concat(GoneComments());
         return new GraphEditResult(id, [.. changed[false]], [.. changed[true]], [.. newWires.OrderBy(place => place.Line)], [.. gone.OrderBy(place => place.Line)]);

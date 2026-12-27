@@ -52,6 +52,8 @@ public sealed record GraphUse(GraphItem Owner, KdlNode Statement, KdlEntry Entry
     public bool IsRowWire => Statement.Name == "in" && Entry.Key == "from" && Owner.Settings.Contains(Statement);
     public bool IsWire => IsOrderWire || IsRowWire;
     public bool IsValue => Entry.Key == "from" && !IsRowWire;
+    /// <summary>In map Address from=ShipAddress the name is a column of the rows, or a variable. The file cannot tell which, so an edit never changes it.</summary>
+    public bool MayBeColumn => Statement.Name == "map" && IsValue;
     public bool IsNear(string path) => Near.Contains(path.Split('.')[0]);
     public GraphName? Target => Path.Count == 0 ? null : Path[^1];
 }
@@ -209,11 +211,16 @@ public sealed partial class GraphFile
         return [];
     }
 
-    /// <summary>What this path means, or would mean, in the place of a use.</summary>
+    /// <summary>
+    /// What this path means, or would mean, in the place of a use. In a map, a step or container without a field behind it is no value,
+    /// so there the name is a column.
+    /// </summary>
     public GraphMeaning? Meaning(GraphUse use, string path, GraphAsked? asked = null)
     {
         var (id, place) = PlaceOf(use.Owner);
-        return use.IsNear(path) ? new GraphMeaning(id, $"{place}/rows", false, path) : Meaning(path, use.Scope, use.IsValue, asked: asked);
+        if (use.IsNear(path)) return new GraphMeaning(id, $"{place}/rows", false, path);
+        var meaning = Meaning(path, use.Scope, use.IsValue, asked: asked);
+        return use.MayBeColumn && meaning is { Place: "", IsItem: false, Rest: "" } ? null : meaning;
     }
 
     /// <summary>What a path means from here, or null if it names nothing in this file. C# uses the same rules, and its own spelling of a name.</summary>
@@ -279,11 +286,11 @@ public sealed partial class GraphFile
     }
 
     /// <summary>What a wire is, without the names of steps: what it leads to, on which condition or into which input, and from what.</summary>
-    public string WireKey(GraphUse use)
+    public string WireKey(GraphUse use, GraphAsked? asked = null)
     {
         var (id, place) = PlaceOf(use.Owner);
         var how = use.IsRowWire ? "rows " + use.Statement.Arguments.FirstOrDefault()?.Value.Text : string.Join(' ', use.Statement.Entries.Where(entry => !entry.Disabled && entry.Key != null).Select(entry => $"{entry.Key}={entry.Value.Text}").Order(StringComparer.Ordinal));
-        return $"{id}{place} {how} {Meaning(use, use.Entry.Value.Text)?.ToString() ?? use.Entry.Value.Text}";
+        return $"{id}{place} {how} {Meaning(use, use.Entry.Value.Text, asked)?.ToString() ?? use.Entry.Value.Text}";
     }
 
     // --- What is wrong ---

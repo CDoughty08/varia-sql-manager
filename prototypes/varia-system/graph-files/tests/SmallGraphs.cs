@@ -2,8 +2,8 @@ namespace Varia.Proofs.GraphFiles.Tests;
 
 /// <summary>
 /// Small random graphs with everything that the sample has little of: variables in containers, fields of a loop's item that are also
-/// the name of a step, long paths, several names on one line, two wires into one input, rows that only their own statement knows, C#, lanes, Data Flows, wires
-/// that name nothing, and files where one name hides another. After each edit, every name, wire and comment must be the same as
+/// the name of a step, long paths, several names on one line, two wires into one input, rows that only their own statement knows,
+/// names in a map that may be columns, C#, lanes, Data Flows, wires that name nothing, and files where one name hides another. After each edit, every name, wire and comment must be the same as
 /// before or stand in the result, and nothing else may stand there. What a line means is worked out here from the text alone, so a
 /// fault in the reader of the graph is noticed too.
 /// </summary>
@@ -53,6 +53,7 @@ static class SmallGraphs
             var copies = kind == "paste" ? now.Except(was).Zip(asked.Copied!).ToDictionary(pair => pair.First, pair => pair.Second) : [];
             var fresh = copies.ToDictionary(pair => pair.Value, pair => pair.Key);
 
+            string Renamed(string meant) => asked.Renamed is { } name ? meant.Replace($"{name.Scope}|var {name.Was}|", $"{name.Scope}|var {name.Now}|") : meant;
             string InCopy(string meant) => fresh.TryGetValue(meant.Split('/', '|')[0], out var copy) ? copy + meant[meant.Split('/', '|')[0].Length..] : meant;
             var old = before.Values.ToDictionary(value => value.Key);
             List<int> changed = [], inCode = [];
@@ -62,19 +63,18 @@ static class SmallGraphs
                 if (!was.Contains(value.Key.Id) && value.Key.Id != "g1" && !copies.ContainsKey(value.Key.Id)) continue;
                 var from = old.GetValueOrDefault(value.Key with { Id = copies.GetValueOrDefault(value.Key.Id, value.Key.Id) });
                 if (from == null) throw new CheckFailed($"{value} was not there before");
-                string meant = before.Meaning(from), means = after.Meaning(value);
-                if (asked.Renamed is { } name) meant = meant.Replace($"{name.Scope}|var {name.Was}|", $"{name.Scope}|var {name.Now}|");
+                string meant = Renamed(before.Meaning(from)), means = after.Meaning(value);
                 if (copies.ContainsKey(value.Key.Id)) meant = InCopy(meant);
                 if (value.Path != from.Path)
                 {
-                    Check.That(!value.IsCode, $"{value}: C# was changed");
+                    Check.That(!value.IsCode && !value.IsMap, $"{value}: C# or what may be a column was changed");
                     Check.That(means == meant, $"{value} was {from.Path} and now means something else");
                     if (kind is not ("rename" or "rename variable")) Check.That(after.Meaning(value with { Path = from.Path }) != meant, $"{value} was changed, but {from.Path} still means the same");
                     repaired++;
                 }
                 if (means == meant) continue;
                 (value.IsCode ? inCode : changed).Add(value.Line);
-                if (!value.IsCode && after.PathsTo(meant).FirstOrDefault(path => after.Meaning(value with { Path = path }) == meant) is { } better) throw new CheckFailed($"{value} was {from.Path} and could be {better}");
+                if (!value.IsCode && !value.IsMap && after.PathsTo(meant).FirstOrDefault(path => after.Meaning(value with { Path = path }) == meant) is { } better) throw new CheckFailed($"{value} was {from.Path} and could be {better}");
             }
             // A wire in a copy means what the one in the original meant, as a value does. The copied steps themselves keep only wires from each other.
             foreach (var (copy, original) in copies)
@@ -92,15 +92,17 @@ static class SmallGraphs
             code += result.InCode.Count;
 
             // Wires, by what they join and not by their text.
-            List<(string Wire, Value Value, string Target)> had = before.Wires.Select(wire => (before.Wire(wire), wire, before.Meaning(wire).Split('|')[0])).ToList(), has = after.Wires.Select(wire => (after.Wire(wire), wire, after.Meaning(wire).Split('|')[0])).ToList();
+            List<(string Wire, Value Value, string Target)> had = before.Wires.Select(wire => (Renamed(before.Wire(wire)), wire, before.Meaning(wire).Split('|')[0])).ToList(), has = after.Wires.Select(wire => (after.Wire(wire), wire, after.Meaning(wire).Split('|')[0])).ToList();
             var gone = Missing(had, has).Where(wire => now.Contains(wire.Value.Key.Id) || wire.Target == "" || now.Contains(wire.Target.Split('/')[0]) || wire.Target == "g1").Where(wire => kind != "delete" || !before.Inside(wire.Value.Key.Id, asked.Id!)).ToList();
             var came = Missing(has, had).Where(wire => was.Contains(wire.Value.Key.Id) || wire.Target != "" && (was.Contains(wire.Target.Split('/')[0]) || wire.Target == "g1")).ToList();
             SameWires("wires that are gone", gone, had, result.Gone.Where(place => place.What.StartsWith("after ", StringComparison.Ordinal) || place.What.StartsWith("in ", StringComparison.Ordinal)));
             SameWires("new wires", came, has, result.NewWires);
             wires += gone.Count + came.Count;
             // A row wire goes only with the step that it came from, or with the disconnect of exactly these two steps.
-            if (kind is not ("paste" or "rename variable" or "remove variable")) Check.That(gone.All(wire => !wire.Value.IsRows || wire.Target == "" || kind is "delete" or "unwrap" && before.Inside(wire.Target, asked.Id!) || kind == "disconnect" && wire.Target == asked.Id && wire.Value.Key.Id == asked.To), "Another row wire is gone");
-            int Between(Page page) => page.Wires.Count(wire => wire.Key.Id == asked.To && page.Meaning(wire).StartsWith(asked.Id + "||", StringComparison.Ordinal));
+            if (kind is not ("paste" or "rename variable" or "remove variable")) Check.That(gone.All(wire => !wire.Value.IsRows || wire.Target == "" || kind is "delete" or "unwrap" && before.Inside(wire.Target, asked.Id!) || kind == "disconnect" && FromAsked(before.Meaning(wire.Value)) && wire.Value.Key.Id == asked.To), "Another row wire is gone");
+            // The graph itself stands for its variables.
+            bool FromAsked(string meaning) => meaning.StartsWith(asked.Id + (asked.Id == "g1" ? "|var " : "||"), StringComparison.Ordinal);
+            int Between(Page page) => page.Wires.Count(wire => wire.Key.Id == asked.To && FromAsked(page.Meaning(wire)));
             if (kind == "disconnect") Check.That(came.Count == 0 && gone.Count == Between(before) && Between(after) == 0, "The two steps are not disconnected, or others are");
             // Rows never come from another step after a move. Only a wire that named nothing may find one, and is then in the result.
             if (kind is "move" or "wrap") Check.That(gone.All(wire => !wire.Value.IsRows || wire.Target == ""), "A row wire changed");
@@ -178,9 +180,9 @@ static class SmallGraphs
             case "paste": asked.Copied = page.Ids.Where(inner => beside.Any(outer => page.Inside(inner, outer))).ToList(); return editor.Paste(spot, editor.Copy(beside));
             default:
             {
-                var wire = editor.Graph.Uses.Where(use => use.IsWire && use.Target?.Item != null).OrderBy(_ => random.Next()).FirstOrDefault();
+                var wire = editor.Graph.Uses.Where(use => use.IsWire && use.Target is { } from && (from.Item != null || from.Scope.IsRoot)).OrderBy(_ => random.Next()).FirstOrDefault();
                 if (wire == null) return null;
-                (asked.Id, asked.To) = (wire.Target!.Item!.Id, wire.Owner.Id);
+                (asked.Id, asked.To) = (wire.Target!.Item?.Id ?? "g1", wire.Owner.Id);
                 return editor.Disconnect(asked.Id!, asked.To!);
             }
         }
@@ -227,8 +229,9 @@ static class SmallGraphs
         string Setting(string space, IReadOnlyList<string> known)
         {
             var tag = $"v{++values}";
-            return Note(space) + random.Next(8) switch
+            return Note(space) + random.Next(9) switch
             {
+                8 => $"{space}map {tag} from={Path(known)}\n",
                 0 => $"{space}restart-if-changed {Path(known)} {Path(known)} tag={tag}\n",
                 1 => $"{space}undoes {Path(known)} tag={tag}\n",
                 2 => $"{space}attach {tag} {{\n{space}  rows {known[random.Next(known.Count)]}\n{space}  column c{tag} from={Path(known)}\n{space}  column d{tag} from={Path(known)}\n{space}}}\n",
@@ -247,6 +250,8 @@ static class SmallGraphs
 
     sealed record Value(Key Key, Block Block, Block Setting, string Path, bool IsCode, bool IsRows, string How, int Line)
     {
+        // In a map, a name may be a column of the rows.
+        public bool IsMap => Setting.Word == "map";
         public override string ToString() => $"{Key.Tag} of {Key.Id} on line {Line}, {Path},";
     }
 
@@ -333,7 +338,7 @@ static class SmallGraphs
             if (!isWire && value.Setting != value.Block && !value.IsCode && value.Setting.All.Any(block => block.Word == "rows" && block.Words[1] == path[0]) && value.Setting.Word == "attach") return $"{value.Block.Label}|rows|{value.Path}";
             var start = value.Block.Holds && !isWire && value.Setting != value.Block ? value.Block : value.Block.Parent!;
             // Only a value with from= and C# have a current item. The other words want a step.
-            var hasItem = !isWire && (value.IsCode || value.Setting.Word is "bind" or "attach");
+            var hasItem = !isWire && (value.IsCode || value.Setting.Word is "bind" or "attach" or "map");
             for (var scope = start; scope != null; scope = scope.Parent)
             {
                 if (scope.Inside.Exists(block => block.Word == "var" && block.Words[1] == path[0])) return $"{scope.Label}|var {path[0]}|{Rest(1)}";
@@ -341,7 +346,7 @@ static class SmallGraphs
                 for (var at = 1; ; at++)
                 {
                     if (hasItem && item.Word == "for-each" && item.Contains(start)) return $"{item.Id}|item|{Rest(at)}";
-                    if (at == path.Length || !item.Holds || item.Inside.Find(block => block.IsItem && block.Name == path[at]) is not { } next) return $"{item.Id}||{Rest(at)}";
+                    if (at == path.Length || !item.Holds || item.Inside.Find(block => block.IsItem && block.Name == path[at]) is not { } next) return value.IsMap && at == path.Length ? "" : $"{item.Id}||{Rest(at)}";
                     item = next;
                 }
             }
