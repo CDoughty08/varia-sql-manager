@@ -180,7 +180,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
             var all = known.Select(side => side.TryGetValue(key, out var one) ? one.Source : null).ToArray();
             // If the value is new, everyone who wrote it must get what he saw. Else it is enough that one side made it so.
             if (all.All(one => one == null) || (before.ContainsKey(key) ? all.Any(one => one?.Key == source.Key) : all.All(one => one == null || one.Key == source.Key))) continue;
-            questions.Add(new("source " + key, $"What {NameOf(reading)} in {reading.Statement.Name} of {reading.Owner.Label} gives", Say(all[0]), Say(all[1]), $"In the merged file, it would give {source.Text}"));
+            questions.Add(new("source " + key, $"What {NameOf(reading)} gives to {reading.Statement.Name} of {reading.Owner.Label}", Say(all[0]), Say(all[1]), $"In the merged file, it would give {source.Text}"));
         }
 
         static string Say(Source? source) => source == null ? "do not have this there" : $"let it give {source.Text}";

@@ -198,7 +198,7 @@ static class CheckTests
 
         string[] line = [.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after b on=success", "}"], reader = [.. line[..^1], "  bind v from=a.x", "}"];
         string[] Around(string first, params string[] tail) => [first, .. line[..5].Select(one => "  " + one), "} // l", line[5], "  after l on=success", .. tail, "}"];
-        Asks("a step put into a new loop, and a value of it read from outside", Graph(Around("for-each l in=\"list\" id=l1 {")), Graph(reader), "source #c1|bind = Text v #a1|.x", "What l.a.x in bind of c gives. You do not have this there. They let it give one value. In the merged file, it would give a value for each item of for-each l", Graph(line));
+        Asks("a step put into a new loop, and a value of it read from outside", Graph(Around("for-each l in=\"list\" id=l1 {")), Graph(reader), "source #c1|bind = Text v #a1|.x", "What l.a.x gives to bind of c. You do not have this there. They let it give one value. In the merged file, it would give a value for each item of for-each l", Graph(line));
         File("the same with a plain sequence", Graph(Around("sequence l id=l1 {")), Graph(reader), Graph(Around("sequence l id=l1 {", "  bind v from=l.a.x")), Graph(line));
         File("a step put into a new loop by the one who reads it", Graph(Around("for-each l in=\"list\" id=l1 {", "  bind v from=l.a.x")), Graph([.. line, "step d id=d1"]), Graph([.. Around("for-each l in=\"list\" id=l1 {", "  bind v from=l.a.x"), "step d id=d1"]), Graph(line));
         Asks("a container that becomes a loop, and a value read out of it", Graph(Around("for-each l in=\"list\" id=l1 {")), Graph(Around("sequence l id=l1 {", "  bind v from=l.a.x")), "source #c1|bind = Text v #a1|.x", "it would give a value for each item of for-each l", Graph(Around("sequence l id=l1 {")));
@@ -211,11 +211,11 @@ static class CheckTests
         static string Fill(string first, string second, string last, string firstWire = "", string lastWire = "  after b on=success") =>
             Graph([.. new[] { "var n value=0", "step a id=a1 {", firstWire, first, "}", "step b id=b1 {", firstWire.Length > 0 ? "" : "  after a on=success", second, "}", "step c id=c1 {", lastWire, last, "}" }.Where(one => one.Length > 0)]);
         const string Into = "  into n", Reads = "  bind v from=n", Key = "source #c1|bind = Text v /var n|";
-        Asks("another step fills the variable now", Fill("", Into, ""), Fill(Into, "", Reads), Key, "What n in bind of c gives. You do not have this there. They let it give the value of step a. In the merged file, it would give the value of step b", Fill("", "", ""));
+        Asks("another step fills the variable now", Fill("", Into, ""), Fill(Into, "", Reads), Key, "What n gives to bind of c. You do not have this there. They let it give the value of step a. In the merged file, it would give the value of step b", Fill("", "", ""));
         Asks("nobody fills the variable any more", Fill("", "", ""), Fill(Into, "", Reads), Key, "it would give a value that no step before it fills", Fill(Into, "", ""));
         Asks("the step that fills the variable comes later now", Fill(Into, "", "", "  after c on=success", ""), Fill(Into, "", Reads), Key, "it would give a value that no step before it fills", Fill(Into, "", ""));
         Asks("the step that fills the variable can run at the same time now", Fill(Into, "", "", "", ""), Fill(Into, "", Reads), Key, "it would give the value of step a, which it does not wait for", Fill(Into, "", ""));
-        Asks("a variable read in C#", Fill("", "", ""), Fill(Into, "", "  bind v value=\"n + 1\""), Key, "What the C# n + 1 in bind of c gives", Fill(Into, "", ""));
+        Asks("a variable read in C#", Fill("", "", ""), Fill(Into, "", "  bind v value=\"n + 1\""), Key, "What the C# n + 1 gives to bind of c", Fill(Into, "", ""));
         Asks("both write the same new value, and each lets another step fill the variable", Fill(Into, "", Reads), Fill("", Into, Reads), Key, "You let it give the value of step a. They let it give the value of step b. In the merged file, it would give the value of step b", Fill("", "", ""));
         File("one side lets another step fill the variable, and the reader was there before", Fill(Into, Into, Reads), Fill(Into, "", Reads + " // y"), Fill(Into, Into, Reads + " // y"), Fill(Into, "", Reads));
         File("a step that fills the variable before another one does", Fill(Into, Into, ""), Fill("", Into, Reads), Fill(Into, Into, Reads), Fill("", Into, ""));
