@@ -80,6 +80,7 @@ sealed class Machine : IAsyncDisposable
     private readonly Task _reading, _beating;
     private volatile bool _frozen;
 
+    public string Step { get; }
     public Relay Database { get; }
     public Relay Worker { get; }
     public Relay Beside { get; }
@@ -91,7 +92,7 @@ sealed class Machine : IAsyncDisposable
 
     private Machine(CoordinatorHost coordinator, WorkerSettings settings, Func<Machine, string, Task> atPoint)
     {
-        (_attempt, _name, _atPoint) = (settings.Attempt, settings.Process, atPoint);
+        (_attempt, _name, _atPoint, Step) = (settings.Attempt, settings.Process, atPoint, settings.Step);
         Database = new Relay(settings.Server.Host, settings.Server.Port);
         Worker = new Relay(coordinator.Where.Address.ToString(), coordinator.Where.Port);
         Beside = new Relay(coordinator.Where.Address.ToString(), coordinator.Where.Port);

@@ -145,7 +145,7 @@ sealed class Coordinator
         {
             Outcome.Committed when attempt.State != State.Committed && attempt.Decision != Decision.Loaded => "committed, although it was decided otherwise",
             Outcome.Failed when attempt.State == State.Committed || attempt.Decision == Decision.Loaded => "failed, although it was decided otherwise",
-            Outcome.Ended when attempt.State == State.Closed => "its SQL ended the transaction before the attempt was closed",
+            Outcome.Ended when attempt.State == State.Closed => "its SQL ended the transaction, although the attempt is closed",
             _ => null
         };
         Execute("""

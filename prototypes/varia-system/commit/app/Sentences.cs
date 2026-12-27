@@ -141,6 +141,29 @@ static class Sentences
         await Sql("SQL that begins a transaction and leaves it open fails", "BEGIN TRANSACTION", State.Failed, 0);
         await Sql("SQL that begins a transaction and leaves it open fails, with only the check of the page", "BEGIN TRANSACTION", State.Failed, 0, mistake: "ignores extra");
 
+        // The SQL is still running when the limit closes the attempt, and commits a moment later. The page asks for a mark on such SQL.
+        foreach (bool marked in new[] { false, true })
+        {
+            var atClosing = new TaskCompletionSource<int>();
+            var late = await OnceAsync(proof, coordinator, Plain with { Sql = "WAITFOR DELAY '00:00:05'; COMMIT", Marked = marked }, marked ? "asking" : "half", (machine, id) =>
+            {
+                // With the mark, the yes comes first. Then the machine loses the coordinator.
+                var ready = marked ? machine.Worker.HoldNext(Direction.Reply) : Task.CompletedTask;
+                _ = Task.Run(async () =>
+                {
+                    await ready;
+                    machine.Beside.Set(Line.Down);
+                    machine.Worker.Set(Line.Pass);
+                    await coordinator.UntilOverAsync(id);
+                    atClosing.SetResult(await proof.Target.CountAsync(machine.Step));
+                    machine.Beside.Set(Line.Pass);
+                });
+                return Task.CompletedTask;
+            });
+            proof.Case(marked ? $"{sentence}: marked, and it commits after contact was lost" : "a closed attempt can never commit: SQL that is not marked and commits by itself",
+                marked ? late.Attempt.State == State.Unknown && late.Rows == all : late.Attempt.State == State.Closed && late.Rows == 0, $"{late.Attempt.State} with {await atClosing.Task} rows, and later {late.Rows} rows");
+        }
+
         // "In the second case, always a person", also for a step that is set to run again.
         var way = Way.All.First(way => way is { Choice: Choice.RunItAgain, Replace: false });
         var step = new StepRun(coordinator, proof.Sees, way);

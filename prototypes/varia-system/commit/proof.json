@@ -33,9 +33,11 @@
     }
   ],
   "expectedToFail": [
+    { "command": "sentences on 2022", "case": "a closed attempt can never commit: SQL that is not marked and commits by itself", "systems": ["linux"], "heading": "Fails: SQL that is not marked and commits after the attempt was closed" },
     { "command": "sentences on 2022", "case": "SQL that ends the transaction gives Unknown: not marked, COMMIT and then an error", "systems": ["linux"], "heading": "Fails: SQL that is not marked, commits and then fails" },
     { "command": "sentences on 2022", "case": "SQL that ends the transaction gives Unknown: not marked, COMMIT and then its process dies", "systems": ["linux"], "heading": "Fails: SQL that is not marked, commits and then loses its worker" },
     { "command": "sentences on 2022", "case": "SQL that begins a transaction and leaves it open fails, with only the check of the page", "systems": ["linux"], "heading": "Fails: SQL that begins a transaction and leaves it open" },
+    { "command": "sentences on 2025", "case": "a closed attempt can never commit: SQL that is not marked and commits by itself", "systems": ["linux"], "heading": "Fails: SQL that is not marked and commits after the attempt was closed" },
     { "command": "sentences on 2025", "case": "SQL that ends the transaction gives Unknown: not marked, COMMIT and then an error", "systems": ["linux"], "heading": "Fails: SQL that is not marked, commits and then fails" },
     { "command": "sentences on 2025", "case": "SQL that ends the transaction gives Unknown: not marked, COMMIT and then its process dies", "systems": ["linux"], "heading": "Fails: SQL that is not marked, commits and then loses its worker" },
     { "command": "sentences on 2025", "case": "SQL that begins a transaction and leaves it open fails, with only the check of the page", "systems": ["linux"], "heading": "Fails: SQL that begins a transaction and leaves it open" }

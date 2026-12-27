@@ -11,12 +11,13 @@ the worst moment?
 ## Answer
 
 **Change.** Permission to commit does what the page says, on SQL Server 2022 and 2025. No worker got permission after its
-attempt was closed, and in all 2,160 combinations of fault, point and choice no load was doubled or lost in silence. What
-has to change is the part about [your own SQL](../../../docs/platform-recovery.md#your-own-sql) inside a transaction. As the
+attempt was closed, and in all 2,160 combinations of fault, point and choice no load was doubled or lost in silence. But a
+closed attempt can still commit if its SQL does that by itself, without having been marked. So what has to change is the
+part about [your own SQL](../../../docs/platform-recovery.md#your-own-sql) inside a transaction. As the
 page stands, two kinds of SQL get past it:
 
-- SQL that commits by itself and is not marked can double a load in silence. The page asks you to mark such SQL, but it
-  does not say what happens if you forget.
+- SQL that commits by itself and is not marked can double a load in silence, even after its attempt was closed. The page asks
+  you to mark such SQL, but it does not say what happens if you forget.
 - SQL that begins a transaction and never ends it loses the load in silence, and Rune calls it committed. One more look at
   a number that SQL Server already gives prevents that.
 
@@ -26,18 +27,18 @@ Both versions gave the same answers.
 
 | Sentence | Result |
 | --- | --- |
-| A closed attempt can never commit | **Holds.** 0 of 396 closed attempts left a row. 600 questions that arrived just as the limit closed their attempt got either a yes or a closed attempt, never both. **The condition:** SQL that commits by itself is marked, see below |
+| A closed attempt can never commit | **Holds with a condition.** 0 of 396 closed attempts in the combinations left a row. 600 questions that arrived just as the limit closed their attempt got either a yes or a closed attempt, never both. **It fails** for SQL that commits by itself and is not marked, see below |
 | No answer never means yes, and a second question saves again | **Holds.** The worker kept its transaction open until an answer came |
 | SQL Server shows an active transaction only with the right `VIEW SERVER PERFORMANCE STATE` | **Holds.** `VIEW SERVER STATE` includes it. `VIEW SERVER SECURITY STATE` and `VIEW DATABASE STATE` are not enough |
 | Without the right the result is *cannot tell* | **Holds** |
 | After a restart the old transaction cannot be seen | **Holds with a condition:** the start of the server must be read from `sys.dm_os_sys_info`. See [How to read the start](#how-to-read-the-start). The numbers do begin again: 317,336 before the restart and 2,747 after it |
 | The marker blocks an old attempt | **Holds,** also for one that has not written its marker yet. While the old one still holds its marker, the check has to wait |
-| SQL that ends the transaction itself gives Unknown | **Holds with a condition:** SQL that can fail or lose its worker after its own `COMMIT` must be marked |
+| SQL that ends the transaction itself gives Unknown | **Holds with a condition:** SQL that can fail, lose its worker or lose contact around its own `COMMIT` must be marked |
 | A process that died before it noted that it was sending has sent nothing | **Holds.** 40 of 40, with permission given and no byte sent to the database |
 
 ## Numbers
 
-From the proof workflow, [run 52026549257](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52026549257). None of
+The combinations are from the proof workflow, [run 52026549257](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52026549257). None of
 them decides the answer except the zeros. A load is 100 rows in one transaction.
 
 There are 10 faults: the worker dies, its machine stalls and comes back, the coordinator dies, the line to the database is
@@ -94,6 +95,8 @@ SQL Server and its port, and `Sentences.AllAsync` starts `SqlServerSentences`.
   page locks off on its table, only so that its loads do not hold up each other.
 - **An early look** found nothing in a database with `READ_COMMITTED_SNAPSHOT`, and waited for the old transaction without it.
   So a check that looks too early may seem fine on one database and double rows on another.
+- **An error that says more.** If your SQL is sent with values, the driver uses `sp_executesql`, and SQL Server then reports
+  error 266 when the number of open transactions has changed. Without values nothing is reported.
 - **Over means visible.** In 1,000 commits, the rows could always be read as soon as the transaction was no longer listed.
 - **The driver** must not reconnect or use a connection again: `ConnectRetryCount=0` and `Pooling=false` here.
 
@@ -121,14 +124,15 @@ as the look itself, so a login without it loses nothing.
 
 ## What would change in the design
 
-All in [platform-recovery.md, Your own SQL](../../../docs/platform-recovery.md#your-own-sql), apart from the last two:
+All in [platform-recovery.md](../../../docs/platform-recovery.md#your-own-sql). The first two are under *Your own SQL*:
 
 1. *Before asking to commit, Rune checks that the transaction it opened is still open, and stops as Unknown if it is not.*
    Add: *It also checks that the SQL has left no transaction of its own open inside it. If it has, Rune rolls back and the
    step fails.*
-2. *You must mark such SQL, so that the worker gets permission before it sends it.* Add: *Rune marks a step by itself if it
-   finds `COMMIT` or `ROLLBACK` in the SQL. It cannot see inside a procedure. If you do not mark one that commits, and it then
-   fails or its worker is lost, the load can be doubled without a warning.* This is a suggestion and has not been tried.
+2. *You must mark such SQL, so that the worker gets permission before it sends it.* This is the
+   question for the owner. My suggestion, which has not been tried: *Rune marks a step by itself if its SQL contains `COMMIT`
+   or `ROLLBACK` or calls a procedure, because it cannot see inside one. You can take the mark away. If such SQL is not
+   marked, a closed attempt can still commit, and the load can be doubled without a warning.*
 3. In the table of states, *Failed* includes a database that *answered your own SQL with an error*. Add: *unless the SQL was
    marked and the transaction is gone. Then the result is Unknown.*
 4. [Wait until the old attempt is over](../../../docs/platform-recovery.md#wait-until-the-old-attempt-is-over-then-look): *when
@@ -136,6 +140,15 @@ All in [platform-recovery.md, Your own SQL](../../../docs/platform-recovery.md#y
    `sys.dm_os_sys_info`.
 5. [Ask before committing](../../../docs/platform-recovery.md#ask-before-committing): say that a result which arrives while an
    Unknown is still open settles it.
+
+## Fails: SQL that is not marked and commits after the attempt was closed
+
+The step's SQL is `WAITFOR DELAY '00:00:05'; COMMIT` in a transaction, and nobody marked it. While it runs, the worker's
+machine loses the coordinator. Rune gave no permission, so it closes the attempt, and at that moment no row is there. A little
+later the SQL commits, and 100 rows are there. By then the piece runs again and loads them a second time. If the worker
+finds the coordinator again, an alert opens. Marked, the same SQL gives Unknown.
+
+The sentence is *It can never commit afterwards, so its piece runs again at once*.
 
 ## Fails: SQL that is not marked, commits and then fails
 
@@ -148,11 +161,10 @@ The sentence is *Then a person always decides*. It is reached only if the SQL en
 ## Fails: SQL that is not marked, commits and then loses its worker
 
 The step's SQL is `COMMIT`, nobody marked it, and the worker dies before it can look at the transaction. Rune gave no
-permission, so it closes the attempt and runs the piece again at once, which loads the rows a second time. This is the
-shortest way to a closed attempt whose rows are there. The attempt did not commit after it was closed: its SQL had
-committed before, without asking. Marked, the same SQL gives Unknown.
+permission, so it closes the attempt and runs the piece again at once, which loads the rows a second time.
+Marked, the same SQL gives Unknown.
 
-The sentence is *It can never commit afterwards, so its piece runs again at once*.
+The sentence is the same as in the first case.
 
 ## Fails: SQL that begins a transaction and leaves it open
 
