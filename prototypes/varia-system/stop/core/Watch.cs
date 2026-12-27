@@ -9,8 +9,8 @@ public sealed record WatchReport(int Processes, int Ended, IReadOnlyList<int> Ex
 /// <summary>
 /// The worker's side: runs an execution in a process, ends that process if it ignores a Stop for too long, and starts
 /// another one for the cleanup that is left. While a cleanup is within its own time, the time that the process has is not
-/// counted. It goes on afterwards and does not begin again, and a step has only so many cleanups one after the other: a
-/// library may call code with a cleanup for ever.
+/// counted. It goes on afterwards and does not begin again, and a piece of work may begin only so many cleanups after the
+/// Stop, one after the other: a library may call code with a cleanup for ever.
 /// </summary>
 public static class Watch
 {

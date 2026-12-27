@@ -74,7 +74,8 @@ public sealed class StopRun : IDisposable
     // ---- Cleanups ----
 
     public StopScope BeginCleanup() => Cleanup(Guid.NewGuid().ToString("N"));
-    internal StopScope BeginCleanup(StopSign.Place from) => Cleanup(Guid.NewGuid().ToString("N"), from);
+    /// <param name="from">Where the code is that begins it, if the cleanup is counted.</param>
+    internal StopScope BeginCleanup(StopSign.Place? from) => Cleanup(Guid.NewGuid().ToString("N"), from);
 
     /// <summary>The work, or the cleanup with this id, which may have begun in a process before this one.</summary>
     public StopScope Scope(string id) => id == "" ? Work : Cleanup(id);
@@ -103,7 +104,7 @@ public sealed class StopRun : IDisposable
     private void StartClock(StopScope cleanup)
     {
         if (cleanup.Why is not null) return;
-        if (cleanup.From is { } from) Write("cleanup began", cleanup.Id, from.Step, from.Scope.Id);
+        if (cleanup.From is { } from) Write("cleanup began", cleanup.Id, from.Row, from.Scope.Id);
         else Write("cleanup began", cleanup.Id);
         if (mistake == Mistake.StopAlsoEndsCleanup) cleanup.Trip(Work.Why!);
         Alarm.After(allowance, () =>
@@ -196,15 +197,16 @@ public sealed class StopRun : IDisposable
 /// <summary>What the journal of an execution says. The process that watches over it reads the same file.</summary>
 public sealed class StopJournal
 {
-    /// <summary>How many cleanups of one step, one after the other, still hold back the end of the process.</summary>
+    /// <summary>How many late cleanups of one piece of work, one after the other, still hold back the end of the process.</summary>
     public const int MostInARow = 100;
 
-    private readonly Dictionary<string, string> steps = [];
+    // The counted cleanups that run, and the piece of work that each is from.
+    private readonly Dictionary<string, string> counted = [];
     private readonly Dictionary<string, Row> rows = [];
 
     private sealed class Row
     {
-        /// <summary>Began after the last one that was counted.</summary>
+        /// <summary>Began after the end of the last one that was counted. So the count is that of the longest row, one after the other.</summary>
         public HashSet<string> Next { get; } = [];
         public int Count { get; set; }
     }
@@ -217,25 +219,26 @@ public sealed class StopJournal
     public HashSet<string> RanOut { get; } = [];
 
     /// <summary>
-    /// The step of this cleanup had so many in a row that it goes on in spite of the Stop. Those beside each other count as
-    /// one, and those inside a cleanup that is within its time do not count. Never for a cleanup lane of the graph.
+    /// The piece of work of this cleanup began so many after the Stop, one after the other, that it goes on in spite of it.
+    /// Not counted are what was due when the Stop came, such as a finally block whose try had begun, what is inside a cleanup
+    /// that is within its time, and the cleanup lanes of the graph.
     /// </summary>
-    public bool TooMany(string cleanup) => steps.TryGetValue(cleanup, out string? step) && rows.TryGetValue(step, out Row? row) && row.Count >= MostInARow;
+    public bool TooMany(string cleanup) => counted.TryGetValue(cleanup, out string? piece) && rows.TryGetValue(piece, out Row? row) && row.Count >= MostInARow;
 
-    private void Begin(string cleanup, string? step, string? around)
+    private void Begin(string cleanup, string? piece, string? around)
     {
         Running.Add(cleanup);
-        if (step is null) return;
-        steps[cleanup] = step;
+        if (piece is null) return;
+        counted[cleanup] = piece;
         if (Running.Contains(around!)) return;
-        if (!rows.TryGetValue(step, out Row? row)) rows.Add(step, row = new());
+        if (!rows.TryGetValue(piece, out Row? row)) rows.Add(piece, row = new());
         row.Next.Add(cleanup);
     }
 
     private void End(string cleanup)
     {
         Running.Remove(cleanup);
-        if (!steps.Remove(cleanup, out string? step) || !rows.TryGetValue(step, out Row? row) || !row.Next.Contains(cleanup)) return;
+        if (!counted.Remove(cleanup, out string? piece) || !rows.TryGetValue(piece, out Row? row) || !row.Next.Contains(cleanup)) return;
         row.Count++;
         row.Next.Clear();
     }
@@ -257,7 +260,7 @@ public sealed class StopJournal
                 case "owed": journal.Owed.Add(line[1], line[2]); break;
                 case "done": journal.Owed.Remove(line[1]); break;
                 // The cleanups that ran in the process before do not run any more.
-                case "next process": journal.Running.Clear(); journal.steps.Clear(); journal.rows.Clear(); break;
+                case "next process": journal.Running.Clear(); journal.counted.Clear(); journal.rows.Clear(); break;
                 case "unknown": journal.Unknown.Add(line[1]); break;
                 case "known": journal.Unknown.Remove(line[1]); break;
                 case "cleanup began": journal.Begin(line[1], line.ElementAtOrDefault(2), line.ElementAtOrDefault(3)); break;

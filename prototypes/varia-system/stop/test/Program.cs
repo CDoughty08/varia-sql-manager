@@ -202,12 +202,12 @@ void AddCases(Tools tools)
         // The old line is still in the new one, with the added parts between. Only the arrow of a Dispose goes away.
         for (int line = 0; line < before.Length; line++)
         {
-            string old = before[line].Replace("Dispose() =>", "Dispose()").Replace("DisposeAsync() =>", "DisposeAsync()").Replace("DisposeAsyncCore() =>", "DisposeAsyncCore()");
+            string old = before[line].Replace("Dispose() =>", "Dispose()").Replace("Dispose(bool _) =>", "Dispose(bool _)").Replace("DisposeAsync() =>", "DisposeAsync()").Replace("DisposeAsyncCore() =>", "DisposeAsyncCore()");
             int found = 0;
             foreach (char letter in after[line]) if (found < old.Length && old[found] == letter) found++;
             Expect(found == old.Length, $"line {line + 1} changed");
         }
-        return Task.FromResult($"{added.Split("StopSign.Check()").Length - 1} checks and {added.Split("StopSign.Cleanup()").Length - 1} cleanups were added");
+        return Task.FromResult($"{added.Split("StopSign.Check()").Length - 1} checks and {added.Split("StopSign.Cleanup(").Length - 1} cleanups were added");
     });
 
     Case("cleanups beside each other or inside another one do not use up what a step has, and those one after the other do", () =>
@@ -246,6 +246,39 @@ void AddCases(Tools tools)
                 using (StopSign.Enter(run.Work, "step")) open.Add(StopSign.Cleanup());
             }
             foreach (StopSign.Entered one in open) one.Dispose();
+        }
+    });
+
+    Case("each piece of work that began before the Stop has a count of its own, and those that begin later share one", () =>
+    {
+        const int Most = StopJournal.MostInARow;
+        string folder = NewFolder();
+        using var run = new StopRun(folder, enough);
+        using (StopSign.Enter(run.Work, "step"))
+        {
+            using (StopSign.Apart())
+            {
+                run.Stop(Stopped);
+                for (int one = 0; one < Most - 1; one++) StopSign.Cleanup().Dispose();
+            }
+            for (int one = 0; one < Most - 1; one++)
+            {
+                using (StopSign.Apart()) StopSign.Cleanup().Dispose();
+            }
+            Same("False", TooMany());
+            using (StopSign.Apart()) StopSign.Cleanup().Dispose();
+            return Task.FromResult(Same("True", TooMany()));
+        }
+
+        // One that was due before the Stop is not counted, so it does not change the count.
+        string TooMany()
+        {
+            using (StopSign.Cleanup(late: false)) Same("0", $"{StopJournal.Read(folder).Running.Count(StopJournal.Read(folder).TooMany)}");
+            using (StopSign.Cleanup())
+            {
+                StopJournal journal = StopJournal.Read(folder);
+                return $"{journal.TooMany(journal.Running.Single())}";
+            }
         }
     });
 

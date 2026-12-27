@@ -17,6 +17,7 @@ public static class Acts
 {
     private static readonly Lock key = new();
     private static readonly ConcurrentDictionary<string, CountdownEvent> meetings = [];
+    private static int piecesBegan, piecesPutBack;
 
     /// <summary>The Functions of the test, by their names.</summary>
     public static Dictionary<string, Func<Action<string>, Task<object>>> Functions { get; } = [];
@@ -49,6 +50,20 @@ public static class Acts
             case "library calls back seldom": Library.CallForEver(() => LoopAndCleanUp(50), 1200); break;
             case "library calls back at once": Library.CallForEver(() => LoopAndCleanUp(50), 0); break;
             case "library calls back often": Library.CallForEver(() => LoopAndCleanUp(1), 0); break;
+            case "library calls back with a new object": Library.CallForEver(() => { using var level = new Level(50, note); while (true) { } }, 0); break;
+            case "library calls back with one object":
+                var one = new Level(50, note);
+                Library.CallForEver(() => { using (one) while (true) { } }, 0);
+                break;
+            case "calls itself, with finally": CallItself(150, note); break;
+            case "calls itself, with using": CallItselfWithUsing(150, note); break;
+            case "calls itself, with await using": await CallItselfAsync(150, note); break;
+            case "waits for work that a cleanup left behind":
+                Task later;
+                try { }
+                finally { later = Task.Run(() => { while (true) { } }); }
+                await later;
+                break;
             default: throw new ArgumentException(how);
         }
         note($"{name} ended");
@@ -59,6 +74,68 @@ public static class Acts
     {
         try { while (true) { } }
         finally { Thread.Sleep(cleanup); }
+    }
+
+    // The innermost cleanup runs first, and the long one last.
+    private static void CallItself(int left, Action<string> note)
+    {
+        if (left == 0) while (true) { }
+        try { CallItself(left - 1, note); }
+        finally { PutLevelBack(left == 150 ? 3000 : 1, note); }
+    }
+
+    private static void CallItselfWithUsing(int left, Action<string> note)
+    {
+        if (left == 0) while (true) { }
+        using var level = new Level(left == 150 ? 3000 : 1, note);
+        CallItselfWithUsing(left - 1, note);
+    }
+
+    private static async Task CallItselfAsync(int left, Action<string> note)
+    {
+        if (left == 0) while (true) { }
+        await using var level = new TwoParts(left == 150 ? 3000 : 1, note);
+        await CallItselfAsync(left - 1, note);
+    }
+
+    private static void PutLevelBack(int milliseconds, Action<string> note)
+    {
+        if (milliseconds == 3000) note("long cleanup began");
+        Thread.Sleep(milliseconds);
+        if (milliseconds == 3000) note("long cleanup ended");
+    }
+
+    private sealed class Level(int milliseconds, Action<string> note) : IDisposable
+    {
+        public void Dispose() => PutLevelBack(milliseconds, note);
+    }
+
+    /// <summary>The usual pattern has two parts, one after the other. Here only the parts are cleanups.</summary>
+    private sealed class TwoParts(int milliseconds, Action<string> note) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => new(BothAsync());
+
+        private async Task BothAsync()
+        {
+            await DisposeAsyncCore();
+            Dispose(false);
+        }
+
+        private async ValueTask DisposeAsyncCore() => await Task.Yield();
+        private void Dispose(bool _) => PutLevelBack(milliseconds, note);
+    }
+
+    /// <summary>One of many pieces beside each other. Only the last one to begin says so.</summary>
+    public static async Task WaitAsPieceAsync(int all, Action<string> note)
+    {
+        if (Interlocked.Increment(ref piecesBegan) == all) note("work began");
+        await Task.Delay(Timeout.Infinite, StopSign.Token);
+    }
+
+    /// <summary>The cleanup of the first piece is long. The others begin and end beside it.</summary>
+    public static async Task PutPieceBackAsync(Action<string> note)
+    {
+        if (Interlocked.Increment(ref piecesPutBack) == 1) await PutBackAsync("long cleanup", 3, note);
     }
 
     /// <summary>A cleanup with many small ones inside it, one after the other. It takes 3 seconds, however long a pause is on this system.</summary>

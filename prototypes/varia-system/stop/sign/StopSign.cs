@@ -18,12 +18,16 @@ public static class StopSign
     /// Where a piece of work runs. Each has a source of its own for the token: a source tells its waiters one after the
     /// other, and .NET may go on with their code in between, also with a cleanup that takes long or never returns.
     /// </summary>
-    internal sealed class Place(StopScope scope, string step)
+    /// <param name="row">Late cleanups of the same row are counted together. See <see cref="StopJournal.TooMany"/>.</param>
+    internal sealed class Place(StopScope scope, string step, string row)
     {
+        private static long rows;
         private CancellationTokenSource? source;
 
         public StopScope Scope => scope;
         public string Step => step;
+        public string Row => row;
+        public static string NewRow() => $"{Interlocked.Increment(ref rows)}";
         public CancellationToken Token => (Volatile.Read(ref source) ?? scope.Lend(ref source)).Token;
 
         public void Leave()
@@ -53,13 +57,28 @@ public static class StopSign
         if (here.Value?.Scope.Why is { } why) throw new StopException(why);
     }
 
+    /// <summary>
+    /// The execution was stopped already. Varia asks this before every try with a finally block, and when an object with a
+    /// Dispose is made. What began before the Stop was due then. What begins later may go on for ever.
+    /// </summary>
+    public static bool Late => Volatile.Read(ref Raised.Any) && here.Value?.Scope.Run.Work.Why is not null;
+
     /// <summary>Everything until the end of this is a cleanup with a time of its own. Varia puts it into every finally block.</summary>
-    public static Entered Cleanup()
+    /// <param name="late">What it cleans up began after the Stop, so it is counted.</param>
+    public static Entered Cleanup(bool late = true)
     {
         if (here.Value is not { } place) return default;
-        StopScope scope = place.Scope.Run.BeginCleanup(place);
-        here.Value = new(scope, place.Step);
+        StopScope scope = place.Scope.Run.BeginCleanup(late && Late ? place : null);
+        here.Value = new(scope, place.Step, place.Row);
         return new(place, here.Value, scope);
+    }
+
+    /// <summary>The same for a Dispose. After a Stop an object is cleaned up once without being counted, but not again and again.</summary>
+    public static Entered Cleanup(ref bool late)
+    {
+        bool before = late;
+        if (Late) late = true;
+        return Cleanup(before);
     }
 
     /// <summary>
@@ -78,7 +97,8 @@ public static class StopSign
     internal static Entered Enter(StopScope scope, string step)
     {
         Place? before = here.Value;
-        here.Value = new(scope, step);
+        // What begins after the Stop has no row of its own: code that goes on for ever could begin one after the other.
+        here.Value = new(scope, step, before is not null && Late ? before.Row : Place.NewRow());
         return new(before, here.Value, null);
     }
 
@@ -124,7 +144,7 @@ public sealed class StopScope
     private readonly Stack<CancellationTokenSource> free = [];
     private volatile string? why;
 
-    /// <param name="from">Where the code was that began this cleanup, or null for a cleanup lane.</param>
+    /// <param name="from">Where the code was that began this cleanup, or null if the cleanup is not counted.</param>
     internal StopScope(StopRun run, string id, StopSign.Place? from = null) => (Run, Id, From) = (run, id, from);
 
     internal StopRun Run { get; }

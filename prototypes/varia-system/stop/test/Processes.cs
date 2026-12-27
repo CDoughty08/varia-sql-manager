@@ -10,6 +10,8 @@ namespace Varia.Proof.Stop;
 /// <param name="KillAt">The line of the log after which the process is killed as if it had crashed.</param>
 internal sealed record ProcessCase(string Name, string StopAt, string[] Expected, int Processes, string[] NotCleanedUp, string[] Unknown, Func<string, Graph> Graph, double Limit = 0, string KillAt = "", bool AnyOrder = false, string Why = "The execution was stopped.")
 {
+    private const int Pieces = 400;
+
     public static readonly TimeSpan Wait = TimeSpan.FromSeconds(1.5), Allowance = TimeSpan.FromSeconds(5);
 
     private static readonly string[] Cleanups = ["inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended"];
@@ -19,7 +21,7 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
         foreach ((string how, string why) in new[] { ("library spins", "The execution was stopped."), ("library sleeps", "The execution was canceled.") })
             yield return new($"a library that never returns in the work of a graph: {how}", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", how)), Why: why);
         // The code of the author has a cleanup, which begins again with each call.
-        foreach (string how in new[] { "library calls back", "library calls back seldom", "library calls back at once" })
+        foreach (string how in new[] { "library calls back", "library calls back seldom", "library calls back at once", "library calls back with a new object", "library calls back with one object" })
             yield return new($"a library that never returns in the work of a graph: {how}, and each call has a cleanup", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", how)));
         yield return new("a library that never returns, ended by the time limit", "", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", "library spins")), Limit: 1);
         yield return new("a library that never returns in a Function: its cleanup is owed, and that of the graph runs", "work began", ["work began", .. Cleanups], 2,
@@ -32,6 +34,15 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
             log => Nested(log, Graphs.Call(log, "SlowCleanup")));
         yield return new("a long cleanup in a Function with many small ones inside it is not cut off", "work began", ["work began", "deep cleanup began", "deep cleanup ended", .. Cleanups], 1, [], [],
             log => Nested(log, Graphs.Call(log, "ManyCleanups")));
+        // More cleanups than a step may have in a row, and the long one is still running, or comes last. All of them were due when the Stop came.
+        foreach (string how in new[] { "calls itself, with finally", "calls itself, with using", "calls itself, with await using" })
+            yield return new($"a long cleanup after 149 short ones of code that {how}, is not cut off", "work began", ["work began", "long cleanup began", "long cleanup ended", .. Cleanups], 1, [], [],
+                log => Nested(log, Graphs.Work(log, "work", how)));
+        yield return new($"a long cleanup beside those of {Pieces - 1} other pieces of a Function is not cut off", "work began", ["work began", "long cleanup began", "long cleanup ended", .. Cleanups], 1, [], [],
+            log => Nested(log, Graphs.Call(log, "ManyPieces")));
+        // The loop asks the sign of the cleanup, which is over. So only the end of the process helps.
+        yield return new("work that a cleanup left behind does not see the Stop: the process is ended, and the lanes of the graph run", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
+            log => Nested(log, Graphs.Work(log, "work", "waits for work that a cleanup left behind")));
         // The library has used up its cleanups long before the left one is over.
         yield return new("a long cleanup beside a library that calls back for ever is not cut off", "left work began, right work began", ["left work began", "right work began", "left cleanup began", "left cleanup ended", "right cleanup began", "right cleanup ended"], 2, [], ["right.steps[\"\"]/right work"],
             log => new("beside", new Lane(
@@ -62,6 +73,9 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
         Function("NeverReturns", "library spins", 0.02),
         Function("SlowCleanup", "waits for the token", 2),
         new("ManyCleanups", [("Action<string>", "note")], "object", "0", Graphs.Tool("deep", Graphs.Do("work", "waits for the token"), new Call("Varia.StopTools.Acts.PutManyBack(\"deep cleanup\", note)"))),
+        new("ManyPieces", [("Action<string>", "note")], "object", "0", new UseTool("items", "For each",
+            new Dictionary<string, string> { ["in"] = $"Enumerable.Range(1, {Pieces})", ["at-once"] = $"{Pieces}", ["keep-going"] = "true" },
+            new Dictionary<string, Statement> { ["each"] = Graphs.Tool("one", new Call($"await Varia.StopTools.Acts.WaitAsPieceAsync({Pieces}, note)"), new Call("await Varia.StopTools.Acts.PutPieceBackAsync(note)")) })),
         new("Hangs", [("Action<string>", "note")], "object", "0", Graphs.Tool("own", Graphs.Do("hanging work", "waits with WaitAsync"), Graphs.Do("hanging cleanup", "library sleeps"))),
         new("Other", [("Action<string>", "note")], "object", "0", Graphs.Tool("own", Graphs.Do("other work", "waits with WaitAsync"), Graphs.PutBackCode("other cleanup")))
     ];
