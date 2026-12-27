@@ -32,9 +32,8 @@ function open<T>(place: { readonly x: number; readonly y: number }, box: HTMLEle
 export function ask<T>(place: { readonly x: number; readonly y: number }, back: HTMLElement, title: string, lines: readonly string[], answers: readonly Answer<T>[]): Promise<T | undefined> {
   const box = make('div', { className: 'over' }, { role: 'alertdialog', 'aria-labelledby': 'over-title', 'aria-describedby': 'over-text' })
   return open<T>(place, box, back, close => {
-    const most = 5, shown = lines.length > most + 1 ? [...lines.slice(0, most), `And ${lines.length - most} more changes like these.`] : lines
     const list = make('ul', { id: 'over-text' })
-    list.append(...shown.map(line => make('li', { textContent: line })))
+    list.append(...lines.map(line => make('li', { textContent: line })))
     const buttons = answers.map(({ label, value }) => { const button = make('button', { textContent: label, type: 'button' }); button.addEventListener('click', () => close(value)); return button })
     const row = make('div', { className: 'answers' })
     row.append(...buttons)

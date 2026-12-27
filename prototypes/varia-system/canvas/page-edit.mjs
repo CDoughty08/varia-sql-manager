@@ -3,24 +3,25 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-// `at` is where the first one of `ids` ends, from the corner of its new container. `answer` is the choice that is taken.
+// `at` is where the first one of `ids` ends, from the corner of its new container. `asks` is every kind of warning that the
+// question has to show, and no other. `answer` is the choice that is taken.
 const edits = [
-  { name: 'a step five containers deep, into a loop', do: 'move', ids: ['count-reservations'], into: 'one-part-of-reservations', at: [48, 264], asks: ['when'], answer: 'Move it' },
-  { name: 'two steps for rows out of their Data Flow', do: 'move', ids: ['price-line-3', 'look-up-the-shelf-2'], into: 'one-part-of-reservations', asks: ['wire'], answer: 'Move it and join' },
+  { name: 'a step five containers deep, into a loop', do: 'move', ids: ['count-reservations'], into: 'one-part-of-reservations', at: [48, 264], asks: ['wire', 'when'], answer: 'Move it' },
+  { name: 'two steps for rows out of their Data Flow', do: 'move', ids: ['price-line-3', 'look-up-the-shelf-2'], into: 'one-part-of-reservations', asks: ['wire', 'when'], answer: 'Move it and join' },
   { name: 'a container out of a loop, two levels up', do: 'move', ids: ['price-and-load-batches'], into: 'batches', at: [760, 532], asks: ['when'], answer: 'Move it anyway' },
-  { name: 'two steps from one container into another', do: 'move', ids: ['archive-locations', 'clear-old-locations'], into: 'deliveries', at: [512, 468], asks: ['wire'], answer: 'Move it and remove' },
+  { name: 'two steps from one container into another', do: 'move', ids: ['archive-locations', 'clear-old-locations'], into: 'deliveries', at: [512, 468], asks: ['wire', 'when'], answer: 'Move it and remove' },
   { name: 'a step within its container', do: 'move', ids: ['count-stock-moves'], into: 'stock-moves', at: [264, 592] },
   { name: 'a wire for the order', do: 'join', from: 'count-stock-moves', to: 'archive-stock-moves' },
   { name: 'the wire of a Stage goes', do: 'cut', wire: 'keep-deliveries=>clean-deliveries', at: 'keep-deliveries' },
   { name: 'a wire over the edges of three containers', do: 'join', from: 'keep-deliveries', to: 'clean-deliveries' },
   { name: 'a wire from the second output of a step, without a Stage', do: 'join', from: 'clean-stock-counts', port: 'rejected', to: 'write', refused: true },
   { name: 'a wire for the order that would cross two edges', do: 'join', from: 'check-locations', to: 'find-new-returns-to-supplier', asks: ['refused'], answer: 'Join "Locations"' },
-  { name: 'a step away from its variable', do: 'move', ids: ['merge-stock-counts'], into: 'stock-moves', at: [528, 604], asks: ['wire', 'variable'], answer: 'Move it and join' },
+  { name: 'a step away from its variable', do: 'move', ids: ['merge-stock-counts'], into: 'stock-moves', at: [528, 604], asks: ['wire', 'variable', 'when'], answer: 'Move it and join' },
   { name: 'a step in the middle goes, and the gap closes', do: 'delete', ids: ['tidy-locations'], asks: ['wire'], answer: 'Delete it and close' },
-  { name: 'a container goes with all that is in it', do: 'delete', ids: ['extract-stock-moves'], asks: ['wire'], answer: 'Only delete' },
+  { name: 'a container goes with all that is in it', do: 'delete', ids: ['extract-stock-moves'], asks: ['wire', 'when'], answer: 'Only delete' },
   { name: 'open full size', do: 'open', id: 'returns-to-supplier' },
-  { name: 'full size: a step that stays beside the loop', do: 'move', ids: ['count-returns-to-supplier'], into: 'for-each-part-of-returns-to-supplier', asks: ['when'], answer: 'Leave it' },
-  { name: 'full size: two steps into a loop', do: 'move', ids: ['archive-returns-to-supplier', 'clear-old-returns-to-supplier'], into: 'for-each-part-of-returns-to-supplier', at: [16, 264], asks: ['when'], answer: 'Move it' },
+  { name: 'full size: a step that stays beside the loop', do: 'move', ids: ['count-returns-to-supplier'], into: 'for-each-part-of-returns-to-supplier', asks: ['wire', 'when'], answer: 'Leave it' },
+  { name: 'full size: two steps into a loop', do: 'move', ids: ['archive-returns-to-supplier', 'clear-old-returns-to-supplier'], into: 'for-each-part-of-returns-to-supplier', at: [16, 264], asks: ['wire', 'when'], answer: 'Move it' },
   { name: 'full size: a wire', do: 'join', from: 'check-returns-to-supplier', to: 'merge-returns-to-supplier' },
   { name: 'full size: a wire goes', do: 'cut', wire: 'check-returns-to-supplier>extract-returns-to-supplier', at: 'check-returns-to-supplier' },
   { name: 'full size: a step goes', do: 'delete', ids: ['find-new-returns-to-supplier'] },
@@ -178,7 +179,7 @@ async function doAll({ by, page, check, command }) {
         const asked = await until('document.querySelector(".answers button") === document.activeElement'), said = await run('return document.querySelector(".over")?.innerText ?? ""')
         const words = { wire: /The wire from|gets no more rows/, variable: /would no longer see the variable/, when: /(run|wait)s? /, refused: /never crosses the edge/ }
         if ([1, 10, 14].includes(number)) await shot(`${number}`)
-        check(`${label}: asks first`, asked && edit.asks.every(kind => words[kind].test(said)), `${said.replace(/\s+/g, ' ')} ${await run('return document.querySelector("#said").textContent')}`)
+        check(`${label}: asks first`, asked && Object.keys(words).every(kind => words[kind].test(said) === edit.asks.includes(kind)), `${said.replace(/\s+/g, ' ')} ${await run('return document.querySelector("#said").textContent')}`)
         await hands.answer(edit.answer)
       }
       const nothing = edit.answer === 'Leave it'

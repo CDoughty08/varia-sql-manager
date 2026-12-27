@@ -1,7 +1,7 @@
 // The checks of the edits on the data alone: thousands of random ones that keep the rules, undone and done again, and the
 // three warnings, each for a graph that needs it and for one that does not.
 import { writeFileSync } from 'node:fs'
-import { GraphHistory, isRefused, planCut, planDelete, planJoin, planMove, planNudge, type Choice, type Plan, type Planned } from './edit.ts'
+import { GraphHistory, isRefused, linesOf, planCut, planDelete, planJoin, planMove, planNudge, type Choice, type Plan, type Planned } from './edit.ts'
 import { makeGraph } from './make-graph.ts'
 import { GraphIndex, problemsOf, type Graph, type GraphNode, type GraphWire } from './model.ts'
 
@@ -15,7 +15,8 @@ const around = (parents: ReadonlyMap<string, string | undefined>, id: string): s
 function starts(graph: Graph): Map<string, { readonly loops: string; readonly waits: Set<string> }> {
   const parents = new Map(graph.nodes.map(node => [node.id, node.parent])), loops = new Set(graph.nodes.filter(node => node.type === 'for-each').map(node => node.id))
   const paths = new Map(graph.nodes.map(node => [node.id, around(parents, node.id)])), steps = graph.nodes.filter(node => node.kind === 'step')
-  const pairs = graph.wires.map(wire => { const a = paths.get(wire.from)!, b = paths.get(wire.to)!, at = a.findIndex((id, place) => id !== b[place]); return [a[at]!, b[at]!] as const })
+  // Steps of one Data Flow run together. Only a wire that comes from outside, out of a Stage, makes the whole one wait.
+  const pairs = graph.wires.filter(wire => wire.kind === 'order' || parents.get(wire.from) !== parents.get(wire.to)).map(wire => { const a = paths.get(wire.from)!, b = paths.get(wire.to)!, at = a.findIndex((id, place) => id !== b[place]); return [a[at]!, b[at]!] as const })
   return new Map(steps.map(({ id }) => {
     const before = new Set<string>(), open = [...paths.get(id)!]
     for (const at of open) for (const [first, then] of pairs) if (then === at && !before.has(first)) { before.add(first); open.push(first) }
@@ -24,11 +25,12 @@ function starts(graph: Graph): Map<string, { readonly loops: string; readonly wa
 }
 /** What a change did, seen from outside: whether a wire went, a variable had to move, or a step starts at another time. */
 function effects(before: Graph, after: Graph): string {
-  const was = starts(before), now = starts(after), same = (a: Set<string>, b: Set<string>) => { const known = [...b].filter(id => was.has(id)); return a.size === known.length && known.every(id => a.has(id)) }
+  // Only steps that are there before and after can start at another time, or be waited for as before.
+  const was = starts(before), now = starts(after), both = (ids: Set<string>) => [...ids].filter(id => was.has(id) && now.has(id)).sort().join()
   return [
     before.wires.some(wire => !after.wires.some(other => other.id === wire.id && other.from === wire.from && other.to === wire.to)) && 'wire',
     before.variables.some(variable => after.variables.find(other => other.id === variable.id)?.owner !== variable.owner) && 'variable',
-    [...was].some(([id, one]) => { const other = now.get(id)!; return other.loops !== one.loops || !same(one.waits, other.waits) }) && 'when'
+    [...was].some(([id, one]) => { const other = now.get(id); return other && (other.loops !== one.loops || both(one.waits) !== both(other.waits)) }) && 'when'
   ].filter(Boolean).join()
 }
 const kinds = (plan: Planned) => ['wire', 'variable', 'when'].filter(kind => plan.warnings.some(warning => warning.kind === kind)).join()
@@ -63,7 +65,17 @@ function randomEdits(steps: number, count: number, seed: number): void {
     } else if (what < 0.65) { const ids = several(), [x, y] = pick([[16, 0], [-16, 0], [0, 16], [0, -16]] as const); name = `push ${ids}`; plan = planNudge(graph, ids, x, y); if (!isRefused(plan) && effects(graph, plan.graph)) wrong.push(`${name} changes ${effects(graph, plan.graph)}`) }
     else if (what < 0.85) { const from = node(), to = random() < 0.7 ? pick(index.children(from.parent)) : node(); name = `join ${from.id} to ${to.id}`; plan = planJoin(graph, from.id, to.id, from.kind === 'step' && from.outputs ? pick(from.outputs) : undefined) }
     else if (what < 0.9 && graph.wires.length) { const wire = pick(graph.wires).id; name = `cut ${wire}`; plan = planCut(graph, wire) }
-    else if (graph.nodes.length > steps / 2) { const id = node(); if (index.steps(id.id) > 12) continue; name = `delete ${id.id}`; plan = planDelete(graph, [id.id]) }
+    else if (graph.nodes.length > steps / 2) {
+      const id = node()
+      if (index.steps(id.id) > 12) continue
+      name = `delete ${id.id}`; plan = planDelete(graph, [id.id])
+      // The question is about what happens if the gap stays open.
+      if (!isRefused(plan)) {
+        const cut = plan.choices.find(choice => choice.id === 'anyway')?.graph ?? plan.graph, left = new Set(cut.nodes.map(item => item.id))
+        const seen = [graph.wires.some(wire => wire.kind === 'rows' && !left.has(wire.from) && left.has(wire.to)) && 'wire', effects(graph, cut).includes('when') && 'when'].filter(Boolean).join()
+        if (seen !== kinds(plan)) wrong.push(`${name}: warns of ${kinds(plan) || 'nothing'}, and really changes ${seen || 'nothing'}`)
+      }
+    }
     else continue
     let next: Choice | Planned
     if (isRefused(plan)) { refused++; if (!plan.refused) wrong.push(`${name}: refused without a reason`); if (!plan.offer) continue; next = plan.offer; note('offer') }
@@ -138,6 +150,44 @@ check('the offered fix puts it beside the loop', loop.plan?.choices[0]?.id === '
 check('out of a loop warns too, and offers to leave it', move(['loop-1'], undefined).kinds === 'when' && move(['loop-1'], undefined).plan?.choices[0]?.id === 'leave')
 const waiting = freeze({ ...small, wires: [...small.wires, order('c', 'other')] })
 check('a box that waits for something changes when the step starts', move(['alone'], 'other', waiting).kinds === 'when' && move(['alone'], 'box', waiting).kinds === '')
+
+// In a Data Flow all steps run at the same time, so a row wire inside one is no reason to wait.
+const apart = move(['keep'], undefined), source = move(['read'], undefined), lost = planDelete(small, ['change'])
+check('a Stage that leaves its Data Flow then waits for it, and the question says so and offers to leave it', apart.kinds === 'wire,when' && apart.plan?.choices[0]?.id === 'leave' && apart.plan.warnings.some(warning => warning.kind === 'when' && /"keep" then also waits for "read" and "change"/.test(warning.text)), apart.plan?.warnings.map(warning => warning.text).join(' '))
+check('so do the steps that a step leaves behind when it takes their rows with it', source.kinds === 'wire,when', source.kinds)
+const loose = freeze({ ...small, wires: small.wires.filter(wire => !['read=>change', 'keep=>price'].includes(wire.id)) })
+check('a step for rows that nothing waits for gets a Data Flow of its own without a question', move(['read'], undefined, loose).kinds === '', move(['read'], undefined, loose).kinds)
+check('deleting a step in a Data Flow says who gets no more rows, and nothing about when a step starts', !isRefused(lost) && kinds(lost) === 'wire' && lost.choices[0]?.id === 'join', isRefused(lost) ? lost.refused : lost.warnings.map(warning => warning.text).join(' '))
+const feeding = planDelete(small, ['keep'])
+check('deleting the Stage that another Data Flow waits for does say so', !isRefused(feeding) && kinds(feeding) === 'wire,when', isRefused(feeding) ? feeding.refused : kinds(feeding))
+
+// A wire that joins the edge of a container instead still means the same: after a failure stays after a failure.
+for (const when of ['failure', 'always'] as const) {
+  const kept = choice(move(['b'], 'other', freeze({ ...small, wires: [order('a', 'b', when), order('b', 'c', when)] })).plan, 'anyway')?.graph.wires.filter(wire => wire.kind === 'order') ?? []
+  check(`a wire for "${when}" is still one after it was joined to the edge`, kept.length === 2 && kept.every(wire => wire.kind === 'order' && wire.when === when), JSON.stringify(kept))
+}
+
+// A question has few lines, but one of every kind that applies.
+{
+  const graph = makeGraph(), index = new GraphIndex(graph), said = planMove(graph, { ids: ['merge-stock-counts'], parent: 'stock-moves' }, index)
+  const all = isRefused(said) ? [] : said.warnings, lines = linesOf(all), shows = (list: readonly string[], of = all) => ['wire', 'variable', 'when'].filter(kind => of.some(warning => warning.kind === kind && list.includes(warning.text))).join()
+  check('a question with too many lines still shows a wire, the variable and a start', all.length > 6 && lines.length === 6 && shows(lines) === 'wire,variable,when' && / more about when steps start\.$/.test(lines.at(-1)!), lines.join(' '))
+  // What people do all day: one step into a container beside it, or out to the one around.
+  let moves = 0, asked = 0, about = 0
+  const hiding: string[] = []
+  for (const step of graph.nodes) if (step.kind === 'step') for (const target of [...index.children(step.parent).filter(item => item.kind === 'container').map(item => item.id), ...step.parent === undefined ? [] : [index.byId.get(step.parent)!.parent]]) {
+    const plan = planMove(graph, { ids: [step.id], parent: target }, index)
+    if (isRefused(plan)) continue
+    moves++
+    if (!plan.warnings.length) continue
+    asked++
+    if (kinds(plan).includes('when')) about++
+    const list = linesOf(plan.warnings)
+    if (shows(list, plan.warnings) !== kinds(plan) || list.length > 6) hiding.push(`${step.id} into ${target}`)
+  }
+  console.log(`500 steps, one step into a container beside it or out of its own: ${moves} moves, ${asked} ask, ${about} because a step starts at another time`)
+  check('no question of such a move hides a kind of warning', moves > 500 && !hiding.length, hiding.slice(0, 5).join('; '))
+}
 
 // Rows: out of a Data Flow a step gets one of its own, and rows cross only through a Stage.
 const out = move(['change'], 'box'), made = choice(out.plan, 'anyway')?.graph ?? choice(out.plan, 'join')?.graph

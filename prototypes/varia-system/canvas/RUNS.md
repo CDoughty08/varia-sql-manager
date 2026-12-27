@@ -415,3 +415,62 @@ for the square over the still graph, which was not to be run. That case is corre
 | 5 | 500 | zoom | 16.7 / 17 / 17.3 / 0 | 16.67 / 17.01 / 17.32 / 0 | | 0 | 1.2 / 2.7 / 4.6 | 603, 22 | 6.1 / 9.3 / 18.3 | yes |
 | 5 | 500 | drag | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.97 / 17.04 / 0 | | 0 | 1.2 / 1.6 / 1.9 | 0, 0 | 6 / 8.7 / 14.2 | yes |
 | 5 | 500 | drag and pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.03 / 0 | | 0 | 1.3 / 2.4 / 3.6 | 0, 0 | 17.5 / 11 / 22.7 | yes |
+
+## Runs of the reviews
+
+Two reviewers ran the same measuring code by hand on the same PC, with a shorter plan and without asking the card. These
+runs are not in the tables of the answer.
+
+The review of S0-04 made four rounds with one try each on 2026-12-27, on commit 8f86d4bfe. All 12 runs count.
+
+| Round | Steps | Path | Page: middle / slowest 1% / longest in ms / long frames | Screen: the same | Long ones on the screen, ms from the start | Dropped by the browser | Work: middle / slowest 1% / longest in ms | Most texts missing, frames in a row | Others on the processor in %: before / during / busiest second | Counts |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | | a square without the canvas | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.97 / 17.16 / 0 | | 0 | | | 18.8 / 14.8 / 37.2 | yes |
+| 1 | 500 | pan from afar | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.1 / 0 | | 0 | 1.6 / 2.6 / 3.3 | 0, 0 | 12.6 / 14 / 24.6 | yes |
+| 1 | 500 | pan | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.99 / 17.13 / 0 | | 0 | 1 / 1.9 / 2.2 | 0, 0 | 21.4 / 12.9 / 18.8 | yes |
+| 2 | | a square without the canvas | 16.7 / 17.1 / 17.3 / 0 | 16.67 / 17.08 / 17.25 / 0 | | 0 | | | 13.2 / 14.2 / 22.2 | yes |
+| 2 | 500 | pan from afar | 16.7 / 17 / 17.1 / 0 | 16.67 / 17 / 17.13 / 0 | | 0 | 1.5 / 2.6 / 3.1 | 0, 0 | 9.8 / 14.4 / 31.3 | yes |
+| 2 | 500 | pan | 16.7 / 17 / 17.2 / 0 | 16.67 / 17.01 / 17.13 / 0 | | 0 | 1.3 / 2.3 / 2.6 | 0, 0 | 11.4 / 14.2 / 25.2 | yes |
+| 3 | | a square without the canvas | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.98 / 17.13 / 0 | | 0 | | | 11.1 / 13.2 / 21 | yes |
+| 3 | 500 | pan from afar | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.97 / 17.06 / 0 | | 0 | 1.3 / 2.1 / 2.3 | 0, 0 | 18.9 / 13.2 / 21.2 | yes |
+| 3 | 500 | pan | 16.7 / 17 / 17.2 / 0 | 16.67 / 16.98 / 17.18 / 0 | | 0 | 1.3 / 2.4 / 2.6 | 0, 0 | 19.4 / 12.3 / 26.1 | yes |
+| 4 | | a square without the canvas | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.95 / 17.12 / 0 | | 0 | | | 17 / 17.2 / 24.8 | yes |
+| 4 | 500 | pan from afar | 16.7 / 17 / 17.1 / 0 | 16.67 / 33.37 / 33.39 / 19 | 2001, 2734, 2901, 3085, 4152, 4485, 5002, 5102, 5185, 5385, 5569, 5652, 6086, 6402, 8403, 8470, 9170, 9270, 9504 | 0 | 1.3 / 2.2 / 2.7 | 0, 0 | 17.2 / 22 / 31.2 | yes |
+| 4 | 500 | pan | 16.7 / 17 / 17.1 / 0 | 16.67 / 16.97 / 17.02 / 0 | | 0 | 1.3 / 2.3 / 2.6 | 0, 0 | 16.4 / 16 / 23.6 | yes |
+
+The review of S0-03 made up to five rounds with at most two tries each on 2026-12-26, on commit bbadce180. Only 5 of its 27
+runs count, because the PC was in use. Only the long frames on the screen are known, run by run. **Bold** ones count. The
+page had no long frame in any of them.
+
+| Path | Long ones on the screen |
+| --- | --- |
+| a square without the canvas | **0**, **1**, 1, **2**, 1, 1, 1, 0 |
+| pan | **0**, 0, **5**, 4, 0, 0, 0, 1, 0 |
+| pan from afar | 21, 43, 25, 43, 24, 29, 6, 0, 44, 2 |
+
+## Which part of the way was late
+
+For each late picture on the screen, the script compares every part of its way with the usual time of that part in the
+same run. It does so since session 4. *Drawing* means that the time from when the browser began to draw the window until
+it was drawn was 13 to 19 ms longer than usual. *Not begun* means that no part was longer, but no picture was begun for the
+refresh before. No other part was ever the late one. The two starts before session 4 are not in this table.
+
+| Runs | Path | Runs with it | Drawing | Not begun |
+| --- | --- | --- | --- | --- |
+| Session 4 | a square without the canvas | 7 of 15 | 0 | 8 |
+| Session 4 | pan with nothing drawn | 5 of 11 | 0 | 5 |
+| Session 4 | pan | 7 of 11 | 0 | 10 |
+| Session 4 | pan from afar | 8 of 8 | 123 | 82 |
+| Session 4 | zoom | 3 of 7 | 0 | 3 |
+| Session 4 | drag | 6 of 11 | 0 | 10 |
+| Session 4 | drag and pan | 7 of 11 | 0 | 13 |
+| Session 5 | a square without the canvas | 1 of 5 | 0 | 1 |
+| Session 5 | pan with nothing drawn | 2 of 7 | 0 | 2 |
+| Session 5 | pan | 1 of 7 | 0 | 1 |
+| Session 5 | pan from afar | 0 of 5 | 0 | 0 |
+| Session 5 | zoom | 0 of 5 | 0 | 0 |
+| Session 5 | drag | 1 of 5 | 0 | 3 |
+| Session 5 | drag and pan | 0 of 5 | 0 | 0 |
+| Review of S0-04 | a square without the canvas | 0 of 4 | 0 | 0 |
+| Review of S0-04 | pan from afar | 1 of 4 | 4 | 15 |
+| Review of S0-04 | pan | 0 of 4 | 0 | 0 |

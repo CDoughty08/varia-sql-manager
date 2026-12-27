@@ -20,12 +20,14 @@ The page itself was on time. In those 41 pans it got every one of about 24,560 f
 3.7 ms at most, of the 16.7 ms that there are. The frames were lost between the page and the screen.
 
 **One or two lost frames need not come from the canvas.** A page without any canvas, on which only a small square moves,
-lost one or two as well, in 3 of 17 runs. **Why some pans lost 10 to 46 is not known.** The 25 and 33 are from a session
-that also asked the graphics card for its times, which may be the cause there. The last session, without that and on a
-quieter PC, had no such run. See [Where the frames are lost](#where-the-frames-are-lost).
+lost one or two as well, in 3 of 17 runs. **The losses of 10 and more most likely come from the picture of the canvas.**
+They were seen only while the graph was drawn, and where the moments are known, mostly at the same places of the path. A
+review measured four more pans of each kind later, and one of these eight lost 19 frames. Why most pans lose none and
+some lose many is not known. See [Where the frames are lost](#where-the-frames-are-lost).
 
-**Editing works, by mouse and by keyboard.** One list of 21 entries was done twice, once with only the mouse and once with
-only keys, and both ended in exactly the same graph. See [Editing](#editing).
+**Editing works, by mouse and by keyboard,** and it asks often. One list of 21 entries was done twice, with the edits once
+only by mouse and once only by keys, and both ended in exactly the same graph. In a graph like this one, every move of a
+step into a container beside it, or out to the one around, opens a question. See [Editing](#editing).
 
 ## Editing
 
@@ -33,7 +35,8 @@ The list has 13 entries in place, in containers up to six deep, and 8 full size,
 one step, several steps and whole containers in, out and between, joins and deletes wires, and deletes steps and a
 container. By mouse that made 20 changes, by keyboard 22, because the keyboard pushes a step to its exact place in more
 than one change. Undoing all of them gave back the first graph, and redoing them the last one. Afterwards every step,
-wire and container stood on the picture where the graph says.
+wire and container stood on the picture where the graph says. Before each edit by mouse the script itself put the view
+where the edit is, so the way there by wheel and drag was not part of the list.
 
 By keyboard the whole list took 153 keys apart from the words that were typed into the lists. 86 of them walked, and no
 step was more than 10 keys away from the one before. The keys reach every one of the 649 steps and containers, also
@@ -41,7 +44,8 @@ with the arrows alone.
 
 **Random edits.** 3,300 tries on graphs of 60, 100 and 500 steps made about 1,900 changes, moving things up to six deep.
 After each one the graph followed all its rules, and undoing one by one went back through every graph. A second piece of
-code, which shares nothing with the edits, worked out what each move did. The warnings said the same in every case.
+code, which shares nothing with the edits, worked out what each move and each deletion did. The warnings said the same in
+every case. Joining and cutting a wire warn of nothing, so there was nothing to compare.
 
 ### What a change does by itself
 
@@ -60,7 +64,16 @@ leaves all as it was.
 | hide a variable | Move the variable out, to the innermost container that all its readers are in |
 | change when a step runs | Put it beside the container if that changes nothing, otherwise leave it where it is |
 
-If a move does several of these, the last row counts, and the other answers are one arrow away.
+If a move does several of these, the last row counts, and the other answers are one arrow away. A question shows up to
+six lines. If there are more, it shows five, with at least one of each kind, and only counts the rest. Nothing opens them.
+
+**A step runs at another time** if other steps must end before it, or if it comes into a loop or out of one. In a Data Flow
+all steps run at the same time, so a row wire inside one makes nobody wait. A Stage makes the whole next Data Flow wait.
+
+**Nearly every move asks.** In the graph of 500 steps there are 689 ways to move one step into a container beside it or out
+to the one around. All 689 open a question, 666 of them because a step starts at another time. This follows from the
+design: most steps here stand in a line of wires. Whether that is too much for something that people do all day is for the
+owner to judge.
 
 Deleting asks too, and offers to close the gap. A wire that makes no sense is refused with the reason, such as "already
 gets its rows from", and where something else would work, that is offered.
@@ -96,7 +109,8 @@ to that container.
 - An empty container is allowed while somebody edits
 - If, Switch and their lanes, and Catch and Finally are not in the made-up graph
 - Undo keeps 1,000 changes
-- Deleting a single wire does not ask, also if a step then starts at another time
+- Deleting a single wire does not ask, also if a step then starts at another time. The same goes for the answer "Move it
+  and remove the wires": the question speaks of what happens if they are joined
 
 ## Numbers
 
@@ -117,6 +131,9 @@ of the 5 runs of one pan counted, the third to add the page without the canvas, 
 - **Work** is the time of the processor for one frame in the page, without the graphics card and the rest of the browser.
 - **The browser wrote a trace in every run,** also in those with a square. Only the trace says when a picture was shown.
   It may cost frames itself. How many was not measured.
+
+The tables hold only these five sessions. Twelve more runs that a review of S0-04 made are in RUNS.md too. All of them
+count, and [below](#where-the-frames-are-lost) stands what they showed.
 
 Runs that count. Times in ms: middle / slowest 1% / longest. Sessions 1 and 2 together:
 
@@ -150,7 +167,7 @@ Session 3, which was much quieter: only one run was disturbed.
 | 1,000 | zoom | 5 | 16.7 / 17.1 / 17.9 | 0 | 16.7 / 17.1 / 33.4 | 1 | 1 | 4.6 |
 
 Session 4, with the drags. In every frame the page also asked the graphics card how long it had drawn. The PC was busy, so
-only 10 of its 75 runs count.
+only 10 of its 76 runs count.
 
 | Steps | Path | Runs | Page | Long | Screen | Long | Runs with a long one on the screen | Longest work |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -184,12 +201,24 @@ is 2 pictures, and 2.0 ms for the frame that shows it. The slowest of 40 took 0.
   of sessions 4 and 5 lost any and have the moments written down, counted or not. In each the first one went 1.6 to 1.9
   seconds after the start. Among them are runs without a canvas and with an empty one, so the canvas is not needed for
   it. What causes it is not known.
-- **The long losses came back while the page asked the graphics card for its times.** In session 4 each of the 8 pans
-  from afar lost 22 to 33 frames, mostly at the same places of the path. The empty pan lost one at most, so it depends on
-  what is drawn. In [tries](RUNS.md#tries) afterwards, two such pans with the question lost 24 and 27, two others with it
-  none, and none of the six without it any. So the question seems to be part of the cause, but not all of it. This may
-  mean that the picture of the canvas leaves little room at those places. That was not shown, and the sessions with 10
-  and 46 did not ask the card.
+- **The long losses come at the same places of the path, and only while the graph is drawn.** In session 4 each of the 8
+  pans from afar lost 22 to 33 frames, and 13 places were hit in all 8. No square without the canvas and no pan with
+  nothing drawn ever lost more than two. So the picture of the canvas is the likely cause of these losses.
+- **They do not need the question to the graphics card,** which the page asked in every frame of session 4. A review of
+  S0-04 ran four rounds [without it](RUNS.md#runs-of-the-reviews). One of its four pans from afar lost 19 frames, 17 of
+  them within 20 ms of a place where session 4 lost one too, and its other 11 runs lost none. A review of S0-03, also
+  without the question, saw 20 to 44 lost in 7 of 10 pans from afar, none of which counts by the rule. In the same minutes
+  the square without the canvas lost two at most. The losses of 10 and 46 came without the question as well. It may still
+  make them more frequent: they came in all 8 pans with it in session 4 and in 2 of 4 in the [tries](RUNS.md#tries), and
+  in none of 5 pans without it in session 5 and none of 6 in the tries.
+- **Where on its way a picture was held up** is written down since session 4. In those 8 pans, 123 of 205 late pictures
+  took 13 to 19 ms more than usual in one part: from when the browser began to draw the window until it was drawn. For the
+  other 82 no picture was begun for the refresh before. In the pan of the review it was 4 and 15. All 56 other late
+  pictures of sessions 4 and 5 are of the second kind.
+- **A single lost frame looks different.** In all 40 of those runs with one to four lost frames, the middle time of
+  that same part was 14 to 16 ms, also without a canvas, and in no other run. So a long time there can be waiting and
+  need not be work. In the pans with long losses it was usually about 1 ms.
+- **Not known** is why only some runs have the long losses, and whether the browser or the graphics card needs the time.
 - **It is not measured how long the card needs for one picture.** Its answers include the time in which it waits for the
   screen.
 
@@ -211,7 +240,7 @@ of it, or if the window was not in front all the time, or the screen was locked.
 
 The PC was in use during the first two sessions. In 37 of the 50 runs that do not count in the first three,
 another window came to the front, all of them in those two. In the last two, runs only failed to count because other
-programs used the processor. Runs that do not count lost frames too, up to 23 in one pan of 500 steps on the screen.
+programs used the processor. Runs that do not count lost frames too, up to 26 in one pan of 500 steps on the screen.
 The run with 46 came right after three such runs, but it counts by the rule, so it stays.
 
 Before each session one frame was held up for 100 ms on purpose. The page and the screen both saw it. After a lost frame
@@ -223,7 +252,7 @@ not. The number of long frames is the same either way.
 It drops frames, so this case fails when it is run by hand. In the first session 8 of the 10 pans counted, and 2 of them
 lost frames on the screen (1 and 46). In the second all 10 counted, and 2 lost frames (2 and 10). In the third all 10
 counted, and 3 lost one frame each. In the fourth only 3 counted, and 2 lost 25 and
-33. In the fifth all 10 counted, and 1 lost one frame.
+33. In the fifth all 10 counted, and 1 lost one frame. In the review of S0-04 all 8 counted, and 1 lost 19.
 
 ## By hand: the zoom
 
@@ -256,8 +285,8 @@ frame in time, and its work took 3.6 ms at most.
 
 ## Not tried
 
-- Why the frames were lost between the page and the screen, apart from what stands above, and when the graphics card
-  finished each picture
+- What in the picture of the canvas makes it late at those places, and why only in some runs. When the graphics card
+  finished each picture was not measured
 - The same runs without the trace of the browser. The page alone does not know when a picture was shown
 - A screen with more than 60 Hz. At 120 Hz a frame has 8.3 ms
 - Another PC. On GitHub's Windows machine, which has no graphics card, a frame of the pan took about 17 ms of work, and
@@ -278,7 +307,7 @@ dropping frames." On this PC that did not hold for the screen, and not even a pa
 run. It could say what was measured here instead: "While a 500-step graph pans, the page gets every frame in time, and
 its own work for it takes less than half of a refresh." The page met that in all 41 pans that count, with 3.7 of 16.7 ms
 at most. This sentence promises less: it says nothing about the graphics card, so a picture can still come late to the
-screen. Whether every picture is ready in time is not known. The owner decides this.
+screen, and in some pans 10 to 46 did, most likely because of the canvas. The owner decides this.
 
 The same section speaks only of a Data Flow that opens full size, while
 [Editing](../../../docs/platform-containers.md#editing) says any container. This proof opens any container.

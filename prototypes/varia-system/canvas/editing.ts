@@ -1,7 +1,7 @@
 // Mouse and keys. Both end in the same few changes of edit.ts, and every change goes through `take`, which asks where it
 // has to and keeps it for undo.
 import type { GraphCanvas } from './GraphCanvas.ts'
-import { GraphHistory, isRefused, outermost, placesUnder, planCut, planDelete, planJoin, planMove, planNudge, whyNotInto, whyNotJoin, type Choice, type Plan } from './edit.ts'
+import { GraphHistory, isRefused, linesOf, outermost, placesUnder, planCut, planDelete, planJoin, planMove, planNudge, whyNotInto, whyNotJoin, type Choice, type Plan } from './edit.ts'
 import { ask, pick, type Row } from './ask.ts'
 import type { Place } from './layout.ts'
 import type { Graph, GraphIndex, GraphNode } from './model.ts'
@@ -62,7 +62,7 @@ export class Editing {
     if (isRefused(plan)) {
       if (!plan.offer) { this.options.say(plan.refused); return }
       next = await this.choose(title, [plan.refused], [plan.offer, { id: 'leave', label: 'Leave it', graph, select: before }], place)
-    } else next = plan.warnings.length ? await this.choose(title, plan.warnings.map(warning => warning.text), plan.choices, place) : plan
+    } else next = plan.warnings.length ? await this.choose(title, linesOf(plan.warnings), plan.choices, place) : plan
     if (!next || next.graph === graph || history.graph !== graph) return
     history.apply(next.graph, before, next.select, merge)
     this.shown(next.select)

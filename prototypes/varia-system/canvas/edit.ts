@@ -6,6 +6,18 @@ import { sizes } from './make-graph.ts'
 import { GraphIndex, isDataFlow, reaches, rowsOf, type Box, type Graph, type GraphNode, type GraphWire, type Step, type Variable } from './model.ts'
 
 export interface Warning { readonly kind: 'wire' | 'variable' | 'when'; readonly text: string }
+/**
+ * The lines of a question. If there are too many, every kind of warning still has one, because each asks for another
+ * decision, and the last line says what the rest is about.
+ */
+export function linesOf(warnings: readonly Warning[], most = 5): string[] {
+  if (warnings.length <= most + 1) return warnings.map(warning => warning.text)
+  const kinds = [['wire', 'wires'], ['variable', 'variables'], ['when', 'when steps start']] as const
+  const lists = kinds.map(([kind]) => warnings.filter(warning => warning.kind === kind)), shown = new Set<Warning>()
+  for (let turn = 0; shown.size < most; turn++) for (const list of lists) if (list[turn] && shown.size < most) shown.add(list[turn])
+  const rest = kinds.map(([, words], at) => [lists[at]!.filter(warning => !shown.has(warning)).length, words] as const).filter(([count]) => count)
+  return [...warnings.filter(warning => shown.has(warning)).map(warning => warning.text), `And ${rest.map(([count, words]) => `${count} more about ${words}`).join(', ')}.`]
+}
 export interface Choice {
   readonly id: 'join' | 'beside' | 'leave' | 'anyway' | 'cut'
   readonly label: string
@@ -41,12 +53,15 @@ class Order {
 
 // --- When a step runs ---
 
+/** In a Data Flow every step runs at the same time, so a row wire inside one makes nobody wait. It only carries rows. */
+const makesWait = (index: GraphIndex, wire: GraphWire): boolean => wire.kind === 'order' || index.byId.get(wire.from)!.parent !== index.byId.get(wire.to)!.parent
+
 export interface When { readonly loops: readonly string[]; /** Which steps must have ended before it starts, one bit each. */ readonly waits: Uint32Array }
 
 /** For every step: the loops around it, and the steps that it waits for. `numbers` gives each step its bit. */
 export function whenStepsRun(index: GraphIndex, numbers: ReadonlyMap<string, number>): Map<string, When> {
   const words = Math.ceil(numbers.size / 32) || 1, result = new Map<string, When>(), into = new Map<string, Set<string>>()
-  for (const [from, list] of new Order(index).after) for (const to of list) { const known = into.get(to); if (known) known.add(from); else into.set(to, new Set([from])) }
+  for (const [from, list] of new Order(index, index.graph.wires.filter(wire => makesWait(index, wire))).after) for (const to of list) { const known = into.get(to); if (known) known.add(from); else into.set(to, new Set([from])) }
   const add = (to: Uint32Array, from: Uint32Array) => { for (let at = 0; at < words; at++) to[at]! |= from[at]! }
   const inside = new Map<string, Uint32Array>()
   const stepsIn = (node: GraphNode): Uint32Array => {
