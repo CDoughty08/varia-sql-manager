@@ -424,6 +424,8 @@ static class EditTests
             editor.Add(new GraphSpot("g1"), new NewItem(bad, null, [(bad, NewValue.Word(bad))], [new(bad, bad, NewValue.Text(bad))]));
             Check.That(editor.Graph.Root.Items.Count == 3 && editor.Graph.Item("s2").Settings.Count == 2 && editor.Graph.Item("new1").Word == bad, editor.Text);
         });
+        Odd("a name with a line end in it does not break the closing line", G + "  sequence \"a\\nb\" id=q1\n}\n", e => e.Add(new GraphSpot("q1"), new NewItem("st\rep", "x", [], [])), G + "  sequence \"a\\nb\" id=q1 {\n    \"st\\rep\" x id=new1 {\n    } // x\n  } // a b\n}\n");
+        Odd("a word with a line end in it does not break the closing line", G + "}\n", e => e.Add(new GraphSpot("g1"), new NewItem("st\rep", null, [], [new("to", null, NewValue.Word("y"))])), G + "  \"st\\rep\" id=new1 {\n    to y\n  } // st ep\n}\n");
         cases.Run("two steps on one line are read but not edited", () =>
         {
             var editor = new GraphEditor(KdlText.Encode("graph g id=g1 {\n  step a id=s1; step b id=s2 { to \"x\"; }\n}\n"));

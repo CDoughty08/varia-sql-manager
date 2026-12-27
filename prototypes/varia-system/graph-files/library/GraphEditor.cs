@@ -272,7 +272,7 @@ public sealed partial class GraphEditor
         var end = lines.Of(node).End;
         var lineEnd = lines.LineEndBefore(end);
         var close = lines.Indentation(node) + "}";
-        var name = item.IsContainer ? $" // {item.Label}" : "";
+        var name = item.IsContainer ? ClosingComment(item.Label) : "";
         if (node.Body == null)
         {
             var newLine = end == text.Length && !KdlText.IsLineEnd(text[end - 1]) ? lineEnd : "";
@@ -395,6 +395,9 @@ public sealed partial class GraphEditor
         if (inside >= 0 && (bare ? KdlText.IdentifierProblem(now) == null : with.All(KdlText.IsIdentifierPart))) return Replace(inside + start, inside + start + length, with);
         return Replace(entry.ValueStart, entry.End, KdlWriter.Write(KdlValueKind.Text, now, bare, "", "\n"));
     }
+
+    /// <summary>A name between quotes may hold a line end. In the comment it would end the comment.</summary>
+    static string ClosingComment(string name) => " // " + string.Concat(name.Select(c => KdlText.IsLineEnd(c) || KdlText.IsForbidden(c) ? ' ' : c));
 
     /// <summary>The name in the comment behind the closing brace. A comment that says something else is a person's, and stays.</summary>
     Splice? ClosingName(KdlNode node, string was, string now)

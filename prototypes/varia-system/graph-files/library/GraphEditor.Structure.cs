@@ -3,7 +3,7 @@ namespace Varia.Proofs.GraphFiles;
 /// <summary>Copied steps: their lines as they stood, and the ids of the steps on the outside that their values name.</summary>
 public sealed record GraphClip(string Text, string Indentation, IReadOnlyList<GraphClip.Outside> Names)
 {
-    /// <summary>The value at this number, counted over all from= and other names in the copy, meant the step or parameter Id.</summary>
+    /// <summary>This value, in a statement of this step, meant the step with this id, or a parameter or variable if there is no id.</summary>
     public sealed record Outside(string Owner, string Statement, string Value, string? Id, string Name);
 }
 
@@ -70,7 +70,7 @@ public sealed partial class GraphEditor
         if (!container && step.Settings.Count == 0) return header + lineEnd;
         var title = step.Settings.TakeWhile(setting => setting.Word is "title" or "doc").Count();
         var settings = step.Settings.Select(setting => SettingText(setting, indentation + level, lineEnd)).ToList();
-        return $"{header} {{{lineEnd}{string.Concat(settings.Take(title))}{wires}{string.Concat(settings.Skip(title))}{steps}{indentation}}}{(container ? $" // {step.Name ?? step.Word}" : "")}{lineEnd}";
+        return $"{header} {{{lineEnd}{string.Concat(settings.Take(title))}{wires}{string.Concat(settings.Skip(title))}{steps}{indentation}}}{(container ? ClosingComment(step.Name ?? step.Word) : "")}{lineEnd}";
     }
 
     /// <summary>
