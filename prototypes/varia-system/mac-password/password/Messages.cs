@@ -4,7 +4,8 @@ using System.Text;
 /// <summary>A key, a signature or a password that someone changed, or that is for something else.</summary>
 sealed class RefusedException(string message) : Exception(message);
 
-/// <summary>What a server hands out: its encryption key, signed with its signing key. A desktop knows the signing key from the first sign-in.</summary>
+/// <summary>What a server hands out: its encryption key, signed with its signing key.</summary>
+/// <remarks>In the design a desktop remembers the signing key from the first sign-in. This proof does not: it takes the one that comes with the key.</remarks>
 sealed record SignedKey(string Server, byte[] SigningKey, byte[] EncryptionKey, byte[] Signature)
 {
     const int SigningKeyLength = 2592, EncryptionKeyLength = 1568, SignatureLength = 4627;
