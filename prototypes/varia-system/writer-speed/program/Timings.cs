@@ -8,9 +8,10 @@ namespace Varia.Proof.WriterSpeed;
 
 /// <summary>
 /// The loads that decide the answer. These rules were set before the first of them, and none looks at how fast a load was.
-/// Before each run it waits, up to a minute, until the whole processor is at most 25% busy. A run does not count if all other
+/// Before each run it waits until the whole processor is at most 25% busy for a second. A run does not count if all other
 /// programs together used more than 25% of the processor while it loaded. It is then made again at once, up to
-/// <see cref="MostAgain"/> times. Every run is written down. The middle of the runs that count decides, and the extension is too
+/// <see cref="MostAgain"/> times. If it still does not count, or if the wait took a minute, the session ends, so that no one waits for the lock in vain.
+/// The next session goes on where that one ended, in the same order. Every run is written down. The middle of the runs that count decides, and the extension is too
 /// slow if it takes more than 10% longer than built in for any load.
 /// </summary>
 internal static partial class Timings
@@ -26,7 +27,7 @@ internal static partial class Timings
     }
 
     /// <param name="Others">How many processors the programs besides the writer and SQL Server kept busy, on average.</param>
-    private sealed record Run(int Number, string Part, int Round, string Load, string Way, int RowsPerSend, long Rows, double Seconds, double WriterProcessor, double ServerProcessor, double Others, bool Counts, string? Difference);
+    private sealed record Run(int Session, int Number, string Part, int Round, string Load, string Way, int RowsPerSend, long Rows, double Seconds, double WriterProcessor, double ServerProcessor, double Others, bool Counts, string? Difference);
 
     public static async Task RunAsync(bool small)
     {
@@ -47,7 +48,10 @@ internal static partial class Timings
         (int rounds, int roundsOfSends) = small ? (1, 1) : (Rounds, RoundsOfSends);
         string folder = await Ways.CompileAsync(work);
         var order = new Random(12);
-        List<Run> runs = [];
+        // The sessions before this one, if they did not get to the end.
+        string? kept = !small && Environment.GetEnvironmentVariable("VARIA_PROOF_OUT") is { Length: > 0 } output ? Path.Combine(output, "runs.json") : null;
+        List<Run> runs = kept is not null && File.Exists(kept) ? JsonSerializer.Deserialize<List<Run>>(await File.ReadAllTextAsync(kept))! : [];
+        int session = runs.Count == 0 ? 1 : runs[^1].Session + 1;
         Dictionary<string, double> bytesPerRow = [];
         string[] ways = Scratch.WindowsSignIn && await BcpVersionAsync() is { } version ? [.. Ways.Both, Bcp] : Ways.Both;
         await using Scratch scratch = await Scratch.MakeAsync(small ? (1, 1) : (8, 8));
@@ -72,24 +76,28 @@ internal static partial class Timings
             Console.WriteLine($"{load.Table.Name}: {load.Rows:N0} rows, {bytesPerRow[load.Table.Name]:N1} bytes in the values of a row. Making them alone: {making[2]:N0} rows per second in the middle, {making[0]:N0} at worst");
         }
 
-        // The first load of all also waits for the files of tempdb to grow, so one goes ahead and never counts.
-        await MeasureAsync("first", 1, loads[1], Ways.BuiltIn, 0);
+        Console.WriteLine($"Session {session}, after {runs.Count} runs");
+        // The first load also waits for the files of tempdb to grow, so one goes ahead in each session and never counts.
+        bool quiet = await MeasureAsync("first", 1, loads[1], Ways.BuiltIn, 0);
         for (int round = 1; round <= rounds; round++)
             foreach (Load load in Mixed(loads))
-                foreach (string way in Mixed(ways)) await MeasureAsync("ways", round, load, way, 0);
+                foreach (string way in Mixed(ways)) quiet = quiet && await MeasureAsync("ways", round, load, way, 0);
         // One send is what an INSERT is, so it decides. How much the size of a send matters is only written down.
         for (int round = 1; round <= roundsOfSends; round++)
             foreach (Load load in Mixed(loads))
-                foreach (int rowsPerSend in Mixed([10_000, 100_000])) await MeasureAsync("sends", round, load, Ways.BuiltIn, rowsPerSend);
+                foreach (int rowsPerSend in Mixed([10_000, 100_000])) quiet = quiet && await MeasureAsync("sends", round, load, Ways.BuiltIn, rowsPerSend);
+        if (!quiet) Console.WriteLine("The PC was not quiet enough. Run this again later, and it goes on from here.");
         await SummaryAsync();
 
         T[] Mixed<T>(T[] items) { T[] mixed = [.. items]; order.Shuffle(mixed); return mixed; }
 
-        async Task MeasureAsync(string part, int round, Load load, string way, int rowsPerSend)
+        // Whether there is a run that counts, from now or from an earlier session.
+        async Task<bool> MeasureAsync(string part, int round, Load load, string way, int rowsPerSend)
         {
+            if (runs.Any(run => run.Counts && (run.Part, run.Round, run.Load, run.Way, run.RowsPerSend) == (part, round, load.Name, way, rowsPerSend))) return true;
             for (int again = 0; again <= MostAgain; again++)
             {
-                await QuietAsync();
+                if (!await QuietAsync()) return false;
                 await scratch.RunAsync($"DROP TABLE IF EXISTS dbo.Target, dbo.Warm; {load.Table.Create("Target", load.Key)} {load.Table.Create("Warm", load.Key)}");
                 TimeSpan busyBefore = default, busyAfter = default;
                 long serverBefore = 0, serverAfter = 0, begin = 0;
@@ -118,13 +126,14 @@ internal static partial class Timings
                 double serverSeconds = (serverAfter - serverBefore) / 1000.0;
                 double others = Math.Max(0, ((busyAfter - busyBefore).TotalSeconds - loaded.ProcessorSeconds - serverSeconds) / passed.TotalSeconds);
                 string? difference = await scratch.DifferenceAsync(load.Table.Schema, $"{load.Table.Name}Source", "Target");
-                var run = new Run(runs.Count + 1, part, round, load.Name, way, rowsPerSend, loaded.Rows, loaded.Seconds, loaded.ProcessorSeconds, serverSeconds, others, part != "first" && others <= MostOthers, difference);
+                var run = new Run(session, runs.Count + 1, part, round, load.Name, way, rowsPerSend, loaded.Rows, loaded.Seconds, loaded.ProcessorSeconds, serverSeconds, others, part != "first" && others <= MostOthers, difference);
                 runs.Add(run);
                 Console.WriteLine($"| {run.Number} | {part} {round} | {load.Name} | {way} | {(rowsPerSend == 0 ? "all" : $"{rowsPerSend:N0}")} | {run.Seconds:0.000} | {run.WriterProcessor:0.00} | {run.ServerProcessor:0.00} | {others:0.00} | {(run.Counts ? "yes" : "no")} | {difference ?? "none"} |");
                 // At once, so that nothing is lost if the program is stopped.
-                if (Environment.GetEnvironmentVariable("VARIA_PROOF_OUT") is { Length: > 0 } output) await File.WriteAllTextAsync(Path.Combine(output, "runs.json"), JsonSerializer.Serialize(runs, new JsonSerializerOptions { WriteIndented = true }));
-                if (run.Counts || part == "first") return;
+                if (kept is not null) await File.WriteAllTextAsync(kept, JsonSerializer.Serialize(runs, new JsonSerializerOptions { WriteIndented = true }));
+                if (run.Counts || part == "first") return true;
             }
+            return false;
         }
 
         async Task SummaryAsync()
@@ -155,14 +164,15 @@ internal static partial class Timings
     }
 
     [SupportedOSPlatform("windows")]
-    private static async Task QuietAsync()
+    private static async Task<bool> QuietAsync()
     {
         for (int second = 0; second < 60; second++)
         {
             (TimeSpan before, long begin) = (Busy(), Stopwatch.GetTimestamp());
             await Task.Delay(1000);
-            if ((Busy() - before) / Stopwatch.GetElapsedTime(begin) <= MostOthers) return;
+            if ((Busy() - before) / Stopwatch.GetElapsedTime(begin) <= MostOthers) return true;
         }
+        return false;
     }
 
     private static double Middle(IEnumerable<double> values)
