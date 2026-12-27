@@ -43,6 +43,11 @@ own, and so has each piece that a flow tool in a Function runs beside others.
   cleanup inside the Function was listed as still owed. If the library hangs in a cleanup, that lane has failed and the
   outer one runs in the new process. This also holds for a library that catches everything and keeps calling code of the
   author that has a cleanup.
+- **A library that ends the process itself,** also with the exit code of a good end: a new process runs the lanes of the
+  graph, as after a crash. An earlier version took exit code 0 for "all is done". Then no cleanup ran, and nothing listed it.
+- **If the processes of an execution end too early again and again,** the cleanups still run. After ten the watching process
+  stops the work. A cleanup lane in which ten more end has failed, and the one around it runs. An earlier version gave up
+  after ten processes, and no further cleanup ran.
 - **A step that is set to Run it again** was repeated without a Stop and not after one. This holds when its reply was
   lost and when the process died. It stays in the list of unknown results. Without that setting it was repeated in
   neither case.
@@ -58,7 +63,7 @@ own, and so has each piece that a flow tool in a Function runs beside others.
   always if the process died. The cleanup is there to put things back, and nobody else does it. The design does not name
   this exception.
 
-Nine things for those who build on this:
+Eleven things for those who build on this:
 
 - **The time that code may ignore a Stop must not count while a cleanup is within its own time.** Otherwise the process
   is ended during a good cleanup of a Function, because 60 seconds of cleanup are longer than the 30 seconds that P44
@@ -78,6 +83,13 @@ Nine things for those who build on this:
     work that began them.
 - **The Stop must be saved before anything acts on it.** Otherwise the new process goes on with the work. The same goes
   for a cleanup that ran out of time: the new process would begin it again and hang again.
+- **Only the saved progress says that an execution is over, and never the exit code.** Any code in the process can end it
+  with any number. The proof writes down the end after the report is saved. If the process ends between the two, the next
+  one gives the report again.
+- **Run it again needs a limit or a pause.** The proof has neither. A step whose reply is lost each time is repeated at once
+  and without end: the review counted 9,138 tries in 2.2 seconds, until the Stop came. In a cleanup lane without a Stop
+  nothing ends it, and so the cleanups around it do not run until someone stops the execution. This also holds for a step
+  that settles the lost reply itself, if it loses it each time.
 - **The core must run the cleanup of a container that it refuses.** The core of S0-09 ends a container that breaks a
   rule at once. The wrapper here helps only if the container throws an exception, or gives a value that cannot be turned
   into JSON. For any other broken rule, the cleanup of that container does not run yet. It is listed as not cleaned up, if
@@ -119,7 +131,7 @@ and in a Function also before every step. After a Stop the check throws a `StopE
   whatever happens to it.
 - **Not hold on to the exception of a Stop.** A `catch` that swallows it helps nobody: the next check throws again.
 - **Expect that nothing runs after a wait in a library that never returns.** The process ends, and with it every
-  `finally`.
+  `finally`. The same goes for a library that ends the process.
 
 ## Numbers
 
@@ -188,7 +200,7 @@ executions share a process: the real one could take the field back when the last
 block inside a loop over rows would be noticed. To note that a Function owes a cleanup, and later that it is done, took
 4.9 to 6.5 µs.
 
-**The cases:** 196 in the workflow on each system and five queries on Linux. They have no limit in seconds. Two of them
+**The cases:** 206 in the workflow on each system and five queries on Linux. They have no limit in seconds. Two of them
 make the known mistake on purpose, and two let a second Stop end the cleanup. The table fails then at each of the four
 moments. Further mistakes were made by hand in the code. Cases failed when
 
@@ -223,6 +235,10 @@ moments. Further mistakes were made by hand in the code. Cases failed when
 - all work shared one token, or only the pieces inside a Function or inside a step did
 - a token was forgotten when its piece of work was over, although something still waited with it
 - the query was not canceled before its reader was closed
+- the watching process believed the exit code
+- it gave up after some processes instead of stopping the work, or instead of failing the cleanup in which they ended
+- it failed the cleanups around that one too, or said that it took too long
+- it counted processes from before the Stop, or those that brought a cleanup to its limit, when it gives up
 
 One mistake was not noticed: if the core still asks For each after a Stop, the check in the loop of For each ends it
 anyway.
@@ -260,7 +276,13 @@ and they create nothing.
 - Waiting for a person when a result is unknown. Here such a step counts as failed at once, and the cleanup begins
 - Catch, a retry of an execution that was stopped, failure wires, and permission to commit
 - Waiting for an old transaction to be over before the cleanup begins. Here it begins as soon as the step has ended
-- A cleanup that makes its process crash each time. The watching process gives up after ten
+- A good cleanup beside one that ends the process each time. Its finished steps are kept, but a step that needs longer than
+  the process lives begins again each time. After ten processes both cleanups have failed and are listed, and those around
+  them run. Nobody can say which of the two did it. The real core could then run them one after the other
+- Ten processes that end too early, although each came further than the one before. The work is stopped then too. The ten is
+  a guess
+- An execution whose process ends ten more times after the Stop while no cleanup runs, for example because it cannot start at
+  all. The watching process gives up then, with an error
 - Work that ends in the very moment in which its process is ended. If a cleanup begins just then, it is cut off. A graph
   begins it again, and a Function owes it
 - A piece of work that catches the Stop and then begins more than 100 cleanups of its own, one after the other, or that
@@ -291,6 +313,8 @@ No decision changes. These sentences would say more:
   was stopped already".
 - The same table would add that an author who runs work beside other work must mark each piece, so that a cleanup in one
   does not hold back the Stop of the others.
+- The same table: "That execution's process ends", for a crash, would add "and a new one goes on. After ten the work is
+  stopped, and the cleanup lanes run". It would also name a library that ends the process itself.
 - [Functions](../../../docs/platform-functions.md#power-without-surprises): "an ordinary catch does not see it" would add
   "and a cleanup that fails does not hide it". In C# a catch does see it, so the proof writes it down where it is lost.
 - [Functions](../../../docs/platform-functions.md#power-without-surprises): "Cleanup still runs after Stop" would add
@@ -299,6 +323,6 @@ No decision changes. These sentences would say more:
 
 ## By hand: the times
 
-Taken on the PC named above, with the results under [Numbers](#numbers). All seven cases passed in all six runs, the
-sixth with the code as it is now. Two runs with an earlier query step were red, because one query that sends rows did
-not end.
+Taken on the PC named above, with the results under [Numbers](#numbers). All seven cases passed in all six runs. After
+the sixth only the process that watches was changed, and what it reads and writes. It has no part in these times. Two runs
+with an earlier query step were red, because one query that sends rows did not end.
