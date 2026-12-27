@@ -1,8 +1,9 @@
 # Every run of the frame times
 
 Made by `run.mjs canvas --by-hand` on 2026-12-26 and in the night after it, on the PC named in [ANSWER.md](ANSWER.md),
-which also says what the columns mean and what follows from them. No run is left out. A run that does not count stands here with the reason, and
-the same run again below it. The raw file with the time of every frame is not in the repository.
+which also says what the columns mean and what follows from them. No run is left out. A run that does not count stands
+here with the reason, and the same run again below it. The raw file with the time of every frame is not in the
+repository.
 
 In the runs with a square the canvas is not drawn, so they have no work and no missing texts. In sessions 1 and 2 the
 square moved over the still graph. The run without the canvas is new in session 3.
@@ -234,9 +235,11 @@ S0-04 made sessions 4 and 5 and the tries. They have no runs with 100 or 1,000 s
 are the pan with nothing drawn, in which the page works as in the pan and the card gets an empty picture, and the two
 drags.
 
-**This session does not decide anything.** In every frame the page asked the graphics card how long it had drawn, and the
-[tries](#tries) showed that this alone loses frames. It was ended in the fourth round for that reason. The column Card
-has what the card answered. It includes waiting for the screen, so it does not say how long the card works.
+In every frame the page asked the graphics card how long it had drawn. The column Card has what it answered. It includes
+waiting for the screen, so it does not say how long the card works.
+
+The session was stopped by hand in its fourth round, because most runs did not count and every pan from afar lost frames
+at the same places. The [tries](#tries) came after that. The runs that count are in the answer like all others.
 
 Two starts before it ended after one run each, because the script took a new page for a covered window. Their runs come
 first.
@@ -368,7 +371,8 @@ them is not in the repository. The page was on time in the first six, and was no
 
 ## Session 5
 
-The same without asking the card. It decides the answer together with sessions 1 to 3.
+The same without asking the card. The script reported three failed cases: the two for lost frames, and one that looked
+for the square over the still graph, which was not to be run. That case is corrected, and the runs were not made again.
 
 | Round | Steps | Path | Page: middle / slowest 1% / longest in ms / long frames | Screen: the same | Long ones on the screen, ms from the start | Dropped by the browser | Work: middle / slowest 1% / longest in ms | Most texts missing, frames in a row | Others on the processor in %: before / during / busiest second | Counts |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
