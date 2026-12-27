@@ -26,6 +26,8 @@ public sealed class GraphItem
     public List<GraphItem> Items { get; } = [];
     public bool IsRoot => Parent == null;
     public bool IsContainer => !IsLane && !IsRoot && Word is not ("step" or "stage");
+    /// <summary>Its name stands for the current item, so it means something only inside.</summary>
+    public bool IsLoop => IsContainer && Word is "for" or "for-each" or "for-each-target";
     public bool HoldsItems => IsLane || IsRoot || IsContainer;
     /// <summary>What its closing line must say: } // extract, or } // if without a name.</summary>
     public string Label => Name ?? Word;

@@ -15,8 +15,9 @@ public sealed record NewSetting(string Word, string? Name, NewValue Value);
 public sealed record NewItem(string Word, string? Name, IReadOnlyList<(string Key, NewValue Value)> Header, IReadOnlyList<NewSetting> Settings);
 
 /// <summary>
-/// What a person should hear about an edit. Broken names stood for something before the edit and do not any more. InCode is C#
-/// that seems to use a name which is now another one, or gone. Nothing changes C# here: that needs the C# compiler.
+/// What a person should hear about an edit. Broken names stood for something before the edit and do not any more, such as the item
+/// of a loop outside that loop. InCode is C# that seems to use a name which is now another one, or gone. Nothing changes C# here:
+/// that needs the C# compiler.
 /// </summary>
 public sealed record GraphEditResult(string? NewId, IReadOnlyList<GraphPlace> Broken, IReadOnlyList<GraphPlace> InCode);
 
@@ -148,8 +149,11 @@ public sealed partial class GraphEditor
     {
         static string Key(GraphUse use) => $"{use.Owner.Id ?? use.Owner.Parent?.Id}|{use.Statement.Name}|{use.Statement.Arguments.FirstOrDefault()?.Value.Text}|{use.Entry.Value.Text}";
         static string? Meant(GraphUse use) => use.Target is not { } target ? null : target.Item?.Id ?? "a declaration";
+        // The name of a loop also finds it from outside, but only inside is there a current item.
+        static string? NoItem(GraphUse use) => use.Entry.Key == "from" && use.Target?.Item is { IsLoop: true } loop && !loop.Contains(use.Owner) ? $"{use.Owner.Id ?? use.Owner.Parent?.Id}|{use.Statement.Name}|{use.Statement.Arguments.FirstOrDefault()?.Value.Text}|{loop.Id}" : null;
         var before = old.Uses.ToLookup(Key, Meant);
-        return graph.Uses.Where(use => before[Key(use)].FirstOrDefault() is { } was ? was != Meant(use) : use.Target == null && !before.Contains(Key(use)))
+        var outside = old.Uses.Select(NoItem).ToHashSet();
+        return graph.Uses.Where(use => NoItem(use) is { } item && !outside.Contains(item) || (before[Key(use)].FirstOrDefault() is { } was ? was != Meant(use) : use.Target == null && !before.Contains(Key(use))))
             .Select(use => graph.Place(use.Entry.Start, $"{use.Statement.Name} of {use.Owner.Label}", use.Entry.Value.Text)).ToList();
     }
 
@@ -168,7 +172,7 @@ public sealed partial class GraphEditor
             foreach (var name in Words().Matches(code).Select(word => word.Value).Distinct().SelectMany(word => known[word]))
             {
                 if (PathFrom(name, was, node == owner.Node) is not { } before) continue;
-                if (names.TryGetValue(Key(name), out var same) && PathFrom(same, owner, node == owner.Node) is { } after && after.SequenceEqual(before)) continue;
+                if (names.TryGetValue(Key(name), out var same) && PathFrom(same, owner, node == owner.Node) is { } after && after.SequenceEqual(before) && !(name.Item is { IsLoop: true } loop && loop.Contains(was) && !same.Item!.Contains(owner))) continue;
                 if (GraphFile.UsedIn(code, before)) return true;
             }
             return false;
@@ -293,7 +297,7 @@ public sealed partial class GraphEditor
     /// <summary>Adds a line inside an item: a wire behind the other wires, and a setting behind the other settings.</summary>
     void AddStatement(string id, bool wire, Func<string, string, string> write)
     {
-        EnsureBody(id);
+        EnsureBody(graph.Item(id));
         var item = graph.Item(id);
         var settings = item.Settings;
         KdlNode? behind = wire ? settings.LastOrDefault(node => node.Name is "after" or "in") ?? settings.TakeWhile(node => node.Name is "title" or "doc").LastOrDefault() : settings.LastOrDefault();
@@ -305,9 +309,8 @@ public sealed partial class GraphEditor
         lines.Indentation(neighbour ?? item.Node.Children.FirstOrDefault() ?? item.Node) + (neighbour == null && !item.Node.Children.Any() ? lines.OneLevel() : "");
 
     /// <summary>Gives an item braces on lines of their own, if it has none yet.</summary>
-    void EnsureBody(string id)
+    void EnsureBody(GraphItem item)
     {
-        var item = graph.Item(id);
         var node = item.Node;
         var end = lines.Of(node).End;
         var lineEnd = lines.LineEndBefore(end);
@@ -381,15 +384,18 @@ public sealed partial class GraphEditor
     }
 
     /// <summary>Gives a step or container a new name, and changes every wire and value that names it, and its closing line.</summary>
-    public GraphEditResult Rename(string id, string name)
+    public GraphEditResult Rename(string id, string name) => Rename(id, name, plain: true);
+
+    /// <summary>A name that was made from one in the file may hold what that one holds, such as a space.</summary>
+    GraphEditResult Rename(string id, string name, bool plain)
     {
         return Edit($"Rename to {name}", () =>
         {
             var item = graph.Item(id);
             if (item.Name == null || item.IsRoot) throw new GraphEditException(item.IsRoot ? "The graph is named after its file" : $"A container \"{item.Word}\" has no name");
             if (item.Name == name) return null;
-            CheckName(name);
-            var closing = item.IsContainer ? ClosingName(item.Node, item.Name, name) : null;
+            if (plain) CheckName(name);
+            var closing = item.IsContainer ? ClosingName(item.Node, InComment(item.Name), InComment(name)) : null;
             Apply(RenameUses(item.Node, name).Concat(closing is { } line ? [line] : []));
             return null;
         });
@@ -433,7 +439,9 @@ public sealed partial class GraphEditor
     }
 
     /// <summary>A name between quotes may hold a line end. In the comment it would end the comment.</summary>
-    static string ClosingComment(string name) => " // " + string.Concat(name.Select(c => KdlText.IsLineEnd(c) || KdlText.IsForbidden(c) ? ' ' : c));
+    static string InComment(string name) => string.Concat(name.Select(c => KdlText.IsLineEnd(c) || KdlText.IsForbidden(c) ? ' ' : c));
+
+    static string ClosingComment(string name) => " // " + InComment(name);
 
     /// <summary>The name in the comment behind the closing brace. A comment that says something else is a person's, and stays.</summary>
     Splice? ClosingName(KdlNode node, string was, string now)

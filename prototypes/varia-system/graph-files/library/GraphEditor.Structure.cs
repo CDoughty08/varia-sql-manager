@@ -62,7 +62,7 @@ public sealed partial class GraphEditor
     public GraphEditResult Add(GraphSpot spot, NewItem step) => Edit($"Add {step.Name ?? step.Word}", () =>
     {
         if (step.Name != null) CheckName(step.Name);
-        if (Scope(spot).Node.Body is null or { Nodes.Count: 0 } && spot.Lane == null) EnsureBody(spot.Id);
+        EnsureBody(Scope(spot));
         var id = FreshId();
         var (at, indentation) = Place(spot);
         var lineEnd = lines.LineEndBefore(at);
@@ -237,7 +237,8 @@ public sealed partial class GraphEditor
     {
         var item = graph.Item(id);
         if (item.IsRoot || item.Contains(Scope(spot)) || spot.Behind == id) throw new GraphEditException($"{item.Label} cannot be moved there");
-        if (Scope(spot).Node.Body is null or { Nodes.Count: 0 } && spot.Lane == null) { EnsureBody(spot.Id); item = graph.Item(id); }
+        EnsureBody(Scope(spot));
+        item = graph.Item(id);
         var home = Scope(spot);
         var (splices, wires) = Reshape(any => any == item ? home : any.Parent, _ => false);
         var kept = wires.Select(wire => (wire.To.Id!, wire.Text, SpaceOf(wire.Text))).ToList();
@@ -290,7 +291,8 @@ public sealed partial class GraphEditor
 
     /// <summary>
     /// Removes a container and keeps what is in it. Its settings, lanes and note go with it. Its wires go to the steps inside that
-    /// have no wire from each other: those that began, and those that ended.
+    /// have no wire from each other: those that began, and those that ended. Without steps inside, what waited for the container
+    /// waits for what the container waited for. The note of a wire goes to the first place that the wire goes to.
     /// </summary>
     public GraphEditResult Unwrap(string id) => Edit($"Unwrap {graph.Item(id).Label}", () =>
     {
@@ -305,9 +307,25 @@ public sealed partial class GraphEditor
         var (splices, moved) = Reshape(any => any != box && any.Parent == box ? home : any.Parent, use => Gone(use.Owner) || use.Target!.Item == box);
         if (moved.Count > 0) throw new InvalidOperationException("A wire ended somewhere else than at a step that was inside.");
         var wires = new List<(string To, string Text, string Indentation)>();
-        foreach (var use in graph.Uses.Where(use => use.IsOrderWire && use.Owner == box)) foreach (var kid in first) wires.Add((kid.Id!, Statement(use.Statement), lines.Indentation(use.Statement)));
+        var noted = new HashSet<KdlNode>();
+        var into = graph.Uses.Where(use => use.IsOrderWire && use.Owner == box).Select(use => use.Statement).Distinct().ToList();
+        foreach (var wire in into) foreach (var kid in first) wires.Add((kid.Id!, NoteOnce(wire) + Statement(wire), lines.Indentation(wire)));
+        // By its names: the same step is waited for only once, as when a wire is drawn.
+        static string Names(KdlNode wire) => string.Join('\n', wire.Arguments.Select(name => name.Value.Text));
+        var there = graph.Uses.Where(use => use.IsOrderWire && use.Target?.Item != box).Select(use => (use.Owner, Names(use.Statement))).ToHashSet();
         foreach (var use in graph.Uses.Where(use => use.IsOrderWire && use.Target?.Item == box))
         {
+            if (kids.Count == 0)
+            {
+                var gone = RemoveWire(use.Statement);
+                var past = into.Where(wire => there.Add((use.Owner, Names(wire)))).ToList();
+                if (past.Count == 0) { splices.Add(gone); continue; }
+                splices.Add(Insert(gone.Start, Shifted(NoteOnce(past[0]), lines.Indentation(past[0]), lines.Indentation(use.Statement))));
+                // With the comment behind it. What stands behind the old wire stays there too.
+                splices.Add(Replace(use.Statement.Start, use.Statement.End, text[past[0].Start..lines.Of(past[0]).End].TrimEnd()));
+                foreach (var wire in past.Skip(1)) wires.Add((use.Owner.Id!, NoteOnce(wire) + Statement(wire), lines.Indentation(wire)));
+                continue;
+            }
             var named = last.Where(kid => kid.Name != null).ToList();
             if (last.Any(kid => kid.Name == null)) throw new GraphEditException($"{use.Owner.Label} comes after {box.Label}, but a container without a name ends it. Disconnect them first");
             if (named.Count == 0) splices.Add(RemoveWire(use.Statement));
@@ -346,6 +364,7 @@ public sealed partial class GraphEditor
         return null;
 
         void Keep(int until) { if (until > at) pieces.Add(Replace(at, until, lines.Moved(at, until, inner, indentation))); }
+        string NoteOnce(KdlNode wire) => noted.Add(wire) ? text[lines.WithCommentsAbove(wire)..lines.Of(wire).Start] : "";
         string Statement(KdlNode wire) { var (start, end) = lines.Of(wire); return text[start..end]; }
     });
 
@@ -381,7 +400,7 @@ public sealed partial class GraphEditor
 
     string? Paste(GraphSpot spot, GraphClip clip, List<GraphPlace> inCode)
     {
-        if (Scope(spot).Node.Body is null or { Nodes.Count: 0 } && spot.Lane == null) EnsureBody(spot.Id);
+        EnsureBody(Scope(spot));
         var home = Scope(spot);
         var (at, indentation) = Place(spot);
         var lineEnd = lines.LineEndBefore(at);
@@ -416,7 +435,7 @@ public sealed partial class GraphEditor
             {
                 var next = $"{stem}{(stem.Contains('-') ? "-" : "")}{n}";
                 if (taken.Contains(next) || copy.graph.Items.Any(item => item.Name == next)) continue;
-                copy.Rename(id, next);
+                copy.Rename(id, next, plain: false);
                 break;
             }
         }

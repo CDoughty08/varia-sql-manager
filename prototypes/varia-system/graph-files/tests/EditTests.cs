@@ -419,6 +419,7 @@ static class EditTests
         Odd("a name inside a nested setting changes with its step", G + "  step last id=s1\n  step read id=s2 {\n    format json {\n      rows lines at=y {\n        parent OrderId from=last.Id\n      }\n    }\n  }\n}\n", e => e.Rename("s1", "c"), G + "  step c id=s1\n  step read id=s2 {\n    format json {\n      rows lines at=y {\n        parent OrderId from=c.Id\n      }\n    }\n  }\n}\n");
         NoId(cases, G);
         Lanes(cases, G);
+        Leftovers(cases, G, Odd);
         cases.Run("a value that lost its step inside a container is in the result", () =>
         {
             var editor = new GraphEditor(KdlText.Encode(G + "  sequence a id=q1 {\n    step b id=s1\n  } // a\n  step c id=s2 {\n    bind x from=a.b.Rows\n  }\n}\n"));
@@ -517,6 +518,37 @@ static class EditTests
             Check.That(Check.Throws<GraphEditException>(() => editor.Delete("s2"), "The delete").Message.StartsWith("Line 2, column 17:", StringComparison.Ordinal), "The place is wrong");
             editor.SetSetting(A("s2", "to"), NewValue.Text("y"));
             Check.That(editor.Text == "graph g id=g1 {\n  step a id=s1; step b id=s2 { to \"y\"; }\n}\n", editor.Text);
+        });
+    }
+
+    /// <summary>What an unwrap does with the wires of a container, and what a loop, a lane and a copy need. A review found these.</summary>
+    static void Leftovers(Cases cases, string start, Action<string, string, Action<GraphEditor>, string> odd)
+    {
+        odd("the note of a container's wire goes along with it to the first step inside", start + "  step a id=s1\n  step b id=s2\n  sequence q id=q1 {\n    title \"Q\"\n    // The list must be complete.\n    // Ask Kari.\n    after a on=success\n    after b on=any // not the result\n    step c id=s3\n    step d id=s4\n  } // q\n}\n", e => e.Unwrap("q1"),
+            start + "  step a id=s1\n  step b id=s2\n  step c id=s3 {\n    // The list must be complete.\n    // Ask Kari.\n    after a on=success\n    after b on=any // not the result\n  }\n  step d id=s4 {\n    after a on=success\n    after b on=any // not the result\n  }\n}\n");
+        odd("an unwrapped container without steps of its own leaves the order around it", start + "  step a id=s1\n  step b id=s2\n  sequence sw id=w1 {\n    // Not before a.\n    after a on=success // first a\n    after b on=any\n    finally {\n      step c id=s3\n    }\n  } // sw\n  step d id=s4 {\n    // Last.\n    after sw on=success // then d\n  }\n}\n", e => e.Unwrap("w1"),
+            start + "  step a id=s1\n  step b id=s2\n  step d id=s4 {\n    // Not before a.\n    // Last.\n    after a on=success // first a // then d\n    after b on=any\n  }\n}\n");
+        odd("a wire past an empty container is not written twice", start + "  step a id=s1\n  sequence b id=q1 {\n    after a on=success\n  } // b\n  step c id=s2 {\n    after a on=success\n    after b on=success\n  }\n  step d id=s3 {\n    after b on=success\n  }\n}\n", e => e.Unwrap("q1"),
+            start + "  step a id=s1\n  step c id=s2 {\n    after a on=success\n  }\n  step d id=s3 {\n    after a on=success\n  }\n}\n");
+        odd("a lane without braces gets them with its first step", start + "  sequence q id=q1 {\n    step a id=s1\n    finally\n  } // q\n  step b id=s2\n}\n", e => { e.Add(new GraphSpot("q1", "finally"), new NewItem("step", "c", [], [])); e.Move("s2", new GraphSpot("q1", "finally")); }, start + "  sequence q id=q1 {\n    step a id=s1\n    finally {\n      step c id=new1\n      step b id=s2\n    }\n  } // q\n}\n");
+        odd("an empty lane takes a moved step and a copy", start + "  sequence q id=q1 {\n    step a id=s1\n    catch {}\n    finally\n  } // q\n  step b id=s2\n}\n", e => { e.Move("s2", new GraphSpot("q1", "catch")); e.Paste(new GraphSpot("q1", "finally"), e.Copy(["s1"])); }, start + "  sequence q id=q1 {\n    step a id=s1\n    catch {\n      step b id=s2\n    }\n    finally {\n      step a2 id=new1\n    }\n  } // q\n}\n");
+        odd("a copy of a container with spaces in its name gets a name like it", start + "  sequence \"Do it\" id=q1 {\n    step a id=s1\n  } // Do it\n}\n", e => e.Paste(new GraphSpot("g1"), e.Copy(["q1"])), start + "  sequence \"Do it\" id=q1 {\n    step a id=s1\n  } // Do it\n  sequence \"Do it2\" id=new1 {\n    step a2 id=new2\n  } // Do it2\n}\n");
+        odd("a copy of a container with a line end in its name keeps its closing line", start + "  sequence \"a\\nb\" id=q1 {\n  }\n}\n", e => e.Paste(new GraphSpot("g1"), e.Copy(["q1"])), start + "  sequence \"a\\nb\" id=q1 {\n  }\n  sequence \"\"\"\na\nb2\n\"\"\" id=new1 {\n  } // a b2\n}\n");
+        cases.Run("a step that leaves its loop is in the result with what names the loop's item", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(Night), Ids());
+            void Lists(string what, GraphEditResult result, string broken, string code)
+            {
+                var found = string.Join(", ", result.Broken.Select(place => $"{place.What} {place.Text}")) + " | " + string.Join(", ", result.InCode.Select(place => place.What));
+                Check.That(found == broken + " | " + code, $"{what} lists: {found}");
+            }
+            Lists("A move out of the loop over tills", editor.Move("st4r7", new GraphSpot("q6t9s")), "", "path of read-till");
+            Lists("A move that stays outside", editor.Move("st4r7", new GraphSpot("q6t9s", Behind: "sj2f9")), "", "");
+            Lists("A move out of the loop over shops", editor.Move("sp1n6", new GraphSpot("g4n8c2vb")), "connection of ping shop.Server", "");
+            Lists("A rename afterwards", editor.Rename("sp1n6", "ping-one"), "", "");
+            Lists("A move back", editor.Move("sp1n6", new GraphSpot("l7r3x")), "", "");
+            Lists("A paste outside", editor.Paste(new GraphSpot("g4n8c2vb"), editor.Copy(["sp1n6"])), "connection of ping-one-2 shop.Server", "");
+            Lists("A wrap inside the loop", editor.Wrap(["sp1n6"], Sequence("around")), "", "");
         });
     }
 

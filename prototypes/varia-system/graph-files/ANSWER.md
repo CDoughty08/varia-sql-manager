@@ -33,7 +33,7 @@ Two things came out of it that the design does not say yet:
 | Connect, disconnect | One line in the step that receives the wire |
 | Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. It goes away, with its note, if the same wire is there already, or if it joined the step and the container that the step moves into. A value that names a moved step gets its new path |
 | Wrap | As for a move, and a new first and last line |
-| Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
+| Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. The note of a wire goes along once, to the first of these steps. If no steps are inside, or only in lanes, what waited for the container now waits for what the container waited for. A wire goes away, with its note, if the same step is waited for already or if there is nothing left to wait for. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
 | Change a note | Only the lines of the note that differ |
 | Change or rename a parameter or variable | Its line, and for a new name the values and `into` lines that name it |
 
@@ -56,6 +56,10 @@ the places below. Wrapping `last` in `versions` lists the same three as its rena
   tills, `path` of `read-till`, `bind shop` of `note-shop`
 - variable `shops`: `in` of the loop over shops. The design says that loop lists are always C#
 
+The name of a loop stands for its current item, so it means nothing outside the loop. If a step leaves its loop, or is pasted
+outside it, the values that name the item are listed as broken although the name still finds the loop. C# that names it is
+listed too, except in a pasted step, as below.
+
 Uses in `.cs`, `.sql`, `.function` and other files are not looked for. C# in a pasted step is listed if it names a copied
 step that got a new name, but not if it names something outside the copy.
 
@@ -65,7 +69,7 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 122 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 130 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
@@ -85,7 +89,11 @@ A second review found that a step without an id could be lost. It also took two 
 `undoes` and names in nested settings, and no test failed. There are cases for all of it now. Eight faults put in by hand in
 these places, one at a time, were all caught.
 
-Times, only to show the size. Other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
+A third review found that an unwrap lost the note of the container's own wire, and the order around a container without steps
+of its own. It also found that a step could leave its loop without a word, and two edits that stopped with a poor error. All
+are corrected. The eight new cases failed before that, and 11 faults put in by hand in these places were all caught.
+
+Times, only to show the size. They are from before the last correction, and other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 
 | | 60 steps, 13 KB | 531 steps, 115 KB |
 | --- | --- | --- |
