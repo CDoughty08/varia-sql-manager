@@ -115,6 +115,8 @@ export async function timePage({ open, load }) {
   const held = await traced(page, 'pan', 1, 100), heldPage = summarize(held.result.times, refresh), heldScreen = summarize(held.shown, refresh)
   console.log(`One frame held up for 100 ms: the page saw ${heldPage.long} long frames, the longest ${heldPage.longest} ms, and the screen ${heldScreen.long ?? 'nothing'}, the longest ${heldScreen.longest ?? 'nothing'} ms`)
 
+  // After each run, so that the runs before stay known if the window is covered and this ends early.
+  const edits = [], write = () => { writeFileSync(join(process.env.VARIA_PROOF_OUT, 'frame-times.json'), JSON.stringify({ limits, seconds, refresh, machine, runs, edits })) }
   for (let number = 1; number <= rounds; number++) for (const { steps, path } of plan) for (let attempt = 1; attempt <= attempts; attempt++) {
     // The page starts anew each time, so nothing is ready from the run before.
     const opened = await load(window, steps)
@@ -137,10 +139,10 @@ export async function timePage({ open, load }) {
       others: { before: round(around.before * 100), during: round(around.during * 100), peak: round(around.peak * 100) }, usual: Object.fromEntries(Object.keys(stages).map(part => [part, round(middleOf(list.map(picture => picture.parts[part] ?? 0)), 2)])), times: result.times.map(time => round(time - result.times[0], 2)), shown: shown.map(time => round(time - shown[0], 2))
     }
     runs.push(run)
+    write()
     console.log(line(run))
     if (!reason) break
   }
-  const edits = []
   for (const steps of [500, 1000]) {
     await load(window, steps)
     const { redrawn, ...parts } = await page.executeJavaScript('window.proof.timeEdits(40)')
@@ -149,7 +151,7 @@ export async function timePage({ open, load }) {
   }
   window.destroy()
   if (awake !== undefined) powerSaveBlocker.stop(awake)
-  writeFileSync(join(process.env.VARIA_PROOF_OUT, 'frame-times.json'), JSON.stringify({ limits, seconds, refresh, machine, runs, edits }))
+  write()
 
   const good = (path, steps = 500) => runs.filter(run => run.counts && run.path === path && run.steps === steps)
   const cases = [

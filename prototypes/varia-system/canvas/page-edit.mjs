@@ -22,6 +22,7 @@ const edits = [
   { name: 'full size: a step that stays beside the loop', do: 'move', ids: ['count-returns-to-supplier'], into: 'for-each-part-of-returns-to-supplier', asks: ['when'], answer: 'Leave it' },
   { name: 'full size: two steps into a loop', do: 'move', ids: ['archive-returns-to-supplier', 'clear-old-returns-to-supplier'], into: 'for-each-part-of-returns-to-supplier', at: [16, 264], asks: ['when'], answer: 'Move it' },
   { name: 'full size: a wire', do: 'join', from: 'check-returns-to-supplier', to: 'merge-returns-to-supplier' },
+  { name: 'full size: a wire goes', do: 'cut', wire: 'check-returns-to-supplier>extract-returns-to-supplier', at: 'check-returns-to-supplier' },
   { name: 'full size: a step goes', do: 'delete', ids: ['find-new-returns-to-supplier'] },
   { name: 'full size: a step out of the container', do: 'move', ids: ['count-returns-to-supplier'], into: 'north-store', asks: ['wire'], answer: 'Move it and join' },
   { name: 'back to the graph', do: 'back' }
