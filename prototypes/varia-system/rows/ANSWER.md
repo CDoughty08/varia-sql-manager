@@ -21,21 +21,24 @@ both, which have 8 and 11 extra columns with other names, types and order.
   looks for a list, does not compile. The compiler's error gives the place in the expression.
 - **`row.Extra` works by name and by type, and can write too,** as in the example of the design. A step that writes gets a
   copy of that column, so the source and other steps keep the old one.
-- **A wrong type or a missing column in fixed text is an error before the first row,** except in the forms named below. It is
-  found when the compiled step meets the columns of a source, which needs no row.
+- **A wrong type or a missing column in fixed text is an error before the first row.** It is found when the compiled step
+  meets the columns of a source, which needs no row. Fixed text is what C# calls a constant.
 - **An added column wins over an extra one of the same name,** ignoring case, with one warning for each source.
 
-Four things for those who build on this:
+Six things for those who build on this:
 
 - **Passing on is free because nothing is copied.** Batches hold rows by column, and a column never changes once it is made,
   so the step hands on the same object. This is what Derive needs. A step that drops or reorders rows must copy, and was not
   tried.
-- **Fixed text is found in the compiled code, not in the source.** That takes no second compiler, and finds constants and
-  calls inside lambdas too, with and without optimization. Some forms are missed, and their error comes at the row that asks:
-  - a name that is worked out, also a choice between two fixed ones, as in `Get<string>(old ? "A" : "B")`
-  - a generic helper, as in `T? Ask<T>() => row.Extra.Get<T>("Weight")`
-  - `Get` handed over as a method, as in `names.Select(row.Extra.Get<string>)`
-  - a call in a class outside the step
+- **Fixed text is found in the compiled code, not in the source.** That takes no second compiler, and works with and without
+  optimization. The search follows the calls of the step into lambdas, generic helpers and other classes. A helper such as
+  `T? Ask<T>() => row.Extra.Get<T>("Weight")` is checked for each type it is called with. All code of the step is checked,
+  also a branch that never runs.
+- **A name that is not a constant is an error only at the row that asks.** That includes a choice between two fixed names, as
+  in `Get<string>(old ? "A" : "B")`, and a variable, as in `var name = "A"`.
+- **`Get` without its name is refused before the first row,** because nobody can see which name it will get:
+  `names.Select(row.Extra.Get<string>)`, or `Get` in an expression tree. `names.Select(name => row.Extra.Get<string>(name))`
+  is taken, and its names count as worked out. Generic code that calls itself with a larger type each time is refused too.
 - **Wide numbers begin at 29 digits.** .NET's `decimal` holds every number of 28 digits, but not every one of 29. So a
   `decimal(38,10)` is never a `decimal` in C#, and `Get<decimal>` on it is an error, even if all its values are small. Our own
   type can be carried, compared, also with an ordinary number, and printed.
@@ -43,6 +46,10 @@ Four things for those who build on this:
   source with `decimal(28,4)` and refuses `decimal(29,4)`. The design says that lax [carries on within the same
   kind](../../../docs/platform-rows.md#schemas) and checks each value. For that, someone has to turn each wide value into a
   `decimal` before the step, or stop at one that does not fit. This proof has no such part.
+  The other way round stops too: a step made for `decimal(38,10)` refuses `decimal(18,4)`, although every value fits. So
+  declaring the widest type does not make one step serve all tables.
+- **Other changes within a kind are taken without a look at the values.** A step made for `nvarchar(3)` or `datetime2(0)` takes
+  `nvarchar(max)` or `datetime2(7)`, with no error and no warning for a value that is longer or finer.
 
 ## Numbers
 
@@ -80,26 +87,25 @@ another proof.
 - A Derive that replaces a column. The design has it, but here a name that is both used and added is refused
 - Used or added columns whose names C# cannot take, such as `Order No`, or that have other letters than a to z, such as
   `Straße`. The step refuses them, and a few names that its own code needs, such as `Extra`. As extra columns they pass
-- A used column whose type changed within its kind, such as `int` to `bigint`. Up to 28 digits, any `decimal` is taken for
-  another, because C# has one type for all, but no value was checked against the old type
+- A used column that changed from `int` to `bigint`, or a check of its values against the type in the graph
 - Other types, such as `int`, `float`, `date`, `uniqueidentifier`, `varchar` and `xml`
 - Arithmetic with wide numbers
+- A helper in another extension. The search follows calls there in the same way, but only helpers in the same compiled file
+  were tried. Calls through reflection or `dynamic` are not looked at
 - Code that wants to get around the limit, for example with reflection. The design says that this stops mistakes, not theft
 
 ## What would change in the design
 
-Nothing has to change for extra columns. Two sentences promise more than this proof does, so stage 1a builds the rest or the
-page says less:
-
-- **Lax carries on within the same kind,** in [Schemas](../../../docs/platform-rows.md#schemas). Here a number that grows
-  past 28 digits stops.
-- **Rune finds a wrong type before the first row if the name is fixed text,** in [In
-  C#](../../../docs/platform-rows.md#in-c). Here the forms named above are missed.
+Nothing has to change for extra columns. One sentence promises more than this proof does, so stage 1a builds the rest or the
+page says less: **lax carries on within the same kind, and checks each value,** in
+[Schemas](../../../docs/platform-rows.md#schemas). Here a number that passes from 28 to 29 digits or back stops, and other
+changes within a kind are not checked.
 
 The pages leave these open, and the proof had to pick something:
 
 - **A missing column in `row.Extra.Get` with fixed text** stops before the first row, like a used column that is gone. The
   page says so only for the wrong type.
+- **What counts as fixed text.** The proof takes the constants of C#. The page could say so.
 - **`Get<decimal>` on an empty value** is an error at that row. `Get<decimal?>` gives null.
 - **Two source columns whose names differ only in case** are refused. A database that tells such names apart can have them.
 - **A result with more decimals than its declared column** is an error at that row, and never rounded. The author writes the

@@ -154,6 +154,16 @@ async Task CasesAsync()
         return Same("UnitPrice is decimal(29,4) in the source, and the step was compiled for decimal(18,4).", Fault<SchemaException>(() => new BoundStep(lineTotal, With(29))));
     });
 
+    Case("a used number does not shrink below 29 digits, and a longer text or finer time is taken as it is", () =>
+    {
+        Schema One(ColumnType type) => new(new ColumnInfo("Any", type));
+        BoundStep Bind(ColumnType compiled, ColumnType given) => new(new UsesOnly(new("Any", compiled, Nullable: true)), One(given));
+        // The design says that lax checks each value. This proof checks none against the type in the graph.
+        Bind(ColumnType.Text(3), ColumnType.Text());
+        Bind(ColumnType.DateTime2(0), ColumnType.DateTime2(7));
+        return Same("Any is decimal(18,4) in the source, and the step was compiled for decimal(38,10).", Fault<SchemaException>(() => Bind(ColumnType.Decimal(38, 10), ColumnType.Decimal(18, 4))));
+    });
+
     Case("a batch with other columns than at the start is refused", () => Same("The batch has other columns than the source had at the start.", Fault<SchemaException>(() => new BoundStep(lineTotal, Tables.Orders().Schema).Run(Tables.Parcels()))));
 
     await CaseAsync("code that names a column which the step does not use does not compile", async () =>
@@ -176,9 +186,9 @@ async Task CasesAsync()
         return Same("Extra, Quantity, UnitPrice", Members(lineTotal.GetType().GetNestedType("Row_")!));
     });
 
-    Extension asking = Load(await CompileAsync("Asking", Steps.Asking));
+    Extension asking = Load(await CompileAsync("Asking", Steps.Asking, helpers: Steps.Helpers));
     // Without optimization the compiled code looks different, and fixed text must be found there too.
-    Extension debug = Load(await CompileAsync("AskingDebug", Steps.Asking, debug: true));
+    Extension debug = Load(await CompileAsync("AskingDebug", Steps.Asking, debug: true, Steps.Helpers));
 
     Case("row.Extra.Get finds a value by name and type", () =>
     {
@@ -231,22 +241,35 @@ async Task CasesAsync()
         foreach (Extension from in new[] { asking, debug })
         {
             Same("Row 2: Weight is decimal(38,10), which is WideNumber in C#, and the code asks for String.", Fault<BadRowException>(() => Answers(from, "WrongAtRow")));
+            Same("Row 0: Weight is decimal(38,10), which is WideNumber in C#, and the code asks for String.", Fault<BadRowException>(() => Answers(from, "WrongInVariable")));
             Same("4000000", Answers(from, "RightAtRow")[0]);
         }
         return "row 2";
     });
 
-    Case("a wrong type in a generic helper, or in Get handed over as a method, is an error only at the row that asks", () =>
+    foreach ((string build, Extension from) in new[] { ("", asking), (" in a debug build", debug) })
     {
-        // Fixed text that the look at the compiled code misses. ANSWER.md names both.
-        foreach (Extension from in new[] { asking, debug })
-            foreach (string step in new[] { "WrongInGeneric", "WrongHandedOver" })
-            {
-                _ = new BoundStep(Step(from, step), Tables.Orders().Schema);
-                Same("Row 0: Weight is decimal(38,10), which is WideNumber in C#, and the code asks for String.", Fault<BadRowException>(() => Answers(from, step)));
-            }
-        return "row 0";
-    });
+        string Before(string step) => Fault<SchemaException>(() => new BoundStep(Step(from, step), Tables.Orders().Schema));
+        Case($"a wrong type in fixed text inside a generic helper or another class is an error before the first row{build}", () =>
+        {
+            const string weight = "Weight is decimal(38,10), which is WideNumber in C#, and the code asks for String.";
+            foreach (string step in new[] { "WrongInGeneric", "WrongInOneOfTwo", "WrongByInterface" }) Same(weight, Before(step));
+            Same("Paid is bit, which is Boolean in C#, and the code asks for String.", Before("WrongElsewhere"));
+            Same("Scan is varbinary(max), which is ReadOnlyMemory`1 in C#, and the code asks for String.", Before("WrongInStart"));
+            Same("PlacedAt is datetime2(7), which is DateTime in C#, and the code asks for String.", Before("WrongInObject"));
+            Same("RowNo is bigint, which is Int64 in C#, and the code asks for String.", Before("WrongInLoop"));
+            // The class of the helpers also asks for a column that no table has, in a method that this step does not reach.
+            Expect(Answers(from, "RightElsewhere")[0].StartsWith("9999999999999999999999999999.9999999999", StringComparison.Ordinal), "another answer");
+            return "7 steps";
+        });
+
+        Case($"row.Extra.Get without a name that can be seen is refused before the first row{build}", () =>
+        {
+            foreach (string step in new[] { "HandedOver", "InTree" }) Expect(Before(step).StartsWith("The code hands over row.Extra.Get<String> without a name, or puts it into an expression tree", StringComparison.Ordinal), Before(step));
+            Same("A-1", Answers(from, "RightHandedOver")[1].Trim().ToUpperInvariant());
+            return Same("The generic code of the step has no end, so row.Extra cannot be checked before the first row.", Before("Endless"));
+        });
+    }
 
     Case("a Derive takes a used column named Row, and refuses names that it cannot take", () =>
     {
@@ -397,17 +420,18 @@ static Batch Wide(int rows, int extra)
 
 // --- Compiling and running the steps ---
 
-async Task<CompileResult> TryCompileAsync(string name, DeriveStep[] steps, bool debug = false)
+async Task<CompileResult> TryCompileAsync(string name, DeriveStep[] steps, bool debug = false, string helpers = "")
 {
     string source = Directory.CreateDirectory(Path.Combine(work, $"{name}-source")).FullName;
     foreach (DeriveStep step in steps) await File.WriteAllTextAsync(Path.Combine(source, $"{step.Name}.cs"), step.Source());
+    if (helpers.Length > 0) await File.WriteAllTextAsync(Path.Combine(source, "Helpers.cs"), helpers);
     compiles++;
-    return await Compiler.CompileAsync(new CompileRequest { Name = name, Sources = [.. steps.Select(step => Path.Combine(source, $"{step.Name}.cs"))], Output = Path.Combine(work, name), Shared = [typeof(IRowStep).Assembly.Location], Debug = debug });
+    return await Compiler.CompileAsync(new CompileRequest { Name = name, Sources = Directory.GetFiles(source), Output = Path.Combine(work, name), Shared = [typeof(IRowStep).Assembly.Location], Debug = debug });
 }
 
 // The folder of the compiled file.
-async Task<string> CompileAsync(string name, DeriveStep[] steps, bool debug = false) =>
-    await TryCompileAsync(name, steps, debug) is { Succeeded: false } result ? throw new InvalidOperationException(string.Join("; ", result.Errors)) : Path.Combine(work, name);
+async Task<string> CompileAsync(string name, DeriveStep[] steps, bool debug = false, string helpers = "") =>
+    await TryCompileAsync(name, steps, debug, helpers) is { Succeeded: false } result ? throw new InvalidOperationException(string.Join("; ", result.Errors)) : Path.Combine(work, name);
 
 static Extension Load(string folder) => Extension.Load(folder, shared: [typeof(IRowStep).Assembly]);
 
@@ -461,6 +485,14 @@ static string Fault<T>(Action run) where T : Exception
     try { run(); }
     catch (T error) { return error.Message; }
     throw new CaseFailed($"no {typeof(T).Name} came");
+}
+
+/// <summary>A step that is only bound to a source.</summary>
+internal sealed class UsesOnly(UsedColumn column) : IRowStep
+{
+    public IReadOnlyList<UsedColumn> Uses { get; } = [column];
+    public IReadOnlyList<ColumnInfo> Adds { get; } = [];
+    public void Run(StepBatch rows) { }
 }
 
 internal sealed class CaseFailed(string why) : Exception(why);

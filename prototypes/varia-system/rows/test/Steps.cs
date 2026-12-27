@@ -25,11 +25,26 @@ internal static class Steps
         Text("Missing", """row.Extra.Get<string>("Discount")"""),
         Text("NamedAnyway", """row.Extra.Get<long>("Quantity").ToString()"""),
 
-        // Not fixed text, or fixed text in a form that is missed, so the fault comes at the row that asks.
-        Text("WrongAtRow", """row.Extra.Get<string>(row.Quantity == -2 ? "Weight" : "OrderNo")"""),
-        Text("RightAtRow", """row.Extra.Get<string>(row.Quantity < -100 ? "OrderNo" : "Letter")?.Length.ToString()"""),
+        // Fixed text that only the calls lead to: a generic helper, and other classes.
         Text("WrongInGeneric", "Ask<string>()", "T? Ask<T>() => row.Extra.Get<T>(\"Weight\");"),
-        Text("WrongHandedOver", """new[] { "Weight" }.Select(row.Extra.Get<string>).First()"""),
+        Text("WrongInOneOfTwo", "Ask<WideNumber?>() + Ask<string>()", "string Ask<T>() => Deep<T>(3);\nstring Deep<T>(int more) => more > 0 ? Deep<T>(more - 1) : new[] { 1 }.Select(_ => $\"{row.Extra.Get<T>(\"Weight\")}\").First();"),
+        Text("WrongElsewhere", "Elsewhere.Paid(row.Extra)"),
+        Text("WrongInStart", "OnceMade.Ask(row.Extra)"),
+        Text("WrongInObject", "new Asker<string>().ToString(row.Extra)"),
+        Text("WrongInLoop", "string.Join(\",\", Elsewhere.All<string>(row.Extra))"),
+        Text("WrongByInterface", "Elsewhere.By<AsksWeight>(row.Extra)"),
+        Text("RightElsewhere", "Ask<WideNumber?>() + Elsewhere.Letter(row.Extra)", "string Ask<T>() => $\"{row.Extra.Get<T>(\"Weight\")}\";"),
+        Text("RightHandedOver", """new[] { "OrderNo" }.Select(name => row.Extra.Get<string>(name)).First()"""),
+
+        // Get without a name that can be seen, which is refused, and generic code that never ends.
+        Text("HandedOver", """new[] { "OrderNo" }.Select(row.Extra.Get<string>).First()"""),
+        Text("InTree", "\"\" + tree.Body", "var extra = row.Extra;\nSystem.Linq.Expressions.Expression<Func<string?>> tree = () => extra.Get<string>(\"OrderNo\");"),
+        Text("Endless", "Grow<int>(0)", "string Grow<T>(int more) => more == 0 ? \"\" : Grow<List<T>>(more - 1);"),
+
+        // Not fixed text, so the fault comes at the row that asks.
+        Text("WrongAtRow", """row.Extra.Get<string>(row.Quantity == -2 ? "Weight" : "OrderNo")"""),
+        Text("WrongInVariable", "row.Extra.Get<string>(name)", "var name = \"Weight\";"),
+        Text("RightAtRow", """row.Extra.Get<string>(row.Quantity < -100 ? "OrderNo" : "Letter")?.Length.ToString()"""),
         Text("EmptyAtRow", """row.Extra.Get<bool>("Paid").ToString()"""),
 
         new("NoneEmpty", [UnitPrice with { Nullable = false }], [new("Half", ColumnType.Decimal(28, 5), "row.UnitPrice / 2")]),
@@ -37,6 +52,28 @@ internal static class Steps
         new("TooLarge", [Quantity], [new("Power", ColumnType.BigInt, "row.Quantity * 10_000_000_000")]),
         new("Compare", [new("Weight", ColumnType.Decimal(38, 10), Nullable: true)], [new("Heavy", ColumnType.Bit, "row.Weight > 1.1m"), new("Same", ColumnType.Decimal(38, 10), "row.Weight")])
     ];
+
+    /// <summary>Classes beside the steps of <see cref="Asking"/>, in the same compiled file. No step calls Unused, which is wrong for every table.</summary>
+    public const string Helpers = """
+        #nullable enable
+        using System;
+        using System.Collections.Generic;
+        using Varia.Proof.Rows;
+
+        public static class Elsewhere
+        {
+            public static string? Paid(ExtraColumns extra) => extra.Get<string>("Paid");
+            public static string? Letter(ExtraColumns extra) => extra.Get<string>("Letter");
+            public static string? Unused(ExtraColumns extra) => extra.Get<string>("Nowhere");
+            public static IEnumerable<T?> All<T>(ExtraColumns extra) { yield return extra.Get<T>("RowNo"); }
+            public static string? By<T>(ExtraColumns extra) where T : IAsk => T.Ask(extra);
+        }
+        public static class OnceMade { public static readonly Func<ExtraColumns, string?> Ask = extra => extra.Get<string>("Scan"); }
+        public abstract class Base { public string? ToString(ExtraColumns extra) => Ask(extra); protected abstract string? Ask(ExtraColumns extra); }
+        public sealed class Asker<T> : Base { protected override string? Ask(ExtraColumns extra) => $"{extra.Get<T>("PlacedAt")}"; }
+        public interface IAsk { static abstract string? Ask(ExtraColumns extra); }
+        public sealed class AsksWeight : IAsk { public static string? Ask(ExtraColumns extra) => extra.Get<string>("Weight"); }
+        """;
 
     /// <summary>They name a column that the step was not told of, or look for a list of all columns.</summary>
     public static readonly DeriveStep[] Refused = [Text("Unknown", "\"\" +\n  row.OrderNo"), Text("Everything", "rows_.Input.ToString()"), Text("Hidden", "rows_.ExtraColumn(0).ToString()")];
