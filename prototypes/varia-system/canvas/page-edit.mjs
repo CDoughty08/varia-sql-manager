@@ -63,6 +63,10 @@ async function doAll({ by, page, check, command }) {
   const click = (at, ...modifiers) => { pointer('mouseMove', at); pointer('mouseDown', at, ...modifiers); pointer('mouseUp', at, ...modifiers) }
   const drag = async (from, to) => {
     pointer('mouseMove', from); pointer('mouseDown', from)
+    // First away from there, because less than 4 points would count as a click.
+    pointer('mouseMove', { x: from.x + 12, y: from.y + 12 }, 'leftButtonDown')
+    // The browser joins the moves of one frame.
+    await run('await frames(2)')
     for (const part of [0.1, 0.5, 0.9, 1]) pointer('mouseMove', { x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part }, 'leftButtonDown')
     pointer('mouseUp', to)
   }
