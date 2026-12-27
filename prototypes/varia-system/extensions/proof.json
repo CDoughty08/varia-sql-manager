@@ -1,0 +1,12 @@
+{
+  "minutes": 20,
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "extensions", "run": ["dotnet", "run", "--project", "test", "--", "cases"], "writesCases": true },
+        { "name": "time and memory", "run": ["dotnet", "run", "--project", "test", "--", "measure"] }
+      ]
+    }
+  ]
+}

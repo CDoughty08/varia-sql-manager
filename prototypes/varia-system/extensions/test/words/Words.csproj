@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The library that two extensions use in different versions. The test packs it twice. -->
+  <PropertyGroup>
+    <PackageId>Varia.Proof.Words</PackageId>
+    <AssemblyName>Varia.Proof.Words</AssemblyName>
+    <IsPackable>true</IsPackable>
+    <DefineConstants Condition="$(Version.StartsWith('2.'))">$(DefineConstants);SECOND</DefineConstants>
+  </PropertyGroup>
+</Project>

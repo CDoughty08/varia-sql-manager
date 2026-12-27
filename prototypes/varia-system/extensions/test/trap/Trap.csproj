@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A package with a library, a build script, an analyzer and a source generator. The last three write a file when they run. -->
+  <PropertyGroup>
+    <PackageId>Varia.Proof.Trap</PackageId>
+    <AssemblyName>Varia.Proof.Trap</AssemblyName>
+    <Version>1.0.0</Version>
+    <IsPackable>true</IsPackable>
+    <!-- RS1036, RS1038, RS1041 and RS2008 are advice for analyzers that are published. -->
+    <NoWarn>$(NoWarn);RS1036;RS1038;RS1041;RS2008</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="[5.0.0]" PrivateAssets="all" />
+    <None Include="build/Varia.Proof.Trap.targets" Pack="true" PackagePath="build" />
+    <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+</Project>

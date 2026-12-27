@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.Extensions.Test</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <ProjectReference Include="../load/Load.csproj" />
+    <ProjectReference Include="shared/Shared.csproj" />
+    <AssemblyMetadata Include="Folder" Value="$(MSBuildThisFileDirectory)" />
+  </ItemGroup>
+</Project>
