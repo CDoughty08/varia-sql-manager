@@ -35,6 +35,8 @@ async function run() {
       if (message === 'visibility: hidden') covered = setTimeout(() => { console.error(`The window was covered, minimized or on a locked screen for ${coveredFor / 1000} seconds, so it got no frames. Leave it in view and run this again.`); app.exit(1) }, coveredFor)
       if (message === 'visibility: visible') clearTimeout(covered)
     })
+    // A page also says that it is hidden when the next one takes its place.
+    window.webContents.on('did-finish-load', () => clearTimeout(covered))
     window.on('closed', () => clearTimeout(covered))
     window.webContents.on('render-process-gone', (_event, { reason }) => { console.error(`The page ended: ${reason}`); app.exit(1) })
     await load(window, steps)
