@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.ForEach.Test</AssemblyName>
+    <RootNamespace>Varia.Proof.ForEach</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <ProjectReference Include="../core/Core.csproj" />
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+    <AssemblyMetadata Include="Folder" Value="$(MSBuildThisFileDirectory).." />
+  </ItemGroup>
+</Project>
