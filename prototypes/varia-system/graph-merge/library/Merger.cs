@@ -110,7 +110,7 @@ public sealed class Merger
         if (Outer(one).Any(outer => outer.IsTwoThings)) return;
         one.Home = Pick(was?.Parent is { } a ? Part.Of(a.Key) : null, mine?.Parent is { } b ? Part.Of(b.Key) : null, other?.Parent is { } c ? Part.Of(c.Key) : null, one)?.Content;
         if (one.Home == null && (mine ?? other)!.Parent != null) Ask(one, " home", MovedTo(mine!), MovedTo(other!));
-        if (was?.Item == null && mine?.Item == null && other?.Item == null) 
+        if (was?.Item == null && mine?.Item == null && other?.Item == null)
         {
             one.Head = Merged(" value", element => element.Head, "");
             // Another format, and a column in the format of before.
