@@ -167,7 +167,8 @@ try {
   await page.keyboard.press('ControlOrMeta+A')
   const selection = () => page.evaluate(() => getSelection().toString())
   await expect.poll(selection).toContain(installedNotes.changes.at(-1).title)
-  expect(await selection()).not.toContain('Object Explorer')
+  // By place, not by words: the notes may name any part of the window.
+  expect(await notes.evaluate(element => element.contains(getSelection().getRangeAt(0).commonAncestorContainer)), 'Select All stays inside the release notes').toBe(true)
   await page.evaluate(() => { getSelection().removeAllRanges() })
   const history = archive.find(record => record.version !== currentVersion)
   if (history) {

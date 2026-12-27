@@ -1,0 +1,853 @@
+{
+  "schema": 1,
+  "version": "0.13.2",
+  "releasedOn": "2026-12-26",
+  "summary": "Fixes for 495 problems found by going through every screen in Varia, big and small. The worst could overwrite someone else's changes to an SSIS package, send a command to the wrong Agent job, or drop rows in a Data Viewer. Results layout is now kept per query tab, you can resize the messages under results, and F5 runs the query from the results. A few commands moved or have new names, listed under Changes to everyday use.",
+  "changes": [
+    {
+      "category": "added",
+      "title": "Results layout is per query tab",
+      "text": "Each query tab now remembers its own results layout until you close the tab or Varia. That covers Tabs or Stacked, white space, text sorting, Row Size, Column Profile and Cell Preview. You can also limit Column Profile to selected columns, and closing Cell Preview in one tab keeps the values you pinned in others. The defaults are in Options."
+    },
+    {
+      "category": "added",
+      "title": "Resizable messages under results",
+      "text": "Drag the divider above the messages to resize them, or double-click it to go back to automatic. Each query tab keeps its own height."
+    },
+    {
+      "category": "changed",
+      "title": "F5 works from the output",
+      "text": "F5 now runs the query when the results, messages or plan have the focus, as in SSMS. If you assigned F5 to something else there, your shortcut wins. To get the old behavior back, remove the Query Output shortcut in Options."
+    },
+    {
+      "category": "changed",
+      "title": "Select All selects the query",
+      "text": "Ctrl+A (⌘A on macOS) used to select labels across the window if the focus was outside the editor. If the focus is on a tab, a bar around the query or nothing at all, it now selects the active query. In release notes and other read-only text, it selects that text."
+    },
+    {
+      "category": "changed",
+      "title": "Middle-click closes a tab",
+      "text": "You are still asked about unsaved changes. If you close tabs by accident, set a modifier key in the Mouse view of Tools › Options › Environment › Shortcuts."
+    },
+    {
+      "category": "changed",
+      "title": "Close All But This keeps pinned queries",
+      "text": "It used to close them too."
+    },
+    {
+      "category": "changed",
+      "title": "Results commands were renamed and moved",
+      "text": "The toolbar, menus and command palette now use the same names: Cell Preview Panel, Column Profile, Row Size, Pivot Results, Compare Results, Choose Columns and Results as Tabs. In the grid's menu, Copy Raw is under Copy Special, sorting by another column is under Then Sort, the display switches are under View, and the pivot commands are under Pivot."
+    },
+    {
+      "category": "changed",
+      "title": "Shorter column header menu",
+      "text": "Commands for a cell or the whole result, such as Export All Results to Excel, are no longer on the header. Right-click a cell to find them. Most are also in More results tools."
+    },
+    {
+      "category": "changed",
+      "title": "Single and double click in SSIS Studio",
+      "text": "In Solution Explorer, a click selects an item and shows its properties. Double-click or press Enter to open it. In the Data Flow Toolbox, a double-click adds the component."
+    },
+    {
+      "category": "changed",
+      "title": "A few more confirmations",
+      "text": "Varia now asks before you trust an SSIS folder, delete a blueprint, reset a stored sensitive parameter value, or reload an Agent job, alert, operator, proxy or credential with unsaved changes. Double-clicking Clear History no longer skips its question."
+    },
+    {
+      "category": "changed",
+      "title": "Button order",
+      "text": "Cancel is now the last button in every dialog. Several, mostly in SSIS, had it first. If you close an SSIS editor or Options with unsaved changes, Keep Editing has the focus."
+    },
+    {
+      "category": "changed",
+      "title": "Arrow keys in option groups",
+      "text": "Tab now stops once at a group of options, and the arrow keys move within it. If a choice would save files, restart something or query a server, press Enter or Space to pick it."
+    },
+    {
+      "category": "changed",
+      "title": "Other renamed commands",
+      "text": "View and Window both say Save, Load and Reset Window Layout. Reset Engine Settings in SQL Formatting is named for what it does: it leaves your rules alone. The job commands for comparing are now one, Compare Job, and Recycle in the Log File Viewer covers both the Agent and SQL Server logs."
+    },
+    {
+      "category": "changed",
+      "title": "SSIS packages may run differently in the .NET runner",
+      "text": "The runner now follows expressions that set whether a file is overwritten, where a Send Mail message comes from, and which paths are variables. It ignored them before."
+    },
+    {
+      "category": "changed",
+      "title": "SSIS output changed",
+      "text": "varia-ssis-run also prints when each task starts and finishes and the row count for each data flow path. Decimals in a Data Viewer's JSON export are now numbers."
+    },
+    {
+      "category": "fixed",
+      "title": "Saving an SSIS package could overwrite someone else's changes",
+      "text": "If another program had changed the file, Varia replaced it without a word. It now asks whether to overwrite, reload or cancel, and checks open packages when you come back to the window."
+    },
+    {
+      "category": "fixed",
+      "title": "Agent commands could reach the wrong job",
+      "text": "When a filter hid the selected job, or it was deleted on the server, the selection could move to another one. Now the selection is cleared, and stays empty until you pick a job."
+    },
+    {
+      "category": "fixed",
+      "title": "Missing fields in two SSIS dialogs",
+      "text": "The variables in Clone Environment and the property overrides in Execute Package had collapsed and could not be seen. Both are back."
+    },
+    {
+      "category": "fixed",
+      "title": "SSIS Data Viewers dropped rows",
+      "text": "Batches with thousands of narrow rows were lost. They are now shown, and if rows ever can't be, the viewer and its exports say how many are missing."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Typing went to the wrong place",
+      "text": "After New Query, closing a tab with its X, or switching to SSIS Studio, the keyboard could stay on a tab or button. It now goes to the query or tree you would expect."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Query windows looked disabled",
+      "text": "Execute and other buttons in a query's own window were grayed out while the main window showed SSIS Studio."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Wrong server in the status bar",
+      "text": "While you worked on a query in its own window, the main window's status bar showed that query's server. It now shows the server of the query in the main window."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Closing many unsaved queries",
+      "text": "You now get one list and check the queries to save, instead of a question for each. Cancel keeps everything open."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Panel sizes",
+      "text": "Side panels keep their size when you close, reopen or move them, including after a restart."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Too many tabs to fit",
+      "text": "A count at the end of the strip lists the hidden tabs and marks the ones that are running, read-only or unsaved."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Dragging tabs",
+      "text": "You can drop a tab at the end of any strip, and Escape cancels the drag."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Tab names",
+      "text": "Names no longer jump on the first run. Disconnected tabs keep their environment and connection name."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Tab style",
+      "text": "Inactive tabs are less faded: the default for Inactive tab opacity is now 90% instead of 74%. SSIS Studio now uses the tab style you chose in Options."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Title and status bars",
+      "text": "Items no longer slide around when you switch workspaces, run a query or get a notification. At high zoom, the less important ones are hidden instead of making the page scroll."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Notifications",
+      "text": "The bell is always there, and has a badge while notifications are hidden. Notifications no longer cover the memory and IntelliSense popups."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Running queries behind SSIS Studio",
+      "text": "The SQL Workbench tab shows when a query is running, and a dot once it finishes."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Window layouts",
+      "text": "Load Window Layout opens on your saved layouts, and Save opens on the name."
+    },
+    {
+      "category": "fixed",
+      "area": "Connections",
+      "title": "Connect cleared a saved connection's labels",
+      "text": "Typing the server and sign-in of a saved connection now fills in its name, color, environment and read-only setting. A saved BigQuery project also brings its location and byte limit."
+    },
+    {
+      "category": "fixed",
+      "area": "Connections",
+      "title": "Reconnect All left pages dead",
+      "text": "Activity Monitor, Query Store, Properties, Recent Deadlocks and others now work again after reconnecting. Comparisons of two objects or two jobs, and the SSIS tabs you opened from a job step, still have to be reopened."
+    },
+    {
+      "category": "fixed",
+      "area": "Connections",
+      "title": "A green dot while still connecting",
+      "text": "Servers show a gray ring until they are connected."
+    },
+    {
+      "category": "fixed",
+      "area": "Connections",
+      "title": "Disconnecting looked like a crash",
+      "text": "After an ordinary disconnect, the next run said the backend had restarted."
+    },
+    {
+      "category": "fixed",
+      "area": "Connections",
+      "title": "Disconnecting a folder",
+      "text": "You get one question listing every server and its query tabs. Disconnect and Close Query Tabs now also closes tabs whose query it had to cancel."
+    },
+    {
+      "category": "fixed",
+      "area": "Connections",
+      "title": "Connect window",
+      "text": "The fields no longer move as you type or as lists load. Old errors go away, and an invalid Advanced value is explained whichever tab you are on."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Clicks that did nothing",
+      "text": "A click in the editor just after pasting, or while hints were updating, could leave the cursor where it was. It now moves to where you clicked."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Losing the cursor",
+      "text": "Dragging a divider, using the Plan menu, unlocking a tab and committing or rolling back all took the keyboard away from the query. They no longer do."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Knowing what Execute will run",
+      "text": "The query bar has a filled label when only part of the query will run. If there is no room for it, Execute gets an amber ring. With queries side by side, each one shows its own selection."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Run time included the wait for your answer",
+      "text": "The clock now starts when the query is sent, not while a safety or cost question is open."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Query bar buttons moved",
+      "text": "Selecting text, running, turning on a plan and opening a transaction no longer push them sideways. In narrow windows, server and database names are the last to be shortened."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Read-only tabs",
+      "text": "Next blocked statement now says which statement you are on and how many there are."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Status bar colors",
+      "text": "An error in your SQL no longer turns the IntelliSense status red, and a query without a connection no longer shows a green dot."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Hovers and function help",
+      "text": "Function help near the top of the editor covered Execute, so it now opens below the line. Ctrl-hover (⌘ on macOS) showed two cards and now shows one."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Cut-off numbers looked like smaller ones",
+      "text": "A number too wide for its column now ends in an ellipsis."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Errors hidden below other messages",
+      "text": "When a query fails, the messages open at the first error."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Wrong size for binary values",
+      "text": "Cell Preview counted the hex text. It now shows the stored bytes."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Slow Cell Preview",
+      "text": "Very long values now open without a pause."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Switching to a tab with results",
+      "text": "You can type in the query sooner."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Column headers jumped on every rerun",
+      "text": "They now start at the last run's widths if the columns are the same. Widths you set yourself still reset."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Results toolbar",
+      "text": "It stays put during a rerun and while you search, and a narrow pane still shows how the run ended."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Side panels",
+      "text": "One click opens or closes them, even in a narrow pane, and closing one puts you back in the grid. Column Profile opens on the column you were in."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "White space and Sort text by menus",
+      "text": "They can be used from the keyboard."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Cell Preview",
+      "text": "Find no longer covers its own matches, and when Pretty is unavailable, its tooltip says why."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Multi-server queries",
+      "text": "Row totals now agree everywhere, and the status bar no longer says Ready during a run. The query's tab has a small square for each of the first four servers, gray if the server has no color."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Query History filters",
+      "text": "They fit beside Object Explorer. The engine filter is now a list."
+    },
+    {
+      "category": "fixed",
+      "area": "Results and output",
+      "title": "Message colors",
+      "text": "Red is for errors and amber for warnings, nothing else."
+    },
+    {
+      "category": "fixed",
+      "area": "Execution plans",
+      "title": "Go to XML stopped at the line",
+      "text": "It now goes to the operator, even when the whole plan is one line."
+    },
+    {
+      "category": "fixed",
+      "area": "Execution plans",
+      "title": "More room for the plan",
+      "text": "The toolbar is one row, and notices no longer push the graph down. The plan fits its pane until you pan or zoom."
+    },
+    {
+      "category": "fixed",
+      "area": "Execution plans",
+      "title": "Operator properties",
+      "text": "Properties starts with the operator you selected instead of the statement."
+    },
+    {
+      "category": "fixed",
+      "area": "Execution plans",
+      "title": "Deadlock colors",
+      "text": "Only the victim is red. Waiting locks are amber."
+    },
+    {
+      "category": "fixed",
+      "area": "Object Explorer",
+      "title": "Telling servers apart",
+      "text": "Long names are shortened in the middle, so you can still see which cluster node you are on."
+    },
+    {
+      "category": "fixed",
+      "area": "Object Explorer",
+      "title": "Group by Schema",
+      "text": "Turning it on or off keeps your open folders and your selection."
+    },
+    {
+      "category": "fixed",
+      "area": "Object Explorer",
+      "title": "Script warnings disappeared too soon",
+      "text": "If a script may be missing something, the warning stays until you dismiss it."
+    },
+    {
+      "category": "fixed",
+      "area": "Object Explorer",
+      "title": "Search Objects",
+      "text": "Results say which server they came from, and a column shows its table. An invalid regular expression is reported once instead of several times."
+    },
+    {
+      "category": "fixed",
+      "area": "Object Explorer",
+      "title": "Clicks on the arrow or indent",
+      "text": "Right-clicking a row's arrow opens the menu for that row, and clicking its indent selects it."
+    },
+    {
+      "category": "fixed",
+      "area": "Object Explorer",
+      "title": "Rename box",
+      "text": "Renaming a table hid its schema and moved the name. The schema now stays in front of the box."
+    },
+    {
+      "category": "fixed",
+      "area": "Object Explorer",
+      "title": "The tree moved under the pointer",
+      "text": "This happened when you searched, lost a connection or picked servers for a multi-server query."
+    },
+    {
+      "category": "fixed",
+      "area": "Object Explorer",
+      "title": "Filter Settings",
+      "text": "It says which date is missing and marks the field."
+    },
+    {
+      "category": "fixed",
+      "area": "Object dialogs and designers",
+      "title": "Losing a form when the connection dropped",
+      "text": "New Login and Attach Databases now offer Reconnect and keep what you entered, except passwords. If the connection dropped while OK was running, the dialog tells you it can't know whether the change went through."
+    },
+    {
+      "category": "fixed",
+      "area": "Object dialogs and designers",
+      "title": "Finding the bad field",
+      "text": "In New Login and Login Properties, OK now takes you to the page and field that needs correcting."
+    },
+    {
+      "category": "fixed",
+      "area": "Object dialogs and designers",
+      "title": "Attach Databases",
+      "text": "You can see each file's current path. The server file picker no longer looks empty because its filter hid every file."
+    },
+    {
+      "category": "fixed",
+      "area": "Object dialogs and designers",
+      "title": "Progress",
+      "text": "All steps are listed from the start, and long errors have room to be read."
+    },
+    {
+      "category": "fixed",
+      "area": "Object dialogs and designers",
+      "title": "Restore Files and Filegroups",
+      "text": "It no longer opens with an error."
+    },
+    {
+      "category": "fixed",
+      "area": "Object dialogs and designers",
+      "title": "Take Offline",
+      "text": "It no longer lists sessions that have already ended."
+    },
+    {
+      "category": "fixed",
+      "area": "Object dialogs and designers",
+      "title": "Side by side comparisons",
+      "text": "If you choose Side by side, you get two columns at any width. The end of a long script can be reached again."
+    },
+    {
+      "category": "fixed",
+      "area": "Object dialogs and designers",
+      "title": "Table Designer",
+      "text": "Saving no longer pushes the columns down, and a notification tells you how it went."
+    },
+    {
+      "category": "fixed",
+      "area": "Monitoring",
+      "title": "Query Store missed recent queries",
+      "text": "This happened when your computer's clock differed from the server's. Time windows now use the server's clock."
+    },
+    {
+      "category": "fixed",
+      "area": "Monitoring",
+      "title": "\"Select a session first\" with a session selected",
+      "text": "Details, Kill Process and the plan commands sometimes answered this in Activity Monitor when a new sample arrived."
+    },
+    {
+      "category": "fixed",
+      "area": "Monitoring",
+      "title": "Stopped monitors looked alive",
+      "text": "They now show when they were last updated, and commands that can't work are turned off with a reason."
+    },
+    {
+      "category": "fixed",
+      "area": "Monitoring",
+      "title": "Charts",
+      "text": "Axes use exact values in a single unit, and tooltips no longer cover the line."
+    },
+    {
+      "category": "fixed",
+      "area": "Monitoring",
+      "title": "Query Store layout",
+      "text": "You can drag the dividers, and the tab names its server and database."
+    },
+    {
+      "category": "fixed",
+      "area": "Monitoring",
+      "title": "Query Store plan changes",
+      "text": "The question before Remove Plan, or before any plan change in Production, now opens at the button with Cancel focused."
+    },
+    {
+      "category": "fixed",
+      "area": "Monitoring",
+      "title": "Capture Buffer Pool Snapshot",
+      "text": "It asks in a dialog, because its buttons could end up out of view."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "History blamed the wrong step",
+      "text": "If an earlier step failed, the last one was shown as the failure."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Stale last run",
+      "text": "A job's header updates when the run ends, without a reload. The outcome and duration are always from the same run."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Missing SQL Server Agent menu items",
+      "text": "New › Alert and New › Operator on the SQL Server Agent node never appeared, and neither did Add Recommended Alerts on the Alerts folder. They do now. New › Alert needs SQL Server on Windows."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Fleet Job Activity Monitor",
+      "text": "It has the same toolbar, menu and names as Job Activity Monitor. Change Owner, Attach Schedule and Change Category open Job Activity Monitor for that server. In Options, Max active servers is now Servers read at once, and Poll interval is Refresh every."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Schedules tabs looked the same",
+      "text": "With two servers open, both tabs just said Schedules. The tab now names its server, and so does Operators and Notifications."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Grayed-out job menu",
+      "text": "Right-clicking a job sometimes opened a menu with almost every action disabled. This also happened in BigQuery Job History."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Selecting every job by accident",
+      "text": "Right-clicking a column header or pressing Ctrl+Space no longer does this in the job monitors."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Deleting a step",
+      "text": "Pressing Enter again no longer deletes the next one, and the list stays where it is. Undo is now in a notification."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Focus after saving",
+      "text": "You stay where you were in the job."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Long errors when saving",
+      "text": "They used to push the page down. They are now shown in a notification, and Copy details gives you the full text."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Flow view",
+      "text": "The step editor opens where you can see it, and the mouse wheel scrolls the page."
+    },
+    {
+      "category": "fixed",
+      "area": "SQL Server Agent",
+      "title": "Required fields",
+      "text": "New jobs, alerts and operators no longer open with errors for fields you haven't reached."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Catalog",
+      "title": "Failed runs counted as faster",
+      "text": "Comparing two executions now calls a duration faster or slower only if both runs finished that work."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Catalog",
+      "title": "Double-click in All Executions",
+      "text": "The first click moved the list, so the second one missed the run. It now opens the run you clicked."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Catalog",
+      "title": "Older run and Newer run",
+      "text": "The current run stays on the page, dimmed, until the next one loads."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Catalog",
+      "title": "Old counts labeled Now",
+      "text": "After a disconnect, counts are dimmed and show their time."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Catalog",
+      "title": "Execute Package",
+      "text": "The header says how many values are missing and takes you to them."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Catalog",
+      "title": "Run history chart",
+      "text": "Short failed runs are now visible, and you can click anywhere in a column to open its run."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Catalog",
+      "title": "Forms",
+      "text": "They open in the first field. Enter submits and Escape closes."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Stopped runs lost their numbers",
+      "text": "They keep their real row counts and times, and say so when totals are partial."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Critical path",
+      "text": "On very long runs it covered only the first tasks. It now covers the whole run."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Wrong types in Data Viewers",
+      "text": "Column headers showed the wrong data types. They now show the types the package uses."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Portability warnings for the wrong target",
+      "text": "The badge, rating and list all use the execution target you picked, so a package that is ready no longer shows blockers."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Missing task and component settings",
+      "text": "The property grid now lists the settings of Expression, File System, Send Mail and Execute Package tasks, and of components such as Sort and Merge Join. If some settings can't be changed in Varia, the editor says so."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "First character lost",
+      "text": "Typing right after an editor window opened dropped the first letter."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Send Mail and File System in the .NET runner",
+      "text": "Send Mail left out attachments and priority, and a File System task that sets file attributes failed. All three now work."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Testing connections",
+      "text": "After you trusted a folder, its connections still said testing was blocked. You can now test them right away."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Wrong project password",
+      "text": "The Unlock dialog stopped taking keys after a wrong password. You can now type the right one straight away."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Panels showing another package",
+      "text": "Variables follows the active tab unless it has unsaved edits. Properties and Column Lineage name their package if it isn't the one in front."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Blank Semantic Diff",
+      "text": "It no longer goes blank when you switch tabs."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Watching a run",
+      "text": "Package tabs show a spinner, and the output is grouped by task. The output pane no longer covers the running task when it opens."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Run bar",
+      "text": "Its buttons no longer move or disappear when a run starts or pauses."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Things moving on the diagram",
+      "text": "Dropping an item on another one pushed the old one away, and collapsing a container moved its arrow out from under the pointer. The arrow and the item underneath now stay where they are."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Connection names",
+      "text": "Properties shows the connection's name instead of its ID."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Expression Editor",
+      "text": "It lists your variables wherever you open it from, and accepts assignments."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Small windows",
+      "text": "Save, Toolbox, Add Variable and More actions stay on screen."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Start page",
+      "text": "It said the .NET SDK and SSIS runtime were ready without checking. It now says they weren't checked."
+    },
+    {
+      "category": "fixed",
+      "area": "Google BigQuery",
+      "title": "Stopping Load into Memory looked like an error",
+      "text": "Messages opened over your results with a red error. The results now stay in front, with a note in Messages."
+    },
+    {
+      "category": "fixed",
+      "area": "Google BigQuery",
+      "title": "Cross-Engine cost prompt",
+      "text": "The total includes every project in the run."
+    },
+    {
+      "category": "fixed",
+      "area": "Google BigQuery",
+      "title": "Empty Job History",
+      "text": "It said there were no jobs before it had finished looking."
+    },
+    {
+      "category": "fixed",
+      "area": "Google BigQuery",
+      "title": "Rows still loading looked empty",
+      "text": "They now show placeholders."
+    },
+    {
+      "category": "fixed",
+      "area": "Google BigQuery",
+      "title": "Unset parameters",
+      "text": "They are marked Unset, and only the one that stops the run is red."
+    },
+    {
+      "category": "fixed",
+      "area": "Google BigQuery",
+      "title": "Unneeded warnings",
+      "text": "Preview Rows no longer warns about a query option, and cost hints are amber only if a partition filter is missing."
+    },
+    {
+      "category": "fixed",
+      "area": "Google BigQuery",
+      "title": "Queries on several projects",
+      "text": "The run dialog keeps its buttons and total cost on screen in a small window."
+    },
+    {
+      "category": "fixed",
+      "area": "Google BigQuery",
+      "title": "Plans and job details",
+      "text": "A plan from Job History fills its tab, and the Slot Timeline has a legend."
+    },
+    {
+      "category": "fixed",
+      "area": "Options, palette and help",
+      "title": "Command palette ran the wrong command",
+      "text": "Clicking an unavailable command moved the list, so a second click could hit another one. It now stays put and says why the command is unavailable. Commands you can run are listed before the ones you can't."
+    },
+    {
+      "category": "fixed",
+      "area": "Options, palette and help",
+      "title": "Arrow keys in lists",
+      "text": "They work as soon as you open a job monitor, Query Store or a similar page. You used to have to click first."
+    },
+    {
+      "category": "fixed",
+      "area": "Options, palette and help",
+      "title": "Invalid settings",
+      "text": "Options tells you what is allowed when you leave the field."
+    },
+    {
+      "category": "fixed",
+      "area": "Options, palette and help",
+      "title": "SQL Formatting profiles",
+      "text": "Editing a built-in profile twice no longer leaves two with the same name."
+    },
+    {
+      "category": "fixed",
+      "area": "Options, palette and help",
+      "title": "Options pages",
+      "text": "They open at the top, and the controls line up from page to page. Enter in a text box now saves and closes on the Object Explorer and Editor Tab pages too."
+    },
+    {
+      "category": "fixed",
+      "area": "Options, palette and help",
+      "title": "Getting Started",
+      "text": "Text sizes are more sensible, and settings mentioned in the text are links."
+    },
+    {
+      "category": "fixed",
+      "area": "Options, palette and help",
+      "title": "Menu check marks",
+      "text": "A check mark now always means something is on. Parse had one and now has its own icon."
+    },
+    {
+      "category": "fixed",
+      "area": "Across Varia",
+      "title": "No icons after a restart",
+      "text": "This happened when Varia reopened straight into a job or another tab without an editor."
+    },
+    {
+      "category": "fixed",
+      "area": "Across Varia",
+      "title": "Focus and high contrast",
+      "text": "The focus ring looks the same everywhere. With a Windows contrast theme, you can now see which tabs, buttons and rows are selected."
+    },
+    {
+      "category": "fixed",
+      "area": "Across Varia",
+      "title": "Comparison colors",
+      "text": "Added and removed lines use the same green and red in text and result comparisons, and themes can change them."
+    },
+    {
+      "category": "fixed",
+      "area": "Across Varia",
+      "title": "Search boxes",
+      "text": "They all look alike and have a clear button. Escape clears the text, and a second Escape closes the dialog or menu."
+    },
+    {
+      "category": "fixed",
+      "area": "Across Varia",
+      "title": "Things moving on their own",
+      "text": "In many places, buttons and rows shifted when a message appeared or a list finished loading. We fixed the ones we found."
+    },
+    {
+      "category": "fixed",
+      "area": "Across Varia",
+      "title": "Smaller visual fixes",
+      "text": "Cut-off text, uneven spacing, mismatched icons and colors, inconsistent date formats and missing borders have been cleaned up throughout. Labels now use US spelling, such as Canceled and color."
+    }
+  ]
+}
