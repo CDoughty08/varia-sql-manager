@@ -882,15 +882,17 @@ try {
   // 8. Returning from an OS query window to Object Explorer in the main window makes the main window's shown query
   // active: Query > Execute, Standard toolbar Save, Ctrl+S and the Save button's unsaved dot all act on main's query.
   const popSql = await newSqlQuery('SELECT 1 AS popout_query_ui001')
+  const ui001Pop = await moveQueryToWindow(application, documentTab(page, popSql.name))
+  ui001Pop.on('pageerror', error => failures.push(error.message))
+  const popSqlGroup = editorGroupForDocument(ui001Pop, { id: popSql.id })
+  await focusQueryWindow(application, page)
   await toolbarButton(page, 'New query').click()
   const mainSqlId = await documentTabId(activeDocument(page))
   const mainSqlName = await activeDocumentName(page)
   const mainSqlGroup = editorGroupForDocument(page, { id: mainSqlId })
   await queryServer(mainSqlGroup).selectOption({ label: 'prod-sql-02' })
   // Clean main query while popped-out query is dirty and active: main's Save dot follows main's shown query (no dot).
-  const ui001Pop = await moveQueryToWindow(application, documentTab(page, popSql.name))
-  ui001Pop.on('pageerror', error => failures.push(error.message))
-  const popSqlGroup = editorGroupForDocument(ui001Pop, { id: popSql.id })
+  await focusQueryWindow(application, ui001Pop)
   await editorViewLines(popSqlGroup).first().click()
   await editorTextbox(popSqlGroup).focus()
   await expect(saveToolbarDot(page)).toHaveCount(0)
