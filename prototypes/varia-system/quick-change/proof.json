@@ -1,0 +1,20 @@
+{
+  "uses": ["extensions", "for-each", "rows"],
+  "minutes": 20,
+  "phases": [
+    {
+      "systems": ["windows", "linux"],
+      "commands": [
+        { "name": "build", "run": ["node", "start.mjs", "build"] },
+        { "name": "changes", "run": ["node", "start.mjs", "cases"], "writesCases": true },
+        { "name": "times", "run": ["node", "start.mjs", "series"], "writesCases": true },
+        { "name": "after a pause", "run": ["node", "start.mjs", "pause"] }
+      ]
+    }
+  ],
+  "byHand": [
+    { "command": "times", "case": "all 20 changes in a row take less than 2 seconds", "needs": "a quiet PC", "heading": "By hand: 20 changes in a row" },
+    { "command": "after a pause", "needs": "a quiet PC", "heading": "By hand: after a pause" },
+    { "case": "the first run after a restart of the PC", "needs": "a restart", "heading": "By hand: after a restart (not done)" }
+  ]
+}

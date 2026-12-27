@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.QuickTest</AssemblyName>
+    <RootNamespace>Varia.Proof.QuickChange</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../graph/Graph.csproj" />
+    <!-- Where the two programs that it starts are published to. -->
+    <AssemblyMetadata Include="Programs" Value="$(MSBuildThisFileDirectory)../{0}/bin/$(Configuration)/$(TargetFramework)/$(NETCoreSdkPortableRuntimeIdentifier)/publish/{1}.dll" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.QuickRun</AssemblyName>
+    <RootNamespace>Varia.Proof.QuickChange</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../graph/Graph.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,15 @@
+<Solution>
+  <!-- The projects of other proofs are named too: without that, a solution builds what it does not name as Debug. -->
+  <Folder Name="/used/">
+    <Project Path="../extensions/compile/Compile.csproj" />
+    <Project Path="../extensions/load/Load.csproj" />
+    <Project Path="../for-each/contract/Contract.csproj" />
+    <Project Path="../for-each/core/Core.csproj" />
+    <Project Path="../rows/batch/Batch.csproj" />
+    <Project Path="../rows/derive/Derive.csproj" />
+  </Folder>
+  <Project Path="compile/Compile.csproj" />
+  <Project Path="graph/Graph.csproj" />
+  <Project Path="run/Run.csproj" />
+  <Project Path="test/Test.csproj" />
+</Solution>

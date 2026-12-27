@@ -1,0 +1,13 @@
+<Project>
+  <Import Project="../Directory.Build.props" />
+  <!-- A program that a person waits for is shipped as machine code (ReadyToRun), so .NET need not compile it at each start.
+       The tool for that comes with the .NET SDK, which fetches it for the system it runs on. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' != 'Graph'">
+    <OutputType>Exe</OutputType>
+    <RuntimeIdentifier>$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+</Project>
