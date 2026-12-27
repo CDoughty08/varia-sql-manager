@@ -19,7 +19,21 @@ if (args[0] == "child") return await ChildAsync(args[1], int.Parse(args[2]), arg
 
 // Stands for a process that hangs so badly that it cannot say anything any more.
 if (args[0] == "stuck") Thread.Sleep(Timeout.Infinite);
-if (args[0] == "nothing left") return 0;
+// These stand for others that do not say why they end: <what> <folder>
+if (args[0] == "says nothing") return 0;
+if (args[0] == "dies") return 1;
+if (args[0] is "all done" or "all done, but it fails at its end")
+{
+    using var last = new StopRun(args[1], TimeSpan.FromSeconds(1));
+    last.Finish();
+    return args[0] == "all done" ? 0 : 1;
+}
+if (args[0] == "stuck in a cleanup")
+{
+    using var hangs = new StopRun(args[1], TimeSpan.FromSeconds(0.5));
+    hangs.BeginCleanup(hangs.Work);
+    Thread.Sleep(Timeout.Infinite);
+}
 
 string work = Directory.CreateTempSubdirectory("varia-stop-").FullName, compiled = Path.Combine(work, "extensions");
 int folders = 0;
@@ -456,14 +470,31 @@ void AddCases(Tools tools)
             run.Stop(Stopped);
             cleanup = run.BeginCleanup(run.Work).Id;
         }
-        string[] parts = ["stuck", "nothing left"];
-        int started = 0;
-        using var giveUp = new CancellationTokenSource(late);
-        WatchReport watched = await Watch.RunAsync(folder, () => Process.Start(new ProcessStartInfo(Compiler.DotNet, [typeof(Graphs).Assembly.Location, parts[started++]]) { CreateNoWindow = true })!, TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(0.5), giveUp.Token);
-        Same("2 1", $"{watched.Processes} {watched.Ended}");
+        Same("2 1", await WatchAsync(folder, "stuck", "all done"));
         using var next = new StopRun(folder, enough);
         Expect(next.Scope(cleanup).Why is not null, "the next process would begin it again");
         return "the next process does not begin it again";
+    });
+    Case("the watching process believes what was saved, and not the exit code", async () =>
+    {
+        Same("1 0", await WatchAsync(NewFolder(), "all done, but it fails at its end"));
+        return Same("3 0", await WatchAsync(NewFolder(), "says nothing", "dies", "all done"));
+    });
+    Case("the watching process does not give up while each process brings a cleanup to its end or its limit", async () =>
+    {
+        string folder = NewFolder();
+        StopRun.SaveStop(folder, Stopped);
+        string[] stuck = [.. Enumerable.Repeat("stuck in a cleanup", ProcessCase.Most + 2)];
+        return Same($"{stuck.Length + 1} {stuck.Length}", await WatchAsync(folder, [.. stuck, "all done"]));
+    });
+    Case("processes that end before a Stop do not count after it, and without any progress the watching process gives up", async () =>
+    {
+        string[] few = [.. Enumerable.Repeat("dies", ProcessCase.Most - 1)], many = [.. few, "dies"];
+        Same($"{few.Length + 3} 0", await WatchAsync(NewFolder(), [.. few, "Stop, then it dies", "says nothing", "all done"]));
+        string folder = NewFolder(), error = "";
+        try { await WatchAsync(folder, [.. many, .. many, "all done"]); } catch (InvalidOperationException gaveUp) { error = gaveUp.Message; }
+        Same("The process ended 3 times before the execution was over. It was stopped already, and no cleanup was running.", error);
+        return Same("The process ended 3 times before the execution was over.", StopRun.SavedStop(folder));
     });
     foreach ((ProcessCase one, int number) in ProcessCase.All().Select((one, number) => (one, number))) Case(one.Name, () => ProcessAsync(one, number));
 }
@@ -711,6 +742,8 @@ async Task<int> ChildAsync(string extensions, int number, string folder)
     if (one.Limit > 0) execution.Run.Limit(TimeSpan.FromSeconds(one.Limit));
     StopReport report = await execution.RunAsync();
     File.WriteAllText(Path.Combine(folder, "report.json"), JsonSerializer.Serialize(report));
+    // Last, so that a process that ends before this is followed by another one, which gives the report again.
+    execution.Run.Finish();
     // A library may still hold a thread that would keep the process.
     Environment.Exit(0);
     return 0;
@@ -741,10 +774,10 @@ async Task<string> ProcessAsync(ProcessCase one, int number)
         current.ErrorDataReceived += (_, line) => { if (line.Data is not null) Console.WriteLine($"{one.Name}: {line.Data}"); };
         current.BeginErrorReadLine();
         return current;
-    }, ProcessCase.Wait, ProcessCase.Allowance, giveUp.Token);
+    }, ProcessCase.Wait, ProcessCase.Allowance, giveUp.Token, ProcessCase.Most);
     done.Cancel();
     await acts;
-    string[] lines = ReadLog(log);
+    string[] lines = one.Again ? [.. ReadLog(log).Distinct()] : ReadLog(log);
     StopReport report = JsonSerializer.Deserialize<StopReport>(File.ReadAllText(Path.Combine(folder, "report.json")))!;
     Same(Joined(one.Expected), Joined(lines));
     // Each cleanup began after its work, also where the lanes are beside each other.
@@ -752,8 +785,11 @@ async Task<string> ProcessAsync(ProcessCase one, int number)
     Same(string.Join(", ", one.NotCleanedUp), string.Join(", ", report.NotCleanedUp));
     Same(string.Join(", ", one.Unknown), string.Join(", ", report.Unknown));
     Same($"{one.Processes}", $"{watched.Processes}");
-    Same($"{(one.KillAt == "" ? one.Processes - 1 : 0)}", $"{watched.Ended}");
-    Same(one.StopAt != "" ? one.Why : one.Limit > 0 ? LimitReached : null, report.Stopped);
+    Same($"{(one.KillAt == "" && !one.Itself ? one.Processes - 1 : 0)}", $"{watched.Ended}");
+    string tooOften = $"The process ended {ProcessCase.Most} times before the execution was over.";
+    // The step says why it was given up, and not that it took too long.
+    if (one.TooOften) foreach (string step in one.Unknown) Same(tooOften, report.Report.Work.Single(line => line.Path == step).Error);
+    Same(one.TooOften ? tooOften : one.StopAt != "" ? one.Why : one.Limit > 0 ? LimitReached : null, report.Stopped);
     return $"{watched.Processes} processes, {watched.Ended} ended by force, exit codes {string.Join(", ", watched.ExitCodes)}";
 
     string Joined(string[] all) => string.Join(", ", one.AnyOrder ? all.Order(StringComparer.Ordinal) : all);
@@ -762,6 +798,20 @@ async Task<string> ProcessAsync(ProcessCase one, int number)
     {
         while (wanted.Except(ReadLog(log)).Any()) await Task.Delay(20, done.Token);
     }
+}
+
+/// <summary>Watches over processes that only play a part, one after the other. Gives how many there were, and how many had to be ended.</summary>
+async Task<string> WatchAsync(string folder, params string[] parts)
+{
+    int started = 0;
+    using var giveUp = new CancellationTokenSource(late);
+    WatchReport watched = await Watch.RunAsync(folder, () =>
+    {
+        string part = parts[started++];
+        if (part == "Stop, then it dies") StopRun.SaveStop(folder, Stopped);
+        return Process.Start(new ProcessStartInfo(Compiler.DotNet, [typeof(Graphs).Assembly.Location, part == "Stop, then it dies" ? "dies" : part, folder]) { CreateNoWindow = true })!;
+    }, ProcessCase.Wait, TimeSpan.FromSeconds(0.5), giveUp.Token, ProcessCase.Most);
+    return $"{watched.Processes} {watched.Ended}";
 }
 
 // ---- Compiling and loading ----

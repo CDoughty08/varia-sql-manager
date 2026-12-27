@@ -94,7 +94,7 @@ public sealed class StopRun : IDisposable
         {
             if (cleanups.TryGetValue(id, out StopScope? scope)) return scope;
             cleanups.Add(id, scope = new(this, id, from));
-            if (before.RanOut.Contains(id)) scope.Trip(TookLonger);
+            if (before.RanOut.TryGetValue(id, out string? why)) scope.Trip(why ?? TookLonger);
             else if (Work.Why is not null) StartClock(scope);
             return scope;
         }
@@ -161,6 +161,12 @@ public sealed class StopRun : IDisposable
         holder is null || cleanup.Since == 0 || holder.StartsWith(cleanup.Id, StringComparison.Ordinal) ? cleanup.Held : cleanup.Held + Stopwatch.GetElapsedTime(Math.Max(holding, cleanup.Since));
 
     private string TookLonger => $"The cleanup took longer than {allowance.TotalSeconds:0.#} seconds.";
+
+    /// <summary>
+    /// The execution is over and its report is saved. The process that watches believes only this: a library can also end the
+    /// process, and with the same exit code as a good end.
+    /// </summary>
+    public void Finish() { lock (key) Write("finished"); }
 
     // ---- What is owed or unknown ----
 
@@ -273,7 +279,11 @@ public sealed class StopJournal
     public HashSet<string> Unknown { get; } = [];
     /// <summary>Cleanups that run after a Stop and are within their time.</summary>
     public HashSet<string> Running { get; } = [];
-    public HashSet<string> RanOut { get; } = [];
+    /// <summary>And why, if it was not its time.</summary>
+    public Dictionary<string, string?> RanOut { get; } = [];
+    public bool Finished { get; private set; }
+    /// <summary>The cleanup lanes of the graph that run and have no other running one inside them.</summary>
+    public IReadOnlyList<string> InnerLanes => [.. Running.Where(id => id.StartsWith('/') && !Running.Any(other => other.StartsWith($"{id}/", StringComparison.Ordinal)))];
     /// <summary>How much longer than the usual time a cleanup has.</summary>
     public Dictionary<string, TimeSpan> Longer { get; } = [];
 
@@ -325,15 +335,17 @@ public sealed class StopJournal
                 case "cleanup began": journal.Begin(line[1], line.ElementAtOrDefault(2), line.ElementAtOrDefault(3)); break;
                 case "cleanup has longer": journal.Longer[line[1]] = TimeSpan.FromMilliseconds(long.Parse(line[2])); break;
                 case "cleanup ended": journal.End(line[1]); break;
-                case "cleanup ran out": journal.End(line[1]); journal.RanOut.Add(line[1]); break;
+                case "cleanup ran out": journal.End(line[1]); journal.RanOut[line[1]] = line.ElementAtOrDefault(2); break;
+                case "finished": journal.Finished = true; break;
             }
         }
         return journal;
     }
 
     /// <summary>For the process that watches: the one that ran the cleanup is gone and could not say so itself.</summary>
-    public static void RunOut(string folder, IEnumerable<string> cleanups) =>
-        File.AppendAllText(Path.Combine(folder, "journal"), "\n" + string.Concat(cleanups.Select(id => JsonSerializer.Serialize(new[] { "cleanup ran out", id }) + "\n")));
+    /// <param name="why">If it was not the time.</param>
+    public static void RunOut(string folder, IEnumerable<string> cleanups, string? why = null) =>
+        File.AppendAllText(Path.Combine(folder, "journal"), "\n" + string.Concat(cleanups.Select(id => JsonSerializer.Serialize(why is null ? new[] { "cleanup ran out", id } : ["cleanup ran out", id, why]) + "\n")));
 }
 
 /// <summary>Calls back after a time, on a thread of its own. The timers of .NET wait for the threads that an endless loop may hold.</summary>

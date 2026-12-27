@@ -8,9 +8,15 @@ namespace Varia.Proof.Stop;
 /// <param name="Expected">The lines of the log. Those of lanes beside each other are compared in any order.</param>
 /// <param name="Limit">The time limit in seconds, for a run that is not stopped from outside.</param>
 /// <param name="KillAt">The line of the log after which the process is killed as if it had crashed.</param>
-internal sealed record ProcessCase(string Name, string StopAt, string[] Expected, int Processes, string[] NotCleanedUp, string[] Unknown, Func<string, Graph> Graph, double Limit = 0, string KillAt = "", bool AnyOrder = false, string Why = "The execution was stopped.")
+/// <param name="Itself">The processes end by themselves too early, and none is ended because it ignored a Stop.</param>
+/// <param name="TooOften">They do it so often that the work is stopped.</param>
+/// <param name="Again">Lines that come more than once are compared as one, because the process may end before or after them.</param>
+internal sealed record ProcessCase(string Name, string StopAt, string[] Expected, int Processes, string[] NotCleanedUp, string[] Unknown, Func<string, Graph> Graph, double Limit = 0, string KillAt = "", bool AnyOrder = false, string Why = "The execution was stopped.", bool Itself = false, bool TooOften = false, bool Again = false)
 {
     private const int Pieces = 400;
+
+    /// <summary>So many processes may end too early.</summary>
+    public const int Most = 3;
 
     public static readonly TimeSpan Wait = TimeSpan.FromSeconds(1.5), Allowance = TimeSpan.FromSeconds(5);
 
@@ -80,6 +86,27 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
             log => Nested(log, Graphs.Work(log, "work", File.Exists(log) ? "ends" : "library sleeps", again: true)), KillAt: "work began");
         yield return new("the process dies in a step that is set to Run it again, after a Stop: it is not repeated", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
             log => Nested(log, Graphs.Work(log, "work", File.Exists(log) ? "ends" : "library sleeps", again: true)), KillAt: "work began");
+        // Each of these ends its process with the exit code of a good end.
+        const string Ends = "library ends the process";
+        string[] whole = ["work began", "work ended", .. Cleanups];
+        yield return new("a library that ends the process, in the work of a graph", "", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
+            log => Nested(log, Graphs.Work(log, "work", Ends)), Itself: true);
+        yield return new("a library that ends the process after a Stop, in the work of a graph", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
+            log => Nested(log, Graphs.Work(log, "work", $"{Ends} after a Stop")), Itself: true);
+        yield return new("a library that ends the process in a Function: its cleanup is owed, and that of the graph runs", "", ["work began", .. Cleanups], 2,
+            ["outer.steps[\"\"]/inner.steps[\"\"]/call: deep", "outer.steps[\"\"]/inner.steps[\"\"]/call: wide"], ["outer.steps[\"\"]/inner.steps[\"\"]/call"], log => Nested(log, Graphs.Call(log, "EndsTheProcess")), Itself: true);
+        yield return new("a library that ends the process in a step that is set to Run it again, each time: the cleanups run", "", [.. Enumerable.Repeat("work began", Most), .. Cleanups], Most + 1, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
+            log => Nested(log, Graphs.Work(log, "work", Ends, again: true)), Itself: true, TooOften: true);
+        yield return new("a container that ends the process while it answers, each time: its cleanup and the outer one run", "", whole, Most + 1, [], [],
+            log => new("ends", new Lane(Graphs.Sequence("outer", new Lane(Graphs.NeverAnswers(log, "inner", "when its lane has ended", "ends the process", new Lane(Graphs.Work(log, "work", "ends")), new Lane(Graphs.PutBack(log, "inner cleanup")))), new Lane(Graphs.PutBack(log, "outer cleanup"))))),
+            Itself: true, TooOften: true);
+        // First the work is stopped, although it is over, and then the cleanup has failed.
+        yield return new("a cleanup that ends the process each time has failed, and the outer one runs", "", ["work began", "work ended", .. Enumerable.Repeat("inner cleanup began", 2 * Most), "outer cleanup began", "outer cleanup ended"], 2 * Most + 1,
+            ["outer.steps[\"\"]/inner.finally[\"\"]"], ["outer.steps[\"\"]/inner.finally[\"\"]/inner cleanup"], log => Nested(log, Graphs.Work(log, "work", "ends"), Graphs.PutBack(log, "inner cleanup", library: Ends)), Itself: true, TooOften: true);
+        yield return new("a cleanup inside another cleanup that ends the process each time does not end the one around it", "", ["work began", "work ended", "inside work began", "inside work ended", "inside cleanup began", "part began", "part ended"], 2 * Most + 1,
+            ["outer.finally[\"\"]", "outer.finally[\"\"]/inside.finally[\"\"]"], ["outer.finally[\"\"]/inside.finally[\"\"]/inside cleanup"], log => new("inside", new Lane(Graphs.Sequence("outer", new Lane(Graphs.Work(log, "work", "ends")), new Lane(
+                Graphs.Sequence("inside", new Lane(Graphs.Work(log, "inside work", "ends")), new Lane(Graphs.PutBack(log, "inside cleanup", library: Ends))),
+                Graphs.PutBack(log, "part", 1))))), AnyOrder: true, Itself: true, TooOften: true, Again: true);
     }
 
     private static object? Hang(string log)
@@ -93,6 +120,7 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
     public static IEnumerable<Function> Functions() =>
     [
         Function("NeverReturns", "library spins", 0.02),
+        Function("EndsTheProcess", "library ends the process", 0.02),
         Function("SlowCleanup", "waits for the token", 2),
         new("ManyCleanups", [("Action<string>", "note")], "object", "0", Graphs.Tool("deep", Graphs.Do("work", "waits for the token"), new Call("Varia.StopTools.Acts.PutManyBack(\"deep cleanup\", note)"))),
         new("ManyPieces", [("Action<string>", "note")], "object", "0", new UseTool("items", "For each",

@@ -11,20 +11,22 @@ public sealed record WatchReport(int Processes, int Ended, IReadOnlyList<int> Ex
 /// another one for the cleanup that is left. While a cleanup is within its own time, the time that the process has is not
 /// counted. It goes on afterwards and does not begin again, and a piece of work may begin only so many cleanups after the
 /// Stop, one after the other: a library may call code with a cleanup for ever.
+/// Only the saved progress says whether the execution is over. Any code in the process can end it, with any exit code.
 /// </summary>
 public static class Watch
 {
-    private const int MostProcesses = 10;
-
-    /// <param name="start">Starts a process that opens the execution in <paramref name="folder"/>, and ends with 0 when all is done.</param>
+    /// <param name="start">Starts a process that opens the execution in <paramref name="folder"/>, and calls <see cref="StopRun.Finish"/> when all is done.</param>
     /// <param name="giveUp">Ends the process for good.</param>
     /// <param name="wait">How long code may ignore a Stop, or the end of its cleanup time.</param>
-    public static async Task<WatchReport> RunAsync(string folder, Func<Process> start, TimeSpan wait, TimeSpan allowance, CancellationToken giveUp = default)
+    /// <param name="most">After so many processes that ended too early the work is stopped, so that the cleanups run. A cleanup in which so many ended has failed, so that the one around it runs.</param>
+    public static async Task<WatchReport> RunAsync(string folder, Func<Process> start, TimeSpan wait, TimeSpan allowance, CancellationToken giveUp = default, int most = 10)
     {
         List<int> codes = [];
-        int ended = 0;
-        while (codes.Count < MostProcesses)
+        int ended = 0, inWork = 0, inNothing = 0, ranOut = 0;
+        Dictionary<string, int> inCleanup = [];
+        while (true)
         {
+            giveUp.ThrowIfCancellationRequested();
             using Process process = start();
             Dictionary<string, long> cleanups = [];
             TimeSpan ignored = TimeSpan.Zero;
@@ -60,8 +62,23 @@ public static class Watch
             }
             await exit;
             codes.Add(process.ExitCode);
-            if (process.ExitCode == 0) return new(codes.Count, ended, codes);
+            StopJournal left = StopJournal.Read(folder);
+            if (left.Finished) return new(codes.Count, ended, codes);
+
+            string why = $"The process ended {most} times before the execution was over.";
+            if (StopRun.SavedStop(folder) is null)
+            {
+                if (++inWork >= most) StopRun.SaveStop(folder, why);
+            }
+            // A cleanup that ran out of time does not begin again, so the next process comes further.
+            else if (left.RanOut.Count > ranOut) ranOut = left.RanOut.Count;
+            else if (left.InnerLanes is { Count: > 0 } lanes)
+            {
+                foreach (string id in lanes) inCleanup[id] = inCleanup.GetValueOrDefault(id) + 1;
+                string[] failed = [.. lanes.Where(id => inCleanup[id] >= most)];
+                if (failed.Length > 0) StopJournal.RunOut(folder, failed, why);
+            }
+            else if (++inNothing >= most) throw new InvalidOperationException($"{why} It was stopped already, and no cleanup was running.");
         }
-        throw new InvalidOperationException($"The execution did not end after {MostProcesses} processes.");
     }
 }

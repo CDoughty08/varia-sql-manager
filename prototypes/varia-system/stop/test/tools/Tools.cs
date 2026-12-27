@@ -49,6 +49,11 @@ public static class Acts
             case "loses the first reply": if (lostOnce.TryAdd(name, 0)) throw new UnknownResultException("The reply was lost."); break;
             case "library spins": Library.Spin(); break;
             case "library sleeps": Library.Sleep(); break;
+            case "library ends the process": Library.End(); break;
+            case "library ends the process after a Stop":
+                StopSign.Token.WaitHandle.WaitOne();
+                Library.End();
+                break;
             case "library calls back": Library.CallForEver(() => LoopAndCleanUp(50), 50); break;
             // The count of cleanups would end it only after two minutes, so this needs the time without one.
             case "library calls back seldom": Library.CallForEver(() => LoopAndCleanUp(50), 1200); break;
@@ -354,7 +359,7 @@ public sealed class WaitForLine : IGraphStep
 
 /// <summary>
 /// A container that never answers. Settings: log, when (at which event), how (a library that sleeps, a loop that Varia
-/// compiled, or asks without an end). It notes that it hangs. Lane: steps.
+/// compiled, asks without an end, or a library that ends the process). It notes that it hangs. Lane: steps.
 /// </summary>
 [Tool("Never answers")]
 public sealed class NeverAnswers : IGraphContainer
@@ -362,6 +367,7 @@ public sealed class NeverAnswers : IGraphContainer
     public Decision Decide(IMoment now)
     {
         if (now.Event is Started && now.Setting<string>("when") != "at its start") return new(null, new StartLane("steps", "", new Dictionary<string, object?>()));
+        if (now.Setting<string>("how") == "ends the process") Library.End();
         Acts.Note(now.Setting<string>("log"), "it hangs");
         if (now.Setting<string>("how") == "library") Library.Sleep();
         if (now.Setting<string>("how") == "asks")
