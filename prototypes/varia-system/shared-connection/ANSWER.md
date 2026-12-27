@@ -10,7 +10,7 @@ deployed](../../../docs/platform-extensions.md#written-compiled-and-deployed-in-
 
 ## Answer
 
-**Keep.** It worked on Windows, LINUXPENDING.
+**Keep.** It worked on Windows and on Linux, each with a real SQL Server.
 
 - The connector opened a connection and a transaction, and handed them on as `DbConnection` and `DbTransaction`. The Script,
   which builds on the connector, cast them to `SqlConnection` and `SqlTransaction`. It then used `SqlBulkCopy` and an
@@ -18,8 +18,8 @@ deployed](../../../docs/platform-extensions.md#written-compiled-and-deployed-in-
 - When the connector rolled back, the rows of both were gone. When it committed, both were there. Another connection
   counted them.
 - The driver was loaded once for the two, in the load context of the connector.
-- A third extension brought an older version of the driver, 7.0.5 beside 7.1.2. While the Script worked in the open
-  transaction, it wrote and committed 501 rows of its own. They stayed when the connector rolled back.
+- A third extension brought an older version of the driver, 7.0.5 beside 7.1.2. While the transaction of the connector
+  was open, it wrote and committed 501 rows of its own. They stayed when the connector rolled back.
 - That is a hard case: Microsoft gives both versions the same assembly version, 7.0.0.0, so .NET sees one name with two
   different files. Only the separate loading keeps them apart. On Windows each also loaded its own native file, although
   the two files have the same name.
@@ -42,13 +42,16 @@ These decide the answer. Each is a number of rows: those of the bulk copy + that
 | A Script with its own connection, rollback | not in this transaction | 1000 + 1 |
 | Third extension, while the first transaction is rolled back | 500 + 1, in its own transaction | 500 + 1 |
 
-They were the same in every run: RUNSPENDING. Nothing was timed.
+They were the same on Windows and on Linux, and in every run of the finished tests: three on the Windows PC and two on GitHub's
+Linux by the time this was written. Nothing was timed.
 
 ## Machine and versions
 
 - Windows PC: Intel Core Ultra 9 285K, 64 GB memory, NVMe SSD, Windows 11 Pro build 26300, .NET 11.0.0, with SQL Server 2025
   Developer (17.0.1000.7) on the same PC, reached through shared memory with Windows sign-in
-LINUXMACHINE
+- GitHub's `ubuntu-24.04` (Ubuntu 24.04.5, x64), .NET 11.0.1, with SQL Server 2022 Developer (16.00.4335) in a container on the
+  same machine, reached through TCP with SQL Server sign-in
+- GitHub's `windows-latest` (x64), .NET 11.0.1, without a SQL Server: only the loading of the driver and its native files
 - Microsoft.Data.SqlClient 7.1.2, the version of the app, with its native file 7.1.2
 - Microsoft.Data.SqlClient 7.0.5 for the third extension, with its native file 6.0.4. Only this proof uses it
 
@@ -61,14 +64,14 @@ For the database on Windows, set `VARIA_TEST_SQL_SERVER` and `VARIA_TEST_SQL_SCR
 `VARIA_TEST_SQL_USER` and `VARIA_TEST_SQL_PASSWORD`. Then add `--by-hand`. It makes a scratch database and drops it at the
 end.
 
-The loaded files cannot be deleted while the program runs on Windows. So each run there leaves a folder
+Windows cannot delete the loaded files while the program runs. So each run there leaves a folder
 `varia-shared-connection-…` in the temporary folder.
 
 ## By hand: the transaction on Windows
 
-All five cases of the command passed on the Windows PC on 26 December 2026, in two runs. The rows are in
-[Numbers](#numbers). In the process were
-`Microsoft.Data.SqlClient.SNI.dll` 7.1.2 of the connector and 6.0.4 of the third extension, each from its own folder.
+All five cases of the command passed on the Windows PC in each of three runs, on 26 and 27 December 2026. The rows are in
+[Numbers](#numbers). Windows had loaded `Microsoft.Data.SqlClient.SNI.dll` 7.1.2 of the connector and 6.0.4 of the third
+extension, each from its own folder.
 
 ## Not tried
 
