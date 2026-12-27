@@ -61,6 +61,7 @@ is, and those ways are not counted. Neither script saw the drawing or had to thi
   rows 2, 3, 5 and 10 are. With the count in the loop, *priced* is 8
 - **Each of the 10 wires was removed, one at a time.** Every time the node that it led to had a problem, and there was no C#.
   The page shows it too, tried with the wire to *NetAmount* by mouse and by keyboard
+- **Removing a column takes its wire along,** and the node that lost it has a problem
 - **1,801 random changes** always left a drawing that follows the rules, and undo went back through all of them. 187 of the
   drawings were whole, with 42 different C# texts. All were compiled. Every message of the compiler, such as one for a
   variable that does not exist, led to a node

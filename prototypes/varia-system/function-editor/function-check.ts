@@ -111,6 +111,10 @@ check('moving a loop value away from its loop asks', asks(planMoveTo(good, { ids
 check('deleting a node whose value is read asks', asks(planDeleteAll(good, ['taxrules-net']), /no more value/), planDeleteAll(good, ['taxrules-net']))
 { const plan = planDeleteAll(good, ['for-each']); check('deleting the loop can close the gap', !('refused' in plan) && plan.choices.some(choice => choice.id === 'join' && choice.graph.wires.some(wire => wire.from === 'variable' && wire.to === 'send-row')), plan) }
 { const renamed = must(planSignature(good, { ...good.signature, takes: good.signature.takes.map(column => column.name === 'TaxRate' ? { ...column, name: 'Tax' } : column) }, [], { side: 'takes', from: 'TaxRate', to: 'Tax' })); check('a wire stays with a column that gets another name', /TaxRules.Net\(running, line.Tax\)/.test(text(renamed)), text(renamed)) }
+for (const [side, column, problem] of [['takes', 'TaxRate', 'taxrules-net'], ['gives', 'NetAmount', 'taxrules-net']] as const) {
+  const less = must(planSignature(good, { ...good.signature, [side]: good.signature[side].filter(({ name }) => name !== column) }, []))
+  check(`without the column ${column} its wire is gone too, and ${problem} says what is wrong`, less.values.length === good.values.length - 1 && at(less).join() === problem, write(less).problems)
+}
 { const renamed = must(planField(good, 'variable', 'name', 'amount')); check('Set follows a variable that gets another name', renamed.nodes.find(node => node.id === 'set')!.fields.variable === 'amount') }
 
 // --- Random edits ---

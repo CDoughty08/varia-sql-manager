@@ -5,7 +5,7 @@ import { freeShift, nextPlace, settle, smallest, snap, type Place } from '../can
 import { sizes } from '../canvas/make-graph.ts'
 import { GraphIndex, reaches, type Graph } from '../canvas/model.ts'
 import { fits, itemOf, methods } from './library.ts'
-import { Drawing, dressed, inputsOf, isPure, kinds, outputName, outputsOf, sizeOf, startsHere, type FunctionGraph, type FunctionNode, type Signature, type ValueWire, type What } from './model.ts'
+import { Drawing, dressed, inputsOf, isPure, kinds, outputName, outputsOf, sizeOf, startsHere, whole, type FunctionGraph, type FunctionNode, type Signature, type ValueWire, type What } from './model.ts'
 
 const quoted = (name: string) => `"${name}"`
 const plain = (graph: FunctionGraph, select: readonly string[]): Plan => ({ graph, select, warnings: [], choices: [] })
@@ -72,7 +72,10 @@ export function planSignature(graph: FunctionGraph, signature: Signature, select
   const event = graph.nodes.find(node => node.what === 'event')?.id, sends = new Set(graph.nodes.filter(node => node.what === 'send').map(node => node.id))
   const values = !renamed ? graph.values : graph.values.map(wire => renamed.side === 'takes' && wire.from === event && wire.port === renamed.from ? { ...wire, port: renamed.to } : renamed.side === 'gives' && sends.has(wire.to) && wire.input === renamed.from ? { ...wire, input: renamed.to } : wire)
   const nodes = renamed?.side !== 'gives' ? graph.nodes : graph.nodes.map((node): FunctionNode => { if (!sends.has(node.id) || node.fields[renamed.from] === undefined) return node; const { [renamed.from]: text, ...fields } = node.fields; return { ...node, fields: { ...fields, [renamed.to]: text! } } })
-  const next = { ...graph, signature, values, nodes }
+  // A wire goes with its column. Otherwise it would stay without a place on the drawing.
+  const has = (list: Signature['takes'], name: string) => list.some(column => column.name === name)
+  const kept = values.filter(wire => (wire.from !== event || wire.port === whole || has(signature.takes, wire.port)) && (!sends.has(wire.to) || has(signature.gives, wire.input)))
+  const next = { ...graph, signature, values: kept, nodes }
   return plain(fitted(graph, next), select)
 }
 
