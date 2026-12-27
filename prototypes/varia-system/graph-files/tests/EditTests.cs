@@ -89,6 +89,12 @@ static class EditTests
         });
     }
 
+    static void InCode(GraphEditResult result, string expected)
+    {
+        var found = string.Join(", ", result.InCode.Select(place => place.What));
+        Check.That(found == expected, "In C#: " + found);
+    }
+
     static string Value(GraphEditor editor, string id, string word) => editor.Graph.Item(id).Settings.Single(node => node.Name == word).Arguments.First().Value.Text;
 
     static void AddAndDelete(Cases cases)
@@ -117,6 +123,7 @@ static class EditTests
         {
             var result = e.Delete("s2w5n");
             Check.That(result.Broken is [{ Text: "last.Version" }], "The value that lost its step is not in the result");
+            InCode(result, "path of odd, path of rejects, subject of send-sheet");
         }, _ => { });
         Edit(cases, "delete a container", p => p.Remove(p.Block("sequence prepare"), above: 1).Remove(p.At("after prepare on=success")), e => e.Delete("q1p7r"));
     }
@@ -125,10 +132,11 @@ static class EditTests
     {
         Edit(cases, "rename a step", p => p.Change(p.At("step last tool"), "last", "previous").Change(p.At("after last on"), "last", "previous").Change(p.At("bind low from"), "last", "previous"), e =>
         {
-            var result = e.Rename("s2w5n", "previous");
             // C# is not changed. The result lists every place where a person or the compiler must look.
-            Check.That(string.Join(", ", result.InCode.Select(place => place.What)) == "path of odd, path of rejects, subject of send-sheet", "In C#: " + string.Join(", ", result.InCode.Select(place => place.What)));
+            InCode(e.Rename("s2w5n", "previous"), "path of odd, path of rejects, subject of send-sheet");
         });
+        // The step that is switched off with /- is a comment for KDL, so its wire stays as it is.
+        Edit(cases, "rename a step that others and a switched-off step name", p => p.Change(p.At("step old-files"), "old-files", "aged").Change(p.In("step count-files", "after"), "old-files", "aged").Change(p.In("step remove-old", "after"), "old-files", "aged").Change(p.At("files from=old-files"), "old-files", "aged"), e => e.Rename("s5o1e", "aged"));
         Edit(cases, "rename a step that a lane and a setting name", p => p.Change(p.At("step mark-ended"), "mark-ended", "ended").Change(p.At("after mark-ended"), "mark-ended", "ended").Change(p.At("restart-if-changed"), "mark-ended", "ended"), e => e.Rename("s1u7k", "ended"));
         Edit(cases, "rename a stage that is read from another Data Flow", p => p.Change(p.At("stage keep"), "keep", "real-sales").Change(p.At("in rows from=extract.keep"), "keep", "real-sales"), e => e.Rename("s1k8d", "real-sales"));
         Edit(cases, "rename a container", p => p.Change(p.At("dataflow extract"), "extract", "collect").Change(p.At("} // extract"), "extract", "collect").Change(p.At("after extract"), "extract", "collect").Change(p.At("in rows from=extract.keep"), "extract", "collect"), e => e.Rename("d3f7a", "collect"));
@@ -142,7 +150,7 @@ static class EditTests
         {
             p.Change(p.At("for-each shop"), "each shop", "each store").Change(p.At("} // shop"), "shop", "store").Change(p.At("after shop"), "shop", "store");
             foreach (var step in new[] { "step ping", "step lock-stock", "step read-stock", "step free-stock" }) p.Change(p.In(step, "connection from=shop"), "shop", "store");
-        }, e => Check.That(e.Rename("l7r3x", "store").InCode.Count == 6, "Not every use in C# is listed"));
+        }, e => InCode(e.Rename("l7r3x", "store"), "for-each of store, if of if, column of add-shop, for-each of till, path of read-till, bind of note-shop"));
         Edit(cases, "rename a parameter", p => p.Change(p.At("parameter batchSize"), "batchSize", "batch-rows").Change(p.In("step write-stock", "batch-size"), "batchSize", "batch-rows").Change(p.In("step load tool", "batch-size"), "batchSize", "batch-rows"), e => e.RenameDeclaration(A("g4n8c2vb", "parameter", "batchSize"), "batch-rows"));
         Edit(cases, "rename a variable", p => p.Change(p.At("var shops"), "shops", "open-shops").Change(p.At("into shops"), "shops", "open-shops"), e =>
             Check.That(e.RenameDeclaration(A("g4n8c2vb", "var", "shops"), "open-shops").InCode is [{ Text: "shops" }], "The loop over it is not listed"));
@@ -223,7 +231,7 @@ static class EditTests
         {
             var (first, last) = p.Block("step last");
             p.Shift(first, last, 2).Add(first - 1, "  sequence versions id=new1 {").Add(last, "  } // versions").Change(p.At("after last on"), "last", "versions").Change(p.At("bind low"), "last.", "versions.last.");
-        }, e => e.Wrap(["s2w5n"], Sequence("versions")));
+        }, e => InCode(e.Wrap(["s2w5n"], Sequence("versions")), "path of odd, path of rejects, subject of send-sheet"));
         Edit(cases, "wrap steps that do not stand together", p =>
         {
             var (first, last) = p.Block("step old-files");
@@ -413,6 +421,79 @@ static class EditTests
             Check.That(editor.Delete("s1").Broken is [{ Line: 5, Text: "a.b.Rows" }], "It is not");
         });
         Odd("a name with spaces gets quotes where it goes", G + "  sequence \"Do it\" id=q1 {\n    step a id=s1\n    step b id=s2 {\n      after a on=success\n      bind x from=a.Rows\n    }\n  } // Do it\n}\n", e => e.Move("s2", new GraphSpot("g1")), G + "  sequence \"Do it\" id=q1 {\n    step a id=s1\n  } // Do it\n  step b id=s2 {\n    after \"Do it\" on=success\n    bind x from=\"Do it.a.Rows\"\n  }\n}\n");
+        Odd("names with a \\ or a quote in them keep their meaning", G + "  step \"\\\\x\" id=s1\n  step b id=s2 {\n    after \"\\\\x\" on=success\n  }\n}\n", e => e.Rename("s1", "n1"), G + "  step \"n1\" id=s1\n  step b id=s2 {\n    after \"n1\" on=success\n  }\n}\n");
+        cases.Run("C# that names a step through its container is in the result", () =>
+        {
+            const string code = G + "  sequence a-b id=q1 {\n    step c id=s1\n    step d id=s2 {\n      bind x value=\"c.Rows + x.c.Rows + cc.Rows\"\n    }\n  } // a-b\n  step e id=s3 {\n    bind x value=\"aB.c.Rows\"\n    bind y value=\"list[..aB?.c.Rows]\"\n    bind z value=\"x.aB.c + c.Rows + aB.cc\"\n    /- bind off value=\"aB.c.Rows\"\n  }\n}\n";
+            void Lists(string what, Func<GraphEditor, GraphEditResult> edit, params int[] lines)
+            {
+                var editor = new GraphEditor(KdlText.Encode(code), Ids());
+                var found = edit(editor).InCode;
+                Check.That(found.Select(place => place.Line).SequenceEqual(lines), $"{what} lists: {string.Join(", ", found)}\n{editor.Text}");
+                foreach (var place in found) Check.That(editor.Text.Split('\n')[place.Line - 1].Contains(place.Text), $"{what}: the line is not the one of {place}");
+            }
+            Lists("A rename of the step", e => e.Rename("s1", "f"), 5, 9, 10);
+            Lists("A rename of the container", e => e.Rename("q1", "f"), 9, 10, 11);
+            Lists("A move out", e => e.Move("s1", new GraphSpot("g1", First: true)), 9, 10);
+            Lists("A move of the reader", e => e.Move("s2", new GraphSpot("g1", First: true)), 3);
+            Lists("A wrap", e => e.Wrap(["s1"], Sequence("w")), 7, 11, 12);
+            Lists("An unwrap", e => e.Unwrap("q1"), 7, 8, 9);
+            Lists("A delete", e => e.Delete("s1"), 4, 8, 9);
+            Lists("A paste", e => e.Paste(new GraphSpot("g1"), e.Copy(["q1"])), 17);
+            Lists("A setting", e => e.SetSetting(A("s1", "to"), NewValue.Text("x")));
+            Lists("A note", e => e.SetNote(new GraphAddress("s1"), "c"));
+        });
+        const string Q = "\"\"\"";
+        Odd("a text with escaped line ends gets the value that was asked for", G + $"  step a id=s1 {{\n    query {Q}\n      SELECT 1\\nFROM a \\\n        JOIN b\n      WHERE x = 1\n      {Q}\n  }}\n}}\n", e =>
+        {
+            const string asked = "SELECT 1\nFROM a LEFT JOIN c\nWHERE x = 1";
+            Check.That(Value(e, "s1", "query") == asked.Replace("LEFT JOIN c", "JOIN b"), "The text is read wrongly");
+            e.SetSetting(A("s1", "query"), NewValue.Text(asked));
+            Check.That(Value(e, "s1", "query") == asked, "It got another value: " + Value(e, "s1", "query"));
+        }, G + $"  step a id=s1 {{\n    query {Q}\n      SELECT 1\n      FROM a LEFT JOIN c\n      WHERE x = 1\n      {Q}\n  }}\n}}\n");
+        Odd("a text whose last line begins with an escaped line end moves as a whole", G + $"  sequence b id=q1 {{\n    step a id=s1 {{\n      query {Q}\n          one\n    two\n  \\\n      {Q}\n    }}\n    step c id=s2\n  }} // b\n}}\n", e =>
+        {
+            var before = Value(e, "s1", "query");
+            Check.That(before == "        one\n  two", "The text is read wrongly");
+            e.Wrap(["s1"], Sequence("w"));
+            Check.That(Value(e, "s1", "query") == before, "The wrap gave it another value: " + Value(e, "s1", "query"));
+            e.Undo();
+            e.Move("s1", new GraphSpot("g1"));
+            Check.That(Value(e, "s1", "query") == before, "The move gave it another value: " + Value(e, "s1", "query"));
+        }, G + $"  sequence b id=q1 {{\n    step c id=s2\n  }} // b\n  step a id=s1 {{\n    query {Q}\n          one\n    two\n  \\\n      {Q}\n  }}\n}}\n");
+        cases.Run("20000 texts with escapes take a new value, and keep theirs when they move", () =>
+        {
+            var random = new Random(11);
+            string[] bits = ["\\\n", "\\\n      ", "\\ ", "\\n", "\\\\", "\\s", "\\\"", "\n      ", "\n      ", "\n        ", "\n   ", "\n", " ", "a", "b", "\t"];
+            int read = 0, some = 0;
+            for (var i = 0; i < 20_000; i++)
+            {
+                var space = new string(' ', random.Next(4) * 2);
+                var written = $"{Q}\n{space}" + string.Concat(Enumerable.Range(0, random.Next(1, 10)).Select(_ => bits[random.Next(bits.Length)])) + (random.Next(3) == 0 ? $"\n{space}\\\n   {Q}" : $"\n{space}{Q}");
+                var text = G + $"  sequence b id=q1 {{\n    step a id=s1 {{\n      query {written}\n    }}\n  }} // b\n}}\n";
+                GraphEditor editor;
+                try { editor = new GraphEditor(KdlText.Encode(text), Ids()); } catch (KdlException) { continue; }
+                read++;
+                var was = Value(editor, "s1", "query");
+                foreach (var edit in new Action[] { () => editor.Move("s1", new GraphSpot("g1")), () => editor.Wrap(["s1"], Sequence("w")), () => editor.Unwrap("q1") })
+                {
+                    edit();
+                    Check.That(Value(editor, "s1", "query") == was, $"The text moved to another value:\n{text}\n{editor.Text}");
+                    editor.Undo();
+                }
+                var lines = was.Split('\n').ToList();
+                var at = random.Next(lines.Count);
+                if (random.Next(3) == 0) lines.Insert(at, "new"); else if (random.Next(3) == 0 && lines.Count > 1) lines.RemoveAt(at); else lines[at] += "c";
+                var asked = string.Join('\n', lines);
+                editor.SetSetting(A("s1", "query"), NewValue.Text(asked));
+                Check.That(Value(editor, "s1", "query") == asked, $"The text got another value than {asked}:\n{text}\n{editor.Text}");
+                if (asked.Contains('\n') && editor.Text.Contains('\\')) some++;
+                editor.Undo();
+                Check.That(editor.Text == text, "The undo gave another text");
+            }
+            Console.WriteLine($"Texts with escapes: {read} could be read, {some} kept some of their escapes");
+            Check.That(read > 5000 && some > 1000, "Too few texts could be read to say anything");
+        });
         Odd("a problem that was there before does not stop an edit", G + "  sequence a id=q1 {\n    step b id=s1 {\n      after c\n    }\n    step c id=s2 {\n      after b\n    }\n  } // a\n}\n", e => { Check.That(e.Graph.Problems.Count == 1, "There is no circle"); e.Rename("q1", "d"); }, G + "  sequence d id=q1 {\n    step b id=s1 {\n      after c\n    }\n    step c id=s2 {\n      after b\n    }\n  } // d\n}\n");
         cases.Run("no word of a caller can end a line or a block", () =>
         {

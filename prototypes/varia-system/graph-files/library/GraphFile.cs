@@ -200,22 +200,26 @@ public sealed partial class GraphFile
         if (inCircle.Count > 0) yield return string.Join(", ", inCircle);
     }
 
-    /// <summary>
-    /// The places in C# that seem to use a name. Nothing changes them here: that needs the C# compiler. A name such as
-    /// batch-size is batchSize in C#. A word inside a C# string is listed too.
-    /// </summary>
-    public IReadOnlyList<GraphPlace> UsesInCode(string name)
-    {
-        var word = new Regex($@"(?<![\w.]){Regex.Escape(CodeName(name))}(?!\w)", RegexOptions.CultureInvariant);
-        return Root.WithAllInside.SelectMany(item => item.Settings.SelectMany(EntriesIn).Concat(item.Node.Entries.Select(entry => (Node: item.Node, Entry: entry))).Select(place => (Item: item, place.Node, place.Entry)))
-            .Where(place => !place.Entry.Disabled && place.Entry.Value.Kind == KdlValueKind.Text && word.IsMatch(place.Entry.Value.Text))
+    public IEnumerable<GraphName> Names => names.Values.SelectMany(scope => scope.Values);
+
+    /// <summary>The C# in this file, in the order of the file, with the item that it belongs to.</summary>
+    public IEnumerable<(GraphItem Item, KdlNode Node, KdlEntry Entry)> Code() =>
+        Root.WithAllInside.SelectMany(item => item.Settings.SelectMany(EntriesIn).Concat(item.Node.Entries.Select(entry => (Node: item.Node, Entry: entry))).Select(place => (Item: item, place.Node, place.Entry)))
+            .Where(place => !place.Entry.Disabled && place.Entry.Value.Kind == KdlValueKind.Text)
             .Where(place => place.Entry.Key != null ? CodeKeys.Contains(place.Entry.Key) : WordsWithoutName.Contains(place.Node.Name))
-            .OrderBy(place => place.Entry.Start).Select(place => Place(place.Entry.Start, $"{place.Node.Name} of {place.Item.Label}", place.Entry.Value.Text)).ToList();
-    }
+            .OrderBy(place => place.Entry.Start);
+
+    /// <summary>
+    /// Whether C# seems to use this path, such as a.b in a.b.Rows. In x.a.b it is something else, but not in the range 0..a.b.
+    /// A word inside a C# string counts too, because only the compiler can tell.
+    /// </summary>
+    public static bool UsedIn(string code, IEnumerable<string> path) =>
+        Regex.IsMatch(code, $@"(?<!\w)(?<!(?<!\.)\.){string.Join(@"\s*[?!]?\s*\.\s*", path.Select(name => Regex.Escape(CodeName(name))))}(?!\w)", RegexOptions.CultureInvariant);
 
     public GraphPlace Place(int at, string what, string text) => new(KdlText.Position(Document.Text, at).Line, what, text);
 
-    static string CodeName(string name) => DashAndLetter().Replace(name, match => match.Groups[1].Value.ToUpperInvariant());
+    /// <summary>A name such as batch-size is batchSize in C#.</summary>
+    public static string CodeName(string name) => DashAndLetter().Replace(name, match => match.Groups[1].Value.ToUpperInvariant());
 
     [GeneratedRegex("-(.)")]
     private static partial Regex DashAndLetter();

@@ -30,6 +30,12 @@ public static class KdlWriter
         throw new GraphEditException($"{problem} ({(content.Length > 40 ? content[..40] + "..." : content)})");
     }
 
+    /// <summary>Whether a written value is read back as this text.</summary>
+    public static bool Means(string written, string content)
+    {
+        try { return Read(written) == new KdlValue(KdlValueKind.Text, content); } catch (KdlException) { return false; }
+    }
+
     /// <summary>Reads one value back.</summary>
     static KdlValue? Read(string written) =>
         KdlReader.Read("x " + written + "\n").Nodes is [{ Body: null, Entries: [{ Key: null, Type: null, Disabled: false } entry] }] ? entry.Value : null;

@@ -26,7 +26,7 @@ Two things came out of it that the design does not say yet:
 
 | Edit | Its lines |
 | --- | --- |
-| Change, add or remove a setting | Its own line. In a text over several lines, only the lines that differ. A step without braces gets them |
+| Change, add or remove a setting | Its own line. In a text over several lines, only the lines that differ. If escapes in such a text join or add lines and a changed line cannot be told apart safely, all lines of that text are written again. A step without braces gets them |
 | Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces |
 | Delete | The step with the comments directly above it, and the wires to it. If one wire came in and one went out, the second is changed into a wire past the gap, as in the mock |
 | Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line |
@@ -37,17 +37,20 @@ Two things came out of it that the design does not say yet:
 | Change a note | Only the lines of the note that differ |
 | Change or rename a parameter or variable | Its line, and for a new name the values and `into` lines that name it |
 
-### Uses in C# that a rename does not change
+### Uses in C# that an edit does not change
 
-The result of a rename lists every place in the file where C# seems to use the old name, also inside a C# string. In the
-sample these are:
+C# names a step like a value does: `last` beside it, `versions.last` from outside the container. So its name in C# changes
+not only with a rename, but also with a move, wrap, unwrap or delete. The result of each edit lists every place in the file
+where C# seems to use a name that is now another one or gone, also inside a C# string. For a rename in the sample these are
+the places below. Wrapping `last` in `versions` lists the same three as its rename:
 
 - step `last`: `path` of `odd`, `path` of `rejects`, `subject` of `send-sheet`
 - loop item `shop`: `key` of the loop itself, the condition of the If, `column ShopId` of `add-shop`, `in` of the loop over
   tills, `path` of `read-till`, `bind shop` of `note-shop`
 - variable `shops`: `in` of the loop over shops. The design says that loop lists are always C#
 
-Uses in `.cs`, `.sql`, `.function` and other files are not looked for.
+Uses in `.cs`, `.sql`, `.function` and other files are not looked for. C# in a pasted step is listed if it names a copied
+step that got a new name, but not if it names something outside the copy.
 
 ## Numbers
 
@@ -55,23 +58,29 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 103 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 108 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
 - 20,000 damaged texts were read whole or refused with a place, and 20,000 random values came back the same
+- Of 20,000 random texts over several lines with escapes, 14,473 were valid. Each kept its value through a move, a wrap and an
+  unwrap, and took a new value exactly
 - All 34 KDL examples in `docs/platform-*.md` can be read
 
 To see whether the tests notice a fault, ten faults were put in by hand, one at a time. The first run missed one of them in
 the single edits, a text that moves unevenly. That case is now stricter and catches it.
 
+A review then found two faults that these tests had missed, both in texts with escapes over several lines: a new value could
+be written wrongly, and a move could change the value. Both are corrected. A changed text is now read back before it is
+accepted. The random texts with escapes above were added for this, and they fail with either fault.
+
 Times, only to show the size. Other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 
 | | 60 steps, 13 KB | 531 steps, 115 KB |
 | --- | --- | --- |
-| Open | 0.6 ms, 2.6 ms | 2.7 ms, 23 ms |
-| Change a setting | 0.3 ms, 1.5 ms | 4 ms, 30 ms |
-| Wrap two steps and unwrap them | 1.4 ms, 4.8 ms | 38 ms, 55 ms |
+| Open | 0.5 ms, 3.6 ms | 7 ms, 52 ms |
+| Change a setting | 0.9 ms, 4.8 ms | 13 ms, 44 ms |
+| Wrap two steps and unwrap them | 2.6 ms, 11 ms | 46 ms, 96 ms |
 
 ## Machine and versions
 
@@ -96,6 +105,9 @@ times, or `read <files>` to read any KDL files.
   changed, but no edit addresses them.
 - **Two statements on one line.** KDL allows it and Rune does not. The file opens and values can be changed, but an edit that
   needs whole lines is refused, with the place.
+- **Names in what `/-` switches off.** KDL takes it as a comment, and so does the editor: it moves along, but names in it are
+  neither changed nor listed. In the sample, the switched-off step `archive` still says `after old-files` after a rename of
+  `old-files`.
 - **The full list of words.** `after`, `undoes`, `restart-if-changed` and `into` count as naming something. P13 may add others.
 - **A name that the project declares.** If a step gets the name of a project parameter that the graph uses, `from=` then means
   the step. Only a check that knows the project can see that.
@@ -112,4 +124,4 @@ name outside the lane.
   `} // extract`, or with its kind if it has no name, as in `} // if`": every container should have a name, If, Switch and
   While too, so that a wire or a row reader can name it. S1-03 writes down the words, so it is the place to decide this.
 - The same page, "An edit touches only the lines it needs": add that a step which crosses the edge of a container also changes
-  the wires that would cross it, and the values that name it.
+  the wires that would cross it, and the values that name it. C# that names it needs the same new path.

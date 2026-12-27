@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Varia.Proofs.GraphFiles;
 
 /// <summary>
@@ -12,7 +14,10 @@ public sealed record NewSetting(string Word, string? Name, NewValue Value);
 /// <summary>A new step or container. The header holds what comes between its name and its id, such as tool=sql.run.</summary>
 public sealed record NewItem(string Word, string? Name, IReadOnlyList<(string Key, NewValue Value)> Header, IReadOnlyList<NewSetting> Settings);
 
-/// <summary>What a person should hear about an edit. Broken names stood for something before the edit and do not any more.</summary>
+/// <summary>
+/// What a person should hear about an edit. Broken names stood for something before the edit and do not any more. InCode is C#
+/// that seems to use a name which is now another one, or gone. Nothing changes C# here: that needs the C# compiler.
+/// </summary>
 public sealed record GraphEditResult(string? NewId, IReadOnlyList<GraphPlace> Broken, IReadOnlyList<GraphPlace> InCode);
 
 /// <summary>
@@ -76,7 +81,7 @@ public sealed partial class GraphEditor
             var id = edit();
             if (graph.Problems.ExceptBy(oldGraph.Problems.Select(old => old.Key), problem => problem.Key).FirstOrDefault() is { } problem) throw new GraphEditException(problem.Text);
             if (text != oldText) { done.Push(new Change(what, groups)); undone.Clear(); }
-            return new GraphEditResult(id, Broken(oldGraph), inCode?.Invoke() ?? []);
+            return new GraphEditResult(id, Broken(oldGraph), [.. InCode(oldGraph, graph), .. inCode?.Invoke() ?? []]);
         }
         catch (Exception error)
         {
@@ -141,6 +146,34 @@ public sealed partial class GraphEditor
         return graph.Uses.Where(use => before[Key(use)].FirstOrDefault() is { } was ? was != Meant(use) : use.Target == null && !before.Contains(Key(use)))
             .Select(use => graph.Place(use.Entry.Start, $"{use.Statement.Name} of {use.Owner.Label}", use.Entry.Value.Text)).ToList();
     }
+
+    /// <summary>The C# that named something by a path which is another one now, or none: after a rename, but also after a move, a wrap or a delete.</summary>
+    static List<GraphPlace> InCode(GraphFile old, GraphFile now)
+    {
+        static string ScopeKey(GraphItem item) => item.Id ?? (item.Parent == null ? "" : $"{ScopeKey(item.Parent)}/{item.Word}{item.Parent.Items.TakeWhile(lane => lane != item).Count(lane => lane.IsLane && lane.Word == item.Word)}");
+        // A declaration has no id. After a rename the old one is simply gone.
+        static string Key(GraphName name) => name.Item != null ? ScopeKey(name.Item) : $"{ScopeKey(name.Scope)}/{name.Name}";
+        static List<string>? PathFrom(GraphName name, GraphItem owner, bool header) => Path(name, owner.Parent != null && (header || !owner.HoldsItems) ? owner.Parent : owner, item => item.Parent);
+        var known = old.Names.ToLookup(name => GraphFile.CodeName(name.Name));
+        var names = now.Names.DistinctBy(Key).ToDictionary(Key);
+        var owners = old.Root.WithAllInside.DistinctBy(ScopeKey).ToDictionary(ScopeKey);
+        bool Differs(GraphItem owner, KdlNode node, string code)
+        {
+            if (!owners.TryGetValue(ScopeKey(owner), out var was)) return false;
+            foreach (var name in Words().Matches(code).Select(word => word.Value).Distinct().SelectMany(word => known[word]))
+            {
+                if (PathFrom(name, was, node == owner.Node) is not { } before) continue;
+                if (names.TryGetValue(Key(name), out var same) && PathFrom(same, owner, node == owner.Node) is { } after && after.SequenceEqual(before)) continue;
+                if (GraphFile.UsedIn(code, before)) return true;
+            }
+            return false;
+        }
+        return now.Code().Where(place => Differs(place.Item, place.Node, place.Entry.Value.Text))
+            .Select(place => now.Place(place.Entry.Start, $"{place.Node.Name} of {place.Item.Label}", place.Entry.Value.Text)).ToList();
+    }
+
+    [GeneratedRegex(@"\w+")]
+    private static partial Regex Words();
 
     // --- Settings, wires and notes ---
 
@@ -219,7 +252,7 @@ public sealed partial class GraphEditor
     {
         if (entry.Key != value.Key) return Replace(entry.Start, entry.End, ValueText(node, value));
         var old = text[entry.ValueStart..entry.End];
-        if (old.TrimStart('#').StartsWith("\"\"\"", StringComparison.Ordinal) && value.Content.Contains('\n') && ReplaceLines(entry, value.Content) is { } some) return some;
+        if (old.TrimStart('#').StartsWith("\"\"\"", StringComparison.Ordinal) && value.Kind == KdlValueKind.Text && value.Content.Contains('\n') && ReplaceLines(entry, value.Content) is { } some) return some;
         // A word that had quotes keeps them.
         var bare = value.Bare && !(entry.Value.Kind == KdlValueKind.Text && old[0] is '"' or '#');
         return Replace(entry.ValueStart, entry.End, ValueText(node, value with { Key = null, Bare = bare }));
@@ -233,7 +266,8 @@ public sealed partial class GraphEditor
         var starts = new List<int>();
         for (var i = entry.ValueStart; i < entry.End;) { var length = KdlText.LineEndLength(text, i); i += Math.Max(1, length); if (length > 0) starts.Add(i); }
         string[] was = entry.Value.Text.Split('\n'), now = content.Split('\n');
-        // With escaped line ends, a line of the value is not a line of the file.
+        // With escaped line ends, a line of the value is not a line of the file. The number can still agree by chance, so the
+        // result is read back below.
         if (starts.Count != was.Length + 1) return null;
         var space = text[starts[^1]..(entry.End - 3 - hashes.Length)];
         if (!space.All(KdlText.IsSpace)) return null;
@@ -247,7 +281,8 @@ public sealed partial class GraphEditor
             if (KdlWriter.LineOfText(line, hashes.Length > 0) is not { } one || hashes.Length > 0 && one.Contains("\"\"\"" + hashes, StringComparison.Ordinal)) return null;
             written += (one.Length == 0 ? "" : space) + one + lineEnd;
         }
-        return Replace(starts[same], starts[was.Length - sameEnd], written);
+        int from = starts[same], to = starts[was.Length - sameEnd];
+        return KdlWriter.Means(text[entry.ValueStart..from] + written + text[to..entry.End], content) ? Replace(from, to, written) : null;
     }
 
     /// <summary>Adds a line inside an item: a wire behind the other wires, and a setting behind the other settings.</summary>
@@ -343,34 +378,30 @@ public sealed partial class GraphEditor
     /// <summary>Gives a step or container a new name, and changes every wire and value that names it, and its closing line.</summary>
     public GraphEditResult Rename(string id, string name)
     {
-        IReadOnlyList<GraphPlace> inCode = [];
         return Edit($"Rename to {name}", () =>
         {
             var item = graph.Item(id);
             if (item.Name == null || item.IsRoot) throw new GraphEditException(item.IsRoot ? "The graph is named after its file" : $"A container \"{item.Word}\" has no name");
             if (item.Name == name) return null;
             CheckName(name);
-            inCode = graph.UsesInCode(item.Name);
             var closing = item.IsContainer ? ClosingName(item.Node, item.Name, name) : null;
             Apply(RenameUses(item.Node, name).Concat(closing is { } line ? [line] : []));
             return null;
-        }, () => inCode);
+        });
     }
 
     /// <summary>Gives a parameter, variable or input of a graph or container a new name everywhere.</summary>
     public GraphEditResult RenameDeclaration(GraphAddress address, string name)
     {
-        IReadOnlyList<GraphPlace> inCode = [];
         return Edit($"Rename to {name}", () =>
         {
             var node = Get(address);
             if (address.Word is not ("parameter" or "var" or "input") || address.Name == null) throw new GraphEditException("This is not a parameter or variable");
             if (address.Name == name) return null;
             CheckName(name);
-            inCode = graph.UsesInCode(address.Name);
             Apply(RenameUses(node, name));
             return null;
-        }, () => inCode);
+        });
     }
 
     IEnumerable<Splice> RenameUses(KdlNode named, string name)
@@ -390,9 +421,9 @@ public sealed partial class GraphEditor
         var value = entry.Value.Text;
         var inside = text.IndexOf(value, entry.ValueStart, entry.End - entry.ValueStart, StringComparison.Ordinal);
         var now = value[..start] + with + value[(start + length)..];
-        // A name with a space in it cannot go into a value without quotes.
         var bare = text[entry.ValueStart] is not ('"' or '#');
-        if (inside >= 0 && (bare ? KdlText.IdentifierProblem(now) == null : with.All(KdlText.IsIdentifierPart))) return Replace(inside + start, inside + start + length, with);
+        // Not if it then means something else: without quotes a space ends the value, and behind a \ a letter is an escape.
+        if (inside >= 0 && KdlWriter.Means(text[entry.ValueStart..(inside + start)] + with + text[(inside + start + length)..entry.End], now)) return Replace(inside + start, inside + start + length, with);
         return Replace(entry.ValueStart, entry.End, KdlWriter.Write(KdlValueKind.Text, now, bare, "", "\n"));
     }
 

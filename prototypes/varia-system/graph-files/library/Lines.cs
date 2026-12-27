@@ -141,8 +141,8 @@ public sealed class Lines(KdlDocument document)
             {
                 var piece = document.Pieces[document.PieceAt(line)];
                 var insideLines = piece.Kind == KdlPieceKind.Text && piece.Start < line && string.CompareOrdinal(text, text.IndexOf('"', piece.Start), "\"\"\"", 0, 3) == 0;
-                // The line of the closing quotes says how much space every line of the text has at least.
-                var least = insideLines ? SpaceAt(LineStart(piece.End - 1)) : space;
+                // The last line says how much space every line of the text has at least.
+                var least = insideLines ? SpaceAt(ClosingLine(piece)) : space;
                 if (least.StartsWith(from, StringComparison.Ordinal) && space.StartsWith(from, StringComparison.Ordinal)) moved.Append(to).Append(text, line + from.Length, next - line - from.Length);
                 else if (!least.StartsWith(from, StringComparison.Ordinal) && added != null) moved.Append(added).Append(text, line, next - line);
                 else moved.Append(text, line, next - line);
@@ -150,6 +150,26 @@ public sealed class Lines(KdlDocument document)
             line = next;
         }
         return moved.ToString();
+    }
+
+    /// <summary>
+    /// The start of the last line of a text over several lines, as KDL counts it. A \ in front of a line end joins two lines of
+    /// the file, so the last line can begin above the one with the closing quotes.
+    /// </summary>
+    int ClosingLine(KdlPiece piece)
+    {
+        var place = text.LastIndexOf('"', piece.End - 1) - 2;
+        while (text[piece.Start] != '#')
+        {
+            var before = place;
+            while (KdlText.IsSpace(text[before - 1]) || KdlText.IsLineEnd(text[before - 1])) before--;
+            var slashes = 0;
+            while (text[before - 1 - slashes] == '\\') slashes++;
+            // Two of them are one \ in the text, and the line ends there as usual.
+            if (slashes % 2 == 0) break;
+            place = before - 1;
+        }
+        return LineStart(place);
     }
 
     int LineStart(int place)

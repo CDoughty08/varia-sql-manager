@@ -75,7 +75,7 @@ public sealed partial class GraphEditor
 
     /// <summary>
     /// Removes a step with its note and its wires. If one wire came in and one of the same kind went out, they become one. Values
-    /// that named the step stay, and are in the result.
+    /// that named the step stay, and are in the result, also those in C#.
     /// </summary>
     public GraphEditResult Delete(string id) => Edit($"Delete {graph.Item(id).Label}", () =>
     {
@@ -364,7 +364,13 @@ public sealed partial class GraphEditor
     /// Pastes a copy, also from another file. Every step gets a new id, and a new name if the file already has one like it. Wires
     /// between the copied steps come along, wires from outside do not. Values that named something outside still do, if it is here.
     /// </summary>
-    public GraphEditResult Paste(GraphSpot spot, GraphClip clip) => Edit("Paste", () =>
+    public GraphEditResult Paste(GraphSpot spot, GraphClip clip)
+    {
+        List<GraphPlace> inCode = [];
+        return Edit("Paste", () => Paste(spot, clip, inCode), () => inCode);
+    }
+
+    string? Paste(GraphSpot spot, GraphClip clip, List<GraphPlace> inCode)
     {
         if (Scope(spot).Node.Body is null or { Nodes.Count: 0 } && spot.Lane == null) EnsureBody(spot.Id);
         var home = Scope(spot);
@@ -391,6 +397,7 @@ public sealed partial class GraphEditor
         var ids = new HashSet<string>();
         copy.Apply(copy.graph.Items.Skip(1).Select(item => item.Node.Property("id")!).Select(id => copy.Replace(id.ValueStart, id.End, FreshId(ids))));
         var taken = graph.Items.Select(item => item.Name).Concat(graph.Root.WithAllInside.SelectMany(item => item.Settings).Where(node => node.Name is "parameter" or "var" or "input").Select(node => node.Arguments.FirstOrDefault()?.Value.Text)).ToHashSet();
+        var named = copy.graph;
         foreach (var id in copy.graph.Items.Skip(1).Select(item => item.Id!).ToList())
         {
             var name = copy.graph.Item(id).Name;
@@ -404,11 +411,14 @@ public sealed partial class GraphEditor
                 break;
             }
         }
+        // The copy begins on the second line of its small graph.
+        var line = graph.Place(at, "", "").Line - 2;
+        inCode.AddRange(InCode(named, copy.graph).Select(place => place with { Line = place.Line + line }));
         var body = copy.graph.Root.Node.Body!;
         var ready = copy.text[copy.lines.BodyStart(body)..copy.lines.CloseStart(body)];
         ready = Shifted(ready, clip.Indentation, indentation).ReplaceLineEndings(lineEnd);
         var pasted = copy.graph.Root.Items[0].Id;
         Apply([Insert(at, ready)]);
         return pasted;
-    });
+    }
 }
