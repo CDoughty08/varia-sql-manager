@@ -1,0 +1,115 @@
+# Edit a graph file without touching other lines
+
+## Question
+
+Can the designer change a graph file in place, so that each kind of edit changes only its own lines and undo gives back the
+same bytes? This is the point *Files* of [the gate](../../../docs/platform-proposal.md#the-gate-of-stage-0), for the rules
+under [The file format](../../../docs/platform-proposal.md#the-file-format) and
+[Is a comment safe enough?](../../../docs/platform-designer.md#is-a-comment-safe-enough)
+
+## Answer
+
+**Keep.** A reader for KDL 2 of about 500 lines knows the place of every character, and every edit is a few small
+replacements in the text. The text is read again after each group of replacements, so no place is ever carried over from an
+older text. Every kind of edit in the task changed exactly the lines written down for it, undo gave back the same bytes, and
+broken text was always refused with its line and column.
+
+Two things came out of it that the design does not say yet:
+
+- **A container without a name cannot be waited for.** An If has no name, so no line can say `after` it, and no other Data
+  Flow can read a Stage inside it. The editor refuses a wrap in an If if something outside waits for the step or reads its
+  rows. This needs a change in the design, [below](#what-would-change-in-the-design).
+- **Moving over the edge of a container is more than indentation.** Order wires never cross an edge, so such a wire must
+  change with the move. What that means for the lines is in the next section.
+
+### The lines that an edit changes
+
+| Edit | Its lines |
+| --- | --- |
+| Change, add or remove a setting | Its own line. In a text over several lines, only the lines that differ. A step without braces gets them |
+| Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces |
+| Delete | The step with the comments directly above it, and the wires to it. If one wire came in and one went out, the second is changed into a wire past the gap, as in the mock |
+| Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line |
+| Connect, disconnect | One line in the step that receives the wire |
+| Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. A value that names a moved step gets its new path |
+| Wrap | As for a move, and a new first and last line |
+| Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
+| Change a note | Only the lines of the note that differ |
+| Change or rename a parameter or variable | Its line, and for a new name the values and `into` lines that name it |
+
+### Uses in C# that a rename does not change
+
+The result of a rename lists every place in the file where C# seems to use the old name, also inside a C# string. In the
+sample these are:
+
+- step `last`: `path` of `odd`, `path` of `rejects`, `subject` of `send-sheet`
+- loop item `shop`: `key` of the loop itself, the condition of the If, `column ShopId` of `add-shop`, `in` of the loop over
+  tills, `path` of `read-till`, `bind shop` of `note-shop`
+- variable `shops`: `in` of the loop over shops. The design says that loop lists are always C#
+
+Uses in `.cs`, `.sql`, `.function` and other files are not looked for.
+
+## Numbers
+
+These decide the answer. They are counts, so they do not depend on the machine:
+
+- 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
+  texts over several lines
+- 101 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+  with a byte order mark
+- 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
+  Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
+- 20,000 damaged texts were read whole or refused with a place, and 20,000 random values came back the same
+- All 34 KDL examples in `docs/platform-*.md` can be read
+
+To see whether the tests notice a fault, ten faults were put in by hand, one at a time. The first run missed one of them in
+the single edits, a text that moves unevenly. That case is now stricter and catches it.
+
+Times, only to show the size. Other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
+
+| | 60 steps, 13 KB | 531 steps, 115 KB |
+| --- | --- | --- |
+| Open | 0.6 ms, 2.6 ms | 2.7 ms, 23 ms |
+| Change a setting | 0.3 ms, 1.5 ms | 4 ms, 30 ms |
+| Wrap two steps and unwrap them | 1.4 ms, 4.8 ms | 38 ms, 55 ms |
+
+## Machine and versions
+
+- Times and the runs by hand: Intel Core Ultra 9 285K, 64 GB memory, NVMe SSD, Windows 11 Pro build 26300, .NET SDK 11.0.100
+- In the workflow: GitHub's `windows-latest`, `ubuntu-24.04` and `macos-latest`, .NET SDK 11.0.1xx
+- KDL 2 as published in `draft-marchan-kdl2.md`, read on 2026-12-26. No packages
+
+## Run it again
+
+```sh
+node prototypes/varia-system/run.mjs graph-files
+```
+
+In this folder, `dotnet run --configuration Release --project tests --` and then `random 60` for more rows, `timing` for the
+times, or `read <files>` to read any KDL files.
+
+## Not tried
+
+- **The test files of the KDL project.** The cases for the reader are our own, written from the text of KDL 2. P42 in the
+  [build plan](../../../docs/platform-build-plan.md) is about running the official ones once outside the repository.
+- **Changes in nested settings,** such as a column inside `format json { ... }`. They are read and kept, and names in them are
+  changed, but no edit addresses them.
+- **Two statements on one line.** KDL allows it and Rune does not. The file opens and values can be changed, but an edit that
+  needs whole lines is refused, with the place.
+- **The full list of words.** `after`, `undoes`, `restart-if-changed` and `into` count as naming something. P13 may add others.
+- **A name that the project declares.** If a step gets the name of a project parameter that the graph uses, `from=` then means
+  the step. Only a check that knows the project can see that.
+- **A file that changes on disk while it is open,** and bytes that are not UTF-8, which are refused.
+- Merging (S0-06), the canvas, and names inside C#.
+
+One assumption: the design shows a path such as `extract.keep` only for a Stage. Here every step in a container is named that
+way from outside, so wrapping `last` in `versions` makes `last.Version` into `versions.last.Version`. A step in a lane has no
+name outside the lane.
+
+## What would change in the design
+
+- [platform-proposal.md](../../../docs/platform-proposal.md#the-file-format), "Every container ends with its name, as in
+  `} // extract`, or with its kind if it has no name, as in `} // if`": every container should have a name, If, Switch and
+  While too, so that a wire or a row reader can name it. S1-03 writes down the words, so it is the place to decide this.
+- The same page, "An edit touches only the lines it needs": add that a step which crosses the edge of a container also changes
+  the wires that would cross it, and the values that name it.

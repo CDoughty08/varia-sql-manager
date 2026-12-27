@@ -1,0 +1,66 @@
+graph load-orders id=g7k2m9qx {
+  doc "Load changed orders, price them, and set bad rows aside"
+
+  step last tool=sql.query id=s2w5n {
+    connection warehouse
+    query "SELECT Version FROM etl.LoadedTo WHERE Name = 'orders'"
+    returns one-row
+  }
+  step now tool=sql.query id=s5j9p {
+    connection sales
+    query "SELECT MIN_ACTIVE_ROWVERSION() AS Version"
+    returns one-row
+  }
+  dataflow extract id=d3f7a {
+    after last on=success
+    after now on=success
+    step changed tool=sql.read id=s4hx1 {
+      connection sales
+      query file="./changed-orders.sql"
+      bind low from=last.Version
+      bind high from=now.Version
+    }
+    stage keep id=s1k8d {
+      in rows from=changed.rows
+    }
+  } // extract
+  dataflow price-and-load id=d8m2e {
+    if-unknown run-again
+    step clean call="../shared/clean-address.blueprint" ref=b9q3tz id=s8c2p {
+      in rows from=extract.keep
+      map Address from=ShipAddress
+      set default-country "NO"
+    }
+    step price call="./price-line.function" ref=f2w8nd id=s3v7r {
+      in rows from=clean.good
+    }
+    step load tool=sql.write id=sm51d {
+      in rows from=price.rows
+      connection warehouse
+      target "dbo.OrderLines"
+      mode merge key=OrderLineId
+    }
+    step rejects tool=file.write id=sw0rb {
+      in rows from=clean.rejected
+      connection landing
+      path value=#"$"rejects/orders-{Convert.ToHexString(last.Version)}.csv""#
+      write temporary-name=#true
+      if-exists replace
+    }
+  } // price-and-load
+  step save tool=sql.run id=s9r4c {
+    after price-and-load on=success
+    connection warehouse
+    query file="./save-loaded-to.sql"
+    bind high from=now.Version
+    saves-progress #true
+    if-unknown run-again
+  }
+  step notify tool=mail.send id=s6t4y {
+    after save on=success
+    connection mail
+    to "data-team@example.com"
+    subject "Orders and rejects written"
+    if-unknown run-again
+  }
+}

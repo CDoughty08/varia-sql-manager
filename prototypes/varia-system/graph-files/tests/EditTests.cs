@@ -1,0 +1,435 @@
+namespace Varia.Proofs.GraphFiles.Tests;
+
+/// <summary>One case for each edit: the lines that may change are written down first, then all bytes are compared.</summary>
+static class EditTests
+{
+    static readonly string Night = Sample.Read("nightly-close.graph");
+
+    static readonly (string Name, Func<string, string> Make)[] Formats =
+    [
+        ("LF", text => text), ("CRLF", text => text.Replace("\n", "\r\n")), ("LF and a byte order mark", text => "\uFEFF" + text), ("CRLF and a byte order mark", text => "\uFEFF" + text.Replace("\n", "\r\n"))
+    ];
+
+    static Func<string> Ids() { var n = 0; return () => $"new{++n}"; }
+
+    static void Edit(Cases cases, string name, Action<LinePlan> plan, Action<GraphEditor> edit, Action<GraphEditor>? after = null) => cases.Run(name, () =>
+    {
+        foreach (var (format, make) in Formats)
+        {
+            var lines = new LinePlan(Night);
+            plan(lines);
+            byte[] before = KdlText.Encode(make(Night)), expected = KdlText.Encode(make(lines.Result()));
+            Check.That(!before.AsSpan().SequenceEqual(expected), "The plan changes nothing");
+
+            var editor = new GraphEditor(before, Ids());
+            var ids = editor.Graph.Items.ToDictionary(item => item.Id!, item => editor.NoteOf(item.Node));
+            edit(editor);
+            Check.Same(expected, editor.Bytes, format);
+            // Whoever is still there is the same step, with the same note.
+            if (after == null) foreach (var item in editor.Graph.Items) if (ids.TryGetValue(item.Id!, out var note)) Check.That(editor.NoteOf(item.Node) == note, $"The note of {item.Id} changed");
+            after?.Invoke(editor);
+            var steps = 0;
+            while (editor.CanUndo) { editor.Undo(); steps++; }
+            Check.Same(before, editor.Bytes, $"{format}, after undo");
+            for (; steps > 0; steps--) editor.Redo();
+            Check.Same(expected, editor.Bytes, $"{format}, after redo");
+        }
+    });
+
+    static GraphAddress A(string id, string word, string? name = null) => new(id, word, name);
+    static NewItem Sequence(string name) => new("sequence", name, [], []);
+
+    public static void Run(Cases cases)
+    {
+        cases.Run("the sample has 60 steps, nested containers and no problem", () =>
+        {
+            var graph = new GraphEditor(KdlText.Encode(Night)).Graph;
+            Check.That(graph.Items.Count(item => item.Word is "step" or "stage") == 60, $"{graph.Items.Count(item => item.Word is "step" or "stage")} steps");
+            Check.That(graph.Problems.Count == 0, string.Join("; ", graph.Problems.Select(problem => problem.Text)));
+        });
+
+        Settings(cases);
+        AddAndDelete(cases);
+        Names(cases);
+        Wires(cases);
+        Moves(cases);
+        Copies(cases);
+        Notes(cases);
+        Refusals(cases);
+        Oddities(cases);
+    }
+
+    static void Settings(Cases cases)
+    {
+        Edit(cases, "change a setting", p => p.Change(p.In("step write-stock", "mode"), "append", "replace"), e => e.SetSetting(A("s3b7f", "mode"), NewValue.Word("replace")));
+        Edit(cases, "change a setting that has a comment behind it", p => p.Change(p.At("connection warehouse-host //"), "warehouse-host ", "db-host "), e => e.SetSetting(A("sf6d2", "connection"), NewValue.Word("db-host")));
+        Edit(cases, "change a setting from fixed to a variable", p => p.Change(p.At("time-limit \"20m\""), "\"20m\"", "from=region"), e => e.SetSetting(A("q6t9s", "time-limit"), NewValue.From("region")));
+        Edit(cases, "change a setting from a variable to C#", p => p.Change(p.In("step load tool", "batch-size"), "from=batchSize", "value=#\"region == \"NO\" ? 50 : 5\"#"), e => e.SetSetting(A("sm51d", "batch-size"), NewValue.Code("region == \"NO\" ? 50 : 5")));
+        Edit(cases, "change a named setting", p => p.Change(p.At("bind message"), "error.Message", "error.Number"), e => e.SetSetting(A("sn5g8", "bind", "message"), NewValue.Code("error.Number")));
+        Edit(cases, "change one line of a text over several lines", p => p.Change(p.At("JOIN dbo.Tills"), "JOIN", "LEFT JOIN"), e =>
+            e.SetSetting(A("sh4p1", "query"), NewValue.Text(Value(e, "sh4p1", "query").Replace("JOIN", "LEFT JOIN"))));
+        Edit(cases, "add a line to a raw text over several lines", p => p.Add(p.At("DELETE FROM stg.Stock"), "          DELETE FROM stg.\"Odd\\Names\";"), e =>
+            e.SetSetting(A("se3m5", "query"), NewValue.Text(Value(e, "se3m5", "query") + "\n  DELETE FROM stg.\"Odd\\Names\";")));
+        Edit(cases, "change a text to one over several lines", p => p.Change(p.At("query \"EXEC etl.CloseTills\""), "\"EXEC etl.CloseTills\"", "\"\"\"").Add(p.At("query \"EXEC etl.CloseTills\""), "            EXEC etl.CloseTills;", "", "            SELECT 1;", "            \"\"\""), e =>
+            e.SetSetting(A("sy9e3", "query"), NewValue.Text("EXEC etl.CloseTills;\n\nSELECT 1;")));
+        Edit(cases, "add a setting", p => p.Add(p.In("step load tool", "batch-size"), "      time-limit \"2h\""), e => e.SetSetting(A("sm51d", "time-limit"), NewValue.Text("2h")));
+        Edit(cases, "add a setting to a container", p => p.Add(p.In("sequence reports", "keep-going"), "    time-limit \"2h\""), e => e.SetSetting(A("q3h7s", "time-limit"), NewValue.Text("2h")));
+        Edit(cases, "remove a setting with its note", p => p.Remove(p.At("// Two sales with one"), p.At("unique SaleNumber")), e => e.SetSetting(A("sk6h1", "unique"), null));
+        Edit(cases, "change, add and remove a property", p => p.Change(p.At("fresh ModifiedAt"), "\"6h\"", "\"8h\"").Change(p.At("fresh ModifiedAt"), " on-fail=warn", "").Change(p.At("for-each shop"), " id=", " name=shop id="), e =>
+        {
+            e.SetProperty(A("s7c3m", "fresh"), "within", NewValue.Text("8h"));
+            e.SetProperty(A("s7c3m", "fresh"), "on-fail", null);
+            e.SetProperty(new GraphAddress("l7r3x"), "name", NewValue.Word("shop"));
+        });
+        Edit(cases, "change a parameter", p => p.Change(p.At("parameter batchSize"), "5000", "8000"), e => e.SetProperty(A("g4n8c2vb", "parameter", "batchSize"), "default", NewValue.Number("8000")));
+        Edit(cases, "change a variable", p => p.Change(p.At("var written"), "type=int value=0", "type=bigint value=\"batchSize * 2\""), e =>
+        {
+            e.SetProperty(A("g4n8c2vb", "var", "written"), "type", NewValue.Word("bigint"));
+            e.SetProperty(A("g4n8c2vb", "var", "written"), "value", NewValue.Text("batchSize * 2"));
+        });
+    }
+
+    static string Value(GraphEditor editor, string id, string word) => editor.Graph.Item(id).Settings.Single(node => node.Name == word).Arguments.First().Value.Text;
+
+    static void AddAndDelete(Cases cases)
+    {
+        Edit(cases, "add a step behind another one", p => p.Add(p.Block("step mark-started").Last, "    step tell tool=mail.send id=new1 {", "      connection mail", "      subject \"Started\"", "    }"), e =>
+            e.Add(new GraphSpot("q1p7r", Behind: "sm8k4"), new NewItem("step", "tell", [("tool", NewValue.Word("mail.send"))], [new("connection", null, NewValue.Word("mail")), new("subject", null, NewValue.Text("Started"))])));
+        Edit(cases, "add a step as the first and one as the last", p => p.Add(p.At("time-limit \"20m\""), "      step begin tool=sql.run id=new1").Add(p.Block("step compare-tills").Last, "      step end tool=sql.run id=new2"), e =>
+        {
+            e.Add(new GraphSpot("q6t9s", First: true), new NewItem("step", "begin", [("tool", NewValue.Word("sql.run"))], []));
+            // The last one still comes before the finally lane.
+            e.Add(new GraphSpot("q6t9s"), new NewItem("step", "end", [("tool", NewValue.Word("sql.run"))], []));
+        });
+        Edit(cases, "add a container with a step in it", p => p.Add(p.Block("step free-space").Last, "  sequence extra id=new1 {", "    step inner tool=sql.run id=new2 {", "      connection sales", "    }", "  } // extra"), e =>
+        {
+            var box = e.Add(new GraphSpot("g4n8c2vb", Behind: "sf6d2"), Sequence("extra")).NewId!;
+            var step = e.Add(new GraphSpot(box), new NewItem("step", "inner", [("tool", NewValue.Word("sql.run"))], [])).NewId!;
+            e.SetSetting(A(step, "connection"), NewValue.Word("sales"));
+        });
+        Edit(cases, "add a step to a lane", p => p.Add(p.Block("step close-tills").Last, "        step tell tool=mail.send id=new1"), e =>
+            e.Add(new GraphSpot("q6t9s", "finally"), new NewItem("step", "tell", [("tool", NewValue.Word("mail.send"))], [])));
+        // One wire in and one out become one. The note of the step goes too.
+        Edit(cases, "delete a step between two others", p => p.Remove(p.Block("step mark-started"), above: 1).Change(p.At("after mark-started on"), "mark-started", "empty-staging"), e => e.Delete("sm8k4"));
+        Edit(cases, "delete a row step between two others", p => p.Remove(p.Block("step add-shop")).Change(p.At("in rows from=add-shop.rows"), "add-shop", "read-stock"), e => e.Delete("sa7d4"));
+        Edit(cases, "delete a step with several wires", p => p.Remove(p.Block("step build-sheet")).Remove(p.In("step send-sheet", "after build-sheet")).Remove(p.In("step upload-sheet", "after build-sheet")), e => e.Delete("s7h3x"));
+        Edit(cases, "delete a step whose result others use", p => p.Remove(p.Block("step last")).Remove(p.At("// Not before the version"), p.At("after last on=success")), e =>
+        {
+            var result = e.Delete("s2w5n");
+            Check.That(result.Broken is [{ Text: "last.Version" }], "The value that lost its step is not in the result");
+        }, _ => { });
+        Edit(cases, "delete a container", p => p.Remove(p.Block("sequence prepare"), above: 1).Remove(p.At("after prepare on=success")), e => e.Delete("q1p7r"));
+    }
+
+    static void Names(Cases cases)
+    {
+        Edit(cases, "rename a step", p => p.Change(p.At("step last tool"), "last", "previous").Change(p.At("after last on"), "last", "previous").Change(p.At("bind low from"), "last", "previous"), e =>
+        {
+            var result = e.Rename("s2w5n", "previous");
+            // C# is not changed. The result lists every place where a person or the compiler must look.
+            Check.That(string.Join(", ", result.InCode.Select(place => place.What)) == "path of odd, path of rejects, subject of send-sheet", "In C#: " + string.Join(", ", result.InCode.Select(place => place.What)));
+        });
+        Edit(cases, "rename a step that a lane and a setting name", p => p.Change(p.At("step mark-ended"), "mark-ended", "ended").Change(p.At("after mark-ended"), "mark-ended", "ended").Change(p.At("restart-if-changed"), "mark-ended", "ended"), e => e.Rename("s1u7k", "ended"));
+        Edit(cases, "rename a stage that is read from another Data Flow", p => p.Change(p.At("stage keep"), "keep", "real-sales").Change(p.At("in rows from=extract.keep"), "keep", "real-sales"), e => e.Rename("s1k8d", "real-sales"));
+        Edit(cases, "rename a container", p => p.Change(p.At("dataflow extract"), "extract", "collect").Change(p.At("} // extract"), "extract", "collect").Change(p.At("after extract"), "extract", "collect").Change(p.At("in rows from=extract.keep"), "extract", "collect"), e => e.Rename("d3f7a", "collect"));
+        Edit(cases, "rename a container with a text over several lines", p => p.Change(p.At("sequence prepare"), "prepare", "get-ready").Change(p.At("} // prepare"), "prepare", "get-ready").Change(p.At("after prepare"), "prepare", "get-ready"), e =>
+        {
+            var before = Value(e, "se3m5", "query");
+            e.Rename("q1p7r", "get-ready");
+            Check.That(Value(e, "se3m5", "query") == before, "The text has another value");
+        });
+        Edit(cases, "rename the item of a loop", p =>
+        {
+            p.Change(p.At("for-each shop"), "each shop", "each store").Change(p.At("} // shop"), "shop", "store").Change(p.At("after shop"), "shop", "store");
+            foreach (var step in new[] { "step ping", "step lock-stock", "step read-stock", "step free-stock" }) p.Change(p.In(step, "connection from=shop"), "shop", "store");
+        }, e => Check.That(e.Rename("l7r3x", "store").InCode.Count == 6, "Not every use in C# is listed"));
+        Edit(cases, "rename a parameter", p => p.Change(p.At("parameter batchSize"), "batchSize", "batch-rows").Change(p.In("step write-stock", "batch-size"), "batchSize", "batch-rows").Change(p.In("step load tool", "batch-size"), "batchSize", "batch-rows"), e => e.RenameDeclaration(A("g4n8c2vb", "parameter", "batchSize"), "batch-rows"));
+        Edit(cases, "rename a variable", p => p.Change(p.At("var shops"), "shops", "open-shops").Change(p.At("into shops"), "shops", "open-shops"), e =>
+            Check.That(e.RenameDeclaration(A("g4n8c2vb", "var", "shops"), "open-shops").InCode is [{ Text: "shops" }], "The loop over it is not listed"));
+    }
+
+    static void Wires(Cases cases)
+    {
+        Edit(cases, "connect two steps", p => p.Add(p.In("step save", "after checks"), "      after swap-stock on=success"), e => e.Connect("s1a6v", "s9r4c"));
+        Edit(cases, "connect a step without a wire so far", p => p.Add(p.At("step weekly-sales"), "      after daily-sales on=failure"), e => e.Connect("s5f1t", "s6g2u", "failure"));
+        Edit(cases, "connect a container that has a title", p => p.Add(p.At("title \"Which shops?\""), "    after free-space on=success").Remove(p.At("// Not before"), p.At("after last on")), e =>
+        {
+            e.Disconnect("s2w5n", "sh4p1");
+            e.Connect("sf6d2", "sh4p1");
+        });
+        Edit(cases, "disconnect two steps", p => p.Remove(p.At("after daily-sales")), e => e.Disconnect("s5f1t", "s7h3x"));
+        Edit(cases, "disconnect a wire with a note", p => p.Remove(p.At("// Either way"), p.In("step notify", "after reports")), e => e.Disconnect("q3h7s", "s6t4y"));
+        Edit(cases, "disconnect and connect rows", p => p.Change(p.At("in rows from=split-size.normal"), "normal", "large").Change(p.In("step load-large", "in rows"), "split-size.large", "extract.keep"), e =>
+        {
+            e.Disconnect("sx3u7", "sm51d");
+            e.ConnectRows("sx3u7", "large", "sm51d");
+            e.Disconnect("sx3u7", "sg7i2");
+            e.ConnectRows("s1k8d", null, "sg7i2");
+        });
+    }
+
+    static void Moves(Cases cases)
+    {
+        // Its own wire now begins at the container that it left, and nothing inside waited for it.
+        Edit(cases, "move a step out of a container", p =>
+        {
+            var (first, last) = p.Block("step count-old");
+            p.Change(p.At("after mark-started on"), "mark-started", "prepare").Move(first, last, p.At("} // prepare"), -2);
+        }, e => e.Move("sc9v3", new GraphSpot("g4n8c2vb", Behind: "q1p7r")));
+        Edit(cases, "move a step into a container", p =>
+        {
+            // The container waited for this step. A wire from inside to its own container is no wire.
+            var (first, last) = p.Block("step free-space");
+            p.Remove(p.At("after free-space")).Move(first, last, p.Block("step count-old").Last, 2);
+        }, e => e.Move("sf6d2", new GraphSpot("q1p7r")));
+        Edit(cases, "move a step with a note and wires into a container", p =>
+        {
+            var note = p.At("// Finance starts");
+            var (_, last) = p.Block("step notify");
+            // It waited for reports. Its other two wires come from outside, so they now lead to the container.
+            p.Remove(p.At("// Either way"), p.In("step notify", "after reports")).Remove(p.At("after remove-old")).Remove(p.At("after update-stats"))
+                .Add(p.In("sequence reports", "after publish"), "    after remove-old on=success", "    after update-stats on=success")
+                .Move(note, last, p.Block("step upload-sheet").Last, 2).Remove(p.In("step old-files", "after reports"));
+        }, e =>
+        {
+            // Old files waits for reports and would close a circle.
+            e.Disconnect("q3h7s", "s5o1e");
+            e.Move("s6t4y", new GraphSpot("q3h7s"));
+        });
+        Edit(cases, "move a container with a text over several lines out", p =>
+        {
+            var (first, last) = p.Block("for-each till");
+            p.Move(first, last, p.Block("if \"shop.HasStock").Last, -2).Remove(p.At("after till on")).Add(p.In("sequence tills", "after ping"), "      after till on=success");
+        }, e =>
+        {
+            var before = Value(e, "sz8q5", "query");
+            e.Move("l2c8y", new GraphSpot("l7r3x", Behind: "c8w4r"));
+            Check.That(Value(e, "sz8q5", "query") == before, "The text has another value");
+        });
+        Edit(cases, "move a Data Flow whose Stage is read elsewhere", p =>
+        {
+            var (first, last) = p.Block("dataflow extract");
+            p.Remove(p.At("after prepare on")).Change(p.At("after extract"), "extract", "prepare").Change(p.At("in rows from=extract.keep"), "extract.", "prepare.extract.").Move(first, last, p.Block("step count-old").Last, 2);
+        }, e => e.Move("d3f7a", new GraphSpot("q1p7r")));
+        Edit(cases, "move a step beside another one in the same container", p => { var (first, last) = p.Block("step weekly-sales"); p.Move(first, last, p.In("sequence reports", "keep-going"), 0); }, e => e.Move("s6g2u", new GraphSpot("q3h7s", First: true)));
+
+        Edit(cases, "wrap two steps", p =>
+        {
+            int first = p.At("step rebuild-index"), last = p.Block("step update-stats").Last;
+            p.Remove(p.In("step rebuild-index", "after history")).Shift(first, last, 2)
+                .Add(first - 1, "  sequence care id=new1 {", "    after history on=success").Add(last, "  } // care").Change(p.At("after update-stats"), "update-stats", "care");
+        }, e => e.Wrap(["s8r4h", "s9s5i"], Sequence("care")));
+        Edit(cases, "wrap a step whose result others use", p =>
+        {
+            var (first, last) = p.Block("step last");
+            p.Shift(first, last, 2).Add(first - 1, "  sequence versions id=new1 {").Add(last, "  } // versions").Change(p.At("after last on"), "last", "versions").Change(p.At("bind low"), "last.", "versions.last.");
+        }, e => e.Wrap(["s2w5n"], Sequence("versions")));
+        Edit(cases, "wrap steps that do not stand together", p =>
+        {
+            var (first, last) = p.Block("step old-files");
+            var (second, end) = p.Block("step remove-old");
+            p.Remove(p.In("step old-files", "after reports")).Shift(first, last, 2).Add(first - 1, "  sequence tidy id=new1 {", "    title \"Tidy up\"", "    after reports on=success");
+            p.Move(second, end, last, 2).Add(last, "  } // tidy").Change(p.In("step count-files", "after old-files"), "old-files", "tidy").Change(p.At("after remove-old"), "remove-old", "tidy");
+        }, e => e.Wrap(["s6p2f", "s5o1e"], new NewItem("sequence", "tidy", [], [new("title", null, NewValue.Text("Tidy up"))])));
+        Edit(cases, "wrap a container with a text over several lines", p =>
+        {
+            var (first, last) = p.Block("sequence prepare");
+            p.Remove(p.At("after list-shops")).Remove(p.At("after free-space")).Shift(first - 1, last, 2)
+                .Add(first - 2, "  sequence start id=new1 {", "    after list-shops on=success", "    after free-space on=success").Add(last, "  } // start").Change(p.At("after prepare on"), "prepare", "start");
+        }, e =>
+        {
+            var before = Value(e, "se3m5", "query");
+            e.Wrap(["q1p7r"], Sequence("start"));
+            Check.That(Value(e, "se3m5", "query") == before, "The text has another value");
+        });
+        Edit(cases, "wrap a step with a text over several lines in an if", p =>
+        {
+            var (first, last) = p.Block("step send-sheet");
+            p.Remove(p.In("step send-sheet", "after build-sheet")).Shift(first, last, 2).Add(first - 1, "    if \"region != null\" id=new1 {", "      after build-sheet on=success").Add(last, "    } // if");
+        }, e =>
+        {
+            var before = Value(e, "s8i4y", "body");
+            e.Wrap(["s8i4y"], new NewItem("if", null, [("", NewValue.Text("region != null"))], []));
+            Check.That(Value(e, "s8i4y", "body") == before, "The text has another value");
+        });
+
+        Edit(cases, "unwrap a container with a text over several lines", p =>
+        {
+            var (first, last) = p.Block("sequence prepare");
+            p.Remove(first - 1, p.In("sequence prepare", "one-transaction")).Remove(last).Shift(p.At("step empty-staging"), last - 1, -2)
+                .Add(p.At("step empty-staging"), "    after list-shops on=success", "    after free-space on=success").Change(p.At("after prepare on"), "prepare", "count-old");
+        }, e =>
+        {
+            var before = Value(e, "se3m5", "query");
+            e.Unwrap("q1p7r");
+            Check.That(Value(e, "se3m5", "query") == before, "The text has another value");
+        });
+        Edit(cases, "unwrap a container where two begin and one ends", p =>
+        {
+            var (first, last) = p.Block("sequence checks");
+            p.Remove(first, first + 1).Remove(last).Shift(first + 2, last - 1, -2).Add(p.At("step sales-ok"), "      after close-day on=success").Add(p.At("step stock-ok"), "      after close-day on=success").Change(p.At("after checks"), "checks", "both-ok");
+        }, e => e.Unwrap("q5v2e"));
+        Edit(cases, "unwrap a container where three end", p =>
+        {
+            var (first, last) = p.Block("sequence reports");
+            p.Remove(first, first + 2).Remove(last).Shift(first + 3, last - 1, -2).Add(p.At("step daily-sales"), "    after publish on=success").Add(p.At("step weekly-sales"), "    after publish on=success");
+            p.Change(p.In("step old-files", "after reports"), "reports", "send-sheet").Add(p.In("step old-files", "after reports"), "    after upload-sheet on=success");
+            p.Change(p.In("step notify", "after reports"), "reports", "send-sheet").Add(p.At("after update-stats"), "    after upload-sheet on=any");
+        }, e => e.Unwrap("q3h7s"));
+        Edit(cases, "unwrap a container with a finally lane", p =>
+        {
+            var (first, last) = p.Block("sequence tills");
+            var lane = p.Block("step close-tills");
+            p.Remove(first, first + 2).Remove(lane.First - 1, last).Shift(first + 3, lane.First - 2, -2).Add(p.At("for-each till"), "      after ping on=success");
+        }, e => e.Unwrap("q6t9s"));
+    }
+
+    static void Copies(Cases cases)
+    {
+        Edit(cases, "copy a step with its note and paste it beside", p =>
+        {
+            var (first, last) = p.Block("step load tool");
+            var copy = p.Copy(first - 2, last).Where(line => !line.Contains("in rows")).Select(line => line.Replace("step load ", "step load2 ").Replace("sm51d", "new1")).ToArray();
+            p.Add(last, copy);
+        }, e => e.Paste(new GraphSpot("d8m2e", Behind: "sm51d"), e.Copy(["sm51d"])));
+        Edit(cases, "copy a container with a text over several lines and paste it deeper", p =>
+        {
+            var (first, last) = p.Block("sequence prepare");
+            string[] names = ["prepare", "empty-staging", "mark-started", "count-old"], ids = ["q1p7r", "se3m5", "sm8k4", "sc9v3"], now = ["prepare2", "empty-staging-2", "mark-started-2", "count-old-2"];
+            var copy = p.Copy(first - 1, last, 2).Where(line => !line.Contains("after list-shops") && !line.Contains("after free-space")).ToArray();
+            for (var i = 0; i < 4; i++) copy = copy.Select(line => line.Replace(ids[i], $"new{i + 1}").Replace($"step {names[i]} ", $"step {now[i]} ").Replace($"sequence {names[i]} ", $"sequence {now[i]} ").Replace($"after {names[i]} ", $"after {now[i]} ").Replace($"}} // {names[i]}", $"}} // {now[i]}")).ToArray();
+            p.Add(p.Block("step upload-sheet").Last, copy);
+        }, e =>
+        {
+            var pasted = e.Paste(new GraphSpot("q3h7s"), e.Copy(["q1p7r"])).NewId!;
+            Check.That(Value(e, e.Graph.Item(pasted).Items[0].Id!, "query") == Value(e, "se3m5", "query"), "The text has another value");
+        });
+        Edit(cases, "cut a step and paste it into a lane", p =>
+        {
+            var (first, last) = p.Block("step update-stats");
+            p.Remove(first, last).Remove(p.At("after update-stats")).Add(p.Block("step mark-ended").Last, p.Copy(first, last, 2).Where(line => !line.Contains("after ")).Select(line => line.Replace("s9s5i", "new1")).ToArray());
+        }, e =>
+        {
+            var copy = e.Copy(["s9s5i"]);
+            // The note of the wire to it goes with the wire, and the bridge is not wanted here.
+            e.Disconnect("s9s5i", "s6t4y");
+            e.Delete("s9s5i");
+            e.Paste(new GraphSpot("g4n8c2vb", "finally", "s1u7k"), copy);
+        });
+
+        cases.Run("paste into a file with other line ends and tabs", () =>
+        {
+            const string target = "graph small id=g1 {\r\n\tsequence box id=q1 {\r\n\t\tstep one id=s1\r\n\t} // box\r\n}\r\n";
+            var from = new GraphEditor(KdlText.Encode(Night));
+            var into = new GraphEditor(KdlText.Encode(target), Ids());
+            var result = into.Paste(new GraphSpot("q1"), from.Copy(["se3m5"]));
+            Check.That(Value(into, result.NewId!, "query") == Value(from, "se3m5", "query"), "The text has another value");
+            Check.That(!into.Text.Replace("\r\n", "").Contains('\n'), "A line has another line end");
+            Check.That(into.Text.Contains("\t\tstep empty-staging tool=sql.run id=new1 {\r\n"), into.Text);
+            into.Undo();
+            Check.Same(KdlText.Encode(target), into.Bytes, "after undo");
+        });
+    }
+
+    static void Notes(Cases cases)
+    {
+        Edit(cases, "add a note to a step", p => p.Add(p.At("step now") - 1, "  // The newest version that is safe to read.", "  //", "  // Ask Kari."), e => e.SetNote(new GraphAddress("s5j9p"), "The newest version that is safe to read.\n\nAsk Kari."), _ => { });
+        Edit(cases, "change one line of a note", p => p.Change(p.At("// Above 10000 the night"), "fills", "fills up"), e => e.SetNote(new GraphAddress("sm51d"), "TODO: ask finance before raising the batch size.\nAbove 10000 the night load fills up the log."), _ => { });
+        Edit(cases, "remove a note", p => p.Remove(p.At("// Prices come")), e => e.SetNote(new GraphAddress("d8m2e"), null), _ => { });
+        Edit(cases, "change the note of the graph", p => p.Change(p.At("// Runs every night"), "02:00", "03:00"), e => e.SetNote(new GraphAddress("g4n8c2vb"), e.NoteOf(e.Graph.Root.Node)!.Replace("02:00", "03:00")), _ => { });
+        Edit(cases, "remove the note of the graph and give it another", p => p.Remove(0, 1).Add(1, "// New."), e => { e.SetNote(new GraphAddress("g4n8c2vb"), ""); e.SetNote(new GraphAddress("g4n8c2vb"), "New."); }, _ => { });
+        Edit(cases, "change the notes of a wire, a setting and a parameter", p => p.Change(p.At("// Only lines"), "Only lines", "Lines").Change(p.At("// Two sales"), "March", "May").Add(p.At("parameter batchSize"), "  // NO or SE."), e =>
+        {
+            e.SetNote(A("s3v7r", "in", "rows"), "Lines that passed the address check.");
+            e.SetNote(A("sk6h1", "unique"), "Two sales with one number were a real fault in May.");
+            e.SetNote(A("g4n8c2vb", "parameter", "region"), "NO or SE.");
+        });
+        Edit(cases, "a comment that is no note stays when a note is added", p => p.Add(p.At("the shop system can use"), "    // Slow."), e => e.SetNote(new GraphAddress("s3v7r"), "Slow."), _ => { });
+    }
+
+    static void Refusals(Cases cases)
+    {
+        void Refused(string name, Action<GraphEditor> edit, string says) => cases.Run($"refuse {name}", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(Night));
+            var message = Check.Throws<GraphEditException>(() => edit(editor), name).Message;
+            Check.That(message.Contains(says), $"It says: {message}");
+            // Some prepare the graph with an edit of their own.
+            while (editor.CanUndo) editor.Undo();
+            Check.Same(KdlText.Encode(Night), editor.Bytes, "after the refused edit");
+        });
+
+        Refused("a name that is taken", e => e.Rename("s2w5n", "now"), "there twice");
+        Refused("a name that hides an outer one", e => e.Rename("se3m5", "extract"), "hides");
+        Refused("a name that is not plain", e => e.Rename("s2w5n", "a.b"), "cannot be a name");
+        Refused("a wire that makes a circle", e => e.Connect("sc9v3", "se3m5"), "circle");
+        Refused("a wire between steps that are not neighbours", e => e.Connect("se3m5", "s5j9p"), "neighbours");
+        Refused("a wrap that makes a circle", e => e.Wrap(["se3m5", "sc9v3"], Sequence("both")), "circle");
+        Refused("an if around a step that others wait for", e => e.Wrap(["q1p7r"], new NewItem("if", null, [("", NewValue.Text("a"))], [])), "no name to wait for");
+        Refused("an if around a Data Flow whose Stage is read", e => { e.Disconnect("d3f7a", "l7r3x"); e.Wrap(["d3f7a"], new NewItem("if", null, [("", NewValue.Text("a"))], [])); }, "no name from there");
+        Refused("a move into a lane with a wire from outside it", e => e.Move("s9s5i", new GraphSpot("g4n8c2vb", "finally")), "a lane");
+        Refused("a container in a Data Flow", e => e.Wrap(["s8c2p"], Sequence("both")), "only row steps");
+        Refused("the end of a Data Flow around its steps", e => e.Unwrap("d5q9u"), "outside a Data Flow");
+        Refused("a move into itself", e => e.Move("q8c3w", new GraphSpot("q5v2e")), "cannot be moved");
+        Refused("a wired row step in another Data Flow", e => e.Move("s8c2p", new GraphSpot("d5q9u")), "without a Stage");
+        Refused("a row step that others read in another Data Flow", e => { e.Disconnect("s1k6a", "s2l7b"); e.Move("s2l7b", new GraphSpot("d6k2v")); }, "without a Stage");
+        Refused("a row step that others read in a lane", e => e.Move("s2l7b", new GraphSpot("g4n8c2vb", "finally")), "no name from there");
+        Refused("another id", e => e.SetProperty(new GraphAddress("s2w5n"), "id", NewValue.Word("x")), "never changes");
+        Refused("a number that is none", e => e.SetSetting(new GraphAddress("sm51d", "batch-size"), NewValue.Number("12abc")), "cannot be written");
+        Refused("a number that would close the step", e => e.SetSetting(new GraphAddress("sm51d", "batch-size"), NewValue.Number("1\n}")), "cannot be written");
+        Refused("a character that no file may hold in a note", e => e.SetNote(new GraphAddress("sm51d"), "a\u202Eb"), "would break the file");
+        Refused("a step that is not there", e => e.Delete("nope"), "There is no step");
+    }
+
+    /// <summary>Files that KDL allows and the designer would not write.</summary>
+    static void Oddities(Cases cases)
+    {
+        void Odd(string name, string before, Action<GraphEditor> edit, string after) => cases.Run(name, () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(before), Ids());
+            edit(editor);
+            Check.Same(KdlText.Encode(after), editor.Bytes, name);
+            while (editor.CanUndo) editor.Undo();
+            Check.Same(KdlText.Encode(before), editor.Bytes, "after undo");
+        });
+        const string G = "graph g id=g1 {\n";
+
+        Odd("a step without braces gets them with its first setting", G + "  step a id=s1 // why\n}\n", e => e.SetSetting(A("s1", "to"), NewValue.Text("x")), G + "  step a id=s1 { // why\n    to \"x\"\n  }\n}\n");
+        Odd("an empty container gets lines of its own", G + "  sequence a id=q1 {}\n}\n", e => e.Add(new GraphSpot("q1"), new NewItem("step", "b", [], [])), G + "  sequence a id=q1 {\n    step b id=new1\n  } // a\n}\n");
+        Odd("a graph without braces and line end gets both", "graph g id=g1", e => e.Add(new GraphSpot("g1"), new NewItem("step", "b", [], [])), "graph g id=g1 {\n  step b id=new1\n}\n");
+        Odd("a closing line that says something else stays", G + "  sequence a id=q1 {\n    step b id=s1\n  } // keep me\n}\n", e => e.Rename("q1", "c"), G + "  sequence c id=q1 {\n    step b id=s1\n  } // keep me\n}\n");
+        Odd("a closing line without a name gets one", G + "  sequence a id=q1 {\n    step b id=s1\n  }\n}\n", e => e.Rename("q1", "c"), G + "  sequence c id=q1 {\n    step b id=s1\n  } // c\n}\n");
+        Odd("names between quotes keep them", G + "  step \"a\" id=s1\n  step b id=s2 {\n    after #\"a\"# on=success\n    bind x from=\"a.Rows\"\n    bind y from=\"\\u{61}.Rows\"\n  }\n}\n", e => e.Rename("s1", "c"), G + "  step \"c\" id=s1\n  step b id=s2 {\n    after #\"c\"# on=success\n    bind x from=\"c.Rows\"\n    bind y from=\"c.Rows\"\n  }\n}\n");
+        Odd("containers side by side may use the same name", G + "  sequence x id=q1 {\n    step a id=s1\n    step b id=s2 {\n      after a\n    }\n  } // x\n  sequence y id=q2 {\n    step a id=s3\n    step b id=s4 {\n      after a\n    }\n  } // y\n}\n", e => e.Rename("s1", "c"), G + "  sequence x id=q1 {\n    step c id=s1\n    step b id=s2 {\n      after c\n    }\n  } // x\n  sequence y id=q2 {\n    step a id=s3\n    step b id=s4 {\n      after a\n    }\n  } // y\n}\n");
+        Odd("a comment over several lines in front of a step is not cut", G + "  /* one\n     two */ step a id=s1 // three\n  step b id=s2\n}\n", e => e.Delete("s1"), G + "  step b id=s2\n}\n");
+        Odd("a statement over several lines moves whole", G + "  step a \\ // why\n    tool=x \\\n    id=s1\n  sequence b id=q1 {\n    step c id=s2\n  } // b\n}\n", e => e.Move("s1", new GraphSpot("q1")), G + "  sequence b id=q1 {\n    step c id=s2\n    step a \\ // why\n      tool=x \\\n      id=s1\n  } // b\n}\n");
+        Odd("a text that stands further left than its step does not move", G + "  step a id=s1 {\n    query \"\"\"\n SELECT 1\n   FROM t\n \"\"\"\n  }\n  sequence b id=q1 {\n    step c id=s2\n    step d id=s3 {\n      query \"\"\"\n   SELECT 2\n     FROM u\n   \"\"\"\n    }\n  } // b\n}\n", e => { e.Move("s1", new GraphSpot("q1")); e.Move("s3", new GraphSpot("g1")); },
+            G + "  sequence b id=q1 {\n    step c id=s2\n    step a id=s1 {\n      query \"\"\"\n   SELECT 1\n     FROM t\n   \"\"\"\n    }\n  } // b\n  step d id=s3 {\n    query \"\"\"\n   SELECT 2\n     FROM u\n   \"\"\"\n  }\n}\n");
+        Odd("a loose comment at the end of a container does not become a note", G + "  sequence a id=q1 {\n    step b id=s1\n    // loose\n  } // a\n  step c id=s2\n}\n", e => { e.Unwrap("q1"); Check.That(e.NoteOf(new GraphAddress("s2")) == null, "It became a note"); }, G + "  step b id=s1\n  // loose\n\n  step c id=s2\n}\n");
+        Odd("a value keeps the name that only its own step knows", G + "  step orders id=s1\n  step read id=s2 {\n    format json {\n      rows orders at=x\n      rows lines at=y {\n        parent OrderId from=orders.Id\n      }\n    }\n  }\n}\n", e => e.Rename("s1", "c"), G + "  step c id=s1\n  step read id=s2 {\n    format json {\n      rows orders at=x\n      rows lines at=y {\n        parent OrderId from=orders.Id\n      }\n    }\n  }\n}\n");
+        cases.Run("a value that lost its step inside a container is in the result", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(G + "  sequence a id=q1 {\n    step b id=s1\n  } // a\n  step c id=s2 {\n    bind x from=a.b.Rows\n  }\n}\n"));
+            Check.That(editor.Delete("s1").Broken is [{ Line: 5, Text: "a.b.Rows" }], "It is not");
+        });
+        Odd("a name with spaces gets quotes where it goes", G + "  sequence \"Do it\" id=q1 {\n    step a id=s1\n    step b id=s2 {\n      after a on=success\n      bind x from=a.Rows\n    }\n  } // Do it\n}\n", e => e.Move("s2", new GraphSpot("g1")), G + "  sequence \"Do it\" id=q1 {\n    step a id=s1\n  } // Do it\n  step b id=s2 {\n    after \"Do it\" on=success\n    bind x from=\"Do it.a.Rows\"\n  }\n}\n");
+        Odd("a problem that was there before does not stop an edit", G + "  sequence a id=q1 {\n    step b id=s1 {\n      after c\n    }\n    step c id=s2 {\n      after b\n    }\n  } // a\n}\n", e => { Check.That(e.Graph.Problems.Count == 1, "There is no circle"); e.Rename("q1", "d"); }, G + "  sequence d id=q1 {\n    step b id=s1 {\n      after c\n    }\n    step c id=s2 {\n      after b\n    }\n  } // d\n}\n");
+        cases.Run("no word of a caller can end a line or a block", () =>
+        {
+            const string bad = "x }\"; y {";
+            var editor = new GraphEditor(KdlText.Encode(G + "  step a id=s1\n  step b id=s2\n}\n"), Ids());
+            editor.Connect("s1", "s2", bad);
+            editor.SetSetting(A("s2", bad, bad), NewValue.Word(bad));
+            editor.SetProperty(new GraphAddress("s2"), bad, NewValue.Word(bad));
+            editor.Add(new GraphSpot("g1"), new NewItem(bad, null, [(bad, NewValue.Word(bad))], [new(bad, bad, NewValue.Text(bad))]));
+            Check.That(editor.Graph.Root.Items.Count == 3 && editor.Graph.Item("s2").Settings.Count == 2 && editor.Graph.Item("new1").Word == bad, editor.Text);
+        });
+        cases.Run("two steps on one line are read but not edited", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode("graph g id=g1 {\n  step a id=s1; step b id=s2 { to \"x\"; }\n}\n"));
+            Check.That(Check.Throws<GraphEditException>(() => editor.Delete("s2"), "The delete").Message.StartsWith("Line 2, column 17:", StringComparison.Ordinal), "The place is wrong");
+            editor.SetSetting(A("s2", "to"), NewValue.Text("y"));
+            Check.That(editor.Text == "graph g id=g1 {\n  step a id=s1; step b id=s2 { to \"y\"; }\n}\n", editor.Text);
+        });
+    }
+}
