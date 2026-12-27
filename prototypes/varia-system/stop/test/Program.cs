@@ -119,12 +119,14 @@ void AddCases(Tools tools)
         ("in a graph, waiting", log => TwoDeep(log, Graphs.Work(log, "work", "waits for the token"), Graphs.PutBack(log, "inner cleanup", 600)), "outer.steps[\"\"]/inner.finally[\"\"]"),
         ("in a graph, looping", log => TwoDeep(log, Graphs.Work(log, "work", "waits for the token"), Graphs.Work(log, "inner cleanup", "loops")), "outer.steps[\"\"]/inner.finally[\"\"]"),
         ("in a Function, waiting", log => Graphs.Calls(log, "SlowWait"), "call: inner"),
-        ("in a Function, looping", log => Graphs.Calls(log, "SlowLoop"), "call: inner")
+        ("in a Function, looping", log => Graphs.Calls(log, "SlowLoop"), "call: inner"),
+        ("in a graph, although it comes to its end later", log => TwoDeep(log, Graphs.Work(log, "work", "waits for the token"), Graphs.Work(log, "inner cleanup", "ends after its time")), "outer.steps[\"\"]/inner.finally[\"\"]"),
+        ("in a Function, although it comes to its end later", log => Graphs.Calls(log, "SlowEnd"), "call: inner")
     })
         Case($"a cleanup that takes too long has failed, and the outer one runs: {name}", async () =>
         {
             Ran ran = await RunAsync(tools, graph, TimeSpan.FromSeconds(1), At("work began", run => run.Stop(Stopped)));
-            Log(ran, "work began", "inner cleanup began", "outer cleanup began", "outer cleanup ended");
+            Log(ran, ["work began", "inner cleanup began", .. name.EndsWith("later") ? ["inner cleanup ended"] : Array.Empty<string>(), "outer cleanup began", "outer cleanup ended"]);
             Same(owed, string.Join(", ", ran.Report.NotCleanedUp));
             if (!name.Contains("Function")) Expect(ran.Report.Report.Work.Single(one => one.Path.EndsWith("inner cleanup")).Error!.StartsWith("The cleanup took longer than 1 seconds."), "it failed for another reason");
             return Same("Failed", $"{ran.Report.Report.Outcome}");
@@ -203,6 +205,13 @@ void AddCases(Tools tools)
             return Same(stop ? "Failed" : "Succeeded", $"{ran.Report.Report.Outcome}");
         });
 
+    Case("a step with a lost reply that is not set to Run it again is not repeated", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Step("Lost reply", log, "lost"), Graphs.PutBack(log, "inner cleanup")), enough);
+        Clean(ran, "lost reply began", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended");
+        return Same("outer.steps[\"\"]/inner.steps[\"\"]/lost", string.Join(", ", ran.Report.Unknown));
+    });
+
     // ---- Ordinary work ----
 
     Case("a loop in compiled code ends after a Stop, and the cleanup runs", async () => $"{(await EndsAsync(tools, "loop", null)).Step.TotalMilliseconds:0.0} ms");
@@ -223,6 +232,17 @@ void AddQueries(Tools tools)
             Expect(await UntilAsync(async () => await Query.RunningAsync(Query.Connection("varia-proof"), application) == 0), "the query still runs on the server");
             return $"{ended.Step.TotalMilliseconds:0.0} ms";
         });
+    // The driver is not waiting then, so it tells the server nothing. Without a Cancel in the step this never ends.
+    Case("a query that sends rows ends after a Stop between two rows, also on the server, and the cleanup runs", async () =>
+    {
+        string application = $"varia-proof-{Guid.NewGuid():N}";
+        Ran ran = await RunAsync(tools, log => new("between", new Lane(Graphs.Sequence("outer", new Lane(Graphs.Step("Query", log, "it", null, ("connection", _ => Query.Connection(application)), ("query", _ => "sends rows"))), new Lane(Graphs.PutBack(log, "outer cleanup"))))),
+            enough, At(Query.BetweenRows, run => run.Stop(Stopped)));
+        Clean(ran, "outer cleanup began", "outer cleanup ended");
+        Expect(ran.Report.Report.Work.Single(one => one.Path.EndsWith("/it")).Error!.StartsWith(Stopped), "it ended for another reason");
+        Expect(await UntilAsync(async () => await Query.RunningAsync(Query.Connection("varia-proof"), application) == 0), "the query still runs on the server");
+        return "ended";
+    });
 }
 
 // ---- The table ----
@@ -508,7 +528,7 @@ async Task CompileAllAsync()
     var writer = new StopFunctionWriter(new Toolbox().Add(Load("Loops").Assembly).Add(Load("Group").Assembly));
     List<Function> functions = [.. ProcessCase.Functions(), Graphs.NestedFunction(Name("never", "ends"), "never", "ends"), Graphs.NestedFunction(Name("during the work", "fails"), "during the work", "fails"), Graphs.NestedFunction(Name("during the work", Ignores), "during the work", Ignores),
         .. Graphs.Moments.SelectMany(moment => Hows(moment).Select(how => Graphs.NestedFunction(Name(moment, how), moment, how))),
-        Slow("SlowWait", Graphs.PutBackCode("inner cleanup", 600)), Slow("SlowLoop", Graphs.Do("inner cleanup", "loops")),
+        Slow("SlowWait", Graphs.PutBackCode("inner cleanup", 600)), Slow("SlowLoop", Graphs.Do("inner cleanup", "loops")), Slow("SlowEnd", Graphs.Do("inner cleanup", "ends after its time")),
         new("Items", [("Action<string>", "note")], "object", "0", new UseTool("items", "For each",
             new Dictionary<string, string> { ["in"] = "Enumerable.Range(1, 6)", ["at-once"] = "2", ["keep-going"] = "true" },
             new Dictionary<string, Statement> { ["each"] = Graphs.Tool("one", Graphs.Do("work", "waits for the token"), Graphs.PutBackCode("item cleanup")), ["finally"] = Graphs.PutBackCode("loop cleanup") }))];

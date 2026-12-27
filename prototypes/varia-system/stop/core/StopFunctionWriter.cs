@@ -31,6 +31,8 @@ public sealed class StopFunctionWriter(Toolbox tools) : FunctionWriter(tools)
                     Braces(() =>
                     {
                         Write(cleanup);
+                        // A cleanup that ran out of time has failed, also one that came to its end later. So it stays owed.
+                        Line($"{Sign}.Check();");
                         Line($"{use.Id}_owed.Done();");
                     });
                 });

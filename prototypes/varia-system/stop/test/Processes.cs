@@ -32,6 +32,8 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
                 Graphs.Sequence("right", new Lane(Graphs.Work(log, "right work", "library spins")), new Lane(Graphs.PutBack(log, "right cleanup"))))), AnyOrder: true);
         yield return new("the process dies during a cleanup: the cleanup begins again and runs to its end", "work began", ["work began", "inner cleanup began", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended"], 2, [], [],
             log => Nested(log, Graphs.Work(log, "work", "waits for the token"), Graphs.PutBack(log, "inner cleanup", 2)), KillAt: "inner cleanup began");
+        yield return new("the process dies in a step that is not set to Run it again, without a Stop: it is not repeated", "", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
+            log => Nested(log, Graphs.Work(log, "work", File.Exists(log) ? "ends" : "library sleeps")), KillAt: "work began");
         // The step is set to Run it again in both, and only the Stop makes the difference.
         yield return new("the process dies in a step that is set to Run it again, without a Stop: it is repeated", "", ["work began", "work began", "work ended", .. Cleanups], 2, [], [],
             log => Nested(log, Graphs.Work(log, "work", File.Exists(log) ? "ends" : "library sleeps", again: true)), KillAt: "work began");

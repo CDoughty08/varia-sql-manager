@@ -19,7 +19,10 @@ public sealed class ReadFile : IGraphStep
     }
 }
 
-/// <summary>Runs a query and reads what comes. The token goes to the driver, which tells the server.</summary>
+/// <summary>
+/// Runs a query and reads what comes, as code would that Varia compiled: with the check in its loop. The token goes to the
+/// driver, which tells the server. If the reading ends before the rows do, the step cancels the query itself.
+/// </summary>
 [Tool("Query")]
 public sealed class Query : IGraphStep
 {
@@ -34,6 +37,9 @@ public sealed class Query : IGraphStep
         ("waits", "WAITFOR DELAY '10:00:00'")
     ];
 
+    /// <summary>The step says this once, on its own thread, while no read is waiting.</summary>
+    public const string BetweenRows = "between two rows";
+
     /// <summary>What the last query was doing, for one that does not end.</summary>
     public static volatile string At = "";
 
@@ -47,8 +53,23 @@ public sealed class Query : IGraphStep
         At = "execute";
         await using SqlDataReader reader = await command.ExecuteReaderAsync(stop);
         At = "read";
-        try { while (await reader.ReadAsync(stop)) { } }
-        finally { At = "close"; }
+        bool more = true;
+        try
+        {
+            for (int row = 1; more; row++)
+            {
+                StopSign.Check();
+                more = await reader.ReadAsync(stop);
+                if (row == 50) context.Point(BetweenRows);
+            }
+        }
+        finally
+        {
+            At = "cancel";
+            // Closing a reader reads all rows that are left, which can take hours, and a Cancel that comes later waits for that.
+            if (more) command.Cancel();
+            At = "close";
+        }
         return null;
     }
 

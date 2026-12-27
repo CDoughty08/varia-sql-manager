@@ -14,7 +14,12 @@ public sealed class GuardedStep : IGraphStep
         StoppableExecution execution = StoppableExecution.Of(context.Setting<int>(Guarded.Execution));
         StopScope scope = execution.Run.Scope(context.Setting<string>(Guarded.Scope));
         // The process before this one ended while the step ran.
-        if (context.Try > 1) execution.Run.MarkUnknown(context.Path);
+        if (context.Try > 1)
+        {
+            execution.Run.MarkUnknown(context.Path);
+            // A cleanup begins again in any case. It is there to put things back, and nobody else does it.
+            if (scope == execution.Run.Work && scope.Why is null && !context.Setting(RunItAgain, false)) throw new UnknownResultException("The process ended while the step ran.");
+        }
         while (true)
         {
             if (scope.Why is { } early) throw new StopException(early);

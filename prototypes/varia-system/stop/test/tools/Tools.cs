@@ -24,6 +24,8 @@ public static class Acts
         {
             case "ends": break;
             case "ends in spite of the Stop": Thread.Sleep(200); break;
+            // As a library that takes its time. It comes to its end, but too late.
+            case "ends after its time": SpinWait.SpinUntil(() => StopSign.Stopped); break;
             case "waits for the token": await Task.Delay(Timeout.Infinite, StopSign.Token); break;
             case "loops": for (long turn = 0; ; turn++) { }
             case "fails": throw new InvalidOperationException($"{name} failed.");
