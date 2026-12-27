@@ -540,6 +540,44 @@ static class EditTests
             "blueprint g id=g1 {\n  step a id=s1\n  step c id=s3 {\n    // Then c.\n    after a on=any\n    in data from=a.rows\n  }\n}\n");
         odd("loose comments of a container with nothing but lanes lose one level", start + "  sequence q id=q1 {\n    // loose\n\n    /- step off id=s9 {\n      to x\n    }\n    finally {\n      step a id=s1\n    }\n  } // q\n}\n", e => e.Unwrap("q1"), start + "  // loose\n\n  /- step off id=s9 {\n    to x\n  }\n}\n");
         odd("a loose comment that is alone in a container loses one level", start + "  sequence q id=q1 {\n\n    // loose\n  } // q\n}\n", e => e.Unwrap("q1"), start + "\n  // loose\n}\n");
+        // The next cases are for shapes that the sample does not have, so the random edits do not meet them.
+        const string local = "    format json {\n      rows orders at=x\n      rows lines at=y {\n        parent OrderId from=orders.Id\n      }\n    }\n  }\n";
+        const string wired = "  step orders id=s1\n  step read id=s2 {\n    after orders on=success\n    bind x from=orders.Id\n    undoes orders\n" + local + "}\n";
+        odd("a wire and a value beside rows with the same name still mean the step", start + wired, e => e.Rename("s1", "c"), start + wired.Replace("step orders", "step c").Replace("after orders", "after c").Replace("bind x from=orders", "bind x from=c").Replace("undoes orders", "undoes c"));
+        odd("a wire beside rows with the same name goes with its step", start + wired, e => { Check.That(e.Delete("s1").Broken.Count == 2, "The value and the undoes are not in the result"); }, start + wired.Replace("  step orders id=s1\n", "").Replace("    after orders on=success\n", ""));
+        const string rows = "blueprint g id=g1 {\n  step orders id=s1\n  step read id=s2 {\n    in rows from=orders.rows\n" + local + "}\n";
+        odd("a row wire beside rows with the same name still means the step", rows, e => e.Rename("s1", "c"), rows.Replace("step orders", "step c").Replace("from=orders.rows", "from=c.rows"));
+        odd("rows directly in a step know each other", start + "  step orders id=s1\n  step read id=s2 {\n    rows orders at=x\n    rows lines at=y {\n      parent OrderId from=orders.Id\n    }\n  }\n}\n", e => e.Rename("s1", "c"), start + "  step c id=s1\n  step read id=s2 {\n    rows orders at=x\n    rows lines at=y {\n      parent OrderId from=orders.Id\n    }\n  }\n}\n");
+        cases.Run("a wire beside rows with the same name is not drawn twice, and not in a circle", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(start + wired), Ids());
+            Check.That(Check.Throws<GraphEditException>(() => editor.Connect("s1", "s2"), "The second wire").Message.Contains("already comes after"), "It says something else");
+            Check.That(Check.Throws<GraphEditException>(() => editor.Connect("s2", "s1"), "The circle").Message.Contains("circle"), "It says something else");
+        });
+        const string nothing = "  step a id=s1\n  step b id=s2 {\n    after gone on=success\n  }\n";
+        const string box = "  sequence q id=q1 {\n    after lost on=any\n    step d id=s4\n  } // q\n";
+        odd("a wire that names nothing stays as it is when a step moves", start + nothing + "  step c id=s3\n" + box + "}\n", e => e.Move("s3", new GraphSpot("q1")), start + nothing + box.Replace("  } // q", "    step c id=s3\n  } // q") + "}\n");
+        odd("a wire that names nothing stays as it is in a wrap", start + nothing + "}\n", e => e.Wrap(["s2"], Sequence("w")), start + "  step a id=s1\n  sequence w id=new1 {\n    step b id=s2 {\n      after gone on=success\n    }\n  } // w\n}\n");
+        odd("a wire that names nothing goes to the first step inside in an unwrap", start + nothing + box + "}\n", e => e.Unwrap("q1"), start + nothing + "  step d id=s4 {\n    after lost on=any\n  }\n}\n");
+        odd("a wire past a deleted step keeps its condition beside another one", start + "  step a id=s1\n  step b id=s2 {\n    after a on=success\n  }\n  step c id=s3 {\n    after b on=success\n    after a on=any\n  }\n}\n", e => e.Delete("s2"), start + "  step a id=s1\n  step c id=s3 {\n    after a on=success\n    after a on=any\n  }\n}\n");
+        odd("a wire past a deleted step is not written twice", start + "  step a id=s1\n  step b id=s2 {\n    after a on=any\n  }\n  step c id=s3 {\n    after b on=success\n    after a on=any\n  }\n}\n", e => e.Delete("s2"), start + "  step a id=s1\n  step c id=s3 {\n    after a on=any\n  }\n}\n");
+        odd("a wire past an empty container keeps its condition beside another one", start + "  step a id=s1\n  sequence b id=q1 {\n    after a on=success\n  } // b\n  step c id=s2 {\n    after a on=any\n    after b on=success\n  }\n}\n", e => e.Unwrap("q1"), start + "  step a id=s1\n  step c id=s2 {\n    after a on=any\n    after a on=success\n  }\n}\n");
+        odd("two inputs may take the same rows after a delete", "blueprint g id=g1 {\n  step a id=s1\n  step b id=s2 {\n    in rows from=a.rows\n  }\n  step c id=s3 {\n    in left from=a.rows\n    in right from=b.rows\n  }\n}\n", e => e.Delete("s2"), "blueprint g id=g1 {\n  step a id=s1\n  step c id=s3 {\n    in left from=a.rows\n    in right from=a.rows\n  }\n}\n");
+        foreach (var (what, line) in new[] { ("step", "step \"a.b\" id=s1"), ("container", "sequence \"a.b\" id=s1"), ("parameter", "parameter \"a.b\"") })
+            cases.Run($"a name with a dot is a problem, and no edit is made: {what}", () =>
+            {
+                var text = start + $"  {line}\n  step a id=s2\n  step c id=s3 {{\n    after \"a.b\" on=success\n  }}\n}}\n";
+                var editor = new GraphEditor(KdlText.Encode(text), Ids());
+                foreach (var edit in new Action[] { () => editor.Rename("s2", "d"), () => editor.Delete("s2"), () => editor.Connect("s2", "s3"), () => editor.Move("s3", new GraphSpot("g1")), () => editor.Copy(["s2"]) })
+                    Check.That(Check.Throws<GraphEditException>(edit, "The edit").Message.StartsWith("Line 2: the name a.b has a dot", StringComparison.Ordinal), "It says something else");
+                Check.That(editor.Text == text, "A refused edit changed the text");
+            });
+        cases.Run("no edit can add a name with a dot", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(start + "  step a id=s1\n}\n"), Ids());
+            Check.Throws<GraphEditException>(() => editor.Add(new GraphSpot("g1"), new NewItem("step", null, [("", NewValue.Text("a.b"))], [])), "The step");
+            Check.Throws<GraphEditException>(() => editor.SetSetting(A("g1", "var", "a.b"), NewValue.Number("1")), "The variable");
+        });
         cases.Run("a delete is refused if one line names the step and another one", () =>
         {
             var editor = new GraphEditor(KdlText.Encode(start + "  step a id=s1\n  step x id=s2\n  step b id=s3 {\n    after a\n  }\n  step c id=s4 {\n    after b x\n  }\n}\n"));

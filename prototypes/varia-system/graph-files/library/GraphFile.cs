@@ -56,7 +56,7 @@ public sealed record GraphUse(GraphItem Owner, KdlNode Statement, KdlEntry Entry
 /// </summary>
 public sealed partial class GraphFile
 {
-    public const string SameId = "same id", NoId = "no id";
+    public const string SameId = "same id", NoId = "no id", DotInName = "dot in name";
 
     static readonly HashSet<string> LaneWords = ["catch", "finally", "after-batch", "else", "case", "otherwise"];
     /// <summary>These are a step or a container also when somebody forgot the id, and so is every other statement with steps in it.</summary>
@@ -143,8 +143,9 @@ public sealed partial class GraphFile
         var wire = setting.Name is "after" or "in" && setting != owner.Node;
         var scope = owner.HoldsItems && !wire && setting != owner.Node || owner.IsRoot ? owner : owner.Parent!;
         var first = entry.Value.Text.Split('.')[0];
-        // rows orders inside a step is a name that only this step knows.
-        if (owner.Settings.SelectMany(EntriesIn).Any(other => other.Node.Name == "rows" && other.Entry is { Key: null, Disabled: false } && other.Entry.Value.Text == first && other.Node != statement)) return new GraphUse(owner, statement, entry, scope, []);
+        // rows orders is a name that only its own statement knows, such as format, and other rows beside it. A wire never means it.
+        var near = setting == owner.Node ? [] : setting.Name == "rows" ? owner.Settings : [setting];
+        if (near.SelectMany(EntriesIn).Any(other => other.Node.Name == "rows" && other.Entry is { Key: null, Disabled: false } && other.Entry.Value.Text == first && other.Node != statement)) return new GraphUse(owner, statement, entry, scope, []);
         return new GraphUse(owner, statement, entry, scope, Resolve(entry.Value.Text, scope));
     }
 
@@ -176,6 +177,9 @@ public sealed partial class GraphFile
         static GraphProblem Problem(string kind, GraphItem at, string with, string text) => new($"{kind} {at.Key} {with}", text);
         foreach (var item in all.Where(item => !item.IsLane && item.Id == null)) yield return Problem(NoId, item, "", $"Line {KdlText.Position(Document.Text, item.Node.Start).Line}: {(item.Name == null ? item.Word : $"{item.Word} {item.Name}")} has no id");
         foreach (var same in all.Where(item => item.Id != null).GroupBy(item => item.Id).Where(group => group.Count() > 1)) yield return Problem(SameId, same.First(), "", $"The id {same.Key} is there {same.Count()} times");
+        // A path is divided at its dots, so "a.b" would be taken for the b of a.
+        foreach (var name in names.Values.SelectMany(scope => scope.Values).Where(name => name.Name.Contains('.')))
+            yield return Problem(DotInName, name.Item ?? name.Scope, name.Name, $"Line {KdlText.Position(Document.Text, name.Node.Start).Line}: the name {name.Name} has a dot, so nothing can name it");
         foreach (var scope in all.Where(item => item.HoldsItems))
         {
             var here = scope.Items.Where(item => item.Name != null).Select(item => item.Name!).Concat(scope.Settings.Where(node => DeclarationWords.Contains(node.Name)).Select(node => node.Arguments.FirstOrDefault()?.Value.Text ?? "")).ToList();

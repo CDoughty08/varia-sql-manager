@@ -94,10 +94,14 @@ public sealed partial class GraphEditor
         }
     }
 
-    /// <summary>An edit finds steps by their id. One without an id could go or lose a wire, and nothing could say so.</summary>
+    /// <summary>
+    /// An edit finds steps by their id, and what names them by a path. A step without an id, or a name with a dot, could go or lose a
+    /// wire, and nothing could say so.
+    /// </summary>
     void CheckIds()
     {
-        if (graph.Problems.FirstOrDefault(problem => problem.Key.StartsWith(GraphFile.SameId, StringComparison.Ordinal) || problem.Key.StartsWith(GraphFile.NoId, StringComparison.Ordinal)) is { } wrong) throw new GraphEditException($"{wrong.Text}. Correct this in the text first");
+        string[] kinds = [GraphFile.SameId, GraphFile.NoId, GraphFile.DotInName];
+        if (graph.Problems.FirstOrDefault(problem => kinds.Any(kind => problem.Key.StartsWith(kind, StringComparison.Ordinal))) is { } wrong) throw new GraphEditException($"{wrong.Text}. Correct this in the text first");
     }
 
     public string? Undo() => Back(done, undone, group => group.Select((splice, i) => new Splice(splice.Start + group.Take(i).Sum(earlier => earlier.After.Length - earlier.Before.Length), splice.After, splice.Before)).ToArray(), reverse: true);

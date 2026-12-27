@@ -28,21 +28,31 @@ Two things came out of it that the design does not say yet:
 | --- | --- |
 | Change, add or remove a setting | Its own line. In a text over several lines, only the lines that differ. If escapes in such a text join or add lines and a changed line cannot be told apart safely, all lines of that text are written again. A step without braces gets them |
 | Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces. A value in the copy that names something outside it gets the path from the new place, [if there is one](#values-that-a-paste-cannot-keep) |
-| Delete | The step with the comments directly above it, and the wires to it. If one order wire came in and one went out, the second is changed into a wire past the gap. The same goes for row wires. The mock counts both kinds together |
+| Delete | The step with the comments directly above it, and the wires to it. If one order wire came in and one went out, the second is changed into a wire past the gap. The same goes for row wires. The mock counts both kinds together. If the same order wire is there already, the second goes away with its note |
 | Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line |
 | Connect, disconnect | One line in the step that receives the wire |
 | Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. It goes away, with its note, if the same wire is there already, or if it joined the step and the container that the step moves into. A value that names a moved step gets its new path |
 | Wrap | As for a move, and a new first and last line |
-| Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. The note of a wire goes along once, to the first of these steps. If no steps are inside, or only in lanes, what waited for the container now waits for what the container waited for. A wire goes away, with its note, if the same step is waited for already or if there is nothing left to wait for. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
+| Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. The note of a wire goes along once, to the first of these steps. If no steps are inside, or only in lanes, what waited for the container now waits for what the container waited for. A wire goes away, with its note, if the same wire is there already or if there is nothing left to wait for. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
 | Change a note | Only the lines of the note that differ |
 | Change or rename a parameter or variable | Its line, and for a new name the values and `into` lines that name it |
 
-### Steps without an id
+Two order wires are the same if they name the same step on the same condition. So a step can end up with `after a on=success`
+and `after a on=any`, and then both hold.
+
+An order wire that names nothing, because a person deleted its step in the text view, stays as it is. It moves along with its
+step and does not stop an edit. An unwrap gives such a wire of the container to the first steps inside, like its other wires. The
+file does not list it as a problem. If a step beside it gets that name later, it is a wire from that step.
+
+### Steps without an id, and names with a dot
 
 An edit finds a step by its id, and a person can forget the id in the text view. Such a file opens, and the step or container is
 listed as a problem with its line. Until the id is there, every edit and copy in that file is refused, as when an id is there
 twice. Otherwise an unwrap could take the step away, or a move could leave a wrong wire, and nothing would say so. A step or
 container is known by its word, or by the steps in it.
+
+The same goes for a name with a dot, such as `step "a.b"`. The editor never writes one, but a person can. A path is divided at its
+dots, so `after a.b` would be a wire from `a`. The name is listed as a problem, and edits wait until it is changed in the text.
 
 ### Values that a paste cannot keep
 
@@ -76,7 +86,7 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 136 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 152 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
@@ -105,7 +115,13 @@ take its data from another step without a word, and that loose comments of an un
 one level too deep. All are corrected. The five new cases for them fail with the code from before. Eight faults put in by hand in
 these places were all caught. The random test now also checks the order around a deleted step.
 
-Times, only to show the size. They are from before the last two corrections, and other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
+A fifth review found that a wire was not seen if its step has a `rows` line with the name of the step before, that one order wire
+which names nothing stopped every move, wrap and unwrap, that a delete could lose the condition of a wire, and that a name with a dot
+made a wrong wire. The fix also found that a delete could leave an input without rows, if another input of that step took the same
+rows. All are corrected. 14 of the 16 new cases fail with the code from before, and the other two pin what already worked. Eight
+faults put in by hand in these places were all caught. The sample has none of these shapes, so only the single edits cover them.
+
+Times, only to show the size. They are from before the last three corrections, and other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 
 | | 60 steps, 13 KB | 531 steps, 115 KB |
 | --- | --- | --- |

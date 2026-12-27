@@ -113,12 +113,16 @@ public sealed partial class GraphEditor
             {
                 // The name of an input that takes the rows stays the one of the receiver.
                 var (old, next) = (into[0], from[0]);
-                var there = graph.Uses.Any(use => use.Owner == next.Owner && use != next && kind(use) && use.Entry.Value.Text == old.Entry.Value.Text);
+                // Two inputs may take the same rows, but the same order wire is not written twice.
+                var there = old.IsOrderWire && graph.Uses.Any(use => use.IsOrderWire && use.Owner == next.Owner && use != next && WireKey(use.Statement) == WireKey(old.Statement));
                 if (!there) cuts = [old.IsOrderWire ? Replace(next.Statement.Start, next.Statement.End, text[old.Statement.Start..old.Statement.End]) : ReplacePart(next.Entry, 0, next.Entry.Value.Text.Length, old.Entry.Value.Text)];
             }
             splices.AddRange(cuts);
         }
     }
+
+    /// <summary>Two order wires of a step are the same if they name the same step on the same condition.</summary>
+    static string WireKey(KdlNode wire) => string.Join('\n', wire.Entries.Where(entry => !entry.Disabled).Select(entry => entry.Key + "=" + entry.Value.Text).Order(StringComparer.Ordinal));
 
     Splice RemoveWire(KdlNode wire)
     {
@@ -182,13 +186,13 @@ public sealed partial class GraphEditor
     {
         var splices = new List<Splice>();
         var newWires = new List<(GraphItem To, string Text)>();
-        var wires = new HashSet<(GraphItem, string)>(graph.Uses.Where(use => use.IsOrderWire && !skip(use) && Ends(use) is var (from, to) && from == use.Target?.Item && to == use.Owner).Select(use => (use.Owner, Written(use, use.Entry.Value.Text))));
+        var wires = new HashSet<(GraphItem, string)>(graph.Uses.Where(use => use.IsOrderWire && use.Target != null && !skip(use) && Ends(use) is var (from, to) && from == use.Target?.Item && to == use.Owner).Select(use => (use.Owner, Written(use, use.Entry.Value.Text))));
         foreach (var use in graph.Uses.Where(use => use.Target != null && !skip(use)))
         {
             if (use.IsOrderWire)
             {
                 // A wire that crossed an edge before, or names no step, is not this edit's business.
-                if (use.Target!.Item?.Parent != use.Owner.Parent) continue;
+                if (use.Target!.Item is not { } before || before.Parent != use.Owner.Parent) continue;
                 var (from, to) = Ends(use);
                 if (from == use.Target.Item && to == use.Owner) continue;
                 // Between a container and what is now inside it there is no wire.
@@ -322,15 +326,13 @@ public sealed partial class GraphEditor
         var noted = new HashSet<KdlNode>();
         var into = graph.Uses.Where(use => use.IsOrderWire && use.Owner == box).Select(use => use.Statement).Distinct().ToList();
         foreach (var wire in into) foreach (var kid in first) wires.Add((kid.Id!, NoteOnce(wire) + Statement(wire), lines.Indentation(wire)));
-        // By its names: the same step is waited for only once, as when a wire is drawn.
-        static string Names(KdlNode wire) => string.Join('\n', wire.Arguments.Select(name => name.Value.Text));
-        var there = graph.Uses.Where(use => use.IsOrderWire && use.Target?.Item != box).Select(use => (use.Owner, Names(use.Statement))).ToHashSet();
+        var there = graph.Uses.Where(use => use.IsOrderWire && use.Target?.Item != box).Select(use => (use.Owner, WireKey(use.Statement))).ToHashSet();
         foreach (var use in graph.Uses.Where(use => use.IsOrderWire && use.Target?.Item == box))
         {
             if (kids.Count == 0)
             {
                 var gone = RemoveWire(use.Statement);
-                var past = into.Where(wire => there.Add((use.Owner, Names(wire)))).ToList();
+                var past = into.Where(wire => there.Add((use.Owner, WireKey(wire)))).ToList();
                 if (past.Count == 0) { splices.Add(gone); continue; }
                 splices.Add(Insert(gone.Start, Shifted(NoteOnce(past[0]), lines.Indentation(past[0]), lines.Indentation(use.Statement))));
                 // With the comment behind it. What stands behind the old wire stays there too.
