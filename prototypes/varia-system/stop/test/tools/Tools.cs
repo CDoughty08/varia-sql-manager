@@ -1,0 +1,236 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Varia.Proof.Contract;
+using Varia.Proof.Stop;
+using Varia.TestLibrary;
+
+namespace Varia.StopTools;
+
+/// <summary>What the steps and the Functions of the test do. Each notes when it begins and when it came to its end.</summary>
+public static class Acts
+{
+    private static readonly Lock key = new();
+
+    /// <summary>The Functions of the test, by their names.</summary>
+    public static Dictionary<string, Func<Action<string>, Task<object>>> Functions { get; } = [];
+
+    public static async Task<int> WorkAsync(string name, string how, Action<string> note)
+    {
+        note($"{name} began");
+        switch (how)
+        {
+            case "ends": break;
+            case "ends in spite of the Stop": Thread.Sleep(200); break;
+            case "waits for the token": await Task.Delay(Timeout.Infinite, StopSign.Token); break;
+            case "loops": for (long turn = 0; ; turn++) { }
+            case "fails": throw new InvalidOperationException($"{name} failed.");
+            case "library spins": Library.Spin(); break;
+            case "library sleeps": Library.Sleep(); break;
+            default: throw new ArgumentException(how);
+        }
+        note($"{name} ended");
+        return 1;
+    }
+
+    /// <summary>A cleanup. It has loops and waits with a token, so it does not come to its end if either one sees the Stop.</summary>
+    public static async Task<int> PutBackAsync(string name, double seconds, Action<string> note)
+    {
+        note($"{name} began");
+        int turns = 0;
+        for (; turns < 1000; turns++) { }
+        await Task.Delay(TimeSpan.FromSeconds(seconds), StopSign.Token);
+        while (turns > 0) turns--;
+        note($"{name} ended");
+        return 1;
+    }
+
+    public static Action<string> NoteFor(IStepContext context)
+    {
+        string log = context.Setting<string>("log");
+        return text =>
+        {
+            lock (key) File.AppendAllText(log, $"{text}\n");
+            context.Point(text);
+        };
+    }
+}
+
+[Tool("Work")]
+public sealed class Work : IGraphStep
+{
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop) => await Acts.WorkAsync(context.Setting<string>("name"), context.Setting("how", "ends"), Acts.NoteFor(context));
+}
+
+[Tool("Put back")]
+public sealed class PutBack : IGraphStep
+{
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        if (context.Setting("library", "") is { Length: > 0 } how) return await Acts.WorkAsync(context.Setting<string>("name"), how, Acts.NoteFor(context));
+        return await Acts.PutBackAsync(context.Setting<string>("name"), context.Setting("seconds", 0.02), Acts.NoteFor(context));
+    }
+}
+
+[Tool("Function")]
+public sealed class CallFunction : IGraphStep
+{
+    public Task<object?> RunAsync(IStepContext context, CancellationToken stop) => Acts.Functions[context.Setting<string>("function")](Acts.NoteFor(context))!;
+}
+
+/// <summary>Does not know what became of its first try.</summary>
+[Tool("Lost reply")]
+public sealed class LostReply : IGraphStep
+{
+    public Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        string first = context.Setting<string>("log") + ".first";
+        Action<string> note = Acts.NoteFor(context);
+        note("lost reply began");
+        if (!File.Exists(first))
+        {
+            File.WriteAllText(first, "");
+            throw new UnknownResultException("The reply was lost.");
+        }
+        note("lost reply ended");
+        return Task.FromResult<object?>(null);
+    }
+}
+
+/// <summary>A container with a mistake: it fails when its lane has ended. Lane: steps.</summary>
+[Tool("Broken container")]
+public sealed class BrokenContainer : IGraphContainer
+{
+    public Decision Decide(IMoment now) => now.Event is Started ? new(null, new StartLane("steps", "", new Dictionary<string, object?>())) : throw new InvalidOperationException("A mistake in the container.");
+}
+
+/// <summary>Every kind of loop that C# has, without an end.</summary>
+[Tool("Endless")]
+public sealed class Endless : IGraphStep
+{
+    public static readonly string[] Kinds = ["while", "do", "for", "foreach", "foreach with a pattern", "await foreach", "goto", "goto case", "without a body", "inside a lambda", "inside a local function", "inside another method", "on another thread", "in a catch that swallows everything", "in an iterator", "in parallel"];
+
+    private static readonly int[] one = [1];
+    private int turns;
+
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        Acts.NoteFor(context)("endless began");
+        switch (context.Setting<string>("kind"))
+        {
+            case "while": while (true) turns++;
+            case "do": do turns++; while (turns != -1); break;
+            case "for": for (; ; ) turns++;
+            case "foreach": foreach (int number in Numbers()) turns += number; break;
+            case "foreach with a pattern": foreach ((int left, int right) in Pairs()) turns += left - right; break;
+            case "await foreach": await foreach (int number in NumbersAsync()) turns += number; break;
+            case "goto":
+            again:
+                turns++;
+                goto again;
+            case "goto case":
+                switch (turns & 1)
+                {
+                    case 0: turns++; goto case 1;
+                    case 1: turns++; goto case 0;
+                }
+                break;
+            case "without a body": while (turns++ != -1) ; break;
+            case "inside a lambda": Array.ForEach(one, _ => { while (true) turns++; }); break;
+            case "inside a local function":
+                Local();
+                void Local() { while (true) turns++; }
+                break;
+            case "inside another method": Forever(); break;
+            case "on another thread": await Task.Run(Forever); break;
+            case "in a catch that swallows everything":
+                while (true)
+                {
+                    try { Forever(); }
+                    catch (Exception) { turns = 0; }
+                }
+            case "in an iterator": System.Linq.Enumerable.Count(Numbers(), number => number == 0); break;
+            case "in parallel": Parallel.For(0, 2, _ => Forever()); break;
+            default: throw new ArgumentException("No such kind.");
+        }
+        return null;
+    }
+
+    private void Forever() { while (true) turns++; }
+    private static IEnumerable<int> Numbers() { while (true) yield return 1; }
+    private static IEnumerable<(int, int)> Pairs() { while (true) yield return (1, 2); }
+    private static async IAsyncEnumerable<int> NumbersAsync()
+    {
+        while (true)
+        {
+            await Task.Yield();
+            yield return 1;
+        }
+    }
+}
+
+/// <summary>Cleanups that an author writes in C#. Each has a loop, and one that waits asks for the token again.</summary>
+[Tool("Own cleanup")]
+public sealed class OwnCleanup : IGraphStep
+{
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        Action<string> note = Acts.NoteFor(context);
+        using var plain = new Plain(note);
+        using var arrow = new Arrow(note);
+        await using var waits = new Waits(note);
+        try
+        {
+            try
+            {
+                note("own work began");
+                while (true) { }
+            }
+            finally
+            {
+                Close();
+                foreach (int part in new[] { 1, 2 }) await Task.Delay(part, StopSign.Token);
+                note("inner finally ended");
+            }
+        }
+        finally
+        {
+            // With the token of the work this wait is over at once.
+            bool ended = false;
+            try { await Task.Delay(1, stop); } catch (OperationCanceledException) { ended = true; }
+            note($"outer finally ended, old token {(ended ? "stopped" : "not stopped")}");
+        }
+    }
+
+    private static void Close() { for (int turn = 0; turn < 10; turn++) { } }
+
+    private sealed class Plain(Action<string> note) : IDisposable
+    {
+        public void Dispose()
+        {
+            for (int turn = 0; turn < 10; turn++) { }
+            note("Dispose ended");
+        }
+    }
+
+    private sealed class Arrow(Action<string> note) : IDisposable
+    {
+        public void Dispose() => Close();
+        private void Close()
+        {
+            for (int turn = 0; turn < 10; turn++) { }
+            note("Dispose with an arrow ended");
+        }
+    }
+
+    private sealed class Waits(Action<string> note) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            for (int turn = 0; turn < 10; turn++) await Task.Delay(1, StopSign.Token);
+            note("DisposeAsync ended");
+        }
+    }
+}

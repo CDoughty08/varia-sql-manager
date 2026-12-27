@@ -1,0 +1,579 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using Varia.Proof.Contract;
+using Varia.Proof.Core;
+using Varia.Proof.Extensions;
+using Varia.Proof.Stop;
+
+const string Ignores = "ends in spite of the Stop", Stopped = "The execution was stopped.", Canceled = "The execution was canceled.", LimitReached = "The time limit was reached.";
+string here = Path.GetFullPath(typeof(Graphs).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(item => item.Key == "Folder").Value!);
+Assembly[] shared = [typeof(IGraphContainer).Assembly, typeof(StopSign).Assembly];
+TimeSpan enough = TimeSpan.FromSeconds(60), late = TimeSpan.FromMinutes(2);
+
+// One execution in a process of its own: child <extensions> <number of the case> <folder>
+if (args[0] == "child") return await ChildAsync(args[1], int.Parse(args[2]), args[3]);
+
+string work = Directory.CreateTempSubdirectory("varia-stop-").FullName, compiled = Path.Combine(work, "extensions");
+int folders = 0;
+ConcurrentDictionary<int, object> cases = [];
+List<(string Name, Func<Task<string>> Check)> waiting = [];
+try
+{
+    await CompileAllAsync();
+    Tools tools = LoadAll(compiled);
+    if (args[0] == "cases") { AddCases(tools); await RunCasesAsync(Math.Clamp(Environment.ProcessorCount, 2, 8)); }
+    else if (args[0] == "query") { AddQueries(tools); await RunCasesAsync(1); }
+    else if (args[0] == "times") { AddTimes(tools); await RunCasesAsync(1); }
+    else throw new ArgumentException($"Unknown part {args[0]}.");
+}
+finally
+{
+    // Windows does not delete the files of code that is still loaded, so those few stay behind in the temporary folder.
+    foreach (string file in Directory.EnumerateFiles(work, "*", SearchOption.AllDirectories))
+    {
+        try { File.Delete(file); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+    try { Directory.Delete(work, recursive: true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+}
+return 0;
+
+void AddCases(Tools tools)
+{
+    // ---- Every kind of Stop at every moment ----
+
+    string[] kinds = ["Stop", "cancel", "time limit"];
+    foreach (string kind in kinds)
+        foreach (string place in Graphs.Places)
+            foreach (string moment in Graphs.Moments)
+                foreach (string how in Hows(moment))
+                    foreach (bool second in new[] { false, true })
+                    {
+                        if (second && moment == "before the first step") continue;
+                        Case($"{kind} {moment}, {place}{(how == "ends" ? "" : $", work {how}")}{(second ? ", and Stop again in each cleanup" : "")}", async () => { await TableAsync(tools, kind, place, moment, how, second, Mistake.None); return "each cleanup ran once, from the inside out"; });
+                    }
+    foreach (string place in Graphs.Places)
+    {
+        Case($"the table notices a Stop that also ends the cleanup, {place}", () => NoticedAsync(tools, place, Mistake.StopAlsoEndsCleanup, second: false));
+        Case($"the table notices a second Stop that ends the cleanup, {place}", () => NoticedAsync(tools, place, Mistake.SecondStopEndsCleanup, second: true));
+        Case($"without a Stop everything runs once, {place}", async () =>
+        {
+            Ran ran = await RunAsync(tools, log => place == "graph" ? Graphs.Nested(log, "never", "ends") : Graphs.Calls(log, Name("never", "ends")), enough);
+            Same("Succeeded", $"{ran.Report.Report.Outcome}");
+            return Clean(ran, Graphs.Expected("never"));
+        });
+    }
+    Case("a real time limit, counted from the start", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => Graphs.Nested(log, "during the work", "loops"), enough, limit: TimeSpan.FromSeconds(1));
+        Same(LimitReached, ran.Report.Stopped);
+        return Clean(ran, Graphs.Expected("during the work"));
+    });
+
+    foreach (string place in Graphs.Places)
+        Case($"work that ends well in spite of a Stop has succeeded, and nothing begins after it, {place}", async () =>
+        {
+            Ran ran = await RunAsync(tools, log => place == "graph" ? Graphs.Nested(log, "during the work", Ignores) : Graphs.Calls(log, Name("during the work", Ignores)), enough, At("work began", run => run.Stop(Stopped)));
+            Clean(ran, "first began", "first ended", "work began", "work ended", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended");
+            if (place == "graph") Same("Succeeded", $"{ran.Report.Report.Work.Single(one => one.Path.EndsWith("/work")).Outcome}");
+            return Same("Failed", $"{ran.Report.Report.Outcome}");
+        });
+
+    // ---- Failures without a Stop ----
+
+    Case("work that fails: the cleanups run from the inside out", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => Graphs.Nested(log, "during the work", "fails"), enough);
+        Clean(ran, Graphs.Expected("during the work"));
+        return Same("Failed work failed.", $"{ran.Report.Report.Outcome} {ran.Report.Report.Error}");
+    });
+    Case("work that fails in a Function: the cleanups run from the inside out", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => Graphs.Calls(log, Name("during the work", "fails")), enough);
+        Clean(ran, Graphs.Expected("during the work"));
+        return Same("Failed work failed.", $"{ran.Report.Report.Outcome} {ran.Report.Report.Error}");
+    });
+    Case("a cleanup that fails fails its container, and the outer one runs", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Work(log, "work", "ends"), Graphs.Work(log, "inner cleanup", "fails")), enough);
+        Log(ran, "work began", "work ended", "inner cleanup began", "outer cleanup began", "outer cleanup ended");
+        Same("Failed inner cleanup failed.", $"{ran.Report.Report.Outcome} {ran.Report.Report.Error}");
+        return Same("outer.steps[\"\"]/inner.finally[\"\"]", string.Join(", ", ran.Report.NotCleanedUp));
+    });
+    Case("the cleanup of a container whose code has a mistake runs", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => new("broken", new Lane(Graphs.Sequence("outer", new Lane(new Node("broken", "Broken container")
+        {
+            Lanes = new Dictionary<string, Lane> { ["steps"] = new Lane(Graphs.Work(log, "work", "ends")), ["finally"] = new Lane(Graphs.PutBack(log, "inner cleanup")) }
+        }), new Lane(Graphs.PutBack(log, "outer cleanup"))))), enough);
+        Clean(ran, "work began", "work ended", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended");
+        return Same("A mistake in the container.", ran.Report.Report.Error);
+    });
+
+    // ---- The time of a cleanup ----
+
+    foreach ((string name, Func<string, Graph> graph, string owed) in new (string, Func<string, Graph>, string)[]
+    {
+        ("in a graph, waiting", log => TwoDeep(log, Graphs.Work(log, "work", "waits for the token"), Graphs.PutBack(log, "inner cleanup", 600)), "outer.steps[\"\"]/inner.finally[\"\"]"),
+        ("in a graph, looping", log => TwoDeep(log, Graphs.Work(log, "work", "waits for the token"), Graphs.Work(log, "inner cleanup", "loops")), "outer.steps[\"\"]/inner.finally[\"\"]"),
+        ("in a Function, waiting", log => Graphs.Calls(log, "SlowWait"), "call: inner"),
+        ("in a Function, looping", log => Graphs.Calls(log, "SlowLoop"), "call: inner")
+    })
+        Case($"a cleanup that takes too long has failed, and the outer one runs: {name}", async () =>
+        {
+            Ran ran = await RunAsync(tools, graph, TimeSpan.FromSeconds(1), At("work began", run => run.Stop(Stopped)));
+            Log(ran, "work began", "inner cleanup began", "outer cleanup began", "outer cleanup ended");
+            Same(owed, string.Join(", ", ran.Report.NotCleanedUp));
+            if (!name.Contains("Function")) Expect(ran.Report.Report.Work.Single(one => one.Path.EndsWith("inner cleanup")).Error!.StartsWith("The cleanup took longer than 1 seconds."), "it failed for another reason");
+            return Same("Failed", $"{ran.Report.Report.Outcome}");
+        });
+    Case("the time of each cleanup counts from its own beginning", async () =>
+    {
+        // Together they take longer than the time that each one has.
+        Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Work(log, "work", "waits for the token"), Graphs.PutBack(log, "inner cleanup", 2.5), 2.5), TimeSpan.FromSeconds(4), At("work began", run => run.Stop(Stopped)));
+        return Clean(ran, "work began", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended");
+    });
+    Case("without a Stop a cleanup has no limit, and one that runs already has its whole time from the Stop on", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Work(log, "work", "ends"), Graphs.PutBack(log, "inner cleanup", 5)), TimeSpan.FromSeconds(3), (run, line) =>
+        {
+            if (line == "inner cleanup began") _ = Task.Delay(TimeSpan.FromSeconds(3.5)).ContinueWith(_ => run.Stop(Stopped));
+        });
+        Same(Stopped, ran.Report.Stopped);
+        return Clean(ran, "work began", "work ended", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended");
+    });
+
+    // ---- Loops ----
+
+    foreach ((string name, Func<string, Graph> graph) in new (string, Func<string, Graph>)[]
+    {
+        ("graph", log => new("items", new Lane(Graphs.Each("items", 6, 2, true, new Lane(Graphs.Sequence("one", new Lane(Graphs.Work(log, "work", "waits for the token")), new Lane(Graphs.PutBack(log, "item cleanup")))), new Lane(Graphs.PutBack(log, "loop cleanup")))))),
+        ("Function", log => Graphs.Calls(log, "Items"))
+    })
+        Case($"For each with Keep going, two of six at once: the two clean up, no other begins, {name}", async () =>
+        {
+            int began = 0;
+            Ran ran = await RunAsync(tools, graph, enough, (run, line) => { if (line == "work began" && Interlocked.Increment(ref began) == 2) run.Stop(Stopped); });
+            string[] items = ran.Lines[..^2];
+            Same("item cleanup began, item cleanup began, item cleanup ended, item cleanup ended, work began, work began", string.Join(", ", items.Order(StringComparer.Ordinal)));
+            Same("loop cleanup began, loop cleanup ended", string.Join(", ", ran.Lines[^2..]));
+            Same("", string.Join(", ", ran.Report.NotCleanedUp));
+            return Same(Stopped, ran.Report.Stopped);
+        });
+    foreach (string kind in (string[])Load("StopTools").Assembly.GetType("Varia.StopTools.Endless")!.GetField("Kinds")!.GetValue(null)!)
+        Case($"an endless loop in compiled code ends: {kind}", async () =>
+        {
+            Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Step("Endless", log, "endless", null, ("kind", _ => kind)), Graphs.PutBack(log, "inner cleanup")), enough, At("endless began", run => run.Stop(Stopped)));
+            Clean(ran, "endless began", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended");
+            return Same("outer.steps[\"\"]/inner.steps[\"\"]/endless Failed", ran.Report.Report.Work.Where(one => one.Path.EndsWith("/endless")).Select(one => $"{one.Path} {one.Outcome}").Single());
+        });
+    Case("finally blocks and Dispose in the C# of an author run to their end", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => new("own", new Lane(Graphs.Step("Own cleanup", log, "own"))), enough, At("own work began", run => run.Stop(Stopped)));
+        return Clean(ran, "own work began", "inner finally ended", "outer finally ended, old token stopped", "DisposeAsync ended", "Dispose with an arrow ended", "Dispose ended");
+    });
+    Case("the checks move nothing to another line", () =>
+    {
+        string source = File.ReadAllText(Path.Combine(here, "test", "tools", "Tools.cs")), added = LoopChecks.Add(source);
+        string[] before = source.Split('\n'), after = added.Split('\n');
+        Same($"{before.Length}", $"{after.Length}");
+        // The old line is still in the new one, with the added parts between. Only the arrow of a Dispose goes away.
+        for (int line = 0; line < before.Length; line++)
+        {
+            string old = before[line].Replace("Dispose() =>", "Dispose()");
+            int found = 0;
+            foreach (char letter in after[line]) if (found < old.Length && old[found] == letter) found++;
+            Expect(found == old.Length, $"line {line + 1} changed");
+        }
+        return Task.FromResult($"{added.Split("StopSign.Check()").Length - 1} checks and {added.Split("StopSign.Cleanup()").Length - 1} cleanups were added");
+    });
+
+    // ---- A result that nobody knows ----
+
+    foreach (bool stop in new[] { false, true })
+        Case($"a step with a lost reply that is set to Run it again {(stop ? "is not repeated after a Stop" : "is repeated without a Stop")}", async () =>
+        {
+            Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Step("Lost reply", log, "lost", null, (GuardedStep.RunItAgain, _ => true)), Graphs.PutBack(log, "inner cleanup")), enough,
+                (run, line) => { if (stop && line == "lost reply began") run.Stop(Stopped); });
+            Clean(ran, ["lost reply began", .. stop ? Array.Empty<string>() : ["lost reply began", "lost reply ended"], "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended"]);
+            Same(stop ? "outer.steps[\"\"]/inner.steps[\"\"]/lost" : "", string.Join(", ", ran.Report.Unknown));
+            return Same(stop ? "Failed" : "Succeeded", $"{ran.Report.Report.Outcome}");
+        });
+
+    // ---- Ordinary work ----
+
+    Case("a loop in compiled code ends after a Stop, and the cleanup runs", async () => $"{(await EndsAsync(tools, "loop", null)).Step.TotalMilliseconds:0.0} ms");
+    Case("a file that is being read ends after a Stop, and the cleanup runs", async () => $"{(await EndsAsync(tools, "file", BigFile(64))).Step.TotalMilliseconds:0.0} ms");
+
+    // ---- A process of its own ----
+
+    foreach ((ProcessCase one, int number) in ProcessCase.All().Select((one, number) => (one, number))) Case(one.Name, () => ProcessAsync(one, number));
+}
+
+void AddQueries(Tools tools)
+{
+    foreach ((string name, _) in Query.Kinds)
+        Case($"a query that {name} ends after a Stop, also on the server, and the cleanup runs", async () =>
+        {
+            string application = $"varia-proof-{Guid.NewGuid():N}", connection = Query.Connection(application);
+            Ended ended = await EndsAsync(tools, name, connection, async () => Expect(await UntilAsync(async () => await Query.RunningAsync(Query.Connection("varia-proof"), application) > 0), "the query never ran on the server"));
+            Expect(await UntilAsync(async () => await Query.RunningAsync(Query.Connection("varia-proof"), application) == 0), "the query still runs on the server");
+            return $"{ended.Step.TotalMilliseconds:0.0} ms";
+        });
+}
+
+// ---- The table ----
+
+string[] Hows(string moment) => moment is "during the work" or "before the inner container" ? ["waits for the token", "loops"] : ["ends"];
+
+string Name(string moment, string how) => string.Concat($"{moment} {how}".Split(' ').Select(word => char.ToUpperInvariant(word[0]) + word[1..]));
+
+async Task TableAsync(Tools tools, string kind, string place, string moment, string how, bool second, Mistake mistake)
+{
+    string why = kind switch { "Stop" => Stopped, "cancel" => Canceled, _ => LimitReached };
+    int sent = 0;
+    void Send(StopRun run)
+    {
+        if (kind == "time limit" && Interlocked.Increment(ref sent) == 1) run.Limit(TimeSpan.Zero);
+        else run.Stop(kind == "time limit" ? Stopped : why);
+    }
+    Ran ran = await RunAsync(tools, log => place == "graph" ? Graphs.Nested(log, moment, how) : Graphs.Calls(log, Name(moment, how)), enough, (run, line) =>
+    {
+        if (moment != "before the first step" && line == $"{Graphs.StepAt(moment)} began")
+        {
+            Send(run);
+            Expect(SpinWait.SpinUntil(() => run.Work.Why is not null, late), "the Stop did not come");
+        }
+        if (second && run.Work.Why is not null && line.EndsWith("cleanup began")) run.Stop("The second Stop.");
+    }, mistake: mistake, first: run =>
+    {
+        if (moment != "before the first step") return;
+        Send(run);
+        Expect(SpinWait.SpinUntil(() => run.Work.Why is not null, late), "the Stop did not come");
+    });
+    Clean(ran, Graphs.Expected(moment));
+    Same(why, ran.Report.Stopped);
+    Same("Failed", $"{ran.Report.Report.Outcome}");
+}
+
+async Task<string> NoticedAsync(Tools tools, string place, Mistake mistake, bool second)
+{
+    List<string> found = [];
+    foreach (string moment in Graphs.Moments.Skip(1))
+    {
+        try { await TableAsync(tools, "Stop", place, moment, Hows(moment)[0], second, mistake); }
+        catch (CaseFailed error) { found.Add($"{moment}: {error.Message}"); }
+    }
+    Expect(found.Count == Graphs.Moments.Length - 1, $"only {found.Count} moments failed: {string.Join("; ", found)}");
+    return $"{found.Count} of {found.Count} moments fail, such as {found[0]}";
+}
+
+Graph TwoDeep(string log, Node inside, Node cleanup, double outerSeconds = 0.02) => new("two-deep", new Lane(
+    Graphs.Sequence("outer", new Lane(Graphs.Sequence("inner", new Lane(inside), new Lane(cleanup))), new Lane(Graphs.PutBack(log, "outer cleanup", outerSeconds)))));
+
+// ---- Ordinary work and how long it needs to end ----
+
+async Task<Ended> EndsAsync(Tools tools, string what, string? setting, Func<Task>? before = null, int wait = 0)
+{
+    long stopped = 0, stepEnded = 0;
+    StopRun? running = null;
+    var began = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    Task<Ran> run = RunAsync(tools, log => new("ends", new Lane(Graphs.Sequence("outer", new Lane(what switch
+    {
+        "loop" => Graphs.Work(log, "it", "loops"),
+        "file" => Graphs.Step("Read file", log, "it", null, ("file", _ => setting)),
+        _ => Graphs.Step("Query", log, "it", null, ("connection", _ => setting), ("query", _ => what))
+    }), new Lane(Graphs.PutBack(log, "outer cleanup"))))), enough, (_, line) => { if (line.EndsWith("began") && !line.StartsWith("outer")) began.TrySetResult(); }, first: run => running = run,
+        point: name => { if (name.StartsWith("end ") && name.EndsWith("/it: nothing written")) stepEnded = Stopwatch.GetTimestamp(); });
+    if (await Task.WhenAny(began.Task, run) == run) throw new CaseFailed($"it ended before the Stop: {(await run).Report.Report.Error}");
+    if (before is not null) await before();
+    await Task.Delay(100 + wait);
+    stopped = Stopwatch.GetTimestamp();
+    running!.Stop(Stopped);
+    Ran ran = await run.WaitAsync(late);
+    TimeSpan whole = Stopwatch.GetElapsedTime(stopped);
+    Expect(ran.Lines is [.., "outer cleanup began", "outer cleanup ended"], $"the cleanup did not run: {string.Join(", ", ran.Lines)}");
+    Same(Stopped, ran.Report.Stopped);
+    // An error of its own, such as a login that failed, would also end it.
+    Expect(ran.Report.Report.Work.Single(one => one.Path.EndsWith("/it")).Error!.StartsWith(Stopped), "it ended for another reason");
+    return new(Stopwatch.GetElapsedTime(stopped, stepEnded), whole);
+}
+
+string BigFile(int megabytes)
+{
+    string file = Path.Combine(work, $"file-{megabytes}");
+    byte[] block = new byte[1 << 20];
+    new Random(1).NextBytes(block);
+    using FileStream stream = File.Create(file);
+    for (int block1 = 0; block1 < megabytes; block1++) stream.Write(block);
+    return file;
+}
+
+static async Task<bool> UntilAsync(Func<Task<bool>> holds)
+{
+    long begin = Stopwatch.GetTimestamp();
+    while (!await holds())
+    {
+        if (Stopwatch.GetElapsedTime(begin) > TimeSpan.FromMinutes(1)) return false;
+        await Task.Delay(20);
+    }
+    return true;
+}
+
+// ---- The times that are taken by hand ----
+
+void AddTimes(Tools tools)
+{
+    // First, because nothing may have been stopped in this process yet.
+    Case("the cost of the check per turn is written down", async () =>
+    {
+        string source = Path.Combine(here, "test", "speed", "Turns.cs");
+        await CompileAsync("WithoutChecks", [], [source], checks: false);
+        await CompileAsync("WithChecks", [], [source]);
+        Type without = Load("WithoutChecks").Assembly.GetType("Turns")!, with = Load("WithChecks").Assembly.GetType("Turns")!;
+        List<string> found = [];
+        using var run = new StopRun(NewFolder(), enough);
+        const int Turns = 200_000_000;
+        int[] numbers = [.. Enumerable.Range(0, 100_000)];
+        // A finally block costs far more than a turn, and after a Stop it is also written down.
+        void Measure(string when, int finals)
+        {
+            Two<Func<int, ulong>>($"numbers, {when}", "Numbers", Turns, loop => loop(Turns));
+            Two<Func<int[], long>>($"adding up, {when}", "Add", Turns, loop => { for (int round = 0; round < Turns / numbers.Length; round++) loop(numbers); });
+            Two<Func<int, int>>($"finally, {when}", "Finally", finals, loop => loop(finals));
+        }
+        void Two<T>(string name, string method, int turns, Action<T> call) where T : Delegate
+        {
+            (double Middle, double Worst) a = Time(without), b = Time(with);
+            found.Add($"{name}: {a.Middle:0.000} ns per turn without and {b.Middle:0.000} with the check, at worst {a.Worst:0.000} and {b.Worst:0.000}");
+
+            (double, double) Time(Type type)
+            {
+                T loop = type.GetMethod(method)!.CreateDelegate<T>();
+                // The first rounds run while .NET still compiles the loop better.
+                for (int round = 0; round < 5; round++) call(loop);
+                double[] times = [.. Enumerable.Range(0, 15).Select(_ => { long begin = Stopwatch.GetTimestamp(); call(loop); return Stopwatch.GetElapsedTime(begin).TotalNanoseconds / turns; }).Order()];
+                return (times[7], times[14]);
+            }
+        }
+        using (StopSign.Enter(run.Work, "times"))
+        {
+            Expect(!StopSign.Raised.Any, "something was stopped before");
+            Measure("nothing stopped", 200_000);
+            const int Debts = 100_000;
+            long begin = Stopwatch.GetTimestamp();
+            for (int turn = 0; turn < Debts; turn++) StopSign.Owe("time").Done();
+            found.Add($"noting that a cleanup is owed, and that it is done: {Stopwatch.GetElapsedTime(begin).TotalMicroseconds / Debts:0.0} microseconds");
+        }
+        run.Stop(Stopped);
+        using (StopSign.Enter(run.BeginCleanup(), "times")) Measure("in a cleanup after a Stop", 2_000);
+        return string.Join(Environment.NewLine, found);
+    });
+    const int Rounds = 100;
+    var random = new Random(1);
+    foreach ((string name, string what) in new[] { ("a loop in compiled code", "loop"), ("a file being read", "file") }.Concat(Query.Kinds.Select(kind => ($"a query that {kind.Name}", kind.Name))))
+        Case($"{name} ends within one second after a Stop", async () =>
+        {
+            string? setting = what switch { "loop" => null, "file" => BigFile(1024), _ => Query.Connection("varia-proof") };
+            List<Ended> times = [];
+            for (int round = 0; round < Rounds; round++) times.Add(await EndsAsync(tools, what, setting, wait: random.Next(200)));
+            double[] step = [.. times.Select(time => time.Step.TotalMilliseconds).Order()], whole = [.. times.Select(time => time.Whole.TotalMilliseconds).Order()];
+            string detail = $"{Rounds} times: the step ended after {step[Rounds / 2]:0.0} ms in the middle and {step[^1]:0.0} ms at the longest, the execution with its cleanup of 20 ms after {whole[Rounds / 2]:0.0} and {whole[^1]:0.0} ms";
+            Expect(step[^1] < 1000, detail);
+            return detail;
+        });
+}
+
+// ---- One execution in this process ----
+
+async Task<Ran> RunAsync(Tools tools, Func<string, Graph> graph, TimeSpan allowance, Action<StopRun, string>? at = null, TimeSpan? limit = null, Mistake mistake = Mistake.None, Action<StopRun>? first = null, Action<string>? point = null)
+{
+    string folder = NewFolder(), log = Path.Combine(folder, "log");
+    StoppableExecution? execution = null;
+    using (execution = new StoppableExecution(folder, graph(log), tools, allowance, name =>
+    {
+        point?.Invoke(name);
+        if (name.StartsWith("step ") && execution is not null) at?.Invoke(execution.Run, name[(name.LastIndexOf(": ") + 2)..]);
+    }, mistake))
+    {
+        first?.Invoke(execution.Run);
+        if (limit is { } time) execution.Run.Limit(time);
+        StopReport report = await execution.RunAsync().WaitAsync(late);
+        return new(report, ReadLog(log));
+    }
+}
+
+static Action<StopRun, string> At(string line, Action<StopRun> act) => (run, now) => { if (now == line) act(run); };
+
+static string[] ReadLog(string log)
+{
+    if (!File.Exists(log)) return [];
+    using var reader = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+    return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+}
+
+string Log(Ran ran, params string[] lines) => Same(string.Join(", ", lines), string.Join(", ", ran.Lines));
+
+string Clean(Ran ran, params string[] lines)
+{
+    Same("", string.Join(", ", ran.Report.NotCleanedUp));
+    return Log(ran, lines);
+}
+
+// ---- One execution in processes of its own ----
+
+async Task<int> ChildAsync(string extensions, int number, string folder)
+{
+    compiled = extensions;
+    ProcessCase one = ProcessCase.All().ElementAt(number);
+    using var execution = new StoppableExecution(folder, one.Graph(Path.Combine(folder, "log")), LoadAll(extensions), ProcessCase.Allowance);
+    // A thread of its own, so that a Stop is read also while the others are busy.
+    new Thread(() => { while (Console.In.ReadLine() is { } why) execution.Run.Stop(why); }) { IsBackground = true }.Start();
+    if (one.Limit > 0) execution.Run.Limit(TimeSpan.FromSeconds(one.Limit));
+    StopReport report = await execution.RunAsync();
+    File.WriteAllText(Path.Combine(folder, "report.json"), JsonSerializer.Serialize(report));
+    // A library may still hold a thread that would keep the process.
+    Environment.Exit(0);
+    return 0;
+}
+
+async Task<string> ProcessAsync(ProcessCase one, int number)
+{
+    string folder = NewFolder(), log = Path.Combine(folder, "log");
+    Process? current = null;
+    using var done = new CancellationTokenSource();
+    Task acts = Task.Run(async () =>
+    {
+        if (one.StopAt != "")
+        {
+            await LinesAsync(one.StopAt.Split(", "));
+            StopRun.SaveStop(folder, Stopped);
+            await current!.StandardInput.WriteLineAsync(Stopped);
+        }
+        if (one.KillAt != "")
+        {
+            await LinesAsync(one.KillAt);
+            current!.Kill();
+        }
+    });
+    WatchReport watched = await Watch.RunAsync(folder, () =>
+    {
+        current = Process.Start(new ProcessStartInfo(Compiler.DotNet, [typeof(Graphs).Assembly.Location, "child", compiled, $"{number}", folder]) { RedirectStandardInput = true, RedirectStandardError = true, CreateNoWindow = true })!;
+        current.ErrorDataReceived += (_, line) => { if (line.Data is not null) Console.WriteLine($"{one.Name}: {line.Data}"); };
+        current.BeginErrorReadLine();
+        return current;
+    }, ProcessCase.Wait, ProcessCase.Allowance).WaitAsync(late);
+    done.Cancel();
+    await acts;
+    string[] lines = ReadLog(log);
+    StopReport report = JsonSerializer.Deserialize<StopReport>(File.ReadAllText(Path.Combine(folder, "report.json")))!;
+    Same(Joined(one.Expected), Joined(lines));
+    // Each cleanup began after its work, also where the lanes are beside each other.
+    if (one.AnyOrder) foreach (string end in lines.Where(line => line.EndsWith("cleanup ended"))) Expect(Array.IndexOf(lines, end) > Array.IndexOf(lines, end.Replace("ended", "began")), $"{end} came too early");
+    Same(string.Join(", ", one.NotCleanedUp), string.Join(", ", report.NotCleanedUp));
+    Same(string.Join(", ", one.Unknown), string.Join(", ", report.Unknown));
+    Same($"{one.Processes}", $"{watched.Processes}");
+    Same($"{(one.KillAt == "" ? one.Processes - 1 : 0)}", $"{watched.Ended}");
+    Same(one.StopAt != "" ? Stopped : one.Limit > 0 ? LimitReached : null, report.Stopped);
+    return $"{watched.Processes} processes, {watched.Ended} ended by force, exit codes {string.Join(", ", watched.ExitCodes)}";
+
+    string Joined(string[] all) => string.Join(", ", one.AnyOrder ? all.Order(StringComparer.Ordinal) : all);
+
+    async Task LinesAsync(params string[] wanted)
+    {
+        while (wanted.Except(ReadLog(log)).Any()) await Task.Delay(20, done.Token);
+    }
+}
+
+// ---- Compiling and loading ----
+
+async Task CompileAllAsync()
+{
+    await CompileAsync("Loops", [], Directory.GetFiles(Path.Combine(here, "../for-each/extensions/loops"), "*.cs"));
+    await CompileAsync("Group", [], Directory.GetFiles(Path.Combine(here, "../for-each/extensions/group"), "*.cs"));
+    await CompileAsync("Library", [], Directory.GetFiles(Path.Combine(here, "test/library"), "*.cs"), checks: false);
+    await CompileAsync("StopTools", ["Library"], Directory.GetFiles(Path.Combine(here, "test/tools"), "*.cs"));
+
+    var writer = new StopFunctionWriter(new Toolbox().Add(Load("Loops").Assembly).Add(Load("Group").Assembly));
+    List<Function> functions = [.. ProcessCase.Functions(), Graphs.NestedFunction(Name("never", "ends"), "never", "ends"), Graphs.NestedFunction(Name("during the work", "fails"), "during the work", "fails"), Graphs.NestedFunction(Name("during the work", Ignores), "during the work", Ignores),
+        .. Graphs.Moments.SelectMany(moment => Hows(moment).Select(how => Graphs.NestedFunction(Name(moment, how), moment, how))),
+        Slow("SlowWait", Graphs.PutBackCode("inner cleanup", 600)), Slow("SlowLoop", Graphs.Do("inner cleanup", "loops")),
+        new("Items", [("Action<string>", "note")], "object", "0", new UseTool("items", "For each",
+            new Dictionary<string, string> { ["in"] = "Enumerable.Range(1, 6)", ["at-once"] = "2", ["keep-going"] = "true" },
+            new Dictionary<string, Statement> { ["each"] = Graphs.Tool("one", Graphs.Do("work", "waits for the token"), Graphs.PutBackCode("item cleanup")), ["finally"] = Graphs.PutBackCode("loop cleanup") }))];
+    string folder = Directory.CreateDirectory(Path.Combine(work, "functions")).FullName;
+    foreach (Function function in functions) File.WriteAllText(Path.Combine(folder, $"{function.Name}.cs"), writer.Write(function));
+    if (args[0] == "cases") Console.WriteLine(File.ReadAllText(Path.Combine(folder, "SlowCleanup.cs")));
+    await CompileAsync("Functions", ["Loops", "Library", "StopTools"], Directory.GetFiles(folder));
+
+    static Function Slow(string name, Statement cleanup) => new(name, [("Action<string>", "note")], "object", "0", Graphs.Tool("outer", Graphs.Tool("inner", Graphs.Do("work", "waits for the token"), cleanup), Graphs.PutBackCode("outer cleanup")));
+}
+
+/// <param name="checks">False for what stands for a library, which Varia does not compile.</param>
+async Task CompileAsync(string name, string[] buildsOn, string[] sources, bool checks = true)
+{
+    if (checks)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(work, "checked", name)).FullName;
+        sources = [.. sources.Select(file =>
+        {
+            string copy = Path.Combine(folder, Path.GetFileName(file));
+            File.WriteAllText(copy, LoopChecks.Add(File.ReadAllText(file)));
+            return copy;
+        })];
+    }
+    CompileResult result = await Compiler.CompileAsync(new CompileRequest { Name = name, Sources = sources, Output = Path.Combine(compiled, name), BuildsOn = [.. buildsOn.Select(one => Path.Combine(compiled, one))], Shared = [.. shared.Select(one => one.Location)] });
+    if (!result.Succeeded) throw new InvalidOperationException(string.Join(Environment.NewLine, result.Errors));
+}
+
+Extension Load(string name)
+{
+    lock (Loaded.Extensions)
+    {
+        if (Loaded.Extensions.TryGetValue(name, out Extension? one)) return one;
+        string[] below = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(Path.Combine(compiled, name, Manifest.FileName)))!.BuildsOn;
+        return Loaded.Extensions[name] = Extension.Load(Path.Combine(compiled, name), [.. below.Select(Load)], shared, canUnload: false);
+    }
+}
+
+Tools LoadAll(string folder)
+{
+    compiled = folder;
+    Assembly tools = Load("StopTools").Assembly;
+    var functions = (Dictionary<string, Func<Action<string>, Task<object>>>)tools.GetType("Varia.StopTools.Acts")!.GetProperty("Functions")!.GetValue(null)!;
+    foreach (Type type in Load("Functions").Assembly.GetExportedTypes()) functions[type.Name] = type.GetMethod("RunAsync")!.CreateDelegate<Func<Action<string>, Task<object>>>();
+    return new Tools().Add(Load("Loops").Assembly).Add(Load("Group").Assembly).Add(tools).Add(typeof(ReadFile).Assembly);
+}
+
+string NewFolder() => Directory.CreateDirectory(Path.Combine(work, $"{Interlocked.Increment(ref folders)}")).FullName;
+
+// ---- Cases ----
+
+void Case(string name, Func<Task<string>> check) => waiting.Add((name, check));
+
+async Task RunCasesAsync(int atOnce)
+{
+    await Parallel.ForEachAsync(waiting.Index(), new ParallelOptions { MaxDegreeOfParallelism = atOnce }, async (one, _) =>
+    {
+        long begin = Stopwatch.GetTimestamp();
+        (bool passed, string detail) = (true, "");
+        // On a thread that a case may block.
+        try { detail = await Task.Run(one.Item.Check, CancellationToken.None); }
+        catch (Exception error) { (passed, detail) = (false, error is CaseFailed ? error.Message : error.ToString()); }
+        cases[one.Index] = new { name = one.Item.Name, passed, detail };
+        Console.WriteLine($"{(passed ? "passed" : "FAILED")} {one.Item.Name} ({Stopwatch.GetElapsedTime(begin).TotalSeconds:0.0} s): {detail}");
+    });
+    File.WriteAllText(Environment.GetEnvironmentVariable("VARIA_PROOF_CASES") ?? Path.Combine(work, "cases.json"), JsonSerializer.Serialize(cases.OrderBy(one => one.Key).Select(one => one.Value)));
+}
+
+static string Expect(bool condition, string otherwise) => condition ? "" : throw new CaseFailed(otherwise);
+static string Same(string? wanted, string? got) => wanted == got ? got ?? "" : throw new CaseFailed($"Expected {wanted ?? "nothing"}, but got {got ?? "nothing"}");
+
+internal sealed class CaseFailed(string message) : Exception(message);
+internal sealed record Ran(StopReport Report, string[] Lines);
+internal sealed record Ended(TimeSpan Step, TimeSpan Whole);
+internal static class Loaded
+{
+    public static readonly Dictionary<string, Extension> Extensions = [];
+}

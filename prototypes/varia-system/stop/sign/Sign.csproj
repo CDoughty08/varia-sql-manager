@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.Sign</AssemblyName>
+    <RootNamespace>Varia.Proof.Stop</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Varia.Proof.StopCore" />
+    <InternalsVisibleTo Include="Varia.Proof.Stop.Test" />
+  </ItemGroup>
+</Project>

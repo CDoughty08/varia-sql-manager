@@ -1,0 +1,97 @@
+using Varia.Proof.Contract;
+using Varia.Proof.Core;
+
+namespace Varia.Proof.Stop;
+
+/// <summary>The graph of the table test, once in the graph and once as a Function, and what its log must be.</summary>
+internal static class Graphs
+{
+    public static readonly string[] Moments = ["before the first step", "before the inner container", "during the work", "during the inner cleanup", "during the outer cleanup"];
+    public static readonly string[] Places = ["graph", "Function"];
+
+    /// <summary>The step that runs when the Stop comes. The last one is a cleanup in each case that has one.</summary>
+    public static string StepAt(string moment) => moment switch
+    {
+        "before the inner container" => "first",
+        "during the work" => "work",
+        "during the inner cleanup" => "inner cleanup",
+        "during the outer cleanup" => "outer cleanup",
+        _ => ""
+    };
+
+    /// <summary>What the log must have after a Stop at this moment. Work that was stopped has a beginning and no end.</summary>
+    public static string[] Expected(string moment)
+    {
+        string[] first = Whole("first"), work = [.. Whole("work"), .. Whole("after")], inner = Whole("inner cleanup"), last = Whole("last"), outer = Whole("outer cleanup");
+        return moment switch
+        {
+            "before the first step" => [],
+            "before the inner container" => ["first began", .. outer],
+            "during the work" => [.. first, "work began", .. inner, .. outer],
+            "during the inner cleanup" => [.. first, .. work, .. inner, .. outer],
+            "during the outer cleanup" => [.. first, .. work, .. inner, .. last, .. outer],
+            "never" => [.. first, .. work, .. inner, .. last, .. outer, .. Whole("next")],
+            _ => throw new ArgumentException(moment)
+        };
+
+        static string[] Whole(string name) => [$"{name} began", $"{name} ended"];
+    }
+
+    /// <param name="how">What the step that is stopped does. The others just end.</param>
+    public static Graph Nested(string log, string moment, string how) => new("nested", new Lane(
+        Sequence("outer", new Lane(
+                Work(log, "first", How("first", moment, how)),
+                Sequence("inner", new Lane(Work(log, "work", How("work", moment, how)), Work(log, "after", "ends", "work")), new Lane(PutBack(log, "inner cleanup")), "first"),
+                Work(log, "last", "ends", "inner")),
+            new Lane(PutBack(log, "outer cleanup"))),
+        Work(log, "next", "ends", "outer")));
+
+    /// <summary>A graph with one step, which calls the Function that has the rest.</summary>
+    public static Graph Calls(string log, string function) => new("calls", new Lane(Call(log, function)));
+
+    public static Function NestedFunction(string name, string moment, string how) => new(name, [("Action<string>", "note")], "object", "0", new Block(
+        Tool("outer", new Block(
+                Do("first", How("first", moment, how)),
+                Tool("inner", new Block(Do("work", How("work", moment, how)), Do("after", "ends")), PutBackCode("inner cleanup")),
+                Do("last", "ends")),
+            PutBackCode("outer cleanup")),
+        Do("next", "ends")));
+
+    // ---- Parts ----
+
+    public static Node Sequence(string id, Lane steps, Lane? cleanup = null, string? after = null) => new(id, "Sequence") { Lanes = Lanes("steps", steps, cleanup), After = After(after) };
+
+    public static Node Each(string id, int count, int atOnce, bool keepGoing, Lane each, Lane? cleanup) => new(id, "For each")
+    {
+        Settings = new Dictionary<string, Func<Scope, object?>> { ["in"] = _ => Enumerable.Range(1, count), ["at-once"] = _ => atOnce, ["keep-going"] = _ => keepGoing },
+        Lanes = Lanes("each", each, cleanup)
+    };
+
+    public static Node Work(string log, string id, string how, string? after = null, bool again = false) => Step("Work", log, id, after, ("name", _ => id), ("how", _ => how), (GuardedStep.RunItAgain, _ => again));
+
+    public static Node PutBack(string log, string id, double seconds = 0.02, string library = "", string? after = null) => Step("Put back", log, id, after, ("name", _ => id), ("seconds", _ => seconds), ("library", _ => library));
+
+    public static Node Call(string log, string function, string id = "call") => Step("Function", log, id, null, ("function", _ => function));
+
+    public static Node Step(string tool, string log, string id, string? after = null, params (string Name, Func<Scope, object?> Value)[] settings) => new(id, tool)
+    {
+        Settings = settings.Append(("log", _ => log)).ToDictionary(),
+        After = After(after)
+    };
+
+    public static UseTool Tool(string id, Statement steps, Statement cleanup) => new(id, "Sequence", new Dictionary<string, string>(), new Dictionary<string, Statement> { ["steps"] = steps, ["finally"] = cleanup });
+
+    public static Call Do(string name, string how) => new($"await Varia.StopTools.Acts.WorkAsync({Text(name)}, {Text(how)}, note)");
+    public static Call PutBackCode(string name, double seconds = 0.02) => new($"await Varia.StopTools.Acts.PutBackAsync({Text(name)}, {seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}, note)");
+
+    private static string Text(string text) => $"\"{text}\"";
+    private static string How(string name, string moment, string how) => StepAt(moment) == name ? how : "ends";
+    private static string[] After(string? after) => after is null ? [] : [after];
+
+    private static Dictionary<string, Lane> Lanes(string name, Lane lane, Lane? cleanup)
+    {
+        var lanes = new Dictionary<string, Lane> { [name] = lane };
+        if (cleanup is not null) lanes.Add("finally", cleanup);
+        return lanes;
+    }
+}

@@ -1,0 +1,54 @@
+using Varia.Proof.Contract;
+using Varia.Proof.Core;
+
+namespace Varia.Proof.Stop;
+
+/// <summary>An execution that needs a process of its own, because something in it never returns or the process dies.</summary>
+/// <param name="StopAt">The lines of the log after which the Stop is sent.</param>
+/// <param name="Expected">The lines of the log. Those of lanes beside each other are compared in any order.</param>
+/// <param name="Limit">The time limit in seconds, for a run that is not stopped from outside.</param>
+/// <param name="KillAt">The line of the log after which the process is killed as if it had crashed.</param>
+internal sealed record ProcessCase(string Name, string StopAt, string[] Expected, int Processes, string[] NotCleanedUp, string[] Unknown, Func<string, Graph> Graph, double Limit = 0, string KillAt = "", bool AnyOrder = false)
+{
+    public static readonly TimeSpan Wait = TimeSpan.FromSeconds(1.5), Allowance = TimeSpan.FromSeconds(5);
+
+    private static readonly string[] Cleanups = ["inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended"];
+
+    public static IEnumerable<ProcessCase> All()
+    {
+        foreach (string how in new[] { "library spins", "library sleeps" })
+            yield return new($"a library that never returns in the work of a graph: {how}", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", how)));
+        yield return new("a library that never returns, ended by the time limit", "", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", "library spins")), Limit: 1);
+        yield return new("a library that never returns in a Function: its cleanup is owed, and that of the graph runs", "work began", ["work began", .. Cleanups], 2,
+            ["outer.steps[\"\"]/inner.steps[\"\"]/call: deep", "outer.steps[\"\"]/inner.steps[\"\"]/call: wide"], ["outer.steps[\"\"]/inner.steps[\"\"]/call"], log => Nested(log, Graphs.Call(log, "NeverReturns")));
+        yield return new("a library that never returns in an inner cleanup: that one failed, and the outer one runs", "inner cleanup began", ["work began", "work ended", "inner cleanup began", "outer cleanup began", "outer cleanup ended"], 2,
+            ["outer.steps[\"\"]/inner.finally[\"\"]"], ["outer.steps[\"\"]/inner.finally[\"\"]/inner cleanup"], log => Nested(log, Graphs.Work(log, "work", "ends"), Graphs.PutBack(log, "inner cleanup", library: "library spins")));
+        // It takes twice as long as the process may ignore a Stop, and must not be cut off.
+        yield return new("a cleanup in a Function that is longer than the wait is not cut off", "work began", ["work began", "deep cleanup began", "deep cleanup ended", "wide cleanup began", "wide cleanup ended", .. Cleanups], 1, [], [],
+            log => Nested(log, Graphs.Call(log, "SlowCleanup")));
+        yield return new("a cleanup beside a library that never returns comes to its end first", "left work began, right work began", ["left work began", "right work began", "left cleanup began", "left cleanup ended", "right cleanup began", "right cleanup ended"], 2, [], ["right.steps[\"\"]/right work"],
+            log => new("beside", new Lane(
+                Graphs.Sequence("left", new Lane(Graphs.Work(log, "left work", "waits for the token")), new Lane(Graphs.PutBack(log, "left cleanup", 3))),
+                Graphs.Sequence("right", new Lane(Graphs.Work(log, "right work", "library spins")), new Lane(Graphs.PutBack(log, "right cleanup"))))), AnyOrder: true);
+        yield return new("the process dies during a cleanup: the cleanup begins again and runs to its end", "work began", ["work began", "inner cleanup began", "inner cleanup began", "inner cleanup ended", "outer cleanup began", "outer cleanup ended"], 2, [], [],
+            log => Nested(log, Graphs.Work(log, "work", "waits for the token"), Graphs.PutBack(log, "inner cleanup", 2)), KillAt: "inner cleanup began");
+        // The step is set to Run it again in both, and only the Stop makes the difference.
+        yield return new("the process dies in a step that is set to Run it again, without a Stop: it is repeated", "", ["work began", "work began", "work ended", .. Cleanups], 2, [], [],
+            log => Nested(log, Graphs.Work(log, "work", File.Exists(log) ? "ends" : "library sleeps", again: true)), KillAt: "work began");
+        yield return new("the process dies in a step that is set to Run it again, after a Stop: it is not repeated", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
+            log => Nested(log, Graphs.Work(log, "work", File.Exists(log) ? "ends" : "library sleeps", again: true)), KillAt: "work began");
+    }
+
+    /// <summary>The Functions that these executions call.</summary>
+    public static IEnumerable<Function> Functions() =>
+    [
+        Function("NeverReturns", "library spins", 0.02),
+        Function("SlowCleanup", "waits for the token", 2)
+    ];
+
+    private static Function Function(string name, string how, double seconds) => new(name, [("Action<string>", "note")], "object", "0",
+        Graphs.Tool("wide", Graphs.Tool("deep", Graphs.Do("work", how), Graphs.PutBackCode("deep cleanup", seconds)), Graphs.PutBackCode("wide cleanup")));
+
+    private static Graph Nested(string log, Node work, Node? cleanup = null) => new("nested", new Lane(
+        Graphs.Sequence("outer", new Lane(Graphs.Sequence("inner", new Lane(work), new Lane(cleanup ?? Graphs.PutBack(log, "inner cleanup")))), new Lane(Graphs.PutBack(log, "outer cleanup")))));
+}

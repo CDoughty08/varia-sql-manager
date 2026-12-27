@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.Stop.Test</AssemblyName>
+    <RootNamespace>Varia.Proof.Stop</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <ProjectReference Include="../core/StopCore.csproj" />
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="[7.1.2]" />
+    <AssemblyMetadata Include="Folder" Value="$(MSBuildThisFileDirectory).." />
+  </ItemGroup>
+</Project>

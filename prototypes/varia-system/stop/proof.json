@@ -1,0 +1,28 @@
+{
+  "uses": ["extensions", "for-each"],
+  "minutes": 30,
+  "containers": [
+    {
+      "name": "sql",
+      "image": "mcr.microsoft.com/mssql/server:2022-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "2048" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa",
+      "testSql": true
+    }
+  ],
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "stop", "run": ["dotnet", "run", "--project", "test", "--", "cases"], "writesCases": true },
+        { "name": "query", "run": ["dotnet", "run", "--project", "test", "--", "query"], "systems": ["linux"], "containers": ["sql"], "writesCases": true },
+        { "name": "times", "run": ["node", "../../../scripts/machine-lock.mjs", "exclusive", "dotnet", "run", "-c", "Release", "--project", "test", "--", "times"], "systems": ["windows"], "writesCases": true }
+      ]
+    }
+  ],
+  "byHand": [
+    { "command": "times", "needs": "a quiet PC", "heading": "By hand: the times" }
+  ]
+}
