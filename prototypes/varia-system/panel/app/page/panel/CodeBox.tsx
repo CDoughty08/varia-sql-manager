@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import { typeScale } from '../../../../../../src/shared/theme/metrics'
 import { editorFontFamily } from '../../../../../../src/renderer/src/fonts'
+import { caretAfter } from './caret'
 
 interface Props {
   readonly value: string
@@ -28,6 +29,8 @@ export default function CodeBox({ value, language, label, lines, describedBy, ma
     })
     // Drawn at once. Otherwise the next key can come first, and then the older text would be put back over it.
     made.onDidChangeModelContent(() => { if (!setting.current) flushSync(() => change.current?.(made.getValue())) })
+    // Undo can bring a whole box back, and then the typing goes on behind the text, as in a plain field.
+    if (change.current) made.setPosition(made.getModel()!.getFullModelRange().getEndPosition())
     editor.current = made
     return () => { made.getModel()?.dispose(); made.dispose() }
   }, []) // eslint-disable-line
@@ -35,8 +38,13 @@ export default function CodeBox({ value, language, label, lines, describedBy, ma
   useEffect(() => {
     const made = editor.current
     if (!made) return
-    if (made.getValue() !== value) { setting.current = true; made.setValue(value); setting.current = false }
-    const model = made.getModel()!
+    const model = made.getModel()!, old = made.getValue()
+    if (old !== value) {
+      const caret = model.getOffsetAt(made.getPosition()!)
+      setting.current = true; made.setValue(value); setting.current = false
+      // A new text puts the caret at its start, and the next key would land there.
+      if (change.current) { const place = model.getPositionAt(caretAfter(old, made.getValue(), caret)); made.setPosition(place); made.revealPosition(place) }
+    }
     const found = (marks ?? []).flatMap(mark => model.findMatches(mark, false, false, true, null, false)).map(match => ({ range: match.range, options: { inlineClassName: 'code-unknown' } }))
     const drawn = made.createDecorationsCollection(found)
     return () => drawn.clear()

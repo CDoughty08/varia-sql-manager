@@ -200,6 +200,48 @@ await runCases({
     await savedAs({ Template: fixed(text) })
   }),
 
+  'typing goes on where undo or redo changed the text': () => using('labels', {}, async ({ page, hands: { reach, press, type } }) => {
+    const undo = 'ControlOrMeta+z', redo = 'ControlOrMeta+y', values = {}
+    // What is typed after the field was left and entered again is a change of its own.
+    const again = async (...keys) => { await press('Tab', 'Shift+Tab', 'ArrowRight', ...keys) }
+    for (const [role, label, id] of [['textbox', 'Template', 'Template'], ['textbox', 'Greeting', 'Greeting'], ['combobox', 'Printer', 'Printer']]) {
+      const holds = async text => { values[id] = fixed(text); await savedAs(values) }
+      await reach(role, label)
+      await press('ControlOrMeta+a')
+      await type('(abc)')
+      await press('Escape')
+      await again()
+      await type(' bad')
+      await press(undo)
+      await type(' good')
+      await holds('(abc) good')
+      // In the middle, and with the character that stands behind the caret.
+      await again(...Array(6).fill('ArrowLeft'))
+      await type(')')
+      await press(undo)
+      await type('d')
+      await holds('(abcd) good')
+      await press(undo, redo)
+      await type('e')
+      await holds('(abcde) good')
+    }
+
+    // Undo brings the whole code box back.
+    await reach('button', 'Greeting: Fixed', 'Shift+Tab')
+    await press('Enter', 'ArrowDown', 'ArrowDown', 'Enter')
+    const focused = what => until(`the focus in ${what}`, () => page.evaluate(what => document.activeElement?.getAttribute('aria-label') === what || document.activeElement?.id === what, what))
+    await focused('Greeting, C#')
+    await press('ControlOrMeta+a')
+    await type('a')
+    await reach('button', 'Greeting: C#')
+    await press('Enter', 'ArrowUp', 'ArrowUp', 'Enter')
+    await focused('setting-Greeting')
+    await press(undo)
+    await focused('Greeting, C#')
+    await type(' + b')
+    await savedAs({ ...values, Greeting: { mode: 'code', text: 'a + b' } })
+  }),
+
   'every control has a role and a name': () => using('labels', {}, async ({ page, hands: { reach, press, find } }) => {
     await names(page, 'in the new panel')
     await reach('combobox', 'Printer')

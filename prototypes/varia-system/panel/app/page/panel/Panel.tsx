@@ -1,11 +1,12 @@
 // A panel drawn from a description. It knows kinds of controls, and nothing about any step.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import Icon from '../../../../../../src/renderer/src/Icon'
 import PropertyField, { fieldAria, FieldHints, FieldHintStrip } from '../../../../../../src/renderer/src/kit/PropertyField'
 import Segmented, { segmentedMaximum } from '../../../../../../src/renderer/src/kit/Segmented'
 import Switch from '../../../../../../src/renderer/src/kit/Switch'
 import type { IconId } from '../../../../../../src/shared/icons'
 import type { Answer, Context, DraftOf, Fixed, Mapping, Page, Saved, Setting, Step, TargetColumn, Written } from '../../description'
+import { caretAfter } from './caret'
 import CodeBox from './CodeBox'
 import ColumnPicker from './ColumnPicker'
 import Combo, { listOf, Moves, type Source } from './Combo'
@@ -77,7 +78,17 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     const field = fieldOf(history.last.setting)
     if (field && !field.contains(document.activeElement)) (field.querySelector<HTMLElement>(focusable) ?? field).focus()
   }, [history.last])
-  const goBack = (undo: boolean) => { touched.current = undefined; if (undo) history.undo(); else history.redo() }
+  /** The plain fields just before undo or redo. A new value puts the caret at its end, also after a change in the middle. */
+  const fields = useRef<readonly { readonly field: HTMLInputElement; readonly text: string; readonly caret: number }[]>([])
+  useLayoutEffect(() => {
+    for (const { field, text, caret } of fields.current) if (field.value !== text) { const place = caretAfter(text, field.value, caret); field.setSelectionRange(place, place) }
+    fields.current = []
+  }, [history.moves])
+  const goBack = (undo: boolean) => {
+    fields.current = [...document.querySelectorAll<HTMLInputElement>('.panel-rows input.property-input')].map(field => ({ field, text: field.value, caret: field.selectionEnd ?? field.value.length }))
+    touched.current = undefined
+    if (undo) history.undo(); else history.redo()
+  }
   const keyDown = (event: KeyboardEvent) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return
     const key = event.key.toLowerCase(), undo = key === 'z' && !event.shiftKey, redo = key === 'y' || key === 'z' && event.shiftKey
