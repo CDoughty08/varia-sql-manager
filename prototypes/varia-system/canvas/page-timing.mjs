@@ -8,7 +8,10 @@ import { app, powerMonitor, powerSaveBlocker, screen } from 'electron'
 const byHand = process.env.VARIA_PROOF_BY_HAND === '1'
 const rounds = byHand ? 5 : 1, seconds = byHand ? 10 : 1, attempts = 5
 const paths = ['pan', 'pan from afar', 'zoom']
-const plan = byHand ? [{ steps: 500, path: 'only a square' }, ...[500, 100, 1000].flatMap(steps => paths.map(path => ({ steps, path })))] : paths.map(path => ({ steps: 500, path }))
+// Only a small square moves in these. Frames that are lost without the canvas do not come from it, so by hand that one
+// runs at the start and at the end of each round.
+const withoutCanvas = 'a square without the canvas', controls = ['a square over the still graph', withoutCanvas]
+const plan = [...controls.map(path => ({ steps: 500, path })), ...(byHand ? [500, 100, 1000] : [500]).flatMap(steps => paths.map(path => ({ steps, path }))), ...byHand ? [{ steps: 500, path: withoutCanvas }] : []]
 
 // Set before the first real run, and judged without a look at the frame times: a run counts as disturbed, and is made
 // again, if other programs used more than this part of the processor, or if the window was not in front all the time.
@@ -94,11 +97,12 @@ export async function timePage({ open, load }) {
     const after = look(), parts = seen.slice(1).map((next, at) => othersBetween(seen[at], next))
     const around = { before: othersBetween(first, before), during: othersBetween(before, after), peak: Math.max(0, ...parts), blurred, hidden, locked: byHand && isLocked() }
     const reason = byHand ? disturbed(around) : ''
-    const late = result.waiting.reduce(({ now, most }, texts) => ({ now: texts ? now + 1 : 0, most: Math.max(most, texts ? now + 1 : 0) }), { now: 0, most: 0 }).most
+    const isControl = controls.includes(path), late = result.waiting.reduce(({ now, most }, texts) => ({ now: texts ? now + 1 : 0, most: Math.max(most, texts ? now + 1 : 0) }), { now: 0, most: 0 }).most
     const work = result.work.toSorted((a, b) => a - b)
     const run = {
       round: number, attempt, steps, path, counts: !reason, ...reason && { reason }, opened: round(opened, 0), page: summarize(result.times, refresh), screen: summarize(shown, refresh), dropped,
-      work: { middle: round(work[work.length >> 1], 2), slowest1: round(work[Math.ceil(work.length * 0.99) - 1], 2), longest: round(work.at(-1), 2) }, draws: result.draws, textsMissing: Math.max(...result.waiting), textsMissingFrames: late,
+      ...!isControl && { work: { middle: round(work[work.length >> 1], 2), slowest1: round(work[Math.ceil(work.length * 0.99) - 1], 2), longest: round(work.at(-1), 2) }, textsMissing: Math.max(...result.waiting), textsMissingFrames: late },
+      draws: result.draws, canvases: result.canvases,
       others: { before: round(around.before * 100), during: round(around.during * 100), peak: round(around.peak * 100) }, times: result.times.map(time => round(time - result.times[0], 2)), shown: shown.map(time => round(time - shown[0], 2))
     }
     runs.push(run)
@@ -112,7 +116,8 @@ export async function timePage({ open, load }) {
   const good = (path, steps = 500) => runs.filter(run => run.counts && run.path === path && run.steps === steps)
   const cases = [
     { name: 'the script ends and writes its file', passed: paths.every(path => runs.some(run => run.path === path && run.page.frames > 0)) },
-    { name: 'each frame of a run drew the canvas', passed: runs.every(run => run.path === 'only a square' || run.draws >= run.times.length - 1), detail: runs.map(run => `${run.draws} of ${run.times.length}`).join(', ').slice(0, 300) }
+    { name: 'each frame of a run drew the canvas', passed: runs.every(run => !run.work || run.draws >= run.times.length - 1), detail: runs.map(run => `${run.draws} of ${run.times.length}`).join(', ').slice(0, 300) },
+    { name: 'a control draws nothing, and one of them has no canvas on its page', passed: controls.every(path => runs.some(run => run.path === path)) && runs.filter(run => controls.includes(run.path)).every(run => !run.draws && run.canvases === (run.path === withoutCanvas ? 0 : 1)), detail: runs.filter(run => controls.includes(run.path)).map(run => `${run.path}: ${run.draws} draws, ${run.canvases} canvases`).join(', ').slice(0, 300) }
   ]
   // Where no real screen is attached the browser may report nothing about it.
   cases.push({ name: 'a frame that is held up on purpose is seen', passed: heldPage.long > 0 && heldPage.longest >= 90 && (byHand ? heldScreen.long > 0 : !heldScreen.frames || heldScreen.longest > refresh), detail: `${heldPage.longest} ms in the page, ${heldScreen.longest ?? 'nothing'} on the screen` })
@@ -125,4 +130,4 @@ export async function timePage({ open, load }) {
 }
 
 const part = ({ middle, slowest1, longest, long }) => `${middle} / ${slowest1} / ${longest} / ${long}`
-const line = run => `| ${run.round}${run.attempt > 1 ? ` again ${run.attempt - 1}` : ''} | ${run.path === 'only a square' ? '' : run.steps} | ${run.path} | ${run.page.frames} | ${part(run.page)} | ${run.screen.frames ? part(run.screen) : 'nothing'} | ${run.dropped} | ${run.work.middle} / ${run.work.slowest1} / ${run.work.longest} | ${run.textsMissing} in ${run.textsMissingFrames} | ${run.others.before} / ${run.others.during} / ${run.others.peak} | ${run.counts ? 'yes' : `no: ${run.reason}`} |`
+const line = run => `| ${run.round}${run.attempt > 1 ? ` again ${run.attempt - 1}` : ''} | ${run.path === withoutCanvas ? '' : run.steps} | ${run.path} | ${run.page.frames} | ${part(run.page)} | ${run.screen.frames ? part(run.screen) : 'nothing'} | ${run.dropped} | ${run.work ? `${run.work.middle} / ${run.work.slowest1} / ${run.work.longest}` : ''} | ${run.work ? `${run.textsMissing}, ${run.textsMissingFrames}` : ''} | ${run.others.before} / ${run.others.during} / ${run.others.peak} | ${run.counts ? 'yes' : `no: ${run.reason}`} |`

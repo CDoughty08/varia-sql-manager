@@ -23,7 +23,7 @@ const style = (fontSize: number, fill: string, bold = false) => new TextStyle({ 
 const styles = { title: style(13, colors.text, true), detail: style(11, colors.muted), chip: style(11, colors.muted), name: style(13, colors.text, true), count: style(11, colors.muted), farName: style(11, colors.text, true) }
 const icons = new Map(Object.entries(svgIcons).map(([id, icon]) => [id, new GraphicsPath(icon.path)]))
 const measure = (text: string, by: TextStyle) => CanvasTextMetrics.measureText(text, by).width
-const wireColor = ({ wire }: SceneWire) => wire.kind === 'rows' ? colors.rows : wire.when === 'failure' ? colors.failure : wire.when === 'always' ? colors.always : colors.order
+export const wireColor = ({ wire }: SceneWire) => wire.kind === 'rows' ? colors.rows : wire.when === 'failure' ? colors.failure : wire.when === 'always' ? colors.always : colors.order
 const wireText = ({ wire, outside }: SceneWire) => outside ? outside.name : wire.kind === 'rows' ? wire.port : wire.when === 'failure' ? 'on failure' : wire.when === 'always' ? 'either way' : undefined
 
 export interface Drawn { readonly root?: string; readonly scale: number; readonly detail: Detail; readonly steps: string[]; readonly containers: string[]; readonly wires: string[] }
@@ -123,6 +123,9 @@ export class GraphCanvas {
     const back = id === undefined ? this.left.get(undefined) : undefined
     if (back) this.setCamera(back); else this.fit()
   }
+
+  /** Takes the canvas off the page and gives the graphics card back. Nothing can be drawn afterwards. */
+  remove(): void { clearTimeout(this.settle); this.host.dispose() }
 
   /** What was put on the picture and lies in the view. */
   drawn(): Drawn {

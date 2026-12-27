@@ -8,15 +8,20 @@ export async function idle(frames: number): Promise<void> { for (let at = 0; at 
 /** The times of so many frames in which the page does nothing. */
 export async function frames(count: number): Promise<number[]> { const times: number[] = []; while (times.length < count) times.push(await frame()); return times }
 
-export type PathName = 'pan' | 'pan from afar' | 'zoom' | 'only a square'
+export type PathName = 'pan' | 'pan from afar' | 'zoom' | Control
+/** The two runs without a drawing: the graph stays on the page and is not drawn again, or its canvas is taken off the page. */
+export type Control = 'a square over the still graph' | 'a square without the canvas'
+export const isControl = (path: PathName): path is Control => path.startsWith('a square')
 export interface Measured {
   /** The time of each frame in ms, as the browser gives it to the page. */
   readonly times: number[]
-  /** How long the processor worked on the canvas in each frame, in ms. */
+  /** How long the processor worked on the canvas in each frame that drew it, in ms. */
   readonly work: number[]
-  /** How many texts were still missing on the screen in each frame. */
+  /** How many texts were still missing on the screen in each frame that drew the canvas. */
   readonly waiting: number[]
   readonly draws: number
+  /** How many canvases were on the page. */
+  readonly canvases: number
 }
 
 /** Goes there and back over the whole length: 0 at the start, 1 in the middle, 0 at the end, always at the same speed. */
@@ -41,8 +46,9 @@ export function cameraAt(path: PathName, part: number, bounds: Rect, width: numb
 /** `hold` keeps the page busy for so many ms in one frame in the middle, to see that the script notices a dropped frame. */
 export async function measure(canvas: GraphCanvas, path: PathName, seconds: number, hold = 0): Promise<Measured> {
   const { bounds } = canvas.current, { width, height } = canvas.size
-  // Without the canvas, a small square moves instead. This shows what the computer does by itself.
-  const square = path === 'only a square' ? document.body.appendChild(document.createElement('div')) : undefined
+  // In a control only a small square moves. Without the canvas this shows what the computer does by itself.
+  if (path === 'a square without the canvas') canvas.remove()
+  const square = isControl(path) ? document.body.appendChild(document.createElement('div')) : undefined
   square?.setAttribute('style', 'position: fixed; top: 60px; left: 0; width: 40px; height: 40px; background: #8f9cff')
   const go = (part: number) => { if (square) square.style.transform = `translateX(${Math.round(part * (width - 40))}px)`; else canvas.setCamera(cameraAt(path, part, bounds, width, height)) }
   go(0)
@@ -56,10 +62,11 @@ export async function measure(canvas: GraphCanvas, path: PathName, seconds: numb
     if (hold && now - start > seconds * 500) { const until = performance.now() + hold; hold = 0; while (performance.now() < until); }
     times.push(now)
     // The canvas draws this camera in the next frame, before this code runs again.
+    const { draws } = canvas.stats
     now = await frame()
-    work.push(canvas.stats.work); waiting.push(canvas.stats.waiting)
+    if (canvas.stats.draws !== draws) { work.push(canvas.stats.work); waiting.push(canvas.stats.waiting) }
   }
   performance.mark('proof-end')
   square?.remove()
-  return { times, work, waiting, draws: canvas.stats.draws - drawsBefore }
+  return { times, work, waiting, draws: canvas.stats.draws - drawsBefore, canvases: document.querySelectorAll('canvas').length }
 }

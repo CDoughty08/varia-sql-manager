@@ -16,6 +16,9 @@ export async function checkPage({ open }) {
   const each = await run('return window.proof.allStepsAreDrawn()')
   check('every step can be reached by pan and zoom, and its card, colour and name are there', each.seen === 500 && !each.wrong.length, `${each.seen} seen; ${each.wrong.slice(0, 5).join('; ')}`)
 
+  const lines = await run('return { wrong: window.proof.wrongWires(), all: canvas.current.wires.length }')
+  check('every wire is on the picture, with its colour at both ends and its arrow', lines.all === all.wires && !lines.wrong.length, `${lines.all} wires; ${lines.wrong.length} wrong: ${lines.wrong.slice(0, 5).join('; ')}`)
+
   // Far away the names of steps are gone, and steps stay visible as blocks.
   const details = await run(`const at = async scale => { canvas.setCamera({ scale, x: 0, y: 0 }); await frames(30); return { ...canvas.drawn(), texts: canvas.labels().length } }
     return { near: await at(1), middle: await at(0.3), far: await at(0.12) }`)

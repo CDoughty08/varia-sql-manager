@@ -1,9 +1,10 @@
 // Looks at the picture itself, so that a step only counts as drawn if its colours really are where it should be.
 import { colors, tones } from './colors.ts'
-import type { GraphCanvas } from './GraphCanvas.ts'
+import { wireColor, type GraphCanvas } from './GraphCanvas.ts'
 import { fit, union } from '../../../src/renderer/src/plans/geometry.ts'
 import { stepTypes, type GraphIndex, type Step } from './model.ts'
 import { idle } from './timing.ts'
+import type { SceneWire } from './scene.ts'
 
 const rgb = (hex: string) => [1, 3, 5].map(at => Number.parseInt(hex.slice(at, at + 2), 16))
 const near = (data: Uint8ClampedArray, at: number, color: readonly number[], by: number) => color.every((value, index) => Math.abs(data[at + index]! - value) <= by)
@@ -48,6 +49,24 @@ export async function allStepsAreDrawn(canvas: GraphCanvas, index: GraphIndex): 
   return { seen, wrong }
 }
 
+/**
+ * Goes to both ends of every wire of the open scene and looks for its colour there, and for its arrow. Wires that share an
+ * end cover each other, so there the colour of any of them will do.
+ */
+export function wrongWires(canvas: GraphCanvas): string[] {
+  const { wires } = canvas.current, { width, height } = canvas.size, wrong: string[] = [], scale = 2
+  const start = ({ points }: SceneWire) => points[0]!, end = ({ points }: SceneWire) => points.at(-1)!
+  const look = (what: string, wire: SceneWire, of: typeof start, right: number, down = 0) => {
+    const at = of(wire), possible = wires.filter(other => of(other).x === at.x && of(other).y === at.y).map(other => rgb(wireColor(other)))
+    canvas.setCamera({ scale, x: Math.round(width / 2) - at.x * scale, y: Math.round(height / 2) - at.y * scale })
+    const { data } = canvas.pixels({ x: Math.round(width / 2) + right * scale, y: Math.round(height / 2) + down * scale, width: 1, height: 1 })
+    if (!possible.some(color => near(data, 0, color, 12))) wrong.push(`${wire.wire.id} has no ${what}, but ${[...data.slice(0, 3)]}`)
+  }
+  // The first and the last stretch are straight for at least 12 points. The arrow is 8 long, and wider than the line.
+  for (const wire of wires) { look('line at its start', wire, start, 5); look('line at its end', wire, end, -10); look('arrow', wire, end, -7, 2.5) }
+  return wrong
+}
+
 interface Side { readonly steps: string[]; readonly wires: string[]; readonly places: Map<string, string>; readonly pictures: Map<string, string> }
 
 /** Shows a Data Flow in place and full size, and returns what was drawn of it on both. */
@@ -71,9 +90,8 @@ export async function sameInBoth(canvas: GraphCanvas, index: GraphIndex, id: str
   canvas.open(undefined)
   const place = await side()
   canvas.open(id)
-  const full = await side()
+  const full = await side(), differences = wrongWires(canvas).map(problem => `full size: ${problem}`)
   canvas.open(undefined)
-  const differences: string[] = []
   const compare = (what: string, a: readonly string[], b: readonly string[]) => { if (a.join() !== b.join()) differences.push(`${what} in place: ${a.join(', ')}; full size: ${b.join(', ')}`) }
   compare('steps', place.steps, full.steps)
   compare('wires', place.wires, full.wires)

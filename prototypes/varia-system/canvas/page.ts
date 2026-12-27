@@ -2,7 +2,7 @@
 import { GraphCanvas } from './GraphCanvas.ts'
 import { makeGraph } from './make-graph.ts'
 import { GraphIndex } from './model.ts'
-import { allStepsAreDrawn, sameInBoth } from './look.ts'
+import { allStepsAreDrawn, sameInBoth, wrongWires } from './look.ts'
 import { frames, idle, measure } from './timing.ts'
 
 const start = performance.now()
@@ -50,6 +50,6 @@ function graphics() {
   return { graphics: info ? String(gl!.getParameter(info.UNMASKED_RENDERER_WEBGL)) : 'unknown', ...canvas.size, pixelRatio: devicePixelRatio }
 }
 
-const proof = { canvas, index, opened, measure, idle, frames, graphics, allStepsAreDrawn: () => allStepsAreDrawn(canvas, index), sameInBoth: (id: string) => sameInBoth(canvas, index, id) }
+const proof = { canvas, index, opened, measure, idle, frames, graphics, allStepsAreDrawn: () => allStepsAreDrawn(canvas, index), wrongWires: () => wrongWires(canvas), sameInBoth: (id: string) => sameInBoth(canvas, index, id) }
 declare global { interface Window { proof: typeof proof } }
 window.proof = proof
