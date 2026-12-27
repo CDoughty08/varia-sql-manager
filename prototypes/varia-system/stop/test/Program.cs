@@ -261,7 +261,7 @@ void AddCases(Tools tools)
             if (name == "graph") Same("items.each[\"1\"], items.each[\"2\"]", string.Join(", ", ran.Report.Report.Lanes.Select(lane => lane.Path).Where(path => path.EndsWith("]") && path.StartsWith("items.each") && !path.Contains('/'))));
             return Same(Stopped, ran.Report.Stopped);
         });
-    foreach (string place in new[] { "Functions in a graph", "Function", "C# of an author" })
+    foreach (string place in new[] { "Functions in a graph", "Function", "C# of an author", Graphs.UntilTheFirstWait })
         foreach (string how in Graphs.GoesOnAtOnce)
             Case($"the cleanup of one piece of work does not hold back the Stop of those beside it: {place}, {how}", async () =>
             {
@@ -278,6 +278,36 @@ void AddCases(Tools tools)
         Ran ran = await RunAsync(tools, log => new("later", new Lane(Graphs.Sequence("outer", new Lane(Graphs.Step("Wait later", log, "work")), new Lane(Graphs.PutBack(log, "outer cleanup"))))), enough, At("work began", run => run.Stop(Stopped)));
         return Clean(ran, "work began", "outer cleanup began", "outer cleanup ended");
     });
+    foreach (string how in Graphs.GoesOnAtOnce)
+        Case($"work that a step left behind does not hold back the Stop of a later step, although its cleanup hangs: {how}", async () =>
+        {
+            Ran ran = await RunAsync(tools, log => new("behind", new Lane(Graphs.Sequence("outer", new Lane(Graphs.Step("Leaves work behind", log, "leaves", null, ("how", _ => how)), Graphs.Step("Waits and cleans up", log, "waits", "leaves")), new Lane(Graphs.PutBack(log, "outer cleanup"))))), enough, At("work began", run => _ = Task.Delay(1000).ContinueWith(_ => run.Stop(Stopped))));
+            Same("", string.Join(", ", ran.Report.NotCleanedUp));
+            // The cleanup that hangs has a thread of its own, so it can begin at any time after the Stop, or after the end.
+            return Same("work began, own cleanup ended, outer cleanup began, outer cleanup ended", string.Join(", ", ran.Lines.Where(line => !line.StartsWith("left "))));
+        });
+    foreach (int pieces in new[] { 20_000, 300 })
+        Case($"{pieces} pieces that are over learn of a Stop {(pieces == 300 ? "beside each other, although each one hangs" : "without a thread for each")}", () =>
+        {
+            using var run = new StopRun(NewFolder(), enough);
+            using var all = new CountdownEvent(pieces);
+            var threads = new ConcurrentDictionary<int, bool>();
+            using (StopSign.Enter(run.Work, "step"))
+                for (int piece = 0; piece < pieces; piece++)
+                {
+                    using (StopSign.Apart()) StopSign.Token.Register(() =>
+                    {
+                        threads.TryAdd(Environment.CurrentManagedThreadId, true);
+                        all.Signal();
+                        // None goes on before the last one has begun.
+                        if (pieces == 300) all.Wait(late);
+                    });
+                }
+            run.Stop(Stopped);
+            Expect(all.Wait(late), $"{all.CurrentCount} did not learn of it");
+            Expect(pieces == 300 ? threads.Count == pieces : threads.Count < pieces / 10, $"it took {threads.Count} threads");
+            return Task.FromResult($"{threads.Count} threads");
+        });
     foreach (string kind in (string[])Load("StopTools").Assembly.GetType("Varia.StopTools.Endless")!.GetField("Kinds")!.GetValue(null)!)
         Case($"an endless loop in compiled code ends: {kind}", async () =>
         {

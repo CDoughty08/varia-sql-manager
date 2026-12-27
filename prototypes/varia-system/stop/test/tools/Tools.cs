@@ -229,14 +229,71 @@ public sealed class FiveBeside : IGraphStep
     {
         Action<string> note = Acts.NoteFor(context);
         string name = context.Setting<string>("name"), how = context.Setting<string>("how");
-        await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Task.Run(async () =>
+        if (context.Setting("until the first wait", false))
         {
-            using (StopSign.Apart())
+            List<Task> pieces = [];
+            for (int piece = 0; piece < 5; piece++)
             {
-                try { await Acts.WorkAsync("work", how, note); }
-                finally { Acts.Meet(name, note); }
+                using (StopSign.Apart()) pieces.Add(PieceAsync());
             }
-        })));
+            await Task.WhenAll(pieces);
+        }
+        else
+        {
+            await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Task.Run(async () =>
+            {
+                using (StopSign.Apart()) await PieceAsync();
+            })));
+        }
+        return null;
+
+        async Task PieceAsync()
+        {
+            try { await Acts.WorkAsync("work", how, note); }
+            finally { Acts.Meet(name, note); }
+        }
+    }
+}
+
+/// <summary>
+/// Begins work, does not wait for it, and is over. That work begins to wait after the step behind it: a token tells the last
+/// one first. Its cleanup never ends. Setting: how (it waits).
+/// </summary>
+[Tool("Leaves work behind")]
+public sealed class LeavesWorkBehind : IGraphStep
+{
+    public Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        string log = context.Setting<string>("log"), how = context.Setting<string>("how");
+        _ = LeftAsync();
+        return Task.FromResult<object?>(null);
+
+        async Task LeftAsync()
+        {
+            try
+            {
+                while (!Acts.Has(log, "work began")) await Task.Delay(10, StopSign.Token);
+                await Task.Delay(100, StopSign.Token);
+                // The step is over by now, so it has no points any more.
+                await Acts.WorkAsync("left work", how, text => Acts.Note(log, text));
+            }
+            finally
+            {
+                Acts.Note(log, "left cleanup began");
+                Library.Sleep();
+            }
+        }
+    }
+}
+
+/// <summary>Waits for the token, and has a finally block.</summary>
+[Tool("Waits and cleans up")]
+public sealed class WaitsAndCleansUp : IGraphStep
+{
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        try { await Acts.WorkAsync("work", "waits for the token", Acts.NoteFor(context)); }
+        finally { Acts.Note(context.Setting<string>("log"), "own cleanup ended"); }
         return null;
     }
 }

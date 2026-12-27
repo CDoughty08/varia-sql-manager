@@ -23,7 +23,8 @@ public static class StopSign
 {
     /// <summary>
     /// Where a piece of work runs. Each has a source of its own for the token: a source tells its waiters one after the
-    /// other, and .NET may go on with their code in between, also with a cleanup that takes long or never returns.
+    /// other, and .NET may go on with their code in between, also with a cleanup that takes long or never returns. No other
+    /// piece ever gets the same one, also when this one is over: what it left behind may still wait with it.
     /// </summary>
     /// <param name="row">Late cleanups of the same row are counted together. See <see cref="StopJournal.TooMany"/>.</param>
     internal sealed class Place(StopScope scope, string step, string row)
@@ -36,11 +37,6 @@ public static class StopSign
         public string Row => row;
         public static string NewRow() => $"{Interlocked.Increment(ref rows)}";
         public CancellationToken Token => (Volatile.Read(ref source) ?? scope.Lend(ref source)).Token;
-
-        public void Leave()
-        {
-            if (Volatile.Read(ref source) is { } lent) scope.TakeBack(lent);
-        }
     }
 
     // It follows await, Task.Run and new threads.
@@ -77,7 +73,7 @@ public static class StopSign
         if (here.Value is not { } place) return default;
         StopScope scope = place.Scope.Run.BeginCleanup(late && Late ? place : null);
         here.Value = new(scope, place.Step, place.Row);
-        return new(place, here.Value, scope);
+        return new(place, scope);
     }
 
     /// <summary>The same for a Dispose. After a Stop an object is cleaned up once without being counted, but not again and again.</summary>
@@ -112,21 +108,21 @@ public static class StopSign
         Place? before = here.Value;
         // What begins after the Stop has no row of its own: code that goes on for ever could begin one after the other.
         here.Value = new(scope, step, before is not null && Late ? before.Row : Place.NewRow());
-        return new(before, here.Value, null);
+        return new(before, null);
     }
 
     public readonly struct Entered : IDisposable
     {
-        private readonly Place? before, place;
+        private readonly bool entered;
+        private readonly Place? before;
         private readonly StopScope? cleanup;
 
-        internal Entered(Place? before, Place place, StopScope? cleanup) => (this.before, this.place, this.cleanup) = (before, place, cleanup);
+        internal Entered(Place? before, StopScope? cleanup) => (entered, this.before, this.cleanup) = (true, before, cleanup);
 
         public void Dispose()
         {
-            if (place is null) return;
+            if (!entered) return;
             here.Value = before;
-            place.Leave();
             cleanup?.Run.EndCleanup(cleanup.Id);
         }
     }
@@ -152,10 +148,14 @@ public static class StopSign
 public sealed class StopScope
 {
     private readonly Lock key = new();
-    // They are used again and never thrown away: work that a step left behind may still wait for one.
+    // For what asks after the Stop. Nothing can wait with it, because it is over already, so all may share it.
+    private static readonly CancellationTokenSource over = new();
+    // One for each place that asked for a token. None is thrown away or used again before the end: nobody can say whether
+    // work that was left behind still waits with it.
     private readonly List<CancellationTokenSource> sources = [];
-    private readonly Stack<CancellationTokenSource> free = [];
     private volatile string? why;
+
+    static StopScope() => over.Cancel();
 
     /// <param name="from">Where the code was that began this cleanup, or null if the cleanup is not counted.</param>
     internal StopScope(StopRun run, string id, StopSign.Place? from = null) => (Run, Id, From) = (run, id, from);
@@ -180,19 +180,11 @@ public sealed class StopScope
         lock (key)
         {
             if (place is not null) return place;
-            if (!free.TryPop(out CancellationTokenSource? source))
-            {
-                sources.Add(source = new());
-                if (why is not null) source.Cancel();
-            }
+            CancellationTokenSource source = over;
+            if (why is null) sources.Add(source = new());
             Volatile.Write(ref place, source);
             return source;
         }
-    }
-
-    internal void TakeBack(CancellationTokenSource source)
-    {
-        lock (key) free.Push(source);
     }
 
     internal void Trip(string reason)
@@ -202,8 +194,44 @@ public sealed class StopScope
             if (why is not null) return;
             why = reason;
             Volatile.Write(ref StopSign.Raised.Any, true);
-            // Each on a thread of its own: what hangs on a token runs there, and may never return.
-            foreach (CancellationTokenSource source in sources) new Thread(() => { try { source.Cancel(); } catch (AggregateException) { } }) { IsBackground = true, Name = "stop" }.Start();
+            Tell([.. sources]);
+            sources.Clear();
         }
+    }
+
+    /// <summary>
+    /// What waits with a token goes on in here, and may never return. So no source may wait for another one. A thread for each
+    /// would be too much after a long execution, where nearly all belong to work that is over. So a few threads take one
+    /// after the other, and as long as some are left there are soon twice as many.
+    /// </summary>
+    private static void Tell(CancellationTokenSource[] sources)
+    {
+        const int First = 64;
+        int left = sources.Length;
+        // The last ones first, because they belong to what runs now.
+        int threads = Begin(Math.Min(First, left));
+        if (threads < sources.Length) Start(() =>
+        {
+            while (true)
+            {
+                Thread.Sleep(10);
+                if (Volatile.Read(ref left) is not (> 0 and var more)) return;
+                threads += Begin(Math.Min(threads, more));
+            }
+        });
+
+        int Begin(int count)
+        {
+            for (int one = 0; one < count; one++) Start(() =>
+            {
+                while (Interlocked.Decrement(ref left) is >= 0 and var next)
+                {
+                    try { sources[next].Cancel(); } catch (AggregateException) { }
+                }
+            });
+            return count;
+        }
+
+        static void Start(ThreadStart act) => new Thread(act) { IsBackground = true, Name = "stop" }.Start();
     }
 }

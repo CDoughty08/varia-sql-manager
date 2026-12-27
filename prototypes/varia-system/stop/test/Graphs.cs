@@ -74,6 +74,9 @@ internal static class Graphs
     /// <summary>The ways to wait after which the code goes on, on the thread that tells of the Stop.</summary>
     public static readonly string[] GoesOnAtOnce = ["waits with WaitAsync", "waits with a timer", "waits with a callback"];
 
+    /// <summary>The mark of each piece is over at its first wait, and not at its end.</summary>
+    public const string UntilTheFirstWait = "C# of an author, marked until the first wait";
+
     /// <summary>Five pieces of work beside each other. The cleanup of each holds its thread until all five have begun.</summary>
     public static Graph Meeting(string log, string place, string how)
     {
@@ -81,7 +84,7 @@ internal static class Graphs
         {
             "Functions in a graph" => new("meeting", new Lane(Each("items", 5, 5, true, new Lane(Call(log, MeetingName("One", how))), null))),
             "Function" => Calls(log, MeetingName("Five", how)),
-            _ => new("meeting", new Lane(Step("Five beside each other", log, "five", null, ("name", _ => $"{place} {how}"), ("how", _ => how))))
+            _ => new("meeting", new Lane(Step("Five beside each other", log, "five", null, ("name", _ => $"{place} {how}"), ("how", _ => how), ("until the first wait", _ => place == UntilTheFirstWait))))
         };
     }
 
