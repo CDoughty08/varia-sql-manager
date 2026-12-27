@@ -29,7 +29,8 @@ own, and so has each piece that a flow tool in a Function runs beside others.
 - **A cleanup that takes too long** has failed, and the next outer one still runs, with its whole time. This also holds
   for one that does not notice its limit and comes to its end later. In a Function it is then listed as still owed.
 - **After a Stop the core does not ask a container any more.** What runs goes on to its end, nothing new begins, and
-  then the cleanup lane runs. So For each and Sequence did not have to change.
+  then the cleanup lane runs. So For each and Sequence did not have to change. A container may save lists in its last
+  answer, as For each without items does. They are saved, and the cleanup lane still runs.
 - **A library that never returns:** the process was ended after the wait, and a new one ran the lanes of the graph. The
   cleanup inside the Function was listed as still owed. If the library hangs in a cleanup, that lane has failed and the
   outer one runs in the new process. This also holds for a library that catches everything and keeps calling code of the
@@ -37,6 +38,9 @@ own, and so has each piece that a flow tool in a Function runs beside others.
 - **A step that is set to Run it again** was repeated without a Stop and not after one. This holds when its reply was
   lost and when the process died. It stays in the list of unknown results. Without that setting it was repeated in
   neither case.
+- **Only a repeat that ends well settles an unknown result.** One that is stopped, or that fails, such as at the login,
+  says nothing about the first try. An earlier version took each error for an answer and dropped the step from the list.
+  So a step can be listed although its repeat failed for a clear reason, and the real core must do the same.
 - **In a cleanup lane it is repeated also after a Stop,** with a lost reply only if it is set to Run it again, and
   always if the process died. The cleanup is there to put things back, and nobody else does it. The design does not name
   this exception.
@@ -62,8 +66,8 @@ Seven things for those who build on this:
 - **The Stop must be saved before anything acts on it.** Otherwise the new process goes on with the work. The same goes
   for a cleanup that ran out of time: the new process would begin it again and hang again.
 - **The core must run the cleanup of a container that it refuses.** The core of S0-09 ends a container that breaks a
-  rule at once. The wrapper here helps only if the container throws an exception. For any other broken rule, the cleanup
-  of that container does not run yet.
+  rule at once. The wrapper here helps only if the container throws an exception, or gives a value that cannot be turned
+  into JSON. For any other broken rule, the cleanup of that container does not run yet.
 - **Whatever reads rows from SQL Server must cancel the command before it closes the reader,** if rows are left. The
   token is not enough, as described under the numbers.
 - **Never give one token to several pieces of work that run beside each other.** The flow tools of a Function do it right
@@ -100,30 +104,31 @@ and in a Function also before every step. After a Stop the check throws a `StopE
 ## Numbers
 
 **From Stop to the end of the step,** 100 times each in one run of the program. There were four such runs one after the
-other. The middle is the highest of the four, and the longest is the longest of all 400. The last column is the time
-until the whole execution had ended, with a cleanup that waits for 20 ms.
+other, and a fifth later, after the last change to the wrapper. The middle is the highest of the five, and the longest
+is the longest of all 500. The last column is the time until the whole execution had ended, with a cleanup that waits
+for 20 ms.
 
 | Work | Middle | Longest | Longest with cleanup |
 | --- | --- | --- | --- |
-| **A loop in compiled code** | 5.4 ms | **98.7 ms** | 132.6 ms |
+| **A loop in compiled code** | 5.4 ms | **98.7 ms** | 162.1 ms |
 | A file being read, in blocks of 1 MB | 6.2 ms | 118.1 ms | 171.4 ms |
-| A query that adds up, on one core | 7.3 ms | 75.0 ms | 165.0 ms |
-| The same, on as many cores as the server likes | 7.3 ms | 93.1 ms | 353.7 ms |
+| A query that adds up, on one core | 7.3 ms | 124.1 ms | 175.1 ms |
+| The same, on as many cores as the server likes | 7.7 ms | 108.2 ms | 353.7 ms |
 | A query that sends rows | 7.0 ms | 204.1 ms | 717.9 ms |
 | A query that waits | 7.0 ms | 99.1 ms | 150.2 ms |
 
 The loop decides: it had to end within one second, and it did each time. Saving the Stop on the disk is part of each
 time.
 
-**The longest times change a lot from run to run.** The longest loop took 52.8, 98.7, 15.8 and 16.3 ms in these four
-runs, and between 14.7 and 139.9 ms in earlier ones. The 353.7 and 717.9 ms are from the third run, which looked
-disturbed. So a fourth was taken, and there no execution took longer than 171.4 ms. The table has all four. The longest
+**The longest times change a lot from run to run.** The longest loop took 52.8, 98.7, 15.8, 16.3 and 15.1 ms in these
+five runs, and between 14.7 and 139.9 ms in earlier ones. The 353.7 and 717.9 ms are from the third run, which looked
+disturbed. So a fourth was taken, and there no execution took longer than 171.4 ms. The table has all of them. The longest
 time of a step, 249.9 ms, was a query in an earlier run. Whether all work shared one token or each piece had its own
 made no difference that could be seen, when both versions ran in turns.
 
 **The PC was not quite quiet.** The runs had the machine lock, but other programs were busy. The processor was at 15% in
-the middle and 48% at most during the first three runs, this proof and the program that looked at it included. So the
-times are rather too long than too short.
+the middle and 48% at most during the first three runs, and at 16% and 48% during the fifth, this proof and the program
+that looked at it included. So the times are rather too long than too short.
 
 **A query that did not end.** An earlier version of the query step gave the token to the driver and did nothing else. Its
 query that sends rows then sometimes did not end within two minutes after a Stop. This made two runs of the times red,
@@ -142,21 +147,27 @@ one of them in the review. The review counted 5 of 14,137 executions with 8 at o
 
 A query still needs the rule that a process is ended after a wait, because other code can forget the `Cancel`.
 
-**Cost of the check,** 15 rounds in each run, the middles and the worst of all four runs:
+**Cost of the check,** 15 rounds in each run, the middles and the worst of all five runs:
 
 | | Without | With the check | Worst without, with |
 | --- | --- | --- | --- |
 | Turn of a loop that calculates | 0.77 to 0.80 ns | 0.77 to 0.86 ns | 0.85, 1.03 ns |
 | Turn of a loop that adds up a list | 0.20 to 0.21 ns | 0.21 to 0.22 ns | 0.24, 0.26 ns |
 | The first loop in a cleanup after a Stop | 0.78 to 0.85 ns | 2.06 to 2.20 ns | 1.08, 3.15 ns |
-| A `finally` block | 0.2 to 0.3 ns | 139 to 146 ns | 0.5, 252 ns |
-| A `finally` block after a Stop, which is also written down | 3.6 to 3.8 ns | 6.0 to 7.0 µs | 70.2 ns, 13.6 µs |
+| Adding up a list there, only in the fifth run | 0.20 ns | 2.15 ns | 0.23, 2.45 ns |
+| Calculating in an execution beside a stopped one, only in the fifth run | 0.82 ns | 2.09 ns | 0.92, 2.40 ns |
+| Adding up a list there, only in the fifth run | 0.21 ns | 2.04 ns | 0.24, 2.31 ns |
+| A `finally` block | 0.2 to 0.3 ns | 139 to 152 ns | 0.5, 252 ns |
+| A `finally` block after a Stop, which is also written down | 3.6 to 3.8 ns | 5.9 to 7.0 µs | 70.2 ns, 13.6 µs |
 
-As long as nothing was stopped, the check cost at most 0.02 ns per turn in the middle of each run, but 0.09 ns in one
-loop of the fourth. A `finally` block inside a loop over rows would be noticed. To note that a Function owes a cleanup,
-and later that it is done, took 4.9 to 6.5 µs.
+As long as nothing was stopped in the process, the check cost at most 0.02 ns per turn in the middle of each run, but
+0.09 ns in one loop of the fourth. **After the first Stop in a process a turn of such a loop takes about 2 ns, for every
+execution in it and until the process ends,** because one field says for all that something was stopped. This matters if
+executions share a process: the real one could take the field back when the last stopped execution is over. A `finally`
+block inside a loop over rows would be noticed. To note that a Function owes a cleanup, and later that it is done, took
+4.9 to 6.5 µs.
 
-**The cases:** 162 in the workflow on each system and five queries on Linux. They have no limit in seconds. Two of them
+**The cases:** 170 in the workflow on each system and five queries on Linux. They have no limit in seconds. Two of them
 make the known mistake on purpose, and two let a second Stop end the cleanup. The table fails then at each of the four
 moments. Further mistakes were made by hand in the code. Cases failed when
 
@@ -170,7 +181,10 @@ moments. Further mistakes were made by hand in the code. Cases failed when
 - all pieces of a step shared one count, or each that began after the Stop had a new one
 - the count of one step also ended the time of a cleanup lane beside it
 - the Stop was not saved
-- a cleanup that ran out of time was forgotten
+- a cleanup that ran out of time was forgotten, by the new process or by the watching one
+- the cleanup lane did not run after a last answer that also saves a list, or that list was lost
+- a value of a container that cannot be turned into JSON was left to the core
+- a repeat that was stopped or that failed settled the unknown result before it
 - a step began in spite of the Stop
 - a finished cleanup was not crossed off
 - the time of a cleanup also ran without a Stop
@@ -247,5 +261,6 @@ No decision changes. These sentences would say more:
 
 ## By hand: the times
 
-Taken on the PC named above, with the results under [Numbers](#numbers). All seven cases passed in all four runs, with
-the code as it is now. Two runs with an earlier query step were red, because one query that sends rows did not end.
+Taken on the PC named above, with the results under [Numbers](#numbers). All seven cases passed in all five runs, the
+fifth with the code as it is now. Two runs with an earlier query step were red, because one query that sends rows did
+not end.
