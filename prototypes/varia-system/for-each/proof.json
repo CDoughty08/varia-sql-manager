@@ -1,0 +1,13 @@
+{
+  "uses": ["extensions"],
+  "minutes": 45,
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [
+        { "name": "for each", "run": ["dotnet", "run", "--project", "test", "--", "cases"], "writesCases": true },
+        { "name": "time per item", "run": ["dotnet", "run", "--project", "test", "--", "time", "1000"] }
+      ]
+    }
+  ]
+}

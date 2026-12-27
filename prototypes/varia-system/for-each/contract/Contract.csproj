@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.Contract</AssemblyName>
+    <RootNamespace>Varia.Proof.Contract</RootNamespace>
+  </PropertyGroup>
+</Project>
