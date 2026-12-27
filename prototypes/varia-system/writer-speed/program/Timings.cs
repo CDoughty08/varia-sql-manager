@@ -10,9 +10,10 @@ namespace Varia.Proof.WriterSpeed;
 /// The loads that decide the answer. These rules were set before the first of them, and none looks at how fast a load was.
 /// Before each run it waits until the whole processor is at most 25% busy for a second. A run does not count if all other
 /// programs together used more than 25% of the processor while it loaded. It is then made again at once, up to
-/// <see cref="MostAgain"/> times. If it still does not count, or if the wait took a minute, the session ends, so that no one waits for the lock in vain.
-/// The next session goes on where that one ended, in the same order. Every run is written down. The middle of the runs that count decides, and the extension is too
-/// slow if it takes more than 10% longer than built in for any load.
+/// <see cref="MostAgain"/> times. If it still does not count, or if the wait took a minute, the session ends, so that no one
+/// waits for the lock in vain. The next session goes on where that one ended, in the same order. Every run is written down.
+/// The middle of the runs that count decides, and the extension is too slow if it takes more than 10% longer than built in for
+/// any load.
 /// </summary>
 internal static partial class Timings
 {
