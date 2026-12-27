@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.StopCore</AssemblyName>
+    <RootNamespace>Varia.Proof.Stop</RootNamespace>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../sign/Sign.csproj" />
+    <ProjectReference Include="../../for-each/core/Core.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[5.0.0]" />
+  </ItemGroup>
+</Project>
