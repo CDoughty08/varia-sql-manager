@@ -4,8 +4,9 @@ using System.Net.Sockets;
 /// <summary>What a worker process is told on its first line of input. Sql runs after the rows, in the same transaction. Marked: the
 /// SQL can act before the commit, so permission comes first. Null if no person changed the mark, and then the target reads the SQL. Trigger:
 /// the load fires one that does this. BadRow: the second half breaks a rule of the table with the trigger. Without: a rule that is left out, to
-/// show what it is good for. Mistake: a rule that is broken on purpose.</summary>
-record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool? Marked = null, bool WithValue = false, string? Trigger = null, bool BadRow = false, Rule? Without = null, string? Mistake = null)
+/// show what it is good for. Mistake: a rule that is broken on purpose. OneAtATime: a step that replaces its rows takes a lock first, so that its
+/// attempts wait for each other.</summary>
+record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool? Marked = null, bool WithValue = false, string? Trigger = null, bool BadRow = false, Rule? Without = null, string? Mistake = null, bool OneAtATime = false)
 {
     public const int Rows = 100;
 }
@@ -78,7 +79,7 @@ static class Worker
                 if (!await AskAsync((await LookInsideAsync()).Old, first: true)) return (Outcome.Failed, "refused");
                 Console.WriteLine("sending");
             }
-            if (settings.Replace) await load.ClearAsync();
+            if (settings.Replace) await load.ClearAsync(settings.OneAtATime);
             await load.AddRowsAsync(0, WorkerSettings.Rows / 2, settings.Trigger);
             await At("half");
             await load.AddRowsAsync(WorkerSettings.Rows / 2, WorkerSettings.Rows / 2, settings.Trigger, settings.BadRow);
@@ -106,6 +107,7 @@ static class Worker
             await At("loaded");
             var inside = await LookInsideAsync();
             if (!inside.StillOpen) return (Outcome.Ended, "the SQL ended the transaction");
+            if (inside.Failed) return (Outcome.Failed, "the SQL had an error that the driver did not report");
             if (inside.Extra > 0 && settings.Mistake != "ignores extra") return (Outcome.Failed, "the SQL left a transaction open inside the one of the load");
             if (!permitted && !await AskAsync(inside.Old)) return (Outcome.Failed, "refused");
             await At("permitted");

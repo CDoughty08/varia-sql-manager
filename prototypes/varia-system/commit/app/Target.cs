@@ -7,14 +7,16 @@ enum Sight { Active, Over, CannotSee, Committed, RolledBack }
 /// <summary>What closing a marker found. Busy: the old attempt still holds it.</summary>
 enum Marker { Closed, AlreadyThere, Busy }
 
-/// <summary>Open: the transaction that the load began is still open, with nothing begun inside it.</summary>
-record Inside(OldTransaction Old, bool StillOpen, int Extra);
+/// <summary>Open: the transaction that the load began is still open, with nothing begun inside it. Failed: it is open, but an error in it means that
+/// only a rollback is left.</summary>
+record Inside(OldTransaction Old, bool StillOpen, int Extra, bool Failed = false);
 
 /// <summary>One load in one transaction, used only by the worker.</summary>
 interface ILoad : IAsyncDisposable
 {
-    /// <summary>Deletes the rows of this step, for a step that is designed to be repeated.</summary>
-    Task ClearAsync();
+    /// <summary>Deletes the rows of this step, for a step that is designed to be repeated. Alone: it first waits until no other attempt of the step has
+    /// a transaction that did the same.</summary>
+    Task ClearAsync(bool alone);
     /// <summary>With a trigger, the rows go to a table whose trigger does what the word says.</summary>
     Task AddRowsAsync(int from, int count, string? trigger = null, bool badRow = false);
     Task MarkAsync();

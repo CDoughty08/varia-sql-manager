@@ -43,7 +43,7 @@ static class PostgresServers
     /// <summary>What somebody would hear who asks with the number and nothing else.</summary>
     private static async Task<string> NumberAloneAsync(PostgresTarget target, string number)
     {
-        try { return (string?)await target.ScalarAsync("SELECT pg_xact_status(@number::xid8)", ("number", number)) ?? "nothing"; }
+        try { return await target.ScalarAsync("SELECT pg_xact_status(@number::xid8)", ("number", number)) as string ?? "nothing"; }
         catch (PostgresException error) { return $"error {error.SqlState}"; }
     }
 

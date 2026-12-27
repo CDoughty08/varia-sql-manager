@@ -197,7 +197,13 @@ sealed class PostgresTarget(Server server) : ITarget
 
     private sealed class Load(NpgsqlConnection connection, NpgsqlTransaction transaction, string step, string attempt, string number, string savepoint) : ILoad
     {
-        public Task ClearAsync() => ScalarAsync(connection, "DELETE FROM loaded WHERE step = @step", ("step", step));
+        /// <summary>A delete does not see the rows of another attempt that has not committed yet, and does not wait for it. The lock goes away with the
+        /// transaction, and is a statement of its own, so that the delete sees what the other one committed.</summary>
+        public async Task ClearAsync(bool alone)
+        {
+            if (alone) await ScalarAsync(connection, "SELECT pg_advisory_xact_lock(hashtextextended(@step, 0))", ("step", step));
+            await ScalarAsync(connection, "DELETE FROM loaded WHERE step = @step", ("step", step));
+        }
 
         public async Task AddRowsAsync(int from, int count, string? trigger = null, bool badRow = false)
         {
@@ -248,7 +254,7 @@ sealed class PostgresTarget(Server server) : ITarget
             catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.InFailedSqlTransaction) { }
             try { await ScalarAsync(connection, $"ROLLBACK TO SAVEPOINT {savepoint}"); }
             catch (PostgresException error) when (Lives(error)) { await ScalarAsync(connection, "ROLLBACK"); }
-            return await ReadInsideAsync();
+            return await ReadInsideAsync() with { Failed = true };
         }
 
         private async Task<Inside> ReadInsideAsync()

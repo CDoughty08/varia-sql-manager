@@ -62,6 +62,8 @@ static class Combinations
             var unknown = results.Where(result => result.First == State.Unknown && result.Way.Sees).ToList();
             int settled = unknown.Count(result => result.SettledByTarget);
             proof.Case("the database settles every lost reply without a person, if the login may ask", unknown.Count > 0 && settled == unknown.Count, $"{settled} of {unknown.Count}");
+            // The rule that fails here, and only that: the second attempt did not wait for the first. ANSWER.md explains it.
+            All("a step that replaces its rows is doubled only if its first attempt was Unknown and nobody could see that it still ran", result => result.Verdict == Verdict.Right || result is { First: State.Unknown, Way.Sees: false, What: "doubled: loaded 2 times" }, result => result.Way.Replace);
             All("nothing is left for a person or doubled, if the login may ask", result => result.Verdict == Verdict.Right, result => result.Way.Sees);
         }
         proof.Say($"{results.Count} combinations: {Count(results)}");

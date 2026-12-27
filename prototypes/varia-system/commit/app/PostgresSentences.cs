@@ -17,23 +17,24 @@ static class PostgresSentences
     {
         const string sentence = "PostgreSQL says what became of a transaction";
         var sees = ITarget.Of(proof.Sees);
-        async Task<(Sight During, int Early, Sight After, int Rows)> TryAsync(Func<ILoad, Task> end)
+        async Task<(Sight During, int Early, Sight After, int Rows)> TryAsync(Func<ILoad, Task> end, bool savepoint = true, bool waits = false)
         {
             string step = Guid.NewGuid().ToString("N");
-            await using var load = await sees.BeginAsync(step, step);
+            await using var load = await sees.BeginAsync(step, step, savepoint);
             await load.AddRowsAsync(0, WorkerSettings.Rows);
             var old = (await load.LookInsideAsync()).Old;
             var (during, early) = (await sees.LookAsync(old), await sees.CountAsync(step));
             await end(load);
-            return (during, early, await Safeguards.UntilOverAsync(sees, old), await sees.CountAsync(step));
+            return (during, early, waits ? await Safeguards.UntilOverAsync(sees, old) : await sees.LookAsync(old), await sees.CountAsync(step));
         }
         var committed = await TryAsync(load => load.CommitAsync());
         proof.Case($"{sentence}: it is still running, and then committed. A check that looks too early finds nothing", committed == (Sight.Active, 0, Sight.Committed, WorkerSettings.Rows), $"{committed}");
-        var gone = await TryAsync(load => load.DisposeAsync().AsTask());
+        var gone = await TryAsync(load => load.DisposeAsync().AsTask(), waits: true);
         proof.Case($"{sentence}: its connection ended without a commit", gone == (Sight.Active, 0, Sight.RolledBack, 0), $"{gone}");
-        var failed = await TryAsync(load => load.RunAsync("SELECT 1 / 0", false));
-        // The server counts it as over before anybody has sent a ROLLBACK.
-        proof.Case($"{sentence}: an error ended it, and nobody has rolled it back yet", failed == (Sight.Active, 0, Sight.RolledBack, 0), $"{failed}");
+        var failed = await TryAsync(load => load.RunAsync("SELECT 1 / 0", false), savepoint: false);
+        proof.Case($"{sentence}: an error ends it at once, before anybody sends a ROLLBACK", failed == (Sight.Active, 0, Sight.RolledBack, 0), $"{failed}");
+        var kept = await TryAsync(load => load.RunAsync("SELECT 1 / 0", false));
+        proof.Case($"{sentence}: with Rune's savepoint an error leaves it running until somebody ends it", kept == (Sight.Active, 0, Sight.Active, 0), $"{kept}");
 
         // The proof took the right away in its own database only. This one is as PostgreSQL made it, and the login has no right that anybody gave it.
         await using var fresh = await new PostgresTarget(proof.Blind).OpenAsync(database: "postgres");

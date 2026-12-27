@@ -20,7 +20,7 @@ static class PostgresOwnSql
         (Kind.Stays, "INSERT INTO side VALUES ('catch')"), (Kind.Stays, "CREATE TABLE made (id int)"), (Kind.Stays, "TRUNCATE quiet"), (Kind.Stays, "NOTIFY varia"), (Kind.Stays, "SET LOCAL work_mem = '8MB'"), (Kind.Stays, "PREPARE one AS SELECT 1; EXECUTE one; DEALLOCATE one"),
         (Kind.Refused, "CALL commits()"), (Kind.Refused, "DO $$ BEGIN COMMIT; END $$"), (Kind.Refused, "DO $$ BEGIN ROLLBACK; END $$"), (Kind.Refused, "DO $$ BEGIN EXECUTE 'COMMIT'; END $$"), (Kind.Refused, "DO $$ BEGIN EXECUTE 'COM' || 'MIT AND CHAIN'; END $$"), (Kind.Refused, "SELECT commits_too()"),
         (Kind.Refused, "INSERT INTO side VALUES ('commit')"), (Kind.Refused, "INSERT INTO side VALUES ('rollback')"), (Kind.Refused, "INSERT INTO side VALUES ('execute')"), (Kind.Refused, "INSERT INTO side VALUES ('call')"), (Kind.Refused, "PREPARE one AS COMMIT"),
-        (Kind.Refused, "SELECT 1 / 0"), (Kind.Refused, "COMIT"), (Kind.Refused, "VACUUM quiet"), (Kind.Refused, "CREATE INDEX CONCURRENTLY ON quiet (id)"), (Kind.Refused, "CREATE DATABASE made")
+        (Kind.Refused, "SELECT 1 / 0"), (Kind.Refused, "SELECT 1; SELECT 1 / 0"), (Kind.Refused, "COMIT"), (Kind.Refused, "VACUUM quiet"), (Kind.Refused, "CREATE INDEX CONCURRENTLY ON quiet (id)"), (Kind.Refused, "CREATE DATABASE made")
     ];
 
     public static async Task AllAsync(Proof proof)
@@ -136,6 +136,7 @@ static class PostgresOwnSql
             ("SQL that catches an error and then fails is Failed", Plain with { Sql = "DO $$ BEGIN PERFORM 1 / 0; EXCEPTION WHEN OTHERS THEN RAISE; END $$" }, State.Failed, 0, false),
             ("a row that fails in a table with a trigger is Failed", Plain with { Trigger = "nothing", BadRow = true }, State.Failed, 0, false),
             ("a trigger that waits for the commit and then refuses is Failed", Plain with { Sql = "INSERT INTO side VALUES ('deferred')" }, State.Failed, 0, false),
+            ("SQL whose second statement fails is Failed", Plain with { Sql = "SELECT 1; SELECT 1 / 0" }, State.Failed, 0, false),
             ("SQL with a typing mistake is Failed", Plain with { Sql = "SELECT FROM WHERE" }, State.Failed, 0, false)
         ];
         await proof.SideBySideAsync(cases.Select(one => (Func<Task>)(async () =>
@@ -229,13 +230,14 @@ static class PostgresOwnSql
 
     private static Task EveryFaultAsync(Proof proof)
     {
-        Way sees = Way.All[0], blind = Way.All[1];
+        Way sees = Way.All[0], blind = Way.All[1], replaces = Way.All.First(way => way is { Replace: true, Sees: false });
         return Safeguards.FaultsAsync(proof,
         [
             ("a table with a harmless trigger, without asking first", Plain with { Trigger = "nothing" }, sees, Enum.GetValues<Point>(), [Verdict.Right]),
             ("SQL that is marked", Plain with { Sql = "CALL works()" }, sees, Enum.GetValues<Point>(), [Verdict.Right]),
             ("SQL that is marked, without the right to ask", Plain with { Sql = "CALL works()" }, blind, Enum.GetValues<Point>(), [Verdict.Right, Verdict.Unknown]),
-            ("SQL without a mark inside a DO block of Rune", Plain with { Sql = PostgresTarget.Guarded("CALL works()"), Marked = false }, sees, Enum.GetValues<Point>(), [Verdict.Right])
+            ("SQL without a mark inside a DO block of Rune", Plain with { Sql = PostgresTarget.Guarded("CALL works()"), Marked = false }, sees, Enum.GetValues<Point>(), [Verdict.Right]),
+            ("a step that replaces its rows and takes a lock first, without the right to ask", Plain with { Replace = true, OneAtATime = true }, replaces, Enum.GetValues<Point>(), [Verdict.Right])
         ]);
     }
 }

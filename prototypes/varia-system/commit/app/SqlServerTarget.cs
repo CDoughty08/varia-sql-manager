@@ -180,7 +180,8 @@ sealed class SqlServerTarget(Server server) : ITarget
         // The driver lets go of its transaction when the SQL has ended it.
         private SqlTransaction? Current => transaction.Connection is null ? null : transaction;
 
-        public Task ClearAsync() => ScalarAsync(connection, transaction, "DELETE dbo.Loaded FROM dbo.Loaded WITH (FORCESEEK) WHERE step = @step", ("@step", step));
+        /// <summary>The rows of another attempt are locked, so it waits for that one in any case.</summary>
+        public Task ClearAsync(bool alone) => ScalarAsync(connection, transaction, "DELETE dbo.Loaded FROM dbo.Loaded WITH (FORCESEEK) WHERE step = @step", ("@step", step));
 
         public async Task AddRowsAsync(int from, int count, string? trigger = null, bool badRow = false)
         {
