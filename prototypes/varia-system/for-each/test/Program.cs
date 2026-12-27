@@ -137,8 +137,17 @@ async Task CasesAsync()
         ("no such lane", "bad started the lane outside, which it does not have."),
         ("hides a variable", "The variable outer of bad would hide one around it."),
         ("takes the name of a node", "The variable nothing of bad has the name of a node."),
-        ("too early", "bad finished while something inside it still runs."),
+        ("too early", "bad finished before it was told that everything inside it has ended."),
         ("waits", "bad waits, but nothing inside it runs."),
+        ("two ends at once", "bad finished twice in one answer."),
+        ("key is null", "bad gave a name or key that cannot be saved as it is."),
+        ("keys that are the same once saved", "bad gave a name or key that cannot be saved as it is."),
+        ("variables that are the same once saved", "bad gave a name or key that cannot be saved as it is."),
+        ("list without a name", "bad gave a name or key that cannot be saved as it is."),
+        ("lists that are the same once saved", "bad gave a name or key that cannot be saved as it is."),
+        ("same list", "bad saved a list twice."),
+        ("neither succeeded nor failed", "bad finished as NotStarted, but it can only succeed or fail."),
+        ("command of its own", "bad gave a command that the core does not know."),
         ("throws", "A mistake in the container.")
     })
         await CaseAsync($"a container that breaks a rule fails: {rule}", async () =>
@@ -152,6 +161,25 @@ async Task CasesAsync()
             Same("Succeeded, Succeeded", string.Join(", ", report.Lanes.Where(lane => lane.Path.Contains("bad.")).Select(lane => lane.Outcome)));
             return Same(error, report.Work.Single(one => one.Path.EndsWith("/bad")).Error);
         });
+    await CaseAsync("a container that ends before it was told of every end fails once, and nothing after it runs", async () =>
+    {
+        // Both lanes hold an empty loop, so both have ended before the container is asked about the first one.
+        Report report = await RunHereAsync(tools, new("early", new Lane(
+            new Node("bad", "Rule breaker")
+            {
+                Settings = new Dictionary<string, Func<Scope, object?>> { ["rule"] = _ => "too early" },
+                Lanes = new Dictionary<string, Lane> { ["inside"] = new Lane(Scenarios.Loop("For each", "none", 1, _ => Array.Empty<int>(), "one", new Lane(new Node("nothing", "Nothing")))) }
+            },
+            new Node("next", "Nothing") { After = ["bad"] })));
+        Same("1", $"{report.History.Count(line => line is { What: "work ended", Path: "bad" })}");
+        Expect(report.Work.All(one => one.Path != "next"), "the step after it ran");
+        return Same("Failed bad finished before it was told that everything inside it has ended.", $"{report.Outcome} {report.Error}");
+    });
+    await CaseAsync("a container whose object cannot be made fails, and the execution ends", async () =>
+    {
+        Report report = await RunHereAsync(tools, new("broken", new Lane(new Node("bad", "Broken container"))));
+        return Same("Failed It cannot be made.", $"{report.Outcome} {report.Error}");
+    });
     await CaseAsync("a second process cannot use the file of a running execution, nor can another graph", async () =>
     {
         string file = Path.Combine(NewFolder(), "run.db");

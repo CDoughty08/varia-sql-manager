@@ -69,5 +69,8 @@ public abstract record Command;
 public sealed record StartLane(string Lane, string Key, IReadOnlyDictionary<string, object?> Variables) : Command;
 /// <summary>Saves a list once. It is not part of the state, because that is written again at every event.</summary>
 public sealed record SaveList(string Name, IEnumerable<object?> Values) : Command;
-/// <summary>Ends the container. Nothing inside may be running any more.</summary>
+/// <summary>
+/// Ends the container, as succeeded or failed. The core refuses it until the container was given a <see cref="LaneEnded"/> for
+/// every lane that it started.
+/// </summary>
 public sealed record Finish(Outcome Outcome, object? Result = null, string? Error = null) : Command;

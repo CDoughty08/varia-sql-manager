@@ -23,5 +23,5 @@ public sealed class Toolbox
 
     internal bool Has<T>(string name) => tools.ContainsKey((typeof(T), name));
 
-    internal T Make<T>(string name) => tools.TryGetValue((typeof(T), name), out Type? type) ? (T)Activator.CreateInstance(type)! : throw new InvalidOperationException($"No loaded extension brings \"{name}\" as {typeof(T).Name}.");
+    internal T Make<T>(string name) => tools.TryGetValue((typeof(T), name), out Type? type) ? (T)Activator.CreateInstance(type, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DoNotWrapExceptions, null, null, null)! : throw new InvalidOperationException($"No loaded extension brings \"{name}\" as {typeof(T).Name}.");
 }

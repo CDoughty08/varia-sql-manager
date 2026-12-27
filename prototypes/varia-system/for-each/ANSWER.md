@@ -36,16 +36,23 @@ are a few lines each.
 Three things for those who build on this:
 
 - **A long list must not be in the state.** The state is saved again at every event. With the whole list in it, an item
-  took three times as long in a list of 10,000. So the contract has a command that saves a list once, beside the state.
+  took about twice as long in a list of 10,000. With 1,000 items there was no clear difference yet. So the contract has a
+  command that saves a list once, beside the state.
 - **The settings belong into the state.** *At once* and *Keep going* can be C#. Worked out again at a later event, they
   could give another answer.
 - **The mistake with the counter can be found without a kill.** In a changed copy, the core made a new container object for
   every question. Then the clean run was wrong at once. The real core could do that at least in tests. A static field would
   still get past it.
 
-The core refuses an answer that breaks a rule, and the container then fails: a key used twice, a lane that does not exist, a
-variable that would hide another or has the name of a node, an end while something inside still runs, waiting for nothing,
-and an exception.
+The core refuses an answer that breaks a rule. The container then fails once, and the execution goes on to its end. There
+is a case for each of these:
+
+- a key or a list used twice, or a lane that does not exist
+- a variable that would hide another or has the name of a node
+- a name or key that is null, or that changes when it is saved, so that two could become the same
+- an end before the container was told that everything inside it has ended, two ends at once, or an end that is neither
+  succeeded nor failed
+- waiting for nothing, a command that the core does not know, and an exception, also while the object is made
 
 ## Numbers
 
@@ -71,10 +78,13 @@ and each waits until the disk has it. Other programs were running.
 
 | Items in the list | List saved once | Whole list in the state, in a changed copy |
 | --- | --- | --- |
-| 10 | 6.8 ms, 14.9 ms | 8.8 ms, 26.3 ms |
-| 100 | 5.1 ms, 5.5 ms | 6.1 ms, 13.5 ms |
-| 1,000 | 4.8 ms, 4.8 ms | 9.0 ms, 9.7 ms |
-| 10,000 | 5.0 ms, 5.4 ms | 14.8 ms, 18.0 ms |
+| 10 | 7.5 ms, 16.6 ms | 8.3 ms, 18.2 ms |
+| 100 | 5.3 ms, 5.5 ms | 6.2 ms, 7.0 ms |
+| 1,000 | 5.0 ms, 5.9 ms | 5.3 ms, 5.5 ms |
+| 10,000 | 5.4 ms, 6.2 ms | 11.1 ms, 11.2 ms |
+
+In the copy, `Progress` in `extensions/loops/InGraph.cs` has the list of entries as one more field, each item is read from
+there, and nothing sends `SaveList`. The rest is the same. The items are plain numbers. Larger values were not measured.
 
 Broken on purpose by hand, in copies of the code. Each time cases failed:
 

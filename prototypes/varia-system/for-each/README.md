@@ -47,6 +47,9 @@ build on the extensions whose types it uses, such as `Loops`.
 - **Expressions** are delegates here. S0-14 can put compiled ones in their place. They read variables with `Scope.Get`, and a
   step's result under the id of the step. Every value goes through JSON.
 - **Order:** `After` names nodes that stand earlier in the same lane and must have succeeded. Nodes without it start at once.
+- **The end of a container:** it may send `Finish` only after it was given a `LaneEnded` for every lane that it started.
+  Until then the core refuses it, also if all lanes have already ended, and the container fails. So a container that wants
+  the first of several lanes must still wait for the others and keep the first outcome in its state.
 - **Kill points:** the last parameter of `Execution` is called at every point where the core saves or a step says so with
   `Point`. The text names the point.
 - **Long work on the core's thread:** settings and answers of containers are worked out there, one at a time. Only steps

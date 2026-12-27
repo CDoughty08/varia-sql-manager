@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Varia.Proof.Contract;
 
@@ -117,13 +118,16 @@ public sealed class Execution : IDisposable
     {
         Work work = store.Read($"SELECT {Work.Columns} FROM work WHERE id = ?1", Work.From, workId).Single();
         ContainerEvent happened = laneId is null ? new Started() : store.Read($"SELECT {EndedColumns} FROM lane WHERE id = ?1", EndedLane, laneId).Single();
-        // The object is kept, as an ordinary program would do. So a container that remembers something in a field gets away
-        // with it until the process ends.
-        if (!containers.TryGetValue(workId, out IGraphContainer? container)) containers.Add(workId, container = tools.Make<IGraphContainer>(nodes[work.Node].Tool));
         Answer? answer = null;
         string? refusal = null;
         // Everything that comes from the extension runs before the save, also its lists and what turns its state into JSON.
-        try { answer = Check(work, container.Decide(new Moment(this, work, happened))); }
+        try
+        {
+            // The object is kept, as an ordinary program would do. So a container that remembers something in a field gets
+            // away with it until the process ends.
+            if (!containers.TryGetValue(workId, out IGraphContainer? container)) containers.Add(workId, container = tools.Make<IGraphContainer>(nodes[work.Node].Tool));
+            answer = Check(work, container.Decide(new Moment(this, work, happened)));
+        }
         catch (Exception error) { refusal = error.Message; }
 
         store.Save($"answer {work.Path} {(happened is LaneEnded ended ? $"{ended.Lane}[{JsonSerializer.Serialize(ended.Key)}] ended" : "started")}", () =>
@@ -153,6 +157,9 @@ public sealed class Execution : IDisposable
         StartLane[] starts = [.. decision.Commands.OfType<StartLane>()];
         Finish[] finishes = [.. decision.Commands.OfType<Finish>()];
         SaveList[] lists = [.. decision.Commands.OfType<SaveList>()];
+        if (decision.Commands.Any(command => command is not (Contract.StartLane or Finish or SaveList))) throw new InvalidOperationException($"{node.Id} gave a command that the core does not know.");
+        // Two of them could be the same once they are saved, and that would stop the whole execution and not only the container.
+        if (starts.SelectMany(start => start.Variables.Keys.Append(start.Key)).Concat(lists.Select(list => list.Name)).Any(text => !IsSavedAsItIs(text))) throw new InvalidOperationException($"{node.Id} gave a name or key that cannot be saved as it is.");
         HashSet<(string, string)> started = [];
         foreach (StartLane start in starts)
         {
@@ -164,13 +171,19 @@ public sealed class Execution : IDisposable
             if (start.Variables.Keys.FirstOrDefault(nodes.ContainsKey) is { } taken) throw new InvalidOperationException($"The variable {taken} of {node.Id} has the name of a node.");
         }
         if (lists.GroupBy(list => list.Name).Any(group => group.Count() > 1) || lists.Any(list => store.One("SELECT count(*) FROM list WHERE work = ?1 AND name = ?2", work.Id, list.Name) > 0)) throw new InvalidOperationException($"{node.Id} saved a list twice.");
-        long open = OpenLanes(work.Id);
-        if (finishes.Length > 1 || finishes.Length == 1 && (starts.Length > 0 || open > 0)) throw new InvalidOperationException($"{node.Id} finished while something inside it still runs.");
-        // The event that is being answered is still there, so more than one means that another one waits.
-        if (finishes.Length == 0 && starts.Length == 0 && open == 0 && store.One("SELECT count(*) FROM event WHERE work = ?1", work.Id) == 1) throw new InvalidOperationException($"{node.Id} waits, but nothing inside it runs.");
+        if (finishes is [{ Outcome: not (Outcome.Succeeded or Outcome.Failed) } wrong]) throw new InvalidOperationException($"{node.Id} finished as {wrong.Outcome}, but it can only succeed or fail.");
+        // A lane can have ended although the container was not told yet. The event that is being answered is still there, so
+        // more than one means that another one waits.
+        bool more = starts.Length > 0 || OpenLanes(work.Id) > 0 || store.One("SELECT count(*) FROM event WHERE work = ?1", work.Id) > 1;
+        if (finishes.Length > 1) throw new InvalidOperationException($"{node.Id} finished twice in one answer.");
+        if (finishes.Length == 1 && more) throw new InvalidOperationException($"{node.Id} finished before it was told that everything inside it has ended.");
+        if (finishes.Length == 0 && !more) throw new InvalidOperationException($"{node.Id} waits, but nothing inside it runs.");
         return new(JsonSerializer.Serialize(decision.State), [.. lists.Select(list => (list.Name, list.Values.Select(value => JsonSerializer.Serialize(value)).ToArray()))],
             [.. starts.Select(start => (start.Lane, start.Key, JsonSerializer.Serialize(start.Variables)))], finishes.SingleOrDefault(), finishes is [{ } finish] ? JsonSerializer.Serialize(finish.Result) : null);
     }
+
+    // Half of a pair of UTF-16 is saved as another character.
+    private static bool IsSavedAsItIs(string? text) => text is not null && Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(text)) == text;
 
     // ---- What follows from an end. All of it belongs to the save around it. ----
 

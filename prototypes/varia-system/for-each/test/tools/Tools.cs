@@ -68,10 +68,29 @@ public sealed class RuleBreaker : IGraphContainer
             "takes the name of a node" => new(null, new StartLane("inside", "3", new Dictionary<string, object?> { ["nothing"] = 1 })),
             "too early" => new(null, new Finish(Outcome.Succeeded)),
             "waits" => new(null),
+            "two ends at once" => new(null, new Finish(Outcome.Succeeded), new Finish(Outcome.Failed)),
+            "key is null" => new(null, Start("inside", null!)),
+            "keys that are the same once saved" => new(null, Start("inside", "\uD800"), Start("inside", "\uD801")),
+            "variables that are the same once saved" => new(null, new StartLane("inside", "3", new Dictionary<string, object?> { ["\uD800"] = 1, ["\uD801"] = 2 })),
+            "list without a name" => new(null, new SaveList(null!, [1]), Start("inside", "3")),
+            "lists that are the same once saved" => new(null, new SaveList("\uD800", [1]), new SaveList("\uD801", [1]), Start("inside", "3")),
+            "same list" => new(null, new SaveList("one", [1]), new SaveList("one", [2]), Start("inside", "3")),
+            "neither succeeded nor failed" => new(null, new Finish(Outcome.NotStarted)),
+            "command of its own" => new(null, new Unknown()),
             "throws" => throw new InvalidOperationException("A mistake in the container."),
             _ => throw new JsonException()
         };
     }
 
     private static StartLane Start(string lane, string key) => new(lane, key, new Dictionary<string, object?>());
+
+    private sealed record Unknown : Command;
+}
+
+/// <summary>A container whose object cannot be made.</summary>
+[Tool("Broken container")]
+public sealed class BrokenContainer : IGraphContainer
+{
+    public BrokenContainer() => throw new InvalidOperationException("It cannot be made.");
+    public Decision Decide(IMoment now) => new(null);
 }
