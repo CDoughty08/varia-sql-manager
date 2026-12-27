@@ -16,6 +16,7 @@
   ],
   "byHand": [
     { "command": "frame times", "case": "panning 500 steps drops no frame", "needs": "a quiet PC", "heading": "By hand: the pan" },
+    { "command": "frame times", "case": "dragging a step over 500 steps drops no frame", "needs": "a quiet PC", "heading": "By hand: the drag" },
     { "command": "frame times", "case": "the zoom over 500 steps is written down", "needs": "a quiet PC", "heading": "By hand: the zoom" }
   ]
 }

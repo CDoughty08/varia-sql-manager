@@ -6,6 +6,7 @@ import { PixiCanvasHost, computeTextResolution, prunePixiTextCache, quantizeText
 import { uiFontFamily } from '../../../src/renderer/src/fonts'
 import { fit, intersects, viewport, zoomAt, type Camera, type Rect } from '../../../src/renderer/src/plans/geometry.ts'
 import { iconStroke, svgIcons } from '../../../src/shared/icons.ts'
+import { CardTimer } from './card.ts'
 import { colors, tones } from './colors.ts'
 import { LabelLayer, perFrame } from './labels.ts'
 import { sizes } from './make-graph.ts'
@@ -63,6 +64,7 @@ export class GraphCanvas {
   private lastScale = 0
   private copy?: CanvasRenderingContext2D
   private namesHidden = false
+  private card?: CardTimer | undefined
   private settle?: ReturnType<typeof setTimeout>
   /** For the timing: how often it drew, how long the processor worked on the last frame, and how many texts that frame lacked. */
   readonly stats = { draws: 0, work: 0, waiting: 0, /** How many pictures the last change drew anew. */ redrawn: 0 }
@@ -157,6 +159,11 @@ export class GraphCanvas {
     const back = id === undefined ? this.left.get(undefined) : undefined
     if (back) this.setCamera(back); else this.fit()
   }
+
+  /** For the timing: from now on the card says how long it draws. Nothing comes back where it cannot. */
+  timeCard(): CardTimer | undefined { return this.card = this.host.app && CardTimer.of(this.host.app.renderer) }
+  /** For the timing: draws an empty picture in each frame, but works the same on the page. */
+  clear(): void { for (const child of this.host.app?.stage.children ?? []) child.renderable = false; this.host.invalidate() }
 
   /** Takes the canvas off the page and gives the graphics card back. Nothing can be drawn afterwards. */
   remove(): void { clearTimeout(this.settle); this.host.dispose() }
@@ -348,7 +355,7 @@ export class GraphCanvas {
     }
     const more = labels.end()
     const missingNames = this.placeNames(layers.names, scale < namesGrowFrom && !this.namesHidden)
-    app.render()
+    if (this.card) this.card.around(() => app.render()); else app.render()
     prunePixiTextCache(app)
     this.stats.draws++; this.stats.waiting = labels.waiting + missingNames; this.stats.work = performance.now() - start
     if (more || missingNames) this.host.invalidate()

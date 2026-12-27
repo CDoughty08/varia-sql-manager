@@ -192,6 +192,7 @@ export class Editing {
     } else if (drag.kind === 'wire' && drag.to !== undefined) await this.take(planJoin(this.history.graph, drag.item.node.id, drag.to, drag.port.port, this.index), { title: 'This wire does not work', place })
   }
   /** Ends a drag without a change. */
+  cancel(): void { this.stop() }
   private stop(): void {
     if (!this.drag) return
     cancelAnimationFrame(this.scrolling)

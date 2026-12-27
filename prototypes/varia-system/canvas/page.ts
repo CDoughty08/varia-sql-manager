@@ -4,8 +4,7 @@ import { GraphCanvas } from './GraphCanvas.ts'
 import { makeGraph } from './make-graph.ts'
 import { isDataFlow, stepTypes, type GraphNode } from './model.ts'
 import { allStepsAreDrawn, sameInBoth, wrongShapes, wrongWires } from './look.ts'
-import { frames, idle, measure } from './timing.ts'
-import { planJoin } from './edit.ts'
+import { frames, idle, measure, timeEdits, type PathName } from './timing.ts'
 import { inputOf, outputsOf } from './scene.ts'
 import { walk } from './walk.ts'
 
@@ -78,8 +77,8 @@ function graphics() {
 }
 
 const proof = {
-  canvas, editing, walk, outputsOf, inputOf, planJoin, opened, get index() { return editing.history.index },
-   measure, idle, frames, graphics, allStepsAreDrawn: () => allStepsAreDrawn(canvas, editing.history.index), wrongWires: () => wrongWires(canvas), wrongShapes: () => wrongShapes(canvas), sameInBoth: (id: string) => sameInBoth(canvas, editing.history.index, id)
+  canvas, editing, walk, outputsOf, inputOf, opened, get index() { return editing.history.index },
+  measure: (path: PathName, seconds: number, hold?: number) => measure(canvas, editing, path, seconds, hold), timeEdits: (times: number) => timeEdits(canvas, editing, times), idle, frames, graphics, allStepsAreDrawn: () => allStepsAreDrawn(canvas, editing.history.index), wrongWires: () => wrongWires(canvas), wrongShapes: () => wrongShapes(canvas), sameInBoth: (id: string) => sameInBoth(canvas, editing.history.index, id)
 }
 declare global { interface Window { proof: typeof proof } }
 window.proof = proof
