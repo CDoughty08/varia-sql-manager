@@ -30,9 +30,9 @@ shows it. The slowest of 100 changes in 5 runs took 882 ms. The run right after 
 Four things for those who build on this:
 
 - **Ship the compiler as machine code** (ReadyToRun). It saves about half a second each time and adds 26 MB to the 15 MB of
-  its libraries. Without it the changes still took less than 2 seconds on this PC, 1659 ms at worst, but more than that on
-  GitHub's Windows machine.
-- **The compile is most of the time,** about 600 of 830 ms, and starting its process only about 50. The compile program of
+  its libraries. Without it the changes still took less than 2 seconds on this PC, 1659 ms at worst, but often more than
+  that on GitHub's machines.
+- **The compile is most of the time,** about 600 of 840 ms, and starting its process only about 50. The compile program of
   S0-08 is used as it is. It reads all reference files and runs the generators of .NET each time, also for one expression.
 - **A process that stays open is not needed.** It would save more than half a second, but source that crashes the compiler
   would then end it for the next change too.
@@ -42,8 +42,8 @@ Four things for those who build on this:
 ## Numbers
 
 The first table decides the answer. All times are milliseconds, the middle of the 20 changes and then the slowest. Every
-run on the PC is in [RUNS.md](RUNS.md), and none was left out. For GitHub it is the first run. The workflow measures again each
-time, and its log has the numbers.
+run on the PC is in [RUNS.md](RUNS.md), and none was left out. For GitHub there are the first three runs. The workflow
+measures again each time, and its log has the numbers.
 
 | Where | Compiler starts | Compiles | Execution starts | Loads | Runs | **First row** |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -52,8 +52,17 @@ time, and its log has the numbers.
 | PC, run 3 | 47, 55 | 605, 618 | 50, 58 | 41, 44 | 90, 110 | 828, 847 |
 | PC, run 4 | 48, 60 | 612, 640 | 50, 61 | 35, 45 | 92, 110 | 839, 877 |
 | PC, run 5 | 49, 53 | 612, 656 | 50, 58 | 36, 44 | 91, 115 | 845, 882 |
-| GitHub, Windows | 57, 62 | 993, 1048 | 58, 63 | 47, 54 | 175, 228 | 1327, 1406 |
-| GitHub, Linux | 14, 17 | 663, 684 | 15, 19 | 32, 39 | 80, 104 | 803, 830 |
+| GitHub, Windows, run 1 | 57, 62 | 993, 1048 | 58, 63 | 47, 54 | 175, 228 | 1327, 1406 |
+| GitHub, Windows, run 2 | 50, 59 | 862, 934 | 52, 530 | 40, 459 | 156, 1650 | 1156, 2849 |
+| GitHub, Windows, run 3 | 44, 47 | 695, 743 | 45, 52 | 34, 43 | 128, 179 | 952, 1008 |
+| GitHub, Linux, run 1 | 14, 17 | 663, 684 | 15, 19 | 32, 39 | 80, 104 | 803, 830 |
+| GitHub, Linux, run 2 | 23, 27 | 1059, 1092 | 28, 33 | 49, 52 | 119, 155 | 1275, 1319 |
+| GitHub, Linux, run 3 | 18, 22 | 816, 849 | 20, 25 | 38, 42 | 104, 348 | 993, 1249 |
+
+**On GitHub's Windows machine, four changes of run 2 took longer than 2 seconds,** the fifth to the eighth, 2849 ms at worst. The
+compile was as fast as ever there. The new process of the execution was slow to start, load or run the graph for a few seconds,
+and then as fast as before. Why was not examined. It decides nothing, but the execution has to be watched as much as the
+compile. On the PC this did not happen.
 
 The parts of the time are, in this order:
 
@@ -72,8 +81,12 @@ The time to the first row in other ways, and the time until a mistake comes back
 | PC, run 3 | 274, 316 | 1354, 1659 | 588, 603 |
 | PC, run 4 | 277, 309 | 1357, 1404 | 599, 622 |
 | PC, run 5 | 300, 613 | 1364, 1429 | 588, 614 |
-| GitHub, Windows | 426, 467 | 2330, 2474 | 949, 1284 |
-| GitHub, Linux | 213, 282 | 1411, 1473 | 592, 609 |
+| GitHub, Windows, run 1 | 426, 467 | 2330, 2474 | 949, 1284 |
+| GitHub, Windows, run 2 | 348, 397 | 1899, 2058 | 786, 797 |
+| GitHub, Windows, run 3 | 314, 395 | 1620, 1814 | 657, 705 |
+| GitHub, Linux, run 1 | 213, 282 | 1411, 1473 | 592, 609 |
+| GitHub, Linux, run 2 | 328, 371 | 2348, 2443 | 965, 1008 |
+| GitHub, Linux, run 3 | 280, 517 | 1765, 1932 | 723, 774 |
 
 ## Machine and versions
 
@@ -107,7 +120,7 @@ Each timing waits for the machine lock, and writes its numbers to `artifacts/`.
 - A Function, a Script or a step with packages, whose compile reads more. S0-08 took about 0.2 to 0.3 seconds longer for those,
   with its compiler not as machine code
 - Several steps changed at once. The first build of the graph compiled five files side by side, and was not timed
-- A Mac, which the task leaves out, and a slower Windows PC than this one. The workflow's machines give an idea
+- A Mac, which the task leaves out, and a slower Windows PC than this one. GitHub's machines give an idea
 - Rows of a Data Flow in one compiled loop. Here each row step is a file of its own. The core knows each Data Flow as one step
 
 ## What would change in the design
