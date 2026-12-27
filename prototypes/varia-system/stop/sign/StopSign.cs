@@ -57,7 +57,7 @@ public static class StopSign
     public static Entered Cleanup()
     {
         if (here.Value is not { } place) return default;
-        StopScope scope = place.Scope.Run.BeginCleanup();
+        StopScope scope = place.Scope.Run.BeginCleanup(place);
         here.Value = new(scope, place.Step);
         return new(place, here.Value, scope);
     }
@@ -124,10 +124,12 @@ public sealed class StopScope
     private readonly Stack<CancellationTokenSource> free = [];
     private volatile string? why;
 
-    internal StopScope(StopRun run, string id) => (Run, Id) = (run, id);
+    /// <param name="from">Where the code was that began this cleanup, or null for a cleanup lane.</param>
+    internal StopScope(StopRun run, string id, StopSign.Place? from = null) => (Run, Id, From) = (run, id, from);
 
     internal StopRun Run { get; }
     public string Id { get; }
+    internal StopSign.Place? From { get; }
     /// <summary>Why it was stopped, or null.</summary>
     public string? Why => why;
 

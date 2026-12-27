@@ -8,7 +8,9 @@ public sealed record WatchReport(int Processes, int Ended, IReadOnlyList<int> Ex
 
 /// <summary>
 /// The worker's side: runs an execution in a process, ends that process if it ignores a Stop for too long, and starts
-/// another one for the cleanup that is left. While a cleanup is within its own time, the process is left alone.
+/// another one for the cleanup that is left. While a cleanup is within its own time, the time that the process has is not
+/// counted. It goes on afterwards and does not begin again, and a step has only so many cleanups one after the other: a
+/// library may call code with a cleanup for ever.
 /// </summary>
 public static class Watch
 {
@@ -25,6 +27,7 @@ public static class Watch
         {
             using Process process = start();
             Dictionary<string, long> cleanups = [];
+            TimeSpan ignored = TimeSpan.Zero;
             long? quiet = null;
             Task exit = process.WaitForExitAsync();
             while (await Task.WhenAny(exit, Task.Delay(50)) != exit)
@@ -41,11 +44,14 @@ public static class Watch
                 foreach (string id in journal.Running)
                 {
                     if (!cleanups.TryGetValue(id, out long seen)) cleanups.Add(id, seen = Stopwatch.GetTimestamp());
-                    cleaning |= Stopwatch.GetElapsedTime(seen) < allowance + wait;
+                    cleaning |= !journal.TooMany(id) && Stopwatch.GetElapsedTime(seen) < allowance + wait;
                 }
                 if (cleaning) { quiet = null; continue; }
-                quiet ??= Stopwatch.GetTimestamp();
-                if (Stopwatch.GetElapsedTime(quiet.Value) < wait) continue;
+                // Only between two looks without a cleanup, so that no part of a cleanup is counted.
+                long now = Stopwatch.GetTimestamp();
+                if (quiet is { } last) ignored += Stopwatch.GetElapsedTime(last, now);
+                quiet = now;
+                if (ignored < wait) continue;
                 process.Kill();
                 await exit;
                 if (journal.Running.Count > 0) StopJournal.RunOut(folder, journal.Running);

@@ -210,6 +210,45 @@ void AddCases(Tools tools)
         return Task.FromResult($"{added.Split("StopSign.Check()").Length - 1} checks and {added.Split("StopSign.Cleanup()").Length - 1} cleanups were added");
     });
 
+    Case("cleanups beside each other or inside another one do not use up what a step has, and those one after the other do", () =>
+    {
+        const int Most = StopJournal.MostInARow;
+        Same("False False True", $"{TooMany(run => Beside(run, 3 * Most))} {TooMany(run => { using (StopSign.Cleanup()) InARow(3 * Most); })} {TooMany(_ => InARow(Most))}");
+        return Task.FromResult(Same("False", $"{TooMany(_ => InARow(Most - 1))}"));
+
+        bool TooMany(Action<StopRun> act)
+        {
+            string folder = NewFolder();
+            using var run = new StopRun(folder, enough);
+            run.Stop(Stopped);
+            using (StopSign.Enter(run.Work, "step"))
+            {
+                act(run);
+                using (StopSign.Cleanup())
+                {
+                    StopJournal journal = StopJournal.Read(folder);
+                    return journal.TooMany(journal.Running.Single());
+                }
+            }
+        }
+
+        static void InARow(int count)
+        {
+            for (int one = 0; one < count; one++) StopSign.Cleanup().Dispose();
+        }
+
+        // All have begun before the first one ends.
+        static void Beside(StopRun run, int count)
+        {
+            List<StopSign.Entered> open = [];
+            for (int one = 0; one < count; one++)
+            {
+                using (StopSign.Enter(run.Work, "step")) open.Add(StopSign.Cleanup());
+            }
+            foreach (StopSign.Entered one in open) one.Dispose();
+        }
+    });
+
     // ---- A result that nobody knows ----
 
     foreach (bool stop in new[] { false, true })
@@ -221,6 +260,13 @@ void AddCases(Tools tools)
             Same(stop ? "outer.steps[\"\"]/inner.steps[\"\"]/lost" : "", string.Join(", ", ran.Report.Unknown));
             return Same(stop ? "Failed" : "Succeeded", $"{ran.Report.Report.Outcome}");
         });
+
+    Case("a step with a lost reply in a cleanup, set to Run it again, is repeated also after a Stop", async () =>
+    {
+        Ran ran = await RunAsync(tools, log => TwoDeep(log, Graphs.Work(log, "work", "waits for the token"), Graphs.Step("Lost reply", log, "lost", null, (GuardedStep.RunItAgain, _ => true))), enough, At("work began", run => run.Stop(Stopped)));
+        Clean(ran, "work began", "lost reply began", "lost reply began", "lost reply ended", "outer cleanup began", "outer cleanup ended");
+        return Same("", string.Join(", ", ran.Report.Unknown));
+    });
 
     Case("a step with a lost reply that is not set to Run it again is not repeated", async () =>
     {

@@ -18,14 +18,25 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
     {
         foreach ((string how, string why) in new[] { ("library spins", "The execution was stopped."), ("library sleeps", "The execution was canceled.") })
             yield return new($"a library that never returns in the work of a graph: {how}", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", how)), Why: why);
+        // The code of the author has a cleanup, which begins again with each call.
+        foreach (string how in new[] { "library calls back", "library calls back seldom", "library calls back at once" })
+            yield return new($"a library that never returns in the work of a graph: {how}, and each call has a cleanup", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", how)));
         yield return new("a library that never returns, ended by the time limit", "", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"], log => Nested(log, Graphs.Work(log, "work", "library spins")), Limit: 1);
         yield return new("a library that never returns in a Function: its cleanup is owed, and that of the graph runs", "work began", ["work began", .. Cleanups], 2,
             ["outer.steps[\"\"]/inner.steps[\"\"]/call: deep", "outer.steps[\"\"]/inner.steps[\"\"]/call: wide"], ["outer.steps[\"\"]/inner.steps[\"\"]/call"], log => Nested(log, Graphs.Call(log, "NeverReturns")));
-        yield return new("a library that never returns in an inner cleanup: that one failed, and the outer one runs", "inner cleanup began", ["work began", "work ended", "inner cleanup began", "outer cleanup began", "outer cleanup ended"], 2,
-            ["outer.steps[\"\"]/inner.finally[\"\"]"], ["outer.steps[\"\"]/inner.finally[\"\"]/inner cleanup"], log => Nested(log, Graphs.Work(log, "work", "ends"), Graphs.PutBack(log, "inner cleanup", library: "library spins")));
+        foreach ((string name, string how) in new[] { ("never returns", "library spins"), ("calls back for ever", "library calls back at once") })
+            yield return new($"a library that {name} in an inner cleanup: that one failed, and the outer one runs", "inner cleanup began", ["work began", "work ended", "inner cleanup began", "outer cleanup began", "outer cleanup ended"], 2,
+            ["outer.steps[\"\"]/inner.finally[\"\"]"], ["outer.steps[\"\"]/inner.finally[\"\"]/inner cleanup"], log => Nested(log, Graphs.Work(log, "work", "ends"), Graphs.PutBack(log, "inner cleanup", library: how)));
         // It takes twice as long as the process may ignore a Stop, and must not be cut off.
         yield return new("a cleanup in a Function that is longer than the wait is not cut off", "work began", ["work began", "deep cleanup began", "deep cleanup ended", "wide cleanup began", "wide cleanup ended", .. Cleanups], 1, [], [],
             log => Nested(log, Graphs.Call(log, "SlowCleanup")));
+        yield return new("a long cleanup in a Function with many small ones inside it is not cut off", "work began", ["work began", "deep cleanup began", "deep cleanup ended", .. Cleanups], 1, [], [],
+            log => Nested(log, Graphs.Call(log, "ManyCleanups")));
+        // The library has used up its cleanups long before the left one is over.
+        yield return new("a long cleanup beside a library that calls back for ever is not cut off", "left work began, right work began", ["left work began", "right work began", "left cleanup began", "left cleanup ended", "right cleanup began", "right cleanup ended"], 2, [], ["right.steps[\"\"]/right work"],
+            log => new("beside", new Lane(
+                Graphs.Sequence("left", new Lane(Graphs.Work(log, "left work", "waits for the token")), new Lane(Graphs.PutBack(log, "left cleanup", 4))),
+                Graphs.Sequence("right", new Lane(Graphs.Work(log, "right work", "library calls back often")), new Lane(Graphs.PutBack(log, "right cleanup"))))), AnyOrder: true);
         yield return new("a cleanup beside a library that never returns comes to its end first", "left work began, right work began", ["left work began", "right work began", "left cleanup began", "left cleanup ended", "right cleanup began", "right cleanup ended"], 2, [], ["right.steps[\"\"]/right work"],
             log => new("beside", new Lane(
                 Graphs.Sequence("left", new Lane(Graphs.Work(log, "left work", "waits for the token")), new Lane(Graphs.PutBack(log, "left cleanup", 3))),
@@ -50,6 +61,7 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
     [
         Function("NeverReturns", "library spins", 0.02),
         Function("SlowCleanup", "waits for the token", 2),
+        new("ManyCleanups", [("Action<string>", "note")], "object", "0", Graphs.Tool("deep", Graphs.Do("work", "waits for the token"), new Call("Varia.StopTools.Acts.PutManyBack(\"deep cleanup\", note)"))),
         new("Hangs", [("Action<string>", "note")], "object", "0", Graphs.Tool("own", Graphs.Do("hanging work", "waits with WaitAsync"), Graphs.Do("hanging cleanup", "library sleeps"))),
         new("Other", [("Action<string>", "note")], "object", "0", Graphs.Tool("own", Graphs.Do("other work", "waits with WaitAsync"), Graphs.PutBackCode("other cleanup")))
     ];

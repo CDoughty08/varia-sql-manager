@@ -43,10 +43,33 @@ public static class Acts
             case "fails": throw new InvalidOperationException($"{name} failed.");
             case "library spins": Library.Spin(); break;
             case "library sleeps": Library.Sleep(); break;
+            case "library calls back": Library.CallForEver(() => LoopAndCleanUp(50), 50); break;
+            // The count of cleanups would end it only after two minutes, so this needs the time without one.
+            case "library calls back seldom": Library.CallForEver(() => LoopAndCleanUp(50), 1200); break;
+            case "library calls back at once": Library.CallForEver(() => LoopAndCleanUp(50), 0); break;
+            case "library calls back often": Library.CallForEver(() => LoopAndCleanUp(1), 0); break;
             default: throw new ArgumentException(how);
         }
         note($"{name} ended");
         return 1;
+    }
+
+    private static void LoopAndCleanUp(int cleanup)
+    {
+        try { while (true) { } }
+        finally { Thread.Sleep(cleanup); }
+    }
+
+    /// <summary>A cleanup with many small ones inside it, one after the other. Together they need 3 seconds.</summary>
+    public static void PutManyBack(string name, Action<string> note)
+    {
+        note($"{name} began");
+        for (int part = 0; part < 150; part++)
+        {
+            try { }
+            finally { Thread.Sleep(20); }
+        }
+        note($"{name} ended");
     }
 
     /// <summary>A cleanup. It has loops and waits with a token, so it does not come to its end if either one sees the Stop.</summary>

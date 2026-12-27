@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 
 namespace Varia.TestLibrary;
@@ -7,4 +8,14 @@ public static class Library
 {
     public static void Spin() { while (true) { } }
     public static void Sleep() => Thread.Sleep(Timeout.Infinite);
+
+    /// <summary>As a library that handles messages or tries again: whatever the call throws, it calls again.</summary>
+    public static void CallForEver(Action call, int pause)
+    {
+        while (true)
+        {
+            try { call(); } catch (Exception) { }
+            if (pause > 0) Thread.Sleep(pause);
+        }
+    }
 }

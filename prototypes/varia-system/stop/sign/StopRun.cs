@@ -74,16 +74,17 @@ public sealed class StopRun : IDisposable
     // ---- Cleanups ----
 
     public StopScope BeginCleanup() => Cleanup(Guid.NewGuid().ToString("N"));
+    internal StopScope BeginCleanup(StopSign.Place from) => Cleanup(Guid.NewGuid().ToString("N"), from);
 
     /// <summary>The work, or the cleanup with this id, which may have begun in a process before this one.</summary>
     public StopScope Scope(string id) => id == "" ? Work : Cleanup(id);
 
-    private StopScope Cleanup(string id)
+    private StopScope Cleanup(string id, StopSign.Place? from = null)
     {
         lock (key)
         {
             if (cleanups.TryGetValue(id, out StopScope? scope)) return scope;
-            cleanups.Add(id, scope = new(this, id));
+            cleanups.Add(id, scope = new(this, id, from));
             if (before.RanOut.Contains(id)) scope.Trip(TookLonger);
             else if (Work.Why is not null) StartClock(scope);
             return scope;
@@ -102,7 +103,8 @@ public sealed class StopRun : IDisposable
     private void StartClock(StopScope cleanup)
     {
         if (cleanup.Why is not null) return;
-        Write("cleanup began", cleanup.Id);
+        if (cleanup.From is { } from) Write("cleanup began", cleanup.Id, from.Step, from.Scope.Id);
+        else Write("cleanup began", cleanup.Id);
         if (mistake == Mistake.StopAlsoEndsCleanup) cleanup.Trip(Work.Why!);
         Alarm.After(allowance, () =>
         {
@@ -194,12 +196,49 @@ public sealed class StopRun : IDisposable
 /// <summary>What the journal of an execution says. The process that watches over it reads the same file.</summary>
 public sealed class StopJournal
 {
+    /// <summary>How many cleanups of one step, one after the other, still hold back the end of the process.</summary>
+    public const int MostInARow = 100;
+
+    private readonly Dictionary<string, string> steps = [];
+    private readonly Dictionary<string, Row> rows = [];
+
+    private sealed class Row
+    {
+        /// <summary>Began after the last one that was counted.</summary>
+        public HashSet<string> Next { get; } = [];
+        public int Count { get; set; }
+    }
+
     public DateTimeOffset? Began { get; private set; }
     public Dictionary<string, string> Owed { get; } = [];
     public HashSet<string> Unknown { get; } = [];
     /// <summary>Cleanups that run after a Stop and are within their time.</summary>
     public HashSet<string> Running { get; } = [];
     public HashSet<string> RanOut { get; } = [];
+
+    /// <summary>
+    /// The step of this cleanup had so many in a row that it goes on in spite of the Stop. Those beside each other count as
+    /// one, and those inside a cleanup that is within its time do not count. Never for a cleanup lane of the graph.
+    /// </summary>
+    public bool TooMany(string cleanup) => steps.TryGetValue(cleanup, out string? step) && rows.TryGetValue(step, out Row? row) && row.Count >= MostInARow;
+
+    private void Begin(string cleanup, string? step, string? around)
+    {
+        Running.Add(cleanup);
+        if (step is null) return;
+        steps[cleanup] = step;
+        if (Running.Contains(around!)) return;
+        if (!rows.TryGetValue(step, out Row? row)) rows.Add(step, row = new());
+        row.Next.Add(cleanup);
+    }
+
+    private void End(string cleanup)
+    {
+        Running.Remove(cleanup);
+        if (!steps.Remove(cleanup, out string? step) || !rows.TryGetValue(step, out Row? row) || !row.Next.Contains(cleanup)) return;
+        row.Count++;
+        row.Next.Clear();
+    }
 
     public static StopJournal Read(string folder)
     {
@@ -218,12 +257,12 @@ public sealed class StopJournal
                 case "owed": journal.Owed.Add(line[1], line[2]); break;
                 case "done": journal.Owed.Remove(line[1]); break;
                 // The cleanups that ran in the process before do not run any more.
-                case "next process": journal.Running.Clear(); break;
+                case "next process": journal.Running.Clear(); journal.steps.Clear(); journal.rows.Clear(); break;
                 case "unknown": journal.Unknown.Add(line[1]); break;
                 case "known": journal.Unknown.Remove(line[1]); break;
-                case "cleanup began": journal.Running.Add(line[1]); break;
-                case "cleanup ended": journal.Running.Remove(line[1]); break;
-                case "cleanup ran out": journal.Running.Remove(line[1]); journal.RanOut.Add(line[1]); break;
+                case "cleanup began": journal.Begin(line[1], line.ElementAtOrDefault(2), line.ElementAtOrDefault(3)); break;
+                case "cleanup ended": journal.End(line[1]); break;
+                case "cleanup ran out": journal.End(line[1]); journal.RanOut.Add(line[1]); break;
             }
         }
         return journal;
