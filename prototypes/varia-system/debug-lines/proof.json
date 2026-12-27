@@ -1,0 +1,10 @@
+{
+  "uses": ["extensions"],
+  "minutes": 20,
+  "phases": [
+    {
+      "systems": ["windows", "linux", "mac"],
+      "commands": [{ "name": "fetch the debugger", "run": ["node", "fetch.mjs"] }]
+    }
+  ]
+}
