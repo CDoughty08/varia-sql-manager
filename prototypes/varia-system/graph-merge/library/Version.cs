@@ -132,7 +132,21 @@ public sealed partial class Version
     static int LastBefore(KdlNode node, KdlBlock body) => node.Entries.Where(entry => entry.End <= body.Open).Select(entry => entry.End).Append(node.NameEnd).Max();
 
     Part Piece(int start, int end, string indentation, string content, IReadOnlyList<EntryPart>? entries = null) =>
-        new(Shifted(start, end, indentation, ""), entries == null ? content : string.Join('\n', entries.Select(entry => entry.Content)), this, start, end, indentation, entries ?? []);
+        new(Shifted(start, end, indentation, ""), entries == null ? content : string.Join('\n', entries.Select(entry => entry.Content)), this, start, end, indentation, entries ?? []) { Outside = Outside(start, end, indentation) };
+
+    /// <summary>The lines that begin with less space than the first line of their element. Raw keeps them as they are, so it does not say so.</summary>
+    string Outside(int start, int end, string indentation)
+    {
+        var outside = "";
+        for (int at = start, line = 0; indentation.Length > 0 && at < end; line++)
+        {
+            var isStart = at == 0 || KdlText.IsLineEnd(Text[at - 1]);
+            if (isStart && string.CompareOrdinal(Text, at, indentation, 0, indentation.Length) != 0) outside += $" {line}";
+            while (at < end && !KdlText.IsLineEnd(Text[at])) at++;
+            at += at < end ? KdlText.LineEndLength(Text, at) : 0;
+        }
+        return outside;
+    }
 
     /// <summary>Blank lines, and what stands between a statement and its brace. They mean nothing, so nobody is ever asked about them.</summary>
     Part? Plain(int start, int end) => start >= end ? null : new(Text[start..end], "", this, start, end, "", []);
@@ -158,6 +172,9 @@ public sealed partial class Version
         var said = space.Trim();
         return said == InComment(label) ? written : written[..(at + 2)] + space.Replace(said.Length == 0 ? "\0" : said, InComment(label)) + written[lineEnd..];
     }
+
+    /// <summary>Whether the closing line says what it should. A comment that is the name of the container by now still says the same.</summary>
+    public static bool IsSameClose(Part meant, Part? now) => meant.Content == now?.Content || now?.Content == Label && meant.Content.Length > 0 && now.Raw.Contains(meant.Content, StringComparison.Ordinal);
 
     string Trimmed(int start, int end) => string.Join('\n', Text[start..end].Split(["\r\n", "\n", "\r"], StringSplitOptions.None).Select(line => line.Trim())).Trim('\n');
 
@@ -187,12 +204,12 @@ public sealed partial class Version
         return Text[start..first] + moved[..(moved.Length - (last - end))];
     }
 
-    /// <summary>All comments, each part of a line by itself, without the names behind closing braces.</summary>
+    /// <summary>All comments, each part of a line by itself, without those behind closing braces, which are compared with their container.</summary>
     public IEnumerable<string> Comments
     {
         get
         {
-            var labels = Root.All.Where(element => element.Close?.Content == Label).Select(element => (element.Close!.Start, element.Close.End)).ToList();
+            var labels = Root.All.Where(element => element.Close != null).Select(element => (element.Close!.Start, element.Close.End)).ToList();
             return Graph.Document.Pieces.Where(piece => piece.Kind is KdlPieceKind.LineComment or KdlPieceKind.BlockComment && !labels.Exists(label => label.Start <= piece.Start && piece.End <= label.End)).Select(piece => string.Join(' ', Text[piece.Start..piece.End].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
         }
     }

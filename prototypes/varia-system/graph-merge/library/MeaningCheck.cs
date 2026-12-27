@@ -22,8 +22,12 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         CompareProblems();
         CompareSpelling();
         CompareOrder();
-        CompareWaiting();
         CompareComments();
+        // A wire that is lost or changed is asked above. Only without that is a lost wait something of its own.
+        WaitTable now = new(merged);
+        WaitTable[] sides = [new(yours), new(theirs)];
+        CompareReading(now, sides);
+        if (questions.Count == 0) CompareWaiting(now, new(origin), sides);
         return questions;
     }
 
@@ -38,13 +42,18 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
             return;
         }
         if (one.Home != now.Parent?.Key) Ask(one, " home", null, null);
-        if (one.Kind == ElementKind.Statement && one.Head!.Content != now.Head!.Content) Ask(one, "", one.Head.Meant, now.Head);
+        if (one.Kind == ElementKind.Statement && one.Head!.Content != now.Head!.Content)
+        {
+            Ask(one, "", one.Head.Meant, now.Head);
+            // It can be another line, whose name leads there now. Then its note is not a question of its own.
+            return;
+        }
         foreach (var name in one.Attributes.Keys.Union(now.Attributes.Keys))
             if (one.Attributes.GetValueOrDefault(name)?.Content != now.Attributes.GetValueOrDefault(name)?.Content) Ask(one, " " + name, one.Attributes.GetValueOrDefault(name)?.Meant, now.Attributes.GetValueOrDefault(name));
         if (one.Kind is ElementKind.File or ElementKind.Loose) return;
         if (one.Note?.Content != now.Note?.Content) Ask(one, " note", null, null);
         if ((one.Behind?.Content ?? "") != (now.Behind?.Content ?? "")) Ask(one, " comment", null, null);
-        if (one.Close != null && one.Close.Content != now.Close?.Content) Ask(one, " closing comment", null, null);
+        if (one.Close != null && !Version.IsSameClose(one.Close.Meant, now.Close)) Ask(one, " closing comment", null, null);
     }
 
     void Ask(Decision one, string part, Part? meant, Part? now)
@@ -128,45 +137,62 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     /// Who reads a value of another step must wait for that step, and for its success. One side can take the wire away or change its
     /// condition because nothing needed it, while the other side adds a value that does.
     /// </summary>
-    void CompareWaiting()
+    void CompareReading(WaitTable now, WaitTable[] sides)
     {
-        var known = new[] { yours, theirs }.Select(version => Waits(version).ToLookup(read => read.Key, read => read.Waits)).ToArray();
-        foreach (var (key, waits, reading) in Waits(merged).Where(read => read.Waits != Waiting.ForSuccess).DistinctBy(read => read.Key))
+        var known = new[] { yours, theirs }.Zip(sides).Select(side => Reads(side.First, side.Second).ToLookup(read => read.Key, read => read.Waits)).ToArray();
+        foreach (var (key, waits, reading) in Reads(merged, now).Where(read => read.Waits != Waiting.ForSuccess).DistinctBy(read => read.Key))
         {
-            var sides = known.Select(side => side[key].Any() ? side[key].First() : (Waiting?)null).ToArray();
-            if (sides.Any(side => side <= waits) || sides.All(side => side == null)) continue;
-            questions.Add(new("waits " + key, $"{Upper(reading.Statement.Name)} of {reading.Owner.Label} names {NameOf(reading)}", Say(sides[0]), Say(sides[1]), $"In the merged file, {reading.Owner.Label} does not wait for {(waits == Waiting.No ? "that step" : "the success of that step")} any more"));
+            var before = known.Select(side => side[key].Any() ? side[key].First() : (Waiting?)null).ToArray();
+            if (before.Any(side => side <= waits) || before.All(side => side == null)) continue;
+            questions.Add(new("waits " + key, $"{Upper(reading.Statement.Name)} of {reading.Owner.Label} names {NameOf(reading)}", Say(before[0]), Say(before[1]), $"In the merged file, {reading.Owner.Label} does not wait for {(waits == Waiting.No ? "that step" : "the success of that step")} any more"));
         }
 
         static string Say(Waiting? waits) => waits switch { null => "do not have this there", Waiting.ForSuccess => "let it wait for the success of that step", Waiting.ForItsEnd => "let it wait for the end of that step", _ => "do not let it wait" };
     }
 
-    enum Waiting { No, ForItsEnd, ForSuccess }
-
-    static IEnumerable<(string Key, Waiting Waits, GraphReading Reading)> Waits(Version version)
+    static IEnumerable<(string Key, Waiting Waits, GraphReading Reading)> Reads(Version version, WaitTable table)
     {
-        var next = version.Graph.Uses.Where(use => use.IsWire && use.Target?.Item is { } from && from.Parent == use.Owner.Parent).ToLookup(use => use.Owner, use => (From: use.Target!.Item!, IsSuccess: use.IsRowWire || use.Statement.Property("on")?.Value.Text is null or "success"));
         foreach (var element in version.Root.All.Where(element => element.Head != null && element.Kind != ElementKind.Loose))
             foreach (var reading in element.Head!.Entries.SelectMany(entry => entry.Readings))
-            {
-                if (reading.Use?.IsOrderWire == true || reading.Meaning is not { Place: "", IsItem: false } meaning || version.Graph.Items.FirstOrDefault(item => item.Id == meaning.Id) is not { IsRoot: false } target) continue;
-                yield return ($"{element.Key} {version.Means(reading)}", Comes(target, reading.Owner, true) ? Waiting.ForSuccess : Comes(target, reading.Owner, false) ? Waiting.ForItsEnd : Waiting.No, reading);
-            }
+                if (reading.Use?.IsOrderWire != true && reading.Meaning is { Place: "", IsItem: false } meaning && table.Items.TryGetValue(meaning.Id, out var target))
+                    yield return ($"{element.Key} {version.Means(reading)}", table.Between(target, reading.Owner), reading);
+    }
 
-        // The two neighbours that hold them, or are them, and then the wires between these.
-        bool Comes(GraphItem target, GraphItem owner, bool onlySuccess)
+    /// <summary>
+    /// Most steps wait for another one without naming a value of it. A wait can lead over several wires, and each side can take away
+    /// another one of them because the rest was enough. So what each two steps have to do with each other is merged here like
+    /// everything else, and the merged file may not let a step wait for less than that.
+    /// </summary>
+    void CompareWaiting(WaitTable now, WaitTable was, WaitTable[] sides)
+    {
+        var lost = new Dictionary<(GraphItem Before, GraphItem After), (Waiting? Mine, Waiting? Other, Waiting Now)>();
+        foreach (var (afterId, after) in now.Items)
+            foreach (var (beforeId, before) in now.Items)
+            {
+                if (after == before || now.Between(before, after) is var waits && waits == Waiting.ForSuccess) continue;
+                Waiting? In(WaitTable table) => table.Items.TryGetValue(beforeId, out var one) && table.Items.TryGetValue(afterId, out var other) ? table.Between(one, other) : null;
+                Waiting? mine = In(sides[0]), other = In(sides[1]);
+                if ((mine ?? 0) <= waits && (other ?? 0) <= waits) continue;
+                var first = In(was);
+                var expected = mine == null || other == null ? mine ?? other : mine == first ? other : other == first ? mine : mine < other ? mine : other;
+                if (waits < expected) lost[(before, after)] = (mine, other, waits);
+            }
+        var behind = now.Items.Values.SelectMany(item => now.WiresOf(item).Select(from => (from, item))).ToLookup(wire => wire.from, wire => wire.item);
+
+        // What stands behind a step that no longer waits does not wait either, and that is no question of its own.
+        bool Follows((GraphItem Before, GraphItem After) pair) =>
+            now.WiresOf(pair.After).Append(pair.After.Parent!).Any(one => lost.ContainsKey((pair.Before, one)))
+            || pair.Before.Parent is { } holder && lost.ContainsKey((holder, pair.After)) || behind[pair.Before].Any(one => lost.ContainsKey((one, pair.After)));
+        var own = lost.Keys.Where(pair => !Follows(pair)).ToList();
+        // In a circle, which both sides can have, each one follows another one.
+        foreach (var pair in own.Count > 0 ? own : [.. lost.Keys])
         {
-            if (target.Contains(owner) || owner.Contains(target)) return true;
-            var last = owner;
-            while (!last.Parent!.Contains(target)) last = last.Parent;
-            var first = target;
-            while (first.Parent != last.Parent) first = first.Parent!;
-            if (last.IsLane) return true;
-            var seen = new HashSet<GraphItem>();
-            var open = new Stack<GraphItem>([last]);
-            while (open.TryPop(out var at)) foreach (var (before, isSuccess) in next[at]) if (onlySuccess && !isSuccess) continue; else if (before == first) return true; else if (seen.Add(before)) open.Push(before);
-            return false;
+            var (mine, other, waits) = lost[pair];
+            string before = $"{pair.Before.Word} {pair.Before.Name}".TrimEnd(), after = $"{pair.After.Word} {pair.After.Name}".TrimEnd();
+            questions.Add(new($"waits #{pair.After.Id} #{pair.Before.Id}", $"That {after} waits for {before}", Say(mine), Say(other), $"In the merged file, {after} does not wait for {(waits == Waiting.No ? "" : "the success of ")}{before} any more"));
         }
+
+        static string Say(Waiting? waits) => waits switch { null => "do not have both", Waiting.ForSuccess => "let it wait for its success", Waiting.ForItsEnd => "let it wait for its end", _ => "do not let it wait" };
     }
 
     /// <summary>A comment can also stand inside a line, where another change of the same line would take it away.</summary>

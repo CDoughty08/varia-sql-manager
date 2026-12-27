@@ -16,6 +16,10 @@ public sealed record EntryPart(KdlEntry Entry, GraphUse? Use, GraphMeaning? Mean
 /// </summary>
 public sealed record Part(string Raw, string Content, Version? From, int Start, int End, string Indentation, IReadOnlyList<EntryPart> Entries)
 {
+    /// <summary>Which of its lines begin left of the element. Two texts that differ only there have the same Raw.</summary>
+    public string Outside { get; init; } = "";
+    public bool IsWrittenLike(Part? other) => other != null && Raw == other.Raw && Outside == other.Outside;
+
     public static Part Of(string text) => new(text, text, null, 0, 0, "", []);
 
     /// <summary>Its text in a place with this indentation. Where nothing moved, these are the bytes of the file it comes from.</summary>

@@ -16,6 +16,7 @@ sealed class Page
         public required string Note { get; init; }
         public string Behind { get; init; } = "";
         public string Closing { get; set; } = "";
+        public string ClosingLine { get; set; } = "";
         public List<Block> Inside { get; } = [];
         public string Word => Words[0];
         public string? Property(string key) => Words.FirstOrDefault(word => word.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..].Trim('"');
@@ -57,7 +58,7 @@ sealed class Page
             {
                 Loose.AddRange(above.Select(comment => $"{now?.Label} {comment}"));
                 above = [];
-                if (line.Length > 0) { now!.Closing = line[1..].Trim(); now = now.Parent; }
+                if (line.Length > 0) { (now!.Closing, now.ClosingLine) = (line[1..].Trim(), lines[i]); now = now.Parent; }
                 continue;
             }
             var behind = line.IndexOf(" //", StringComparison.Ordinal) is var at && at >= 0 ? line[(at + 1)..] : "";
@@ -183,8 +184,22 @@ static class Oracle
                 if (!Follows(was?.Parent?.Label, mine?.Parent?.Label, other?.Parent?.Label, now.Parent?.Label) && !StandsBetween(now)) faults.Add($"{tag} stands in {now.Parent?.Label}");
                 if (!Follows(was?.Name, mine?.Name, other?.Name, now.Name)) faults.Add($"{tag} is called {now.Name}");
                 if (!Follows(was?.Property("tool"), mine?.Property("tool"), other?.Property("tool"), now.Property("tool"))) faults.Add($"{tag} runs {now.Property("tool")}");
+                // Behind the brace stands what the one wrote who changed it, or the name that it has now.
                 var label = now.Word is "step" or "stage" or "catch" or "finally" ? "" : "// " + (now.Name ?? now.Word);
-                if (now.Closing != label && now.Closing != mine?.Closing && now.Closing != other?.Closing) faults.Add($"{tag} ends with {now.Closing}");
+                static string? End(Page.Block? block) => block == null ? null : block.Closing == "// " + (block.Name ?? block.Word) ? "its name" : block.Closing;
+                if (now.Closing != label && !Follows(was?.Closing, mine?.Closing, other?.Closing, now.Closing) && !Follows(End(was), End(mine), End(other), now.Closing)) faults.Add($"{tag} ends with {now.Closing}");
+                if (now.Closing == label && was != null && was.ClosingLine == mine?.ClosingLine && was.ClosingLine == other?.ClosingLine && now.Closing != was.Closing) faults.Add($"{tag} ends with {now.Closing}, which nobody wrote");
+                // Whoever put it there saw what it stands in. The other one may not have made something else of that.
+                foreach (var (page, against) in new[] { (yours, theirs), (theirs, yours) })
+                {
+                    if (!now.IsItem || page.Items.GetValueOrDefault(tag) is not { Parent: { } place } put || was?.Parent?.Label == place.Label || against.Items.GetValueOrDefault(tag)?.Parent?.Label == place.Label) continue;
+                    // What the other one did while the step was in it already, he did to the step too.
+                    var known = Around(was).ToHashSet();
+                    known.SymmetricExceptWith(Around(against.Items.GetValueOrDefault(tag) ?? was));
+                    var differs = Around(put).ToHashSet();
+                    differs.SymmetricExceptWith(Around(now));
+                    if (differs.Except(known).Any()) faults.Add($"{tag} was put into {string.Join(", ", Around(put))} and is in {string.Join(", ", Around(now))}");
+                }
             }
             else if (now.Owner.Label != (mine ?? other)!.Owner.Label) faults.Add($"{tag} went to {now.Owner.Label}");
             if (!Follows(was?.Note, mine?.Note, other?.Note, now.Note)) faults.Add($"the note of {tag} is {now.Note}");
@@ -268,6 +283,18 @@ static class Oracle
             if (Waits(merged) is { } now && !(Waits(yours) <= now) && !(Waits(theirs) <= now) && id != merged.Root.Id) faults.Add($"{use.Tag} no longer waits for {id}");
         }
 
+        // What each two steps wait for, also over other steps. Each side can have taken away another one of two ways.
+        foreach (var after in merged.Items.Values.Where(item => item != merged.Root))
+            foreach (var before in merged.Items.Values.Where(item => item != merged.Root && !item.Contains(after) && !after.Contains(item)))
+            {
+                int? Waits(Page page) => page.Items.TryGetValue(after.Id!, out var one) && page.Items.ContainsKey(before.Id!) ? page.Waits(one, before.Id!) : null;
+                int now = merged.Waits(after, before.Id!);
+                if (now == 2) continue;
+                int? was = Waits(origin), mine = Waits(yours), other = Waits(theirs);
+                var least = mine is { } my && other is { } its ? my == was ? its : its == was ? my : Math.Min(my, its) : mine ?? other ?? 0;
+                if (now < least) faults.Add($"{after.Id} no longer waits for {before.Id}");
+            }
+
         // Two settings with one word keep the order that they have, or get the one that a side gave them. The same goes for steps that
         // no side moved.
         foreach (var block in merged.Root.All)
@@ -285,6 +312,12 @@ static class Oracle
         return faults;
 
         string? TagOf(Page.Block block) => merged.Tagged.FirstOrDefault(pair => pair.Value == block).Key;
+
+        // Everything around it but a sequence, which only holds its steps.
+        static IEnumerable<string> Around(Page.Block? block)
+        {
+            for (var at = block?.Parent; at?.Parent != null; at = at.Parent) if (at.Word != "sequence") yield return $"{at.Word} {at.Label}";
+        }
 
         // A new step between two that the other side wrapped can only stand in that wrapping.
         bool StandsBetween(Page.Block step)

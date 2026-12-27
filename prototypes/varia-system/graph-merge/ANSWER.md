@@ -51,7 +51,9 @@ turns each of these into a question:
 - Two neighbours with one name, also `batch-size` and `batchSize`, which are one name in C#. S0-05 does not say this
 - A circle, a wire that joins no neighbours, a container put into itself by two moves, and every other problem that the reader
   knows and neither side had
-- A value of a step that is no longer waited for, or no longer for its success, because the other side changed that wire
+- A step that no longer waits for another one, or no longer for its success, although nobody took exactly that away. `c` waits for `a`
+  by its own wire and through `b`, one side takes the first way away and the other side the second. The check merges what each two steps
+  have to do with each other, over all wires and containers, and the file may not let a step wait for less
 - Another order of cases, or of settings with one word such as `column`, than either side wrote
 - A comment that would be lost
 
@@ -62,7 +64,10 @@ turns each of these into a question:
 - Both take the same setting away, and one or both put another one there: `table` for `query` here, `procedure` there
 - One side wraps two steps, and the other adds one between them. It goes inside without a question only if the new container is a
   plain `sequence`. In a loop, or a sequence with a setting such as `one-transaction`, its author would get something else than he saw
-- One side makes a loop or a transaction of a container, or changes its list or condition, and the other side puts a step into it
+- One side changes how a container runs (its list or condition, a transaction, a retry), or puts it into a loop or a lane, or takes it
+  out of one, and the other side puts a step into it
+- One side takes a wire away, and the other side adds a step behind it that would have waited over that wire
+- Each side gives a step a source, `query`, `table` or `procedure`, where it had none
 - One side deletes a step or container, and the other changed or added something in it
 
 About a note it asks only if both changed it, or if one changed it and the other took away what it stands on. That can be a step, and also a
@@ -75,35 +80,37 @@ If two versions cannot both be read, or a step has no id, or two have one id, th
 These decide the answer. They are counts, so they do not depend on the machine:
 
 - 12 cases, each in four forms of the file (LF, CRLF, both with a byte order mark), each also with the sides swapped, and each in Git
-- 62 single cases for the questions above, for indentation, line ends, and for files that cannot be read
-- 200,000 small graphs with random edits on both sides, 6,000 of them in the workflow. 174,279 gave a file and 25,721 gave questions,
-  6,607 of these only because the third part found that the two versions do not fit together. No file had a lost or doubled id, a
-  broken wire that neither side had, or a name with another meaning. With the sides swapped, the bytes and the questions were the same
-- 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 194 files and 6 with questions
-- Beside Git, 1,993 random pairs in which both sides changed the graph. The same oracle judged both:
+- 84 single cases for the questions above, for indentation, line ends, and for files that cannot be read
+- 200,000 small graphs with random edits on both sides, 6,000 of them in the workflow. 174,441 gave a file and 25,559 gave questions,
+  8,083 of these only because the third part found that the two versions do not fit together. No file had a lost or doubled id, a
+  broken wire that neither side had, a name with another meaning, or a step that waits for less. With the sides swapped, the bytes and the questions were the same
+- 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 186 files and 14 with questions
+- Beside Git, 2,034 random pairs in which both sides changed the graph. The same oracle judged both:
 
 | | This merge: right file | This merge: asks | This merge: wrong file |
 | --- | --- | --- | --- |
-| Git: right file | 1,165 | 30 | 0 |
-| Git: asks | 413 | 312 | 0 |
-| Git: wrong file | 24 | 49 | 0 |
+| Git: right file | 1,177 | 8 | 0 |
+| Git: asks | 435 | 317 | 0 |
+| Git: wrong file | 22 | 75 | 0 |
 
-So Git gave a wrong file without a word in 73 of 1,993, about 4 in 100. In 30 this merge asks although
+So Git gave a wrong file without a word in 97 of 2,034, about 5 in 100. In 8 this merge asks although
 the file of Git is right. The random edits are not like the work of people, so the shares say nothing about real files.
 
 An oracle in the tests judges the random files. It reads the text by itself, line by line, and has its own rules for names,
 wires and notes. It shares no code with the merge or the reader. It says if a file is right, but not if a question was needed.
 For that there are only the single cases and the comparison with Git. The long runs found
 faults in both. Where the merged file was right, the oracle or the way of making the edits was corrected. Where it was not, the merge
-was. The first 100,000 graphs were run until they passed. The second 100,000, with other seeds, passed at once. The edits do not
-write the same `var` line twice into one block, because the oracle cannot tell the two apart. A single case has that.
+was. The first 100,000 graphs were run until they passed. The second 100,000, with other seeds, passed at once. The oracle finds only what
+it compares: it did not look at waiting, at what a step stands in, or at a closing line that a rename leaves behind, until a review found
+faults there. The edits do not write the same `var` line twice into one block, because the oracle cannot tell the two
+apart. A single case has that.
 
-To see whether the tests notice a fault, I put 22 into the merge by hand, one at a time. All 22 are noticed: 19 by the cases that are
-written down, and three only by the random graphs. One of the 19, a new `case` taken for the one behind it, was missed at first and
-has a case of its own since.
+To see whether the tests notice a fault, 20 were put by hand into the parts that decide about waiting, containers, sources and
+closing lines, one at a time. All 20 are noticed: 19 by the cases that are written down, and one only by the random graphs. Before that, 22 were put into the rest, and all were noticed too.
 
-Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 38 ms in the middle, and
-the longest of 200 took 138 ms.
+Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 39 ms in the middle, and
+the longest of 200 took 457 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 2.7 s for
+1,000 and 11.3 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
 
 ## Machine and versions
 
@@ -126,7 +133,9 @@ In this folder, `dotnet run --configuration Release --project tests --` and then
 - **What the file does not say.** These come out without a question, and only a test or a person can notice them:
   - Two settings of one step that only fit together, such as a new `@name` in a `query` and the `bind` for it that the other side
     removes. The merge does not read SQL
-  - The order in which a variable is written with `into` and read. The check for waiting looks only at values of steps
+  - The order in which a variable is written with `into` and read, if no wire ever said it
+  - A step that waits for more than before, because each side added a wire. It can then also be skipped more often
+  - Settings that exclude each other, other than the three sources. The merge has no list of the settings of each tool
   - What a changed step hands out: `from=price.rejected` stays, also if `price` now calls something without that output
   - C# behind words that the reader does not know as C#, such as `when=`, and names in `.cs`, `.sql` and `.function` files
 - **Answering a question.** The result is a file or a list. A question that comes only from the third part is not shown while there

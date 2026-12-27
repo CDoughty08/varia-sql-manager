@@ -84,6 +84,7 @@ public sealed class Merger
         AskAboutDeleted();
         AskAboutTogether();
         AskAboutContainers();
+        AskAboutAround();
         if (questions.Count == 0)
         {
             var text = new Writer(decided, origin, yours, theirs).Write();
@@ -104,7 +105,7 @@ public sealed class Merger
         if (was == null && mine != null && other != null && mine.Kind is ElementKind.Item or ElementKind.Statement && mine!.Signature != other!.Signature)
         {
             one.IsTwoThings = true;
-            if (!Outer(one).Any(outer => outer.IsTwoThings)) Ask(one, "", $"added {Quote(mine)}", $"added {Quote(other)}");
+            if (!Outer(one).Any(outer => outer.IsTwoThings)) Ask(one, "", $"added {All(mine)}", $"added {All(other)}");
             return;
         }
         if (Outer(one).Any(outer => outer.IsTwoThings)) return;
@@ -137,7 +138,7 @@ public sealed class Merger
         }
         one.Note = Merged(" note", element => element.Note, "note");
         one.Behind = Merged(" comment", element => element.Behind, "comment");
-        one.Close = Merged(" closing comment", element => element.Close, "comment");
+        one.Close = PickClose(was, mine, other) is { } close ? new(close, close) : Merged(" closing comment", element => element.Close, "comment");
         one.Blank = Either(element => element.Blank);
         one.Open = Either(element => element.Open);
         one.Tail = Either(element => element.Tail);
@@ -161,7 +162,7 @@ public sealed class Merger
         }
     }
 
-    static Part? Longer(Part? one, Part? other) => one == null ? other : other == null ? one : one.Raw.Length != other.Raw.Length ? one.Raw.Length > other.Raw.Length ? one : other : string.CompareOrdinal(one.Raw, other.Raw) <= 0 ? one : other;
+    static Part? Longer(Part? one, Part? other) => one == null ? other : other == null ? one : one.Raw.Length != other.Raw.Length ? one.Raw.Length > other.Raw.Length ? one : other : string.CompareOrdinal(one.Raw + one.Outside, other.Raw + other.Outside) <= 0 ? one : other;
 
     /// <summary>A person changed it if the text and the meaning are different. A rename elsewhere changes only one of them.</summary>
     public static bool Changed(Part? was, Part? now) => was?.Raw != now?.Raw && was?.Content != now?.Content;
@@ -175,9 +176,24 @@ public sealed class Merger
         if (IsConflict(was, mine, other)) return null;
         bool iDid = Changed(was, mine), theyDid = Changed(was, other);
         if (iDid != theyDid) return (iDid ? mine : other) is { } changed ? new(changed, changed) : null;
-        var raw = mine?.Raw == was?.Raw ? other : other?.Raw == was?.Raw || mine?.Raw == other?.Raw ? mine : Longer(mine, other);
+        var raw = IsSame(mine, was) ? other : IsSame(other, was) || IsSame(mine, other) ? mine : Longer(mine, other);
         var meant = mine?.Content == was?.Content ? other : mine;
         return raw == null || meant == null ? null : new(raw, meant);
+
+        static bool IsSame(Part? one, Part? other) => one == null ? other == null : one.IsWrittenLike(other);
+    }
+
+    /// <summary>
+    /// What stands behind a closing brace says something else as soon as the container is renamed: it was its name, and now it is a
+    /// comment. So here the text decides who changed it, and the text and the meaning come from one side.
+    /// </summary>
+    static Part? PickClose(Element? was, Element? mine, Element? other)
+    {
+        if (was?.Close is not { } a || mine?.Close is not { } b || other?.Close is not { } c) return null;
+        bool iDid = !b.IsWrittenLike(a), theyDid = !c.IsWrittenLike(a);
+        if (iDid != theyDid) return iDid ? b : c;
+        // Nobody touched it, so it is what it is for the one who renamed the container.
+        return iDid ? null : b.Content == a.Content ? c : b;
     }
 
     IEnumerable<string> SettingsChanged(Element was, Element now, Element against) =>
@@ -278,6 +294,9 @@ public sealed class Merger
         }
     }
 
+    /// <summary>A step reads from one of these. The merge knows of no other settings that exclude each other.</summary>
+    static readonly string[] Sources = ["query", "table", "procedure"];
+
     /// <summary>Both sides took the same setting away, and one of them put another one there: a table for a query. The other may have put a procedure there, or nothing.</summary>
     void AskAboutTogether()
     {
@@ -287,6 +306,13 @@ public sealed class Merger
             HashSet<string> was = Settings(step.Was!), mine = Settings(step.Mine!), other = Settings(step.Other!);
             var gone = was.Where(key => !mine.Contains(key) && !other.Contains(key)).ToList();
             List<string> added = mine.Except(was).Except(other).ToList(), theirsAdded = other.Except(was).Except(mine).ToList();
+            // Where a step had no source, each side can give it one.
+            if (Sources.Any(added.Select(key => yours.ByKey[key].Word).Contains) && Sources.Any(theirsAdded.Select(key => theirs.ByKey[key].Word).Contains) && !Sources.Any(was.Select(key => origin.ByKey[key].Word).Contains))
+            {
+                string Gave(List<string> keys, Version version) => "gave it " + string.Join(", ", keys.Select(key => version.ByKey[key]).Where(one => Sources.Contains(one.Word)).Select(Quote));
+                Ask(step, " source", Gave(added, yours), Gave(theirsAdded, theirs));
+                continue;
+            }
             if (gone.Count == 0 || added.Count + theirsAdded.Count == 0) continue;
             var before = Name(origin.ByKey[gone.Order(StringComparer.Ordinal).First()]);
             string Put(List<string> keys, Version version) => keys.Count == 0 ? $"removed {before}" : $"put {string.Join(", ", keys.Select(key => Quote(version.ByKey[key])))} in the place of {before}";
@@ -303,14 +329,13 @@ public sealed class Merger
         foreach (var box in decided.Values.Where(one => one is { Was.Item: { IsContainer: true, IsRoot: false }, Mine: not null, Other: not null }).ToList())
         {
             string Runs(Element element) => string.Join('\n', element.Attributes.Where(attribute => attribute.Key is not ("name" or "title" or "id")).Select(attribute => $"{attribute.Key} {attribute.Value.Content}")
-                .Concat(element.Children.Where(child => child is { Kind: ElementKind.Statement, Word: "one-transaction" }).Select(child => child.Head!.Content)).Order(StringComparer.Ordinal));
+                .Concat(HowItRuns(element).Select(child => child.Signature)).Order(StringComparer.Ordinal));
             // A rename elsewhere changes the meaning and not the text, so it is no change here.
             bool IsOther(Element side) => box.Was!.Attributes.Keys.Union(side.Attributes.Keys).Any(name => name is not ("name" or "title" or "id") && Changed(box.Was.Attributes.GetValueOrDefault(name), side.Attributes.GetValueOrDefault(name)))
-                || Transaction(box.Was) is var before && Transaction(side) is var after && Changed(before, after);
-            Part? Transaction(Element element) => element.Children.Find(child => child is { Kind: ElementKind.Statement, Word: "one-transaction" })?.Head;
+                || HowItRuns(box.Was).Concat(HowItRuns(side)).Select(child => child.Key).Distinct().Any(key => { Element? before = box.Was.Children.Find(child => child.Key == key), after = side.Children.Find(child => child.Key == key); return before?.Signature != after?.Signature && (before == null || after == null || Changed(before.Head, after.Head) || before.Children.Count + after.Children.Count > 0); });
             List<string> New(Version side) => side.ByKey.Values.Where(one => one.Kind == ElementKind.Item && Holds(one) && !(origin.ByKey.TryGetValue(one.Key, out var was) && Holds(was)) && decided[one.Key].Exists).Select(one => $"put {Name(one)} into it").Order(StringComparer.Ordinal).ToList();
             bool Holds(Element one) { for (var at = one.Parent; at != null; at = at.Parent) if (at.Key == box.Key) return true; return false; }
-            string How(Element side) => $"changed how it runs: {Quote(side)}{(Transaction(side) is { } together ? ", " + Short(together.Raw) : "")}";
+            string How(Element side) => $"changed how it runs: {Quote(side)}{string.Concat(HowItRuns(side).Select(setting => ", " + Quote(setting)))}";
 
             if (Runs(box.Mine!) == Runs(box.Other!)) continue;
             bool iDid = IsOther(box.Mine!), theyDid = IsOther(box.Other!);
@@ -318,6 +343,55 @@ public sealed class Merger
             if (!(iDid && other.Count > 0 || theyDid && mine.Count > 0)) continue;
             Ask(box, " runs", string.Join(", ", (iDid ? [How(box.Mine!)] : Array.Empty<string>()).Concat(mine).DefaultIfEmpty("left it")), string.Join(", ", (theyDid ? [How(box.Other!)] : Array.Empty<string>()).Concat(other).DefaultIfEmpty("left it")));
         }
+    }
+
+    /// <summary>The settings of a container that say how all in it runs, such as one-transaction or a retry.</summary>
+    static IEnumerable<Element> HowItRuns(Element box) => box.Children.Where(child => child.Kind == ElementKind.Statement && !child.IsWire && child.Word is not ("title" or "doc" or "var" or "parameter" or "input"));
+
+    /// <summary>A container that does more than hold steps. A lane is one too: what is in it runs only on a failure, or in one case.</summary>
+    static bool IsSpecial(Element box) => box.Kind == ElementKind.Lane || box.Kind == ElementKind.Item && !box.Item!.IsRoot && (box.Word != "sequence" || box.Attributes.Keys.Any(name => name is not ("word" or "name" or "title" or "id")) || HowItRuns(box).Any());
+
+    /// <summary>
+    /// One side puts a step somewhere, and the other side puts what is around it into a loop, a transaction or a lane, or takes it out of
+    /// one. Here too the step would run in another way than its author saw.
+    /// </summary>
+    void AskAboutAround()
+    {
+        foreach (var (side, against) in new[] { (yours, theirs), (theirs, yours) })
+        {
+            var found = new SortedDictionary<string, (SortedSet<string> Put, SortedSet<string> Did)>(StringComparer.Ordinal);
+            foreach (var one in side.ByKey.Values.Where(one => one.Kind == ElementKind.Item && !one.Item!.IsRoot && IsPut(one) && !Around(one).Any(IsPut)))
+            {
+                List<string> here = [], there = [];
+                here.AddRange(Around(one).Select(outer => outer.Key));
+                for (var at = decided[one.Key].Home; at != null && there.Count <= decided.Count; at = decided[at].Home) if (decided[at].Exists) there.Add(at); else { there.Clear(); break; }
+                // Without a place there is a question about that already.
+                if (there.LastOrDefault() != "file") continue;
+                // If the other side did it with this step already inside, it knew what it does with it.
+                List<string> into = there.Except(here).Where(IsAnySpecial).Where(key => !IsIn(against, one, key)).ToList();
+                List<string> outOf = here.Except(there).Where(IsAnySpecial).Where(key => !(IsIn(origin, one, key) && against.ByKey.ContainsKey(one.Key) && !IsIn(against, one, key))).ToList();
+                if (into.Count + outOf.Count == 0) continue;
+                var moved = one;
+                while (moved.Parent!.Key == decided[moved.Key].Home) moved = moved.Parent;
+                if (!found.TryGetValue(moved.Key, out var lists)) found[moved.Key] = lists = (new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+                lists.Put.Add(moved == one ? "put it there" : $"put {Name(one)} into it");
+                foreach (var key in into) lists.Did.Add($"put it into {Said(key)}");
+                foreach (var key in outOf) lists.Did.Add($"took it out of {Said(key)}");
+            }
+            foreach (var (key, lists) in found)
+            {
+                string put = string.Join(", ", lists.Put), did = string.Join(", ", lists.Did);
+                Ask(decided[key], " around", side == yours ? put : did, side == yours ? did : put);
+            }
+
+            // If both put it into the same place, the other side saw what it did.
+            bool IsPut(Element one) => one is { Kind: ElementKind.Item, Item.IsRoot: false } && decided[one.Key].Exists && one.Parent!.Key != origin.ByKey.GetValueOrDefault(one.Key)?.Parent!.Key && one.Parent.Key != against.ByKey.GetValueOrDefault(one.Key)?.Parent!.Key;
+        }
+
+        static IEnumerable<Element> Around(Element one) { for (var at = one.Parent; at != null; at = at.Parent) yield return at; }
+        static bool IsIn(Version version, Element one, string key) => version.ByKey.TryGetValue(one.Key, out var there) && Around(there).Any(outer => outer.Key == key);
+        bool IsAnySpecial(string key) => new[] { decided[key].Mine, decided[key].Other }.Any(element => element != null && IsSpecial(element));
+        string Said(string key) => decided[key].Named is var element && element.Kind == ElementKind.Lane ? $"{Quote(element)} of {Owner(element)}" : Quote(element);
     }
 
     // --- In words ---
@@ -333,7 +407,7 @@ public sealed class Merger
     {
         var element = one.Named;
         var where = element.Kind == ElementKind.Item ? Name(element) : $"{Name(element)} of {Owner(element)}";
-        return part switch { " deleted" or "" or " value" or " inside" => Upper(where), " home" => $"The place of {where}", " kind" => $"What {where} runs", " runs" => $"What is in {where}", _ when part.StartsWith(" instead", StringComparison.Ordinal) => $"The settings of {where}", _ => $"The{part} of {where}" };
+        return part switch { " deleted" or "" or " value" or " inside" => Upper(where), " home" => $"The place of {where}", " kind" => $"What {where} runs", " runs" => $"What is in {where}", " around" => $"What is around {where}", " source" => $"What {where} reads", _ when part.StartsWith(" instead", StringComparison.Ordinal) => $"The settings of {where}", _ => $"The{part} of {where}" };
     }
 
     static string Upper(string text) => char.ToUpperInvariant(text[0]) + text[1..];
@@ -353,13 +427,15 @@ public sealed class Merger
         return "the file";
     }
 
+    /// <summary>With its comments and the first line of all in it, because two new things can differ only there.</summary>
+    static string All(Element element) => Short(string.Join(' ', new[] { element.Note?.Raw, element.Head!.Raw, element.Behind?.Content }.Where(part => !string.IsNullOrEmpty(part)))) + (element.Children.Count == 0 ? "" : $" with {string.Join(", ", element.Children.Select(Quote))}");
     public static string Quote(Element element) => Short(element.Head!.Raw);
     static string Short(string text) { var line = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)); return line.Length > 120 ? line[..120] + "..." : line; }
 
     static string MovedTo(Element element) => element.Parent!.Kind == ElementKind.File ? "left it" : $"put it into {(element.Parent.Kind == ElementKind.Item ? Name(element.Parent) : $"{Name(element.Parent)} of {Owner(element.Parent)}")}";
 
     static string Did(Part? was, Part? now, string what, Element element) =>
-        now == null ? "removed it" : was?.Content == now.Content ? "left it" : was == null ? $"wrote {Short(now.Raw)}" : what is "note" or "comment" ? $"changed it to {Short(now.Raw)}" : $"changed it from {Short(was.Raw)} to {Short(now.Raw)}";
+        now == null ? "removed it" : was?.Content == now.Content ? "left it" : was?.Raw == now.Raw ? $"changed what a name in {Short(now.Raw)} means" : was == null ? $"wrote {Short(now.Raw)}" : what is "note" or "comment" ? $"changed it to {Short(now.Raw)}" : $"changed it from {Short(was.Raw)} to {Short(now.Raw)}";
 }
 
 /// <summary>The text that is written, and the piece that says what it must mean there.</summary>
@@ -390,5 +466,7 @@ public sealed class Decision
     public Part? Deeper { get; set; }
     public ElementKind Kind => (Mine ?? Other ?? Was)!.Kind;
     /// <summary>The version that gives it its name in a question. It is the same if the sides are swapped.</summary>
-    public Element Named => Was ?? (Mine == null ? Other! : Other == null ? Mine : string.CompareOrdinal(Mine.Head?.Raw, Other.Head?.Raw) <= 0 ? Mine : Other);
+    public Element Named => Was ?? (Mine == null ? Other! : Other == null ? Mine : string.CompareOrdinal(Told(Mine), Told(Other)) <= 0 ? Mine : Other);
+    /// <summary>Everything that a question or the writer takes from the named version, since the line alone can be the same in both.</summary>
+    static string Told(Element element) => $"{element.Head?.Raw}\0{Merger.Owner(element)}\0{element.Indentation}";
 }

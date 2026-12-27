@@ -99,9 +99,9 @@ static class CheckTests
         File("a wire with the longer path, and its container unwrapped",
             With(("  sequence box id=q1 {\n    after second on=success\n    step inner tool=sql.run id=s3 {\n      connection warehouse\n      query #\"\"\"\n        SELECT \"a\"\n          FROM b\n        \"\"\"#\n    }\n    step later tool=sql.run id=s4 {\n      after inner on=success\n      table \"dbo.Shops\"\n      path value=\"inner.Rows + low\"\n    }\n  } // box\n",
                 "  step inner tool=sql.run id=s3 {\n    after second on=success\n    connection warehouse\n    query #\"\"\"\n      SELECT \"a\"\n        FROM b\n      \"\"\"#\n  }\n  step later tool=sql.run id=s4 {\n    after inner on=success\n    table \"dbo.Shops\"\n    path value=\"inner.Rows + low\"\n  }\n"), ("after box on", "after later on")),
-            With(("after inner on=success", "after box.inner on=any")),
+            With(("after inner on=success", "after box.inner on=success tag=x")),
             With(("  sequence box id=q1 {\n    after second on=success\n    step inner tool=sql.run id=s3 {\n      connection warehouse\n      query #\"\"\"\n        SELECT \"a\"\n          FROM b\n        \"\"\"#\n    }\n    step later tool=sql.run id=s4 {\n      after inner on=success\n      table \"dbo.Shops\"\n      path value=\"inner.Rows + low\"\n    }\n  } // box\n",
-                "  step inner tool=sql.run id=s3 {\n    after second on=success\n    connection warehouse\n    query #\"\"\"\n      SELECT \"a\"\n        FROM b\n      \"\"\"#\n  }\n  step later tool=sql.run id=s4 {\n    after inner on=any\n    table \"dbo.Shops\"\n    path value=\"inner.Rows + low\"\n  }\n"), ("after box on", "after later on")));
+                "  step inner tool=sql.run id=s3 {\n    after second on=success\n    connection warehouse\n    query #\"\"\"\n      SELECT \"a\"\n        FROM b\n      \"\"\"#\n  }\n  step later tool=sql.run id=s4 {\n    after inner on=success tag=x\n    table \"dbo.Shops\"\n    path value=\"inner.Rows + low\"\n  }\n"), ("after box on", "after later on")));
 
         // --- A graph that fits together on each side only ---
 
@@ -118,7 +118,7 @@ static class CheckTests
         Asks("a step deleted and used by the other side", Graph(b), Graph([.. a, b[0], "  bind v from=a.x", b[1]]), "#b1|bind bind v".Replace(" bind v", " = Text v"), "They mean the step a (a1) by a.x. In the merged file, a.x would mean nothing", Graph([.. a, .. b]));
         Asks("a step deleted while another one begins to wait for it", Graph(b), Graph([.. a, b[0], "  after a on=success", b[1]]), "#b1|after = Text #a1|", "In the merged file, a would mean nothing in this file", Graph([.. a, .. b]));
         File("a step deleted by both, and a step deleted that nobody else touched", Graph(b), Graph([.. b, "step c tool=t id=c1"]), Graph([.. b, "step c tool=t id=c1"]), Graph([.. a, .. b]));
-        Asks("the same step added twice, and not alike", Graph([.. a, "step n tool=t id=n1 {", "  x 1", "}"]), Graph([.. a, "step n tool=t id=n1 {", "  y 1", "}"]), "#n1", "Step n", Graph(a));
+        Asks("the same step added twice, and not alike", Graph([.. a, "step n tool=t id=n1 {", "  x 1", "}"]), Graph([.. a, "step n tool=t id=n1 {", "  y 1", "}"]), "#n1", "Step n. You added step n tool=t id=n1 with x 1. They added step n tool=t id=n1 with y 1", Graph(a));
         File("the same step added twice and alike", Graph([.. a, "step n tool=t id=n1 {", "  x 1", "}"]), Graph([.. a, "step n tool=t id=n1 {", "  x 1", "}"]), Graph([.. a, "step n tool=t id=n1 {", "  x 1", "}"]), Graph(a));
         Asks("a step renamed to two names", Graph("step x tool=t id=a1 {", "}"), Graph("step y tool=t id=a1 {", "}"), "#a1 name", "The name of step a. You changed it from a to x. They changed it from a to y", Graph(a));
         File("the name and a property on one line", Graph("step x tool=t id=a1 {", "}"), Graph("step a tool=t title=n id=a1 {", "}"), Graph("step x tool=t title=n id=a1 {", "}"), Graph(a));
@@ -130,6 +130,9 @@ static class CheckTests
         File("two columns of one format", Graph("step a id=a1 {", "  format csv {", "    column x type=int", "    column y", "  }", "}"), Graph("step a id=a1 {", "  format csv {", "    column x", "    column y type=int", "  }", "}"), Graph("step a id=a1 {", "  format csv {", "    column x type=int", "    column y type=int", "  }", "}"), Graph("step a id=a1 {", "  format csv {", "    column x", "    column y", "  }", "}"));
         Asks("a comment inside a line that the other side changed", Graph("step a id=a1 {", "  x /* why */ 1", "}"), Graph("step a id=a1 {", "  x 2", "}"), "comment /* why */", "The merged file would not have it any more", Graph("step a id=a1 {", "  x 1", "}"));
         Asks("two steps that swap their names, and a wire from one of them", Graph("step b id=a1", "step a id=b1", "step c id=c1 {", "  after b on=success", "}"), Graph("step a id=a1", "step b id=b1", "step c id=c1 {", "  after a on=success", "  bind v value=\"a.x\"", "}"), "#c1|bind = Text v", "In the merged file, the C# a.x would mean the step a (b1)", Graph("step a id=a1", "step b id=b1", "step c id=c1 {", "  after a on=success", "}"));
+        string[] pair = ["step c id=c1 {", "  after a on=success", "  // why", "  after b on=success", "}"];
+        string Two(string first, string second) => Graph(["step b id=o1", "sequence p id=p1 {", $"  step {first} id=a1", $"  step {second} id=b1", .. pair.Select(line => "  " + line), "}"]);
+        Asks("two steps renamed by hand, so that one wire takes the place of another one", Two("x", "b"), Two("a", "a"), "#c1|after = Text #a1|, #c1|after = Text #b1|", "After b of step c. You mean the step b (b1) by b. They mean the step b (o1) by b. In the merged file, a would mean the step a (b1)", Two("a", "b"));
         string[] chain = [.. a, b[0], "  after a on=success", b[1]], between = [.. a, "step n tool=t id=n1 {", "  after a on=success", "}", b[0], "  after n on=success", b[1]];
         string Wrapped(string line, params string[] first) => Graph([line, .. first.Concat(chain).Select(inner => "  " + inner), "} // w"]);
         Asks("wrapped in a transaction while a step is added between", Wrapped("sequence w id=w1 {", "one-transaction warehouse"), Graph(between), "#n1|after = Text #a1|, problem no neighbours b1 n1", "They mean the step a (a1) by a. In the merged file, a would mean nothing in this file", Graph(chain));
@@ -157,6 +160,42 @@ static class CheckTests
         File("the same line once more, and a comment behind the first",
             Graph("var low value=1", "var other value=1", "var low value=1"), Graph("var low value=1 // why"),
             Graph("var low value=1 // why", "var other value=1", "var low value=1"), Graph("var low value=1"));
+
+        // --- What a step waits for, also without naming a value of it ---
+
+        string[] waits = [.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after a on=success", "  after b on=success", "}"], onlyB = [.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after b on=success", "}"];
+        Asks("each side takes away another way of waiting", Graph([.. a, .. b, .. waits[5..]]), Graph(onlyB), "waits #c1 #a1", "That step c waits for step a. You let it wait for its success. They let it wait for its success. In the merged file, step c does not wait for step a any more", Graph(waits));
+        Asks("one side lets a step run after a failure, and the other one relied on it", Graph([.. a, b[0], "  after a on=any", b[1], .. waits[5..]]), Graph(onlyB), "waits #c1 #a1", "In the merged file, step c does not wait for the success of step a any more", Graph(waits));
+        Asks("a step added behind another one that no longer waits", Graph([.. a, .. b]), Graph([.. a, b[0], "  after a on=success", b[1], "step n tool=t id=n1 {", "  after b on=success", "}", "step m tool=t id=m1 {", "  after n on=success", "}"]), "waits #n1 #a1", "That step n waits for step a. You do not have both. They let it wait for its success", Graph([.. a, b[0], "  after a on=success", b[1]]));
+        Asks("the same between two containers", Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  step b id=b1", "}", "sequence r id=r1 {", "  after p on=success", "  after q on=success", "  step c id=c1", "}"), Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  after p on=success", "  step b id=b1", "}", "sequence r id=r1 {", "  after q on=success", "  step c id=c1", "}"),
+            "waits #r1 #p1", "sequence r does not wait for sequence p any more", Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  after p on=success", "  step b id=b1", "}", "sequence r id=r1 {", "  after p on=success", "  after q on=success", "  step c id=c1", "}"));
+        File("one side takes a wire away, and the other one another wire that nothing relied on", Graph([.. a, .. b, .. waits[5..]]), Graph([.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after a on=success", "}"]), Graph([.. a, .. b, "step c tool=t id=c1 {", "  after a on=success", "}"]), Graph(waits));
+
+        // --- What a step stands in ---
+
+        string[] outer = ["for-each w in=\"rows\" id=w1 {", .. plain.Select(line => "  " + line), "} // w"];
+        Asks("a container put into a new loop, and a step added to it", Graph(outer), Graph(more), "#s1 around", "What is around sequence s. You put it into for-each w in=\"rows\" id=w1. They put step b into it", Graph(plain));
+        Asks("a container taken out of a loop, and a step added to it", Graph([.. plain, outer[0], outer[^1]]), Graph([outer[0], .. more.Select(line => "  " + line), outer[^1]]), "#s1 around", "You took it out of for-each w in=\"rows\" id=w1. They put step b into it", Graph(outer));
+        Asks("a container put into a new sequence that tries again, and a step added to it", Graph(["sequence w id=w1 {", "  retry 3", .. plain.Select(line => "  " + line), "} // w"]), Graph(more), "#s1 around", "You put it into sequence w id=w1", Graph(plain));
+        Asks("a container put into a lane, and a step added to it", Graph(["sequence w id=w1 {", "  catch {", .. plain.Select(line => "    " + line), "  }", "} // w"]), Graph(["sequence w id=w1 {", "} // w", .. more]), "#s1 around", "You put it into catch of sequence w", Graph(["sequence w id=w1 {", "} // w", .. plain]));
+        Asks("a container that tries again now, and a step added to it", Graph(plain[0], "  retry 3", plain[1], plain[2]), Graph(more), "#s1 runs", "You changed how it runs: sequence s id=s1, retry 3. They put step b into it", Graph(plain));
+        string[] two = [plain[0], plain[1], "  step b id=b1", "  sequence t id=t1 {", "  }", plain[2]], inner = [plain[0], plain[1], "  sequence t id=t1 {", "    step b id=b1", "  }", plain[2]];
+        File("a container put into a new loop, and a step moved inside it that it held before", Graph([outer[0], .. two.Select(line => "  " + line), outer[^1]]), Graph(inner), Graph([outer[0], .. inner.Select(line => "  " + line), outer[^1]]), Graph(two));
+        Asks("a container taken out of a loop, and a step moved into it from outside", Graph([.. plain, outer[0], outer[^1], .. b]), Graph([outer[0], .. more[..2].Select(line => "  " + line), "    step b tool=t id=b1 {", "    }", "  } // s", outer[^1]]), "#s1 around", "You took it out of for-each w", Graph([.. outer, .. b]));
+        File("a container put into a new sequence, and a step added to it", Graph(["sequence w id=w1 {", .. plain.Select(line => "  " + line), "} // w"]), Graph(more), Graph(["sequence w id=w1 {", .. more.Select(line => "  " + line), "} // w"]), Graph(plain));
+        Asks("a source from both sides where there was none", Graph("step a id=a1 {", "  connection x", "  query \"q\"", "}"), Graph("step a id=a1 {", "  connection x", "  table \"t\"", "}"), "#a1 source", "What step a reads. You gave it query \"q\". They gave it table \"t\"", Graph("step a id=a1 {", "  connection x", "}"));
+
+        Asks("the same new line on both sides, in a step that only one of them renamed", Graph("var low value=2", "step x id=a1 {", "  bind v value=\"low\" // y", "}"), Graph("var low value=1", "step a id=a1 {", "  bind v value=\"low\" // t", "}"), "#a1|bind = Text v", "You added bind v value=\"low\" // y. They added bind v value=\"low\" // t", Graph("var low value=1", "step a id=a1 {", "}"));
+
+        // --- The closing line ---
+
+        string[] byHand = ["sequence r id=s1 {", "  step a id=a1", "} // s"];
+        File("a container renamed by hand, with its old name behind the brace", Graph(byHand), Graph([.. plain, .. b]), Graph([.. byHand, .. b]), Graph(plain));
+        File("the same, and the other side writes that line in another way", Graph(byHand), Graph(plain[0], plain[1], "}  // s"), Graph(byHand[0], byHand[1], "}  // r"), Graph(plain));
+        File("both rename it alike, and one of them leaves the old name behind the brace", Graph(byHand), Graph(byHand[0], byHand[1], "} // r"), Graph(byHand[0], byHand[1], "} // r"), Graph(plain));
+        File("a container that gets the name which stands behind its brace", Graph("sequence r id=s1 {", plain[1], "}  // s"), Graph(plain), Graph(plain[0], plain[1], "}  // s"), Graph(byHand));
+        File("only the indentation of a closing brace", "graph g id=g1 {\n  sequence s id=s1 {\n    x 1\n} // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 2\n  } // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 2\n} // s\n}\n", "graph g id=g1 {\n  sequence s id=s1 {\n    x 1\n  } // s\n}\n");
+        File("only the indentation of a note", "graph g id=g1 {\n// one\n// two\n  step s id=s1\n}\n", "graph g id=g1 {\n  // one\n  // two\n  step t id=s1\n}\n", "graph g id=g1 {\n// one\n// two\n  step t id=s1\n}\n", "graph g id=g1 {\n  // one\n  // two\n  step s id=s1\n}\n");
 
         // --- Lines ---
 
