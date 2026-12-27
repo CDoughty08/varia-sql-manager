@@ -55,11 +55,11 @@ void Encrypt(SignedKey[] keys)
     foreach (var (index, key) in keys.Index())
     {
         long start = Stopwatch.GetTimestamp();
-        sent.Add(SentPassword.Encrypt(methods, key, Password(other, index)));
+        if (IsRefused(() => sent.Add(SentPassword.Encrypt(methods, key, Password(other, index))))) continue;
         times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
     Write("passwords.json", sent);
-    Case($"{Servers} signed keys of the other side are accepted", sent.Count == Servers && keys.Index().All(one => one.Item.Server == $"{other}-{one.Index}"));
+    Case($"{Servers} signed keys of the other side are accepted", sent.Count == Servers && keys.Index().All(one => one.Item.Server == $"{other}-{one.Index}"), $"{sent.Count} of {keys.Length}");
     PrintTimes("Check the key and encrypt one password", times);
 
     var first = keys[0];
@@ -80,7 +80,8 @@ void Open(byte[][] privateKeys, SentPassword[] sent)
     foreach (var (index, password) in sent.Index())
     {
         long start = Stopwatch.GetTimestamp();
-        string text = password.Open(methods, privateKeys[index]);
+        string text = "";
+        if (IsRefused(() => text = password.Open(methods, privateKeys[index]))) continue;
         times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         // Both sides work out the made-up password by themselves, so nobody has to send it in clear.
         if (text == Password(system, index)) right++;
@@ -166,6 +167,7 @@ static string Password(string server, int index)
 
 static void PrintTimes(string what, List<double> times)
 {
+    if (times.Count == 0) return;
     var sorted = times.Order().ToArray();
     Console.WriteLine($"{what}: middle {sorted[sorted.Length / 2]:F3} ms, worst {sorted[^1]:F3} ms, the first {times[0]:F3} ms, of {times.Count}");
 }
