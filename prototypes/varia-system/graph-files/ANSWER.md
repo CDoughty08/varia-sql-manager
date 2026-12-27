@@ -28,12 +28,12 @@ Two things came out of it that the design does not say yet:
 | --- | --- |
 | Change, add or remove a setting | Its own line. In a text over several lines, only the lines that differ. If escapes in such a text join or add lines and a changed line cannot be told apart safely, all lines of that text are written again. A step without braces gets them |
 | Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces. In a copy, a value that names something outside it gets the path from the new place, [if there is one](#values-that-a-paste-cannot-keep). Wires from outside to the copied steps are not copied, and the result does not list them. Refused if one line waits for a copied step and for one outside, as in `after a b`, because half of a line cannot be copied |
-| Delete | The step with the comments directly above it, and the wires to it. If one order wire came in and one went out, the second is changed into a wire past the gap. The same goes for row wires. The mock counts both kinds together. If the same order wire is there already, the second goes away with its note |
-| Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line. Refused if a value that names it stands beside its own `rows` with the new name, because it would then mean those. A name in a `map` [stays](#what-from-names) |
+| Delete | The step with the comments directly above it, and the wires to it. If one order wire came in and one went out, the second is changed into a wire past the gap. The same goes for row wires, also if the rows come from an input of the blueprint. The mock counts both kinds together. If the same order wire is there already, the second goes away with its note |
+| Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line. If only a block comment stands there, the name goes behind it. Refused if a value that names it stands beside its own `rows` with the new name, because it would then mean those. A name in a `map` [stays](#what-from-names) |
 | Connect, disconnect | One line in the step that receives the wire. A person can write two row wires into one input in the text view. Then a disconnect or delete takes only the one from that step. The rows of a blueprint's own input are connected and disconnected in the same way, with the blueprint as the step they come from |
 | Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. It goes away, with its note, if the same wire is there already, or if it joined the step and the container that the step moves into. A value whose path no longer finds the same thing gets its new, shortest path. All other values stay as they are, also with a path that could be shorter |
 | Wrap | As for a move, and a new first and last line |
-| Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. The note of a wire goes along once, to the first of these steps. If no steps are inside, or only in lanes, what waited for the container now waits for what the container waited for. A wire goes away, with its note, if the same wire is there already or if there is nothing left to wait for. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
+| Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. The note of a wire goes along once, to the first of these steps. A comment behind the wire, on its line, goes to each of them. If no steps are inside, or only in lanes, what waited for the container now waits for what the container waited for. A wire goes away, with its note, if the same wire is there already or if there is nothing left to wait for. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
 | Change a note | Only the lines of the note that differ |
 | Change or rename a parameter or variable | Its line, and for a new name the values and `into` lines that name it |
 
@@ -43,6 +43,14 @@ and `after a on=any`, and then both hold.
 An order wire that names nothing, because a person deleted its step in the text view, stays as it is. It moves along with its
 step and does not stop an edit. An unwrap gives such a wire of the container to the first steps inside, like its other wires. The
 file does not list it as a problem.
+
+### Two neighbours with one name
+
+The editor never gives a step the name of a neighbour, but a person can do it in the text view. The file lists it as a problem, and
+its steps can still be edited. A wire says only the name, so it always comes from the first of the two. After every edit the
+editor looks where each order wire leads. It must be the step that the edit meant, or for the other wires the same step as
+before. If not, the edit is refused, and the message asks for a new name for one of the two. So a Connect from the second `check` is
+refused, and so is a move that puts the second in front of the first. An edit that would add a third is refused too.
 
 ### What the result of an edit says
 
@@ -129,13 +137,15 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 208 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 232 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
 - 5,000 small random graphs with two edits on each. They have variables in containers, loops, lanes, Data Flows, C#, long paths,
   several names on one line, up to three row wires into one input, names in a `map`, wires that name nothing,
-  and in a quarter of them names that hide others. The test reads the text with a few lines of its own and has its own rules for names. The result had to list exactly what changed, and nothing else. A value
+  and in a quarter of them names that hide others. In a fifth of them two neighbours may have the same name. The test reads the text
+  with a few lines of its own and has its own rules for names. It goes by the ids that an order wire joins, and one may be new or gone
+  only where the edit had to change it. The result had to list exactly what changed, and nothing else. A value
   was changed only if its old path did not find the same thing, and was listed only if no path did. By hand, 900,000 also passed
 - 20,000 damaged texts were read whole or refused with a place, and 20,000 random values came back the same
 - Of 20,000 random texts over several lines with escapes, 14,473 were valid. Each kept its value through a move, a wrap and an
@@ -145,7 +155,8 @@ These decide the answer. They are counts, so they do not depend on the machine:
 To see whether the tests notice a fault, 13 faults were put into this check and what it uses, by hand and one at a time. The last
 run of the tests notices each of them. One, a wire with another condition, was only noticed after a case was added for it. Eight
 more were put into how wires are cut and copied, and into the paths of variables. The tests noticed all eight.
-The same goes for eight in how a `map` is read and in the inputs of a blueprint.
+The same goes for eight in how a `map` is read and in the inputs of a blueprint, and for 15 in where order wires lead, in the copy of
+a value, and in the closing line.
 
 Times, only to show the size. Other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 

@@ -306,7 +306,8 @@ public sealed partial class GraphFile
         foreach (var scope in all.Where(item => item.HoldsItems))
         {
             var here = scope.Items.Where(item => item.Name != null).Select(item => item.Name!).Concat(scope.Settings.Where(node => DeclarationWords.Contains(node.Name)).Select(node => node.Arguments.FirstOrDefault()?.Value.Text ?? "")).ToList();
-            foreach (var same in here.GroupBy(name => name).Where(group => group.Count() > 1)) yield return Problem("same name", scope, same.Key, $"The name {same.Key} is there twice in {Say(scope)}");
+            foreach (var same in here.GroupBy(name => name))
+                for (var times = 2; times <= same.Count(); times++) yield return Problem("same name", scope, $"{same.Key} {times}", $"The name {same.Key} is there {(times == 2 ? "twice" : $"{times} times")} in {Say(scope)}");
             for (var outer = scope.Parent; outer != null; outer = outer.Parent)
                 foreach (var name in here.Where(names[outer].ContainsKey)) yield return Problem("hidden name", scope, name, $"The name {name} in {Say(scope)} hides the one in {Say(outer)}");
             foreach (var circle in Circles(scope)) yield return Problem("circle", scope, circle, $"The wires between {circle} in {Say(scope)} make a circle");

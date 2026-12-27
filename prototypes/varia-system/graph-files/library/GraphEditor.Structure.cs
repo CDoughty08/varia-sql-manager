@@ -79,7 +79,8 @@ public sealed partial class GraphEditor
 
     /// <summary>
     /// Removes a step with its note and its wires. If one order wire came in and one went out, they become one, and so do two row
-    /// wires. The two kinds are counted apart. Values that named the step stay, and are in the result, also those in C#.
+    /// wires, also if the rows come from an input of the blueprint. The two kinds are counted apart. Values that named the step stay,
+    /// and are in the result, also those in C#.
     /// </summary>
     public GraphEditResult Delete(string id) => Edit($"Delete {graph.Item(id).Label}", () =>
     {
@@ -102,7 +103,7 @@ public sealed partial class GraphEditor
             var into = graph.Uses.Where(use => kind(use) && use.Owner == item).ToList();
             var from = gone.Where(kind).ToList();
             var cuts = from.Select(use => use.Statement).Distinct().Select(RemoveWire).ToList();
-            if (into.Count == 1 && from.Count == 1 && from[0].Owner.Parent == item.Parent && into[0].Target is { Item: { } first } && first.Parent == item.Parent)
+            if (into.Count == 1 && from.Count == 1 && from[0].Owner.Parent == item.Parent && into[0].Target is { } first && (first.Item?.Parent == item.Parent || into[0].IsRowWire && first.Node.Name == "input"))
             {
                 // The name of an input that takes the rows stays the one of the receiver.
                 var (old, next) = (into[0], from[0]);
@@ -138,6 +139,7 @@ public sealed partial class GraphEditor
         if (graph.Uses.Any(use => use.IsOrderWire && use.Owner == target && use.Target?.Item == source)) throw new GraphEditException($"{target.Label} already comes after {source.Label}");
         if (source.Parent != target.Parent) throw new GraphEditException($"{source.Label} and {target.Label} are not neighbours. A wire ends at the edge of a container");
         if (source == target || source.Name == null) throw new GraphEditException($"Nothing can come after {source.Label} here, because {(source == target ? "it is the same step" : "it has no name")}");
+        led.Add((target, source));
         AddStatement(to, true, (indentation, lineEnd) => $"{indentation}after {Word(source.Name)} on={Word(condition)}{lineEnd}");
         return null;
     });
@@ -199,6 +201,7 @@ public sealed partial class GraphEditor
             if (from == null || to == null) { splices.Add(RemoveWire(use.Statement)); continue; }
             if (from.IsLane || to.IsLane) throw new GraphEditException($"The wire from {before.Name} to {use.Owner.Label} would lead into or out of a lane. Disconnect them first");
             if (from.Name == null) throw new GraphEditException($"{use.Owner.Label} comes after {before.Name}, but a container \"{from.Word}\" has no name to wait for. Disconnect them first");
+            led.Add((to, from));
             if (!wires.Add((to, Written(use, from.Name)))) splices.Add(RemoveWire(use.Statement));
             else if (to == use.Owner) splices.Add(ReplacePart(use.Entry, 0, use.Entry.Value.Text.Length, from.Name));
             else
@@ -319,8 +322,11 @@ public sealed partial class GraphEditor
             if (kids.Count == 0)
             {
                 var gone = RemoveWire(use.Statement);
+                led.AddRange(graph.Uses.Where(wire => into.Contains(wire.Statement) && wire.Target?.Item != null).Select(wire => (use.Owner, wire.Target!.Item!)));
                 var past = into.Where(wire => there.Add((use.Owner, WireKey(wire)))).ToList();
                 if (past.Count == 0) { splices.Add(gone); continue; }
+                // The line stays, and only names something else.
+                cut.Remove(use.Statement);
                 splices.Add(Insert(gone.Start, Shifted(NoteOnce(past[0]), lines.Indentation(past[0]), lines.Indentation(use.Statement))));
                 // With the comment behind it. What stands behind the old wire stays there too.
                 splices.Add(Replace(use.Statement.Start, use.Statement.End, text[past[0].Start..lines.Of(past[0]).End].TrimEnd()));
@@ -329,6 +335,7 @@ public sealed partial class GraphEditor
             }
             var named = last.Where(kid => kid.Name != null).ToList();
             if (last.Any(kid => kid.Name == null)) throw new GraphEditException($"{use.Owner.Label} comes after {box.Label}, but a container without a name ends it. Disconnect them first");
+            led.AddRange(named.Select(kid => (use.Owner, kid)));
             if (named.Count == 0) splices.Add(RemoveWire(use.Statement));
             else splices.Add(ReplacePart(use.Entry, 0, use.Entry.Value.Text.Length, named[0].Name!));
             foreach (var kid in named.Skip(1))
@@ -409,6 +416,8 @@ public sealed partial class GraphEditor
         var meanings = copy.graph.Readings().Zip(readings.Where(pair => !outside.Contains(pair.Reading.Statement)), (now, was) => (now.Slot, was.Meaning)).ToList();
 
         var ids = new HashSet<string>();
+        // What a value says that named something outside. In the small graph a copied step can have that name too.
+        var said = copy.graph.Readings().Zip(meanings, (now, pair) => pair.Meaning != null && copied.Contains(pair.Meaning.Id) ? null : now.Entry.Value.Text).ToList();
         copy.Apply(copy.graph.Items.Skip(1).Select(item => item.Node.Property("id")!).Select(id => copy.Replace(id.ValueStart, id.End, FreshId(ids))));
         var fresh = copied.Zip(copy.graph.Items.Skip(1)).ToDictionary(pair => pair.First, pair => pair.Second.Id!);
         pasted = meanings.ToDictionary(pair => pair.Slot with { Id = fresh[pair.Slot.Id] }, pair => pair.Meaning is { } meant ? meant with { Id = fresh.GetValueOrDefault(meant.Id, meant.Id) } : null);
@@ -427,6 +436,7 @@ public sealed partial class GraphEditor
                 break;
             }
         }
+        copy.Apply(copy.graph.Readings().Zip(said).Where(pair => pair.First.Use != null && pair.Second != null && pair.Second != pair.First.Entry.Value.Text).Select(pair => copy.ReplacePart(pair.First.Entry, 0, pair.First.Entry.Value.Text.Length, pair.Second!)));
         var body = copy.graph.Root.Node.Body!;
         var ready = copy.text[copy.lines.BodyStart(body)..copy.lines.CloseStart(body)];
         Apply([Insert(at, Shifted(ready, clip.Indentation, indentation).ReplaceLineEndings(lineEnd))]);

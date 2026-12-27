@@ -43,6 +43,8 @@ public sealed partial class GraphEditor
     GraphAsked? asked;
     // The wires that the edit took away. The others of that step keep their numbers without them.
     readonly HashSet<KdlNode> cut = [];
+    // Who must wait for whom by an order wire after the edit, whether it writes the wire or finds it there. A new container has no id yet.
+    readonly List<(GraphItem To, GraphItem From)> led = [];
     // What the names in pasted steps meant where they were copied, with the new ids.
     Dictionary<GraphSlot, GraphMeaning?> pasted = [];
 
@@ -83,6 +85,7 @@ public sealed partial class GraphEditor
         var (oldText, oldGraph, oldLines) = (text, graph, lines);
         (groups, before, asked, pasted) = ([], graph, null, []);
         cut.Clear();
+        led.Clear();
         try
         {
             CheckIds();
@@ -90,7 +93,7 @@ public sealed partial class GraphEditor
             // In a paste, what the names in the copy meant at their old place counts too.
             var readings = before.Readings(asked, cut).ToList();
             var was = readings.Select(reading => KeyValuePair.Create(reading.Slot, reading.Meaning)).Concat(pasted).ToDictionary();
-            var now = KeepMeanings(was);
+            var now = KeepMeanings(was, id);
             if (graph.Problems.ExceptBy(oldGraph.Problems.Select(old => old.Key), problem => problem.Key).FirstOrDefault() is { } problem) throw new GraphEditException(problem.Text);
             var result = Compare(id, readings, was, now);
             if (text != oldText) { done.Push(new Change(what, groups)); undone.Clear(); }
@@ -429,7 +432,14 @@ public sealed partial class GraphEditor
     {
         if (node.Body == null) return null;
         var end = lines.Of(node).End;
-        if (CommentBehind(graph.Document, node) is not { } piece || piece.Start >= end) return Insert(node.End, $" // {now}");
+        if (CommentBehind(graph.Document, node) is not { } piece || piece.Start >= end)
+        {
+            // Behind everything else on the line. In front of it, the rest of the line would become part of the comment.
+            var last = node.End;
+            for (var i = graph.Document.PieceAt(node.Body.Close) + 1; i < graph.Document.Pieces.Count && graph.Document.Pieces[i] is { Kind: KdlPieceKind.Space or KdlPieceKind.BlockComment or KdlPieceKind.Semicolon } other; i++)
+                if (other.Kind != KdlPieceKind.Space) last = other.End;
+            return Insert(last, $" // {now}");
+        }
         var comment = text[(piece.Start + 2)..piece.End];
         var at = piece.Start + 2 + comment.IndexOf(was, StringComparison.Ordinal);
         return comment.Trim() == was ? Replace(at, at + was.Length, now) : null;

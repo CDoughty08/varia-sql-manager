@@ -423,6 +423,7 @@ static class EditTests
         Lanes(cases, G);
         Leftovers(cases, G, Odd);
         Meanings(cases, G, Odd);
+        Twins(cases, G, Odd);
         cases.Run("a value that lost its step inside a container is in the result", () =>
         {
             var editor = new GraphEditor(KdlText.Encode(G + "  sequence a id=q1 {\n    step b id=s1\n  } // a\n  step c id=s2 {\n    bind x from=a.b.Rows\n  }\n}\n"));
@@ -682,6 +683,14 @@ static class EditTests
             Check.That(found.SequenceEqual([broken, code, wires, gone]), string.Join(" | ", found));
         });
 
+        foreach (var (what, behind) in new[] { ("a block comment", " /* keep me */"), ("a block comment over two lines", " /* keep\n  me */"), ("a semicolon", ";"), ("a semicolon and a block comment", " ; /* keep me */") })
+        {
+            string Box(string name, string end) => start + $"  sequence {name} id=q1 {{\n    step a id=s1\n  }}{behind}{end}\n}}\n";
+            odd($"a closing line with only {what} gets the name behind it, and keeps it up to date", Box("q", ""), e => { foreach (var name in new[] { "r", "t" }) Check.That(e.Rename("q1", name) is { Gone.Count: 0 }, "Something is gone"); }, Box("t", " // t"));
+        }
+        foreach (var last in new[] { "// loose", "/* loose */" })
+            odd($"{last} at the end of an unwrapped container is not the note of the next step", start + $"  sequence q id=q1 {{\n    step a id=s1\n    {last}\n  }} // q\n  step b id=s2\n}}\n", e => e.Unwrap("q1"), start + $"  step a id=s1\n  {last}\n\n  step b id=s2\n}}\n");
+
         const string load = "  sequence load id=l1 {\n    step count id=c1\n    step write id=w1 {\n      bind rows from=load.count.Rows\n    }\n    dataflow f id=f1 {\n      stage keep id=k1\n    } // f\n    dataflow f2 id=f2 {\n      step read id=r1 {\n        in rows from=load.f.keep\n      }\n    } // f2\n  } // load\n";
         const string other = "  step other id=o1\n", more = "  step more id=m1\n", box = "  sequence box id=b1 {\n  } // box\n";
         odd("a longer path elsewhere stays as it is in a move into a container", start + load + other + more + box + "}\n", e => e.Move("o1", new GraphSpot("b1")), start + load + more + "  sequence box id=b1 {\n    step other id=o1\n  } // box\n}\n");
@@ -774,6 +783,9 @@ static class EditTests
         odd("the rows of a blueprint's input are connected", blueprint, e => Check.That(e.ConnectRows("b1", "rows", "a1", "more").NewWires is [{ Line: 5, Text: "in more from=rows" }], "The result says something else"), blueprint.Replace("from=rows\n", "from=rows\n    in more from=rows\n"));
         odd("the rows of a blueprint's input are disconnected, and it can go", blueprint, e => { Check.That(e.Disconnect("b1", "a1").Gone is [{ Line: 4 }], "The result says something else"); e.SetSetting(A("b1", "input", "rows"), null); }, blueprint.Replace("    in rows from=rows\n", "").Replace("  input rows type=rows\n", ""));
         odd("a new name of a blueprint's input is not another wire", blueprint, e => Check.That(e.RenameDeclaration(A("b1", "input", "rows"), "lines") is { Broken.Count: 0, NewWires.Count: 0, Gone.Count: 0 }, "Something is in the result"), blueprint.Replace("input rows", "input lines").Replace("from=rows", "from=lines"));
+        const string clean = "blueprint clean id=b1 {\n  input rows type=rows\n", first = "  step b id=s1 {\n    in rows from=rows\n  }\n", second = "  step c id=s2 {\n    in more from=b.rows\n  }\n}\n";
+        odd("a deleted step gives on the rows of a blueprint's input", clean + first + second, e => Check.That(e.Delete("s1") is { NewWires: [{ Line: 4, Text: "in more from=rows" }], Gone: [{ Line: 7 }], Broken.Count: 0 }, "The result says something else"), clean + second.Replace("b.rows", "rows"));
+        odd("a deleted step does not give on a variable as rows", clean.Replace("input rows type=rows", "var rows value=1") + first + second, e => e.Delete("s1"), clean.Replace("input rows type=rows", "var rows value=1") + second.Replace("    in more from=b.rows\n", ""));
         cases.Run("only an input of the blueprint gives rows from outside", () =>
         {
             var editor = new GraphEditor(KdlText.Encode(blueprint.Replace("  step a", "  parameter size type=int\n  step a")), Ids());
@@ -789,6 +801,54 @@ static class EditTests
         });
         Lists("which variable a value lost", start + "  var low value=1\n  step a id=s1 {\n    bind x from=low\n    bind y from=other\n  }\n}\n", e => e.SetSetting(A("g1", "var", "low"), null), broken: "3 bind of a: low");
         Lists("nothing about the value that was changed", start + "  step a id=s1\n  step b id=s2 {\n    bind x from=a.Rows\n    bind y from=a.Rows\n  }\n}\n", e => e.SetSetting(A("s2", "bind", "x"), NewValue.From("low")));
+    }
+
+    /// <summary>
+    /// Two neighbours with one name are a problem of the file, and a wire can only lead to the first. An edit that needs a wire to the
+    /// second is refused, because the wire would come from the wrong step.
+    /// </summary>
+    static void Twins(Cases cases, string start, Action<string, string, Action<GraphEditor>, string> odd)
+    {
+        void Refused(string what, string text, Action<GraphEditor> edit, string says = "means another one there") => cases.Run("two neighbours with one name: " + what + " is refused", () =>
+        {
+            var editor = new GraphEditor(KdlText.Encode(text), Ids());
+            Check.That(Check.Throws<GraphEditException>(() => edit(editor), "The edit").Message.Contains(says), "It says something else");
+            Check.That(editor.Text == text, "A refused edit changed the text");
+        });
+        const string checks = "  step check id=s1\n  step check id=s2\n", load = "  step load id=s3\n", waits = "  step load id=s3 {\n    after check on=success\n  }\n";
+        Refused("a wire from the second", start + checks + load + "}\n", e => e.Connect("s2", "s3"));
+        Refused("a wire from a step with the name of a variable", start + "  var check value=1\n  step check id=s2\n" + load + "}\n", e => e.Connect("s2", "s3"));
+        odd("two neighbours with one name: a wire from the first is written", start + checks + load + "}\n", e => e.Connect("s1", "s3"), start + checks + waits + "}\n");
+        odd("two neighbours with one name: a new name for the second leaves the wire of the first", start + checks + waits + "}\n", e => e.Rename("s2", "check-stock"), start + checks.Replace("check id=s2", "check-stock id=s2") + waits + "}\n");
+        Refused("a move that puts the second first", start + checks + waits + "}\n", e => e.Move("s2", new GraphSpot("g1", First: true)));
+        Refused("a third one", start + checks + "}\n", e => e.Add(new GraphSpot("g1"), new NewItem("step", "check", [], [])), "is there 3 times");
+
+        const string boxes = "  sequence q id=q1 {\n  } // q\n  sequence q id=q2 {\n  } // q\n", c = "  step c id=s3\n";
+        Refused("a move into the second", start + boxes + c + "  step d id=s4 {\n    after c on=success\n  }\n}\n", e => e.Move("s3", new GraphSpot("q2")));
+        // The line that the move would write is there already, but it means the first.
+        Refused("a move into the second, beside a wire from the first", start + boxes + c + "  step d id=s4 {\n    after c on=success\n    after q on=success\n  }\n}\n", e => e.Move("s3", new GraphSpot("q2")));
+        Refused("a wrap with the name of a step that others wait for", start + "  step check id=s1\n  step a id=s2\n  step check id=s5\n  step b id=s3 {\n    after a on=success\n  }\n}\n", e => e.Wrap(["s2"], Sequence("check")));
+        odd("a wire past an empty container keeps its place between the others", start + "  step a id=s1\n  step d id=s4\n  step f id=s5\n  sequence b id=q1 {\n    after a on=success\n  } // b\n  step c id=s2 {\n    after b on=success\n    after d on=success\n    after f on=success\n  }\n}\n", e => e.Unwrap("q1"),
+            start + "  step a id=s1\n  step d id=s4\n  step f id=s5\n  step c id=s2 {\n    after a on=success\n    after d on=success\n    after f on=success\n  }\n}\n");
+
+        // A wire into a lane is a fault of the file too. In the lane, the name of the step that the wire should go to means another one.
+        const string lane = "    catch {\n      step d id=s8\n      step b id=s9 {\n        after a on=success\n      }\n    }\n";
+        Refused("an unwrap that sends a wire from a lane to the last step", start + "  sequence a id=q1 {\n    sequence c id=q2 {\n" + lane.Replace("\n", "\n  ")[..^2].Insert(0, "  ") + "    } // c\n    step d id=s1\n  } // a\n}\n", e => e.Unwrap("q1"));
+        Refused("an unwrap of an empty container that sends a wire from a lane past it", start + "  sequence c id=q2 {\n    step d id=s1\n    sequence a id=q1 {\n      after d on=success\n    } // a\n" + lane + "  } // c\n}\n", e => e.Unwrap("q1"));
+        odd("a step in a lane that waits for its own container goes with the lane in an unwrap", start + "  sequence q id=q1 {\n    step a id=s1\n    catch {\n      step c id=s2 {\n        after q on=success\n      }\n    }\n  } // q\n}\n", e => e.Unwrap("q1"), start + "  step a id=s1\n}\n");
+
+        const string twins = "  sequence a id=q1 {\n    step x id=s1\n    step e id=s2\n  } // a\n  sequence a id=q2 {\n    step e id=s3\n    step f id=s4 {\n      bind v from=a.e\n    }\n  } // a\n";
+        odd("two neighbours with one name: a value in a copy still names a step in the first", start + twins + "}\n", e => Check.That(e.Paste(new GraphSpot("g1"), e.Copy(["q2"])).Broken.Count == 0, "Something is broken"),
+            start + twins + "  sequence a2 id=new1 {\n    step e2 id=new2\n    step f2 id=new3 {\n      bind v from=a.e\n    }\n  } // a2\n}\n");
+        var field = twins.Replace("    step e id=s2\n", "");
+        odd("two neighbours with one name: a field in a copy is still one of the first", start + field + "}\n", e => Check.That(e.Paste(new GraphSpot("g1"), e.Copy(["q2"])).Broken.Count == 0, "Something is broken"),
+            start + field + "  sequence a2 id=new1 {\n    step e2 id=new2\n    step f2 id=new3 {\n      bind v from=a.e\n    }\n  } // a2\n}\n");
+        cases.Run("two neighbours with one name: a value in a copy without a path stays as it is and is in the result", () =>
+        {
+            var other = new GraphEditor(KdlText.Encode("graph other id=g2 {\n  sequence a id=z1 {\n    step e id=z2\n  } // a\n}\n"), Ids());
+            var result = other.Paste(new GraphSpot("g2"), new GraphEditor(KdlText.Encode(start + field + "}\n")).Copy(["q2"]));
+            Check.That(other.Text.Contains("      bind v from=a.e\n") && result.Broken is [{ Text: "a.e" }], other.Text);
+        });
     }
 
     /// <summary>A person forgot the id in the text view. No edit may lose such a step, or a wire of it, without a word.</summary>

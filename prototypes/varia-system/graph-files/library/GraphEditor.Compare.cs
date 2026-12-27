@@ -9,9 +9,9 @@ public sealed partial class GraphEditor
     /// <summary>
     /// Gives a value or row wire that means something else now a path to what it meant. One that still means the same is not touched,
     /// even if there is a shorter path. The name in a map may be a column, so it stays and is only listed. Order wires are not values:
-    /// each kind of edit says where they end. Returns every name as it is afterwards.
+    /// each kind of edit says where they end, and here they must lead there. Returns every name as it is afterwards.
     /// </summary>
-    List<GraphReading> KeepMeanings(Dictionary<GraphSlot, GraphMeaning?> was)
+    List<GraphReading> KeepMeanings(Dictionary<GraphSlot, GraphMeaning?> was, string? newId)
     {
         var splices = new List<Splice>();
         var readings = graph.Readings().ToList();
@@ -23,7 +23,23 @@ public sealed partial class GraphEditor
             else if (use.IsRowWire && !pasted.ContainsKey(now.Slot) && graph.Items.FirstOrDefault(item => item.Id == meant.Id) is { } source) throw new GraphEditException($"{use.Owner.Label} takes rows from {source.Label}, which has no name from there. Disconnect them first");
         }
         Apply(splices);
-        return splices.Count == 0 ? readings : graph.Readings().ToList();
+        if (splices.Count > 0) readings = graph.Readings().ToList();
+        CheckOrder(readings, was, newId);
+        return readings;
+    }
+
+    /// <summary>
+    /// An order wire has only the name of a neighbour, and a person may have given two of them the same one. So this looks where each
+    /// wire leads now: to the step that the edit meant, or else to the same one as before. If not, the edit is refused.
+    /// </summary>
+    void CheckOrder(List<GraphReading> now, Dictionary<GraphSlot, GraphMeaning?> was, string? newId)
+    {
+        var meant = led.Select(wire => (To: wire.To.Id ?? newId, From: wire.From.Id ?? newId)).ToHashSet();
+        var wires = now.Where(reading => reading.Use?.IsOrderWire == true).ToList();
+        var there = wires.Select(wire => (To: wire.Owner.Id, From: wire.Use!.Target?.Item?.Id)).ToHashSet();
+        var kept = wires.Where(wire => wire.Meaning != null && !pasted.ContainsKey(wire.Slot) && !meant.Contains((wire.Owner.Id, wire.Use!.Target?.Item?.Id)) && was.GetValueOrDefault(wire.Slot) is { Place: "" } old && old != wire.Meaning).Select(wire => (To: wire.Owner.Id, From: (string?)was[wire.Slot]!.Id));
+        foreach (var (to, from) in meant.Except(there).Concat(kept))
+            if (graph.Items.FirstOrDefault(item => item.Id == from) is { } source && graph.Items.FirstOrDefault(item => item.Id == to) is { } waits) throw new GraphEditException($"{waits.Label} cannot wait for {source.Label}, because that name means another one there. Give one of them a new name first");
     }
 
     /// <summary>

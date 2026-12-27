@@ -3,14 +3,14 @@ namespace Varia.Proofs.GraphFiles.Tests;
 /// <summary>
 /// Small random graphs with everything that the sample has little of: variables in containers, fields of a loop's item that are also
 /// the name of a step, long paths, several names on one line, two wires into one input, rows that only their own statement knows,
-/// names in a map that may be columns, C#, lanes, Data Flows, wires that name nothing, and files where one name hides another. After each edit, every name, wire and comment must be the same as
-/// before or stand in the result, and nothing else may stand there. What a line means is worked out here from the text alone, so a
+/// names in a map that may be columns, C#, lanes, Data Flows, wires that name nothing, and files where one name hides another or where
+/// two neighbours have the same name. After each edit, every name, wire and comment must be the same as before or stand in the result, and nothing else may stand there. What a line means is worked out here from the text alone, so a
 /// fault in the reader of the graph is noticed too.
 /// </summary>
 static class SmallGraphs
 {
     static readonly string[] Names = ["a", "b", "c", "d", "e", "f"], Variables = ["low", "high"];
-    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "remove variable", "add", "paste", "disconnect"];
+    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "remove variable", "add", "paste", "connect", "disconnect"];
 
     public static void Run(int count)
     {
@@ -19,7 +19,7 @@ static class SmallGraphs
         for (var seed = 0; seed < count; seed++)
         {
             var random = new Random(seed);
-            var text = new Maker(random, hides: seed % 4 == 0).Graph();
+            var text = new Maker(random, hides: seed % 4 == 0, twins: seed % 5 == 0).Graph();
             var n = 0;
             var editor = new GraphEditor(KdlText.Encode(text), () => $"new{++n}");
             // The second edit begins with what the first one left behind.
@@ -106,7 +106,7 @@ static class SmallGraphs
             if (kind == "disconnect") Check.That(came.Count == 0 && gone.Count == Between(before) && Between(after) == 0, "The two steps are not disconnected, or others are");
             // Rows never come from another step after a move. Only a wire that named nothing may find one, and is then in the result.
             if (kind is "move" or "wrap") Check.That(gone.All(wire => !wire.Value.IsRows || wire.Target == ""), "A row wire changed");
-            if (kind is "move" or "wrap") Projected(before, after);
+            OrderWires(before, after, kind, asked, came.Select(wire => wire.Value).Where(wire => !wire.IsRows).ToList());
 
             // Comments have a number each, but a copy has the same ones again.
             var left = after.Comments.Select(comment => comment.Text).ToList();
@@ -120,8 +120,27 @@ static class SmallGraphs
         }
     }
 
-    /// <summary>An order wire ends at the edge of the containers that now hold its ends.</summary>
-    static void Projected(Page before, Page after)
+    /// <summary>
+    /// Between two neighbours that both stay, an order wire stays, and a new one is only where the edit had to put it. After a move, an
+    /// order wire ends at the edge of the containers that now hold its ends. All of this goes by ids, so a wire that says the right
+    /// name and leads to another step with that name is noticed.
+    /// </summary>
+    static void OrderWires(Page before, Page after, string kind, Asked asked, List<Value> came)
+    {
+        var old = before.Wires.Where(wire => !wire.IsRows).Select(wire => (From: before.Meaning(wire).Split('|')[0], To: wire.Key.Id, Text: before.Wire(wire), wire.Path)).ToList();
+        var now = after.Wires.Select(after.Wire).ToHashSet();
+        var stay = old.Where(wire => before.AreNeighbours(wire.From, wire.To) && after.Ids.Contains(wire.From) && after.Ids.Contains(wire.To) && after.AreNeighbours(wire.From, wire.To));
+        Check.That(stay.All(wire => now.Contains(wire.Text) || kind == "disconnect" && (wire.From, wire.To) == (asked.Id, asked.To)), "An order wire between two steps that stay is gone");
+        // One that named nothing may find a step, and one that was no wire between neighbours may lose its step. The result says so.
+        came = came.Where(wire => after.Meaning(wire) != "" && !old.Exists(other => other.From == "" && other.Path == wire.Path)).ToList();
+        if (kind is "move" or "wrap") { Projected(before, after, came); return; }
+        var from = kind == "connect" ? [asked.Id!] : kind is "delete" or "unwrap" ? old.Where(wire => wire.To == asked.Id).Select(wire => wire.From).Concat(before.InsideOf(asked.Id!)).ToHashSet() : new HashSet<string>();
+        var to = kind == "connect" ? [asked.To!] : kind is "delete" or "unwrap" ? old.Where(wire => wire.From == asked.Id).Select(wire => wire.To).Concat(before.InsideOf(asked.Id!)).ToHashSet() : new HashSet<string>();
+        foreach (var wire in came) Check.That(from.Contains(after.Meaning(wire).Split('|')[0]) && to.Contains(wire.Key.Id), $"The new wire {after.Wire(wire)} was not asked for");
+        if (kind == "connect") Check.That(now.Contains($"{asked.To} on=success {asked.Id}||"), "The two steps are not connected");
+    }
+
+    static void Projected(Page before, Page after, List<Value> came)
     {
         var expected = new HashSet<string>();
         foreach (var wire in before.Wires.Where(wire => !wire.IsRows))
@@ -133,6 +152,7 @@ static class SmallGraphs
         }
         var found = after.Wires.Select(after.Wire).ToHashSet();
         Check.That(expected.All(found.Contains), "Wires are missing: " + string.Join(", ", expected.Except(found)));
+        Check.That(came.All(wire => expected.Contains(after.Wire(wire))), "Wires are new: " + string.Join(", ", came.Select(after.Wire).Except(expected)));
     }
 
     static void Same(string what, IEnumerable<int> expected, IEnumerable<GraphPlace> listed)
@@ -178,6 +198,12 @@ static class SmallGraphs
             case "remove variable": return variable.Id == null ? null : editor.SetSetting(new GraphAddress(variable.Id, "var", variable.Name), null);
             case "add": return editor.Add(spot, new NewItem("step", random.Next(3) == 0 ? "y" : Names[random.Next(Names.Length)], [], []));
             case "paste": asked.Copied = page.Ids.Where(inner => beside.Any(outer => page.Inside(inner, outer))).ToList(); return editor.Paste(spot, editor.Copy(beside));
+            case "connect":
+            {
+                if (one.Parent!.Items.Where(item => !item.IsLane && item != one).OrderBy(_ => random.Next()).FirstOrDefault() is not { } other) return null;
+                (asked.Id, asked.To) = (id, other.Id);
+                return editor.Connect(id, other.Id!);
+            }
             default:
             {
                 var wire = editor.Graph.Uses.Where(use => use.IsWire && use.Target is { } from && (from.Item != null || from.Scope.IsRoot)).OrderBy(_ => random.Next()).FirstOrDefault();
@@ -189,7 +215,7 @@ static class SmallGraphs
     }
 
     /// <summary>Writes a graph with one statement on each line, which the page below can read without a reader for KDL.</summary>
-    sealed class Maker(Random random, bool hides)
+    sealed class Maker(Random random, bool hides, bool twins)
     {
         int ids, values, notes;
 
@@ -204,6 +230,8 @@ static class SmallGraphs
             var here = new List<string>();
             foreach (var name in free.Intersect(Variables).Where(_ => random.Next(3) == 0)) { here.Add(name); text += $"{space}var {name} value=1\n"; }
             var steps = free.Intersect(Names).OrderBy(_ => random.Next()).Take(random.Next(1, 4)).ToList();
+            // The second one of a name. A wire cannot lead to it.
+            if (twins && steps.Count > 1 && random.Next(2) == 0) steps[random.Next(1, steps.Count)] = steps[0];
             here.AddRange(steps);
             List<string> known = [.. around, .. here], before = [];
             foreach (var name in steps)
@@ -212,7 +240,7 @@ static class SmallGraphs
                 text += $"{Note(space)}{space}{word}{word switch { "if" => $" \"{Code(known)}\"", "for-each" => $" {name} in=\"{Code(known)}\"", _ => " " + name }} id=i{++ids} {{\n";
                 var inner = space + "  ";
                 if (only != "flow")
-                    foreach (var from in before.Where(_ => random.Next(2) == 0)) text += $"{Note(inner)}{inner}after {from} on={(random.Next(4) switch { 0 => "failure", 1 => "any", _ => "success" })}\n";
+                    foreach (var from in before.Distinct().Where(_ => random.Next(2) == 0)) text += $"{Note(inner)}{inner}after {from} on={(random.Next(4) switch { 0 => "failure", 1 => "any", _ => "success" })}\n";
                 if (only != "flow" && random.Next(12) == 0) text += $"{Note(inner)}{inner}after {Names.Except(here).FirstOrDefault() ?? "nobody"} on=success\n";
                 if (only == "flow") for (var i = random.Next(0, 4); i > 0; i--) text += $"{Note(inner)}{inner}in rows from={Path(known)}\n";
                 if (word is "step" or "stage") for (var i = random.Next(0, 4); i > 0; i--) text += Setting(inner, known);
@@ -375,6 +403,8 @@ static class SmallGraphs
             while (Comments.Exists(comment => comment.Line == first - 1)) first--;
             return comment >= first && comment <= items[id].Last;
         }
+        /// <summary>The steps that stand directly in a container.</summary>
+        public IEnumerable<string> InsideOf(string id) => items[id].Inside.Where(block => block.IsItem).Select(block => block.Id!);
         public bool IsDirectlyInLane(string id) => items[id].Parent!.IsLane;
         public bool IsInLane(string id) { for (var at = items[id]; at != null; at = at.Parent) if (at.IsLane) return true; return false; }
         public int LineOf(string id) => items[id].Line;
