@@ -86,9 +86,11 @@ public sealed class Session : IAsyncDisposable
         Send(new() { Do = how, Flow = flow });
     }
 
-    public void Send(ToRun message)
+    public void Send(ToRun message) => SendLine(Lines.Write(message));
+
+    public void SendLine(string line)
     {
-        try { lock (process) { process.StandardInput.Write(Lines.Write(message) + "\n"); process.StandardInput.Flush(); } }
+        try { lock (process) { process.StandardInput.Write(line + "\n"); process.StandardInput.Flush(); } }
         // The Function ended meanwhile.
         catch (IOException) { }
     }

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Varia.Proof.Extensions;
 
 namespace Varia.Proof.DebugNodes;
@@ -41,7 +42,9 @@ public sealed class ClientLines
 
     public void Send(FromRun message)
     {
-        if (Volatile.Read(ref lost) != 0 || outgoing.TryAdd(Lines.Write(message))) return;
+        try { if (Volatile.Read(ref lost) != 0 || outgoing.TryAdd(Lines.Write(message))) return; }
+        // The Function has just ended, and with it the last line. An answer to the client is too late.
+        catch (InvalidOperationException) { return; }
         // The client does not read. It can do without a line of the log, but would never learn of a pause.
         if (message.Kind != "log") Task.Run(() => End("the client does not read", goOnWithout));
     }
@@ -71,7 +74,8 @@ public sealed class ClientLines
             using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
             while (input.ReadLine() is { } line) { Volatile.Write(ref heard, Stopwatch.GetTimestamp()); Do(Lines.Read<ToRun>(line)); }
         }
-        catch (IOException) { }
+        // A line that is not a message ends the talk too, as nobody knows what the client wanted.
+        catch (Exception error) when (error is IOException or JsonException) { }
         End("the client is gone", goOnWithout);
     }
 

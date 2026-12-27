@@ -46,6 +46,7 @@ public static class Cases
             ("the client is killed during a pause, set to go on: the Function ends with its result", () => KillAsync(goOn: true)),
             ("the client is killed before the start: nothing runs", KillBeforeStartAsync),
             ("the client hangs during a pause: the Function stops and cleans up", SilentAsync),
+            ("a line that is no message ends the talk: the Function stops and cleans up", NonsenseAsync),
             ("a client that never reads does not hold the Function up", DeafAsync),
             ("a pause has a longest time, then the Function stops and cleans up", LongestPauseAsync),
             ("the client leaves during a pause: the Function ends with its result", LeaveAsync)
@@ -392,6 +393,16 @@ public static class Cases
         await session.UntilAsync(one => one.Paused.Length == 5, "five paused");
         string[] done = session.Log;
         return CleanedUp(await OutcomeAsync(file, 20), "stopped", "the client is silent", done);
+    }
+
+    private static async Task<string?> NonsenseAsync()
+    {
+        string file = NewFile();
+        await using Session session = await StartAsync(file, "install-package", "install", null);
+        await session.UntilAsync(one => one.Paused.Length == 5, "five paused");
+        string[] done = session.Log;
+        session.SendLine("{ go");
+        return CleanedUp(await OutcomeAsync(file, 20), "stopped", "the client is gone", done);
     }
 
     private static async Task<string?> DeafAsync()
