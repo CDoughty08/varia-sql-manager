@@ -17,6 +17,7 @@ public static class Acts
 {
     private static readonly Lock key = new();
     private static readonly ConcurrentDictionary<string, CountdownEvent> meetings = [];
+    private static readonly ConcurrentDictionary<string, int> lostOnce = [];
     private static int piecesBegan, piecesPutBack;
 
     /// <summary>The Functions of the test, by their names.</summary>
@@ -43,6 +44,9 @@ public static class Acts
                 break;
             case "loops": for (long turn = 0; ; turn++) { }
             case "fails": throw new InvalidOperationException($"{name} failed.");
+            case "loses the reply": throw new UnknownResultException("The reply was lost.");
+            // Each of these is in one Function only, and that one runs once in a process.
+            case "loses the first reply": if (lostOnce.TryAdd(name, 0)) throw new UnknownResultException("The reply was lost."); break;
             case "library spins": Library.Spin(); break;
             case "library sleeps": Library.Sleep(); break;
             case "library calls back": Library.CallForEver(() => LoopAndCleanUp(50), 50); break;
@@ -179,10 +183,15 @@ public static class Acts
         string log = context.Setting<string>("log");
         return text =>
         {
-            lock (key) File.AppendAllText(log, $"{text}\n");
+            Note(log, text);
             context.Point(text);
         };
     }
+
+    /// <summary>Also for a container, which has no points.</summary>
+    public static void Note(string log, string text) { lock (key) File.AppendAllText(log, $"{text}\n"); }
+
+    public static bool Has(string log, string text) { lock (key) return File.Exists(log) && File.ReadAllLines(log).Contains(text); }
 }
 
 [Tool("Work")]
@@ -270,6 +279,104 @@ public sealed class LostReply : IGraphStep
     }
 }
 
+/// <summary>Loses a reply where its exception cannot arrive, or not as what it is. Setting: where.</summary>
+[Tool("Lost below")]
+public sealed class LostBelow : IGraphStep
+{
+    public static readonly string[] Places = ["and its finally block fails", "and a Dispose fails", "and a Dispose runs out of time after a Stop", "in a Parallel.For", "in a catch that swallows it", "in code without the context of its step", "and its result cannot be saved"];
+
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        Action<string> note = Acts.NoteFor(context);
+        note("work began");
+        switch (context.Setting<string>("where"))
+        {
+            case "and its finally block fails":
+                try { Lose(); }
+                finally { Fail(); }
+                break;
+            case "and a Dispose fails":
+                using (new Fails()) Lose();
+                break;
+            case "and a Dispose runs out of time after a Stop":
+                using (new NeverDone(note)) Lose();
+                break;
+            case "in a Parallel.For": Parallel.For(0, 2, _ => Lose()); break;
+            case "in a catch that swallows it":
+                try { Lose(); } catch (Exception) { }
+                break;
+            case "in code without the context of its step":
+                Task other;
+                using (ExecutionContext.SuppressFlow()) other = Task.Run(Lose);
+                try { await other; }
+                catch (Exception error) { throw new InvalidOperationException("It failed.", new AggregateException(error)); }
+                break;
+            case "and its result cannot be saved":
+                try { Lose(); } catch (Exception) { }
+                return typeof(int);
+            default: throw new ArgumentException("No such place.");
+        }
+        return null;
+    }
+
+    private static void Lose() => throw new UnknownResultException("The reply was lost.");
+    private static void Fail() => throw new InvalidOperationException("cleanup failed.");
+
+    private sealed class Fails : IDisposable
+    {
+        public void Dispose() => Fail();
+    }
+
+    private sealed class NeverDone(Action<string> note) : IDisposable
+    {
+        public void Dispose()
+        {
+            note("own cleanup began");
+            while (true) { }
+        }
+    }
+}
+
+/// <summary>Is over as soon as the log has a line, and at once after a Stop. Settings: name, line.</summary>
+[Tool("Wait for a line")]
+public sealed class WaitForLine : IGraphStep
+{
+    public async Task<object?> RunAsync(IStepContext context, CancellationToken stop)
+    {
+        Action<string> note = Acts.NoteFor(context);
+        string name = context.Setting<string>("name"), log = context.Setting<string>("log"), line = context.Setting<string>("line");
+        note($"{name} began");
+        while (!Acts.Has(log, line)) await Task.Delay(10, stop);
+        note($"{name} ended");
+        return null;
+    }
+}
+
+/// <summary>
+/// A container that never answers. Settings: log, when (at which event), how (a library that sleeps, a loop that Varia
+/// compiled, or asks without an end). It notes that it hangs. Lane: steps.
+/// </summary>
+[Tool("Never answers")]
+public sealed class NeverAnswers : IGraphContainer
+{
+    public Decision Decide(IMoment now)
+    {
+        if (now.Event is Started && now.Setting<string>("when") != "at its start") return new(null, new StartLane("steps", "", new Dictionary<string, object?>()));
+        Acts.Note(now.Setting<string>("log"), "it hangs");
+        if (now.Setting<string>("how") == "library") Library.Sleep();
+        if (now.Setting<string>("how") == "asks")
+        {
+            // It goes on until it is refused, also after the Stop.
+            SpinWait.SpinUntil(() =>
+            {
+                try { return now.SavedCount("none") < 0; } catch (StopException) { return true; }
+            });
+            Acts.Note(now.Setting<string>("log"), "it was refused");
+        }
+        while (true) { }
+    }
+}
+
 /// <summary>A container with a mistake: it fails when its lane has ended. Lane: steps.</summary>
 [Tool("Broken container")]
 public sealed class BrokenContainer : IGraphContainer
@@ -277,7 +384,7 @@ public sealed class BrokenContainer : IGraphContainer
     public Decision Decide(IMoment now) => now.Event is Started ? new(null, new StartLane("steps", "", new Dictionary<string, object?>())) : throw new InvalidOperationException("A mistake in the container.");
 }
 
-/// <summary>A container that also saves a list when it ends. Setting: gives (what is in its last answer). Lane: steps.</summary>
+/// <summary>A container whose last answer has something special. Setting: gives (what that is). Lane: steps.</summary>
 [Tool("Saves at its end")]
 public sealed class SavesAtItsEnd : IGraphContainer
 {
@@ -289,9 +396,21 @@ public sealed class SavesAtItsEnd : IGraphContainer
         return now.Setting<string>("gives") switch
         {
             "a list" => new(null, new SaveList("last", ["one", 2]), new Finish(Outcome.Succeeded, "result")),
+            "a result that is nested 64 deep" => new(null, new Finish(Outcome.Succeeded, Nested(64))),
+            "a state that is nested 64 deep" => new(Nested(64), new Finish(Outcome.Succeeded, "result")),
+            "a variable that is nested 64 deep" => new(null, new StartLane("steps", "again", new Dictionary<string, object?> { ["deep"] = Nested(64) })),
+            // The core refuses this.
+            "two ends" => new(null, new Finish(Outcome.Succeeded), new Finish(Outcome.Succeeded)),
             "a list that cannot be saved" => new(null, new SaveList("last", [wrong]), new Finish(Outcome.Succeeded)),
             _ => new(null, new Finish(Outcome.Succeeded, wrong))
         };
+    }
+
+    private static object Nested(int deep)
+    {
+        object value = Array.Empty<object>();
+        for (int level = 1; level < deep; level++) value = new[] { value };
+        return value;
     }
 }
 
@@ -299,7 +418,7 @@ public sealed class SavesAtItsEnd : IGraphContainer
 [Tool("Endless")]
 public sealed class Endless : IGraphStep
 {
-    public static readonly string[] Kinds = ["while", "do", "for", "foreach", "foreach with a pattern", "await foreach", "goto", "goto case", "without a body", "inside a lambda", "inside a local function", "inside another method", "on another thread", "in a catch that swallows everything", "in an iterator", "in parallel"];
+    public static readonly string[] Kinds = ["while", "do", "for", "foreach", "foreach with a pattern", "await foreach", "goto", "goto case", "without a body", "inside a lambda", "inside a local function", "inside another method", "on another thread", "in a catch that swallows everything", "in an iterator", "in a result that is made while it is saved", "in parallel"];
 
     private static readonly int[] one = [1];
     private int turns;
@@ -341,6 +460,7 @@ public sealed class Endless : IGraphStep
                     catch (Exception) { turns = 0; }
                 }
             case "in an iterator": Enumerable.Count(Numbers(), number => number == 0); break;
+            case "in a result that is made while it is saved": return Late();
             case "in parallel": Parallel.For(0, 2, _ => Forever()); break;
             default: throw new ArgumentException("No such kind.");
         }
@@ -348,6 +468,11 @@ public sealed class Endless : IGraphStep
     }
 
     private void Forever() { while (true) turns++; }
+    private IEnumerable<int> Late()
+    {
+        while (turns != -1) turns = 1;
+        yield return turns;
+    }
     private static IEnumerable<int> Numbers() { while (true) yield return 1; }
     private static IEnumerable<(int, int)> Pairs() { while (true) yield return (1, 2); }
     private static async IAsyncEnumerable<int> NumbersAsync()

@@ -44,7 +44,7 @@ public static class Watch
                 foreach (string id in journal.Running)
                 {
                     if (!cleanups.TryGetValue(id, out long seen)) cleanups.Add(id, seen = Stopwatch.GetTimestamp());
-                    cleaning |= !journal.TooMany(id) && Stopwatch.GetElapsedTime(seen) < allowance + wait;
+                    cleaning |= !journal.TooMany(id) && Stopwatch.GetElapsedTime(seen) < allowance + journal.Longer.GetValueOrDefault(id) + wait;
                 }
                 if (cleaning) { quiet = null; continue; }
                 // Only between two looks without a cleanup, so that no part of a cleanup is counted.

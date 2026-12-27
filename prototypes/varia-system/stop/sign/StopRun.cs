@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 
 namespace Varia.Proof.Stop;
@@ -20,6 +21,11 @@ public sealed class StopRun : IDisposable
     private readonly StopJournal before;
     private readonly Dictionary<string, string> owed;
     private readonly HashSet<string> unknown;
+    // The last lost reply of each step in this process, and how many there were.
+    private readonly Dictionary<string, (int Count, string Message)> lost = [];
+    // The place for which the core waits, and since when.
+    private string? holder;
+    private long holding;
     private bool closed;
 
     /// <param name="allowance">The time that each cleanup has after a Stop.</param>
@@ -73,7 +79,9 @@ public sealed class StopRun : IDisposable
 
     // ---- Cleanups ----
 
-    public StopScope BeginCleanup() => Cleanup(Guid.NewGuid().ToString("N"));
+    /// <summary>The cleanup lane of a container.</summary>
+    /// <param name="around">Where the container stands: the work, or the cleanup lane that it is in.</param>
+    public StopScope BeginCleanup(StopScope around) => Cleanup($"{around.Id}/{Guid.NewGuid():N}");
     /// <param name="from">Where the code is that begins it, if the cleanup is counted.</param>
     internal StopScope BeginCleanup(StopSign.Place? from) => Cleanup(Guid.NewGuid().ToString("N"), from);
 
@@ -104,19 +112,53 @@ public sealed class StopRun : IDisposable
     private void StartClock(StopScope cleanup)
     {
         if (cleanup.Why is not null) return;
+        cleanup.Since = Stopwatch.GetTimestamp();
         if (cleanup.From is { } from) Write("cleanup began", cleanup.Id, from.Row, from.Scope.Id);
         else Write("cleanup began", cleanup.Id);
         if (mistake == Mistake.StopAlsoEndsCleanup) cleanup.Trip(Work.Why!);
-        Alarm.After(allowance, () =>
-        {
-            lock (key)
-            {
-                if (!cleanups.TryGetValue(cleanup.Id, out StopScope? now) || now != cleanup) return;
-                Write("cleanup ran out", cleanup.Id);
-                cleanup.Trip(TookLonger);
-            }
-        });
+        Alarm.After(allowance, () => TimeIsOver(cleanup));
     }
+
+    private void TimeIsOver(StopScope cleanup)
+    {
+        lock (key)
+        {
+            if (closed || !cleanups.TryGetValue(cleanup.Id, out StopScope? now) || now != cleanup) return;
+            // The steps of a lane cannot begin while the core waits for a container beside it, so it gets that time back.
+            if (cleanup.IsLane && HeldFor(cleanup) - cleanup.Longer is { Ticks: > 0 } more)
+            {
+                // Not less than this, because the core may still wait.
+                if (more < Least) more = Least;
+                cleanup.Longer += more;
+                Write("cleanup has longer", cleanup.Id, $"{(long)Math.Ceiling(cleanup.Longer.TotalMilliseconds)}");
+                Alarm.After(more, () => TimeIsOver(cleanup));
+                return;
+            }
+            Write("cleanup ran out", cleanup.Id);
+            cleanup.Trip(TookLonger);
+        }
+    }
+
+    private static readonly TimeSpan Least = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>The core waits for code of an extension in this place, until <see cref="Release"/>. It can begin nothing meanwhile.</summary>
+    internal void Hold(StopScope place)
+    {
+        lock (key) (holder, holding) = (place.Id, Stopwatch.GetTimestamp());
+    }
+
+    internal void Release()
+    {
+        lock (key)
+        {
+            foreach (StopScope cleanup in cleanups.Values) cleanup.Held = HeldFor(cleanup);
+            holder = null;
+        }
+    }
+
+    // What a cleanup lane itself takes, also in the cleanup lanes inside it, is its own time.
+    private TimeSpan HeldFor(StopScope cleanup) =>
+        holder is null || cleanup.Since == 0 || holder.StartsWith(cleanup.Id, StringComparison.Ordinal) ? cleanup.Held : cleanup.Held + Stopwatch.GetElapsedTime(Math.Max(holding, cleanup.Since));
 
     private string TookLonger => $"The cleanup took longer than {allowance.TotalSeconds:0.#} seconds.";
 
@@ -142,24 +184,39 @@ public sealed class StopRun : IDisposable
         }
     }
 
-    public void MarkUnknown(string step)
+    public void MarkUnknown(string step, string message)
     {
         lock (key)
         {
+            lost[step] = (Losses(step) + 1, message);
             if (unknown.Add(step)) Write("unknown", step);
         }
     }
 
-    public void MarkKnown(string step)
+    /// <summary>How many replies this step has lost in this process.</summary>
+    public int Losses(string step) { lock (key) return lost.GetValueOrDefault(step).Count; }
+
+    /// <summary>What the step said when it lost a reply after the first <paramref name="before"/>, or null if it lost none since.</summary>
+    public string? LostSince(string step, int before) { lock (key) return Losses(step) > before ? lost[step].Message : null; }
+
+    /// <summary>A try that ended well settles what was unknown before it, but not a reply that was lost since it began.</summary>
+    /// <returns>The same as <see cref="LostSince"/>.</returns>
+    public string? MarkKnown(string step, int before)
     {
         lock (key)
         {
+            if (LostSince(step, before) is { } message) return message;
             if (unknown.Remove(step)) Write("known", step);
+            return null;
         }
     }
 
     // It reaches the system at once, so it is there after the end of this process. It does not wait for the disk.
-    private void Write(params string[] line) => journal.Write(JsonSerializer.SerializeToUtf8Bytes(line).Append((byte)'\n').ToArray());
+    private void Write(params string[] line)
+    {
+        // Work that a step left behind can still come here after the end.
+        if (!closed) journal.Write(JsonSerializer.SerializeToUtf8Bytes(line).Append((byte)'\n').ToArray());
+    }
 
     public void Dispose()
     {
@@ -217,6 +274,8 @@ public sealed class StopJournal
     /// <summary>Cleanups that run after a Stop and are within their time.</summary>
     public HashSet<string> Running { get; } = [];
     public HashSet<string> RanOut { get; } = [];
+    /// <summary>How much longer than the usual time a cleanup has.</summary>
+    public Dictionary<string, TimeSpan> Longer { get; } = [];
 
     /// <summary>
     /// The piece of work of this cleanup began so many after the Stop, one after the other, that it goes on in spite of it.
@@ -260,10 +319,11 @@ public sealed class StopJournal
                 case "owed": journal.Owed.Add(line[1], line[2]); break;
                 case "done": journal.Owed.Remove(line[1]); break;
                 // The cleanups that ran in the process before do not run any more.
-                case "next process": journal.Running.Clear(); journal.counted.Clear(); journal.rows.Clear(); break;
+                case "next process": journal.Running.Clear(); journal.counted.Clear(); journal.rows.Clear(); journal.Longer.Clear(); break;
                 case "unknown": journal.Unknown.Add(line[1]); break;
                 case "known": journal.Unknown.Remove(line[1]); break;
                 case "cleanup began": journal.Begin(line[1], line.ElementAtOrDefault(2), line.ElementAtOrDefault(3)); break;
+                case "cleanup has longer": journal.Longer[line[1]] = TimeSpan.FromMilliseconds(long.Parse(line[2])); break;
                 case "cleanup ended": journal.End(line[1]); break;
                 case "cleanup ran out": journal.End(line[1]); journal.RanOut.Add(line[1]); break;
             }

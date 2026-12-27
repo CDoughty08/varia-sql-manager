@@ -5,8 +5,15 @@ namespace Varia.Proof.Stop;
 /// <summary>The work was stopped, or a cleanup ran out of time.</summary>
 public sealed class StopException(string message) : OperationCanceledException(message);
 
-/// <summary>A step says with this that it does not know whether its work was done, for example because a reply was lost.</summary>
-public sealed class UnknownResultException(string message) : Exception(message);
+/// <summary>
+/// A step says with this that it does not know whether its work was done, for example because a reply was lost. That is
+/// written down as soon as the exception is made. It may never arrive: a cleanup that fails replaces it, and a catch such as
+/// that of For each takes it for an ordinary failure.
+/// </summary>
+public sealed class UnknownResultException : Exception
+{
+    public UnknownResultException(string message) : base(message) => StopSign.Lost(message);
+}
 
 /// <summary>
 /// What code sees of a Stop. It always speaks for the place where it is called: work sees the Stop, and a cleanup sees only
@@ -94,6 +101,12 @@ public static class StopSign
         return here.Value is { } place ? new(place.Scope.Run, place.Scope.Run.Owe($"{place.Step}: {name}")) : default;
     }
 
+    /// <summary>The step that runs here does not know what became of its work.</summary>
+    internal static void Lost(string message)
+    {
+        if (here.Value is { } place) place.Scope.Run.MarkUnknown(place.Step, message);
+    }
+
     internal static Entered Enter(StopScope scope, string step)
     {
         Place? before = here.Value;
@@ -152,6 +165,15 @@ public sealed class StopScope
     internal StopSign.Place? From { get; }
     /// <summary>Why it was stopped, or null.</summary>
     public string? Why => why;
+
+    /// <summary>Whether this is the cleanup lane of a container. Its id begins with those of the cleanup lanes around it.</summary>
+    internal bool IsLane => Id.StartsWith('/');
+    /// <summary>When its time began, or 0. Only for a cleanup, and so are the next two.</summary>
+    internal long Since { get; set; }
+    /// <summary>How long the core could begin nothing in that time, because it waited for a container that is not part of this cleanup.</summary>
+    internal TimeSpan Held { get; set; }
+    /// <summary>How much longer it got for that.</summary>
+    internal TimeSpan Longer { get; set; }
 
     internal CancellationTokenSource Lend(ref CancellationTokenSource? place)
     {

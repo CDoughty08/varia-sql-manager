@@ -52,6 +52,21 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
             log => new("beside", new Lane(
                 Graphs.Sequence("left", new Lane(Graphs.Work(log, "left work", "waits for the token")), new Lane(Graphs.PutBack(log, "left cleanup", 3))),
                 Graphs.Sequence("right", new Lane(Graphs.Work(log, "right work", "library spins")), new Lane(Graphs.PutBack(log, "right cleanup"))))), AnyOrder: true);
+        // The core waits for the answer of the container, or for the result of its lane, and cannot begin "part b" meanwhile.
+        foreach (string what in new[] { "a container that never answers", "the result of a lane that is never worked out" })
+            yield return new($"{what} does not hold back the cleanup beside it, and its own cleanup runs", "part a began, it hangs",
+                ["left work began", "left work ended", "part a began", "part a ended", "part b began", "part b ended", "right work began", "right work ended", "it hangs", "right cleanup began", "right cleanup ended"], 2, [], [], log =>
+                {
+                    Lane steps = new(Graphs.Wait(log, "right work", "part a began")), cleanup = new(Graphs.PutBack(log, "right cleanup"));
+                    return new("beside", new Lane(
+                        Graphs.Sequence("left", new Lane(Graphs.Work(log, "left work", "ends")), new Lane(Graphs.PutBack(log, "part a", 1), Graphs.PutBack(log, "part b", after: "part a"))),
+                        what.StartsWith("a container") ? Graphs.NeverAnswers(log, "right", "when its lane has ended", "library", steps, cleanup) : Graphs.Sequence("right", steps with { Result = _ => Hang(log) }, cleanup)));
+                }, AnyOrder: true);
+        // The long one can only begin when the time of the other one is over, and ends after its own usual time and the wait.
+        yield return new("a container that never answers in a cleanup does not use up the time of the one beside it", "part a began, it hangs",
+            ["left work began", "left work ended", "part a began", "part a ended", "part b began", "part b ended", "right work began", "right work ended", "it hangs"], 2, ["right.finally[\"\"]"], [], log => new("beside", new Lane(
+                Graphs.Sequence("left", new Lane(Graphs.Work(log, "left work", "ends")), new Lane(Graphs.PutBack(log, "part a", 1), Graphs.PutBack(log, "part b", 3.5, after: "part a"))),
+                Graphs.Sequence("right", new Lane(Graphs.Wait(log, "right work", "part a began")), new Lane(Graphs.NeverAnswers(log, "hangs", "at its start", "library", new Lane(Graphs.Work(log, "never", "ends"))))))), AnyOrder: true);
         // The first step lets the other one wait first. .NET tells the last one that waits first.
         yield return new("a library that never returns in the cleanup of one Function does not hold back the cleanup of another", "hanging work began, other work began",
             ["first began", "first ended", "other work began", "hanging work began", "hanging cleanup began", "other cleanup began", "other cleanup ended"], 2, ["hangs: own"], ["hangs"],
@@ -65,6 +80,13 @@ internal sealed record ProcessCase(string Name, string StopAt, string[] Expected
             log => Nested(log, Graphs.Work(log, "work", File.Exists(log) ? "ends" : "library sleeps", again: true)), KillAt: "work began");
         yield return new("the process dies in a step that is set to Run it again, after a Stop: it is not repeated", "work began", ["work began", .. Cleanups], 2, [], ["outer.steps[\"\"]/inner.steps[\"\"]/work"],
             log => Nested(log, Graphs.Work(log, "work", File.Exists(log) ? "ends" : "library sleeps", again: true)), KillAt: "work began");
+    }
+
+    private static object? Hang(string log)
+    {
+        File.AppendAllText(log, "it hangs\n");
+        Thread.Sleep(Timeout.Infinite);
+        return null;
     }
 
     /// <summary>The Functions that these executions call.</summary>

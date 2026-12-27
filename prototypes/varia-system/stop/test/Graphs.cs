@@ -98,7 +98,33 @@ internal static class Graphs
 
     private static string MeetingName(string start, string how) => start + how.Split(' ')[^1];
 
-    public static Node Call(string log, string function, string id = "call") => Step("Function", log, id, null, ("function", _ => function));
+    public static Node Call(string log, string function, string id = "call", bool again = false) => Step("Function", log, id, null, ("function", _ => function), (GuardedStep.RunItAgain, _ => again));
+
+    /// <summary>A step that waits until the log has this line.</summary>
+    public static Node Wait(string log, string id, string line) => Step("Wait for a line", log, id, null, ("name", _ => id), ("line", _ => line));
+
+    public static Node NeverAnswers(string log, string id, string when, string how, Lane steps, Lane? cleanup = null) => new(id, "Never answers")
+    {
+        Settings = new Dictionary<string, Func<Scope, object?>> { ["log"] = _ => log, ["when"] = _ => when, ["how"] = _ => how },
+        Lanes = Lanes("steps", steps, cleanup)
+    };
+
+    /// <summary>Functions in which the exception of a lost reply is replaced or taken for an ordinary failure. Those that begin with Again lose only the first one.</summary>
+    public static IEnumerable<Function> LostFunctions()
+    {
+        const string Lost = "loses the reply", First = "loses the first reply";
+        yield return Make("LostAndNothingAroundIt", Do("work", Lost));
+        yield return Make("LostAndCleanupFails", Tool("own", Do("work", Lost), Do("own cleanup", "fails")));
+        yield return Make("LostAndSlowCleanup", Tool("own", Do("work", Lost), Do("own cleanup", "loops")));
+        yield return Make("LostInOneItem", Items(1, 1, Do("work", Lost)));
+        yield return Make("LostInTwoItemsAtOnce", Items(2, 2, Do("work", Lost)));
+        yield return Make("AgainInOneItem", Items(1, 1, Do("AgainInOneItem", First)));
+        yield return Make("AgainInACleanup", Tool("own", Do("work", "ends"), Items(1, 1, Do("AgainInACleanup", First))));
+
+        static Function Make(string name, Statement body) => new(name, [("Action<string>", "note")], "object", "0", body);
+        static UseTool Items(int count, int atOnce, Statement each) => new("items", "For each",
+            new Dictionary<string, string> { ["in"] = $"Enumerable.Range(1, {count})", ["at-once"] = $"{atOnce}", ["keep-going"] = "true" }, new Dictionary<string, Statement> { ["each"] = each });
+    }
 
     public static Node Step(string tool, string log, string id, string? after = null, params (string Name, Func<Scope, object?> Value)[] settings) => new(id, tool)
     {
