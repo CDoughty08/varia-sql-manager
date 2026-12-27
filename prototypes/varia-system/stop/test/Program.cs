@@ -159,6 +159,7 @@ void AddCases(Tools tools)
             Same("item cleanup began, item cleanup began, item cleanup ended, item cleanup ended, work began, work began", string.Join(", ", items.Order(StringComparer.Ordinal)));
             Same("loop cleanup began, loop cleanup ended", string.Join(", ", ran.Lines[^2..]));
             Same("", string.Join(", ", ran.Report.NotCleanedUp));
+            if (name == "graph") Same("items.each[\"1\"], items.each[\"2\"]", string.Join(", ", ran.Report.Report.Lanes.Select(lane => lane.Path).Where(path => path.EndsWith("]") && path.StartsWith("items.each") && !path.Contains('/'))));
             return Same(Stopped, ran.Report.Stopped);
         });
     foreach (string kind in (string[])Load("StopTools").Assembly.GetType("Varia.StopTools.Endless")!.GetField("Kinds")!.GetValue(null)!)
