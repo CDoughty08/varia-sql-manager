@@ -14,7 +14,8 @@ sealed class SqlServerSentences(Proof proof, CoordinatorHost coordinator)
         await RestartAsync();
     }
 
-    private async Task<SqlServerTarget> LoginAsync(string name, string grant)
+    /// <summary>A new login with one right on the server or in the database, or with none.</summary>
+    public async Task<SqlServerTarget> LoginAsync(string name, string grant)
     {
         await _admin.ScalarAsync($"IF SUSER_ID('{name}') IS NOT NULL DROP LOGIN {name}; CREATE LOGIN {name} WITH PASSWORD = '{proof.Sees.Password}'; DROP USER IF EXISTS {name}; CREATE USER {name};");
         if (grant.StartsWith("VIEW SERVER", StringComparison.Ordinal))
@@ -139,16 +140,17 @@ sealed class SqlServerSentences(Proof proof, CoordinatorHost coordinator)
             await proof.RestartAsync();
             var (startAtOnce, tempdb) = await starting;
             var after = await sees.LookAsync(state.Old!);
+            var connectionAfter = await sees.LookAsync(state.Old! with { UntilGone = true });
             int rows = await _admin.CountAsync(step);
             long next = Convert.ToInt64(await _admin.ScalarAsync("SELECT CURRENT_TRANSACTION_ID()"));
             machine.Database.Cut();
             machine.Database.Set(Line.Pass);
             machine.Thaw();
             await machine.EndAsync();
-            proof.Case($"after a restart the old transaction cannot be seen: {name}", state.State == State.Unknown && before == (committed ? Sight.Over : Sight.Active) && after == Sight.CannotSee && rows == (committed ? WorkerSettings.Rows : 0), $"{before}, then {after}, {rows} rows");
+            proof.Case($"after a restart the old transaction cannot be seen: {name}", state.State == State.Unknown && before == (committed ? Sight.Over : Sight.Active) && after == Sight.CannotSee && connectionAfter == Sight.CannotSee && rows == (committed ? WorkerSettings.Rows : 0), $"{before}, then {after}, {rows} rows");
             string start = (string)(await _admin.ScalarAsync($"SELECT {SqlServerTarget.Start}"))!;
             proof.Case($"the first login after a restart reads the new start of the server: {name}", startAtOnce == start && start != state.Old!.Started);
-            proof.Say($"    {tempdb}");
+            proof.Say(tempdb);
             if (!committed) proof.Case("after a restart a number can be given again", next < long.Parse(state.Old!.Number), $"the old one was {state.Old.Number}, a new one is {next}");
         }
     }

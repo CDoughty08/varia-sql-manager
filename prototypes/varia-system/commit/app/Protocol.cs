@@ -14,8 +14,9 @@ enum Decision { None, Loaded, NotLoaded, RunAgain }
 enum Outcome { Committed, Failed, NoAnswer, Ended }
 
 /// <summary>What finds the old transaction again. The worker reads it before it asks for permission.
-/// Started is empty if the login may not read it, and then the old transaction cannot be seen either.</summary>
-record OldTransaction(string Number, string Server, string? Started, string? RestoreMark);
+/// Started is empty if the login may not read it, and then the old transaction cannot be seen either. Connection: the session and when it
+/// began, because its number is given again. UntilGone: the attempt is over only when that connection is gone too.</summary>
+record OldTransaction(string Number, string Server, string? Started, string? RestoreMark, string? Connection = null, bool UntilGone = false);
 
 record Attempt(string Id, string Step, string Process, State State, Decision Decision, int Saves, bool Permitted, bool AlwaysPerson, OldTransaction? Old, string? Reported, string? Why, string? Alert)
 {

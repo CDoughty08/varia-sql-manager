@@ -96,7 +96,9 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
             {
                 var marker = await _target.CloseMarkerAsync(attempt.Id);
                 Note($"marker: {marker}");
-                if (marker != Marker.Busy) return marker == Marker.Closed ? Decision.NotLoaded : Decision.Loaded;
+                if (marker == Marker.AlreadyThere) return Decision.Loaded;
+                // A marker speaks only for its transaction. SQL that ends it by itself can write rows afterwards.
+                if (marker == Marker.Closed) return attempt.Old is { UntilGone: true } ? Decision.None : Decision.NotLoaded;
             }
             return Decision.None;
         }

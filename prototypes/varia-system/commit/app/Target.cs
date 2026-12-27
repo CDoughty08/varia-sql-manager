@@ -15,12 +15,17 @@ interface ILoad : IAsyncDisposable
 {
     /// <summary>Deletes the rows of this step, for a step that is designed to be repeated.</summary>
     Task ClearAsync();
-    /// <summary>With triggers, the rows go to a table with one that commits.</summary>
-    Task AddRowsAsync(int from, int count, bool triggers = false);
+    /// <summary>With a trigger, the rows go to a table whose trigger does what the word says.</summary>
+    Task AddRowsAsync(int from, int count, string? trigger = null, bool badRow = false);
     Task MarkAsync();
     /// <summary>Runs SQL of your own. WithValue: it is sent with the step and the attempt as @step and @attempt. EndedIt: the target itself says that the SQL ended the transaction.</summary>
     Task<(string? Error, bool EndedIt)> RunAsync(string sql, bool withValue);
     Task<Inside> LookInsideAsync();
+    /// <summary>Proposal: why permission has to come before the first row, or before the SQL if there is any, because the target may commit by
+    /// itself. Null if it cannot.</summary>
+    Task<string?> WhyAskFirstAsync(string? trigger, bool replaces, string? sql);
+    /// <summary>Proposal: how a transaction ended that Rune did not end. Only for a load that was begun with it, while its connection lives.</summary>
+    Task<bool> WasCommittedAsync();
     /// <summary>Failed only if the target itself said no. A lost line and a timeout are NoAnswer.</summary>
     Task<(Outcome Outcome, string? Why)> CommitAsync();
 }
@@ -35,9 +40,13 @@ interface ITarget
     };
 
     Task<string> VersionAsync();
-    Task<ILoad> BeginAsync(string step, string attempt);
+    /// <summary>Why SQL of your own can act before the commit, or null if the target can read it and every statement is plain. A target that
+    /// cannot read SQL says so for all of it.</summary>
+    string? WhyMarked(string sql);
+    Task<ILoad> BeginAsync(string step, string attempt, bool knowsItsEnd = false);
 
-    /// <summary>With the login of the step, which may not have the right to see it.</summary>
+    /// <summary>With the login of the step, which may not have the right to see it. It is active for as long as its connection is there too, if the
+    /// old transaction says so.</summary>
     Task<Sight> LookAsync(OldTransaction old);
     /// <summary>The committed rows of a step, as a person or a check of your own would count them.</summary>
     Task<int> CountAsync(string step);

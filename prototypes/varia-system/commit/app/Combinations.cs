@@ -5,7 +5,7 @@ static class Combinations
 {
     public sealed record Result(Fault Fault, Point Point, Way Way, bool Struck, State First, string? FirstWhy, Verdict Verdict, string What, bool AllEnded, int Attempts, string Story);
 
-    public static async Task<List<Result>> RunAsync(Server admin, Server sees, Server blind, IEnumerable<(Fault Fault, Point Point, Way Way)> all, string? mistake = null)
+    public static async Task<List<Result>> RunAsync(Server admin, Server sees, Server blind, IEnumerable<(Fault Fault, Point Point, Way Way)> all, string? mistake = null, WorkerSettings? special = null)
     {
         var waiting = new ConcurrentQueue<(Fault, Point, Way)>(all);
         var results = new ConcurrentBag<Result>();
@@ -21,7 +21,7 @@ static class Combinations
                 (Verdict Verdict, string What) judged;
                 try
                 {
-                    await run.RunAsync(injection);
+                    await run.RunAsync(injection, special);
                     judged = await Checker.JudgeAsync(coordinator, ITarget.Of(admin), run, way);
                 }
                 catch (Exception error) { judged = (Verdict.Wrong, $"the run broke: {error.GetType().Name}, {error.Message}"); }
@@ -40,7 +40,7 @@ static class Combinations
         {
             var those = results.Where(among ?? (_ => true)).ToList();
             var bad = those.Where(result => !good(result)).ToList();
-            foreach (var result in bad.Take(10)) Console.WriteLine($"  {result.Fault} at {result.Point}, {result.Way.Name}: {result.First} ({result.FirstWhy}), {result.Verdict}, {result.What}. {result.Story}");
+            foreach (var result in bad.Take(10)) proof.Say($"{result.Fault} at {result.Point}, {result.Way.Name}: {result.First} ({result.FirstWhy}), {result.Verdict}, {result.What}. {result.Story}");
             proof.Case(name, those.Count > 0 && bad.Count == 0, $"{those.Count - bad.Count} of {those.Count}");
         }
         string Count(IEnumerable<Result> some) => string.Join(", ", some.GroupBy(result => result.Verdict).OrderBy(group => group.Key).Select(group => $"{group.Count()} {group.Key}"));
@@ -52,14 +52,14 @@ static class Combinations
         {
             var those = results.Where(result => result.Way == way).ToList();
             All($"nothing is doubled or lost in silence: {way.Name}", result => result.Verdict != Verdict.Wrong, result => result.Way == way);
-            proof.Say($"    {Count(those)}; first attempt Unknown in {those.Count(result => result.First == State.Unknown)}");
+            proof.Say($"{Count(those)}; first attempt Unknown in {those.Count(result => result.First == State.Unknown)}");
         }
         // A price that is never seen would mean that the test cannot see it.
         int doubled = results.Count(result => result.Verdict == Verdict.DoubledByRunItAgain);
         proof.Case("Run it again on a step that adds rows doubles some, and only there", doubled > 0 && results.All(result => result.Verdict != Verdict.DoubledByRunItAgain || result.Way is { Choice: Choice.RunItAgain, Replace: false }), $"{doubled} doubled, {results.Count(result => result.What.EndsWith("with an alert"))} of them with an alert, because the old worker reported later");
-        proof.Say($"  {results.Count} combinations: {Count(results)}");
-        proof.Say($"  first attempt: {string.Join(", ", results.GroupBy(result => result.First).OrderBy(group => group.Key).Select(group => $"{group.Count()} {group.Key}"))}");
-        foreach (var group in results.GroupBy(result => result.Fault)) proof.Say($"  {group.Key}: {Count(group)}");
+        proof.Say($"{results.Count} combinations: {Count(results)}");
+        proof.Say($"first attempt: {string.Join(", ", results.GroupBy(result => result.First).OrderBy(group => group.Key).Select(group => $"{group.Count()} {group.Key}"))}");
+        foreach (var group in results.GroupBy(result => result.Fault)) proof.Say($"{group.Key}: {Count(group)}");
     }
 
     /// <summary>Rules broken on purpose. If the checker finds nothing wrong then, it proves nothing.</summary>
@@ -71,7 +71,7 @@ static class Combinations
             var results = await RunAsync(proof.Admin, proof.Sees, proof.Blind, Enumerable.Repeat(places, 5).SelectMany(all => all).Select(place => (place.Item1, place.Item2, way)), mistake);
             var caught = results.Where(result => result.Verdict == Verdict.Wrong && result.What.Contains(expected)).ToList();
             proof.Case($"mistake: {name}", caught.Count == results.Count, $"caught in {caught.Count} of {results.Count}, such as: {caught.FirstOrDefault()?.What ?? results[0].What}");
-            if (caught.Count < results.Count) foreach (var result in results.Except(caught).Take(5)) Console.WriteLine($"  {result.Fault} at {result.Point}: {result.Verdict}, {result.What}. {result.Story}");
+            if (caught.Count < results.Count) foreach (var result in results.Except(caught).Take(5)) proof.Say($"{result.Fault} at {result.Point}: {result.Verdict}, {result.What}. {result.Story}");
         }
         await Mistake("looks too early", "a check that looks before the old transaction is over", [(Fault.MachineStalls, Point.Permitted), (Fault.MachineStalls, Point.CommitOnItsWay), (Fault.WorkerDies, Point.CommitOnItsWay)], check, "doubled");
         await Mistake("permits closed", "a stalled worker gets permission after its attempt was closed", [(Fault.MachineStalls, Point.Loaded), (Fault.CoordinatorLineHeld, Point.Loaded)], person, "doubled");

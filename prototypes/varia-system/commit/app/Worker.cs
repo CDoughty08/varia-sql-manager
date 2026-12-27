@@ -2,8 +2,10 @@ using System.Net;
 using System.Net.Sockets;
 
 /// <summary>What a worker process is told on its first line of input. Sql runs after the rows, in the same transaction. Marked: the
-/// SQL can act before the commit, so permission comes first. Triggers: the load fires one that commits. Mistake: a rule that is broken on purpose.</summary>
-record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool Marked = false, bool WithValue = false, bool Triggers = false, string? Mistake = null)
+/// SQL can act before the commit, so permission comes first. Null if no person changed the mark, and then the target reads the SQL. Trigger:
+/// the load fires one that does this. BadRow: the second half breaks a rule of the table with the trigger. Proposal: what ANSWER.md asks the
+/// owner about. Mistake: a rule that is broken on purpose.</summary>
+record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool? Marked = null, bool WithValue = false, string? Trigger = null, bool BadRow = false, bool Proposal = false, string? Mistake = null)
 {
     public const int Rows = 100;
 }
@@ -23,6 +25,8 @@ static class Worker
         Console.WriteLine($"done {outcome} {why}");
     }
 
+    private static bool Expected(Exception error) => error is System.Data.Common.DbException or InvalidOperationException or IOException or SocketException;
+
     private static async Task At(string point)
     {
         Console.WriteLine($"at {point}");
@@ -32,39 +36,55 @@ static class Worker
     private static async Task<(Outcome, string?)> LoadAsync(WorkerSettings settings, CoordinatorLine line, Action<OldTransaction> seen)
     {
         ILoad? load = null;
-        bool permitted = false;
+        bool permitted = false, marked = false;
         async Task<Inside> LookInsideAsync()
         {
             var inside = await load!.LookInsideAsync();
             seen(inside.Old);
             return inside;
         }
-        async Task<bool> AskAsync(OldTransaction old)
+        async Task<bool> AskAsync(OldTransaction old, bool first = false)
         {
+            // Asked first, something else than Rune's own commit may still act after the transaction.
+            old = old with { UntilGone = first && settings.Proposal };
             await At("asking");
             // No answer never means yes: it asks again until there is one.
             permitted = (await line.AskUntilAnsweredAsync(new Request("may commit", settings.Attempt, settings.Process, Old: old))).Yes;
             return permitted;
         }
+        // After an error, how did the transaction end that Rune did not end? Without the proposal, and without a line, nobody knows.
+        async Task<bool?> WasCommittedAsync()
+        {
+            if (!settings.Proposal || load is null) return null;
+            try { return !(await LookInsideAsync()).StillOpen && await load.WasCommittedAsync(); }
+            catch (Exception error) when (Expected(error)) { return null; }
+        }
         try
         {
-            load = await ITarget.Of(settings.Server).BeginAsync(settings.Step, settings.Attempt);
+            var target = ITarget.Of(settings.Server);
+            load = await target.BeginAsync(settings.Step, settings.Attempt, settings.Proposal);
             await At("open");
+            if (settings.Proposal && await load.WhyAskFirstAsync(settings.Trigger, settings.Replace, null) is not null)
+            {
+                if (!await AskAsync((await LookInsideAsync()).Old, first: true)) return (Outcome.Failed, "refused");
+                Console.WriteLine("sending");
+            }
             if (settings.Replace) await load.ClearAsync();
-            await load.AddRowsAsync(0, WorkerSettings.Rows / 2, settings.Triggers);
+            await load.AddRowsAsync(0, WorkerSettings.Rows / 2, settings.Trigger);
             await At("half");
-            await load.AddRowsAsync(WorkerSettings.Rows / 2, WorkerSettings.Rows / 2, settings.Triggers);
+            await load.AddRowsAsync(WorkerSettings.Rows / 2, WorkerSettings.Rows / 2, settings.Trigger, settings.BadRow);
             if (settings.Marker) await load.MarkAsync();
             if (settings.Sql is not null)
             {
-                if (settings.Marked)
+                marked = settings.Marked ?? target.WhyMarked(settings.Sql) is not null;
+                if (!permitted && (marked || settings.Proposal && await load.WhyAskFirstAsync(null, false, settings.Sql) is not null))
                 {
-                    if (!await AskAsync((await LookInsideAsync()).Old)) return (Outcome.Failed, "refused");
+                    if (!await AskAsync((await LookInsideAsync()).Old, first: true)) return (Outcome.Failed, "refused");
                     Console.WriteLine("sending");
                 }
                 var (error, endedIt) = await load.RunAsync(settings.Sql, settings.WithValue);
                 // Most errors roll the transaction back, so its end alone says nothing. Only for marked SQL it may have been a commit.
-                if (error is not null) return ((settings.Marked || endedIt) && !(await LookInsideAsync()).StillOpen ? Outcome.Ended : Outcome.Failed, $"the SQL got {error}");
+                if (error is not null) return ((marked || endedIt) && !(await LookInsideAsync()).StillOpen || !marked && await WasCommittedAsync() == true ? Outcome.Ended : Outcome.Failed, $"the SQL got {error}");
                 await At("ran");
             }
             await At("loaded");
@@ -80,8 +100,10 @@ static class Worker
             if (settings.Mistake == "calls a lost reply failed" && outcome == Outcome.NoAnswer) outcome = Outcome.Failed;
             return (outcome, why);
         }
-        catch (Exception error) when (error is System.Data.Common.DbException or InvalidOperationException or IOException or SocketException)
+        catch (Exception error) when (Expected(error))
         {
+            // Marked SQL may have written something of its own after its ROLLBACK, so there "not committed" is not enough.
+            if (!marked && await WasCommittedAsync() is { } committed) return (committed ? Outcome.Ended : Outcome.Failed, error.Message);
             // Without permission nothing was sent that lasts. With it, only the target itself can say no.
             return (permitted ? Outcome.NoAnswer : Outcome.Failed, error.Message);
         }
