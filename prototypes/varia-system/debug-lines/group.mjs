@@ -52,10 +52,10 @@ export async function group(program, work, host) {
   return {
     ...files, folder, target,
     load(id, name, source, more) { return target.load(id, name, source, join(folder, `${id}-${++loads}`), more) },
-    async attach(breakpoints, options) {
+    async attach(breakpoints) {
       const one = new Debugger(program)
       debuggers.push(one)
-      await one.attach(target.processId, breakpoints, options)
+      await one.attach(target.processId, breakpoints)
       return one
     },
     /** Starts a run that a breakpoint must stop. `finish` lets it go on and gives its result. */

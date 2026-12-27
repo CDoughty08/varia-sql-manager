@@ -91,9 +91,9 @@ export class Debugger {
   /** All events with this name that came and nobody has taken. They stay. */
   seen(name) { return this.#events.filter(message => message.event === name).map(message => message.body ?? {}) }
 
-  async attach(processId, breakpoints, options = {}) {
+  async attach(processId, breakpoints) {
     await this.ask('initialize', { clientID: 'varia-proof', adapterID: 'coreclr', pathFormat: 'path', linesStartAt1: true, columnsStartAt1: true, supportsVariableType: true })
-    const begin = performance.now(), attached = this.ask('attach', { processId, ...options })
+    const begin = performance.now(), attached = this.ask('attach', { processId })
     // Its failure is better to read than an event that never comes.
     await Promise.race([this.event('initialized'), attached.then(() => new Promise(() => {}))])
     for (const [file, lines] of breakpoints) await this.breakpoints(file, lines)

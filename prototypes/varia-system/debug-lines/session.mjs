@@ -157,7 +157,7 @@ const groups = {
   optimized: { async steps(g, add) {
     await g.load('prices', 'Prices', g.Prices, { optimized: true })
     await g.load('before', 'Order', g.Order, { buildsOn: ['prices'], optimized: true })
-    const one = await g.attach([[g.Order, [lineOf(g.Order, 'stop: after the wait')]]], { suppressJITOptimizations: true })
+    const one = await g.attach([[g.Order, [lineOf(g.Order, 'stop: after the wait')]]])
     await add('optimized code that was loaded before the debugger came does not stop, and the debugger warns', async () => {
       const made = madeUp()
       same(`${made.count} ${made.product}: ${made.price}`, await within(g.target.run('before', made.input), 'the result'), 'result')
@@ -166,7 +166,7 @@ const groups = {
       if (!warning) throw new Error('there is no warning')
       return warning.output.trim()
     })
-    await add('optimized code that is loaded while the debugger is there stops, if the debugger may turn the optimization off', async () => {
+    await add('optimized code that is loaded while the debugger is there stops, without an option for it', async () => {
       await one.breakpoints(g.Order, [])
       const file = join(g.folder, 'while', 'Order.cs')
       mkdirSync(dirname(file))

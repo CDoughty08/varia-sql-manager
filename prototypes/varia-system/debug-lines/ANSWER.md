@@ -40,8 +40,10 @@ What a script saw, over the debugger's protocol, on each system:
 
    An execution has a process of its own, so it normally has only one version of each file.
 2. **Compile with `Debug` what somebody wants to stop in.** In optimized code that was loaded before the debugger came,
-   no breakpoint stops. DNCDbg only writes a warning. If the debugger is there before the code is loaded, and is told to
-   turn the optimization off (`suppressJITOptimizations`), it stops there too.
+   no breakpoint stops. DNCDbg only writes a warning. If the debugger is there before the code is loaded, it stops there
+   too: by its source, DNCDbg turns the optimization off by itself for all code with debug files that is loaded later. So
+   expect such code to run slower then. I did not measure how much. The option `suppressJITOptimizations` is only for
+   code without debug files.
 3. **End the debugger yourself after it has left.** On the Windows PC, 2 of 200 debuggers were still running 5 seconds
    after they had said that they were done. The next one could attach both times. Trials on GitHub's Windows, Linux and
    Mac showed the same now and then. The script that counted this is no longer in the folder.
