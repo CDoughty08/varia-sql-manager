@@ -42,11 +42,12 @@ Both programs were counted twice, with the same result. What to know about the n
 
 - In SSIS Studio the name of the table is typed, as `Orders`. It has no list of tables there. With `dbo.Orders` it is 4 more.
 - The names of the target columns are typed there too, because a new destination does not know them.
+  *Refresh Metadata*, outside the editor, was not used.
 - *Apply Changes* is one of the clicks. Saving the package with Ctrl+S is not counted. The new panel saves by itself.
 - One key of task 1 is there only because of a fault: the editor forgets the first change of a list.
 
-- A search in 5,002 tables took 235 ms in the middle of nine runs and 358 ms at the longest, from the first key to the
-  answer. That includes 150 ms in which the panel waits for the next key.
+A search in 5,002 tables took 235 ms in the middle of nine runs and 358 ms at the longest, from the first key to the
+answer. That includes 150 ms in which the panel waits for the next key.
 
 ## Machine and versions
 
@@ -66,7 +67,7 @@ run the tests with your own SQL Server.
 - Checking C#. The box takes any text and shows no error.
 - The *Check* methods, a tree, fields made from an answer, and a *part*.
 - Reading a whole text file, guessing the types from it, columns of a fixed width, and more than three encodings. The sample
-  reads the first 200 lines, or 1 MB, and shows every type as text.
+  reads the first 200 lines, or 1 MB, and the button gives every new column the type text.
 - The loop as it stands in a graph. Nothing runs, and a name used in the steps inside is not followed.
 - A mapping with C# in one column. All of the mapping can be a variable or C#, not a single row of it.
 - Views, and tables in another database than that of the connection. Such a name is refused.
