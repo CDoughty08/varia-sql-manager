@@ -1,12 +1,13 @@
-# A graph of 500 steps on one canvas
+# A graph of 500 steps on one canvas, drawn and edited
 
-S0-03 started this page. S0-04 adds the editing by mouse and by keyboard and finishes the answer.
+This page answers S0-03, which drew the graph, and S0-04, which edits it.
 
 ## Question
 
 Can [one canvas](../../../docs/platform-proposal.md#the-canvas) draw steps, containers and Data Flows together, show a
 Data Flow [in place and full size](../../../docs/platform-proposal.md#in-place-and-full-size), and pan 500 steps without
-dropping a frame?
+dropping a frame? And can people [edit nested containers](../../../docs/platform-containers.md#editing) in it, by mouse
+and by keyboard alone?
 
 ## Answer
 
@@ -22,6 +23,80 @@ measured, also not when the graphics card finished a picture.
 lost one too, in 1 of 10 runs. **Where the 10 and the 46 come from is not known.** No page with only a moving square
 lost more than one, so the canvas may be the cause. So these numbers do not show that one canvas is always fast enough
 for the screen.
+
+**Editing works, by mouse and by keyboard.** One list of 21 entries was done twice, once with only the mouse and once with
+only keys, and both ended in exactly the same graph. See [Editing](#editing).
+
+## Editing
+
+The list has 13 entries in place, in containers up to six deep, and 8 full size, with the way there and back. It moves
+one step, several steps and whole containers in, out and between, joins and deletes wires, and deletes steps and a
+container. By mouse that made 20 changes, by keyboard 22, because the keyboard pushes a step to its exact place in more
+than one change. Undoing all of them gave back the first graph, and redoing them the last one. Afterwards every step,
+wire and container stood on the picture where the graph says.
+
+By keyboard the whole list took 153 keys apart from the words that were typed into the lists. 86 of them walked, and no
+step was more than 10 keys away from the one before. The keys reach every one of the 649 steps and containers, also
+with the arrows alone.
+
+**Random edits.** 3,300 tries on graphs of 60, 100 and 500 steps made about 1,900 changes, moving things up to six deep.
+After each one the graph followed all its rules, and undoing one by one went back through every graph. A second piece of
+code, which shares nothing with the edits, worked out what each move did. The warnings said the same in every case.
+
+### What a change does by itself
+
+- **Containers fit themselves** to what is in them, larger and smaller, and push their neighbours right or down.
+- **A step for rows outside a Data Flow** gets a new Data Flow around it. Several that move together share it.
+- **A drop on a taken place** goes to the nearest free one. Nothing else is tidied up.
+
+### The three warnings
+
+A question opens beside the step before anything changes. The first answer has the focus, so Enter takes it, and Esc
+leaves all as it was.
+
+| The move would | First answer |
+| --- | --- |
+| break a wire | Join it to the edge of the container, or put a Stage in between for rows. What was before and after the step is joined |
+| hide a variable | Move the variable out, to the innermost container that all its readers are in |
+| change when a step runs | Put it beside the container if that changes nothing, otherwise leave it where it is |
+
+If a move does several of these, the last row counts, and the other answers are one arrow away.
+
+Deleting asks too, and offers to close the gap. A wire that makes no sense is refused with the reason, such as "already
+gets its rows from", and where something else would work, that is offered.
+
+### Keys
+
+The design names the arrows, Alt with an arrow, Enter and Esc. This proof picked the others. They are not final. On a Mac
+Cmd stands for Ctrl.
+
+| Keys | What they do |
+| --- | --- |
+| Arrows | Right and Left go along the wires, or to the next one in the line where no wire goes on. Up and Down go to the nearest above and below |
+| Shift+arrow | The same, and what was selected stays selected |
+| Ctrl+Down, Ctrl+Up | Into a container, out to the one around |
+| Page Down, Page Up | The next and the one before in the same container |
+| Ctrl+Right, Ctrl+Left | Stand on a wire that leaves or arrives. Up and Down choose another one, Right and Left go to its ends |
+| Alt+arrow | Move by 16 points, and over what stands in the way |
+| Alt+Shift+Up, Alt+Shift+Down | Move out of the container, or into the nearest one beside it |
+| Ctrl+Shift+M | Move to any container, from a list that typing makes shorter |
+| Ctrl+Shift+L | Connect to any step or container, from such a list. What cannot be joined says why |
+| Delete, Backspace | Delete the wire that is selected, or else the steps |
+| Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z | Undo, redo |
+| Enter, Esc | Open a container full size, and go back |
+| +, -, 0 | Zoom, and show everything |
+
+By mouse a step moves by any point of it and a container by its header. Wires start at the round ends that show under the
+pointer. Close to the edge the view follows. Full size, a step that is dropped on a part of the path in the toolbar goes
+to that container.
+
+### Limits that this proof chose
+
+- A step takes rows from one wire. An output can feed several
+- An empty container is allowed while somebody edits
+- If, Switch and their lanes, and Catch and Finally are not in the made-up graph
+- Undo keeps 1,000 changes
+- Deleting a single wire does not ask, also if a step then starts at another time
 
 ## Numbers
 
@@ -107,6 +182,10 @@ counted, and 3 lost one frame each.
 Five runs that count in each session. In the first none lost a frame. In the second one of the five lost 8 on the
 screen. In the third two lost 1 and 2. There is no limit for it.
 
+## By hand: the drag
+
+Not run yet.
+
 ## Machine and versions
 
 - The PC that the owner picked: Intel Core Ultra 9 285K with 24 cores, 64 GB memory, NVMe SSD, NVIDIA GeForce RTX 5090,
@@ -118,7 +197,8 @@ screen. In the third two lost 1 and 2. There is no limit for it.
 
 `npm ci` once. Then:
 
-- `node prototypes/varia-system/run.mjs canvas` checks the graph, the picture, mouse and keys, in a small window
+- `node prototypes/varia-system/run.mjs canvas` checks the graph, the edits, the picture, mouse and keys, in a small
+  window that needs the front for a few minutes
 - `node scripts/machine-lock.mjs exclusive node prototypes/varia-system/run.mjs canvas --by-hand` takes the frame times.
   It needs the screen for 15 to 25 minutes. Leave the PC alone meanwhile. The numbers go to
   `artifacts/varia-proofs/canvas/1/windows/frame-times.json`
@@ -131,7 +211,11 @@ screen. In the third two lost 1 and 2. There is no limit for it.
 - Another PC. On GitHub's Windows machine, which has no graphics card, a frame of the pan took about 17 ms of work, and
   about half of the frames were late
 - A pan by a real hand. The camera follows a fixed path
-- Changing the graph, which is S0-04. Each container has its own pictures, so a change should only draw those again
+- **The keys and the trackpad on a Mac.** The script passes on GitHub's Mac, but no person tried it there
+- People. Only scripts did these edits, so nobody has said yet whether the keys are easy to learn or the warnings clear
+- A screen reader. The page says where the keys are and what is refused, but nobody listened to it
+- Full size, a wire by mouse to a step outside. The list by keyboard can do it
+- Copying, a graph that another program changes meanwhile, and saving, which are other tasks
 - Everything that a run, notes and errors would add to the picture
 
 ## What would change in the design
