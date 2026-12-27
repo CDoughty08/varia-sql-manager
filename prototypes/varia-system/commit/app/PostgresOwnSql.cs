@@ -1,3 +1,4 @@
+using System.Data;
 using System.Diagnostics;
 using Npgsql;
 
@@ -33,6 +34,7 @@ static class PostgresOwnSql
         await LateAsync(proof, coordinator);
         await Safeguards.GoesOnAsync(proof, coordinator, $"ROLLBACK; SELECT pg_sleep(8); {Rows}");
         await GoneIsGoneAsync(proof);
+        await LockAsync(proof);
         await EveryFaultAsync(proof);
     }
 
@@ -154,6 +156,9 @@ static class PostgresOwnSql
         // Nobody can see this in the transaction, and Failed runs the step again. ANSWER.md says so.
         var elsewhere = await Sentences.OnceAsync(proof, coordinator, Plain with { Trigger = "elsewhere", BadRow = true });
         proof.Case("a load that failed left nothing: its trigger writes a row over a connection of its own", elsewhere.Attempt.State == State.Failed && elsewhere.Rows == 0, $"{elsewhere.Attempt.State}, {elsewhere.Rows} rows");
+        // The same without an error. With a look for triggers, permission would have come first.
+        var lost = await Sentences.OnceAsync(proof, coordinator, Plain with { Trigger = "elsewhere" }, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
+        proof.Case("the price of no look for triggers: a trigger writes over a connection of its own, its process dies, and the attempt is closed with that row there", lost.Attempt.State == State.Closed && lost.Rows == 1, $"{lost.Attempt.State}, {lost.Rows} rows");
     }
 
     /// <summary>The SQL is still running when the limit closes the attempt, and tries to commit a moment later.</summary>
@@ -227,6 +232,35 @@ static class PostgresOwnSql
         await admin.ScalarAsync("SELECT pg_terminate_backend(@pid)", ("pid", int.Parse(endless.Old.Connection!.Split(' ')[0])));
         await EndAsync(endless);
         proof.Case("left out: without client_connection_check_interval SQL goes on after its line was cut", still > then && sight == Sight.Active, $"{still - then} rows in half a second, 5 seconds after the cut");
+    }
+
+    /// <summary>Two attempts of a step that replaces its rows, one behind the other. The second has read its number before the first commits. The database asks for
+    /// REPEATABLE READ, so only what Rune asks for itself counts.</summary>
+    private static async Task LockAsync(Proof proof)
+    {
+        const int rows = 10;
+        var admin = (PostgresTarget)proof.Target;
+        await admin.ScalarAsync($"ALTER DATABASE {proof.Admin.Database} SET default_transaction_isolation = 'repeatable read'");
+        foreach (var isolation in new[] { IsolationLevel.ReadCommitted, IsolationLevel.RepeatableRead })
+        {
+            string step = Guid.NewGuid().ToString("N");
+            var target = isolation == IsolationLevel.ReadCommitted ? admin : new PostgresTarget(proof.Admin) { Isolation = isolation };
+            await using var first = await target.BeginAsync(step, "first");
+            await first.ClearAsync(alone: true);
+            await first.AddRowsAsync(0, rows);
+            await using var second = await target.BeginAsync(step, "second");
+            var clearing = second.ClearAsync(alone: true);
+            for (var waited = Stopwatch.StartNew(); (long)(await admin.ScalarAsync("SELECT count(*) FROM pg_stat_activity WHERE application_name = @step AND wait_event_type = 'Lock' AND wait_event = 'advisory'", ("step", step)))! == 0; await Task.Delay(20))
+                if (waited.Elapsed.TotalSeconds > 60) throw new TimeoutException("The second attempt does not wait for the lock.");
+            await first.CommitAsync();
+            await clearing;
+            await second.AddRowsAsync(0, rows);
+            await second.CommitAsync();
+            int found = await admin.CountAsync(step);
+            bool committed = isolation == IsolationLevel.ReadCommitted;
+            proof.Case(committed ? "a lock for the step keeps its rows from being doubled with READ COMMITTED, also if the database asks for REPEATABLE READ" : "left out: with REPEATABLE READ the lock comes too late, and the rows are doubled", found == (committed ? rows : 2 * rows), $"{found} rows instead of {rows}");
+        }
+        await admin.ScalarAsync($"ALTER DATABASE {proof.Admin.Database} RESET default_transaction_isolation");
     }
 
     private static Task EveryFaultAsync(Proof proof)

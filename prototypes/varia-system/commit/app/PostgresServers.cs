@@ -115,13 +115,20 @@ static class PostgresServers
         {
             foreach (bool safe in new[] { false, true })
             {
-                int again = 0, wrong = 0, right = 0, cannotTell = 0, asExpected = 0;
+                int again = 0, wrong = 0, right = 0, kept = 0, cannotTell = 0, asExpected = 0;
                 for (int i = 0; i < rounds; i++)
                 {
                     await using var administrator = await main.OpenAsync();
                     await using var connection = await main.OpenAsync();
                     // As a load does it, but nothing is left running on the client that would have to be cleaned up.
                     var here = await ReadAsync(main);
+                    string done = "";
+                    if (safe)
+                    {
+                        await PostgresTarget.ScalarAsync(connection, "BEGIN");
+                        done = (await NextAsync(connection)).ToString();
+                        await PostgresTarget.ScalarAsync(connection, "INSERT INTO quiet VALUES (1); COMMIT");
+                    }
                     await PostgresTarget.ScalarAsync(connection, "BEGIN");
                     string number = (string)(await PostgresTarget.ScalarAsync(connection, "SELECT pg_current_xact_id()::text"))!;
                     await PostgresTarget.ScalarAsync(connection, "INSERT INTO quiet VALUES (1)");
@@ -133,11 +140,12 @@ static class PostgresServers
                     if (first <= ulong.Parse(number)) again++;
                     string alone = await NumberAloneAsync(main, number);
                     if (alone == "committed") wrong++; else if (alone == "aborted") right++;
+                    if (safe && await NumberAloneAsync(main, done) == "committed") kept++;
                     if (await main.LookAsync(old) == Sight.CannotSee) cannotTell++;
                     if (Same(here, await ReadAsync(main)).SequenceEqual(expected)) asExpected++;
                 }
-                string detail = $"{rounds} times: the number was given again {again} times, the number alone gave {wrong} wrong and {right} right answers, with the server it was cannot tell {cannotTell} times. The same before and after: {string.Join(", ", expected)}";
-                proof.Case(safe ? $"{name}: a number that was written to the disk first is never given again" : $"{name}: the number may be given again, and the answer is cannot tell", cannotTell == rounds && asExpected == rounds && (safe ? again == 0 && right == rounds : wrong > 0 && wrong == again), detail);
+                string detail = $"{rounds} times: the number was given again {again} times, the number alone gave {wrong} wrong and {right} right answers{(safe ? $" for one that was still running, and {kept} right ones for one that was committed" : "")}, with the server it was cannot tell {cannotTell} times. The same before and after: {string.Join(", ", expected)}";
+                proof.Case(safe ? $"{name}: a number that was written to the disk first is never given again" : $"{name}: the number may be given again, and the answer is cannot tell", cannotTell == rounds && asExpected == rounds && (safe ? again == 0 && right == rounds && kept == rounds : wrong > 0 && wrong == again), detail);
             }
         }
     }
@@ -205,6 +213,29 @@ static class PostgresServers
             proof.Case("a load waits for the disk also if the database is set not to", error is null && database == "off", $"the database says {database}");
         }
         await main.ScalarAsync($"ALTER DATABASE {proof.Admin.Database} RESET synchronous_commit");
+
+        // SQL of your own can switch it off again, also inside a DO block, and the transaction is still Rune's.
+        async Task<int> LostAfterOwnSqlAsync(bool looks)
+        {
+            int lost = 0;
+            for (int i = 0; i < rounds; i++)
+            {
+                string step = Guid.NewGuid().ToString("N");
+                await using var administrator = await main.OpenAsync();
+                await using var load = await main.BeginAsync(step, step);
+                await load.AddRowsAsync(0, 1);
+                var (error, _) = await load.RunAsync(PostgresTarget.Guarded("SET synchronous_commit = off"), false);
+                if (looks && !(await load.LookInsideAsync()).StillOpen) throw new InvalidOperationException("The transaction is not Rune's any more.");
+                var (outcome, _) = await load.CommitAsync();
+                if (error is not null || outcome != Outcome.Committed) throw new InvalidOperationException($"The load was not confirmed: {error}, {outcome}.");
+                await CrashAsync(proof, main, administrator);
+                if (await main.CountAsync(step) == 0) lost++;
+            }
+            return lost;
+        }
+        int unset = await LostAfterOwnSqlAsync(false), setAgain = await LostAfterOwnSqlAsync(true);
+        proof.Case("left out: SQL of your own switches synchronous_commit off, and a crash takes away a load that was confirmed", unset > 0, $"lost in {unset} of {rounds} crashes");
+        proof.Case("SQL of your own switches synchronous_commit off, Rune sets it again before the commit, and no crash takes the load away", setAgain == 0, $"lost in {setAgain} of {rounds} crashes");
     }
 
     /// <summary>What the extra steps cost. On a shared machine, so only to see that none is large.</summary>

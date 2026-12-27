@@ -1,3 +1,4 @@
+using System.Data;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Npgsql;
@@ -6,6 +7,9 @@ using NpgsqlTypes;
 /// <summary>PostgreSQL can say how an old transaction ended, so its look can answer Committed or RolledBack.</summary>
 sealed class PostgresTarget(Server server) : ITarget
 {
+    /// <summary>With a stricter one, the first statement fixes what the whole transaction can see, and the lock of ClearAsync comes too late. Only a test changes it.</summary>
+    public IsolationLevel Isolation { get; init; } = IsolationLevel.ReadCommitted;
+
     public async Task<NpgsqlConnection> OpenAsync(string application = "varia-proof", string? database = null)
     {
         var builder = new NpgsqlDataSourceBuilder(new NpgsqlConnectionStringBuilder
@@ -58,12 +62,14 @@ sealed class PostgresTarget(Server server) : ITarget
     public const string Timeline = "left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)";
     private const string Started = $"({Start} || ' ' || {Crash})";
 
+    private const string WaitForTheDisk = "SELECT set_config('synchronous_commit', 'on', false) WHERE current_setting('synchronous_commit') = 'off'";
+
     public async Task<ILoad> BeginAsync(string step, string attempt, bool knowsItsEnd = true)
     {
         var connection = await OpenAsync(step);
         // Without the first, SQL that runs goes on for as long as it takes after its line was cut. Without the second, a commit can be confirmed before it is on the disk.
-        await ScalarAsync(connection, "SET client_connection_check_interval = '1s'; SELECT set_config('synchronous_commit', 'on', false) WHERE current_setting('synchronous_commit') = 'off'");
-        var transaction = await connection.BeginTransactionAsync();
+        await ScalarAsync(connection, $"SET client_connection_check_interval = '1s'; {WaitForTheDisk}");
+        var transaction = await connection.BeginTransactionAsync(Isolation);
         string savepoint = "varia_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
         string number = (string)(await ScalarAsync(connection, $"SELECT pg_current_xact_id()::text{(knowsItsEnd ? $"; SAVEPOINT {savepoint}" : "")}"))!;
         return new Load(connection, transaction, step, attempt, number, savepoint);
@@ -259,8 +265,11 @@ sealed class PostgresTarget(Server server) : ITarget
 
         private async Task<Inside> ReadInsideAsync()
         {
-            await using var command = new NpgsqlCommand($"SELECT coalesce(pg_current_xact_id_if_assigned()::text, ''), {SystemIdentifier}, {Started}, {Timeline}, (SELECT pid || ' ' || extract(epoch FROM backend_start)::text FROM pg_stat_activity WHERE pid = pg_backend_pid())", connection);
+            // SQL of your own may have switched the setting off. This is the last statement before the commit, and it comes before permission, so that no
+            // request stands between the note and the commit.
+            await using var command = new NpgsqlCommand($"{WaitForTheDisk}; SELECT coalesce(pg_current_xact_id_if_assigned()::text, ''), {SystemIdentifier}, {Started}, {Timeline}, (SELECT pid || ' ' || extract(epoch FROM backend_start)::text FROM pg_stat_activity WHERE pid = pg_backend_pid())", connection);
             await using var row = await command.ExecuteReaderAsync();
+            await row.NextResultAsync();
             await row.ReadAsync();
             // There is no transaction inside a transaction: a second BEGIN is only a warning.
             return new Inside(new OldTransaction(number, row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4)), row.GetString(0) == number, 0);
