@@ -40,18 +40,19 @@ if (process.platform === 'darwin') {
   const r2 = join(work, 'root2'); cpSync(root, r2, { recursive: true, verbatimSymlinks: true }); execFileSync('codesign', ['--remove-signature', join(r2, 'dotnet')]); sign('dn', join(r2, 'dotnet'), [], false); kinds.push(['dotnet adhoc none', [join(r2, 'dotnet'), [hostFile]]])
   const r3 = join(work, 'root3'); cpSync(root, r3, { recursive: true, verbatimSymlinks: true }); execFileSync('codesign', ['--remove-signature', join(r3, 'dotnet')]); sign('dg', join(r3, 'dotnet'), ['get-task-allow'], false); kinds.push(['dotnet adhoc gta', [join(r3, 'dotnet'), [hostFile]]])
 }
-for (const [name, args] of kinds) {
-  try {
-    const t = await Target.start(...args), log = join(work, `${name}.log`)
-    console.log(`TRIAL ${name}: ${await attempt(t, 1000, log)}`)
-    const temp = readdirSync(tmpdir()).filter(f => f.includes(`-${t.processId}-`)).map(f => f.replace(/\d{6,}/g, 'N'))
-    console.log(`TRIAL   files ${temp.join(' ')}; log ${existsSync(log) ? readFileSync(log, 'utf8').slice(-600).replace(/\n/g, ' | ') : 'none'}`)
-    if (process.platform === 'darwin') {
-      const v = spawnSync('lsof', ['-p', String(t.processId)], { encoding: 'utf8', timeout: 20000 })
-      console.log(`TRIAL   coreclr ${v.stdout?.split('\n').filter(l => /libcoreclr|dbi|hostfxr/.test(l)).map(l => l.split(/\s+/).at(-1)).join(' ')}`)
-    }
-    await t.end()
-  } catch (error) { console.log(`TRIAL ${name}: ERROR ${error.message}`) }
+const order = ['own gta', 'own all hardened', 'dotnet adhoc gta', 'dotnet', 'own gta', 'own', 'dotnet', 'own gta']
+const state = title => {
+  const run = (p, a) => spawnSync(p, a, { encoding: 'utf8', timeout: 30000 }).stdout ?? ''
+  console.log(`TRIAL   ${title}: helpers ${run('ps', ['-axo', 'comm=']).split('\n').filter(l => /SecurityAgent|authorizationhost|taskgated|coreauth/.test(l)).join(' ')}; in _developer ${run('id', ['-Gn']).split(/\s+/).includes('_developer')}`)
 }
-await matrix()
+if (process.platform === 'darwin') {
+  await matrix()
+  state('before')
+  console.log(`TRIAL right ${spawnSync('security', ['authorizationdb', 'read', 'system.privilege.taskport'], { encoding: 'utf8' }).stdout.replace(/\s+/g, ' ')}`)
+  for (const name of order) {
+    const t = await Target.start(...kinds.find(kind => kind[0] === name)[1])
+    console.log(`TRIAL ${name}: ${await attempt(t, 2000)}`); state('after'); await t.end()
+  }
+  console.log(spawnSync('log', ['show', '--last', '3m', '--style', 'compact', '--predicate', 'process CONTAINS "taskgated" OR process CONTAINS "authd" OR process CONTAINS "SecurityAgent" OR (process == "kernel" AND eventMessage CONTAINS "task_for_pid")'], { encoding: 'utf8', timeout: 90000, maxBuffer: 1e8 }).stdout?.split('\n').filter(l => /dncdbg|taskport|task_for_pid|Proof|dotnet|interact/i.test(l)).slice(0, 60).map(l => `TRIAL log ${l.slice(0, 400)}`).join('\n'))
+}
 process.exit(0)

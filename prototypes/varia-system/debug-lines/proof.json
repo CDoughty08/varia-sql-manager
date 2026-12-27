@@ -1,13 +1,34 @@
 {
-  "uses": ["extensions"],
+  "uses": [
+    "extensions"
+  ],
   "minutes": 12,
   "phases": [
     {
-      "systems": ["windows", "linux", "mac"],
+      "systems": [
+        "windows",
+        "linux",
+        "mac"
+      ],
       "commands": [
-        { "name": "debug sessions", "run": ["node", "session.mjs"], "writesCases": true },
-        { "name": "trial", "run": ["node", "mac-trial.mjs"], "systems": ["mac"] },
-        { "name": "signatures on a Mac", "run": ["node", "mac.mjs"], "writesCases": true, "systems": ["mac"] }
+        {
+          "name": "debug sessions",
+          "run": [
+            "node",
+            "session.mjs"
+          ],
+          "writesCases": true
+        },
+        {
+          "name": "trial",
+          "run": [
+            "node",
+            "mac-trial.mjs"
+          ],
+          "systems": [
+            "mac"
+          ]
+        }
       ]
     }
   ]
