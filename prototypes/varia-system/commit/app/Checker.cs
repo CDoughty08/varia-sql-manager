@@ -16,7 +16,8 @@ static class Checker
             string name = $"attempt {attempts.IndexOf(attempt) + 1}";
             // A step that replaces its rows deletes those of the attempts before it.
             bool replaced = way.Replace && attempt != attempts[^1];
-            if (found is not 0 and not WorkerSettings.Rows) wrong.Add($"{name} left {found} rows of {WorkerSettings.Rows}");
+            // A part is no fault if a person is asked about it.
+            if (found is not 0 and not WorkerSettings.Rows && attempt is not { State: State.Unknown, Decision: Decision.None }) wrong.Add($"{name} left {found} rows of {WorkerSettings.Rows}");
             if (found > 0 && !attempt.Permitted && !attempt.AlwaysPerson) wrong.Add($"{name} committed without a saved permission");
             if (found > 0 && attempt.State is State.Failed or State.Closed) wrong.Add($"{name} is {attempt.State} and its rows are there");
             if (found > 0 && attempt.Decision == Decision.NotLoaded) wrong.Add($"{name} was settled as not loaded and its rows are there");

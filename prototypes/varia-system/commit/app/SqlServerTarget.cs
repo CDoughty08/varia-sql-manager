@@ -7,7 +7,8 @@ sealed class SqlServerTarget(Server server) : ITarget
 {
     public string ConnectionString(string application = "varia-proof", string? database = null) => new SqlConnectionStringBuilder
     {
-        DataSource = $"{server.Host},{server.Port}", UserID = server.User, Password = server.Password, InitialCatalog = database ?? server.Database, ApplicationName = application,
+        // Without a port and a user it is a server on this computer, for the measurement.
+        DataSource = server.Port == 0 ? server.Host : $"{server.Host},{server.Port}", IntegratedSecurity = server.User == "", UserID = server.User, Password = server.Password, InitialCatalog = database ?? server.Database, ApplicationName = application,
         // The container has a certificate of its own. Nothing may be repeated by the driver, and no old connection may be used again.
         TrustServerCertificate = true, Encrypt = SqlConnectionEncryptOption.Optional, Pooling = false, ConnectRetryCount = 0, ConnectTimeout = 15
     }.ConnectionString;
@@ -36,16 +37,19 @@ sealed class SqlServerTarget(Server server) : ITarget
 
     public string? WhyMarked(string sql) => PlainSql.Read(sql).Why;
 
+    public bool HidesWhatItDid(string sql) => PlainSql.Read(sql).Hides;
+
     /// <summary>A row that is written into a temporary table inside the transaction is there afterwards only if the transaction was committed.</summary>
     private const string EndTable = "#varia_end";
 
-    public async Task<ILoad> BeginAsync(string step, string attempt, bool knowsItsEnd = false)
+    public async Task<ILoad> BeginAsync(string step, string attempt, bool knowsItsEnd = true)
     {
         var connection = await OpenAsync(step);
         await ScalarAsync(connection, null, $"SET XACT_ABORT ON; {(knowsItsEnd ? $"CREATE TABLE {EndTable} (committed bit NOT NULL)" : "")}");
         var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-        if (knowsItsEnd) await ScalarAsync(connection, transaction, $"INSERT {EndTable} VALUES (1)");
-        return new Load(connection, transaction, step, attempt, Convert.ToString(await ScalarAsync(connection, transaction, "SELECT CURRENT_TRANSACTION_ID()"))!);
+        // Together with what is sent anyway, so it costs no message of its own.
+        string number = Convert.ToString(await ScalarAsync(connection, transaction, $"{(knowsItsEnd ? $"INSERT {EndTable} VALUES (1); " : "")}SELECT CURRENT_TRANSACTION_ID()"))!;
+        return new Load(connection, transaction, step, attempt, number);
     }
 
     // The start needs the same right as the look, so a login without it reads nothing. When tempdb was made would be there for every
@@ -86,6 +90,12 @@ sealed class SqlServerTarget(Server server) : ITarget
         catch (SqlException error) when (error.Number == 1222) { return Marker.Busy; }
     }
 
+    public const string LoadedTable = """
+        CREATE TABLE dbo.Loaded (id bigint IDENTITY PRIMARY KEY, step nvarchar(40) NOT NULL, attempt nvarchar(40) NOT NULL, n int NOT NULL, note nvarchar(200) NOT NULL, INDEX byStep (step) WITH (ALLOW_PAGE_LOCKS = OFF));
+        ALTER INDEX ALL ON dbo.Loaded SET (ALLOW_PAGE_LOCKS = OFF);
+
+        """;
+
     public async Task<(Server Sees, Server Blind)> SetUpAsync()
     {
         string password = "Aa1!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -103,9 +113,7 @@ sealed class SqlServerTarget(Server server) : ITarget
             """);
         await connection.ChangeDatabaseAsync(server.Database);
         // Many loads run side by side here, and a bulk copy locks whole pages. Then a stalled load would hold up the others too.
-        await ScalarAsync(connection, null, """
-            CREATE TABLE dbo.Loaded (id bigint IDENTITY PRIMARY KEY, step nvarchar(40) NOT NULL, attempt nvarchar(40) NOT NULL, n int NOT NULL, note nvarchar(200) NOT NULL, INDEX byStep (step) WITH (ALLOW_PAGE_LOCKS = OFF));
-            ALTER INDEX ALL ON dbo.Loaded SET (ALLOW_PAGE_LOCKS = OFF);
+        await ScalarAsync(connection, null, LoadedTable + """
             CREATE TABLE dbo.Marker (attempt nvarchar(40) PRIMARY KEY, what varchar(10) NOT NULL);
             CREATE TABLE dbo.Side (does varchar(10) NOT NULL);
             CREATE TABLE dbo.Triggered (step nvarchar(40) NOT NULL, attempt nvarchar(40) NOT NULL, n int NOT NULL, note nvarchar(200) NOT NULL, PRIMARY KEY (step, attempt, n) WITH (ALLOW_PAGE_LOCKS = OFF));
@@ -140,6 +148,10 @@ sealed class SqlServerTarget(Server server) : ITarget
         string[] more =
         [
             "CREATE TRIGGER dbo.ChildCommits ON dbo.Child AFTER DELETE AS COMMIT", "CREATE TRIGGER dbo.QuietCommits ON dbo.Quiet AFTER INSERT AS COMMIT", "DISABLE TRIGGER dbo.QuietCommits ON dbo.Quiet",
+            "CREATE FUNCTION dbo.SideFunction() RETURNS TABLE AS RETURN (SELECT does FROM dbo.Side)",
+            // It answers only tables with this name, and SELECT ... INTO makes one.
+            "CREATE TRIGGER MadeCommits ON DATABASE FOR CREATE_TABLE AS IF EVENTDATA().value('(/EVENT_INSTANCE/ObjectName)[1]', 'sysname') LIKE 'Made%' COMMIT",
+            "CREATE SCHEMA work", "GRANT CREATE TABLE TO sees; GRANT ALTER ON SCHEMA::work TO sees",
             "CREATE SEQUENCE dbo.Numbers", "CREATE VIEW dbo.SideView AS SELECT does FROM dbo.Side", "CREATE PROCEDURE dbo.Commits AS COMMIT", "CREATE PROCEDURE dbo.Works AS SELECT 1 AS one", "CREATE PROCEDURE dbo.Fails AS THROW 50000, 'no', 1"
         ];
         foreach (string sql in more) await ScalarAsync(connection, null, sql);
@@ -212,6 +224,7 @@ sealed class SqlServerTarget(Server server) : ITarget
         {
             var read = sql is null ? new PlainSql(null, [Into(trigger)], true, !replaces) : PlainSql.Read(sql);
             if (!read.Writes) return null;
+            if (read.CannotTell is not null) return read.CannotTell;
             foreach (string name in read.Tables)
                 if (await ScalarAsync(connection, transaction, WhyTable, ("@name", name), ("@onlyAdds", read.OnlyAdds)) is string why) return $"{name} {why}";
             return null;

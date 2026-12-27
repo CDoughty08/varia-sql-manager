@@ -3,12 +3,17 @@ using System.Net.Sockets;
 
 /// <summary>What a worker process is told on its first line of input. Sql runs after the rows, in the same transaction. Marked: the
 /// SQL can act before the commit, so permission comes first. Null if no person changed the mark, and then the target reads the SQL. Trigger:
-/// the load fires one that does this. BadRow: the second half breaks a rule of the table with the trigger. Proposal: what ANSWER.md asks the
-/// owner about. NoLook: only its half that needs no look for triggers. Mistake: a rule that is broken on purpose.</summary>
-record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool? Marked = null, bool WithValue = false, string? Trigger = null, bool BadRow = false, bool Proposal = false, bool NoLook = false, string? Mistake = null)
+/// the load fires one that does this. BadRow: the second half breaks a rule of the table with the trigger. Without: a rule that is left out, to
+/// show what it is good for. Mistake: a rule that is broken on purpose.</summary>
+record WorkerSettings(Server Server, int CoordinatorPort, string Step, string Attempt, string Process, bool Replace, bool Marker, string? Sql = null, bool? Marked = null, bool WithValue = false, string? Trigger = null, bool BadRow = false, Rule? Without = null, string? Mistake = null)
 {
     public const int Rows = 100;
 }
+
+/// <summary>Connection: for SQL that got permission first, the old attempt is over only when its connection is gone. End: a row in a temporary table
+/// tells after an error if the transaction was committed. Look: permission comes first if there is a trigger or nobody can tell. Hides: a
+/// procedure, or SQL that catches errors, is Unknown when it fails.</summary>
+enum Rule { Connection, End, Look, Hides }
 
 /// <summary>Runs one attempt in a process of its own. It prints "at [point]" and waits for a line before it goes on, so that a fault can
 /// strike exactly there, and "sending" as the note that a commit is about to be sent. The note is in the pipe before the commit is
@@ -36,7 +41,9 @@ static class Worker
     private static async Task<(Outcome, string?)> LoadAsync(WorkerSettings settings, CoordinatorLine line, Action<OldTransaction> seen)
     {
         ILoad? load = null;
-        bool permitted = false, marked = false;
+        // Hiding: SQL is running, or has failed, whose error does not say what it did.
+        bool permitted = false, marked = false, hiding = false;
+        bool Holds(Rule rule) => settings.Without != rule;
         async Task<Inside> LookInsideAsync()
         {
             var inside = await load!.LookInsideAsync();
@@ -46,20 +53,20 @@ static class Worker
         async Task<bool> AskAsync(OldTransaction old, bool first = false)
         {
             // Asked first, something else than Rune's own commit may still act after the transaction.
-            old = old with { UntilGone = first && settings.Proposal };
+            old = old with { UntilGone = first && Holds(Rule.Connection) };
             await At("asking");
             // No answer never means yes: it asks again until there is one.
             permitted = (await line.AskUntilAnsweredAsync(new Request("may commit", settings.Attempt, settings.Process, Old: old))).Yes;
             return permitted;
         }
-        // After an error, how did the transaction end that Rune did not end? Without the proposal, and without a line, nobody knows.
-        async Task<bool?> WasCommittedAsync() => settings.Proposal && load is not null ? await load.WasCommittedAsync() : null;
+        // After an error, how did the transaction end that Rune did not end? Without a line nobody knows.
+        async Task<bool?> WasCommittedAsync() => Holds(Rule.End) && load is not null ? await load.WasCommittedAsync() : null;
         try
         {
             var target = ITarget.Of(settings.Server);
-            load = await target.BeginAsync(settings.Step, settings.Attempt, settings.Proposal);
+            load = await target.BeginAsync(settings.Step, settings.Attempt);
             await At("open");
-            if (settings.Proposal && !settings.NoLook && await load.WhyAskFirstAsync(settings.Trigger, settings.Replace, null) is not null)
+            if (Holds(Rule.Look) && await load.WhyAskFirstAsync(settings.Trigger, settings.Replace, null) is not null)
             {
                 if (!await AskAsync((await LookInsideAsync()).Old, first: true)) return (Outcome.Failed, "refused");
                 Console.WriteLine("sending");
@@ -72,14 +79,20 @@ static class Worker
             if (settings.Sql is not null)
             {
                 marked = settings.Marked ?? target.WhyMarked(settings.Sql) is not null;
-                if (!permitted && (marked || settings.Proposal && !settings.NoLook && await load.WhyAskFirstAsync(null, false, settings.Sql) is not null))
+                if (!permitted && (marked || Holds(Rule.Look) && await load.WhyAskFirstAsync(null, false, settings.Sql) is not null))
                 {
                     if (!await AskAsync((await LookInsideAsync()).Old, first: true)) return (Outcome.Failed, "refused");
                     Console.WriteLine("sending");
                 }
+                hiding = Holds(Rule.Hides) && target.HidesWhatItDid(settings.Sql);
                 var (error, endedIt) = await load.RunAsync(settings.Sql, settings.WithValue);
-                // Most errors roll the transaction back, so its end alone says nothing. Only for marked SQL it may have been a commit.
-                if (error is not null) return ((marked || endedIt) && !(await LookInsideAsync()).StillOpen || !marked && await WasCommittedAsync() == true ? Outcome.Ended : Outcome.Failed, $"the SQL got {error}");
+                if (error is not null)
+                {
+                    // Most errors roll the transaction back, so its end alone says nothing. Only for marked SQL it may have been a commit.
+                    bool unknown = hiding || (marked || endedIt) && !(await LookInsideAsync()).StillOpen || !marked && await WasCommittedAsync() == true;
+                    return (unknown ? Outcome.Ended : Outcome.Failed, $"the SQL got {error}");
+                }
+                hiding = false;
                 await At("ran");
             }
             await At("loaded");
@@ -97,8 +110,9 @@ static class Worker
         }
         catch (Exception error) when (Expected(error))
         {
+            if (hiding && !permitted) return (Outcome.Ended, error.Message);
             // Marked SQL may have written something of its own after the ROLLBACK, so there "not committed" is not enough. Plain SQL has stopped.
-            if (!marked && await WasCommittedAsync() is { } committed) return (committed ? Outcome.Ended : Outcome.Failed, error.Message);
+            if (!marked && !hiding && await WasCommittedAsync() is { } committed) return (committed ? Outcome.Ended : Outcome.Failed, error.Message);
             // Without permission nothing was sent that lasts. With it, only the target itself can say no.
             return (permitted ? Outcome.NoAnswer : Outcome.Failed, error.Message);
         }

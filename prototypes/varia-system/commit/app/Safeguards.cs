@@ -1,11 +1,11 @@
 using System.Diagnostics;
 using Microsoft.Data.SqlClient;
 
-/// <summary>What ANSWER.md asks the owner about. Nobody has decided it yet, and no design page says it. Each gap is shown as it is today,
-/// and then with the proposal.</summary>
-static class Proposals
+/// <summary>The rules for what Rune does not see: SQL that goes on after its transaction, and triggers. Each is also left out once, to show that the
+/// test would see it.</summary>
+static class Safeguards
 {
-    private static readonly WorkerSettings Proposed = Sentences.Plain with { Proposal = true };
+    private static readonly WorkerSettings Plain = Sentences.Plain;
 
     public static async Task AllAsync(Proof proof)
     {
@@ -16,7 +16,7 @@ static class Proposals
         await TriggersAsync(proof, coordinator);
         await LostInTheMiddleAsync(proof, coordinator);
         await LookFirstAsync(proof);
-        await CostAsync(proof);
+        await EveryFaultAsync(proof);
     }
 
     /// <summary>Marked SQL ends the transaction and writes its rows later. In between the old transaction is over, and nothing is there.</summary>
@@ -25,17 +25,17 @@ static class Proposals
         const string sql = "ROLLBACK; WAITFOR DELAY '00:00:08'; " + OwnSql.Rows;
         Way own = Way.All.First(way => way is { Choice: Choice.MyOwnCheck, Sees: true }), ownBlind = Way.All.First(way => way is { Choice: Choice.MyOwnCheck, Sees: false }), markerBlind = Way.All.First(way => way.Choice == Choice.MarkerCheck);
         var marker = new Way("my own check with a marker, with the right", Choice.MarkerCheck, true);
-        // With the proposal: loaded once and settled by the look, or left for a person.
-        (Way Way, bool Proposal, Verdict Verdict, bool Dies)[] cases =
+        // Loaded once and settled by the look, or left for a person. Without the rule, doubled.
+        (Way Way, bool Holds, Verdict Verdict, bool Dies)[] cases =
         [
-            (own, false, Verdict.Right, false), (markerBlind, false, Verdict.Right, false),
+            (own, false, Verdict.Wrong, false), (markerBlind, false, Verdict.Wrong, false),
             (own, true, Verdict.Right, false), (own, true, Verdict.Right, true), (ownBlind, true, Verdict.Unknown, false), (marker, true, Verdict.Unknown, false), (markerBlind, true, Verdict.Unknown, false)
         ];
         int alerts = 0;
         await proof.SideBySideAsync(cases.Select(one => (Func<Task>)(async () =>
         {
             var step = new StepRun(coordinator, one.Way.Sees ? proof.Sees : proof.Blind, one.Way);
-            await step.RunAsync(special: Sentences.Plain with { Sql = sql, WithValue = true, Marker = one.Way.Choice == Choice.MarkerCheck, Proposal = one.Proposal }, atPoint: (machine, said) =>
+            await step.RunAsync(special: Sentences.Plain with { Sql = sql, WithValue = true, Marker = one.Way.Choice == Choice.MarkerCheck, Without = one.Holds ? null : Rule.Connection }, atPoint: (machine, said) =>
             {
                 if (said != "asking") return Task.CompletedTask;
                 if (one.Dies) _ = Task.Run(async () => { while (!machine.Said.Contains("sending")) await Task.Delay(20); await Task.Delay(1000); machine.Kill(); });
@@ -43,9 +43,9 @@ static class Proposals
                 return Task.CompletedTask;
             });
             var (verdict, what) = await Checker.JudgeAsync(coordinator, proof.Target, step, one.Way);
-            string name = $"{(one.Proposal ? "proposal, wait for the connection" : "over, then look, is safe for marked SQL that goes on after its transaction")}: {one.Way.Name}{(one.Dies ? ", its process dies" : "")}";
-            proof.Case(name, verdict == one.Verdict, $"{verdict}, {what}, {step.Attempts.Count} attempts");
-            if (!one.Proposal && await coordinator.ReadAsync(step.Attempts[0]) is { Decision: Decision.NotLoaded, Alert: not null }) Interlocked.Increment(ref alerts);
+            string name = $"{(one.Holds ? "marked SQL that goes on after its transaction is not doubled" : "left out: a check that waits only for the transaction doubles marked SQL that goes on")}: {one.Way.Name}{(one.Dies ? ", its process dies" : "")}";
+            proof.Case(name, verdict == one.Verdict && (one.Holds || what.Contains("doubled")), $"{verdict}, {what}, {step.Attempts.Count} attempts");
+            if (!one.Holds && await coordinator.ReadAsync(step.Attempts[0]) is { Decision: Decision.NotLoaded, Alert: not null }) Interlocked.Increment(ref alerts);
         })));
         proof.Case("a late report that the SQL ended the transaction opens an alert, also after \"not loaded\"", alerts == 2, $"{alerts} of 2");
     }
@@ -144,34 +144,42 @@ static class Proposals
     /// <summary>A trigger that ended the transaction, while the worker and its line are fine.</summary>
     private static async Task TriggersAsync(Proof proof, CoordinatorHost coordinator)
     {
-        const string sentence = "proposal, a transaction that Rune did not end";
+        const string sentence = "a transaction that Rune did not end";
         const int all = WorkerSettings.Rows, half = all / 2;
-        var noLook = Proposed with { NoLook = true };
+        // Without the look, so that no permission helps and only the row in the temporary table is left.
+        var noLook = Plain with { Without = Rule.Look };
         (string Name, WorkerSettings Settings, State State, int Rows)[] cases =
         [
             ("the load, a trigger commits", noLook with { Trigger = "commit" }, State.Unknown, half),
             ("the load, a trigger commits and then fails with an error of its own", noLook with { Trigger = "commit, error" }, State.Unknown, half),
             ("the load, a trigger commits and begins a new one", noLook with { Trigger = "commit, begin" }, State.Unknown, half),
             ("the load, a trigger rolls back", noLook with { Trigger = "rollback" }, State.Failed, 0),
-            ("the load, a trigger rolls back, with permission before the first row", Proposed with { Trigger = "rollback" }, State.Failed, 0),
-            // It stays Failed, and the next try writes the row again. ANSWER.md says so.
-            ("the load, a trigger rolls back and then writes a row of the load, which is missed", noLook with { Trigger = "rollback, write" }, State.Failed, 1),
+            ("the load, a trigger rolls back, with permission before the first row", Plain with { Trigger = "rollback" }, State.Failed, 0),
+            ("the load, a trigger commits, with permission before the first row", Plain with { Trigger = "commit" }, State.Unknown, half),
+            // Nobody can tell this one from a trigger that only refuses a row. ANSWER.md says so.
+            ("the load, a trigger rolls back and then writes a row of the load", Plain with { Trigger = "rollback, write" }, State.Unknown, 1),
             ("the load, a trigger does no harm", noLook with { Trigger = "nothing" }, State.Committed, all),
             ("the load, a trigger does no harm, and a row fails", noLook with { Trigger = "nothing", BadRow = true }, State.Failed, 0),
-            ("the load, a trigger does no harm, and a row fails, with permission before the first row", Proposed with { Trigger = "nothing", BadRow = true }, State.Failed, 0),
+            ("the load, a trigger does no harm, and a row fails, with permission before the first row", Plain with { Trigger = "nothing", BadRow = true }, State.Failed, 0),
             ("plain SQL, a trigger commits", noLook with { Sql = OwnSql.Commits }, State.Unknown, all),
             ("plain SQL, a trigger behind a view commits", noLook with { Sql = "INSERT dbo.SideView VALUES ('commit')" }, State.Unknown, all),
+            ("plain SQL, a trigger behind a function commits", noLook with { Sql = "INSERT dbo.SideFunction() VALUES ('commit')" }, State.Unknown, all),
+            ("plain SQL, a trigger of the database commits", noLook with { Sql = "SELECT 1 AS a INTO work.Made3" }, State.Unknown, all),
             ("plain SQL, a trigger behind a cascade commits", noLook with { Sql = "INSERT dbo.Parent VALUES (1); INSERT dbo.Child VALUES (1); DELETE dbo.Parent WHERE id = 1" }, State.Unknown, all),
             ("plain SQL, a trigger rolls back", noLook with { Sql = "INSERT dbo.Side VALUES ('rollback')" }, State.Failed, 0),
-            ("SQL that catches the error of a trigger that rolled back, writes and then fails", Proposed with { Sql = $"{OwnSql.Caught}; {OwnSql.Rows}; THROW 50000, 'no', 1;", WithValue = true }, State.Unknown, all),
+            ("SQL that catches the error of a trigger that rolled back, writes and then fails", Plain with { Sql = $"{OwnSql.Caught}; {OwnSql.Rows}; THROW 50000, 'no', 1;", WithValue = true }, State.Unknown, all),
             ("plain SQL that fails without a trigger", noLook with { Sql = "SELECT 1 / 0" }, State.Failed, 0),
-            ("marked SQL that rolls back, writes and then fails stays Unknown", Proposed with { Sql = "ROLLBACK; INSERT dbo.Loaded (step, attempt, n, note) VALUES (@step, @attempt, 1, ''); THROW 50000, 'no', 1;", WithValue = true }, State.Unknown, 1)
+            ("marked SQL that rolls back, writes and then fails stays Unknown", Plain with { Sql = "ROLLBACK; INSERT dbo.Loaded (step, attempt, n, note) VALUES (@step, @attempt, 1, ''); THROW 50000, 'no', 1;", WithValue = true }, State.Unknown, 1)
         ];
         await proof.SideBySideAsync(cases.Select(one => (Func<Task>)(async () =>
         {
             var run = await Sentences.OnceAsync(proof, coordinator, one.Settings);
             proof.Case($"{sentence}: {one.Name}", run.Attempt.State == one.State && run.Rows == one.Rows && (one.State != State.Unknown || run.Attempt.Reported == nameof(Outcome.Ended)), $"{run.Attempt.State}, reported {run.Attempt.Reported}, {run.Rows} rows: {run.Attempt.Why?.ReplaceLineEndings(" ")}");
         })));
+        var failed = await Sentences.OnceAsync(proof, coordinator, Plain with { Sql = OwnSql.Commits, Without = Rule.End });
+        proof.Case("left out: without the row an error counts as Failed although a trigger had committed", failed.Attempt.State == State.Failed && failed.Rows == all, $"{failed.Attempt.State}, {failed.Rows} rows");
+        var hidden = await Sentences.OnceAsync(proof, coordinator, Plain with { Sql = $"{OwnSql.Caught}; {OwnSql.Rows}; THROW 50000, 'no', 1;", WithValue = true, Marked = false, Without = Rule.Hides });
+        proof.Case("left out: the row alone calls SQL that caught an error Failed", hidden.Attempt.State == State.Failed && hidden.Rows == all, $"{hidden.Attempt.State}, {hidden.Rows} rows");
     }
 
     /// <summary>The trigger has committed and still runs, so the worker has heard nothing, when the worker, its line or its contact is lost.</summary>
@@ -180,22 +188,22 @@ static class Proposals
         const string trigger = "commit, wait";
         (string Name, WorkerSettings Settings, bool Cut, State State, int Rows)[] cases =
         [
-            ("a closed attempt can never commit: the load fires a trigger that commits, and its process dies", Sentences.Plain with { Trigger = trigger }, false, State.Unknown, WorkerSettings.Rows / 2),
-            ("proposal, permission before the first row: a trigger commits, and its process dies", Proposed with { Trigger = trigger }, false, State.Unknown, WorkerSettings.Rows / 2),
-            ("proposal, permission before the first row: a trigger commits, and the line to the database is cut", Proposed with { Trigger = trigger }, true, State.Unknown, WorkerSettings.Rows / 2)
+            ("left out: without the look for triggers an attempt is closed with its rows there", Plain with { Trigger = trigger, Without = Rule.Look }, false, State.Closed, WorkerSettings.Rows / 2),
+            ("permission before the first row: a trigger commits, and its process dies", Plain with { Trigger = trigger }, false, State.Unknown, WorkerSettings.Rows / 2),
+            ("permission before the first row: a trigger commits, and the line to the database is cut", Plain with { Trigger = trigger }, true, State.Unknown, WorkerSettings.Rows / 2)
         ];
         await proof.SideBySideAsync(cases.Select(one => (Func<Task>)(async () =>
         {
             var run = await Sentences.OnceAsync(proof, coordinator, one.Settings, "open", (machine, id) => { _ = OwnSql.OnceRowsAreThereAsync(proof, machine, one.Cut ? machine.Database.Cut : machine.Kill); return Task.CompletedTask; });
             proof.Case(one.Name, run.Attempt.State == one.State && run.Rows == one.Rows, $"{run.Attempt.State}, {run.Rows} rows: {run.Attempt.Why}");
         })));
-        var (late, _) = await OwnSql.LoseAsync(proof, coordinator, Proposed with { Trigger = trigger }, asks: true);
-        proof.Case("proposal, permission before the first row: a trigger commits, and contact is lost", late.Attempt.State == State.Unknown && late.Rows == WorkerSettings.Rows / 2, $"{late.Attempt.State}, {late.Rows} rows");
-        (late, _) = await OwnSql.LoseAsync(proof, coordinator, Proposed with { Sql = "WAITFOR DELAY '00:00:05'; " + OwnSql.Commits }, asks: true);
-        proof.Case("proposal, permission before plain SQL: a trigger commits after contact was lost", late.Attempt.State == State.Unknown && late.Rows == WorkerSettings.Rows, $"{late.Attempt.State}, {late.Rows} rows");
-        var none = await Sentences.OnceAsync(proof, coordinator, Proposed, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
-        proof.Case("proposal, permission before the first row: a table without a trigger is closed as today", none.Attempt.State == State.Closed && none.Rows == 0, $"{none.Attempt.State}, {none.Rows} rows");
-        var harmless = await Sentences.OnceAsync(proof, coordinator, Proposed with { Trigger = "nothing" }, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
+        var (late, _) = await OwnSql.LoseAsync(proof, coordinator, Plain with { Trigger = trigger }, asks: true);
+        proof.Case("permission before the first row: a trigger commits, and contact is lost", late.Attempt.State == State.Unknown && late.Rows == WorkerSettings.Rows / 2, $"{late.Attempt.State}, {late.Rows} rows");
+        (late, _) = await OwnSql.LoseAsync(proof, coordinator, Plain with { Sql = "WAITFOR DELAY '00:00:05'; " + OwnSql.Commits }, asks: true);
+        proof.Case("permission before plain SQL: a trigger commits after contact was lost", late.Attempt.State == State.Unknown && late.Rows == WorkerSettings.Rows, $"{late.Attempt.State}, {late.Rows} rows");
+        var none = await Sentences.OnceAsync(proof, coordinator, Plain, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
+        proof.Case("permission before the first row: a table without a trigger is closed", none.Attempt.State == State.Closed && none.Rows == 0, $"{none.Attempt.State}, {none.Rows} rows");
+        var harmless = await Sentences.OnceAsync(proof, coordinator, Plain with { Trigger = "nothing" }, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
         proof.Case("the price of the look: a table with a harmless trigger is Unknown", harmless.Attempt.State == State.Unknown && harmless.Rows == 0, $"{harmless.Attempt.State}, {harmless.Rows} rows");
     }
 
@@ -208,12 +216,19 @@ static class Proposals
         // It may see every table except the one that the delete cascades to.
         var denied = await new SqlServerSentences(proof, null!).LoginAsync("denied", "VIEW DEFINITION");
         await admin.ScalarAsync("GRANT DELETE ON dbo.Parent TO denied; DENY VIEW DEFINITION ON dbo.Child TO denied");
-        const string trigger = "has a trigger", unseen = "cannot be seen here", cascade = "may cascade";
+        const string trigger = "has a trigger", unseen = "cannot be seen here", cascade = "may cascade", function = "through a function";
         (ITarget Login, string Sql, string? Why)[] cases =
         [
             (ITarget.Of(proof.Sees), "INSERT dbo.Side VALUES ('x')", trigger), (ITarget.Of(proof.Sees), "INSERT side VALUES ('x')", trigger), (ITarget.Of(proof.Sees), "MERGE dbo.Side AS s USING (VALUES (1)) AS v (a) ON 1 = 0 WHEN MATCHED THEN DELETE;", trigger),
             (ITarget.Of(proof.Sees), "UPDATE s SET does = 'x' FROM dbo.Side AS s", trigger), (ITarget.Of(proof.Sees), "WITH s AS (SELECT * FROM dbo.Side) DELETE s", trigger), (ITarget.Of(proof.Sees), "INSERT dbo.SideByAnotherName VALUES ('x')", trigger),
-            (ITarget.Of(proof.Sees), "INSERT dbo.SideView VALUES ('x')", "is not a table"), (ITarget.Of(proof.Sees), "INSERT dbo.Elsewhere VALUES (1)", unseen), (ITarget.Of(proof.Sees), "INSERT master.dbo.t VALUES (1)", unseen),
+            (ITarget.Of(proof.Sees), "INSERT dbo.SideView VALUES ('x')", "is not a table"), (ITarget.Of(proof.Sees), "SELECT 1 AS a INTO dbo.New", "makes a table"), (ITarget.Of(proof.Sees), "SELECT 1 AS a INTO #new", null),
+            // Through a function, also under another name. Only one that is read does no harm.
+            (ITarget.Of(proof.Sees), "INSERT dbo.SideFunction() VALUES ('x')", function), (ITarget.Of(proof.Sees), "INSERT SideFunction() VALUES ('x')", function), (ITarget.Of(proof.Sees), "UPDATE dbo.SideFunction() SET does = 'x'", function), (ITarget.Of(proof.Sees), "DELETE dbo.SideFunction()", function),
+            (ITarget.Of(proof.Sees), "MERGE dbo.SideFunction() AS s USING (VALUES (1)) AS v (a) ON 1 = 0 WHEN NOT MATCHED THEN INSERT VALUES ('x');", function), (ITarget.Of(proof.Sees), "UPDATE f SET does = 'x' FROM dbo.SideFunction() AS f", function), (ITarget.Of(proof.Sees), "DELETE SideFunction FROM dbo.SideFunction()", function),
+            (ITarget.Of(proof.Sees), "WITH f AS (SELECT * FROM dbo.SideFunction()) INSERT f VALUES ('x')", function), (ITarget.Of(proof.Sees), "WITH f AS (SELECT * FROM dbo.SideFunction()) MERGE f USING (VALUES (1)) AS v (a) ON 1 = 0 WHEN NOT MATCHED THEN INSERT VALUES ('x');", function), (ITarget.Of(proof.Sees), "DELETE f FROM (SELECT * FROM dbo.SideFunction()) AS f", function),
+            (ITarget.Of(proof.Sees), "INSERT dbo.Quiet SELECT 1 FROM dbo.SideFunction()", null), (ITarget.Of(proof.Sees), "SELECT * FROM dbo.SideFunction()", null),
+            (ITarget.Of(proof.Sees), "INSERT dbo.Quiet OUTPUT 'x' INTO dbo.Side VALUES (1)", trigger),
+            (ITarget.Of(proof.Sees), "INSERT dbo.Elsewhere VALUES (1)", unseen), (ITarget.Of(proof.Sees), "INSERT master.dbo.t VALUES (1)", unseen),
             (ITarget.Of(proof.Sees), "DELETE dbo.Parent", cascade), (ITarget.Of(proof.Sees), "INSERT dbo.Parent VALUES (2)", null), (ITarget.Of(proof.Sees), "INSERT dbo.Quiet VALUES (1)", null), (ITarget.Of(proof.Sees), "INSERT varia_proof_commit.dbo.Quiet VALUES (1)", null),
             (ITarget.Of(proof.Sees), "UPDATE q SET id = 1 FROM dbo.Quiet AS q", null), (ITarget.Of(proof.Sees), "INSERT #t VALUES (1)", null), (ITarget.Of(proof.Sees), "DECLARE @t table (a int); INSERT @t VALUES (1)", null), (ITarget.Of(proof.Sees), "SELECT * FROM dbo.Side", null),
             (narrow, "INSERT dbo.Triggered (n) VALUES (1)", trigger), (narrow, "INSERT dbo.Side VALUES ('x')", unseen), (narrow, "INSERT dbo.SideByAnotherName VALUES ('x')", unseen), (narrow, "DELETE dbo.Parent", cascade), (narrow, "INSERT dbo.Parent VALUES (2)", null),
@@ -231,25 +246,35 @@ static class Proposals
             string? found = await load.WhyAskFirstAsync(null, false, sql);
             if (why is null ? found is not null : found?.EndsWith(why, StringComparison.Ordinal) != true) bad.Add($"{(login == narrow ? "narrow: " : login == denied ? "denied: " : "")}{sql} gave {found ?? "nothing"}");
         }
-        proof.Case("proposal, the look finds a trigger, or says that it cannot see", bad.Count == 0, $"{cases.Length - bad.Count} of {cases.Length}{string.Concat(bad.Select(one => "; " + one))}");
+        proof.Case("the look finds a trigger, or says that it cannot see", bad.Count == 0, $"{cases.Length - bad.Count} of {cases.Length}{string.Concat(bad.Select(one => "; " + one))}");
         int behindView = (int)(await admin.ScalarAsync("SELECT count(*) FROM sys.triggers WHERE parent_id = OBJECT_ID('dbo.SideView')"))!;
         await using var connection = await narrow.OpenAsync();
         int keys = (int)(await SqlServerTarget.ScalarAsync(connection, null, "SELECT count(*) FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID('dbo.Parent')"))!;
         proof.Case("a view does not list the trigger of its table, and a login may not see a cascade", behindView == 0 && keys == 0, $"{behindView} triggers on the view, {keys} foreign keys seen");
     }
 
-    /// <summary>Every fault at every point with the proposal, on a table without a trigger and on one with a harmless trigger.</summary>
-    private static async Task CostAsync(Proof proof)
+    /// <summary>Every fault at every point on loads that ask for permission first. The matrix of the combinations has the others.</summary>
+    private static async Task EveryFaultAsync(Proof proof)
     {
-        var person = Way.All[0];
-        foreach (string? trigger in new[] { null, "nothing" })
+        Way sees = Way.All[0], blind = Way.All[1];
+        Point[] beforeTheRows = [Point.Open, Point.RequestOnItsWay, Point.YesOnItsWay];
+        // Once a trigger has committed, the load is Unknown and only a person can go on. Such a load reaches no later point.
+        (string Name, WorkerSettings Settings, Way Way, Point[] Points, Verdict[] Good)[] groups =
+        [
+            ("a table with a harmless trigger", Plain with { Trigger = "nothing" }, sees, Enum.GetValues<Point>(), [Verdict.Right]),
+            ("a table with a harmless trigger, without the right", Plain with { Trigger = "nothing" }, blind, Enum.GetValues<Point>(), [Verdict.Right, Verdict.Unknown]),
+            ("a procedure that does no harm", Plain with { Sql = "EXEC dbo.Works" }, sees, Enum.GetValues<Point>(), [Verdict.Right]),
+            ("a procedure that does no harm, without the right", Plain with { Sql = "EXEC dbo.Works" }, blind, Enum.GetValues<Point>(), [Verdict.Right, Verdict.Unknown]),
+            ("a table with a trigger that commits", Plain with { Trigger = "commit" }, sees, beforeTheRows, [Verdict.Unknown])
+        ];
+        foreach (var (name, settings, way, points, good) in groups)
         {
-            var all = from fault in Enum.GetValues<Fault>() from point in Enum.GetValues<Point>() select (fault, point, person);
-            var results = await Combinations.RunAsync(proof.Admin, proof.Sees, proof.Blind, all, special: Proposed with { Trigger = trigger });
-            var bad = results.Where(result => result.Verdict != Verdict.Right || !result.Struck || !result.AllEnded).ToList();
+            var all = from fault in Enum.GetValues<Fault>() from point in points select (fault, point, way);
+            var results = await Combinations.RunAsync(proof.Admin, proof.Sees, proof.Blind, all, special: settings);
+            var bad = results.Where(result => !good.Contains(result.Verdict) || !result.Struck || !result.AllEnded).ToList();
             foreach (var result in bad.Take(10)) proof.Say($"{result.Fault} at {result.Point}: {result.First} ({result.FirstWhy}), {result.Verdict}, {result.What}. {result.Story}");
-            proof.Case($"proposal, every fault at every point: {(trigger is null ? "a table without a trigger" : "a table with a harmless trigger")}", bad.Count == 0,
-                $"{results.Count - bad.Count} of {results.Count} loaded once, {results.Count(result => result.First == State.Unknown)} first attempts Unknown");
+            proof.Case($"every fault at every point: {name}", results.Count > 0 && bad.Count == 0,
+                $"{results.Count - bad.Count} of {results.Count}: {Combinations.Count(results)}, {results.Count(result => result.First == State.Unknown)} first attempts Unknown");
         }
     }
 }

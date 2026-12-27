@@ -107,7 +107,10 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
         if (choice == Choice.RunItAgain) return Decision.RunAgain;
         // Rows that are there have been committed. Rows that are missing mean something only once the old transaction is over, and
         // the look comes after that. A person who is told that it may still be running does the same, and otherwise waits.
-        if (await _target.CountAsync(Step) > 0) return Decision.Loaded;
+        // A trigger that commits can leave a part of them, and then only a person can put it right.
+        int rows = await _target.CountAsync(Step);
+        if (rows >= WorkerSettings.Rows) return Decision.Loaded;
+        if (rows > 0) return Decision.None;
         return sight == Sight.CannotSee ? Decision.None : Decision.NotLoaded;
     }
 }

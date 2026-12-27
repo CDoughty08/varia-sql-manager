@@ -17,7 +17,7 @@ static class OwnSql
         (Kind.Plain, "SET NOCOUNT ON; WAITFOR DELAY '00:00:00.010'"), (Kind.Plain, "IF 1 = 1 SELECT 1 ELSE PRINT 'x'"), (Kind.Plain, "DECLARE @i int = 0; WHILE @i < 3 BEGIN SET @i += 1; CONTINUE END"),
         (Kind.Plain, "SELECT CASE 1 WHEN 1 THEN -1 END, CASE WHEN 1 = 1 THEN 1 END, IIF(1 = 1, 1, 2), NULLIF(1, 2), COALESCE(NULL, 1), LEFT('a', 1), RIGHT('a', 1), ABS(-1), @@ROWCOUNT, CURRENT_TIMESTAMP, (SELECT 1), JSON_OBJECT('a': 1)"),
         (Kind.Plain, "SELECT CAST('1' AS int) AS a, TRY_CAST('1' AS int) AS b, CONVERT(int, '1') AS c, TRY_CONVERT(int, '1') AS d, PARSE('1' AS int) AS e, TRY_PARSE('1' AS int) AS f, SYSUTCDATETIME() AT TIME ZONE 'UTC' AS g, IDENTITY(int) AS h INTO #values"),
-        (Kind.Plain, "SELECT NEXT VALUE FOR dbo.Numbers"), (Kind.Plain, "RAISERROR('x', 16, 1); RETURN"), (Kind.Plain, "SELECT 1 / 0"),
+        (Kind.Plain, "SELECT NEXT VALUE FOR dbo.Numbers"), (Kind.Plain, "RAISERROR('x', 16, 1) WITH NOWAIT; RETURN"), (Kind.Plain, "INSERT dbo.SideFunction() VALUES ('rollback')"), (Kind.Plain, "SELECT 1 / 0"),
         // It ends the transaction, however well it hides.
         (Kind.Ends, "COMMIT"), (Kind.Ends, "ROLLBACK"), (Kind.Ends, "commit work"), (Kind.Ends, "BEGIN TRANSACTION"), (Kind.Ends, "SELECT 1 COMMIT"), (Kind.Ends, "SELECT 1COMMIT"), (Kind.Ends, "SELECT 1 a;;;COMMIT"),
         (Kind.Ends, "SELECT 'it''s' COMMIT"), (Kind.Ends, "SELECT ']' AS [a]]b] COMMIT"), (Kind.Ends, "/* /* */ */ COMMIT"), (Kind.Ends, "-- x\rCOMMIT"), (Kind.Ends, "(SELECT 1) COMMIT"),
@@ -28,6 +28,8 @@ static class OwnSql
         (Kind.Marked, "BEGIN TRY SELECT 1 / 0 END TRY BEGIN CATCH THROW END CATCH"), (Kind.Marked, "BEGIN TRY SELECT 1 / 0 END TRY BEGIN CATCH PRINT 'x' END CATCH"), (Kind.Marked, "IF 1 = 1 BEGIN BEGIN TRY SELECT 1 END TRY BEGIN CATCH END CATCH END"),
         // It may act outside the transaction, or Rune cannot read it. Not all of it could run here.
         (Kind.Marked, "SELECT AI_GENERATE_EMBEDDINGS(a USE MODEL M) FROM dbo.t"), (Kind.Marked, "UPDATE dbo.t SET a = AI_GENERATE_EMBEDDINGS(b USE MODEL M)"), (Kind.Marked, "SELECT 1 WHERE EXISTS (SELECT AI_GENERATE_EMBEDDINGS('a' USE MODEL M))"),
+        // A message in the log of the server can start a job. One with a number is written there if its owner said so.
+        (Kind.Marked, "RAISERROR('x', 10, 1) WITH LOG"), (Kind.Marked, "RAISERROR('x', 10, 1) WITH NOWAIT, LOG"), (Kind.Marked, "RAISERROR(50005, 10, 1)"), (Kind.Marked, "DECLARE @n int = 50005; RAISERROR(@n, 10, 1)"),
         (Kind.Marked, "INSERT dbo.Quiet EXEC dbo.Works"), (Kind.Marked, "INSERT dbo.Quiet EXEC ('SELECT 1')"), (Kind.Marked, "SELECT 1\nGO\ndbo.Commits"), (Kind.Marked, "SELECT 1\nGO -- x\ndbo.Commits"), (Kind.Marked, "SELECT 1\nGO 2\nSELECT 2"),
         // The ODBC driver, and so sqlcmd, turns this into a call. The .NET driver does not.
         (Kind.Marked, "{call dbo.Commits}"), (Kind.Marked, "SELECT 1; dbo.Commits"), (Kind.Marked, "EXEC msdb.dbo.sp_start_job 'x'"), (Kind.Marked, "EXEC (N'SELECT 1') AT anotherServer"), (Kind.Marked, "SELECT * FROM anotherServer.db.dbo.t"),
@@ -53,7 +55,7 @@ static class OwnSql
     /// <summary>Runs SQL in a load that is thrown away. Ends: committed, or one more transaction is open. A rollback by an error is neither.</summary>
     private static async Task<(bool Ends, bool RolledBack)> TryAsync(ITarget target, string sql)
     {
-        await using var load = await target.BeginAsync("text", "text", knowsItsEnd: true);
+        await using var load = await target.BeginAsync("text", "text");
         await load.RunAsync(sql, false);
         var inside = await load.LookInsideAsync();
         bool rolledBack = !inside.StillOpen && await load.WasCommittedAsync() == false;
@@ -110,7 +112,7 @@ static class OwnSql
 
     private static async Task EndsAsync(Proof proof, CoordinatorHost coordinator)
     {
-        const string sentence = "SQL that ends the transaction gives Unknown", open = "SQL that leaves the transaction open is no Unknown";
+        const string sentence = "SQL that ends the transaction gives Unknown", hides = "SQL that hides what it did is Unknown when it fails", open = "SQL that leaves the transaction open is no Unknown";
         const int all = WorkerSettings.Rows;
         var plain = Sentences.Plain;
         (string Name, WorkerSettings Settings, State State, int Rows, bool Dies)[] cases =
@@ -123,6 +125,7 @@ static class OwnSql
             ($"{sentence}: COMMIT and then its process dies", plain with { Sql = "COMMIT" }, State.Unknown, all, true),
             ($"{sentence}: a procedure that commits", plain with { Sql = "EXEC dbo.Commits" }, State.Unknown, all, false),
             ($"{sentence}: a procedure that commits, called without EXEC", plain with { Sql = "dbo.Commits" }, State.Unknown, all, false),
+            ($"{sentence}: makes a table, and a trigger of the database commits", plain with { Sql = "SELECT 1 AS a INTO work.Made1" }, State.Unknown, all, false),
             ($"{sentence}: marked by a person, fires a trigger that commits", plain with { Sql = Commits, Marked = true }, State.Unknown, all, false),
             ($"{sentence}: not marked, fires a trigger that commits", plain with { Sql = Commits }, State.Unknown, all, false),
             ($"{sentence}: no SQL of your own, but the load fires a trigger that commits", plain with { Trigger = "commit" }, State.Unknown, all / 2, false),
@@ -132,10 +135,16 @@ static class OwnSql
             ($"{open}: back to a savepoint", plain with { Sql = "SAVE TRANSACTION s; ROLLBACK TRANSACTION s" }, State.Committed, all, false),
             ($"{open}: a procedure that Rune marks and that commits nothing", plain with { Sql = "EXEC dbo.Works" }, State.Committed, all, false),
             ("SQL that fires a trigger that rolls back fails", plain with { Sql = "INSERT dbo.Side VALUES ('rollback')" }, State.Failed, 0, false),
+            ("SQL that fires a trigger that rolls back fails, sent with a value", plain with { Sql = "INSERT dbo.Side VALUES ('rollback')", WithValue = true }, State.Failed, 0, false),
             ("plain SQL that fails is Failed", plain with { Sql = "SELECT 1 / 0" }, State.Failed, 0, false),
-            ("the price of the mark: a procedure that fails is Unknown, because its error ended the transaction", plain with { Sql = "EXEC dbo.Fails" }, State.Unknown, 0, false),
-            ("the price of the mark: SQL that catches an ordinary error is Unknown, because its error ended the transaction", plain with { Sql = "BEGIN TRY DECLARE @i int = 1 / 0 END TRY BEGIN CATCH THROW END CATCH" }, State.Unknown, 0, false),
-            ("a procedure that fails is Failed if the error leaves the transaction open", plain with { Sql = "SET XACT_ABORT OFF; EXEC dbo.Fails" }, State.Failed, 0, false),
+            ($"{hides}: a procedure", plain with { Sql = "EXEC dbo.Fails" }, State.Unknown, 0, false),
+            ($"{hides}: a procedure, and the error leaves the transaction open", plain with { Sql = "SET XACT_ABORT OFF; EXEC dbo.Fails" }, State.Unknown, 0, false),
+            ($"{hides}: INSERT ... EXEC", plain with { Sql = "INSERT dbo.Quiet EXEC dbo.Fails" }, State.Unknown, 0, false),
+            ($"{hides}: TRY ... CATCH with only a THROW", plain with { Sql = "BEGIN TRY DECLARE @i int = 1 / 0 END TRY BEGIN CATCH THROW END CATCH" }, State.Unknown, 0, false),
+            ($"{hides}: TRY ... CATCH that went on after a trigger rolled back, and a person took the mark away", plain with { Sql = $"{Caught}; {Rows}; THROW 50000, 'no', 1;", WithValue = true, Marked = false }, State.Unknown, all, false),
+            ($"{hides}: a procedure, and a person took the mark away", plain with { Sql = "EXEC dbo.Fails", Marked = false }, State.Unknown, 0, false),
+            ("marked SQL without a procedure is Failed if the error leaves the transaction open", plain with { Sql = "SET XACT_ABORT OFF; SELECT 1 / 0" }, State.Failed, 0, false),
+            ("SQL with a typing mistake is Failed", plain with { Sql = "SELECT FROM" }, State.Failed, 0, false),
             ("SQL that begins a transaction and leaves it open fails, and Rune rolls back", plain with { Sql = "BEGIN TRANSACTION" }, State.Failed, 0, false)
         ];
         await proof.SideBySideAsync(cases.Select(one => (Func<Task>)(async () =>
@@ -151,8 +160,11 @@ static class OwnSql
         proof.Case("mistake: Rune does not look for a transaction that the SQL left open", lost.Attempt.State == State.Committed && lost.Rows == 0, $"{lost.Attempt.State}, {lost.Rows} rows");
 
         // The line to the database is cut after the COMMIT, while the same SQL still runs.
-        var cut = await Sentences.OnceAsync(proof, coordinator, plain with { Sql = "COMMIT; WAITFOR DELAY '00:00:05'" }, "half", (machine, id) => { _ = OnceRowsAreThereAsync(proof, machine, machine.Database.Cut); return Task.CompletedTask; });
-        proof.Case($"{sentence}: COMMIT and then the line to the database is cut", cut.Attempt.State == State.Unknown && cut.Rows == all, $"{cut.Attempt.State}, {cut.Rows} rows");
+        foreach (var (name, settings) in new[] { ($"{sentence}: COMMIT and then the line to the database is cut", plain with { Sql = "COMMIT; WAITFOR DELAY '00:00:05'" }), ($"{hides}: SQL put together at run time commits, a person took the mark away, and the line to the database is cut", plain with { Sql = "EXEC ('COMMIT; BEGIN TRANSACTION'); WAITFOR DELAY '00:00:05'", Marked = false }) })
+        {
+            var cut = await Sentences.OnceAsync(proof, coordinator, settings, "half", (machine, id) => { _ = OnceRowsAreThereAsync(proof, machine, machine.Database.Cut); return Task.CompletedTask; });
+            proof.Case(name, cut.Attempt.State == State.Unknown && cut.Rows == all && cut.Attempt.Why?.StartsWith("the SQL", StringComparison.Ordinal) != true, $"{cut.Attempt.State}, {cut.Rows} rows: {cut.Attempt.Why?.ReplaceLineEndings(" ")}");
+        }
 
         // "In the second case, always a person", also for a step that is set to run again.
         var way = Way.All.First(way => way is { Choice: Choice.RunItAgain, Replace: false });
@@ -193,7 +205,9 @@ static class OwnSql
             ($"{closed}: Rune marks SQL that puts its COMMIT together at run time", Sentences.Plain with { Sql = hidden }, true),
             ($"{closed}: Rune marks SQL that catches the error of a trigger that rolled back, and writes later", Sentences.Plain with { Sql = $"{Caught}; {wait}{Rows}", WithValue = true }, true),
             ($"{closed}: SQL that commits, and a person took the mark away", Sentences.Plain with { Sql = commit, Marked = false }, false),
-            ($"{closed}: SQL that is not marked and fires a trigger that commits", Sentences.Plain with { Sql = trigger }, false),
+            ($"{closed}: SQL that is not marked and fires a trigger that commits is Unknown and not closed", Sentences.Plain with { Sql = trigger }, true),
+            ($"{closed}: SQL that writes through a function and fires a trigger that commits is Unknown and not closed", Sentences.Plain with { Sql = wait + "INSERT dbo.SideFunction() VALUES ('commit')" }, true),
+            ($"{closed}: SQL that makes a table, and a trigger of the database commits, is Unknown and not closed", Sentences.Plain with { Sql = wait + "SELECT 1 AS a INTO work.Made2" }, true),
             ($"{unknown}: marked by a person, and it fires a trigger that commits after contact was lost", Sentences.Plain with { Sql = trigger, Marked = true }, true)
         ];
         await proof.SideBySideAsync(cases.Select(one => (Func<Task>)(async () =>

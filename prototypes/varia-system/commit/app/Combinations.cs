@@ -31,6 +31,8 @@ static class Combinations
         return [.. results.OrderBy(result => result.Fault).ThenBy(result => result.Point).ThenBy(result => Array.IndexOf(Way.All, result.Way))];
     }
 
+    public static string Count(IEnumerable<Result> some) => string.Join(", ", some.GroupBy(result => result.Verdict).OrderBy(group => group.Key).Select(group => $"{group.Count()} {group.Key}"));
+
     public static async Task AllAsync(Proof proof)
     {
         var all = from fault in Enum.GetValues<Fault>() from point in Enum.GetValues<Point>() from way in Way.All select (fault, point, way);
@@ -43,8 +45,6 @@ static class Combinations
             foreach (var result in bad.Take(10)) proof.Say($"{result.Fault} at {result.Point}, {result.Way.Name}: {result.First} ({result.FirstWhy}), {result.Verdict}, {result.What}. {result.Story}");
             proof.Case(name, those.Count > 0 && bad.Count == 0, $"{those.Count - bad.Count} of {those.Count}");
         }
-        string Count(IEnumerable<Result> some) => string.Join(", ", some.GroupBy(result => result.Verdict).OrderBy(group => group.Key).Select(group => $"{group.Count()} {group.Key}"));
-
         All("every combination ran, and its fault struck", result => result.Struck);
         All("every worker that was not killed came to its own end", result => result.AllEnded);
         All("the first attempt ends in the state that the page says", result => result.First == Injection.Expected(result.Fault, result.Point));

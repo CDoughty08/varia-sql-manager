@@ -10,7 +10,8 @@ enum State { InProgress, MayCommit, Committed, Failed, Closed, Unknown }
 /// <summary>What was decided about an Unknown.</summary>
 enum Decision { None, Loaded, NotLoaded, RunAgain }
 
-/// <summary>What a worker reports. NoAnswer: the commit was sent and nothing came back. Ended: the SQL ended Rune's transaction.</summary>
+/// <summary>What a worker reports. NoAnswer: the commit was sent and nothing came back. Ended: the SQL or a trigger ended Rune's transaction,
+/// or may have.</summary>
 enum Outcome { Committed, Failed, NoAnswer, Ended }
 
 /// <summary>What finds the old transaction again. The worker reads it before it asks for permission.

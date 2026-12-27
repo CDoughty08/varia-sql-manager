@@ -21,10 +21,10 @@ interface ILoad : IAsyncDisposable
     /// <summary>Runs SQL of your own. WithValue: it is sent with the step and the attempt as @step and @attempt. EndedIt: the target itself says that the SQL ended the transaction.</summary>
     Task<(string? Error, bool EndedIt)> RunAsync(string sql, bool withValue);
     Task<Inside> LookInsideAsync();
-    /// <summary>Proposal: why permission has to come before the first row, or before the SQL if there is any, because the target may commit by
-    /// itself. Null if it cannot.</summary>
+    /// <summary>Why permission has to come before the first row, or before the SQL if there is any: the target may commit by itself, or nobody can
+    /// tell. Null if it cannot.</summary>
     Task<string?> WhyAskFirstAsync(string? trigger, bool replaces, string? sql);
-    /// <summary>Proposal, after an error: rolls back what is still open, and then says if the transaction had been committed before. True also if the
+    /// <summary>After an error: rolls back what is still open, and then says if the transaction had been committed before. True also if the
     /// target answers but cannot tell. Null if it does not answer. Only for a load that was begun with knowsItsEnd.</summary>
     Task<bool?> WasCommittedAsync();
     /// <summary>Failed only if the target itself said no. A lost line and a timeout are NoAnswer.</summary>
@@ -44,7 +44,10 @@ interface ITarget
     /// <summary>Why SQL of your own can act before the commit, or null if the target can read it and every statement is plain. A target that
     /// cannot read SQL says so for all of it.</summary>
     string? WhyMarked(string sql);
-    Task<ILoad> BeginAsync(string step, string attempt, bool knowsItsEnd = false);
+    /// <summary>It calls a procedure or catches errors, so nobody can tell from its error what it did before.</summary>
+    bool HidesWhatItDid(string sql);
+    /// <summary>Only the measurement leaves out what tells afterwards how the transaction ended.</summary>
+    Task<ILoad> BeginAsync(string step, string attempt, bool knowsItsEnd = true);
 
     /// <summary>With the login of the step, which may not have the right to see it. It is active for as long as its connection is there too, if the
     /// old transaction says so.</summary>
