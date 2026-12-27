@@ -73,6 +73,11 @@ try
                 CREATE TABLE dbo.Work (Id int IDENTITY(1, 1) NOT NULL PRIMARY KEY, Source nvarchar(10) NOT NULL, Name nvarchar(50) NOT NULL, Amount decimal(9, 2) NOT NULL, At datetime2(3) NOT NULL);
                 CREATE TABLE dbo.Other (Id int IDENTITY(1, 1) NOT NULL PRIMARY KEY, Source nvarchar(10) NOT NULL);
                 """);
+            await using (DbConnection connection = connector.Create(scratch))
+            {
+                await connection.OpenAsync();
+                Console.WriteLine($"SQL Server {connection.ServerVersion}, .NET {Environment.Version}");
+            }
             await CaseAsync("a rollback by the connector removes the rows of the bulk copy and of the command", async () =>
             {
                 Seen inside = await RunAsync(script, scratch, commit: false, sameSession: true);

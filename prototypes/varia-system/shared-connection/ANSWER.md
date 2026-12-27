@@ -28,8 +28,8 @@ Two mistakes were made on purpose, and the tests notice both:
 
 - A Script that opens a connection of its own works without any error, but its rows are still there after the rollback.
   Nothing stops a Script from doing this.
-- A Script with its own copy of the same driver version fails at the first cast: `SqlConnection` cannot be cast to
-  `SqlConnection`. So a Script must take the driver from the connector and not bring it as a package.
+- A Script that does not build on the connector, but brings a copy of the same driver version, fails at the first cast:
+  `SqlConnection` cannot be cast to `SqlConnection`.
 
 ## Numbers
 
