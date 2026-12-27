@@ -40,6 +40,8 @@ public sealed partial class GraphEditor
     List<Splice[]> groups = [];
     GraphFile before;
     GraphAsked? asked;
+    // The wires that the edit took away. The others of that step keep their numbers without them.
+    readonly HashSet<KdlNode> cut = [];
     // What the names in pasted steps meant where they were copied, with the new ids.
     Dictionary<GraphSlot, GraphMeaning?> pasted = [];
 
@@ -79,12 +81,13 @@ public sealed partial class GraphEditor
     {
         var (oldText, oldGraph, oldLines) = (text, graph, lines);
         (groups, before, asked, pasted) = ([], graph, null, []);
+        cut.Clear();
         try
         {
             CheckIds();
             var id = edit();
             // In a paste, what the names in the copy meant at their old place counts too.
-            var readings = before.Readings(asked).ToList();
+            var readings = before.Readings(asked, cut).ToList();
             var was = readings.Select(reading => KeyValuePair.Create(reading.Slot, reading.Meaning)).Concat(pasted).ToDictionary();
             var now = KeepMeanings(was);
             if (graph.Problems.ExceptBy(oldGraph.Problems.Select(old => old.Key), problem => problem.Key).FirstOrDefault() is { } problem) throw new GraphEditException(problem.Text);

@@ -108,7 +108,12 @@ public sealed partial class GraphEditor
                 var (old, next) = (into[0], from[0]);
                 // Two inputs may take the same rows, but the same order wire is not written twice.
                 var there = old.IsOrderWire && graph.Uses.Any(use => use.IsOrderWire && use.Owner == next.Owner && use != next && WireKey(use.Statement) == WireKey(old.Statement));
-                if (!there) cuts = [old.IsOrderWire ? Replace(next.Statement.Start, next.Statement.End, text[old.Statement.Start..old.Statement.End]) : ReplacePart(next.Entry, 0, next.Entry.Value.Text.Length, old.Entry.Value.Text)];
+                if (!there)
+                {
+                    // This wire stays, and only leads somewhere else.
+                    cut.Remove(next.Statement);
+                    cuts = [old.IsOrderWire ? Replace(next.Statement.Start, next.Statement.End, text[old.Statement.Start..old.Statement.End]) : ReplacePart(next.Entry, 0, next.Entry.Value.Text.Length, old.Entry.Value.Text)];
+                }
             }
             splices.AddRange(cuts);
         }
@@ -120,6 +125,7 @@ public sealed partial class GraphEditor
     Splice RemoveWire(KdlNode wire)
     {
         if (wire.Name == "after" && wire.Arguments.Count() != 1) throw new GraphEditException(graph.Document.Error("An order wire names one step. Write each on a line of its own first", wire.Start).Message);
+        cut.Add(wire);
         return RemoveWithComments(wire);
     }
 
@@ -382,6 +388,7 @@ public sealed partial class GraphEditor
         var copied = copy.graph.Items.Skip(1).Select(item => item.Id!).ToList();
         var readings = copy.graph.Readings().Select(reading => (Reading: reading, Meaning: clip.Names[reading.Slot])).ToList();
         var outside = readings.Where(pair => pair.Reading.Use?.IsWire == true && pair.Reading.Owner.Parent!.IsRoot && (pair.Meaning == null || !copied.Contains(pair.Meaning.Id))).Select(pair => pair.Reading.Statement).ToHashSet();
+        if (readings.Find(pair => outside.Contains(pair.Reading.Statement) && pair.Meaning != null && copied.Contains(pair.Meaning.Id)) is { Reading.Owner: { } waits }) throw new GraphEditException($"{waits.Label} has one wire from several steps, and not all of them are copied. Write each on a line of its own first");
         copy.Apply(outside.Select(copy.RemoveWithComments));
         // The same names as before in the same order, but some wires are gone, so others may have another number.
         var meanings = copy.graph.Readings().Zip(readings.Where(pair => !outside.Contains(pair.Reading.Statement)), (now, was) => (now.Slot, was.Meaning)).ToList();

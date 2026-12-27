@@ -49,9 +49,10 @@ public sealed partial class GraphEditor
         var changed = now.Where(reading => was.TryGetValue(reading.Slot, out var meant) && meant != reading.Meaning && (reading.Use?.IsWire != true || pasted.ContainsKey(reading.Slot))).DistinctBy(reading => reading.Entry.Start).OrderBy(reading => reading.Entry.Start).ToLookup(reading => reading.Use == null, reading => graph.Place(reading.Entry.Start, $"{reading.Statement.Name} of {reading.Owner.Label}", reading.Entry.Value.Text));
 
         HashSet<string?> old = before.Items.Select(item => item.Id).ToHashSet(), left = graph.Items.Select(item => item.Id).ToHashSet();
-        // A slot that is gone from a step that is still there would be a value that nothing can speak for any more.
+        // A slot that is gone from a step that is still there would be a value that nothing can speak for any more. So would a row wire
+        // that was taken away and not cut, because the next one into the same input would get its number.
         var slots = now.Select(reading => reading.Slot).ToHashSet();
-        if (readings.FirstOrDefault(reading => reading.Use?.IsWire != true && left.Contains(reading.Slot.Id) && !slots.Contains(reading.Slot) && StillThere(reading.Owner)) is { } lost) throw new InvalidOperationException($"The edit lost {lost.Statement.Name} of {lost.Owner.Label}.");
+        if (readings.FirstOrDefault(reading => reading.Use?.IsOrderWire != true && left.Contains(reading.Slot.Id) && !slots.Contains(reading.Slot) && StillThere(reading.Owner)) is { } lost) throw new InvalidOperationException($"The edit lost {lost.Statement.Name} of {lost.Owner.Label}.");
 
         // A wire between two steps that both went or both came goes without saying. A step without a wire to it is in neither list.
         bool Among(GraphUse wire, HashSet<string?> others) => !others.Contains(IdOf(wire.Owner)) && wire.Target != null && !others.Contains(IdOf(wire.Target.Item ?? wire.Target.Scope));

@@ -237,21 +237,22 @@ public sealed partial class GraphFile
 
     /// <summary>
     /// Every name in the file with what it means: in values, in wires, and in C#, where a word inside a string counts too, because only
-    /// the compiler can tell. What was asked to change is left out, and what is removed does not count in the numbers of the slots.
+    /// the compiler can tell. What was asked to change is left out. That and the wires that were cut do not count in the numbers of the
+    /// slots, so what stays has the same number before and after.
     /// </summary>
-    public IEnumerable<GraphReading> Readings(GraphAsked? asked = null)
+    public IEnumerable<GraphReading> Readings(GraphAsked? asked = null, IReadOnlySet<KdlNode>? cut = null)
     {
         foreach (var item in Root.WithAllInside)
         {
             var (id, place) = PlaceOf(item);
             foreach (var reading in In(item.Node, item.Node, place + "/", false)) yield return reading;
             var numbers = new Dictionary<string, int>();
-            foreach (var setting in item.Settings.Where(setting => asked?.Holds(setting.Start, setting.End) != true))
+            foreach (var setting in item.Settings.Where(setting => asked?.Holds(setting.Start, setting.End) != true && cut?.Contains(setting) != true))
             {
                 // Wires come and go, so they are counted apart from the settings.
                 var kind = setting.Name switch { "after" => "after", "in" => $"in {setting.Arguments.FirstOrDefault()?.Value.Text}", _ => "" };
                 var number = numbers[kind] = numbers.GetValueOrDefault(kind) + 1;
-                foreach (var reading in In(setting, setting, $"{place}/{kind}{number}", true)) yield return reading;
+                foreach (var reading in In(setting, setting, $"{place}/{number} {kind}", true)) yield return reading;
             }
 
             IEnumerable<GraphReading> In(KdlNode node, KdlNode setting, string at, bool deep)

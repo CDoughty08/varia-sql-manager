@@ -730,6 +730,31 @@ static class EditTests
         Lists("C# with a longer path that another container breaks", inside.Replace(" + t.Rows", ""), e => e.Rename("q1", "z"), code: "5 bind of u: a.t.Rows");
         Lists("nothing about C# with a longer path that still finds its step", inside.Replace(" + t.Rows", ""), e => e.Wrap(["q1"], Sequence("w")));
         Lists("C# in a copy that names something outside it", inside.Replace("a.t.Rows + ", ""), e => e.Paste(new GraphSpot("g1"), e.Copy(["s2"])), code: "9 bind of u2: t.Rows");
+        const string flow = "  dataflow f id=f1 {\n    step a id=a1\n    step b id=b1\n    step c id=c1\n    step u id=u1 {\n", fromA = "      in rows from=a.rows\n", fromB = "      in rows from=b.rows\n", fromC = "      in rows from=c.rows\n", end = "    }\n  } // f\n}\n";
+        foreach (var (what, id, step, was, now) in new[] { ("the first", "a1", "a", fromA, fromB + fromC), ("the middle", "b1", "b", fromB, fromA + fromC), ("the last", "c1", "c", fromC, fromA + fromB) })
+        {
+            var line = 7 + "abc".IndexOf(step, StringComparison.Ordinal);
+            odd($"a disconnect takes {what} of three row wires into one input, and no other", start + flow + fromA + fromB + fromC + end, e => Check.That(e.Disconnect(id, "u1") is { Broken.Count: 0, NewWires.Count: 0, Gone: [{ } gone] } && gone.Line == line && gone.Text == was.Trim(), "The result says something else"), start + flow + now + end);
+            odd($"a delete takes {what} of three row wires into one input, and no other", start + flow + fromA + fromB + fromC + end, e => e.Delete(id), start + flow.Replace($"    step {step} id={id}\n", "") + now + end);
+        }
+        const string passing = "    step b id=b1 {\n      in rows from=a.rows\n    }\n";
+        odd("a deleted step gives on its rows beside other wires into the same input", start + flow.Replace("    step b id=b1\n", passing) + fromB + fromA + fromC + end, e => e.Delete("b1"), start + flow.Replace("    step b id=b1\n", "") + fromA + fromA + fromC + end);
+
+        cases.Run("a paste is refused if a wire comes from a copied step and another one on the same line", () =>
+        {
+            const string three = "  step a id=s1\n  step b id=s2\n  step c id=s3 {\n    after a b on=success\n  }\n";
+            var editor = new GraphEditor(KdlText.Encode(start + three + "}\n"), Ids());
+            Check.That(Check.Throws<GraphEditException>(() => editor.Paste(new GraphSpot("g1"), editor.Copy(["s2", "s3"])), "The paste").Message.StartsWith("c has one wire from several steps", StringComparison.Ordinal), "It says something else");
+            Check.That(editor.Text == start + three + "}\n", "A refused edit changed the text");
+            editor.Paste(new GraphSpot("g1"), editor.Copy(["s3"]));
+            Check.That(editor.Text == start + three + "  step c2 id=new1 {\n  }\n}\n", editor.Text);
+            editor.Undo();
+            editor.Paste(new GraphSpot("g1"), editor.Copy(["s1", "s2", "s3"]));
+            Check.That(editor.Text.Contains("    after a2 b2 on=success\n"), editor.Text);
+        });
+        var scoped = start + "  sequence s id=q1 {\n    var low value=1\n  } // s\n  step a id=s1 {\n    bind x from=s.low\n  }\n}\n";
+        Lists("nothing about a value outside, because a variable of a container has no path from there", scoped, e => e.RenameDeclaration(A("q1", "var", "low"), "least"));
+        odd("a path from outside that ends like a variable of a container does not name it", scoped, e => e.RenameDeclaration(A("q1", "var", "low"), "least"), scoped.Replace("var low", "var least"));
         Lists("which variable a value lost", start + "  var low value=1\n  step a id=s1 {\n    bind x from=low\n    bind y from=other\n  }\n}\n", e => e.SetSetting(A("g1", "var", "low"), null), broken: "3 bind of a: low");
         Lists("nothing about the value that was changed", start + "  step a id=s1\n  step b id=s2 {\n    bind x from=a.Rows\n    bind y from=a.Rows\n  }\n}\n", e => e.SetSetting(A("s2", "bind", "x"), NewValue.From("low")));
     }

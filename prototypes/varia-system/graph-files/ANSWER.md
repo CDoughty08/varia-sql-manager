@@ -27,10 +27,10 @@ Two things came out of it that the design does not say yet:
 | Edit | Its lines |
 | --- | --- |
 | Change, add or remove a setting | Its own line. In a text over several lines, only the lines that differ. If escapes in such a text join or add lines and a changed line cannot be told apart safely, all lines of that text are written again. A step without braces gets them |
-| Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces. In a copy, a value that names something outside it gets the path from the new place, [if there is one](#values-that-a-paste-cannot-keep). Wires from outside to the copied steps are not copied, and the result does not list them |
+| Add a step or container, paste | Only new lines, always directly behind another statement. A container or step without a body gets braces. In a copy, a value that names something outside it gets the path from the new place, [if there is one](#values-that-a-paste-cannot-keep). Wires from outside to the copied steps are not copied, and the result does not list them. Refused if one line waits for a copied step and for one outside, as in `after a b`, because half of a line cannot be copied |
 | Delete | The step with the comments directly above it, and the wires to it. If one order wire came in and one went out, the second is changed into a wire past the gap. The same goes for row wires. The mock counts both kinds together. If the same order wire is there already, the second goes away with its note |
 | Rename | The step, and the wires, order lines and values that name it, also `extract` in `extract.keep`. For a container also its closing line. Refused if a value that names it stands beside its own `rows` with the new name, because it would then mean those |
-| Connect, disconnect | One line in the step that receives the wire |
+| Connect, disconnect | One line in the step that receives the wire. A person can write two row wires into one input in the text view. Then a disconnect or delete takes only the one from that step |
 | Move in or out | The moved lines, only in their indentation. An order wire that would cross an edge ends at the edge instead: its line gets the container's name, or goes to the container. It goes away, with its note, if the same wire is there already, or if it joined the step and the container that the step moves into. A value whose path no longer finds the same thing gets its new, shortest path. All other values stay as they are, also with a path that could be shorter |
 | Wrap | As for a move, and a new first and last line |
 | Unwrap | The container's first and last line, settings, lanes and note go. Its wires go to the steps that began or ended inside. The note of a wire goes along once, to the first of these steps. If no steps are inside, or only in lanes, what waited for the container now waits for what the container waited for. A wire goes away, with its note, if the same wire is there already or if there is nothing left to wait for. If a loose comment ends the container, one empty line keeps it from becoming the note of the next step |
@@ -55,7 +55,8 @@ after, with one set of rules for names, and lists each difference:
 
 What the edit was asked for is not listed: the changed setting, or the deleted step with all that is in it. Nor are wires between
 steps that were pasted together. The wire of a Connect or Disconnect is listed like any other. A value is looked for by its place
-in its step and not by its text, so two that look alike are not mixed up.
+in its step and not by its text, so two that look alike are not mixed up. A wire that the edit takes away does not count, so the one
+behind it is not taken for it. If an edit took a value or row wire away without saying so to the check, the edit would fail.
 
 These lists do not judge. An unwrap can change when a step runs: if `alarm` ran after the failure of a container with `a` and then
 `b`, it now waits for the failure of `b`, and does not run if `a` fails, because `b` then never starts. The result lists the old
@@ -83,7 +84,9 @@ the copy, also `from=region` where both files have a `region`. The person decide
 C# names a step like a value does: `last` beside it, `versions.last` from outside the container. So its name in C# changes
 not only with a rename, but also with a move, wrap, unwrap or delete. The result of each edit lists every place in the file
 where C# seems to use a name that now means another thing or nothing, also inside a C# string, and also if it is written with the
-longer path. For a rename in the sample these are the places below. Wrapping `last` in `versions` lists the same three as its
+longer path. The editor takes as C# what stands behind `value=`, `in=` and `key=`, and behind `if`, `while`, `switch` and `case`. The
+mock also has C# behind `when=` and `condition=`. The design pages do not show these words, so a name in them is not listed. P13 decides
+the words. For a rename in the sample these are the places below. Wrapping `last` in `versions` lists the same three as its
 rename:
 
 - step `last`: `path` of `odd`, `path` of `rejects`, `subject` of `send-sheet`
@@ -104,13 +107,13 @@ These decide the answer. They are counts, so they do not depend on the machine:
 
 - 60 steps in 15 containers and 4 lanes, up to three containers deep, 460 lines, with notes, other comments, raw strings and
   texts over several lines
-- 187 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
+- 197 cases of single edits, refusals and odd files. Each edit of the sample ran in four forms of the file: LF, CRLF, and both
   with a byte order mark
 - 10 rows of 200 random edits on the sample, and 10 on the same graph with 1500 more comments, blank lines and odd spacing.
   Each row was undone and done again, comparing all bytes after every step. By hand, 60 rows of each (24,000 edits) also passed
 - 5,000 small random graphs with two edits on each. They have variables in containers, loops, lanes, Data Flows, C#, long paths,
-  several names on one line, wires that name nothing, and in a quarter of them names that hide others. The test reads the text with
-  a few lines of its own and has its own rules for names. The result had to list exactly what changed, and nothing else. A value
+  several names on one line, up to three row wires into one input, wires that name nothing, and in a quarter of them names that
+  hide others. The test reads the text with a few lines of its own and has its own rules for names. The result had to list exactly what changed, and nothing else. A value
   was changed only if its old path did not find the same thing, and was listed only if no path did. By hand, 900,000 also passed
 - 20,000 damaged texts were read whole or refused with a place, and 20,000 random values came back the same
 - Of 20,000 random texts over several lines with escapes, 14,473 were valid. Each kept its value through a move, a wrap and an
@@ -118,7 +121,8 @@ These decide the answer. They are counts, so they do not depend on the machine:
 - All 34 KDL examples in `docs/platform-*.md` can be read
 
 To see whether the tests notice a fault, 13 faults were put into this check and what it uses, by hand and one at a time. The last
-run of the tests notices each of them. One, a wire with another condition, was only noticed after a case was added for it.
+run of the tests notices each of them. One, a wire with another condition, was only noticed after a case was added for it. Eight
+more were put into how wires are cut and copied, and into the paths of variables. The tests noticed all eight.
 
 Times, only to show the size. Other work ran on the PC, so they are rough. Middle and longest of 200 rounds:
 

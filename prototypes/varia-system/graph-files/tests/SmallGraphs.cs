@@ -2,7 +2,7 @@ namespace Varia.Proofs.GraphFiles.Tests;
 
 /// <summary>
 /// Small random graphs with everything that the sample has little of: variables in containers, fields of a loop's item that are also
-/// the name of a step, long paths, several names on one line, rows that only their own statement knows, C#, lanes, Data Flows, wires
+/// the name of a step, long paths, several names on one line, two wires into one input, rows that only their own statement knows, C#, lanes, Data Flows, wires
 /// that name nothing, and files where one name hides another. After each edit, every name, wire and comment must be the same as
 /// before or stand in the result, and nothing else may stand there. What a line means is worked out here from the text alone, so a
 /// fault in the reader of the graph is noticed too.
@@ -76,9 +76,15 @@ static class SmallGraphs
                 (value.IsCode ? inCode : changed).Add(value.Line);
                 if (!value.IsCode && after.PathsTo(meant).FirstOrDefault(path => after.Meaning(value with { Path = path }) == meant) is { } better) throw new CheckFailed($"{value} was {from.Path} and could be {better}");
             }
-            // A wire in a copy means what the one in the original meant, as a value does.
-            foreach (var wire in after.Wires.Where(wire => copies.ContainsKey(wire.Key.Id)))
-                if (!before.Wires.Any(other => other.Key.Id == copies[wire.Key.Id] && other.How == wire.How && InCopy(before.Meaning(other)) == after.Meaning(wire))) changed.Add(wire.Line);
+            // A wire in a copy means what the one in the original meant, as a value does. The copied steps themselves keep only wires from each other.
+            foreach (var (copy, original) in copies)
+            {
+                var isInside = copies.Values.Any(other => other != original && before.Inside(original, other));
+                var first = before.Wires.Where(wire => wire.Key.Id == original && (isInside || copies.ContainsValue(before.Meaning(wire).Split('|')[0]))).ToList();
+                var second = after.Wires.Where(wire => wire.Key.Id == copy).ToList();
+                Check.That(first.Select(wire => wire.How).SequenceEqual(second.Select(wire => wire.How)), $"The copy {copy} has other wires than {original}");
+                changed.AddRange(first.Zip(second).Where(pair => InCopy(before.Meaning(pair.First)) != after.Meaning(pair.Second)).Select(pair => pair.Second.Line));
+            }
             foreach (var value in before.Values) Check.That(!now.Contains(value.Key.Id) || after.Values.Any(other => other.Key == value.Key), $"{value} is gone");
             Same("values", changed, result.Broken);
             Same("names in C#", inCode, result.InCode);
@@ -92,6 +98,10 @@ static class SmallGraphs
             SameWires("wires that are gone", gone, had, result.Gone.Where(place => place.What.StartsWith("after ", StringComparison.Ordinal) || place.What.StartsWith("in ", StringComparison.Ordinal)));
             SameWires("new wires", came, has, result.NewWires);
             wires += gone.Count + came.Count;
+            // A row wire goes only with the step that it came from, or with the disconnect of exactly these two steps.
+            if (kind is not ("paste" or "rename variable" or "remove variable")) Check.That(gone.All(wire => !wire.Value.IsRows || wire.Target == "" || kind is "delete" or "unwrap" && before.Inside(wire.Target, asked.Id!) || kind == "disconnect" && wire.Target == asked.Id && wire.Value.Key.Id == asked.To), "Another row wire is gone");
+            int Between(Page page) => page.Wires.Count(wire => wire.Key.Id == asked.To && page.Meaning(wire).StartsWith(asked.Id + "||", StringComparison.Ordinal));
+            if (kind == "disconnect") Check.That(came.Count == 0 && gone.Count == Between(before) && Between(after) == 0, "The two steps are not disconnected, or others are");
             // Rows never come from another step after a move. Only a wire that named nothing may find one, and is then in the result.
             if (kind is "move" or "wrap") Check.That(gone.All(wire => !wire.Value.IsRows || wire.Target == ""), "A row wire changed");
             if (kind is "move" or "wrap") Projected(before, after);
@@ -129,7 +139,7 @@ static class SmallGraphs
         Check.That(lines.SequenceEqual(found), $"The {what} that changed are on the lines {string.Join(", ", lines)}, and the result lists {string.Join(", ", found)}");
     }
 
-/// <summary>Two wires of a step may say the same after an edit. Then it does not matter which of them counts as new.</summary>
+    /// <summary>Two wires of a step may say the same after an edit. Then it does not matter which of them counts as new.</summary>
     static void SameWires(string what, List<(string Wire, Value Value, string Target)> expected, List<(string Wire, Value Value, string Target)> all, IEnumerable<GraphPlace> listed)
     {
         List<string> wires = expected.Select(wire => wire.Wire).Order().ToList(), found = listed.Select(place => all.Find(wire => wire.Value.Line == place.Line).Wire).Order().ToList();
@@ -142,8 +152,8 @@ static class SmallGraphs
         return from.Where(one => !left.Remove(one.Wire)).ToList();
     }
 
-    /// <summary>What the edit was asked for: the step, the copied steps in the order of the file, or the variable.</summary>
-    record struct Asked(string? Id, List<string>? Copied, (string Scope, string Was, string Now)? Renamed);
+    /// <summary>What the edit was asked for: the step and the one it is disconnected from, the copied steps in the order of the file, or the variable.</summary>
+    record struct Asked(string? Id, string? To, List<string>? Copied, (string Scope, string Was, string Now)? Renamed);
 
     static GraphEditResult? Try(GraphEditor editor, Page page, string kind, Random random, ref Asked asked)
     {
@@ -169,7 +179,9 @@ static class SmallGraphs
             default:
             {
                 var wire = editor.Graph.Uses.Where(use => use.IsWire && use.Target?.Item != null).OrderBy(_ => random.Next()).FirstOrDefault();
-                return wire == null ? null : editor.Disconnect(wire.Target!.Item!.Id!, wire.Owner.Id!);
+                if (wire == null) return null;
+                (asked.Id, asked.To) = (wire.Target!.Item!.Id, wire.Owner.Id);
+                return editor.Disconnect(asked.Id!, asked.To!);
             }
         }
     }
@@ -200,7 +212,7 @@ static class SmallGraphs
                 if (only != "flow")
                     foreach (var from in before.Where(_ => random.Next(2) == 0)) text += $"{Note(inner)}{inner}after {from} on={(random.Next(4) switch { 0 => "failure", 1 => "any", _ => "success" })}\n";
                 if (only != "flow" && random.Next(12) == 0) text += $"{Note(inner)}{inner}after {Names.Except(here).FirstOrDefault() ?? "nobody"} on=success\n";
-                if (only == "flow" && random.Next(3) > 0) text += $"{Note(inner)}{inner}in rows from={Path(known)}\n";
+                if (only == "flow") for (var i = random.Next(0, 4); i > 0; i--) text += $"{Note(inner)}{inner}in rows from={Path(known)}\n";
                 if (word is "step" or "stage") for (var i = random.Next(0, 4); i > 0; i--) text += Setting(inner, known);
                 else text += (random.Next(3) == 0 ? Setting(inner, known) : "") + Block(depth + 1, inner, known, word == "dataflow" ? "flow" : null);
                 if (word is "sequence" or "for-each")
