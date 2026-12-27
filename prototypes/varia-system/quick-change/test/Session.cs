@@ -17,7 +17,9 @@ namespace Varia.Proof.QuickChange;
 public sealed record Times(string Change, double CompilerStarts, double Compiles, double ExecutionStarts, double Loads, double Runs, double FirstRow, double Whole);
 
 /// <summary>What an execution said, and its folder.</summary>
-public sealed record Ran(string Folder, long Begun, long Loaded, long Ended, IReadOnlyDictionary<string, string> Loadeds, IReadOnlyDictionary<string, (string Row, long At)> Firsts, string Outcome);
+/// <param name="Files">The id of the file that it loaded for each part.</param>
+/// <param name="Firsts">The first row of each step that writes, and when this process had read it.</param>
+public sealed record Ran(string Folder, long Begun, long Loaded, long Ended, IReadOnlyDictionary<string, string> Files, IReadOnlyDictionary<string, (string Row, long At)> Firsts, string Outcome);
 
 /// <summary>A person at work on one graph: changes a text, compiles what it touches, runs the graph.</summary>
 public sealed class Session(string folder, Func<CompileRequest, Task<CompileResult>> compile)
@@ -52,6 +54,8 @@ public sealed class Session(string folder, Func<CompileRequest, Task<CompileResu
         {
             compiler = long.Parse(File.ReadAllText(said));
             File.Delete(said);
+            // So the process that compiled was started after the change, and not kept from before.
+            if (compiler <= changed || compiler >= compiled) throw new InvalidOperationException("The compile program did not start between the change and its answer.");
         }
         long first = ran.Firsts[change.Step].At;
         return (new(change.Expression, Between(changed, compiler), Between(compiler, compiled), Between(compiled, ran.Begun), Between(ran.Begun, ran.Loaded), Between(ran.Loaded, first), Between(changed, first), Between(changed, ran.Ended)), build, ran);
@@ -67,7 +71,7 @@ public sealed class Session(string folder, Func<CompileRequest, Task<CompileResu
         Task<string> error = process.StandardError.ReadToEndAsync();
         long begun = 0, loaded = 0, ended = 0;
         string outcome = "nothing";
-        Dictionary<string, string> loadeds = [];
+        Dictionary<string, string> files = [];
         Dictionary<string, (string, long)> firsts = [];
         while (await process.StandardOutput.ReadLineAsync() is { } line)
         {
@@ -76,7 +80,7 @@ public sealed class Session(string folder, Func<CompileRequest, Task<CompileResu
             switch (said[0])
             {
                 case "begun": begun = long.Parse(said[1]); break;
-                case "part": loadeds.Add(said[1], said[2]); break;
+                case "part": files.Add(said[1], said[2]); break;
                 case "loaded": loaded = long.Parse(said[1]); break;
                 case "first": firsts.Add(said[1], (said[2], now)); break;
                 case "ended": (outcome, ended) = ($"{said[1]} {said[2]}".Trim(), now); break;
@@ -84,14 +88,14 @@ public sealed class Session(string folder, Func<CompileRequest, Task<CompileResu
         }
         await process.WaitForExitAsync();
         if (outcome != "Succeeded") throw new InvalidOperationException($"The execution ended with {outcome}. {await error}");
-        return new(run, begun, loaded, ended, loadeds, firsts, outcome);
+        return new(run, begun, loaded, ended, files, firsts, outcome);
     }
 
     /// <summary>Everything that is wrong with an execution: old code, or any row that is not as expected.</summary>
     public string? WrongWith(Ran ran, Build build)
     {
         foreach ((string part, string path) in build.Folders)
-            if (ran.Loadeds.GetValueOrDefault(part) != IdOf(path, part)) return $"{part} ran from another file than the build named";
+            if (ran.Files.GetValueOrDefault(part) != IdOf(path, part)) return $"{part} ran from another file than the build named";
         Output output = Expected.Output();
         foreach (string step in new[] { "load", "rejects", "save" })
             if (!ran.Firsts.TryGetValue(step, out var first) || first.Row != output.First(step)) return $"the first row of {step} is \"{first.Row}\" and should be \"{output.First(step)}\"";

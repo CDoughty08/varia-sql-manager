@@ -43,12 +43,12 @@ async Task CasesAsync()
     });
 
     // One change after the other. Each is judged on its own, and all of them go into two cases.
-    List<string> wrong = [], compiledTooMuch = [], list = [];
+    List<string> wrong = [], notAsMeant = [], list = [];
     foreach (Change change in Expected.Changes)
     {
         string before = session.Expected.Output().First(change.Step), owner = change.Expression.Split('.')[0];
         Dictionary<string, string> filesBefore = Files(session.PartsFolder);
-        (_, Build next, Ran ran) = await session.ChangeAsync(change, compilerTimes);
+        (Times times, Build next, Ran ran) = await session.ChangeAsync(change, compilerTimes);
         string name = $"{change.Expression} = {change.Text}";
         if (session.WrongWith(ran, next) is { } fault) wrong.Add($"{name}: {fault}");
         if (ran.Firsts[change.Step].Row == before) wrong.Add($"{name}: the first row of {change.Step} is the same as before");
@@ -57,13 +57,14 @@ async Task CasesAsync()
         Dictionary<string, string> filesAfter = Files(session.PartsFolder);
         string onDisk = string.Join(", ", filesAfter.Keys.Except(filesBefore.Keys).Select(file => file.Split('-')[0]).Distinct());
         string loaded = string.Join(", ", next.Folders.Where(part => Session.IdOf(part.Value, part.Key) != Session.IdOf(build.Folders[part.Key], part.Key)).Select(part => part.Key));
-        if (Names(next) != owner || onDisk != owner || loaded != owner) compiledTooMuch.Add($"{name}: compiled {Names(next)}, new on the disk {onDisk}, other code loaded for {loaded}");
-        if (filesBefore.Any(file => filesAfter.GetValueOrDefault(file.Key) != file.Value)) compiledTooMuch.Add($"{name}: a file that was there changed");
+        if (Names(next) != owner || onDisk != owner || loaded != owner) notAsMeant.Add($"{name}: compiled {Names(next)}, new on the disk {onDisk}, other code loaded for {loaded}");
+        if (times.CompilerStarts == 0) notAsMeant.Add($"{name}: no new compile process said when it started");
+        if (filesBefore.Any(file => filesAfter.GetValueOrDefault(file.Key) != file.Value)) notAsMeant.Add($"{name}: a file that was there changed");
         list.Add(owner);
         build = next;
     }
     Case("each of the 20 changes gives another first row, and all rows are right", () => Same("", string.Join("; ", wrong)) + "20 changes, two for each expression");
-    Case("each change compiles only the step that has the expression", () => Same("", string.Join("; ", compiledTooMuch)) + string.Join(", ", list.CountBy(part => part).Select(part => $"{part.Key} {part.Value} times")));
+    Case("each change compiles only the step that has the expression, in a new process", () => Same("", string.Join("; ", notAsMeant)) + string.Join(", ", list.CountBy(part => part).Select(part => $"{part.Key} {part.Value} times")));
 
     await CaseAsync("the check notices when an old file is used again", async () =>
     {
@@ -168,7 +169,7 @@ async Task AgainAsync(string folder, int count, string result)
         times.Add(await TimedAsync(session, new Change("derive.Vat", $"row.Quantity + {number}m", "load", it => it.Vat = row => row.Quantity + number)));
         File.WriteAllText(counter, number.ToString());
     }
-    Print("Right after the start", times);
+    Print("A new compile process each time", times);
     File.WriteAllText(result, JsonSerializer.Serialize(times));
 }
 
