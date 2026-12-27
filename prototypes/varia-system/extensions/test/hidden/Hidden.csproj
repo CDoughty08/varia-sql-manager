@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A package that needs another one only when it runs, as Microsoft's SQL Server driver does. Whoever uses this package
+       gets the other one without a reference to it. -->
+  <PropertyGroup>
+    <PackageId>Varia.Proof.Hidden</PackageId>
+    <AssemblyName>Varia.Proof.Hidden</AssemblyName>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Varia.Proof.Words" Version="[1.0.0]" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

@@ -24,7 +24,7 @@ and deployed](../../../docs/platform-extensions.md#written-compiled-and-deployed
   `dotnet build` with the same package all three ran.
 - A changed extension was loaded beside the old one, both worked, and the old one could be removed from memory.
 
-Four things for those who build on this:
+Five things for those who build on this:
 
 - **C# 14, not 15.** The compiler package of the repository, 5.0.0, knows C# up to version 14. The SDK for .NET 11 has C# 15
   as its default. The generators of .NET 11 ask for compiler 5.0 or newer, so 5.0.0 just fits. A later .NET may need a newer
@@ -37,11 +37,17 @@ Four things for those who build on this:
   keep it usable, and fails in the same way. So whoever runs code of an extension must keep its `Extension`. The part that
   finds libraries must not hold the extension itself, or it stays in memory for ever.
 - **Two extensions with one library each load their own copy,** also if the files are the same, and .NET takes the types for
-  different ones. A third extension can build on both, but not use that library itself: the compile refuses it, even if the
-  code would use only one of the two copies. If the copies differ, it cannot build on both at all. The author can put the
-  library into an extension of its own, and all three build on that. A Script that builds on two connectors with the same
-  package will meet this, so connectors that hand out types of one package should share it in this way. The compile cannot
-  see an object that goes from one to the other as `object`. There the cast fails when it runs.
+  different ones. A third extension can build on both, also if the versions differ, but not use that library itself: the
+  compile refuses it, even if the code would use only one of the two copies. The author can put the library into an
+  extension of its own, and all three build on that. A Script that builds on two connectors and uses types of a package that
+  both bring will meet this, so connectors that hand out types of one package should share it in this way.
+- **A library that a package needs only when it runs stays with its extension.** The compiler does not get it, so the
+  loader does not give it to an extension above either. That one can bring its own version. Microsoft's SQL Server driver
+  has several such libraries.
+
+The compile does not see two faults, which then come when the code runs. One is an object that goes from one extension to
+another as `object`: the cast fails. The other is a package that has types of a library in its public methods, but calls that
+library needed only for running. That is a mistake in the package, and it was not tried.
 
 ## Numbers
 
@@ -65,7 +71,8 @@ The first value is the middle one, the second the worst.
 
 .NET does not say on a Mac how much memory a process had at most. The memory for each one loaded is the growth of the whole
 process, divided by 80. It is rough. Other programs were running on the Windows PC. All rows are from before the
-compile program looked for two copies of one library, which reads only the names in the finished code.
+compile program looked for two copies of one library and before the last changes to the loader. The workflow measures again
+in each run and writes it in its log.
 
 ## Machine and versions
 

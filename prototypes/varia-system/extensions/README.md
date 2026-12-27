@@ -38,7 +38,9 @@ var step = (IStep)Activator.CreateInstance(connector.Assembly.GetType("MyConnect
 ```
 
 An extension that builds on it names its folder in `BuildsOn` of the request, and the loaded object in `buildsOn` of
-`Extension.Load`. It then needs no package of its own to use the libraries of `Connector`.
+`Extension.Load`. It then needs no package of its own to use the libraries of `Connector`, native ones
+included. Only what a package of `Connector` needs just for running is not visible: name that package yourself, and you get
+your own copy. If your own package has a native library too, your code gets yours.
 
 ## Good to know
 
@@ -55,9 +57,10 @@ An extension that builds on it names its folder in `BuildsOn` of the request, an
   more. On Windows the files are in use until then.
 - **To change an extension,** compile it into another folder and load that. The old one goes on beside it. What builds on
   the old one keeps it until you compile and load that again too.
-- **One library, one extension:** if two extensions bring the same library, a third that builds on both cannot use it, and
-  its compile says so. Put the library into an extension of its own that all three build on. The same goes for a library
+- **One library, one extension:** if two extensions bring the same library, a third can build on both but not use that
+  library, and its compile says so. Put the library into an extension of its own that all three build on. The same goes for a library
   that your program shares and an extension brings: name it in `Shared` of that extension too.
+- **What the loader uses:** only the extensions and shared libraries that the compile was told of.
 - **Errors:** a mistake in the source, a crash and the time limit all come back as `Errors`. `Died` is true for the last
   two. The limit is two minutes if you give none.
 - **Packages:** `RestoreAsync` is the only part that needs the .NET SDK. Give it a folder outside the repository.

@@ -25,7 +25,8 @@ void Compile()
 
     // Who gives which library, by its name. The first one wins, in this order: .NET, what is shared, the extensions below
     // this one, its own packages. The loader looks in the same order, so the code runs with what it was compiled against.
-    // An extension below looks in its own order, though, and may have another copy. "givers" has all who load one.
+    // An extension below looks in its own order, though, and may have another copy. "givers" has all who give one to others.
+    // What an extension has only for running is not in its folder "ref". It stays its own, for the loader too.
     var references = new Dictionary<string, (string Path, string Giver)>(StringComparer.OrdinalIgnoreCase);
     List<(string Library, string Giver)> givers = [];
     foreach (string file in Directory.EnumerateFiles(Path.Combine(own, "ref"), "*.dll")) references.Add(Name(file), (file, ".NET"));
@@ -36,6 +37,7 @@ void Compile()
     }
 
     string[] below = [.. request.BuildsOn.Select(folder => Manifest.Read(folder).Name)];
+    foreach (string twice in below.GroupBy(name => name).Where(group => group.Count() > 1).Select(group => group.Key)) errors.Add($"{request.Name} names {twice} twice, and can build on only one of them.");
     foreach (string folder in request.BuildsOn)
     {
         Manifest manifest = Manifest.Read(folder);
@@ -46,9 +48,7 @@ void Compile()
         foreach (string file in files)
         {
             givers.Add((Name(file), manifest.Name));
-            if (references.TryAdd(Name(file), (file, manifest.Name))) continue;
-            (string taken, string giver) = references[Name(file)];
-            if (below.Contains(giver) && !File.ReadAllBytes(taken).AsSpan().SequenceEqual(File.ReadAllBytes(file))) errors.Add($"{giver} and {manifest.Name} bring different copies of {Name(file)}. {request.Name} cannot build on both.");
+            references.TryAdd(Name(file), (file, manifest.Name));
         }
     }
 
@@ -60,13 +60,22 @@ void Compile()
             givers.Add((Name(file), request.Name));
             continue;
         }
+        if (references[Name(file)].Giver == "a package") errors.Add($"Two packages bring {Name(file)}.");
+        else TellReplaced(file);
+    }
+    // What a package has only for running can be replaced too, without a word from the compiler.
+    HashSet<string> told = [.. packages.References.Select(Name)];
+    foreach ((string file, _) in packages.Files.Where(file => IsLibrary(file.Place) && !IsOwn(file.Source)))
+        if (told.Add(Name(file))) TellReplaced(file);
+    if (errors.Count > 0) return;
+
+    void TellReplaced(string file)
+    {
         (string taken, string giver) = references[Name(file)];
         Version wanted = VersionOf(file), given = VersionOf(taken);
-        if (giver == "a package") errors.Add($"Two packages bring {Name(file)}.");
-        else if (giver == ".NET" && wanted > given) errors.Add($"A package brings {Name(file)} {wanted}, but .NET has {given}, and all extensions use the one of .NET.");
+        if (giver == ".NET" && wanted > given) errors.Add($"A package brings {Name(file)} {wanted}, but .NET has {given}, and all extensions use the one of .NET.");
         else if (wanted != given) notes.Add($"{request.Name} uses {Name(file)} {given} of {giver}, not {wanted} of its package.");
     }
-    if (errors.Count > 0) return;
 
     var parse = new CSharpParseOptions(LanguageVersion.Latest);
     // From the bytes, not from a string: a debugger compares their hash with the file before it stops in it.
@@ -86,8 +95,9 @@ void Compile()
     EmitResult result = compilation.Emit(assembly, symbols, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
     if (!result.Success) { Report(result.Diagnostics.Where(message => message.Severity == DiagnosticSeverity.Error)); return; }
 
-    // Even equal copies are loaded once for each giver, and .NET takes their types for different ones. The compiler does not
-    // know that. Without the library in its own code, the extension cannot pass such an object on by its type.
+    // Even equal copies are loaded once for each giver, and .NET takes their types for different ones. The compiler got only
+    // the first copy and does not know that. Without the library in its own code, the extension cannot pass such an object
+    // on by its type.
     foreach (string library in LibrariesOf(assembly))
     {
         string[] copies = [.. givers.Where(given => given.Library.Equals(library, StringComparison.OrdinalIgnoreCase)).Select(given => given.Giver).Distinct()];
@@ -99,7 +109,7 @@ void Compile()
     File.WriteAllBytes(Path.Combine(output, $"{request.Name}.dll"), assembly.ToArray());
     File.WriteAllBytes(Path.Combine(output, $"{request.Name}.pdb"), symbols.ToArray());
     foreach (string file in packages.References.Where(IsOwn)) Copy(file, $"ref/{Path.GetFileName(file)}");
-    foreach ((string source, string place) in packages.Files.Where(file => file.Place.Contains("/native/") || IsOwn(file.Source))) Copy(source, place);
+    foreach ((string source, string place) in packages.Files.Where(file => IsNative(file.Place) || IsOwn(file.Source))) Copy(source, place);
     // Last, because it says that the rest is there.
     File.WriteAllText(Path.Combine(output, Manifest.FileName), JsonSerializer.Serialize(new Manifest(request.Name, below, [.. request.Shared.Select(Name)])));
 
@@ -135,6 +145,11 @@ static string[] LibrariesOf(MemoryStream assembly)
     MetadataReader reader = file.GetMetadataReader();
     return [.. reader.AssemblyReferences.Select(handle => reader.GetString(reader.GetAssemblyReference(handle).Name))];
 }
+
+static bool IsNative(string place) => place.Contains("/native/");
+
+// Not a native file and not a translation.
+static bool IsLibrary(string place) => !IsNative(place) && !Name(place).EndsWith(".resources", StringComparison.OrdinalIgnoreCase);
 
 static string Name(string file) => Path.GetFileNameWithoutExtension(file);
 

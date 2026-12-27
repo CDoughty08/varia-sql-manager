@@ -35,6 +35,8 @@ async Task CasesAsync()
     await PackAsync("words", feed, "1.0.0");
     await PackAsync("words", feed, "2.0.0");
     await PackAsync("trap", feed, "1.0.0");
+    // Restored from here, and not into the cache of the user.
+    await PackAsync("hidden", feed, "1.0.0", $"-p:RestoreAdditionalProjectSources={feed}", $"-p:RestorePackagesPath={Path.Combine(work, "hidden-unpacked")}");
     string first = await Packages.RestoreAsync(Path.Combine(work, "first"), [("Varia.Proof.Words", "1.0.0")], feed);
     string second = await Packages.RestoreAsync(Path.Combine(work, "second"), [("Varia.Proof.Words", "2.0.0")], feed);
 
@@ -94,14 +96,16 @@ async Task CasesAsync()
         Extension connector = Load(connectorFolder), script = Load(scriptFolder, connector);
         return Same("Top: Hello Ada, Hello Ada (1.0.0.0)", Run(Load(topFolder, script), "Ada"));
     });
-    await CaseAsync("an extension cannot build on two that bring different copies of a library", async () =>
+    await CaseAsync("a library that two lower extensions bring in different versions cannot be used", async () =>
     {
         string other = Folder(await CompileAsync("SecondWords", second));
         CompileResult result = await CompileAsync("Script", buildsOn: [connectorFolder, other]);
         Expect(!result.Succeeded && !result.Died, "it was compiled");
-        return Same("Connector and SecondWords bring different copies of Varia.Proof.Words. Script cannot build on both.", string.Join("; ", result.Errors));
+        return Same("Script uses Varia.Proof.Words, and Connector and SecondWords each have a copy of their own, whose types do not match. Only one may bring it, and the others must build on that one.", string.Join("; ", result.Errors));
     });
     await TwoCopiesAsync(first);
+    string hidden = await Packages.RestoreAsync(Path.Combine(work, "hidden"), [("Varia.Proof.Hidden", "1.0.0")], feed);
+    await RightVersionAsync(first, second, hidden);
     await CaseAsync("an extension does not see what else the program has loaded", async () =>
     {
         Extension peek = Load(Folder(await CompileAsync("Peek")));
@@ -122,6 +126,18 @@ async Task CasesAsync()
         int[] version = [.. parts[2].Split('.').Select(int.Parse)];
         Expect(parts[0] == "2 rows" && parts[1] == "first" && int.Parse(parts[3]) == version[0] * 1_000_000 + version[1] * 1000 + version[2], said);
         return $"{said}, {Path.GetRelativePath(folder, extension.NativeFiles[0])}";
+    });
+    await CaseAsync("an extension finds the native library of the one that it builds on", async () =>
+    {
+        // The lower one has not used it yet. Its list shows that the file came from there: Windows also finds a library by
+        // its name alone if another case has loaded one.
+        const string source = "namespace Samples; public sealed class Upper : Varia.Proof.Shared.ISample { [System.Runtime.InteropServices.DllImport(\"e_sqlite3\")] private static extern int sqlite3_libversion_number(); public string Run(string input) => sqlite3_libversion_number().ToString(); }";
+        string packages = await Packages.RestoreAsync(Path.Combine(work, "sqlite-lower"), [("SQLitePCLRaw.bundle_e_sqlite3", "3.0.5")]);
+        Extension lower = Load(Folder(await CompileTextAsync("Lower", "", packages: packages)));
+        string folder = Folder(await CompileTextAsync("Upper", source, buildsOn: [lower.Folder]));
+        string said = Run(Load(folder, lower), "");
+        Expect(lower.NativeFiles is [var file] && file.StartsWith(lower.Folder, StringComparison.Ordinal), $"native files: {string.Join(", ", lower.NativeFiles)}");
+        return Same("3053004", said);
     });
     await CaseAsync("a package with a library for each system gives the right one", async () =>
     {
@@ -258,6 +274,63 @@ async Task TwoCopiesAsync(string first)
         try { Load(top, Load(script, Load(connector)), Load(connector)); }
         catch (InvalidOperationException error) { return Same("Top was given Connector twice, and the types of the two do not match.", error.Message); }
         throw new CaseFailed("it was loaded");
+    });
+}
+
+// The code must run with the version that it was compiled against, or the author is told. The package "hidden" needs the
+// first version of the library only when it runs, so the compiler does not get that library with it.
+async Task RightVersionAsync(string first, string second, string hidden)
+{
+    static string Upper(string says) => $"using Varia.Proof.Words; namespace Samples; public sealed class Upper : Varia.Proof.Shared.ISample {{ public string Run(string input) => {says}; }}";
+    string keeper = Folder(await CompileTextAsync("Keeper", "public static class Keeper { public static string Say() => Varia.Proof.Hidden.Inside.Say(\"Ada\"); }", packages: hidden));
+    string giver = Folder(await CompileTextAsync("Giver", "using Varia.Proof.Words; public static class Giver { public static Card Open() => new(\"a card\"); public static string Say() => Greeting.For(\"Eve\"); }", packages: first));
+    string later = Folder(await CompileTextAsync("Later", "using Varia.Proof.Words; public static class Later { public static string Say() => Greeting.For(\"Bob\", \"!\"); }", packages: second));
+
+    await CaseAsync("a library that a lower extension has only for running does not replace the one of the upper one", async () =>
+    {
+        CompileResult result = await CompileTextAsync("Upper", Upper("Keeper.Say() + \"; \" + Greeting.For(input, \"!\")"), packages: second, buildsOn: [keeper]);
+        string folder = Folder(result);
+        Same("", string.Join("; ", result.Notes));
+        return Same("Hello Ada; Good day, Bob!", Run(Load(folder, Load(keeper)), "Bob"));
+    });
+    await CaseAsync("a library can be used if one lower extension gives it and another has it only for running", async () =>
+    {
+        string folder = Folder(await CompileTextAsync("Upper", Upper("Keeper.Say() + \"; \" + Giver.Open().Text"), buildsOn: [keeper, giver]));
+        return Same("Hello Ada; a card", Run(Load(folder, Load(keeper), Load(giver)), ""));
+    });
+    await CaseAsync("the author is told if a lower extension replaces a library that a package needs only for running", async () =>
+    {
+        CompileResult result = await CompileTextAsync("Upper", "", packages: hidden, buildsOn: [later]);
+        Folder(result);
+        return Same("Upper uses Varia.Proof.Words 2.0.0.0 of Later, not 1.0.0.0 of its package.", string.Join("; ", result.Notes));
+    });
+    await CaseAsync("an extension builds on two with different versions of a library that it does not use", async () =>
+    {
+        // In both orders, because the compiler gets only the version of the first one.
+        string source = Upper("Giver.Say() + \"; \" + Later.Say()").Replace("using Varia.Proof.Words;", "");
+        string one = Folder(await CompileTextAsync("Upper", source, buildsOn: [giver, later])), other = Folder(await CompileTextAsync("Upper", source, buildsOn: [later, giver]));
+        Same("Hello Eve; Good day, Bob!", Run(Load(one, Load(giver), Load(later)), ""));
+        return Same("Hello Eve; Good day, Bob!", Run(Load(other, Load(later), Load(giver)), ""));
+    });
+    await CaseAsync("the order in which lower extensions are given to the loader changes nothing", async () =>
+    {
+        string folder = Folder(await CompileTextAsync("Upper", Upper("Varia.Proof.Hidden.Inside.Say(input)").Replace("using Varia.Proof.Words;", ""), packages: hidden, buildsOn: [giver, later]));
+        return Same("Hello Ada", Run(Load(folder, Load(later), Load(giver)), "Ada"));
+    });
+    await CaseAsync("a library that the program shares only with others does not replace the one of the extension", async () =>
+    {
+        Extension with = Load(Folder(await CompileAsync("SecondWords", second)));
+        Run(with, "Ada");
+        Assembly words = with.Loaded.Single(assembly => assembly.GetName().Name == "Varia.Proof.Words");
+        Extension extension = Extension.Load(Folder(await CompileAsync("FirstWords", first)), shared: [typeof(ISample).Assembly, words]);
+        return Same("Hello Ada (1.0.0.0)", Run(extension, "Ada"));
+    });
+    await CaseAsync("an extension cannot name two copies of one that it builds on", async () =>
+    {
+        string again = Folder(await CompileTextAsync("Giver", "public static class Giver { }"));
+        CompileResult result = await CompileTextAsync("Upper", "", buildsOn: [giver, again]);
+        Expect(!result.Succeeded && !result.Died, "it was compiled");
+        return Same("Upper names Giver twice, and can build on only one of them.", string.Join("; ", result.Errors));
     });
 }
 
@@ -413,7 +486,7 @@ string RuntimeOnly()
     return to;
 }
 
-Task PackAsync(string project, string feed, string version) => DotNetAsync("pack", Path.Combine(here, project), "-o", feed, $"-p:Version={version}");
+Task PackAsync(string project, string feed, string version, params string[] more) => DotNetAsync(["pack", Path.Combine(here, project), "-o", feed, $"-p:Version={version}", .. more]);
 
 static async Task DotNetAsync(params string[] arguments)
 {

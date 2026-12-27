@@ -21,7 +21,10 @@ public sealed class Extension
         Folder = folder;
         Name = manifest.Name;
         BuildsOn = buildsOn;
-        context = new Context(Name, folder, [.. buildsOn.SelectMany(WithBelow).Distinct()], shared, canUnload);
+        // Only what it was compiled with, and in the same order. Whatever else the caller gives could replace a library of its own.
+        Extension[] below = [.. buildsOn.SelectMany(WithBelow)];
+        context = new Context(Name, folder, [.. manifest.BuildsOn.Select(name => below.First(extension => extension.Name == name))],
+            [.. shared.Where(assembly => manifest.Shared.Contains(assembly.GetName().Name))], canUnload);
         Assembly = context.LoadFromAssemblyPath(Path.Combine(folder, $"{Name}.dll"));
     }
 
@@ -84,13 +87,20 @@ public sealed class Extension
             // Null lets .NET look in the program, which finds the libraries of .NET.
             if (OfDotNet.Contains(wanted.Name!)) return null;
             if (shared.FirstOrDefault(assembly => assembly.GetName().Name == wanted.Name) is { } one) return one;
+            // .NET asks for a translation where the library itself was loaded, so it is here or missing, which is normal.
+            if (!string.IsNullOrEmpty(wanted.CultureName)) return Find(wanted) is { } translation ? LoadFromAssemblyPath(translation) : null;
             foreach (Extension extension in below)
-                if (extension.context.Find(wanted) is not null) return extension.context.LoadFromAssemblyName(wanted);
+                if (extension.context.Gives(wanted.Name!)) return extension.context.LoadFromAssemblyName(wanted);
             if (Find(wanted) is { } path) return LoadFromAssemblyPath(path);
-            // A missing translation is normal. Any other library must not come from the program by accident.
-            if (!string.IsNullOrEmpty(wanted.CultureName)) return null;
+            // It must not come from the program by accident.
             throw new FileNotFoundException($"{Name} uses {wanted.Name}, which is neither in .NET nor in its folder nor in an extension that it builds on.", wanted.Name);
         }
+
+        /// <summary>
+        /// Whether the extensions above get this library from here. The compile program puts into "ref" what the compiler saw.
+        /// What a package has only for running stays out of it, so an extension above may bring its own version of that.
+        /// </summary>
+        private bool Gives(string library) => library == Name || File.Exists(Path.Combine(folder, "ref", $"{library}.dll"));
 
         /// <summary>The file in this folder for a library, or null if it has none.</summary>
         private string? Find(AssemblyName wanted)
@@ -104,9 +114,17 @@ public sealed class Extension
 
         protected override nint LoadUnmanagedDll(string wanted)
         {
+            // Its own first, because that is the one that fits the libraries of its packages.
+            foreach (Context context in below.Select(extension => extension.context).Prepend(this))
+                if (context.LoadNative(wanted) is var library and not 0) return library;
+            // Zero lets .NET look where the system has its own.
+            return 0;
+        }
+
+        private nint LoadNative(string wanted)
+        {
             string[] names = OperatingSystem.IsWindows() ? [wanted, $"{wanted}.dll"] : OperatingSystem.IsMacOS() ? [$"lib{wanted}.dylib", $"{wanted}.dylib", wanted, $"lib{wanted}"] : [$"lib{wanted}.so", $"{wanted}.so", wanted, $"lib{wanted}"];
             string? found = FirstFile(Systems.SelectMany(system => names.Select(file => Path.Combine(folder, "runtimes", system, "native", file))));
-            // Zero lets .NET look where the system has its own.
             if (found is null) return 0;
             nint library = LoadUnmanagedDllFromPath(found);
             lock (nativeFiles) if (!nativeFiles.Contains(found)) nativeFiles.Add(found);
