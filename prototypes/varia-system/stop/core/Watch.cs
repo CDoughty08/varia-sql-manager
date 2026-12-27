@@ -15,8 +15,9 @@ public static class Watch
     private const int MostProcesses = 10;
 
     /// <param name="start">Starts a process that opens the execution in <paramref name="folder"/>, and ends with 0 when all is done.</param>
+    /// <param name="giveUp">Ends the process for good.</param>
     /// <param name="wait">How long code may ignore a Stop, or the end of its cleanup time.</param>
-    public static async Task<WatchReport> RunAsync(string folder, Func<Process> start, TimeSpan wait, TimeSpan allowance)
+    public static async Task<WatchReport> RunAsync(string folder, Func<Process> start, TimeSpan wait, TimeSpan allowance, CancellationToken giveUp = default)
     {
         List<int> codes = [];
         int ended = 0;
@@ -28,6 +29,11 @@ public static class Watch
             Task exit = process.WaitForExitAsync();
             while (await Task.WhenAny(exit, Task.Delay(50)) != exit)
             {
+                if (giveUp.IsCancellationRequested)
+                {
+                    process.Kill();
+                    giveUp.ThrowIfCancellationRequested();
+                }
                 if (StopRun.SavedStop(folder) is null) continue;
                 StopJournal journal = StopJournal.Read(folder);
                 // Not only what the process says: one that hangs may not come to say that a cleanup ran out of time.

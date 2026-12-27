@@ -442,7 +442,7 @@ async Task<string> ProcessAsync(ProcessCase one, int number)
 {
     string folder = NewFolder(), log = Path.Combine(folder, "log");
     Process? current = null;
-    using var done = new CancellationTokenSource();
+    using CancellationTokenSource done = new(), giveUp = new(late);
     Task acts = Task.Run(async () =>
     {
         if (one.StopAt != "")
@@ -463,7 +463,7 @@ async Task<string> ProcessAsync(ProcessCase one, int number)
         current.ErrorDataReceived += (_, line) => { if (line.Data is not null) Console.WriteLine($"{one.Name}: {line.Data}"); };
         current.BeginErrorReadLine();
         return current;
-    }, ProcessCase.Wait, ProcessCase.Allowance).WaitAsync(late);
+    }, ProcessCase.Wait, ProcessCase.Allowance, giveUp.Token);
     done.Cancel();
     await acts;
     string[] lines = ReadLog(log);
