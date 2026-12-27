@@ -1,0 +1,7 @@
+pause price-line/set-running when discountTurn == 2 && running > 500m
+start
+set discount = 1
+set running = much
+set running = 600
+next
+go

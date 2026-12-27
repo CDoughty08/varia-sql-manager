@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.DebugNodes.Test</AssemblyName>
+    <RootNamespace>Varia.Proof.DebugNodes.Test</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../client/Client.csproj" />
+    <ProjectReference Include="../without/Without.csproj" ReferenceOutputAssembly="false" />
+    <AssemblyMetadata Include="Without" Value="$(MSBuildThisFileDirectory)../without/bin/$(Configuration)/$(TargetFramework)/Varia.Proof.DebugNodes.Without.dll" />
+    <AssemblyMetadata Include="Texts" Value="$(MSBuildThisFileDirectory)" />
+  </ItemGroup>
+</Project>

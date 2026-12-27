@@ -1,0 +1,20 @@
+> pause price-line/set-running when discountTurn == 2 && running > 500m
+> start
+paused before price-line / set-running (pause)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 672.300000
+  discount (read only): Discount = { Code = "XMAS20", Rate = 0.20, IsValid = true }
+  discountTurn (read only): int = 2
+> set discount = 1
+discount can only be read here.
+> set running = much
+"much" is not a decimal.
+> set running = 600
+> next
+paused before price-line / if-valid (next)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 480.00
+  discount (read only): Discount = { Code = "OLD5", Rate = 0.05, IsValid = false }
+  discountTurn (read only): int = 3
+> go
+done: 41: 384.00; 42: 21.00; priced 2

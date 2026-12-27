@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The client in the terminal. It starts the Function in a process of its own. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.DebugNodes.Client</AssemblyName>
+    <RootNamespace>Varia.Proof.DebugNodes</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../stops/Messages.cs" />
+    <!-- Compiles a condition, in a process that then ends. -->
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+    <ProjectReference Include="../with/With.csproj" ReferenceOutputAssembly="false" />
+    <AssemblyMetadata Include="With" Value="$(MSBuildThisFileDirectory)../with/bin/$(Configuration)/$(TargetFramework)/Varia.Proof.DebugNodes.With.dll" />
+  </ItemGroup>
+</Project>

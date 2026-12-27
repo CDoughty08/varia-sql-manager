@@ -1,0 +1,75 @@
+> now
+> start
+paused before price-line / running (now)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+> into
+paused before price-line / each-discount (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 747.0000
+> into
+paused before price-line / if-valid (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 747.0000
+  discount (read only): Discount = { Code = "VOLUME10", Rate = 0.10, IsValid = true }
+  discountTurn (read only): int = 1
+> into
+paused before price-line / set-running (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 747.0000
+  discount (read only): Discount = { Code = "VOLUME10", Rate = 0.10, IsValid = true }
+  discountTurn (read only): int = 1
+> into
+paused before price-line / if-valid (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 672.300000
+  discount (read only): Discount = { Code = "XMAS20", Rate = 0.20, IsValid = true }
+  discountTurn (read only): int = 2
+> into
+paused before price-line / set-running (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 672.300000
+  discount (read only): Discount = { Code = "XMAS20", Rate = 0.20, IsValid = true }
+  discountTurn (read only): int = 2
+> into
+paused before price-line / if-valid (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 537.84000000
+  discount (read only): Discount = { Code = "OLD5", Rate = 0.05, IsValid = false }
+  discountTurn (read only): int = 3
+> into
+paused before price-line / net (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 537.84000000
+> into
+paused before price-line / send (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 537.84000000
+  net (read only): decimal = 430.272000
+> into
+paused before price-line / add-priced (into)
+  line (read only): OrderLine = { Id = 41, Quantity = 3, UnitPrice = 249.0000, DiscountCodes = "VOLUME10 XMAS20 OLD5", TaxRate = 25.00 }
+  running: decimal = 537.84000000
+  net (read only): decimal = 430.272000
+> into
+paused before price-line / running (into)
+  line (read only): OrderLine = { Id = 42, Quantity = 2, UnitPrice = 10.5000, DiscountCodes = "", TaxRate = 0 }
+> into
+paused before price-line / each-discount (into)
+  line (read only): OrderLine = { Id = 42, Quantity = 2, UnitPrice = 10.5000, DiscountCodes = "", TaxRate = 0 }
+  running: decimal = 21.0000
+> into
+paused before price-line / net (into)
+  line (read only): OrderLine = { Id = 42, Quantity = 2, UnitPrice = 10.5000, DiscountCodes = "", TaxRate = 0 }
+  running: decimal = 21.0000
+> into
+paused before price-line / send (into)
+  line (read only): OrderLine = { Id = 42, Quantity = 2, UnitPrice = 10.5000, DiscountCodes = "", TaxRate = 0 }
+  running: decimal = 21.0000
+  net (read only): decimal = 21.0000
+> into
+paused before price-line / add-priced (into)
+  line (read only): OrderLine = { Id = 42, Quantity = 2, UnitPrice = 10.5000, DiscountCodes = "", TaxRate = 0 }
+  running: decimal = 21.0000
+  net (read only): decimal = 21.0000
+> into
+done: 41: 430.27; 42: 21.00; priced 2

@@ -1,0 +1,111 @@
+> now
+> start
+paused before update-servers / each-server (now)
+  atOnce (read only): int = 1
+> into
+paused before update-servers / update-one [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+> into
+paused before update-servers / remove [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+> into
+  . web-02 out
+paused before update-servers / each-package [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+> into
+paused before update-servers / if-outdated [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }
+  packageTurn (read only): int = 1
+> into
+paused before update-servers / if-outdated [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }
+  packageTurn (read only): int = 2
+> into
+paused before update-servers / install [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }
+  packageTurn (read only): int = 2
+> into
+paused before install-package / version [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }
+> into
+paused before install-package / copy [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }
+  version: string = "2.1"
+> into
+  . web-02 copied shop 2.1
+paused before install-package / if-new [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }
+  version: string = "2.1"
+> set version = 2.2
+> into
+paused before install-package / install [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }
+  version: string = "2.2"
+> into
+  . web-02 installed shop 2.2
+paused before update-servers / add-updated [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }
+  packageTurn (read only): int = 2
+> into
+paused before update-servers / if-outdated [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+  packageTurn (read only): int = 3
+> into
+paused before update-servers / install [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+  packageTurn (read only): int = 3
+> into
+paused before install-package / version [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+> into
+paused before install-package / copy [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+  version: string = "1.4"
+> into
+  . web-02 copied mail 1.4
+paused before install-package / if-new [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+  version: string = "1.4"
+> into
+paused before install-package / install-new [web-02] (into)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+  version: string = "1.4"
+> calls
+install-package / install-new
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+  version: string = "1.4"
+update-servers / install [web-02]
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+  packageTurn (read only): int = 3
+> out
+  . web-02 installed mail-tools 1.4
+  . web-02 installed mail 1.4
+paused before update-servers / add-updated [web-02] (out)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+  package (read only): Package = { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }
+  packageTurn (read only): int = 3
+> next
+paused before update-servers / put-back [web-02] (next)
+  server (read only): Server = { Id = "web-02", Packages = [{ Name = "cache", Has = "3.1", Wanted = "3.1", IsOutdated = false }, { Name = "shop", Has = "2.0", Wanted = "2.1", IsOutdated = true }, { Name = "mail", Has = "", Wanted = "1.4", IsOutdated = true }] }
+> next
+  . web-02 back
+paused before update-servers / return (next)
+  updated (read only): long = 2
+> next
+done: updated 2
