@@ -102,7 +102,7 @@ export async function timePage({ open, load }) {
     const run = {
       round: number, attempt, steps, path, counts: !reason, ...reason && { reason }, opened: round(opened, 0), page: summarize(result.times, refresh), screen: summarize(shown, refresh), dropped,
       ...!isControl && { work: { middle: round(work[work.length >> 1], 2), slowest1: round(work[Math.ceil(work.length * 0.99) - 1], 2), longest: round(work.at(-1), 2) }, textsMissing: Math.max(...result.waiting), textsMissingFrames: late },
-      draws: result.draws, canvases: result.canvases,
+      draws: result.draws, canvases: result.canvases, still: result.still,
       others: { before: round(around.before * 100), during: round(around.during * 100), peak: round(around.peak * 100) }, times: result.times.map(time => round(time - result.times[0], 2)), shown: shown.map(time => round(time - shown[0], 2))
     }
     runs.push(run)
@@ -117,10 +117,12 @@ export async function timePage({ open, load }) {
   const cases = [
     { name: 'the script ends and writes its file', passed: paths.every(path => runs.some(run => run.path === path && run.page.frames > 0)) },
     { name: 'each frame of a run drew the canvas', passed: runs.every(run => !run.work || run.draws >= run.times.length - 1), detail: runs.map(run => `${run.draws} of ${run.times.length}`).join(', ').slice(0, 300) },
+    { name: 'the camera moves in each frame of a run', passed: runs.every(run => !run.work || run.still === 0), detail: runs.map(run => `${run.path}: ${run.still} still`).join(', ').slice(0, 300) },
     { name: 'a control draws nothing, and one of them has no canvas on its page', passed: controls.every(path => runs.some(run => run.path === path)) && runs.filter(run => controls.includes(run.path)).every(run => !run.draws && run.canvases === (run.path === withoutCanvas ? 0 : 1)), detail: runs.filter(run => controls.includes(run.path)).map(run => `${run.path}: ${run.draws} draws, ${run.canvases} canvases`).join(', ').slice(0, 300) }
   ]
-  // Where no real screen is attached the browser may report nothing about it.
-  cases.push({ name: 'a frame that is held up on purpose is seen', passed: heldPage.long > 0 && heldPage.longest >= 90 && (byHand ? heldScreen.long > 0 : !heldScreen.frames || heldScreen.longest > refresh), detail: `${heldPage.longest} ms in the page, ${heldScreen.longest ?? 'nothing'} on the screen` })
+  // Where no real screen is attached the browser may report nothing about it. 100 ms can be seen as five refreshes of 16.7
+  // ms, which is 83, so the limit leaves room for one refresh less.
+  cases.push({ name: 'a frame that is held up on purpose is seen', passed: heldPage.long > 0 && heldPage.longest >= 75 && (byHand ? heldScreen.long > 0 : !heldScreen.frames || heldScreen.longest > refresh), detail: `${heldPage.longest} ms in the page, ${heldScreen.longest ?? 'nothing'} on the screen` })
   if (byHand) {
     const pans = [...good('pan'), ...good('pan from afar')], bad = pans.filter(run => run.page.long || run.screen.long || run.dropped)
     cases.push({ name: 'panning 500 steps drops no frame', passed: pans.length === rounds * 2 && !bad.length, detail: `${pans.length} runs that count, ${bad.length} of them with a dropped frame` })

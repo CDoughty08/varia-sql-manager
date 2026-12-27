@@ -2,7 +2,7 @@
 import { colors, tones } from './colors.ts'
 import { wireColor, type GraphCanvas } from './GraphCanvas.ts'
 import { fit, union } from '../../../src/renderer/src/plans/geometry.ts'
-import { stepTypes, type GraphIndex, type Step } from './model.ts'
+import { containerTypes, stepTypes, type GraphIndex, type Step } from './model.ts'
 import { idle } from './timing.ts'
 import type { SceneWire } from './scene.ts'
 
@@ -64,6 +64,38 @@ export function wrongWires(canvas: GraphCanvas): string[] {
   }
   // The first and the last stretch are straight for at least 12 points. The arrow is 8 long, and wider than the line.
   for (const wire of wires) { look('line at its start', wire, start, 5); look('line at its end', wire, end, -10); look('arrow', wire, end, -7, 2.5) }
+  return wrong
+}
+
+/**
+ * Looks for what is only drawn from farther away, and for the containers: the block of every step at the smallest size, its
+ * sign in the middle distance, and the left and right edge of every container.
+ */
+export function wrongShapes(canvas: GraphCanvas): string[] {
+  const wrong: string[] = [], { width, height } = canvas.size, { nodes } = canvas.current, background = rgb(colors.background)
+  const over = (tone: readonly number[], alpha: number) => tone.map((value, at) => value * alpha + background[at]! * (1 - alpha))
+  const go = (scale: number, x: number, y: number) => { canvas.setCamera({ scale, x: Math.round(width / 2) - x * scale, y: Math.round(height / 2) - y * scale }) }
+  // The canvas lets the page show through, so what it gives back is laid over the background first.
+  const middle = (size = 1) => { const { data } = canvas.pixels({ x: Math.round(width / 2) - (size >> 1), y: Math.round(height / 2) - (size >> 1), width: size, height: size }, { names: false }); for (let at = 0; at < data.length; at += 4) for (let part = 0; part < 3; part++) data[at + part] = over([data[at]!, data[at + 1]!, data[at + 2]!], data[at + 3]! / 255)[part]!; return data }
+  for (const { node, x, y, width: wide, height: high } of nodes) {
+    if (node.kind === 'step') {
+      const tone = rgb(tones[stepTypes[node.type].tone])
+      // Looked at in two places, because a wire can run behind one of them.
+      const blocks = [0.25, 0.75].map(part => { go(0.15, x + wide * part, y + high * part); return middle() })
+      // Up to six containers and sometimes a wire lie under it and add some of their own colour. Without it, it is 60 or more off.
+      if (!blocks.some(block => near(block, 0, over(tone, 0.55), 45))) wrong.push(`${node.id} has no block, but ${[...blocks[0]!.slice(0, 3)]}`)
+      go(0.4, x + wide / 2, y + high / 2)
+      const sign = middle(14)
+      let points = 0
+      for (let at = 0; at < sign.length; at += 4) if (!near(sign, at, rgb(colors.card), 16)) points++
+      if (points < 8) wrong.push(`${node.id} has no sign, but ${points} points`)
+    } else for (const [side, edge] of [['left', x], ['right', x + wide]] as const) {
+      // Three quarters down, where no wire ends.
+      go(2, edge, y + Math.round(high * 0.75))
+      const line = middle()
+      if (!near(line, 0, over(rgb(tones[containerTypes[node.type].tone]), 0.7), 25)) wrong.push(`${node.id} has no ${side} edge, but ${[...line.slice(0, 3)]}`)
+    }
+  }
   return wrong
 }
 

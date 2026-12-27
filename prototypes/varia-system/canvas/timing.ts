@@ -20,6 +20,8 @@ export interface Measured {
   /** How many texts were still missing on the screen in each frame that drew the canvas. */
   readonly waiting: number[]
   readonly draws: number
+  /** In how many frames the camera stood where it was in the frame before. */
+  readonly still: number
   /** How many canvases were on the page. */
   readonly canvases: number
 }
@@ -55,11 +57,16 @@ export async function measure(canvas: GraphCanvas, path: PathName, seconds: numb
   // Until the texts of the first place are there and the exact size of all texts is set.
   await idle(60)
   const times: number[] = [], work: number[] = [], waiting: number[] = [], drawsBefore = canvas.stats.draws
+  let still = 0, last = canvas.view
   const start = await frame()
   performance.mark('proof-start')
   for (let now = start; now - start < seconds * 1000;) {
     go((now - start) / (seconds * 1000))
     if (hold && now - start > seconds * 500) { const until = performance.now() + hold; hold = 0; while (performance.now() < until); }
+    // The first frame shows the start of the path, where the camera already is.
+    const { view } = canvas
+    if (times.length && view.x === last.x && view.y === last.y && view.scale === last.scale) still++
+    last = view
     times.push(now)
     // The canvas draws this camera in the next frame, before this code runs again.
     const { draws } = canvas.stats
@@ -68,5 +75,5 @@ export async function measure(canvas: GraphCanvas, path: PathName, seconds: numb
   }
   performance.mark('proof-end')
   square?.remove()
-  return { times, work, waiting, draws: canvas.stats.draws - drawsBefore, canvases: document.querySelectorAll('canvas').length }
+  return { times, work, waiting, draws: canvas.stats.draws - drawsBefore, still, canvases: document.querySelectorAll('canvas').length }
 }

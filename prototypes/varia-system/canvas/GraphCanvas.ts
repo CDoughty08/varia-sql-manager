@@ -58,6 +58,7 @@ export class GraphCanvas {
   private readonly widths = new Map<string, number>()
   private lastScale = 0
   private copy?: CanvasRenderingContext2D
+  private namesHidden = false
   private settle?: ReturnType<typeof setTimeout>
   private drag?: { readonly id: number; x: number; y: number }
   /** For the timing: how often it drew, how long the processor worked on the last frame, and how many texts that frame lacked. */
@@ -138,9 +139,11 @@ export class GraphCanvas {
     const box = this.scene.byId.get(id), { x, y, scale } = this.camera
     return box && { x: x + box.x * scale, y: y + box.y * scale, width: box.width * scale, height: box.height * scale }
   }
-  /** Draws now and reads back what stands on the screen in this rectangle, four bytes per point. */
-  pixels(area: Rect): { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray } {
+  /** Draws now and reads back what stands on the screen in this rectangle, four bytes per point. `names: false` leaves out the names that cover what is behind them. */
+  pixels(area: Rect, { names = true } = {}): { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray } {
+    this.namesHidden = !names
     this.draw()
+    this.namesHidden = false
     const { canvas, renderer: { resolution } } = this.host.app!
     const width = Math.max(1, Math.round(area.width * resolution)), height = Math.max(1, Math.round(area.height * resolution))
     // Through a second canvas, because Pixi draws without WebGL where a computer has none.
@@ -288,7 +291,7 @@ export class GraphCanvas {
       }
     }
     const more = labels.end()
-    const missingNames = this.placeNames(layers.names, scale < namesGrowFrom)
+    const missingNames = this.placeNames(layers.names, scale < namesGrowFrom && !this.namesHidden)
     app.render()
     prunePixiTextCache(app)
     this.stats.draws++; this.stats.waiting = labels.waiting + missingNames; this.stats.work = performance.now() - start

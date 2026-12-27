@@ -1,6 +1,7 @@
 // The checks of the picture and of mouse and keys, with real input events of Electron.
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { BrowserWindow } from 'electron'
 
 export async function checkPage({ open }) {
   const cases = [], check = (name, passed, detail) => { cases.push({ name, passed: Boolean(passed), ...detail && { detail: String(detail).slice(0, 600) } }) }
@@ -18,6 +19,9 @@ export async function checkPage({ open }) {
 
   const lines = await run('return { wrong: window.proof.wrongWires(), all: canvas.current.wires.length }')
   check('every wire is on the picture, with its colour at both ends and its arrow', lines.all === all.wires && !lines.wrong.length, `${lines.all} wires; ${lines.wrong.length} wrong: ${lines.wrong.slice(0, 5).join('; ')}`)
+
+  const shapes = await run('return window.proof.wrongShapes()')
+  check('the block and the sign of every step and the edges of every container are on the picture', !shapes.length, `${shapes.length} wrong: ${shapes.slice(0, 5).join('; ')}`)
 
   // Far away the names of steps are gone, and steps stay visible as blocks.
   const details = await run(`const at = async scale => { canvas.setCamera({ scale, x: 0, y: 0 }); await frames(30); return { ...canvas.drawn(), texts: canvas.labels().length } }
@@ -71,6 +75,13 @@ export async function checkPage({ open }) {
   page.sendInputEvent({ type: 'mouseMove', x: 760, y: 430, button: 'left', modifiers: ['leftButtonDown'] })
   page.sendInputEvent({ type: 'mouseUp', x: 760, y: 430, button: 'left', clickCount: 1 })
   check('dragging pans', await until('canvas.view.x === 60 && canvas.view.y === 30'), JSON.stringify(await run('return canvas.view')))
+  // Another window in front must not stop the frames that every check here waits for.
+  const cover = new BrowserWindow({ ...window.getBounds(), alwaysOnTop: true, focusable: false })
+  const frames = await Promise.race([run('await window.proof.frames(150); return document.visibilityState'), new Promise(done => setTimeout(done, 20_000, 'no frames'))])
+  cover.destroy()
+  check('a window that is covered still gets its frames', frames === 'visible', frames)
+  window.focus(); page.focus()
+
   key('0')
   check('0 fits the whole graph', await until('canvas.drawn().steps.length === 500'))
   window.destroy()

@@ -2,7 +2,7 @@
 import { GraphCanvas } from './GraphCanvas.ts'
 import { makeGraph } from './make-graph.ts'
 import { GraphIndex } from './model.ts'
-import { allStepsAreDrawn, sameInBoth, wrongWires } from './look.ts'
+import { allStepsAreDrawn, sameInBoth, wrongShapes, wrongWires } from './look.ts'
 import { frames, idle, measure } from './timing.ts'
 
 const start = performance.now()
@@ -37,6 +37,8 @@ function showPath(id: string | undefined): void {
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-zoom]')) button.addEventListener('click', () => { canvas.zoomAt(canvas.size.width / 2, canvas.size.height / 2, Number(button.dataset.zoom)) })
 document.querySelector('[data-fit]')!.addEventListener('click', () => { canvas.fit() })
 root.focus()
+// The window tells its Electron side, because a page that is covered gets no more frames and would wait forever.
+document.addEventListener('visibilitychange', () => { console.info(`visibility: ${document.visibilityState}`) })
 
 /** Ready with the first picture. Texts may still follow. `opened` is the time that took from the start of the page's code. */
 const opened = (async () => {
@@ -50,6 +52,6 @@ function graphics() {
   return { graphics: info ? String(gl!.getParameter(info.UNMASKED_RENDERER_WEBGL)) : 'unknown', ...canvas.size, pixelRatio: devicePixelRatio }
 }
 
-const proof = { canvas, index, opened, measure, idle, frames, graphics, allStepsAreDrawn: () => allStepsAreDrawn(canvas, index), wrongWires: () => wrongWires(canvas), sameInBoth: (id: string) => sameInBoth(canvas, index, id) }
+const proof = { canvas, index, opened, measure, idle, frames, graphics, allStepsAreDrawn: () => allStepsAreDrawn(canvas, index), wrongWires: () => wrongWires(canvas), wrongShapes: () => wrongShapes(canvas), sameInBoth: (id: string) => sameInBoth(canvas, index, id) }
 declare global { interface Window { proof: typeof proof } }
 window.proof = proof
