@@ -20,10 +20,13 @@ Function, and one that calls itself.
   it, or on. A Function that calls itself works too: one node further goes over the inner call.
 - **A changed value shows in the result.** Only variables can be changed. Inputs and loop values are read only.
 - **The results are the same with and without stop points,** and also when it pauses at every node. A stop point that is not
-  used never gives up the thread.
+  used never gives up the thread, and neither does one that somebody watches but that does not pause.
 - **Stop ends a paused Function, and its cleanup runs,** also if it is paused in the cleanup itself.
 - **If the client dies, the Function does not stay paused.** It stops and cleans up, or goes on to its end, as chosen at the
-  start. A client that hangs, or never reads, does not hold it up either.
+  start. This was tried with a client that is killed, with Ctrl+C in its terminal, and with an input that ends, as with
+  Ctrl+D.
+- **A client that hangs does not hold it up either.** One that no longer reads but still says that it is there is not
+  noticed. The Function runs on without it, but a pause then lasts until its longest time, here 30 minutes.
 
 ### Five items at once
 
@@ -48,6 +51,9 @@ others* can be a button for later.
 - **After a Stop nothing pauses any more.** Otherwise the cleanup could pause again, and the Function would not end.
 - **A pause needs three ends besides *Go on*:** the client's end of the line is closed, the client has been silent for too
   long, and a longest time for a pause. Here a client says every second that it is there.
+- **The Function must not belong to the client's terminal.** At first it did on Linux, and Ctrl+C ended it together with the
+  client, without its cleanup. Now it is started apart from the terminal (`StartDetached` in .NET 11).
+- **A client that leaves must not kill the Function.** It closes its end of the line and lets the Function clean up.
 - **On Windows, a client written in Node takes the Function with it.** I tried this by hand. Node ends its child processes
   when it is killed, unless they were started with `detached`. The Function then had no cleanup at all. With `detached` it
   cleaned up. So Varia's window must not start a worker as its ordinary child process.
@@ -68,13 +74,25 @@ processes of each build in turn, 15 rounds in each, the middle and the worst rou
 | `count-parts`, three calls, 23 nodes | 32.50, worst 47.69 | 65.79, worst 169.34 | 177.47, worst 244.43 |
 | `install-package`, 5 nodes, answers there at once | 103.82, worst 152.14 | 110.62, worst 149.24 | 113.66, worst 204.90 |
 
-- **A stop point that is not used costs 0.1 to 1.7 ns.** This is the difference of the middle rounds, divided by the nodes
-  that were passed. It includes what each call of a Function sets up. An earlier run of the same measurement gave up to 0.25
-  ns for `add-up` and 1.5 ns for `price-line`.
+- **A stop point that is not used costs 0.1 to 1.7 ns on this PC.** This is the difference of the middle rounds,
+  divided by the nodes that were passed. It includes what each call of a Function sets up. An earlier run of the same
+  measurement gave up to 0.25 ns for `add-up` and 1.5 ns for `price-line`.
 - **For a whole Function that is 7% more time for `install-package` and 11% for `price-line`.** The two that do almost nothing
-  show it more: twice the time for `count-parts`, and 17% for `add-up`, which was 71% in the earlier run. A million rows through `price-line` take 0.13 seconds instead of 0.12.
+  show it more: twice the time for `count-parts`, and 17% for `add-up`, which was 71% in the earlier run. A million rows
+  through `price-line` take 0.13 seconds instead of 0.12.
 - **With a pause somewhere else it is 1.3 to 6.3 ns for each node.**
 - **A condition that is false costs about 60 ns** each time it is asked in `price-line`, and 36 ns in `add-up`.
+
+**Other machines gave up to 4.4 ns** for a stop point that is not used. These are from one run of the workflow on GitHub's
+machines, which other work can disturb. The ranges are the lowest and highest of the four Functions. The last two columns
+are for stop points that are not used. The two Functions that do almost nothing took 56% to 83% more time (`count-parts`)
+and 2% to 186% more (`add-up`).
+
+| Machine | Each stop point, not used | Each, a pause on another Function | Whole `price-line` | Whole `install-package` |
+| --- | --- | --- | --- | --- |
+| Windows, x64, 4 processors | 0.02 to 2.26 ns | 1.43 to 6.55 ns | 14% more | 11% more |
+| Linux, x64, 4 processors | 1.66 to 4.43 ns | 3.10 to 10.99 ns | 14% more | 11% more |
+| Mac, Arm64, 3 processors | 0.87 to 2.13 ns | 2.76 to 15.89 ns | 10% more | 6% more |
 
 `update-servers` was measured once and left out. Its loop hands work to other threads, and that varied more than all its
 stop points cost: the build with them even came out faster. The workflow measures again in each run, on all three systems,
@@ -84,7 +102,9 @@ and writes it in its log.
 
 - Intel Core Ultra 9 285K, 64 GB memory, NVMe SSD, Windows 11 Pro build 26300, .NET 11.0.0. The measurement ran under the
   machine lock, so no other heavy test ran beside it. Other programs did
-- The cases also run in the workflow, on GitHub's `windows-latest`, `ubuntu-24.04` and `macos-latest`
+- The cases also run in the workflow, on GitHub's `windows-latest`, `ubuntu-24.04` and `macos-latest`. The numbers of those
+  machines are from [this run](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52056514863), with .NET 11.0.1
+- The keys of a real terminal were tried in Ubuntu under WSL, with .NET SDK 11.0.100
 - No package besides those of [the extensions proof](../extensions/ANSWER.md), whose compile program makes a condition
 
 ## Run it again
@@ -113,8 +133,10 @@ twice. `stops/` is what the stop points call, `client/` the terminal client, and
 - Masked columns. The client shows every value
 - Long text, long lists and properties that fail. There is code to show them, but no test
 - A client on another computer, and a computer that goes to sleep during a pause
-- Typing into the client at a real terminal. In every run its commands came from a file or a test, and the owner has not
-  tried it
+- How the client feels to a person. In every run its commands came from a file, a test or a script, and the owner has not
+  tried it. On Linux a script typed into a real terminal and pressed Ctrl+C, Ctrl+D and Ctrl+\, and closed the terminal: each
+  time the Function cleaned up. On Windows and the Mac only Ctrl+C is tried, by a case that sends it as the terminal would.
+  Ctrl+Z and closing the window on Windows are not
 
 ## What would change in the design
 
@@ -127,3 +149,4 @@ a prototype." can go. The pages leave these open, and I suggest:
 - **If the client is lost, a run that you started to debug stops and cleans up.** An execution that you only attached to
   goes on.
 - **After a Stop nothing pauses, also not in a cleanup lane.**
+- **The process of a run does not belong to the terminal or window that debugs it,** so closing that never skips a cleanup.

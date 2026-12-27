@@ -20,6 +20,9 @@ public static class Program
     public static async Task Main(string[] args)
     {
         if (args is ["measure"]) { await Times.PrintAsync(Without, Session.ProgramPath); return; }
+        if (args is ["ctrl-c", var console]) { Terminal.PressCtrlC(int.Parse(console, CultureInfo.InvariantCulture)); return; }
+        Session.KillLeftovers = true;
+        Terminal.ListenToCtrlC();
         // A wrong run may hang. Then this program ends by itself and the result is red.
         using var tooLong = new Timer(_ => { Console.Error.WriteLine("The cases took longer than ten minutes."); Environment.Exit(1); }, null, TimeSpan.FromMinutes(10), Timeout.InfiniteTimeSpan);
         try { await Cases.AllAsync(); }
@@ -64,9 +67,12 @@ public static class Program
 
     public static string Expected(string script) => File.ReadAllText(Path.Combine(Texts, "expected", $"{script}.txt"));
 
-    public static Process Start(string program, IEnumerable<string> arguments) => Process.Start(new ProcessStartInfo(Compiler.DotNet, [program, .. arguments])
+    /// <param name="terminal">As in a terminal of its own, so that Ctrl+C there reaches this process and its children, but not this test.</param>
+    public static Process Start(string program, IEnumerable<string> arguments, bool terminal = false) => Process.Start(new ProcessStartInfo(Compiler.DotNet, [program, .. arguments])
     {
-        RedirectStandardInput = true, RedirectStandardOutput = true, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, CreateNoWindow = true
+        RedirectStandardInput = true, RedirectStandardOutput = true, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
+        // On Windows a hidden console of its own, elsewhere a session of its own.
+        CreateNoWindow = true, StartDetached = terminal && !OperatingSystem.IsWindows()
     })!;
 
     public static async Task<string> OutputAsync(string program, IEnumerable<string> arguments, string input = "")

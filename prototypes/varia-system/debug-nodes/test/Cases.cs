@@ -25,6 +25,7 @@ public static class Cases
             ("the same order of all actions with and without stop points, one server at a time", () => SameOrderAsync(1)),
             ("the same order of the actions of each server with and without stop points, five at once", () => SameOrderAsync(5)),
             ("a stop point that is not used never gives up the thread", NoExtraWaitAsync),
+            ("a stop point that somebody watches, but that does not pause, never gives up the thread", NoExtraWaitWatchedAsync),
 
             // Five at once.
             ("five at once, one paused: the others run to their end", OthersRunAsync),
@@ -42,12 +43,15 @@ public static class Cases
             ("Stop while five are paused inside a call: all cleanup runs and nothing else", StopAsync),
             ("Stop while paused in the cleanup itself: the cleanup runs to its end", StopInCleanupAsync),
             ("Stop ends a paused Function without waits", StopWithoutWaitsAsync),
-            ("the client is killed during a pause: the Function stops and cleans up", () => KillAsync(goOn: false)),
-            ("the client is killed during a pause, set to go on: the Function ends with its result", () => KillAsync(goOn: true)),
+            ("the client is killed during a pause: the Function stops and cleans up", () => GoneAsync("killed")),
+            ("the client is killed during a pause, set to go on: the Function ends with its result", () => GoneAsync("killed", goOn: true)),
+            ("Ctrl+C in the client's terminal during a pause: the Function stops and cleans up", () => GoneAsync("ctrl-c")),
+            ("the client's input ends during a pause: the Function stops and cleans up, and the client shows it", () => GoneAsync("input ends")),
             ("the client is killed before the start: nothing runs", KillBeforeStartAsync),
             ("the client hangs during a pause: the Function stops and cleans up", SilentAsync),
             ("a line that is no message ends the talk: the Function stops and cleans up", NonsenseAsync),
-            ("a client that never reads does not hold the Function up", DeafAsync),
+            ("a client that never reads does not hold up a Function without a pause", DeafAsync),
+            ("a client that never reads, but says that it is there: only the longest time ends a pause", DeafPauseAsync),
             ("a pause has a longest time, then the Function stops and cleans up", LongestPauseAsync),
             ("the client leaves during a pause: the Function ends with its result", LeaveAsync)
         ];
@@ -134,6 +138,21 @@ public static class Cases
     {
         foreach (bool stops in new[] { false, true })
             if (await AloneAsync(stops, "install-at-once", "--wait", "0") is var outcome && outcome.Result != "over when the call came back: True, on the same thread: True") return $"{(stops ? "with" : "without")}: {outcome.State}, {outcome.Result}";
+        return null;
+    }
+
+    private static async Task<string?> NoExtraWaitWatchedAsync()
+    {
+        // A pause in another Function, and one in this Function whose condition is never true.
+        foreach ((string function, string node, string? condition) in new[] { ("price-line", "send", null), ("install-package", "copy", "version == \"none\"") })
+        {
+            string file = NewFile();
+            await using var session = new Session(["install-at-once", "--wait", "0", "--result", file]);
+            await session.ReadyAsync();
+            if (await session.PauseAtAsync(function, node, condition) is { } wrong) return wrong;
+            session.Send(new() { Do = "start" });
+            if (await OutcomeAsync(file) is var outcome && outcome.Result != "over when the call came back: True, on the same thread: True") return $"{function}/{node}: {outcome.State}, {outcome.Result}";
+        }
         return null;
     }
 
@@ -305,6 +324,8 @@ public static class Cases
         string file = NewFile();
         await using Session session = await StartAsync(file, "install-package", "install", null);
         await session.UntilAsync(one => one.Paused.Length == 5, "five paused");
+        // The cleanup would reach this one after the Stop.
+        if (await session.PauseAtAsync("update-servers", "put-back") is { } wrong) return wrong;
         string[] done = session.Log;
         session.Send(new() { Do = "stop" });
         return CleanedUp(await OutcomeAsync(file, 20), "stopped", null, done);
@@ -337,11 +358,11 @@ public static class Cases
         return null;
     }
 
-    private static async Task<string?> KillAsync(bool goOn)
+    private static async Task<string?> GoneAsync(string how, bool goOn = false)
     {
         string file = NewFile();
         // The terminal client, as a person would have it open. This program is not its Function's parent.
-        using Process client = Start(typeof(Session).Assembly.Location, [.. Five, "--result", file, "--lost", goOn ? "go-on" : "stop"]);
+        using Process client = Start(typeof(Session).Assembly.Location, [.. Five, "--result", file, "--lost", goOn ? "go-on" : "stop"], terminal: how == "ctrl-c");
         await client.StandardInput.WriteAsync("pause install-package/install\nstart\n");
         await client.StandardInput.FlushAsync();
         var done = new List<string>();
@@ -351,9 +372,13 @@ public static class Cases
             if (line.StartsWith("paused before")) paused++;
             if (line.StartsWith("  . ")) done.Add(line[4..]);
         }
-        client.Kill();
-        await client.WaitForExitAsync();
+        if (how == "killed") client.Kill();
+        else if (how == "ctrl-c") await Terminal.CtrlCAsync(client);
+        else client.StandardInput.Close();
+        string rest = await client.StandardOutput.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        await client.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
         Outcome outcome = await OutcomeAsync(file, 20);
+        if (how == "input ends" && (client.ExitCode != 0 || rest.Split("back").Length != 6 || !rest.TrimEnd().EndsWith("stopped"))) return $"the client ended with {client.ExitCode} and showed: {rest}";
         if (await StillThereAsync(outcome.ProcessId)) return "the process of the Function did not end";
         if (!goOn) return CleanedUp(outcome, "stopped", "the client is gone", [.. done]);
         return outcome.Alone == "the client is gone" ? Compare(await AloneAsync(false, Five), outcome, eachServer: true) : $"{outcome.State}, {outcome.Alone}";
@@ -414,6 +439,19 @@ public static class Cases
         return outcome is { State: "done", Alone: null, Log.Length: 50_000 } ? null : $"{outcome.State}, {outcome.Alone}, {outcome.Log.Length} lines";
     }
 
+    private static async Task<string?> DeafPauseAsync()
+    {
+        string file = NewFile();
+        await using var session = new Session([.. Five, "--result", file, "--longest-pause", "8000"], deaf: true);
+        // It cannot wait for an answer.
+        session.Send(new() { Do = "pause", Function = "install-package", Node = "install" });
+        session.Send(new() { Do = "start" });
+        Outcome outcome = await OutcomeAsync(file);
+        // Longer than the silence that is allowed. All five were paused before their first package was installed.
+        if (outcome.Milliseconds < 8000) return $"it ended after {outcome.Milliseconds} ms";
+        return CleanedUp(outcome, "stopped", "a pause took longer than 8 seconds", [.. outcome.Log.Where(line => !line.EndsWith(" back"))]) ?? (outcome.Log.Any(line => line.Contains("installed")) ? "a package was installed" : null);
+    }
+
     private static async Task<string?> LongestPauseAsync()
     {
         string file = NewFile();
@@ -431,6 +469,8 @@ public static class Cases
             await session.UntilAsync(one => one.Paused.Length == 5, "five paused");
             session.Send(new() { Do = "leave" });
             await session.UntilAsync(one => one.Finished is not null, "the end");
+            // Nobody answers any more, so the client must not wait for it.
+            if (await session.AskAsync(new() { Do = "now" }) != "The Function has ended.") return "a question after the end was answered";
         }
         return await AsWithoutAsync(file);
     }

@@ -42,7 +42,8 @@ public sealed class ClientLines
 
     public void Send(FromRun message)
     {
-        try { if (Volatile.Read(ref lost) != 0 || outgoing.TryAdd(Lines.Write(message))) return; }
+        // Also after the client has closed its end: it may still read how the Function ends.
+        try { if (outgoing.TryAdd(Lines.Write(message))) return; }
         // The Function has just ended, and with it the last line. An answer to the client is too late.
         catch (InvalidOperationException) { return; }
         // The client does not read. It can do without a line of the log, but would never learn of a pause.
@@ -54,7 +55,7 @@ public sealed class ClientLines
     {
         Send(last);
         outgoing.CompleteAdding();
-        if (Volatile.Read(ref lost) == 0) writer.Join(TimeSpan.FromSeconds(2));
+        writer.Join(TimeSpan.FromSeconds(2));
     }
 
     private void Write()

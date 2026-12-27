@@ -17,10 +17,11 @@ const string Help = """
     set <name> = <value>                  change a value
     stop                                  stop the Function. Its cleanup runs
     leave                                 let it run on without pauses
+    Ctrl+C, Ctrl+D or Ctrl+Z              end this client. The Function stops and cleans up, or goes on with --lost go-on
     """;
 
 Console.OutputEncoding = new UTF8Encoding(false);
-bool script = Console.IsInputRedirected;
+bool script = Console.IsInputRedirected, ending = false;
 int followed = 0;
 var screen = new Lock();
 await using var session = new Session(args);
@@ -47,7 +48,7 @@ while (Console.ReadLine() is { } line)
             if (place.Length < 2) { Say("Write it as <function>/<node>."); break; }
             Say(words[0] == "pause" ? await session.PauseAtAsync(place[0], place[1], parts.Length > 1 ? parts[1] : null) : await session.AskAsync(new() { Do = "remove", Function = place[0], Node = place[1] }));
             break;
-        case "start" or "now" or "stop" or "leave": Say(await session.AskAsync(new() { Do = words[0] })); break;
+        case "start" or "now" or "stop" or "leave": ending |= words[0] is "stop" or "leave"; Say(await session.AskAsync(new() { Do = words[0] })); break;
         case "next" or "into" or "out": followed = here!.Flow; session.Go(words[0], followed); break;
         case "go": session.Go("go", rest == "one" ? here!.Flow : 0); break;
         case "follow":
@@ -70,7 +71,9 @@ while (Console.ReadLine() is { } line)
         default: Say($"{words[0]} is not known. Type help."); break;
     }
 }
-if (script) await session.UntilAsync(one => one.Finished is not null, "the end");
+// The input has ended, as with Ctrl+D or Ctrl+Z at a terminal. If the Function is paused, nobody can let it go on.
+if (script) await session.UntilAsync(one => one.Finished is not null || !ending && one.Paused.Length > 0, "the end");
+if (!await session.LeaveAsync()) Say($"The Function is still running, in process {session.ProcessId}.");
 return 0;
 
 void Say(string? text) { if (!string.IsNullOrEmpty(text)) lock (screen) Console.WriteLine(text); }

@@ -18,6 +18,12 @@ public sealed class Session : IAsyncDisposable
     private TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task reading;
     private int lastId;
+    private Task<bool>? leaving;
+
+    private const string Ended = "The Function has ended.";
+
+    /// <summary>For tests: a Function that does not end after its client left is ended by force. The terminal client never does that.</summary>
+    public static bool KillLeftovers { get; set; }
 
     /// <summary>The Function's program, built with stop points.</summary>
     public static string ProgramPath { get; } = Path.GetFullPath(typeof(Session).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(one => one.Key == "With").Value!);
@@ -29,7 +35,9 @@ public sealed class Session : IAsyncDisposable
     {
         process = Process.Start(new ProcessStartInfo(Compiler.DotNet, [ProgramPath, "run", .. arguments, "--client"])
         {
-            RedirectStandardInput = true, RedirectStandardOutput = true, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, CreateNoWindow = true
+            RedirectStandardInput = true, RedirectStandardOutput = true, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
+            // Apart from the terminal. Otherwise its Ctrl+C would end the Function too, without its cleanup.
+            StartDetached = true
         })!;
         reading = deaf ? Task.CompletedTask : Task.Run(ReadAsync);
         if (!quiet) _ = Task.Run(SayHereAsync);
@@ -74,7 +82,7 @@ public sealed class Session : IAsyncDisposable
     {
         var answer = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         int id = Interlocked.Increment(ref lastId);
-        lock (guard) questions.Add(id, answer);
+        lock (guard) { if (Finished is not null || Gone) return Ended; questions.Add(id, answer); }
         Send(message with { Id = id });
         return await answer.Task.WaitAsync(TimeSpan.FromSeconds(30));
     }
@@ -91,8 +99,8 @@ public sealed class Session : IAsyncDisposable
     public void SendLine(string line)
     {
         try { lock (process) { process.StandardInput.Write(line + "\n"); process.StandardInput.Flush(); } }
-        // The Function ended meanwhile.
-        catch (IOException) { }
+        // The Function ended meanwhile, or this client is leaving.
+        catch (Exception error) when (error is IOException or ObjectDisposedException) { }
     }
 
     /// <summary>Sets a pause, with a condition in C# if there is one. Returns an error text, or null.</summary>
@@ -142,14 +150,21 @@ public sealed class Session : IAsyncDisposable
                     case "paused": paused.Add(message.Flow, message); break;
                     case "log": log.Add(message.Text!); break;
                     case "answer": if (questions.Remove(message.Answer, out var question)) question.TrySetResult(message.Error); break;
-                    case "finished": Finished = message; paused.Clear(); break;
+                    case "finished": Finished = message; paused.Clear(); NoMoreAnswers(); break;
                 }
                 Heard?.Invoke(message);
             }
             Changed();
         }
-        Gone = true;
+        lock (guard) { Gone = true; NoMoreAnswers(); }
         Changed();
+    }
+
+    // The Function may end before it has answered the last question. Called within the lock.
+    private void NoMoreAnswers()
+    {
+        foreach (TaskCompletionSource<string?> question in questions.Values) question.TrySetResult(Ended);
+        questions.Clear();
     }
 
     private void Changed()
@@ -164,11 +179,23 @@ public sealed class Session : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
-    public async ValueTask DisposeAsync()
+    /// <summary>Ends the talk without ending the process: the Function sees that the client is gone, and stops and cleans up or goes on, as it was started.</summary>
+    /// <returns>Whether the Function ended within ten seconds.</returns>
+    public Task<bool> LeaveAsync() => leaving ??= LeaveWithinAsync(TimeSpan.FromSeconds(10));
+
+    private async Task<bool> LeaveWithinAsync(TimeSpan time)
     {
         await over.CancelAsync();
-        if (!process.HasExited) { process.Kill(); await process.WaitForExitAsync(); }
-        await reading;
+        try { lock (process) process.StandardInput.Close(); }
+        catch (IOException) { }
+        using var late = new CancellationTokenSource(time);
+        try { await process.WaitForExitAsync(late.Token); await reading; return true; }
+        catch (OperationCanceledException) { return false; }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (!await LeaveAsync() && KillLeftovers) { process.Kill(); await process.WaitForExitAsync(); }
         process.Dispose();
         try { Directory.Delete(work, recursive: true); }
         // On Windows a loaded condition can be in use for another moment. It is in the folder for temporary files.
