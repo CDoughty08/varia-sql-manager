@@ -403,8 +403,8 @@ describe('query bar', () => {
     expect(disconnected).toMatch(/<select id="query-database" class="ui-field" aria-label="Query database" title="Database: master" disabled="">/)
     expect(disconnected).toContain('title="This query is not connected"')
   })
-  it('leaves the header\'s Standard toolbar the file commands grouped by dividers, and marks Save when the active tab is dirty', () => {
-    const { connections, documents, render } = fixture()
+  it('leaves the header\'s Standard toolbar the file commands grouped by dividers, and marks Save from the main window\'s shown tab', () => {
+    const { connections, documents, editorGroups, render } = fixture()
     connections.add(connectionInfo('a'), connectionOptions)
     const doc = documents.create('a.sql', '', 'master', 'a')
     const clean = render(createElement(StandardToolbar))
@@ -415,6 +415,26 @@ describe('query bar', () => {
     documents.markUnsaved(doc.id)
     const dirty = render(createElement(StandardToolbar))
     expect(dirty).toContain('save-dirty-dot')
+
+    // While a dirty popped-out query is active, a clean query shown in main shows no Save dot; dirtying main's query shows it.
+    const mainDoc = documents.create('b.sql', '', 'master', 'a')
+    documents.activate(doc.id)
+    editorGroups.update({
+      groups: [
+        { id: 'main:1', documents: [mainDoc.id], active: mainDoc.id, activeInWindow: true },
+        { id: 'pop:1', windowId: 'pop', documents: [doc.id], active: doc.id, activeInWindow: true }
+      ],
+      activeGroup: 'pop:1'
+    })
+    expect(render(createElement(StandardToolbar))).not.toContain('save-dirty-dot')
+    documents.markUnsaved(mainDoc.id)
+    expect(render(createElement(StandardToolbar))).toContain('save-dirty-dot')
+    // When every query is in a popout window (none in main), Save shows no dot.
+    editorGroups.update({
+      groups: [{ id: 'pop:1', windowId: 'pop', documents: [doc.id], active: doc.id, activeInWindow: true }],
+      activeGroup: 'pop:1'
+    })
+    expect(render(createElement(StandardToolbar))).not.toContain('save-dirty-dot')
   })
   it('sizes the bar and its controls from the density tokens, and gives way at narrow widths without wrapping', () => {
     expect(densityUse.bar).toContain('.query-bar')

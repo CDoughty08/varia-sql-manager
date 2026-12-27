@@ -6,13 +6,13 @@
 // per-query BigQuery cost, safety guardrail and Run Mode prompts shown in the query's own window.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
-  documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
+  documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, menubar, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus, pageSelected,
-  pinDocumentButton, pressToClose, queryBarButton, queryStatus, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
+  pinDocumentButton, pressToClose, queryBarButton, queryStatus, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, saveToolbarDot, selectOpenDocument,
   queryFacts, queryHintLabels, serverTypeChoice, statusBar, statusFactsRead, statusTransactionChip, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
@@ -75,11 +75,16 @@ try {
     const ok = value => ({ ok: true, value })
     const folders = (owner, ids) => ids.map(folder => ({ ref: { type: 'folder', owner, folder }, label: statics.labels[folder], icon: 'folder', hasChildren: true }))
     const byConnId = new Map()
-    globalThis.__qpState = { prompts: [], promptAnswer: 2, multiCalls: 0, executeCalls: 0, unhandled: [] }
+    globalThis.__qpState = { prompts: [], promptAnswer: 2, multiCalls: 0, executeCalls: 0, executed: [], saveDialogs: [], unhandled: [] }
     dialog.showMessageBox = async (_window, options) => {
       const prompt = options ?? _window
       globalThis.__qpState.prompts.push(prompt.message)
       return { response: globalThis.__qpState.promptAnswer, checkboxChecked: false }
+    }
+    dialog.showSaveDialog = async (_window, options) => {
+      const opts = options ?? _window
+      globalThis.__qpState.saveDialogs.push(opts?.defaultPath ?? '')
+      return { canceled: true }
     }
     ipcMain.removeHandler('varia:connections-accept')
     ipcMain.handle('varia:connections-accept', () => ok({ accepted: true, retained: true }))
@@ -183,6 +188,7 @@ try {
           return ok({ cancelled: false, rolledBack: false, elapsedMs: 12, targets: [] })
         case 'query.execute': {
           globalThis.__qpState.executeCalls++
+          globalThis.__qpState.executed.push({ sql: params.sql, server: byConnId.get(params.connectionId)?.key })
           const hold = globalThis.__qpState.waitFor
           if (hold) { globalThis.__qpState.waitFor = undefined; await hold }
           const synth = await globalThis.__variaTest.synthesize('W1', 3)
@@ -872,6 +878,77 @@ try {
   await dockQueryPopoutBack(multiPop)
   await expect.poll(windowCount).toBe(1)
   console.log('Query popout checks: safety confirmations and the Run Mode prompt ask over their own query, in its window, side by side; Show restores a minimized main window onto its prompt.')
+
+  // 8. Returning from an OS query window to Object Explorer in the main window makes the main window's shown query
+  // active: Query > Execute, Standard toolbar Save, Ctrl+S and the Save button's unsaved dot all act on main's query.
+  const popSql = await newSqlQuery('SELECT 1 AS popout_query_ui001')
+  await toolbarButton(page, 'New query').click()
+  const mainSqlId = await documentTabId(activeDocument(page))
+  const mainSqlName = await activeDocumentName(page)
+  const mainSqlGroup = editorGroupForDocument(page, { id: mainSqlId })
+  await queryServer(mainSqlGroup).selectOption({ label: 'prod-sql-02' })
+  // Clean main query while popped-out query is dirty and active: main's Save dot follows main's shown query (no dot).
+  const ui001Pop = await moveQueryToWindow(application, documentTab(page, popSql.name))
+  ui001Pop.on('pageerror', error => failures.push(error.message))
+  const popSqlGroup = editorGroupForDocument(ui001Pop, { id: popSql.id })
+  await editorViewLines(popSqlGroup).first().click()
+  await editorTextbox(popSqlGroup).focus()
+  await expect(saveToolbarDot(page)).toHaveCount(0)
+
+  // Dirty main's query with distinct SQL, then work in the popout again so popSql is active.
+  await focusQueryWindow(application, page)
+  await editorTextbox(mainSqlGroup).focus()
+  await page.keyboard.press(`${mod}+a`)
+  await page.keyboard.insertText('SELECT 2 AS main_query_ui001')
+  await expect(editorViewLines(mainSqlGroup)).toContainText('main_query_ui001')
+  await focusQueryWindow(application, ui001Pop)
+  await editorViewLines(popSqlGroup).first().click()
+  await editorTextbox(popSqlGroup).focus()
+  await expect(saveToolbarDot(page)).toHaveCount(1)
+
+  // Return to main by clicking Object Explorer (not the editor), then choose Query > Execute.
+  await application.evaluate(() => { globalThis.__qpState.executed.length = 0; globalThis.__qpState.saveDialogs.length = 0 })
+  await focusQueryWindow(application, page)
+  await (await explorerRow(page, 'prod-sql-02')).click()
+  await expect(explorerTree(page)).toBeFocused()
+  if (process.platform === 'darwin') {
+    await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('query.execute').click())
+  } else {
+    await menubar(page).getByRole('menuitem', { name: 'Query', exact: true }).click()
+    await expect(openMenus(page)).toBeVisible()
+    await openMenus(page).getByRole('menuitem', { name: 'Execute', exact: true }).click()
+  }
+  await expect.poll(() => application.evaluate(() => globalThis.__qpState.executed)).toEqual([
+    { sql: 'SELECT 2 AS main_query_ui001', server: 'prod-sql-02' }
+  ])
+  await expect(gridCell(resultGrid(outputPane(page, { documentId: mainSqlId })), 0, 1)).toBeVisible()
+  await expect(outputPane(ui001Pop, { documentId: popSql.id })).toHaveCount(0)
+
+  // Work in the query window again, click Object Explorer in main, then click Save on the Standard toolbar.
+  await focusQueryWindow(application, ui001Pop)
+  await editorViewLines(popSqlGroup).first().click()
+  await editorTextbox(popSqlGroup).focus()
+  await focusQueryWindow(application, page)
+  await (await explorerRow(page, 'prod-sql-01')).click()
+  await expect(explorerTree(page)).toBeFocused()
+  await toolbarButton(page, 'Save').click()
+  await expect.poll(() => application.evaluate(() => globalThis.__qpState.saveDialogs.length)).toBe(1)
+  expect(basename(await application.evaluate(() => globalThis.__qpState.saveDialogs[0]))).toBe(mainSqlName)
+
+  // Work in the query window again, click Object Explorer in main, then press Ctrl+S / Cmd+S.
+  await focusQueryWindow(application, ui001Pop)
+  await editorViewLines(popSqlGroup).first().click()
+  await editorTextbox(popSqlGroup).focus()
+  await focusQueryWindow(application, page)
+  await (await explorerRow(page, 'prod-sql-02')).click()
+  await expect(explorerTree(page)).toBeFocused()
+  await page.keyboard.press(`${mod}+s`)
+  await expect.poll(() => application.evaluate(() => globalThis.__qpState.saveDialogs.length)).toBe(2)
+  expect(basename(await application.evaluate(() => globalThis.__qpState.saveDialogs[1]))).toBe(mainSqlName)
+
+  await dockQueryPopoutBack(ui001Pop)
+  await expect.poll(windowCount).toBe(1)
+  console.log('Query popout checks: returning to main through Object Explorer activates main\'s shown query for Execute, Save, Ctrl+S and the Save unsaved dot.')
 
   expect(await application.evaluate(() => globalThis.__qpState.unhandled)).toEqual([])
   expect(failures).toEqual([])

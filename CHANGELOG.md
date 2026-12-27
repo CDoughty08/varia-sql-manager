@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+
 ## [0.13.2] - 2026-12-26
 
 Fixes for 495 problems found by going through every screen in Varia, big and small\. The worst could overwrite someone else's changes to an SSIS package, send a command to the wrong Agent job, or drop rows in a Data Viewer\. Results layout is now kept per query tab, you can resize the messages under results, and F5 runs the query from the results\. A few commands moved or have new names, listed under Changes to everyday use\.

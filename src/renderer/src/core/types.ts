@@ -68,7 +68,7 @@ export interface CommandContext {
 export type CommandArgs = CommandContext
 export type WorkbenchEvent =
   | { type: 'documents.changed' }
-  | { type: 'documents.activated'; tabId: string }
+  | { type: 'documents.activated'; tabId: string; reveal?: boolean }
   | { type: 'documents.closed'; tabId: string }
   | { type: 'query.started'; tabId: string; queryId: string; passive?: boolean }
   | { type: 'query.note'; tabId: string; direct: boolean }

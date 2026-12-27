@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { requestFrame, watchModals, WindowRegistry } from '../src/renderer/src/core/windows'
 
 function fakeWindow() {
@@ -20,16 +20,51 @@ describe('WindowRegistry', () => {
     const view = { closed: false, addEventListener: (type: string, listener: EventListener) => input.addEventListener(type, listener),
       removeEventListener: (type: string, listener: EventListener) => input.removeEventListener(type, listener) }
     const tracked = registry.add(view as unknown as Window)
+    const seen: { target: Window; type?: string }[] = []
+    const sub = registry.onDidInput((target, event) => { seen.push({ target, type: event?.type }) })
     expect(registry.inputRevision).toBe(0)
     input.dispatchEvent(new Event('focus'))
     registry.adopted()
     expect(registry.inputRevision).toBe(0)
+    expect(seen).toEqual([])
     input.dispatchEvent(new Event('pointerdown'))
     input.dispatchEvent(new Event('keydown'))
     expect(registry.inputRevision).toBe(2)
+    expect(seen).toEqual([{ target: view as unknown as Window, type: 'pointerdown' }, { target: view as unknown as Window, type: 'keydown' }])
+    sub.dispose()
+    input.dispatchEvent(new Event('pointerdown'))
+    expect(seen).toHaveLength(2)
     tracked.dispose()
     input.dispatchEvent(new Event('keydown'))
-    expect(registry.inputRevision).toBe(2)
+    expect(registry.inputRevision).toBe(3)
+  })
+  it('isolates throwing onDidInput listeners and skips listeners disposed during dispatch', () => {
+    const registry = new WindowRegistry(undefined)
+    const input = new EventTarget()
+    const view = { closed: false, addEventListener: (type: string, listener: EventListener) => input.addEventListener(type, listener),
+      removeEventListener: (type: string, listener: EventListener) => input.removeEventListener(type, listener) } as unknown as Window
+    const tracked = registry.add(view)
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const calls: string[] = []
+    let disposedSub: { dispose(): void } | undefined
+    const first = registry.onDidInput(() => {
+      calls.push('first')
+      disposedSub?.dispose()
+      throw new Error('listener boom')
+    })
+    disposedSub = registry.onDidInput(() => { calls.push('disposed') })
+    const last = registry.onDidInput(() => { calls.push('last') })
+    try {
+      input.dispatchEvent(new Event('pointerdown'))
+      expect(calls).toEqual(['first', 'last'])
+      expect(errSpy).toHaveBeenCalled()
+    } finally {
+      first.dispose()
+      disposedSub.dispose()
+      last.dispose()
+      tracked.dispose()
+      errSpy.mockRestore()
+    }
   })
   it('answers the window the user works in: a focused popout, the popout focused last while the main window has no focus, else main', () => {
     const main = fakeWindow(), popout = fakeWindow(), other = fakeWindow()

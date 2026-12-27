@@ -8,7 +8,7 @@ import type { CommandId } from '../src/shared/commands/catalog'
 import type { OpenedFiles, ReloadPins } from '../src/shared/contracts'
 import { ShellErrorBoundary } from '../src/renderer/src/ShellFailure'
 import { CommandService } from '../src/renderer/src/core/commands'
-import { bindMainChannel, shellFaultAllowedCommands, windowCloseContribution, type LayoutCloseHost } from '../src/renderer/src/contributions/shell'
+import { bindMainChannel, passiveMainChannelCommands, shellFaultAllowedCommands, windowCloseContribution, type LayoutCloseHost } from '../src/renderer/src/contributions/shell'
 import { DisconnectPromptService } from '../src/renderer/src/disconnect/DisconnectPromptService'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { MultiExecutePromptService } from '../src/renderer/src/services/multi-execute'
@@ -277,5 +277,68 @@ describe('shell render-fault lifecycle (fe-shell-lifecycle-1)', () => {
     expect(start).toMatch(/onFault=\{\(\)\s*=>\s*workbench\.onShellFault\(\)\}/)
     expect(start).toMatch(/hotExit=/)
     expect(start).toMatch(/reloadPins=\{workbench\.reloadPins\}/)
+  })
+
+  it('invokes onMenuCommand before execute for document commands and skips lifecycle, workspace-switch, developer, and faulted commands', () => {
+    let commandHandler: ((id: CommandId) => void) | undefined
+    const api = {
+      onFilesOpened: () => () => {},
+      onCommand: (handler: (id: CommandId) => void) => { commandHandler = handler; return () => { commandHandler = undefined } }
+    }
+    const order: string[] = []
+    let faulted = false
+    const binding = bindMainChannel(
+      api,
+      {
+        commands: { execute: async (id: CommandId) => { order.push(`exec:${id}`); return true } },
+        files: { adopt: async () => {}, release: async () => {} },
+        onMenuCommand: id => { order.push(`sync:${id}`) }
+      },
+      () => faulted
+    )
+    try {
+      commandHandler!('query.execute')
+      commandHandler!('file.save')
+      expect(order).toEqual(['sync:query.execute', 'exec:query.execute', 'sync:file.save', 'exec:file.save'])
+
+      order.length = 0
+      for (const id of passiveMainChannelCommands) commandHandler!(id)
+      expect(order.filter(entry => entry.startsWith('sync:'))).toEqual([])
+      expect(order).toHaveLength(passiveMainChannelCommands.size)
+
+      order.length = 0
+      faulted = true
+      commandHandler!('edit.copy')
+      commandHandler!('window.close')
+      expect(order).toEqual(['exec:edit.copy', 'exec:window.close'])
+    } finally {
+      binding.dispose()
+    }
+  })
+
+  it('propagates reveal: false on DocumentService.activate for both changed-id and same-id calls', () => {
+    const value = workbenchFixture()
+    const events: { tabId: string; reveal?: boolean }[] = []
+    const sub = value.events.subscribe(event => {
+      if (event.type === 'documents.activated') events.push({ tabId: event.tabId, reveal: event.reveal })
+    })
+    try {
+      const a = value.documents.create('a.sql', '', 'master')
+      const b = value.documents.create('b.sql', '', 'master')
+      events.length = 0
+      value.documents.activate(a.id, { reveal: false })
+      value.documents.activate(a.id, { reveal: false })
+      value.documents.activate(b.id)
+      value.documents.activate(b.id)
+      expect(events).toEqual([
+        { tabId: a.id, reveal: false },
+        { tabId: a.id, reveal: false },
+        { tabId: b.id, reveal: undefined },
+        { tabId: b.id, reveal: undefined }
+      ])
+    } finally {
+      sub.dispose()
+      value.dispose()
+    }
   })
 })

@@ -75,6 +75,8 @@ export interface EditorGroupHost {
   focusedDocument(): string | undefined
   /** Moves keyboard focus to a document's native tab after it is activated, foregrounding its OS window when needed. */
   focusTab(id: string): void
+  /** Synchronizes the active document to what the main window shows when a native menu command runs while main is active. */
+  activateMainWindow?(): void
 }
 
 /** The document the main window shows: the active one, or while that is in a query window the one its own active group shows ('' when it has none). */
@@ -155,6 +157,8 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
   }
   groupOf(id: string): EditorGroupInfo | undefined { return groupOf(this.view(), id) }
   revealDocument(id: string): boolean { return this.host?.revealDocument?.(id) ?? false }
+  /** Synchronizes the active document to what the main window shows when main owns OS focus without prior renderer input (e.g. macOS Cmd+` then native menu). */
+  activateMainWindow(): void { this.host?.activateMainWindow?.() }
   /** The OS query popout window ID holding document `id`, or undefined when it is in the main window. */
   windowOf(id: string): string | undefined { return this.groupOf(id)?.windowId }
   /** Whether document `id` currently lives in an OS query popout window. */

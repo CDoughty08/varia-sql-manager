@@ -1046,18 +1046,19 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     ++this.restoreDepth
     try { install() } finally { --this.restoreDepth }
   }
-  activate(id: string): void {
+  activate(id: string, options?: { readonly reveal?: boolean }): void {
     if (id && !this.entries.has(id) && !this.customs.has(id)) return
     if (this.pendingReveal && this.pendingReveal.id !== id) this.dropPendingFocus()
+    const event = options?.reveal === false ? { type: 'documents.activated' as const, tabId: id, reveal: false } : { type: 'documents.activated' as const, tabId: id }
     if (id === this.getSnapshot().activeId) {
-      this.events.emit({ type: 'documents.activated', tabId: id })
+      this.events.emit(event)
       return
     }
     if (this.pendingFocus !== id) this.pendingFocus = ''
     if (this.follower) { this.rememberView(this.follower); this.showModel(this.follower, id, 'primary') }
     if (this.secondaryFollower) { this.rememberView(this.secondaryFollower); this.showModel(this.secondaryFollower, id, 'secondary') }
     this.changed({ ...this.getSnapshot(), activeId: id })
-    this.events.emit({ type: 'documents.activated', tabId: id })
+    this.events.emit(event)
   }
   /**
    * Puts the documents in `ids`' order (documents it leaves out keep theirs, after it), as the editor groups show them:

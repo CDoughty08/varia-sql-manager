@@ -1838,7 +1838,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     commands.onWillExecute(({ id, source }) => {
       if (source === 'palette' && !hintPaletteCommands.has(id)) queryHints.blur()
     }),
-    bindMainChannel(api, { commands, files }, () => shellFaulted),
+    bindMainChannel(api, { commands, files, onMenuCommand: () => { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),
     menus.attach(window),

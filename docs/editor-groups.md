@@ -192,8 +192,8 @@ Last Query, or results while focus is in the results pane):
   and the words of the SQL chip go at 620 px too (at 860 px beside both), and the login already at 520 px, to leave the
   server and database room. A BigQuery query's spend chip shrinks to its icon at 940 px, and
   the SQL chip and character position give way at 860 px. Without the login, a long database name can take the server's place too. The main window's
-  own status bar keeps describing the query that window shows, whichever window is active, and only Ready and memory
-  when every query is in a window of its own. A query window's commands do not depend on the workspace the main window shows.
+  own status bar, title and Standard toolbar Save dot keep describing the query that window shows, whichever window is active, and only Ready and memory
+  when every query is in a window of its own. The user's first pointer press or key in the main window, outside dialogs, makes its shown document active so menus, the toolbar and shortcuts act on it. A query window's commands do not depend on the workspace the main window shows.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,
   Help, and Release Notes cannot pop out and skip popout groups during **Move Editor into Next/Previous Group**.
 - **Closing.** Closing the last tab in a split group prefers a sibling split group in the same window (`EditorGroupService.successor`);
