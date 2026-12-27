@@ -42,7 +42,8 @@ Four things for those who build on this:
 ## Numbers
 
 The first table decides the answer. All times are milliseconds, the middle of the 20 changes and then the slowest. Every
-run is in [RUNS.md](RUNS.md), and none was left out.
+run on the PC is in [RUNS.md](RUNS.md), and none was left out. For GitHub it is the first run. The workflow measures again each
+time, and its log has the numbers.
 
 | Where | Compiler starts | Compiles | Execution starts | Loads | Runs | **First row** |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -1,6 +1,7 @@
 # Every run
 
-Milliseconds for each change, from the changed text, as [ANSWER.md](ANSWER.md) explains. *Graph ended* is not part of the 2 seconds. No run was left out.
+Milliseconds for each change, from the changed text, as [ANSWER.md](ANSWER.md) explains. *Graph ended* is not part of the 2 seconds. No run on the PC was left out.
+For GitHub it is the first run of the workflow, whose later runs have their numbers in the log.
 
 | Run | Started, UTC | Cores busy before and after |
 | --- | --- | --- |
