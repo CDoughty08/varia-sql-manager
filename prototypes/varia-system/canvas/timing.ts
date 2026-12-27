@@ -28,8 +28,6 @@ export interface Measured {
   /** How many texts were still missing on the screen in each frame that drew the canvas. */
   readonly waiting: number[]
   readonly draws: number
-  /** How long the graphics card drew, in ms, for each picture that it told about. */
-  readonly card: number[]
   /** In how many frames the camera, or the step in the hand, stood where it was in the frame before. */
   readonly still: number
   /** How many canvases were on the page. */
@@ -83,7 +81,7 @@ export async function measure(canvas: GraphCanvas, editing: Editing, path: PathN
   // Until the texts of the first place are there and the exact size of all texts is set.
   await idle(60)
   const times: number[] = [], work: number[] = [], waiting: number[] = [], drawsBefore = canvas.stats.draws
-  const card = square ? undefined : canvas.timeCard(), place = () => { const { x, y, scale } = canvas.view, { carried } = canvas; return `${x} ${y} ${scale} ${carried.x} ${carried.y}` }
+  const place = () => { const { x, y, scale } = canvas.view, { carried } = canvas; return `${x} ${y} ${scale} ${carried.x} ${carried.y}` }
   let still = 0, last = place()
   const start = await frame()
   performance.mark('proof-start')
@@ -103,10 +101,7 @@ export async function measure(canvas: GraphCanvas, editing: Editing, path: PathN
   performance.mark('proof-end')
   square?.remove()
   if (drag) editing.cancel()
-  const draws = canvas.stats.draws - drawsBefore
-  // The last answers of the card come a few frames later.
-  if (card) { await idle(10); card.read() }
-  return { times, work, waiting, draws, card: card?.times ?? [], still, canvases: document.querySelectorAll('canvas').length }
+  return { times, work, waiting, draws: canvas.stats.draws - drawsBefore, still, canvases: document.querySelectorAll('canvas').length }
 }
 
 /** What one change costs, in ms: to work it out, to draw what looks different, and the picture that shows it. A step moves by 16 points and back. */

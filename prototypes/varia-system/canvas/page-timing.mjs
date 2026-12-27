@@ -134,7 +134,7 @@ export async function timePage({ open, load }) {
     const isControl = controls.includes(path), late = result.waiting.reduce(({ now, most }, texts) => ({ now: texts ? now + 1 : 0, most: Math.max(most, texts ? now + 1 : 0) }), { now: 0, most: 0 }).most
     const run = {
       round: number, attempt, steps, path, counts: !reason, ...reason && { reason }, opened: round(opened, 0), page: summarize(result.times, refresh), screen: summarize(shown, refresh), dropped,
-      ...!isControl && { work: three(result.work), card: three(result.card), cardPictures: result.card.length, textsMissing: Math.max(...result.waiting), textsMissingFrames: late },
+      ...!isControl && { work: three(result.work), textsMissing: Math.max(...result.waiting), textsMissingFrames: late },
       late: whyLate(list, refresh), draws: result.draws, canvases: result.canvases, still: result.still,
       others: { before: round(around.before * 100), during: round(around.during * 100), peak: round(around.peak * 100) }, usual: Object.fromEntries(Object.keys(stages).map(part => [part, round(middleOf(list.map(picture => picture.parts[part] ?? 0)), 2)])), times: result.times.map(time => round(time - result.times[0], 2)), shown: shown.map(time => round(time - shown[0], 2))
     }
@@ -174,4 +174,4 @@ export async function timePage({ open, load }) {
 }
 
 const part = ({ middle, slowest1, longest, long }) => `${middle} / ${slowest1} / ${longest} / ${long}`
-const line = run => `| ${run.round}${run.attempt > 1 ? ` again ${run.attempt - 1}` : ''} | ${run.path === withoutCanvas ? '' : run.steps} | ${run.path} | ${run.page.frames} | ${part(run.page)} | ${run.screen.frames ? part(run.screen) : 'nothing'} | ${run.dropped} | ${run.work ? `${run.work.middle} / ${run.work.slowest1} / ${run.work.longest}` : ''} | ${run.card ? `${run.card.middle} / ${run.card.slowest1} / ${run.card.longest}` : ''} | ${run.work ? `${run.textsMissing}, ${run.textsMissingFrames}` : ''} | ${run.others.before} / ${run.others.during} / ${run.others.peak} | ${run.late.map(({ part, more }) => `${part}: ${more}`).join('; ')} | ${run.counts ? 'yes' : `no: ${run.reason}`} |`
+const line = run => `| ${run.round}${run.attempt > 1 ? ` again ${run.attempt - 1}` : ''} | ${run.path === withoutCanvas ? '' : run.steps} | ${run.path} | ${run.page.frames} | ${part(run.page)} | ${run.screen.frames ? part(run.screen) : 'nothing'} | ${run.dropped} | ${run.work ? `${run.work.middle} / ${run.work.slowest1} / ${run.work.longest}` : ''} | ${run.work ? `${run.textsMissing}, ${run.textsMissingFrames}` : ''} | ${run.others.before} / ${run.others.during} / ${run.others.peak} | ${run.late.map(({ at, part }) => `at ${at}, ${part}`).join('; ')} | ${run.counts ? 'yes' : `no: ${run.reason}`} |`
