@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.WriterSpeed.Shared</AssemblyName>
+    <RootNamespace>Varia.Proof.WriterSpeed</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../rows/batch/Batch.csproj" />
+  </ItemGroup>
+</Project>

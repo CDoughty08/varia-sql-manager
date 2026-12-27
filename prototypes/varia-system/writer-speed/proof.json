@@ -1,0 +1,28 @@
+{
+  "uses": ["extensions", "rows"],
+  "minutes": 20,
+  "containers": [
+    {
+      "name": "sql",
+      "image": "mcr.microsoft.com/mssql/server:2025-latest",
+      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "3072" },
+      "ports": [1433],
+      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
+      "user": "sa",
+      "testSql": true
+    }
+  ],
+  "phases": [
+    {
+      "systems": ["windows", "linux"],
+      "commands": [
+        { "name": "small loads", "run": ["dotnet", "run", "-c", "Release", "--project", "program", "--", "cases"], "systems": ["linux"], "containers": ["sql"], "writesCases": true },
+        { "name": "build", "run": ["dotnet", "build", "-c", "Release", "program"], "systems": ["windows"] },
+        { "name": "timed loads", "run": ["dotnet", "run", "-c", "Release", "--project", "program", "--", "timings"], "writesCases": true, "systems": ["windows"] }
+      ]
+    }
+  ],
+  "byHand": [
+    { "command": "timed loads", "needs": "a quiet PC", "heading": "By hand: the timed loads" }
+  ]
+}

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Varia.Proof.WriterSpeed</AssemblyName>
+    <RootNamespace>Varia.Proof.WriterSpeed</RootNamespace>
+    <!-- The compiler of the extensions knows C# 14, and both ways should mean the same. -->
+    <LangVersion>14</LangVersion>
+    <Optimize>true</Optimize>
+    <!-- For the one call to Windows that LibraryImport makes. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The writer, built in. The extension is made from the same files when the program runs. -->
+    <Compile Include="../writer/*.cs" LinkBase="writer" />
+    <AssemblyMetadata Include="Writer" Value="$(MSBuildThisFileDirectory)../writer" />
+    <ProjectReference Include="../shared/Shared.csproj" />
+    <ProjectReference Include="../../rows/batch/Batch.csproj" />
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="[7.1.2]" />
+  </ItemGroup>
+</Project>
