@@ -98,10 +98,12 @@ faults in both. Where the merged file was right, the oracle or the way of making
 was. The first 100,000 graphs were run until they passed. The second 100,000, with other seeds, passed at once. The edits do not
 write the same `var` line twice into one block, because the oracle cannot tell the two apart. A single case has that.
 
-To see whether the tests notice a fault, I put 20 into the merge by hand, one at a time. 19 were noticed, three of them only by the random graphs. The last one, which
-took a new `case` for the one behind it, was not. There is a case for it now, and it is noticed.
+To see whether the tests notice a fault, I put 22 into the merge by hand, one at a time. All 22 are noticed: 19 by the cases that are
+written down, and three only by the random graphs. One of the 19, a new `case` taken for the one behind it, was missed at first and
+has a case of its own since.
 
-Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 38 ms in the middle, and the longest of 200 took 138 ms.
+Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 38 ms in the middle, and
+the longest of 200 took 138 ms.
 
 ## Machine and versions
 
