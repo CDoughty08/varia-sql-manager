@@ -388,6 +388,8 @@ with " (exact text)" after them when Exact text is on.
   its source result is still open, those rows are counted twice.
   Opening **Compare Results** from the Command Palette while naming a baseline replaces the naming dialog.
   An unfinished name is discarded. A pin you already submitted can still finish in the background.
+  From the palette or a shortcut, Pin as Baseline and Compare Results take the grid you used last, else the first result.
+  When one of them, or Compare with Previous Result, can't run, it says why.
   If the pin fails after you close or replace the dialog, Results shows the baseline name and reason.
   If the original results are hidden, closed, or replaced, the error appears in a notification.
 - First pick: your last choice on that result in this tab (partner and direction), else the nearest earlier result in the

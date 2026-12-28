@@ -8,6 +8,7 @@
 - **Completion time in red:** When the last message of a run was an error, the completion time after it was drawn in red too while Messages was open. It now has the normal text color.
 - **Search jumping to another result:** Searching the results always went to the first match in Result 1, even with another result on screen. It now starts in the result you are looking at, from the active cell on, and moves to another result only when that one has no match.
 - **Last row lost behind Messages:** With the Messages section open under the grid, hiding and showing the output or switching query tabs scrolled the grid up from its last rows. It now keeps its place, also after moving the output to the right and back.
+- **Pin as Baseline and Compare Results in the palette:** Right after a run they were not available until you clicked a grid, and did not say why. They now take the first result when no grid was used yet. When they or Compare with Previous Result can't run, they say why.
 
 ## [0.13.2] - 2026-12-26
 
