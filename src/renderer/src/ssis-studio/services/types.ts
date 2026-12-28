@@ -298,6 +298,8 @@ export type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & {
 export interface RegisterDirtyDocumentOptions {
   /** Called when the user cancels a close confirmation for this dirty document (e.g. to focus its editor window). */
   readonly onCancel?: () => void
+  /** Called when a close stops after Don't Save was answered for this dirty document, which therefore stays open. */
+  readonly onStay?: () => void
   /** Called before the user is asked about this dirty document, to commit a field still being typed in. */
   readonly onPrepare?: () => void
 }
@@ -306,6 +308,7 @@ export interface DirtyEntry {
   readonly doc: SsisDirtyDocument
   readonly onSave: () => Promise<boolean>
   readonly onCancel?: () => void
+  readonly onStay?: () => void
   readonly onPrepare?: () => void
 }
 

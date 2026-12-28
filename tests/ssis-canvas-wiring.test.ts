@@ -137,7 +137,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   cleanups.push(unmount)
   let view: object = { packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn(), ...more.view }
   const render = () => act(() => root.render(createElement(WorkbenchProvider, {
-    workbench, children: designer === 'Control Flow' ? createElement(PackageDesignerTab, { packageId, packageName: 'Nightly.dtsx' }) : createElement(DataFlowView, view as Parameters<typeof DataFlowView>[0])
+    workbench, children: designer === 'Control Flow' ? createElement(PackageDesignerTab, { packageId, packageName: 'Nightly.dtsx', ...more.view }) : createElement(DataFlowView, view as Parameters<typeof DataFlowView>[0])
   })))
   render()
   await act(async () => {})
@@ -865,6 +865,83 @@ describe('an open editor with changes', () => {
     expect(editors()).toHaveLength(1)
     expect(editors()[0]!.tagName).toBe('FORM')
     expect([...editors()[0]!.querySelectorAll('input')].map(input => input.value)).toContain('Print_Again')
+  })
+
+  const scriptTask = task('s', 'Print', 'ScriptTask')
+  const scripts = { ...nightly, executables: [nightly.executables[0]!, scriptTask] }
+  const openScriptEditor = async (host: HTMLElement, id: string, text: string) => {
+    await edit(host, id)
+    await act(async () => {
+      const field = editors()[0]!.querySelector<HTMLInputElement>('input[aria-label="Script Task Name"], input[aria-label="Script Component Name"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const stubInspection = () => vi.stubGlobal('varia', { ssisStudio: { inspectScriptTarget: async () => ({ ok: true, value: { externalized: true, tier: 'A', packages: [], sharedLibraries: [], isLinked: false, sourcePath: 'scripts/Print' } }) } })
+
+  it.each(['Control Flow', 'Data Flow'] as const)('is asked about before Promote… and Edit Script… beside the %s, and closes for them without changes too', async designer => {
+    const guard = asking('cancel', 'save', 'cancel', 'save'), openScript = vi.fn(async () => {}), ensureScriptExternalized = vi.fn(async () => ({ sourcePath: 'scripts/Print' }))
+    stubInspection()
+    const scriptFlow = { ...flow, components: [component('s', 'ScriptComponent'), component('b', 'Aggregate')] }
+    const { host, engine, press } = await mountDesigner(designer, scripts, 2, {
+      bind: guard.bind, studio: { ...guard.studio, savePackageGraph: savedPackage(), loadDataFlow: async () => scriptFlow, saveDataFlow: async (input: { readonly components: readonly { readonly id: string; readonly name: string }[] }) => ({ dataFlow: { ...scriptFlow, components: scriptFlow.components.map((item, index) => ({ ...item, name: input.components[index]!.name })) } }), openScript, ensureScriptExternalized }
+    })
+    act(() => { if (designer === 'Data Flow') engine.options.dataFlow!.onSelectComponents(new Set(['s'])); else engine.options.onSelectNodes(new Set(['s'])) })
+    const bar = (name: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.ssis-selection-hud button')].find(button => button.textContent === name)!.click() })
+    const promotion = () => editors().find(item => item.tagName === 'FORM')
+    await openScriptEditor(host, 's', 'Print Again')
+    await bar('Promote…')
+    expect(guard.asked).toHaveLength(1)
+    expect(promotion()).toBeUndefined()
+    expect(editors()).toHaveLength(1)
+    await bar('Promote…')
+    expect(editors()).toHaveLength(1)
+    expect([...promotion()!.querySelectorAll('input')].map(input => input.value)).toContain('Print_Again')
+    await press('Cancel')
+    expect(editors()).toEqual([])
+
+    await openScriptEditor(host, 's', 'Print Twice')
+    await bar('Edit Script…')
+    expect(guard.asked).toHaveLength(3)
+    expect(ensureScriptExternalized).not.toHaveBeenCalled()
+    await bar('Edit Script…')
+    await vi.waitFor(() => expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ scriptName: 'Print Twice' }), expect.anything()))
+    expect(editors()).toEqual([])
+
+    // One without changes holds the script as it was before, so it does not stay behind either.
+    await edit(host, 's')
+    expect(editors()).toHaveLength(1)
+    await bar('Promote…')
+    expect(guard.asked).toHaveLength(4)
+    expect(editors()).toEqual([promotion()])
+  })
+
+  it.each(['Control Flow', 'Data Flow'] as const)('is asked about before its script is detached in the %s, and saved first so that the file has its changes', async designer => {
+    const guard = asking('cancel', 'save'), order: string[] = [], projectId = 'project'
+    stubInspection()
+    const project = { id: projectId, name: 'Etl', relativePath: 'Etl.dtproj', state: 'loaded', trusted: true, packages: [{ id: packageId, name: 'Nightly.dtsx', relativePath: 'Nightly.dtsx' }], connectionManagers: [], parameters: [] }
+    let onDisk: SsisPackageGraphDto = { ...scripts, projectId } as SsisPackageGraphDto
+    let flowOnDisk = { ...flow, components: [component('s', 'ScriptComponent'), component('b', 'Aggregate')] }
+    const workspace = { kind: 'solution', solutionId: 'solution', name: 'Etl.sln', displayLocation: 'Etl.sln', trusted: true, projects: [project], hostState: { supported: false, state: { status: 'unsupported', reason: 'windows-only' } } }
+    const { host } = await mountDesigner(designer, onDisk, 2, {
+      bind: guard.bind, snapshot: { workspace, workspaces: [workspace] }, view: designer === 'Data Flow' ? { packageGraph: onDisk } : { projectId },
+      studio: {
+        ...guard.studio, loadPackageGraph: async () => onDisk, loadDataFlow: async () => flowOnDisk,
+        savePackageGraph: async (input: { readonly executables: readonly SsisExecutableDto[] }) => { order.push('save'); return onDisk = { ...onDisk, executables: input.executables } },
+        saveDataFlow: async (input: { readonly components: readonly { readonly name: string }[] }) => { order.push('save'); flowOnDisk = { ...flowOnDisk, components: flowOnDisk.components.map((item, index) => ({ ...item, name: input.components[index]!.name })) }; return { dataFlow: flowOnDisk } },
+        detachSharedScript: async () => { order.push('detach'); return { newSourcePath: 'scripts/Print' } }
+      }
+    })
+    const detach = () => act(async () => { canvas(host).detachScriptToLocalCopy!('s') })
+    await openScriptEditor(host, 's', 'Print Again')
+    await detach()
+    expect(guard.asked).toHaveLength(1)
+    expect(order).toEqual([])
+    expect(editors()).toHaveLength(1)
+    await detach()
+    await vi.waitFor(() => expect(order).toEqual(['save', 'detach']))
+    expect(editors()).toEqual([])
+    expect((designer === 'Data Flow' ? flowOnDisk.components[0]!.name : onDisk.executables[1]!.objectName)).toBe('Print Again')
   })
 
   it('is asked about when another task or constraint takes its place, and stays on Cancel', async () => {

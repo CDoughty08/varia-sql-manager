@@ -1331,6 +1331,68 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
     expect(second.onClose).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['package', 'quit', 'later quit question'] as const)('gives an editor answered Don\'t Save its focus back when a later question is canceled (%s)', async way => {
+    const later = way === 'later quit question'
+    const answers: ('discard' | 'cancel')[] = ['discard', later ? 'discard' : 'cancel']
+    const { studio, confirmClose } = createStudioHarness({ workspaces: makeSolution(), confirmClose: async () => ({ ok: true, value: answers.shift()! }) })
+    studio.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 }, async () => true)
+    const { container, fake } = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), onApply: vi.fn() }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: vi.fn() }, { dialogWindows: true })
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!
+    act(() => { setInputValue(field, 'Typed') })
+    fake!.child.focus.mockClear()
+    if (way === 'package') expect(await act(async () => studio.confirmPackageDirty('pkg-1'))).toBe(false)
+    else {
+      const documents = new DocumentService((() => ({})) as never, {} as never, { emit: vi.fn(), on: () => ({ dispose: () => {} }) } as never)
+      // No plan is Cancel on the question about open transactions.
+      const files = new FileService(documents, { isRunning: () => false, mayHaveTransaction: async () => false, confirmSessions: async () => undefined }, { confirmClose, closeWindow: vi.fn(), closeWindowCancelled: vi.fn() } as never)
+      cleanups.push(() => documents.dispose())
+      cleanups.push(() => files.dispose())
+      await act(async () => { await files.closeWindow(async () => {}, undefined, studio.dirtyCloseGuard) })
+    }
+    expect(confirmClose).toHaveBeenCalledTimes(2)
+    // The package has no window of its own, so its editor's comes forward; the other question is the main window's.
+    expect(fake!.child.focus).toHaveBeenCalledTimes(later ? 0 : 1)
+    expect(field.ownerDocument.activeElement).toBe(field)
+    expect(field.value).toBe('Typed')
+  })
+
+  it('Cancel gives the field its focus back when the dialog itself has taken it meanwhile', async () => {
+    let dialog: HTMLElement | undefined
+    const { studio } = createStudioHarness({ workspaces: makeSolution(), confirmClose: async () => { act(() => { dialog!.focus() }); return { ok: true, value: 'cancel' } } })
+    const { container } = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), onApply: vi.fn() }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: vi.fn() })
+    dialog = container.querySelector<HTMLElement>('.ssis-editor-modal')!
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!
+    act(() => { setInputValue(field, 'Typed') })
+    expect(await act(async () => studio.confirmPackageDirty('pkg-1'))).toBe(false)
+    expect(document.activeElement).toBe(field)
+  })
+
+  it('is asked about, with the package\'s own changes, before the package is renamed', async () => {
+    const answers: ('cancel' | 'save' | 'discard')[] = ['cancel', 'save', 'discard'], asked: string[] = []
+    const renamed = makeSolution({ projects: [{ ...makeSolution().projects[0]!, packages: [{ ...makeSolution().projects[0]!.packages[0]!, id: 'pkg-2', name: 'Renamed.dtsx', relativePath: 'Renamed.dtsx' }] }] })
+    const renamePackage = vi.fn(async () => ({ ok: true as const, value: { workspace: renamed, packageId: 'pkg-2', packageName: 'Renamed.dtsx', oldPackageId: 'pkg-1' } }))
+    const studio = new SsisStudioService({ confirmClose: async name => { asked.push(name); return { ok: true, value: answers.shift()! } }, platform: 'linux', ssisStudio: baseSsisStudioApi({ renamePackage }) as never })
+    cleanups.push(() => studio.dispose())
+    ;(studio as unknown as { applyWorkspace: (ws: SsisWorkspaceSnapshot) => void }).applyWorkspace(makeSolution())
+    studio.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    const savePackage = vi.fn(async () => true)
+    const onApply = vi.fn(() => { studio.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 }, savePackage) })
+    const mounted = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), onApply }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: () => { void mounted.unmountModal() } })
+    act(() => { setInputValue(mounted.container.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!, 'Typed') })
+    const rename = () => act(async () => { await studio.renamePackage({ projectId: 'proj-1', packageId: 'pkg-1', newName: 'Renamed' }) })
+    await rename()
+    expect(asked).toEqual(['Load Staging (Execute SQL Task Editor)'])
+    expect(renamePackage).not.toHaveBeenCalled()
+    expect(studio.getSnapshot().dirtyDocuments).toHaveLength(1)
+    await rename()
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(asked.slice(1)).toEqual(['Load Staging (Execute SQL Task Editor)', 'LoadSales.dtsx'])
+    expect(savePackage).not.toHaveBeenCalled()
+    expect(renamePackage).toHaveBeenCalledTimes(1)
+    expect(studio.getSnapshot().dirtyDocuments).toEqual([])
+    expect(studio.getSnapshot().openPackages.map(item => item.id)).toEqual(['pkg-2'])
+  })
+
   it('refuses the close when a document already answered Don\'t Save is edited during a later question', async () => {
     let asked = 0
     const { studio } = createStudioHarness({

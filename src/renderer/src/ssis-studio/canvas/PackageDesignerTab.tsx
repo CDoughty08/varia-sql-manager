@@ -142,6 +142,7 @@ type PackageEditorRequest =
   | { readonly kind: 'executable'; readonly id: string; readonly options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean } }
   | { readonly kind: 'constraint'; readonly id: string }
   | { readonly kind: 'promote'; readonly exec: SsisExecutableDto }
+  | { readonly kind: 'editScript' | 'detach'; readonly id: string }
 
 export interface SsisPackageNavigationRequest {
   readonly seq: number
@@ -1747,14 +1748,30 @@ export default function PackageDesignerTab({
     return true
   }, [ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
 
+  // Promoting takes the editor's place, with the task as it is once the editor's changes are applied or dropped.
+  const promoteScript = useCallback((exec: SsisExecutableDto) => {
+    if (!leaveEditor({ kind: 'promote', exec })) return
+    setEditorTarget(null)
+    setPromoteScriptExec(findExecutableById(activeScope?.state.executables ?? [], exec.id) ?? exec)
+  }, [activeScope, leaveEditor])
+
+  // Opening the script may write the package and read it again, so an editor open on the task before that would undo it.
+  const editScriptOf = useCallback((targetNodeId?: string) => {
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    const exec = id && activeScope ? findExecutableById(activeScope.state.executables, id) : undefined
+    if (exec?.kind !== 'ScriptTask' || !leaveEditor({ kind: 'editScript', id: exec.id })) return
+    setEditorTarget(null)
+    void handleEditScriptTask(exec.id)
+  }, [activeScope, selectedNodes, leaveEditor, handleEditScriptTask])
+
   const handleOpenPromoteScriptTask = useCallback((targetNodeId?: string) => {
     if (!activeScope) return
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id) return
     const exec = findExecutableById(activeScope.state.executables, id)
     if (!exec || exec.kind !== 'ScriptTask') return
-    setPromoteScriptExec(exec)
-  }, [activeScope, selectedNodes])
+    promoteScript(exec)
+  }, [activeScope, selectedNodes, promoteScript])
 
   const handleOpenLinkSharedForTask = useCallback((targetNodeId?: string) => {
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
@@ -1790,16 +1807,12 @@ export default function PackageDesignerTab({
     })
   }, [selectedConstraints, activeScope, commitScopeMutation, leaveEditor])
 
-  // Promoting takes the editor's place, with the task as it is once the editor's changes are applied or dropped.
-  const promoteFromEditor = useCallback((exec: SsisExecutableDto) => {
-    if (!leaveEditor({ kind: 'promote', exec })) return
-    setEditorTarget(null)
-    setPromoteScriptExec(findExecutableById(activeScope?.state.executables ?? [], exec.id) ?? exec)
-  }, [activeScope, leaveEditor])
   runEditorRequestRef.current = request => {
     if (request.kind === 'executable') openExecutableEditor(request.id, request.options)
     else if (request.kind === 'constraint') openConstraintEditor(request.id)
-    else promoteFromEditor(request.exec)
+    else if (request.kind === 'promote') promoteScript(request.exec)
+    else if (request.kind === 'editScript') editScriptOf(request.id)
+    else void handleDetachScriptNode(request.id, { saveFirst: true })
   }
 
   const handleControlFlowViewportChanged = useCallback((camera: CanvasCamera, scopeKey?: string) => {
@@ -2752,13 +2765,17 @@ export default function PackageDesignerTab({
     )
   }, [activeScope, projectId, selectedNodes, sharedScripts])
 
-  const handleDetachScriptNode = useCallback((targetNodeId?: string) => {
+  /** `saveFirst` after an editor closed for this: the detached task is read back from the file, which needs what it applied. */
+  const handleDetachScriptNode = useCallback(async (targetNodeId?: string, options?: { readonly saveFirst?: boolean }) => {
     if (!activeScope || !projectId) return
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id) return
     const exec = findExecutableById(activeScope.state.executables, id)
-    if (!exec) return
-    const targetSubTab = subTab
+    if (!exec || !leaveEditor({ kind: 'detach', id })) return
+    setEditorTarget(null)
+    if (options?.saveFirst && (!await ensureAllPackageChangesSaved() || !mountedRef.current)) return
+    setBindingDrawer(prev => (prev && (prev.targetId === exec.id || prev.targetId === exec.dtsId) ? { ...prev, detaching: true } : prev))
+    const targetSubTab = subTabRef.current
     const targetScopeKey = activeScopeKeyRef.current
     const targetHistory = historyRef.current
     const targetGen = scopeMutationGenRef.current
@@ -2807,7 +2824,7 @@ export default function PackageDesignerTab({
         setSaveError(err instanceof Error ? err.message : 'Could not detach linked script to local copy.')
       }
     })
-  }, [activeScope, projectId, packageId, subTab, selectedNodes, ssisStudio, bindingDrawer, commitScopeMutation, reloadPackageGraph])
+  }, [activeScope, projectId, packageId, selectedNodes, ssisStudio, bindingDrawer, commitScopeMutation, reloadPackageGraph, leaveEditor, ensureAllPackageChangesSaved])
 
   // Register active canvas controller for Varia's KeybindingService & MenuService commands.
   // P1-05 + H-09: Keep registration stable via ref (never re-registering on background slice updates!) and guard with subTab !== 'dataFlow'.
@@ -2830,7 +2847,7 @@ export default function PackageDesignerTab({
     handleSetConstraintLogicalAnd,
     openExecutableEditor,
     openConstraintEditor,
-    handleEditScriptTask,
+    editScriptOf,
     handleOpenLinkSharedForTask,
     handleOpenPromoteScriptTask,
     handleOpenWinFormsEditor,
@@ -2863,7 +2880,7 @@ export default function PackageDesignerTab({
     handleSetConstraintLogicalAnd,
     openExecutableEditor,
     openConstraintEditor,
-    handleEditScriptTask,
+    editScriptOf,
     handleOpenLinkSharedForTask,
     handleOpenPromoteScriptTask,
     handleOpenWinFormsEditor,
@@ -2930,7 +2947,7 @@ export default function PackageDesignerTab({
         setEhEventName('OnError')
       },
       editScript: targetNodeId => {
-        void controllerActionsRef.current.handleEditScriptTask(targetNodeId)
+        controllerActionsRef.current.editScriptOf(targetNodeId)
       },
       linkSharedScript: targetNodeId => {
         controllerActionsRef.current.handleOpenLinkSharedForTask(targetNodeId)
@@ -2953,7 +2970,7 @@ export default function PackageDesignerTab({
         insertBlueprint: (bpName?: string) => controllerActionsRef.current.handleOpenInsertBlueprintByName(bpName)
       }),
       canDetachScript: targetNodeId => controllerActionsRef.current.handleCanDetachScript(targetNodeId),
-      detachScriptToLocalCopy: targetNodeId => controllerActionsRef.current.handleDetachScriptNode(targetNodeId),
+      detachScriptToLocalCopy: targetNodeId => { void controllerActionsRef.current.handleDetachScriptNode(targetNodeId) },
       isEventHandlerScope: () => subTabRef.current === 'eventHandlers',
       openProperties: (nodeId, constraintId) => controllerActionsRef.current.openPropertiesForTarget?.(nodeId, constraintId)
     }, returnedFromDataFlow ? { activate: true } : undefined)
@@ -3314,7 +3331,7 @@ export default function PackageDesignerTab({
       <strong className="ssis-sel-title" title={`${selectedSingleExec.objectName} (${toolboxItemForKind(selectedSingleExec.kind).label})`}>{selectedSingleExec.objectName}</strong>
       <span className="ssis-sel-kind" {...overflowText}>{toolboxItemForKind(selectedSingleExec.kind).label}</span>
       {selectedSingleExec.kind === 'ScriptTask' ? <>
-        <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptTask(selectedSingleExec.id) }}>
+        <button type="button" className="ui-button primary" onClick={() => editScriptOf(selectedSingleExec.id)}>
           <Icon name="ssis-script" />
           <span>Edit Script…</span>
         </button>
@@ -3915,10 +3932,7 @@ export default function PackageDesignerTab({
               return false
             }
           }}
-          onDetach={() => {
-            setBindingDrawer(prev => (prev ? { ...prev, detaching: true } : null))
-            handleDetachScriptNode(bindingDrawer.targetId)
-          }}
+          onDetach={() => { void handleDetachScriptNode(bindingDrawer.targetId) }}
         />
       </CanvasBindingDrawer>}
     </div>
@@ -4083,7 +4097,7 @@ export default function PackageDesignerTab({
           }
         : undefined}
       onPromoteScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? () => promoteFromEditor(editorTarget.executable)
+        ? () => promoteScript(editorTarget.executable)
         : undefined}
       onExtractProtectedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
         ? () => handleExtractProtectedScriptTask(editorTarget.executable)

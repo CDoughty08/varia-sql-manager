@@ -132,6 +132,7 @@ const dataFlowEditorKinds: readonly SsisEditorKind[] = ['comp']
 type ComponentEditorRequest =
   | { readonly kind: 'component'; readonly id: string; readonly forceGeneric: boolean }
   | { readonly kind: 'promote'; readonly comp: SsisDataFlowComponentDto }
+  | { readonly kind: 'editScript' | 'detach'; readonly id: string }
 
 const emptyControlFlowScene: ControlFlowScene = {
   nodes: [],
@@ -1664,14 +1665,16 @@ export default function DataFlowView({
   }, [selectedComponents, model, commitMutation, leaveEditor])
 
   // Promoting takes the editor's place, with the component as it is once the editor's changes are applied or dropped.
-  const promoteFromEditor = useCallback((comp: SsisDataFlowComponentDto) => {
+  const promoteScript = useCallback((comp: SsisDataFlowComponentDto) => {
     if (!leaveEditor({ kind: 'promote', comp })) return
     setEditorTarget(null)
     setPromoteScriptComp(historyRef.current?.current.components.find(item => item.id === comp.id) ?? comp)
   }, [leaveEditor])
   runEditorRequestRef.current = request => {
     if (request.kind === 'component') openComponentEditor(request.id, request.forceGeneric)
-    else promoteFromEditor(request.comp)
+    else if (request.kind === 'promote') promoteScript(request.comp)
+    else if (request.kind === 'editScript') editScriptOf(request.id)
+    else void handleDetachScriptComp(request.id, { saveFirst: true })
   }
 
   const handleConfirmScriptComponentType = useCallback((result: SelectScriptComponentTypeResult) => {
@@ -1800,6 +1803,15 @@ export default function DataFlowView({
     }
   }, [model, selectedComponents, taskMeta, saveLogicalDataFlow, ssisStudio, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
 
+  // Opening the script may write the package, so an editor open on the component before that would undo it.
+  const editScriptOf = useCallback((targetCompId?: string) => {
+    const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
+    const comp = (historyRef.current?.current ?? model)?.components.find(c => c.id === id)
+    if (comp?.kind !== 'ScriptComponent' || !leaveEditor({ kind: 'editScript', id: comp.id })) return
+    setEditorTarget(null)
+    void handleEditScriptComponent(comp.id)
+  }, [model, selectedComponents, leaveEditor, handleEditScriptComponent])
+
   const handleLinkSharedScriptComponent = useCallback(async (comp: SsisDataFlowComponentDto, sharedSourcePath: string) => {
     setSaveError('')
     if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
@@ -1833,8 +1845,8 @@ export default function DataFlowView({
     if (!id) return
     const comp = liveModel.components.find(c => c.id === id)
     if (!comp || comp.kind !== 'ScriptComponent') return
-    setPromoteScriptComp(comp)
-  }, [model, selectedComponents])
+    promoteScript(comp)
+  }, [model, selectedComponents, promoteScript])
 
   const handleOpenLinkSharedForComp = useCallback((targetCompId?: string) => {
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
@@ -2260,12 +2272,22 @@ export default function DataFlowView({
     )
   }, [model, packageGraph.projectId, selectedComponents, sharedScripts])
 
-  const handleDetachScriptComp = useCallback((targetNodeId?: string) => {
+  /** `saveFirst` after an editor closed for this: the detached component is read back from the file, which needs what it applied. */
+  const handleDetachScriptComp = useCallback(async (targetNodeId?: string, options?: { readonly saveFirst?: boolean }) => {
     if (!model || !packageGraph.projectId || !resolvedTaskId) return
     const id = targetNodeId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
     if (!id) return
-    const comp = model.components.find(c => c.id === id)
-    if (!comp) return
+    let comp = model.components.find(c => c.id === id)
+    if (!comp || !leaveEditor({ kind: 'detach', id })) return
+    setEditorTarget(null)
+    if (options?.saveFirst) {
+      if (!await saveLogicalDataFlow() || !mountedRef.current) return
+      // The save may have given a renamed component another id.
+      const { id: oldId, refId, name } = comp
+      comp = historyRef.current?.current.components.find(c => c.id === oldId || (refId && c.refId === refId) || c.name === name) ?? comp
+    }
+    const drawerIds = [id, comp.refId, comp.id]
+    setBindingDrawer(prev => (prev && drawerIds.includes(prev.targetId) ? { ...prev, detaching: true } : prev))
     const targetTaskId = resolvedTaskId
     const targetHistory = historyRef.current
     const targetGen = loadGenerationRef.current
@@ -2280,9 +2302,7 @@ export default function DataFlowView({
         return
       }
       setRefreshNotice({ kind: 'ok', text: `Detached "${comp.name}" to local copy (${res.newSourcePath}).` })
-      if (bindingDrawer && (bindingDrawer.targetId === comp.refId || bindingDrawer.targetId === comp.id)) {
-        setBindingDrawer(prev => (prev ? { ...prev, isLinked: false, sourcePath: res.newSourcePath, detaching: false } : null))
-      }
+      setBindingDrawer(prev => (prev && drawerIds.includes(prev.targetId) ? { ...prev, isLinked: false, sourcePath: res.newSourcePath, detaching: false } : prev))
       // P2-12 + H-13: Refresh detached component XML from disk without switching tasks or wiping unsaved undo history!
       void ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId: targetTaskId })
         .then(saved => {
@@ -2325,7 +2345,7 @@ export default function DataFlowView({
         setSaveError(err instanceof Error ? err.message : 'Could not detach linked Script Component.')
       }
     })
-  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, bindingDrawer, resolvedTaskId])
+  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, resolvedTaskId, leaveEditor, saveLogicalDataFlow, ofOpenTask])
 
   const upstreamColumnOptions = useMemo<readonly UpstreamColumnOption[]>(() => {
     if (!model) return []
@@ -2448,7 +2468,7 @@ export default function DataFlowView({
     handleAutoLayout,
     startRename,
     openComponentEditor,
-    handleEditScriptComponent,
+    editScriptOf,
     handleOpenLinkSharedForComp,
     handleOpenPromoteScriptComp,
     handleOpenSaveBlueprint,
@@ -2470,7 +2490,7 @@ export default function DataFlowView({
     handleAutoLayout,
     startRename,
     openComponentEditor,
-    handleEditScriptComponent,
+    editScriptOf,
     handleOpenLinkSharedForComp,
     handleOpenPromoteScriptComp,
     handleOpenSaveBlueprint,
@@ -2504,14 +2524,14 @@ export default function DataFlowView({
       setConstraintValue: () => {},
       toggleConstraintLogicalAnd: () => {},
       openEventHandlers: () => {},
-      editScript: nodeId => { void controllerActionsRef.current.handleEditScriptComponent(nodeId) },
+      editScript: nodeId => controllerActionsRef.current.editScriptOf(nodeId),
       linkSharedScript: nodeId => controllerActionsRef.current.handleOpenLinkSharedForComp(nodeId),
       promoteScriptToShared: nodeId => controllerActionsRef.current.handleOpenPromoteScriptComp(nodeId),
       editSelected: nodeId => controllerActionsRef.current.openComponentEditor(nodeId),
       saveAsBlueprint: nodeId => controllerActionsRef.current.handleOpenSaveBlueprint(nodeId),
       insertBlueprint: bpName => controllerActionsRef.current.handleOpenInsertBlueprintByName(bpName),
       canDetachScript: nodeId => controllerActionsRef.current.handleCanDetachScript(nodeId),
-      detachScriptToLocalCopy: nodeId => controllerActionsRef.current.handleDetachScriptComp(nodeId),
+      detachScriptToLocalCopy: nodeId => { void controllerActionsRef.current.handleDetachScriptComp(nodeId) },
       attachDataViewer: pathId => controllerActionsRef.current.handleAttachDataViewer(pathId),
       openProperties: (nodeId, constraintId) => controllerActionsRef.current.handleOpenProperties(nodeId, constraintId)
     }, { activate: true })
@@ -3538,7 +3558,7 @@ export default function DataFlowView({
                 <strong className="ssis-sel-title" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
                 <span className="ssis-sel-kind" {...overflowText}>{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
                 {selectedSingleComp.kind === 'ScriptComponent' ? <>
-                  <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>
+                  <button type="button" className="ui-button primary" onClick={() => editScriptOf(selectedSingleComp.id)}>
                     <Icon name="ssis-script" />
                     <span>Edit Script…</span>
                   </button>
@@ -3834,10 +3854,7 @@ export default function DataFlowView({
               return false
             }
           }}
-          onDetach={() => {
-            setBindingDrawer(prev => (prev ? { ...prev, detaching: true } : null))
-            handleDetachScriptComp(bindingDrawer.targetId)
-          }}
+          onDetach={() => { void handleDetachScriptComp(bindingDrawer.targetId) }}
         />
       </CanvasBindingDrawer>}
     </div>
@@ -3879,7 +3896,7 @@ export default function DataFlowView({
           }
         : undefined}
       onPromoteScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
-        ? () => promoteFromEditor(editorTarget.component)
+        ? () => promoteScript(editorTarget.component)
         : undefined}
       onClose={() => setEditorTarget(null)}
     />}

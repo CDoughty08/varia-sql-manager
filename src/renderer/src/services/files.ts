@@ -29,8 +29,11 @@ export interface SsisDirtyCloseGuard {
   saveDocument(id: string): Promise<boolean>
   /** Current edit revision of a dirty SSIS document, or undefined if it is no longer dirty/open. */
   documentRevision(id: string): number | undefined
-  /** Called when the user cancels a close confirmation for a dirty SSIS document (e.g. to focus its editor window). */
-  cancelClose?(id: string): void
+  /**
+   * Called when a close stops: `id` is the document whose question was canceled, if one was, and `answered` are those the
+   * user had already let go with Don't Save. An open editor among them comes forward, and the others get their focus back.
+   */
+  cancelClose?(id: string | undefined, answered?: readonly string[]): void
   /** Called before asking about a dirty SSIS document: its editor commits a field still being typed in, so that is not taken for a later edit. */
   prepareClose?(id: string): void
 }
@@ -476,6 +479,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     return this.closing
   }
   private async closeDocuments(beforeClose: () => Promise<void>, refusal: () => string | undefined, ssisDirty?: SsisDirtyCloseGuard): Promise<void> {
+    const approvedSsis = new Map<string, number>()
+    let canceledSsis: string | undefined
     await this.perform(async () => {
       const refuse = () => { const reason = refusal(); if (reason) throw new Error(reason) }
       refuse()
@@ -494,7 +499,6 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       // Confirm any unsaved SSIS Studio documents before ending SQL sessions or closing the window.
       // Re-reads dirtyDocuments() each step so applying an open task/component editor (which can dirty or bump
       // its package/data-flow entry) prompts for that updated package before quitting.
-      const approvedSsis = new Map<string, number>()
       const skippedSsis = new Set<string>()
       if (ssisDirty) {
         for (;;) {
@@ -505,7 +509,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
           const decision = unwrap(await this.api.confirmClose(doc.name))
           if (this.disposed) return
           if (decision === 'cancel') {
-            ssisDirty.cancelClose?.(doc.id)
+            canceledSsis = doc.id
             return
           }
           if (decision === 'save') {
@@ -590,6 +594,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       this.exiting = true
       try { await this.api.closeWindow() } catch (error) { this.exiting = false; throw error }
     })
+    if (!this.exiting && !this.disposed) ssisDirty?.cancelClose?.(canceledSsis, [...approvedSsis.keys()])
   }
   dispose(): void {
     this.disposed = true

@@ -54,7 +54,12 @@ export class SsisDirtyAndPanelsController {
       return saved
     },
     documentRevision: id => this.host.dirtyMap.get(id)?.doc.revision,
-    cancelClose: id => { this.host.dirtyMap.get(id)?.onCancel?.() },
+    cancelClose: (id, answered = []) => {
+      const { dirtyMap } = this.host
+      for (const other of answered) dirtyMap.get(other)?.onStay?.()
+      // A package has no window of its own to bring forward: the editor asked about last stands in for it.
+      if (id !== undefined) [id, ...[...answered].reverse()].map(other => dirtyMap.get(other)?.onCancel).find(raise => raise)?.()
+    },
     prepareClose: id => { this.host.dirtyMap.get(id)?.onPrepare?.() }
   }
 
@@ -148,6 +153,21 @@ export class SsisDirtyAndPanelsController {
   ): Promise<boolean> {
     const commitDiscard = options?.commitDiscard ?? true
     const discardedRevisions = new Map<string, number>()
+    let canceledId: string | undefined, settled = false
+    try {
+      settled = await this.askDirtyBySelector(selectDocs, discardedRevisions, id => { canceledId = id })
+    } finally {
+      if (!settled && !this.host.isDisposed()) this.dirtyCloseGuard.cancelClose?.(canceledId, [...discardedRevisions.keys()])
+    }
+    if (settled && commitDiscard) for (const id of discardedRevisions.keys()) this.discardDirtyDocument(id)
+    return settled
+  }
+
+  private async askDirtyBySelector(
+    selectDocs: () => readonly SsisDirtyDocument[],
+    discardedRevisions: Map<string, number>,
+    canceled: (id: string) => void
+  ): Promise<boolean> {
     const skippedIds = new Set<string>()
     for (;;) {
       const nextDoc = selectDocs().find(doc => !discardedRevisions.has(doc.id) && !skippedIds.has(doc.id))
@@ -158,7 +178,7 @@ export class SsisDirtyAndPanelsController {
       const decision = unwrap(await this.host.api.confirmClose(doc.name))
       if (this.host.isDisposed()) return false
       if (decision === 'cancel') {
-        this.dirtyCloseGuard.cancelClose?.(doc.id)
+        canceled(doc.id)
         return false
       }
       if (decision === 'save') {
@@ -181,12 +201,6 @@ export class SsisDirtyAndPanelsController {
       const current = this.host.dirtyMap.get(id)
       if (current && current.doc.revision !== approvedRev) {
         throw new Error(`${current.doc.name} changed while confirming close. Review the latest changes before closing.`)
-      }
-    }
-    if (commitDiscard) {
-      for (const id of discardedRevisions.keys()) {
-        this.markDocumentClean(id)
-        this.emitDiscarded(id)
       }
     }
     return true

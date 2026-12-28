@@ -198,12 +198,19 @@ export default function SsisEditorModal({
     firstField(dialogEl).focus()
   }, [dialogEl, targetKey, showPropertyGrid])
 
-  useEffect(() => {
-    if (raiseSeq <= 0 || !dialogEl) return
-    const doc = dialogEl.ownerDocument
-    if (dialogEl.contains(doc.activeElement)) return
+  // The modal guard may have put the focus on the dialog itself once its field lost it, which is no place to type.
+  const returnToField = () => {
+    if (!dialogEl) return
+    const active = dialogEl.ownerDocument.activeElement
+    if (active !== dialogEl && dialogEl.contains(active)) return
     const committed = committedFieldRef.current
     ;(committed?.isConnected && dialogEl.contains(committed) ? committed : firstField(dialogEl)).focus()
+  }
+  const returnToFieldRef = useRef(returnToField)
+  returnToFieldRef.current = returnToField
+
+  useEffect(() => {
+    if (raiseSeq > 0) returnToFieldRef.current()
   }, [raiseSeq, dialogEl])
 
   // After the field's own handler. Drawing the editor again before it would put the old text back and lose the first character.
@@ -290,6 +297,7 @@ export default function SsisEditorModal({
     committedFieldRef.current = active
   }
   const prepareForQuestion = () => {
+    committedFieldRef.current = null
     // A field that refuses its text goes back to the last good one when left: that is for the user to see.
     if (!dialogEl?.querySelector('[aria-invalid="true"]')) commitFocusedField()
   }
@@ -351,6 +359,7 @@ export default function SsisEditorModal({
       revision: dirtyRevision
     }, () => applyFromCloseGuardRef.current(), {
       onCancel: () => raiseEditorWindowRef.current(),
+      onStay: () => { if (committedFieldRef.current) returnToFieldRef.current() },
       onPrepare: () => prepareForQuestionRef.current()
     })
     dirtyDisposerRef.current = {
