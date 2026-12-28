@@ -195,6 +195,26 @@ describe('menu service with native context menus', () => {
     await vi.waitFor(() => expect(fixture.documents.getSnapshot().documents.map(document => document.id)).toEqual([first.id]))
     expect(one.tab.hasAttribute('data-menu-target')).toBe(false)
   })
+  it('gives focus back to where it was before a right-click on a tab when nothing is chosen, and to the tab for a choice that comes after the close', async () => {
+    const { main, menus, doc, one, two, field, event, fixture } = setup()
+    doc.activeElement = field
+    menus.openFromEvent(event(one.button))
+    expect(doc.activeElement).toBe(one.button)
+    main.requests[0].close()
+    await settle()
+    expect(doc.activeElement).toBe(field)
+    const focused: unknown[] = []
+    fixture.commands.onWillExecute(() => focused.push(doc.activeElement))
+    main.choose({ token: 1, id: 'document.pin' })
+    expect(focused).toEqual([one.button])
+    // A newer menu keeps the focus it took.
+    doc.activeElement = field
+    menus.openFromEvent(event(one.button))
+    menus.openFromEvent(event(two.button))
+    main.requests[1].close()
+    await settle()
+    expect(doc.activeElement).toBe(two.button)
+  })
   it('opens a keyboard menu below the focused element, and moves the outline to a newer menu', async () => {
     const { main, menus, one, two, doc, event } = setup()
     doc.activeElement = one.button

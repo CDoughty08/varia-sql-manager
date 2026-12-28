@@ -72,6 +72,8 @@ const viewLines = () => page.locator('.monaco-editor .view-lines .view-line').co
 
 try {
   await launch()
+  // The query shown at the start has the keyboard, with no click first.
+  await expect(textbox()).toBeFocused()
 
   // 1. Comment Selection writes -- with no space, as SSMS does; Uncomment Selection restores the text.
   await setText('select a\nselect b\nselect c')
@@ -920,6 +922,16 @@ try {
   await expect(documentTab(page, sixth)).toHaveCount(0)
   await expect(documentTab(page, seventh)).toHaveCount(1)
   expect(await activeDocumentName(page)).toBe(seventh)
+  // From the query, a right-click on a tab that is not shown is no move to it: once the menu closes, keys reach the query.
+  await textbox().focus()
+  await documentTab(page, secondTab).click({ button: 'right' })
+  await expect(menu('Query tab')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(textbox()).toBeFocused()
+  expect(await activeDocumentName(page)).toBe(seventh)
+  await page.keyboard.type('9')
+  await page.keyboard.press('Backspace')
+  await expect(documentTab(page, secondTab)).toHaveCount(1)
   // A title bar menu gives focus back to such a tab too, but its Close Query closes the query on screen, as it says.
   await page.keyboard.press('Control+N')
   await expect.poll(async () => (await order()).length).toBe(4)

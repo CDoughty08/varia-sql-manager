@@ -432,7 +432,38 @@ describe('context menus', () => {
     expect(one.tab.hasAttribute('data-menu-target')).toBe(true)
     menus.close('escape')
     expect(one.tab.hasAttribute('data-menu-target')).toBe(false)
-    expect(order).toEqual(['restore tab one'])
+    expect(order).toEqual(['restore editor text'])
+  })
+  it('gives focus back to where it was before a right-click on a tab, once its menu closes without a choice', () => {
+    const { menus, one, two, line, outside, doc, order, event } = setup(), fake = fakeWindow()
+    menus.attach(fake.window)
+    /** Chromium gives the pressed tab the focus after the press, and before the menu's own event. */
+    const rightClick = (tab: typeof one) => { fake.fire('pointerdown', { target: tab.button.dom }); doc.activeElement = tab.button; menus.openFromEvent(event(tab.button)) }
+    rightClick(one)
+    menus.close('escape')
+    expect(doc.activeElement).toBe(line)
+    // Another tab's menu right after the first: still the editor. So does a press elsewhere, which then moves focus itself.
+    rightClick(one)
+    rightClick(two)
+    expect(doc.activeElement).toBe(two.button)
+    menus.close('escape')
+    expect(doc.activeElement).toBe(line)
+    // A tab that had the focus before the click keeps it.
+    doc.activeElement = one.button
+    rightClick(one)
+    menus.close('escape')
+    expect(doc.activeElement).toBe(one.button)
+    // A chosen command finds its tab focused, as before.
+    doc.activeElement = outside
+    order.length = 0
+    rightClick(two)
+    menus.controller.click(0, indexOf(level(menus).items, 'document.pin'))
+    expect(order).toEqual(['restore tab two', 'execute document.pin from menu'])
+    // The keyboard's menu belongs to the focused tab.
+    doc.activeElement = one.button
+    menus.openForElement(one.button.dom, { keyboard: true })
+    menus.close('escape')
+    expect(doc.activeElement).toBe(one.button)
   })
   it('runs a chosen command with the target as its arguments, after focus is back', async () => {
     const { menus, fixture, one, order, event, first } = setup()

@@ -155,6 +155,11 @@ export class MenuService implements Disposable {
   private tabbedIn = false
   /** Where focus goes back to: captured when the menus take the keyboard. */
   private restoreTarget: unknown
+  /** Where focus was as the latest press began: the browser gives it to a pressed tab before the tab's menu opens. */
+  private pressed?: { readonly focus: unknown }
+  /** Where a tab's pointer menu closed without a choice returns focus: a right-click on a tab, shown or not, is not a move
+   *  to it, and the next Backspace there would close it. A chosen command still finds its tab focused. */
+  private dismissed?: { readonly focus: unknown }
   /** The latest non-DOM focus token outside the menus, the menubar, and the quick input (for stateless fixtures). */
   private lastFocus: unknown
   /** The latest focused DOM element per window Document, so Main's menubar never restores focus to a popout window. */
@@ -312,7 +317,14 @@ export class MenuService implements Disposable {
     event.preventDefault()
     // Windows sends the context-menu key's event on its release, to the menu its press has already opened.
     if (inside(event.target, '.menu-layer')) return
-    this.openFor(event.target as Element | null, { kind: 'point', x: event.clientX, y: event.clientY }, false)
+    const from = this.pressed ?? { focus: this.options.focus.capture() }
+    this.pressed = undefined
+    this.openFor(event.target as Element | null, { kind: 'point', x: event.clientX, y: event.clientY }, false, undefined, from)
+  }
+  /** What has focus in `page`: a press in a window that was not in front can come before focus does. */
+  private focusIn(page: Document): unknown {
+    const focused = this.options.focus.capture()
+    return isElement(focused) && focused.ownerDocument !== page ? this.lastFocusByDocument.get(page) : focused
   }
   /**
    * An element's menu, below it. Shift+F10 and the context-menu key open the focused element's, with its first item
@@ -343,6 +355,7 @@ export class MenuService implements Disposable {
       this.access.disarm()
       // The menus and the menubar buttons handle their own presses.
       if (this.ownsKeyboard() && !inside(event.target, '.menu-layer, .title-bar-menus')) this.close('outside')
+      if (!inside(event.target, '.menu-layer')) this.pressed = { focus: this.focusIn(target.document) }
     })
     const pointerUp = (event: Event) => guard(() => {
       const pointer = event as PointerEvent
@@ -421,9 +434,10 @@ export class MenuService implements Disposable {
   /**
    * Opens the context menu for `element`: at `anchor` for the pointer, else below the element (the caret in the query
    * editor) with its first item active. While a dialog is open only text fields in it have menus. Focus moves to what
-   * the menu is for first, so the menu returns it there and its commands act on it.
+   * the menu is for first, so the menu returns it there and its commands act on it; a tab's menu closed without a choice
+   * returns it to where it was before the press (`from`).
    */
-  private openFor(element: Element | null, anchor: Anchor | undefined, keyboard: boolean, widget?: Element): boolean {
+  private openFor(element: Element | null, anchor: Anchor | undefined, keyboard: boolean, widget?: Element, from?: { readonly focus: unknown }): boolean {
     const { targets } = this.options
     if (!targets || !element) return false
     const hit = targets.targetFor(element)
@@ -438,15 +452,16 @@ export class MenuService implements Disposable {
     const target = targets.refresh(hit.target), menu = menuForTarget[target.kind]
     const items = this.resolve(menu, target, hit.element.ownerDocument)
     if (!hasItems(items)) return false
-    const at = anchor ?? this.keyboardAnchor(hit, widget)
+    const at = anchor ?? this.keyboardAnchor(hit, widget), before = target.kind === 'documentTab' ? from : undefined
     const open = () => {
       const positions = scrollPositions(hit.element, element, hit.anchor)
       if (!this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)) return false
+      this.dismissed = before
       this.scrolled = positions
       return true
     }
     if (!this.native) return open()
-    this.showNative(this.native, menu, items, at, hit.mark, open)
+    this.showNative(this.native, menu, items, at, hit, before, open)
     return true
   }
   private openContext(menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, keyboard: boolean, mark: Element | undefined, surface?: Document, target?: MenuTarget): boolean {
@@ -460,14 +475,27 @@ export class MenuService implements Disposable {
     return true
   }
   /** Main shows the menu at the pointer, or below what a keyboard-opened menu is for; if it cannot, `fallback` does. */
-  private showNative(native: NativeMenuPresenter, menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, mark: Element | undefined, fallback: () => void): void {
+  private showNative(native: NativeMenuPresenter, menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, { mark, element, focus }: TargetHit, before: { readonly focus: unknown } | undefined, fallback: () => void): void {
     this.unmarkNative()
     mark?.setAttribute('data-menu-target', '')
     this.nativeMarked = mark
     this.menuFor.set(mark)
     const at = anchor.kind === 'point' ? anchor : anchor.kind === 'below' ? { x: anchor.rect.left, y: anchor.rect.bottom } : { x: anchor.rect.right, y: anchor.rect.top }
     const unmark = () => { if (mark && this.nativeMarked === mark) this.unmarkNative() }
-    native.show(menu, items, at, { closed: unmark, failed: () => { unmark(); fallback() } })
+    let settled = false, returned = false
+    native.show(menu, items, at, {
+      closed: () => {
+        const latest = this.nativeMarked === mark, focused = this.options.focus.capture()
+        unmark()
+        // Unless a choice came first, another menu opened since, or the user has moved on.
+        if (settled || !before || !latest || !element.contains((focused ?? null) as Node | null)) return
+        returned = true
+        this.options.focus.restore(before.focus)
+      },
+      // macOS reports the close before the choice, whose command finds the tab focused all the same.
+      chosen: () => { settled = true; if (returned) focus?.focus({ preventScroll: true }) },
+      failed: () => { unmark(); fallback() }
+    })
   }
   private unmarkNative(): void {
     this.nativeMarked?.removeAttribute('data-menu-target')
@@ -554,8 +582,10 @@ export class MenuService implements Disposable {
     if (this.marked && this.menuFor.getSnapshot() === this.marked) this.menuFor.set(undefined)
     this.marked = undefined
     // Activation restores focus itself, just before its command; a menu replacing this one keeps the original target.
-    if (reason === 'replace') { this.replacing = true; return }
-    if (reason !== 'activate' && reason !== 'focus') this.options.focus.restore(this.restoreTarget)
+    const dismissed = this.dismissed
+    this.dismissed = undefined
+    if (reason === 'replace') { if (dismissed) this.restoreTarget = dismissed.focus; this.replacing = true; return }
+    if (reason !== 'activate' && reason !== 'focus') this.options.focus.restore(dismissed ? dismissed.focus : this.restoreTarget)
   }
   dispose(): void {
     for (const detach of [...this.detachers]) detach()
