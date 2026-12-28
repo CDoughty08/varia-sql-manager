@@ -33,6 +33,7 @@
 - **New Database and Restore moved the form while you used them:** Progress now shows beside the title, and messages show under the form. Restore's questions open under the Restore or Stop button. They no longer push the form down.
 - **New Database showed the same error twice:** The error now appears once, and Dismiss removes it completely. When there are several steps, they are listed by name.
 - **The keyboard could stay on the menu bar after Escape:** If what you were working in was gone by the time you closed a menu, a button of the menu bar kept the focus. It now goes back to the open document.
+- **View History keeping an error log beside the job history:** With an error log open in the Log File Viewer, View History split the page into four small panes. It now shows only the job history.
 
 ## [0.13.2] - 2026-12-26
 

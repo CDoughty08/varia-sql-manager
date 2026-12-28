@@ -1004,7 +1004,8 @@ never logs it, scrubs the secret from any error text, and Script writes `<secret
 
 ### Log File Viewer
 
-One document per connection ("Log File Viewer - server"), focused if open with its sources replaced. Job › View History,
+One document per connection ("Log File Viewer - server"), focused if open with its sources replaced: job history unchecks
+the error logs, and a log unchecks the jobs. Job › View History,
 the Agent node's and the Jobs folder's View History, Job Activity Monitor's View History (the selected jobs, at most
 `historyJobs`), View Agent Log on the Error Logs folder (Current) or a log (that log, with no job checked), Management ›
 SQL Server Logs and the palette's SQL Server Agent: View History open it. The first list takes the focus; opened for a
