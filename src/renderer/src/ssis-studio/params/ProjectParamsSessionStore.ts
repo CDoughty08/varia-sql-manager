@@ -1,4 +1,4 @@
-import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import { ssisLeavesSecretsOut, type SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
 import type {
   SsisProjectParamSaveItem,
   SsisProjectParamsSnapshot,
@@ -61,6 +61,8 @@ export interface ProjectParamsStoreHost {
   }): Promise<boolean>
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
+  /** Shows an outcome in the notifications; without it the tab shows it itself. */
+  notify?(input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }): void
 }
 
 export interface ProjectParamsSession {
@@ -246,6 +248,7 @@ export class ProjectParamsSessionStore implements Disposable {
           description: row.description
         }
       })
+      const secrets = session.rows.filter(row => row.sensitive && row.hasValue).length
       const saver = options?.saveParams ?? this.host.saveParams
       const saved = await saver({
         projectId,
@@ -259,7 +262,13 @@ export class ProjectParamsSessionStore implements Disposable {
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0
-      session.notice = `Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'} to Project.params.`
+      const count = `Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'}`
+      const omitted = ssisLeavesSecretsOut(saved.protectionLevel) ? secrets : 0
+      const message = omitted > 0
+        ? `${count}. ${omitted} ${omitted === 1 ? 'secret was' : 'secrets were'} not written, because the protection level is ${saved.protectionLevel}.`
+        : `${count} to Project.params.`
+      if (omitted > 0 && this.host.notify) this.host.notify({ key: `ssis:params-saved:${projectId}`, severity: 'info', message })
+      else session.notice = message
       this.syncDirty(session)
       this.notify(projectId)
       return true
@@ -352,7 +361,9 @@ export class ProjectParamsSessionStore implements Disposable {
         clearSecret: false,
         value: null
       } : r)
-      session.notice = `Staged encrypted secret for $Project::${trimmedName}. Save Project.params to persist.`
+      session.notice = ssisLeavesSecretsOut(session.protectionLevel)
+        ? `Secret set for $Project::${trimmedName}. It is kept only while the project is open: ${session.protectionLevel} does not write secrets to the file.`
+        : `Staged encrypted secret for $Project::${trimmedName}. Save Project.params to persist.`
       this.markDirty(session)
       return true
     } catch (err) {

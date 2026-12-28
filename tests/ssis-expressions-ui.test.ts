@@ -23,6 +23,7 @@ import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEditorModal'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
+import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/params/ProjectParamsSessionStore'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
 
 const cleanups: (() => void)[] = []
@@ -256,6 +257,44 @@ describe('ProjectParamsTab', () => {
     expect(renamedItem?.value).toBeUndefined()
     expect(JSON.stringify(savedPayload)).not.toContain('NEW_WRITE_ONLY_SECRET_42')
     expect(JSON.stringify(savedPayload)).not.toContain('NEW_PARAM_SECRET')
+  })
+})
+
+describe('Project.params of a project that keeps secrets out of its files', () => {
+  it.each(['DontSaveSensitive', 'ServerStorage'] as const)('says so on the value, after Set Secret and after saving (%s)', async protectionLevel => {
+    const snapshot = (hasSecret: boolean): SsisProjectParamsSnapshot => ({
+      projectKey: 'proj-key', protectionLevel, requiresPassword: false, locked: false,
+      parameters: [
+        { id: '{1}', name: 'BatchName', dataType: 18, dataTypeName: 'String', sensitive: false, required: false, hasValue: true, value: 'Daily', description: '' },
+        { id: '{2}', name: 'ApiToken', dataType: 18, dataTypeName: 'String', sensitive: true, required: false, hasValue: hasSecret, value: null, description: '' }
+      ]
+    })
+    const notify = vi.fn(), setSecret = async () => true, saveParams = async () => snapshot(true), loadParams = async () => snapshot(false)
+    const store = new ProjectParamsSessionStore({ loadParams, saveParams, setSecret, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {}, notify })
+    cleanups.push(() => store.disposeAll())
+    const host = mount(createElement(ProjectParamsTab, { projectId: 'proj-1', projectName: 'SalesEtl', loadParams, saveParams, setSecret, sessionStore: store }))
+    await act(async () => { await Promise.resolve() })
+    const button = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.trim().startsWith(label))!
+    const secret = () => host.querySelector<HTMLElement>('.ssis-secret-cell > .ssis-pill')!
+    expect(secret().textContent).toBe('Unset')
+
+    act(() => { button('Set Secret').click() })
+    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[type="password"]')!, 'S3CRET') })
+    await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!.click(); await Promise.resolve() })
+    expect(secret().textContent).toBe('Has value, not saved to file')
+    expect(secret().title).toBe(`Kept only while the project is open. ${protectionLevel} does not write secrets to the file.`)
+    expect(host.textContent).toContain(`${protectionLevel} does not write secrets to the file.`)
+    expect(host.textContent).not.toContain('to persist')
+
+    await act(async () => { button('Save').click(); await Promise.resolve() })
+    expect(notify.mock.calls).toEqual([[{ key: 'ssis:params-saved:proj-1', severity: 'info', message: `Saved 2 parameters. 1 secret was not written, because the protection level is ${protectionLevel}.` }]])
+    expect(secret().textContent).toBe('Has value, not saved to file')
+    expect(host.textContent).not.toContain('to Project.params.')
+
+    // With no secret left there is nothing to say.
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Clear secret for ApiToken"]')!.click() })
+    await act(async () => { button('Save').click(); await Promise.resolve() })
+    expect(notify).toHaveBeenCalledTimes(1)
   })
 })
 

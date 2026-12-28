@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { SsisProtectionLevel } from '../../../shared/ssis-studio/contracts'
+import { ssisLeavesSecretsOut, type SsisProtectionLevel } from '../../../shared/ssis-studio/contracts'
 import {
   ssisProjectParamTypes,
   type SsisProjectParamSaveItem,
@@ -251,6 +251,7 @@ export default function ProjectParamsTab({
   const sensitiveCount = rows.filter(r => r.sensitive).length
   const requiredCount = rows.filter(r => r.required).length
   const protBadge = protectionBadge(protectionLevel)
+  const secretsLeftOut = ssisLeavesSecretsOut(protectionLevel)
 
   return <section className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Project Parameters toolbar">
@@ -436,9 +437,11 @@ export default function ProjectParamsTab({
                       Cancel
                     </button>
                   </div> : <>
-                    <span className={`ssis-pill ${row.hasValue ? 'warn' : 'neutral'}`} title="Sensitive values are never sent from backend to renderer">
+                    <span className={`ssis-pill ${row.hasValue ? 'warn' : 'neutral'}`} title={row.hasValue && secretsLeftOut
+                      ? `Kept only while the project is open. ${protectionLevel} does not write secrets to the file.`
+                      : 'Sensitive values are never sent from backend to renderer'}>
                       <Icon name="lock" />
-                      <span>{row.secretStaged ? 'Staged (write-only)' : row.hasValue ? 'Masked (has value)' : 'Unset'}</span>
+                      <span>{row.hasValue && secretsLeftOut ? 'Has value, not saved to file' : row.secretStaged ? 'Staged (write-only)' : row.hasValue ? 'Masked (has value)' : 'Unset'}</span>
                     </span>
                     <button
                       type="button"
@@ -577,7 +580,7 @@ export default function ProjectParamsTab({
       <span className="ssis-footer-dot" aria-hidden="true">|</span>
       <span>{requiredCount} required</span>
       <div className="ssis-toolbar-grow" />
-      <span>{protectionLevel === 'DontSaveSensitive' ? 'DontSaveSensitive: secrets omitted from Git XML' : `Protection: ${protectionLevel}`}</span>
+      <span>{secretsLeftOut ? `${protectionLevel}: secrets are not saved to the file` : `Protection: ${protectionLevel}`}</span>
     </footer>
   </section>
 }

@@ -384,7 +384,8 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       saveParams: input => ssisStudio.saveProjectParams(input),
       setSecret: input => ssisStudio.setSecret(input),
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
-      markDocumentClean: id => ssisStudio.markDocumentClean(id)
+      markDocumentClean: id => ssisStudio.markDocumentClean(id),
+      ...(deps.notify ? { notify: deps.notify } : {})
     }),
     envMatrix: new EnvMatrixSessionStore(),
     semanticDiff: new SemanticDiffSessionStore(),

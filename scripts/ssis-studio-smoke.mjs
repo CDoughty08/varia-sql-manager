@@ -854,7 +854,7 @@ try {
   await expect(paramsGrid).toBeVisible()
   await expect(paramsGrid.getByLabel('Parameter name BatchName')).toHaveValue('BatchName')
   await expect(paramsGrid.getByLabel('Parameter name ApiToken')).toHaveValue('ApiToken')
-  await expect(paramsGrid.getByText('Masked (has value)', { exact: true })).toBeVisible()
+  await expect(paramsGrid.getByText('Has value, not saved to file', { exact: true })).toBeVisible()
   expect(await paramsGrid.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
   // Verify Design Value input expands well past legacy 122px cap on wide 1600x1000 viewport and secret editor buttons stay contained inside their cell.
   const batchValBox = await paramsGrid.getByLabel('Value for BatchName').boundingBox()
