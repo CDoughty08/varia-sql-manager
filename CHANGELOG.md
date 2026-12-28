@@ -35,6 +35,7 @@
 - **The keyboard could stay on the menu bar after Escape:** If what you were working in was gone by the time you closed a menu, a button of the menu bar kept the focus. It now goes back to the open document.
 - **View History keeping an error log beside the job history:** With an error log open in the Log File Viewer, View History split the page into four small panes. It now shows only the job history.
 - **Open Job and Stop Job offered for sessions that run no job:** The first right-click on a session in Activity Monitor offered both, and choosing one gave an error. They are now off from the first click unless the session runs a job.
+- **Activity Monitor listing one of Varia's own sessions:** With Varia's own off, a sleeping session of the monitor itself could stay in the list for minutes. It is now hidden like the others.
 
 ## [0.13.2] - 2026-12-26
 
