@@ -2128,17 +2128,17 @@ export default function PackageDesignerTab({
       setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before running live COM validation.')
       return
     }
-    setActiveDockTab('problems')
-    setOutputOpen(true)
     try {
-      const saved = await confirmOpenEditorsThenSavePackage()
-      if (!saved || !mountedRef.current) return
+      if (!await confirmOpenEditors()) return
+      setActiveDockTab('problems')
+      setOutputOpen(true)
+      if (!await ensureAllPackageChangesSaved() || !mountedRef.current) return
       await ssisStudio.validatePackage(packageId)
     } catch (error) {
       if (!mountedRef.current) return
       setSaveError(error instanceof Error ? error.message : 'Could not validate SSIS package.')
     }
-  }, [model, graphMeta, projectTrusted, confirmOpenEditorsThenSavePackage, ssisStudio, packageId])
+  }, [model, graphMeta, projectTrusted, confirmOpenEditors, ensureAllPackageChangesSaved, ssisStudio, packageId])
 
   const availableConnections = useMemo(() => {
     const key = projectId ?? packageId

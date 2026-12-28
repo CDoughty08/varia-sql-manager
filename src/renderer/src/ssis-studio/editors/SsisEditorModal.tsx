@@ -49,7 +49,8 @@ import ScriptTaskEditor from './ScriptTaskEditor'
  * Lays the editor's changes over the item. `opened` is what the editor would have applied without an edit, or what it applied
  * last (`editor-merge.ts`). `false` when the item is no longer there to take them.
  */
-type ApplyItem<T> = (updated: T, opened: T) => boolean | void
+type ApplyResult = boolean | 'notLoaded' | void
+type ApplyItem<T> = (updated: T, opened: T) => ApplyResult
 
 export type SsisEditorModalTarget = {
   /** Counts the times an item was opened in this window. The form belongs to one opening, as `onApply` does. */
@@ -176,8 +177,15 @@ export default function SsisEditorModal({
   const lastRevisionRef = useRef(0)
   const dirtyRevision = Math.max(dirtyState?.scopeKey === dirtyScopeKey ? dirtyState.revision : 0, expressionRevision)
   const dirty = dirtyRevision > 0
+  const shownRef = useRef<{ readonly formKey: string; readonly dirty: boolean } | null>(null)
+  shownRef.current = { formKey, dirty }
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const [raiseSeq, setRaiseSeq] = useState(0)
-  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | 'gone' | null>(null)
+  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | 'gone' | 'notLoaded' | null>(null)
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   const applyHandlerRef = useRef<SsisEditorApplyHandler | null>(null)
@@ -351,7 +359,7 @@ export default function SsisEditorModal({
       onClose()
       returnFocusTo(returnFocus)
       onOpenWinForms?.()
-    } else if (action === 'close' || action === 'gone') {
+    } else if (action === 'close' || action === 'gone' || action === 'notLoaded') {
       onClose()
       returnFocusTo(returnFocus)
     }
@@ -469,27 +477,29 @@ export default function SsisEditorModal({
     return () => disp?.dispose?.()
   }, [ssisStudio, editorDocId])
 
-  /** Hands the changes over, unless an expression is still open or the item is gone, which the editor then says. */
-  const handOver = (apply: () => boolean | void): boolean => {
+  /** Hands the changes over, unless an expression is still open or the item cannot be reached, which the editor then says. */
+  const handOver = (apply: () => ApplyResult): boolean => {
     if (waitsForExpression()) return false
-    if (apply() === false) {
-      setPendingAction('gone')
+    const result = apply()
+    if (result === false || result === 'notLoaded') {
+      setPendingAction(result || 'gone')
       return false
     }
     return true
   }
-  const applyEdited = (apply: () => boolean | void) => {
+  const applyEdited = (apply: () => ApplyResult) => {
     appliedRef.current = handOver(apply)
     if (appliedRef.current) forceClose()
   }
-  const applyAndEditScript = async (updated: EditorItem, apply: () => boolean | void, edit: () => Promise<void> | void) => {
+  const applyAndEditScript = async (updated: EditorItem, apply: () => ApplyResult, edit: () => Promise<void> | void) => {
     if (!handOver(apply)) return
     // The editor stays open when the script cannot be opened. Its next changes are those made since now.
     openedRef.current = updated
     appliedItemRef.current = { from: itemOf(given), item: updated }
     clearDirtyState()
     await edit()
-    forceClose()
+    // The window may show another item by now, or hold what was typed since.
+    if (mountedRef.current && shownRef.current?.formKey === formKey && !shownRef.current.dirty) forceClose()
   }
   const opened = <T,>() => openedRef.current as T
 
@@ -708,6 +718,8 @@ export default function SsisEditorModal({
               ? 'Opening the native SSIS editor discards your unsaved changes.'
               : pendingAction === 'gone'
                 ? `This ${target.kind === 'executable' ? 'task' : target.kind} is no longer on the canvas. Undo its deletion there to apply your changes.`
+                : pendingAction === 'notLoaded'
+                  ? 'The Data Flow of this component is not loaded. Show it on the canvas to apply your changes.'
                 : 'Closing discards your unsaved changes.',
           discardLabel: pendingAction === 'toggleView'
             ? 'Discard & Switch'

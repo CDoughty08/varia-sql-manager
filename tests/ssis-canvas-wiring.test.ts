@@ -893,6 +893,7 @@ describe('an open editor with changes', () => {
     expect(guard.asked).toHaveLength(1)
     expect(start).not.toHaveBeenCalled()
     expect(savePackageGraph).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="tablist"][aria-label="Bottom dock views"]')).toBeNull()
     expect(nameField().value).toBe('Prepare Again')
     await press(button)
     await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
@@ -1290,5 +1291,109 @@ describe('an open editor with changes', () => {
     await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save "][title*="(Ctrl+S)"]')!.click() })
     const saved = inFlow ? saveDataFlow.mock.lastCall![0].components[0] : savePackageGraph.mock.lastCall![0].executables[1]
     expect(saved).toMatchObject({ [inFlow ? 'name' : 'objectName']: name, description: 'From the pane' })
+  })
+
+  const later = () => {
+    let finish = () => {}
+    const done = new Promise<void>(resolve => { finish = resolve })
+    return { done, finish: () => act(async () => { finish() }) }
+  }
+  const typeIn = (label: string, text: string) => act(async () => {
+    const field = editors()[0]!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const scriptFlow = { ...flow, components: [component('s', 'ScriptComponent'), component('b', 'Aggregate')] }
+  const scriptStudio = () => ({
+    savePackageGraph: savedPackage(), loadDataFlow: async () => scriptFlow, ensureScriptExternalized: async () => ({ sourcePath: 'scripts/Print' }),
+    saveDataFlow: async (input: { readonly components: readonly { readonly name: string }[] }) => ({ dataFlow: { ...scriptFlow, components: scriptFlow.components.map((item, index) => ({ ...item, name: input.components[index]!.name })) } })
+  })
+
+  it.each([
+    ['Control Flow', 'nowhere'], ['Control Flow', 'the same editor'], ['Control Flow', 'another editor'],
+    ['Data Flow', 'nowhere'], ['Data Flow', 'the same editor'], ['Data Flow', 'another editor']
+  ] as const)('of the %s closes when its script opens late unless it would take text with it, typed since in: %s', async (designer, where) => {
+    const guard = asking(), opening = later(), openScript = vi.fn(() => opening.done)
+    stubInspection()
+    const graph = { ...nightly, executables: [scriptTask, nightly.executables[1]!] }
+    const { host, press } = await mountDesigner(designer, graph, 2, { bind: guard.bind, studio: { ...guard.studio, ...scriptStudio(), openScript } })
+    const label = designer === 'Data Flow' ? 'Script Component Name' : 'Script Task Name'
+    await openScriptEditor(host, 's', 'Print Again')
+    await press('Apply & Edit Script')
+    await vi.waitFor(() => expect(openScript).toHaveBeenCalledTimes(1))
+    expect(guard.ids().filter(id => id.startsWith('ssis-editor:'))).toEqual([])
+    if (where === 'the same editor') await typeIn(label, 'Typed since')
+    else if (where === 'another editor') {
+      await edit(host, 'b')
+      await type('Typed since')
+    }
+    await opening.finish()
+    expect(guard.asked).toEqual([])
+    if (where === 'nowhere') return expect(editors()).toEqual([])
+    expect(editors()).toHaveLength(1)
+    expect([...editors()[0]!.querySelectorAll('input')].map(input => input.value)).toContain('Typed since')
+    expect(guard.ids().filter(id => id.startsWith('ssis-editor:'))).toHaveLength(1)
+  })
+
+  it.each([
+    ['Control Flow', 'Apply'], ['Control Flow', 'Apply & Edit Script'], ['Data Flow', 'Apply'], ['Data Flow', 'Apply & Edit Script']
+  ] as const)('of the %s applies with %s what was typed while the script references were saved', async (designer, button) => {
+    const guard = asking(), saving = later(), update = vi.fn(() => saving.done.then(() => ({ ok: true, value: {} })))
+    stubInspection()
+    ;(window as unknown as { varia: { ssisStudio: object } }).varia.ssisStudio = { ...(window as unknown as { varia: { ssisStudio: object } }).varia.ssisStudio, updateScriptManifestReferences: update }
+    const { host } = await mountDesigner(designer, { ...nightly, executables: [scriptTask, nightly.executables[1]!] }, 2, { bind: guard.bind, studio: { ...guard.studio, ...scriptStudio(), openScript: async () => {} } })
+    const label = designer === 'Data Flow' ? 'Script Component Name' : 'Script Task Name'
+    await openScriptEditor(host, 's', 'Print Again')
+    const tab = (name: string) => act(async () => { [...editors()[0]!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(item => item.textContent?.includes(name))!.click() })
+    await tab('References')
+    await typeIn('NuGet Package ID', 'Newtonsoft.Json')
+    await typeIn('NuGet Package Version', '13.0.3')
+    await act(async () => { [...editors()[0]!.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Add')!.click() })
+    await tab('Script')
+    await act(async () => { [...editors()[0]!.querySelectorAll('button')].filter(item => item.textContent?.trim().startsWith(button)).at(button === 'Apply' ? 0 : -1)!.click() })
+    expect(update).toHaveBeenCalledTimes(1)
+    await typeIn(label, 'Typed since')
+    await saving.finish()
+    await vi.waitFor(() => expect(editors()).toEqual([]))
+    await edit(host, 's')
+    expect(editors()[0]!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.value).toBe('Typed since')
+  })
+
+  it('of a component is applied once its deleted Data Flow Task is back, also with another one on screen', async () => {
+    const guard = asking('save', 'save', 'save')
+    const tasks = ['A', 'B'].map(id => task(id, id, 'DataFlow'))
+    let reads: 'works' | 'fails' = 'works'
+    const { host, changeView } = await mountDesigner('Data Flow', nightly, 2, {
+      bind: guard.bind, view: { dataFlowTasks: tasks, activeTaskId: 'A' },
+      studio: { ...guard.studio, loadDataFlow: async (input: { readonly taskId: string }) => { if (reads === 'fails') throw new Error('Locked'); return flowOf(input.taskId) } }
+    })
+    const show = async (id: string) => {
+      changeView({ activeTaskId: id })
+      await vi.waitFor(async () => { await act(async () => {}); expect(engines.at(-1)!.items[0]!.id).toBe(`${id}-a`) })
+    }
+    const close = () => act(async () => guard.dirty.confirmPackageEditorsDirty(packageId))
+    await edit(host, 'A-a')
+    await type('Changed in A')
+    await show('B')
+    changeView({ dataFlowTasks: [tasks[1]!] })
+    expect(await close()).toBe(false)
+    expect(editors()[0]!.querySelector('[role="alert"]')?.textContent).toContain('no longer on the canvas')
+
+    // The task is back, but its Data Flow cannot be read: undoing would not help.
+    reads = 'fails'
+    changeView({ dataFlowTasks: [...tasks] })
+    await act(async () => {})
+    expect(await close()).toBe(false)
+    expect(editors()[0]!.querySelector('[role="alert"]')?.textContent).toContain('The Data Flow of this component is not loaded.')
+
+    reads = 'works'
+    changeView({ dataFlowTasks: [...tasks] })
+    await act(async () => {})
+    expect(await close()).toBe(true)
+    expect(editors()).toEqual([])
+    expect(guard.ids()).toEqual([`df:${packageId}:A`])
+    await show('A')
+    await edit(host, 'A-a')
+    expect(nameField().value).toBe('Changed in A')
   })
 })

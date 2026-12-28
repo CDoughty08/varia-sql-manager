@@ -778,7 +778,7 @@ export default function DataFlowView({
     syncDirtyRegistrations()
   }, [syncDirtyRegistrations, notifyCameraListeners])
 
-  const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto) => {
+  const openLoadedGraph = useCallback((saved: SsisDataFlowGraphDto): DataFlowTaskSession => {
     const loaded = ofOpenTask(saved)
     // The rename has already moved the layout to the new RefId, where the saved package's own does not find it.
     const taskLayout = (loaded === saved ? undefined : readAuthoritativeSidecar().dataFlows[loaded.taskRefId]) ?? loaded.taskLayout
@@ -816,8 +816,13 @@ export default function DataFlowView({
       ...(loaded.fileSha256 ? { fileSha256: loaded.fileSha256 } : {})
     }
     taskSessionsRef.current.set(loaded.taskId, sess)
-    activateSession(loaded.taskId, sess)
-  }, [activateSession, mergeTaskLayoutIntoSidecar, ofOpenTask, readAuthoritativeSidecar])
+    return sess
+  }, [mergeTaskLayoutIntoSidecar, ofOpenTask, readAuthoritativeSidecar])
+
+  const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto) => {
+    const sess = openLoadedGraph(saved)
+    activateSession(sess.taskMeta.taskId, sess)
+  }, [activateSession, openLoadedGraph])
 
   // Keep cached taskSessionsRef in sync when Control Flow renames, reparents, or deletes Data Flow tasks (H-10 / H-11).
   useEffect(() => {
@@ -1664,11 +1669,17 @@ export default function DataFlowView({
     // Renaming the Data Flow Task meanwhile gave its components other ids, and so does saving a renamed component.
     const now = (item: SsisDataFlowComponentDto) =>
       rekeyDataFlowComponentForTaskRename(item, owningTaskRefId, (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId)
-    const openedIn = historyRef.current, openedIds = openedIn?.ids
+    let known = { id: comp.id, history: historyRef.current, ids: historyRef.current?.ids, taskRefId: owningTaskRefId }
     const live = () => {
-      const id = openedIn ? openedIn.currentId(now(comp).id, openedIds) : now(comp).id
-      const history = owningTaskId ? taskSessionsRef.current.get(owningTaskId)?.history : historyRef.current
-      return history?.current.components.find(item => item.id === id)
+      const session = owningTaskId ? taskSessionsRef.current.get(owningTaskId) : undefined
+      const history = owningTaskId ? session?.history : historyRef.current
+      if (!history) return undefined
+      const taskRefId = session?.taskMeta.taskRefId || known.taskRefId
+      const renamed = remapTaskRefId(known.id, known.taskRefId, taskRefId)
+      const id = known.history ? known.history.currentId(renamed, known.ids) : renamed
+      // Read again from the file, the Data Flow has a history of its own, which later renames are looked up in.
+      if (id !== undefined && history !== known.history) known = { id, history, ids: history.ids, taskRefId }
+      return history.current.components.find(item => item.id === id)
     }
     editedComponentRef.current = { key, live }
     let base = comp
@@ -1681,7 +1692,7 @@ export default function DataFlowView({
       forceGeneric,
       onApply: (updated, opened) => {
         const item = live()
-        if (!item) return false
+        if (!item) return owningTaskId && !taskSessionsRef.current.has(owningTaskId) && dataFlowTasksRef.current.some(task => task.id === owningTaskId) ? 'notLoaded' : false
         const change = { base: now(base), opened: now(opened), updated: now(updated) }
         commitMutation('logical', cur => replaceDataFlowComponent(cur, mergeComponentEdit(item, change)), owningTaskId ? { targetTaskId: owningTaskId } : undefined)
         base = updated
@@ -1689,6 +1700,18 @@ export default function DataFlowView({
       }
     }))
   }, [selectedComponents, model, commitMutation, leaveEditor])
+
+  // Undoing the deletion of a Data Flow Task, or reading the package again, brings back only the Data Flow on screen.
+  const componentEditorOpen = editorTarget?.kind === 'component'
+  useEffect(() => {
+    const taskId = editorTaskIdRef.current
+    if (!componentEditorOpen || !taskId || taskId === resolvedTaskId || taskSessionsRef.current.has(taskId) || !dataFlowTasks.some(task => task.id === taskId)) return
+    let cancelled = false
+    void ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId }).then(loaded => {
+      if (!cancelled && !taskSessionsRef.current.has(taskId)) openLoadedGraph(loaded)
+    }).catch(() => { /* Applying says that the Data Flow is not loaded, and showing it says why. */ })
+    return () => { cancelled = true }
+  }, [componentEditorOpen, dataFlowTasks, openLoadedGraph, packageGraph.packageId, packageReloadSeq, resolvedTaskId, ssisStudio])
 
   // Promoting takes the editor's place, with the component as it is once the editor's changes are applied or dropped.
   const promoteScript = useCallback((comp: SsisDataFlowComponentDto) => {
