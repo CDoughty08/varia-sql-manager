@@ -2335,7 +2335,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     }
     this.running.set(node.id, running)
     if (node.load !== 'loading') { node.load = 'loading'; node.rev++ }
-    if (!node.children?.length && state.loadingTimer === undefined) {
+    // Only the badge shows on a refreshed folder: its rows stay, so nothing moves. A refresh Varia makes by itself stays silent.
+    if ((!node.children?.length || priority === 'user') && state.loadingTimer === undefined) {
       state.loadingTimer = this.timers.setTimeout(() => {
         state.loadingTimer = undefined
         if (node.load !== 'loading' || node.showLoading) return

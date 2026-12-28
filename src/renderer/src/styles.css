@@ -642,8 +642,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-end > .oe-chips > .status-pill:not(:first-child) { max-width: calc-size(max-content, min(size, 100% * 9999)); margin-left: min(0px, 100% * 9999 - 2 * var(--oe-chip-pad) - var(--varia-space-1)); }
 /* The word's gap goes with it. */
 .oe-end > .oe-chips > .status-pill > .status-pill-label { margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; }
-/* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
-   jobs) shows; the row's name and tooltip still say them all. */
+/* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's unhealthy
+   availability group or else its running jobs) shows; the row's name and tooltip still say them all. */
 @container explorer-row (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
 /* A pinned row also holds its pin button, so its chips leave out their glyph beside their word. The first chip's is out of
    the flow: the glyph is inside only a chip as narrow as one without its word, and the word only in a wider one. At every

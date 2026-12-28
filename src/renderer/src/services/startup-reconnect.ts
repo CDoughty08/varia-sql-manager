@@ -62,6 +62,8 @@ export class StartupReconnectService implements Disposable {
   private readonly targetBulkQueued = new Set<string>()
   private readonly active = new Map<string, PendingAttempt>()
   private readonly rejectedCredentials = new Set<string>()
+  /** Who asked how each target of a targeted bulk connect ends, with the last answer its attempts had. */
+  private readonly watched = new Map<string, { readonly settled: (targetId: string, result: StartupReconnectResult | undefined) => void; result?: StartupReconnectResult }>()
   private readonly idleWaiters = new Set<() => void>()
   private readonly activeWaiters = new Set<() => void>()
   private readonly listeners = new Set<() => void>()
@@ -127,9 +129,10 @@ export class StartupReconnectService implements Disposable {
    * Explicit manual reconnect for a specific set of offline Explorer target IDs (e.g. Connect Folder):
    * runs the same bounded 2-at-a-time noninteractive pass over eligible targets in `targetIds`, including
    * targets previously disconnected explicitly (`resumeWanted: false`), while still respecting interactive-auth
-   * requirements and rejected credentials.
+   * requirements and rejected credentials. `settled` hears once of each target this call queued, when it is neither queued
+   * nor connecting any more, with its last attempt's answer (none when it never started).
    */
-  reconnectTargets(generation: number, targetIds: readonly string[]): number {
+  reconnectTargets(generation: number, targetIds: readonly string[], settled?: (targetId: string, result: StartupReconnectResult | undefined) => void): number {
     if (this.disposed || this.closing || !Number.isSafeInteger(generation) || generation < 0 || generation < this.generation) return 0
     const wanted = new Set(targetIds)
     if (!wanted.size) return 0
@@ -146,6 +149,7 @@ export class StartupReconnectService implements Disposable {
       if (this.active.has(target.id) || this.queue.includes(target.id) || !this.eligibleForTargetBulk(target)) continue
       this.queue.push(target.id)
       this.targetBulkQueued.add(target.id)
+      if (settled) this.watched.set(target.id, { settled })
       added++
     }
     if (added > 0) this.refresh()
@@ -277,6 +281,7 @@ export class StartupReconnectService implements Disposable {
     if (this.disposed) return
     this.disposed = true
     this.unsubscribe()
+    this.watched.clear()
     this.queue = []
     this.bulkQueued.clear()
     this.targetBulkQueued.clear()
@@ -336,6 +341,9 @@ export class StartupReconnectService implements Disposable {
         }
       })
       interrupted = result.interrupted === true
+      const watch = this.watched.get(pending.target.id)
+      // One stopped because its saved password was refused elsewhere keeps that reason (below).
+      if (watch && !(interrupted && watch.result?.credentialRejected)) watch.result = result
       if (result.review && (this.closing || !currentAttempt())) {
         // The close checkpoint wakes in finally, before the caller can mount a details review.
         result.review.association?.abandon(!!this.closing)
@@ -344,6 +352,10 @@ export class StartupReconnectService implements Disposable {
       const binding = credentialBinding(pending.target)
       if (result.credentialRejected && binding) {
         this.rejectedCredentials.add(binding)
+        for (const [id, other] of this.watched) {
+          const target = this.targets.get(id)
+          if (id !== pending.target.id && target && credentialBinding(target) === binding) other.result = { failure: result.failure, credentialRejected: true }
+        }
         for (const other of this.active.values()) if (other !== pending && !other.explicit && !other.accepting && credentialBinding(other.target) === binding) other.controller.abort()
         this.emitAvailability()
       }
@@ -371,6 +383,11 @@ export class StartupReconnectService implements Disposable {
     for (const listener of [...this.listeners]) listener()
   }
   private notifyIdle(): void {
+    for (const [id, watch] of [...this.watched]) {
+      if (this.active.has(id) || this.queue.includes(id)) continue
+      this.watched.delete(id)
+      watch.settled(id, watch.result)
+    }
     if (!this.active.size) {
       for (const resolve of this.activeWaiters) resolve()
       this.activeWaiters.clear()

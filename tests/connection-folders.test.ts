@@ -32,6 +32,8 @@ import { EventBus } from '../src/renderer/src/core/events'
 import { fakeLive } from './fixtures/live-handle'
 import { deferred, type TestModel } from './fixtures/documents'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
+import { autoHides, notificationLimits } from '../src/renderer/src/core/notifications'
+import { folderConnectKey, folderConnectNotice } from '../src/renderer/src/services/folder-connect'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -737,6 +739,42 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
+  it('Connect Folder sums up offline servers it reconnects in one notice, which Disconnect Folder takes away while it runs', async () => {
+    const view = await folderOfServers(4, [1])
+    const notices = () => view.notifications.getSnapshot().visible.map(item => [item.key, item.severity, item.message])
+    try {
+      view.api.connect.mockImplementation(async options => {
+        const server = (options as { server: string }).server
+        return server === 'srv-2' ? { ok: true, value: view.info(2) } : { ok: false, error: `Refused by ${server}.` }
+      })
+      await view.run('explorer.connectFolder')
+      expect(notices()).toEqual([[folderConnectKey(folderAId), 'info', 'Connecting 3 connections in Batch…']])
+      await vi.waitFor(() => expect(notices()).toEqual([[folderConnectKey(folderAId), 'error', '1 of 3 connected in Batch.\nsrv-3: Refused by srv-3.\nsrv-4: Refused by srv-4.']]))
+      view.api.connect.mockImplementation(() => new Promise(() => {}))
+      await view.run('explorer.connectFolder')
+      expect(notices()).toEqual([[folderConnectKey(folderAId), 'info', 'Connecting 2 connections in Batch…']])
+      const disconnecting = view.run('explorer.disconnectFolder')
+      await vi.waitFor(() => expect(view.disconnectPrompts.getSnapshot()).toBeDefined())
+      view.answer('keep-tabs')
+      await disconnecting
+      await vi.waitFor(() => expect(view.states()).toEqual(Array(4).fill('disconnected')))
+      expect(notices()).toEqual([])
+    } finally {
+      view.dispose()
+    }
+  })
+  it('names every failed connection of a large folder, cutting the reasons rather than the list', () => {
+    const outcomes = Array.from({ length: 60 }, (_, index) => ({ name: `Reporting node ${index}`, connected: false, error: 'A network-related or instance-specific error occurred. '.repeat(8) }))
+    const { message, severity, whole } = folderConnectNotice('Production EU', [{ name: 'Main', connected: true }, ...outcomes])
+    expect([severity, whole]).toEqual(['error', true])
+    expect(message.length).toBeLessThanOrEqual(notificationLimits.fullMessage)
+    const lines = message.split('\n')
+    expect(lines[0]).toBe('1 of 61 connected in Production EU.')
+    expect(outcomes.every(({ name }, index) => lines[index + 1].startsWith(`${name}: A network`))).toBe(true)
+    // One the user canceled is no failure, and not connected either.
+    expect(folderConnectNotice('Production EU', [{ name: 'Main', connected: true }, { name: 'Other', connected: false }])).toEqual({ severity: 'info', message: '1 of 2 connected in Production EU.' })
+  })
+
   it('Disconnect Folder ends a reconnect an earlier Connect Folder still has under way', async () => {
     const view = await folderOfServers(4, [1])
     try {
@@ -1029,13 +1067,18 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       const folderMenu = fixture.explorer.menuNode(folderNode.id)!
 
       await fixture.commands.execute('explorer.connectFolder', { target: { kind: 'explorer', node: folderMenu } }, 'api')
+      const notice = () => fixture.notifications.getSnapshot().visible.find(item => item.key === folderConnectKey(folderAId))
+      expect(notice()).toMatchObject({ message: 'Connecting 1 connection in Production… (1 require interactive sign-in)', autoHide: false })
+      const shown = notice()!.id
       await vi.waitFor(() => {
         expect(fixture.api.connect).toHaveBeenCalledTimes(1)
         expect(fixture.connections.live().some(c => c.server === 'unopened-win')).toBe(true)
+        expect(notice()?.message).toBe('Connected 1 connection in Production (1 require interactive sign-in).')
       })
-      const notice = fixture.notifications.getSnapshot().visible.find(item => item.key === 'explorer.folder.connect')
-      expect(notice?.message).toContain('Connecting 1 connection in Production')
-      expect(notice?.message).toContain('1 require interactive sign-in')
+      // The same notice says how it ended, and then leaves by itself.
+      expect(notice()).toMatchObject({ id: shown, severity: 'info' })
+      expect(notice()!.autoHide).toBeUndefined()
+      expect(fixture.notifications.getSnapshot().queued + fixture.notifications.getSnapshot().visible.length).toBe(1)
     } finally {
       fixture.dispose()
     }
@@ -1288,7 +1331,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
-  it('Connect Folder deduplicates in-flight saved profiles, cancels on Disconnect Folder / dispose, and keeps per-profile failure toasts distinct', async () => {
+  it('Connect Folder deduplicates in-flight saved profiles, cancels on Disconnect Folder / dispose, and names every failure in one notice that stays', async () => {
     const fixture = workbenchFixture({ startupReady: Promise.resolve() })
     const p1: ConnectionProfile = {
       id: '77777777-7777-4777-8777-000000000001',
@@ -1320,12 +1363,12 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
         }
       })
       let releaseSlow!: () => void
-      const slowGate = new Promise<void>(resolve => { releaseSlow = resolve })
+      let slowGate = new Promise<void>(resolve => { releaseSlow = resolve })
       fixture.api.connect.mockImplementation(async options => {
         const srv = options.provider === 'bigquery' ? options.project : options.server
         if (srv === 'slow-srv-1') {
           await slowGate
-          return { ok: false, error: 'Canceled.', code: 'CANCELLED' }
+          return { ok: false, error: 'Login timeout\r\nexpired.' }
         }
         return { ok: false, error: `Cannot reach ${srv}.` }
       })
@@ -1349,14 +1392,21 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       const slowCalls = fixture.api.connect.mock.calls.filter(c => c[0].provider !== 'bigquery' && c[0].server === 'slow-srv-1')
       expect(slowCalls).toHaveLength(1)
 
-      // L3: p2 and p3 failure toasts carry distinct per-profile notification keys
-      const failureKeys = fixture.notifications.getSnapshot().visible
-        .filter(n => n.key?.startsWith('explorer.folder.connect.error.'))
-        .map(n => n.key)
-      expect(failureKeys).toContain(`explorer.folder.connect.error.${p2.id}`)
-      expect(failureKeys).toContain(`explorer.folder.connect.error.${p3.id}`)
+      // While one is still connecting there is one notice, and it says so.
+      const notices = () => fixture.notifications.getSnapshot().visible.filter(item => item.key?.startsWith('explorer.folder.connect'))
+      expect(notices()).toHaveLength(1)
+      expect(notices()[0]).toMatchObject({ message: expect.stringMatching(/^Connecting [23] connections in Batch…$/), autoHide: false })
+      releaseSlow()
+      await vi.waitFor(() => expect(notices()[0]?.severity).toBe('error'))
+      expect(notices()).toHaveLength(1)
+      expect(notices()[0].message.split('\n').sort()).toEqual(['0 of 3 connected in Batch.', 'fail-srv-2: Cannot reach fail-srv-2.', 'fail-srv-3: Cannot reach fail-srv-3.', 'slow-srv-1: Login timeout expired.'])
+      expect(autoHides(notices()[0])).toBe(false)
 
-      // M2: Disposing cancels the still-in-flight p1 request via cancelConnectionRequests
+      // Disposing cancels the still-in-flight p1 request via cancelConnectionRequests
+      slowGate = new Promise<void>(resolve => { releaseSlow = resolve })
+      fixture.api.cancelConnectionRequests.mockClear()
+      await fixture.commands.execute('explorer.connectFolder', { target: { kind: 'explorer', node: folderMenu } }, 'api')
+      await vi.waitFor(() => expect(fixture.api.connect.mock.calls.filter(c => c[0].provider !== 'bigquery' && c[0].server === 'slow-srv-1')).toHaveLength(2))
       fixture.dispose()
       expect(fixture.api.cancelConnectionRequests).toHaveBeenCalled()
       releaseSlow()

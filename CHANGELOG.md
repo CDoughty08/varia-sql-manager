@@ -5,6 +5,9 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **An unhealthy availability group could be hidden in Object Explorer:** On a server with running jobs, the group's warning came second and was cut off in a narrow pane. It now comes first on the server's row. While all groups are healthy, the running jobs still come first.
+- **No sign of a slow refresh in Object Explorer:** Refreshing an expanded folder on a slow server looked as if nothing happened. The folder's icon now shows a spinner until the refresh is done, and the list stays readable meanwhile.
+- **Connect Folder did not say what failed:** Each failed server replaced the notice of the one before, and offline servers reported nothing at all. One notice now counts the servers that connected and lists each one that did not, with the reason.
 
 ## [0.13.2] - 2026-12-26
 

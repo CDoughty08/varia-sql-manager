@@ -14,6 +14,7 @@ import { explorerNodeOf, filterable, objectNodeOf, peekPropertiesOf, type Explor
 import type { QuickPickItem } from '../quickinput/QuickInputService'
 import { connectSavedProfile, type SavedProfileConnectTarget } from '../services/connect-profile'
 import type { LiveConnection } from '../services/connections'
+import { folderConnectKey, folderConnectNotice, signInSuffix, type FolderConnectOutcome } from '../services/folder-connect'
 import { windows } from '../core/windows'
 import { serverItems } from './query'
 
@@ -37,7 +38,7 @@ export function explorerContribution({ commands, documents, connections, explore
   & { queries?: Pick<Workbench['queries'], 'execute'>; bigQueryProperties?: Pick<Workbench['bigQueryProperties'], 'canOpen' | 'open'>; bigQueryTimeTravel?: Pick<Workbench['bigQueryTimeTravel'], 'open'>; objectDiff?: Pick<Workbench['objectDiff'], 'canCompare' | 'pickAndCompare'> }
   & { objectSearch?: Pick<Workbench['objectSearch'], 'refreshNode'> & Partial<Pick<Workbench['objectSearch'], 'refreshBigQuery'>> }
   & { quickInput?: Pick<Workbench['quickInput'], 'show' | 'setAnswer' | 'hide' | 'setMessage'>; bigQueryStarred?: Pick<Workbench['bigQueryStarred'], 'starredFor' | 'isStarred' | 'setStarred'> }
-  & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets' | 'cancel'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify'>; targets?: Pick<Workbench['targets'], 'rememberConnection' | 'attachTarget' | 'coalesceTarget'> }
+  & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets' | 'cancel'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify' | 'dismissByKey'>; targets?: Pick<Workbench['targets'], 'rememberConnection' | 'attachTarget' | 'coalesceTarget'> }
   & { explorerStatus?: Pick<Workbench['explorerStatus'], 'refresh'>; settings?: Pick<Workbench['settings'], 'toggle'>; peek?: Pick<Workbench['peek'], 'canPeek' | 'peek' | 'getSnapshot' | 'close' | 'refresh'>
     peekTabs?: Pick<Workbench['peekTabs'], 'canOpen' | 'open' | 'view'>; dependencies?: Pick<Workbench['dependencies'], 'canOpen' | 'open'> },
   api: Pick<VariaApi, 'writeClipboardText'> & Partial<Pick<VariaApi, 'bigQueryConnectionProjects' | 'explorerChildren' | 'explorerCancel' | 'loadConnectionLibrary' | 'connect' | 'acceptConnectionRequest' | 'cancelConnectionRequests'>>): Disposable {
@@ -66,18 +67,30 @@ export function explorerContribution({ commands, documents, connections, explore
   const previewNode = (args?: CommandArgs) => queries ? bigQueryTableNode(args) : undefined
   const filterNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && filterable(node) ? node : undefined }
   let disposed = false
-  const folderConnectRuns = new Map<string, { readonly controller: AbortController; readonly inFlight: Set<string> }>()
+  /** A folder's Connect Folder still under way: the saved profiles it is opening, how many connections have yet to end, and
+   *  how the others ended (by member key or target id). Choosing it again meanwhile adds to the same run. */
+  interface FolderRun { readonly controller: AbortController; readonly inFlight: Set<string>; readonly outcomes: Map<string, FolderConnectOutcome>; pending: number; signIns: number }
+  const folderConnectRuns = new Map<string, FolderRun>()
+  /** One connection of the run ended; the last one replaces "Connecting…" with the result. */
+  const settleFolderRun = (folderId: string, folderName: string, run: FolderRun) => {
+    run.pending--
+    if (run.pending > 0 || disposed || folderConnectRuns.get(folderId) !== run) return
+    folderConnectRuns.delete(folderId)
+    if (run.outcomes.size) notifications?.notify({ ...folderConnectNotice(folderName, [...run.outcomes.values()], run.signIns), key: folderConnectKey(folderId) })
+  }
   /** The offline servers of Object Explorer each folder's Connect Folder asked to reconnect, however often it ran. */
   const folderReconnects = new Map<string, readonly string[]>()
   const cancelFolderConnect = (folderId: string) => {
+    // The run goes first: what it cancels below is then no result of its own.
+    const run = folderConnectRuns.get(folderId)
+    folderConnectRuns.delete(folderId)
     // One moved out of the folder since is no longer the folder's to end.
     const members = new Set(explorer.folderServerNodes(folderId).map(server => server.targetId))
     for (const id of folderReconnects.get(folderId) ?? []) if (members.has(id) && connections.connectionTargets.get(id)?.lifecycle.state !== 'connected') startupReconnect?.cancel(id)
     folderReconnects.delete(folderId)
-    const run = folderConnectRuns.get(folderId)
     if (!run) return
-    folderConnectRuns.delete(folderId)
     run.controller.abort()
+    notifications?.dismissByKey(folderConnectKey(folderId))
   }
   /** What Connect Folder has left to connect: the folder's offline servers in Object Explorer, and the members assigned to it
    *  that are neither there nor connected or connecting elsewhere (their saved profiles are looked up when it runs). */
@@ -230,15 +243,34 @@ export function explorerContribution({ commands, documents, connections, explore
             : inFlight
               ? `Connections in ${folderName} are already connected or connecting.`
               : `All connections in ${folderName} are already connected.`
-          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message })
+          notifications?.notify({ severity: 'info', key: folderConnectKey(folderId), message })
           return
         }
         const state = backend?.getSnapshot().state
         if (state?.status !== 'ready') {
-          notifications?.notify({ severity: 'warning', key: 'explorer.folder.connect', message: 'Wait for the SQL backend to be ready before connecting.' })
+          notifications?.notify({ severity: 'warning', key: folderConnectKey(folderId), message: 'Wait for the SQL backend to be ready before connecting.' })
           return
         }
-        const startedOffline = offlineTargets.length && startupReconnect ? startupReconnect.reconnectTargets(state.generation, offlineTargets) : 0
+        let run = folderConnectRuns.get(folderId)
+        if (!run || run.controller.signal.aborted) {
+          run = { controller: new AbortController(), inFlight: new Set(), outcomes: new Map(), pending: 0, signIns: 0 }
+          folderConnectRuns.set(folderId, run)
+        }
+        const activeRun = run
+        // Held until everything is started and "Connecting…" is up, so the result always comes after it.
+        activeRun.pending++
+        const startedOffline = offlineTargets.length && startupReconnect ? startupReconnect.reconnectTargets(state.generation, offlineTargets, (id, result) => {
+          const target = connections.connectionTargets.get(id)
+          if (target) {
+            const connected = target.lifecycle.state === 'connected'
+            activeRun.outcomes.set(id, {
+              name: target.details.displayName || (target.options.provider === 'bigquery' ? target.options.project : target.options.server), connected,
+              ...!connected && result?.failure && !result.interrupted ? { error: result.failure.error } : {}
+            })
+          }
+          settleFolderRun(folderId, folderName, activeRun)
+        }) : 0
+        activeRun.pending += startedOffline
         if (startedOffline) {
           // One an earlier Connect Folder still has under way is not offline now, but Disconnect Folder ends it too.
           const pending = (folderReconnects.get(folderId) ?? []).filter(id => { const state = connections.connectionTargets.get(id)?.lifecycle.state; return !!state && state !== 'connected' })
@@ -247,14 +279,9 @@ export function explorerContribution({ commands, documents, connections, explore
         const canOpenSaved = connectableProfiles.length > 0 && !!api.connect && !!api.acceptConnectionRequest && !!api.cancelConnectionRequests
         const startedProfiles = canOpenSaved ? connectableProfiles.length : 0
         if (canOpenSaved) {
-          let run = folderConnectRuns.get(folderId)
-          if (!run || run.controller.signal.aborted) {
-            run = { controller: new AbortController(), inFlight: new Set<string>() }
-            folderConnectRuns.set(folderId, run)
-          }
-          const activeRun = run
           const queue = connectableProfiles.filter(item => !activeRun.inFlight.has(item.key))
           for (const item of queue) activeRun.inFlight.add(item.key)
+          activeRun.pending += queue.length
           const connectApi = {
             connect: api.connect!,
             acceptConnectionRequest: api.acceptConnectionRequest!,
@@ -278,17 +305,13 @@ export function explorerContribution({ commands, documents, connections, explore
                   signal: activeRun.controller.signal,
                   pauseStartup: false
                 }, item.entry)
-                if (!disposed && !activeRun.controller.signal.aborted && !outcome.ok && !outcome.cancelled) {
-                  const name = item.entry.kind === 'bigquery'
-                    ? item.entry.profile.options.displayName || item.entry.profile.options.project
-                    : item.entry.profile.options.displayName || item.entry.profile.options.server
-                  notifications?.notify({ severity: 'warning', key: `explorer.folder.connect.error.${item.entry.profile.id}`, message: `Could not connect ${name}: ${outcome.error}` })
-                }
+                const name = item.entry.kind === 'bigquery'
+                  ? item.entry.profile.options.displayName || item.entry.profile.options.project
+                  : item.entry.profile.options.displayName || item.entry.profile.options.server
+                activeRun.outcomes.set(item.key, { name, connected: outcome.ok, ...!outcome.ok && !outcome.cancelled ? { error: outcome.error } : {} })
               } finally {
                 activeRun.inFlight.delete(item.key)
-                if (activeRun.inFlight.size === 0 && folderConnectRuns.get(folderId) === activeRun) {
-                  folderConnectRuns.delete(folderId)
-                }
+                settleFolderRun(folderId, folderName, activeRun)
               }
             }
           }
@@ -298,14 +321,17 @@ export function explorerContribution({ commands, documents, connections, explore
         const totalStarted = startedOffline + startedProfiles
         const totalSkipped = (offlineTargets.length - startedOffline) + interactiveProfiles
         if (totalStarted > 0) {
-          const suffix = totalSkipped > 0 ? ` (${totalSkipped} require interactive sign-in)` : ''
-          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message: `Connecting ${totalStarted} connection${totalStarted === 1 ? '' : 's'} in ${folderName}…${suffix}` })
+          activeRun.signIns = totalSkipped
+          // It stays until the result replaces it, and counts those an earlier Connect Folder still has under way.
+          const connecting = activeRun.pending - 1
+          notifications?.notify({ severity: 'info', key: folderConnectKey(folderId), autoHide: false, message: `Connecting ${connecting} connection${connecting === 1 ? '' : 's'} in ${folderName}…${signInSuffix(totalSkipped)}` })
         } else {
           const message = servers.length
             ? `Connections in ${folderName} require interactive sign-in. Select a server and choose Reconnect….`
             : `Connections in ${folderName} require interactive sign-in. Open Connect to sign in.`
-          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message })
+          notifications?.notify({ severity: 'info', key: folderConnectKey(folderId), message })
         }
+        settleFolderRun(folderId, folderName, activeRun)
       }
     }),
     commands.register('explorer.disconnectFolder', {
