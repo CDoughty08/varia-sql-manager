@@ -191,40 +191,73 @@ function openHost(
   return { child, name, root: frame.root, openedSize, dispose: () => { listeners.dispose(); frame.dispose() } }
 }
 
+/**
+ * Electron 41.3+ on Windows (electron#51679) outsets frameless resizable HWNDs by the invisible DWM thickFrame inset
+ * TLBR(0, T, T, T) (~7–8 DIP at 100% DPI; >= 4 DIP even with PaddedBorderWidth = 0) while BrowserWindow.getBounds() and
+ * setBounds() stay logical (inset-subtracted). Blink's screenX/outerWidth/outerHeight report the raw HWND rect, so
+ * detect the 2T : T horizontal/vertical delta (ignoring <= 2 px zoom/DPI rounding noise and docked DevTools) and return T.
+ */
+function winThickFrameInset(outerW: number, outerH: number, dipW: number, dipH: number): number {
+  const deltaW = outerW - dipW, deltaH = outerH - dipH
+  if (deltaW < 6 || deltaH < 3) return 0
+  const halfW = deltaW / 2
+  if (halfW > 20 || deltaH > 20 || Math.abs(halfW - deltaH) > 3) return 0
+  return Math.round((deltaW + deltaH) / 3)
+}
+
 function readChildBounds(
   child: Window,
   kind: DialogWindowKind,
   openedSize: Size,
+  platform: Platform,
   zoom = pageZoomFactor()
 ): { x?: number; y?: number; width: number; height: number } {
   const scale = safeScale(zoom), limits = dialogWindowKinds[kind]
-  const x = typeof child.screenX === 'number' && Number.isFinite(child.screenX) ? Math.round(child.screenX) : undefined
+  let x = typeof child.screenX === 'number' && Number.isFinite(child.screenX) ? Math.round(child.screenX) : undefined
   const y = typeof child.screenY === 'number' && Number.isFinite(child.screenY) ? Math.round(child.screenY) : undefined
   let width = child.innerWidth, height = child.innerHeight
   const outerW = typeof child.outerWidth === 'number' && Number.isFinite(child.outerWidth) && child.outerWidth > 0 ? child.outerWidth : undefined
   const outerH = typeof child.outerHeight === 'number' && Number.isFinite(child.outerHeight) && child.outerHeight > 0 ? child.outerHeight : undefined
   // Before main's commit-time zoom sync reaches the child, innerWidth/innerHeight reflect stale about:blank zoom on both
   // axes (at least one 9.5% zoom step away from outerWidth/outerHeight), whereas outerWidth/outerHeight are screen DIPs.
-  if (outerW !== undefined && outerH !== undefined && Math.abs(width * scale - outerW) > outerW * 0.05 && Math.abs(height * scale - outerH) > outerH * 0.05) {
-    width = Math.round(outerW / scale)
-    height = Math.round(outerH / scale)
+  const staleZoom = outerW !== undefined && outerH !== undefined && Math.abs(width * scale - outerW) > outerW * 0.05 && Math.abs(height * scale - outerH) > outerH * 0.05
+  let winInset = 0
+  if (platform === 'win32' && outerW !== undefined && outerH !== undefined) {
+    if (!staleZoom && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+      winInset = winThickFrameInset(outerW, outerH, Math.round(width * scale), Math.round(height * scale))
+    } else if (staleZoom) {
+      const expectedDipW = Math.max(limits.minWidth, Math.round(openedSize.width * scale))
+      const expectedDipH = Math.max(limits.minHeight, Math.round(openedSize.height * scale))
+      winInset = winThickFrameInset(outerW, outerH, expectedDipW, expectedDipH)
+    }
+    if (winInset > 0 && x !== undefined) x += winInset
+  }
+  if (staleZoom) {
+    width = Math.round((outerW - winInset * 2) / scale)
+    height = Math.round((outerH - winInset) / scale)
   }
   // When zoomed out, main clamps post-scale DIPs up to minWidth/minHeight; preserve the pre-clamp CSS size unless the
   // user explicitly resized larger, so resetting zoom to 100% does not reopen bloated.
   if (scale < 1) {
-    const dipW = outerW ?? Math.round(width * scale)
-    const dipH = outerH ?? Math.round(height * scale)
+    const dipW = outerW !== undefined ? outerW - winInset * 2 : Math.round(width * scale)
+    const dipH = outerH !== undefined ? outerH - winInset : Math.round(height * scale)
     if (Math.round(openedSize.width * scale) < limits.minWidth && dipW <= limits.minWidth + 2) width = openedSize.width
     if (Math.round(openedSize.height * scale) < limits.minHeight && dipH <= limits.minHeight + 2) height = openedSize.height
   }
   return { ...x !== undefined && y !== undefined ? { x, y } : {}, width, height }
 }
 
-function childLooksMaximized(child: Window): boolean | undefined {
+function childLooksMaximized(child: Window, platform: Platform, zoom = pageZoomFactor()): boolean | undefined {
   const availW = child.screen?.availWidth, availH = child.screen?.availHeight
   const outerW = child.outerWidth, outerH = child.outerHeight
   if (!availW || !availH || !outerW || !outerH) return undefined
-  return outerW >= availW - 4 && outerH >= availH - 4
+  let logicalW = outerW, logicalH = outerH
+  if (platform === 'win32' && Number.isFinite(child.innerWidth) && Number.isFinite(child.innerHeight) && child.innerWidth > 0 && child.innerHeight > 0) {
+    const scale = safeScale(zoom)
+    const inset = winThickFrameInset(outerW, outerH, Math.round(child.innerWidth * scale), Math.round(child.innerHeight * scale))
+    if (inset > 0) { logicalW -= inset * 2; logicalH -= inset }
+  }
+  return logicalW >= availW - 4 && logicalH >= availH - 4
 }
 
 /**
@@ -312,8 +345,8 @@ export default function DialogWindow({
       opened.dispose()
     }
     const saveNow = () => {
-      if (child.closed || maximizedRef.current || togglingMaximizeRef.current || childLooksMaximized(child) === true) return
-      const current = readChildBounds(child, kind, openedSize)
+      if (child.closed || maximizedRef.current || togglingMaximizeRef.current || childLooksMaximized(child, platform) === true) return
+      const current = readChildBounds(child, kind, openedSize, platform)
       const encoded = JSON.stringify(current)
       if (encoded === lastSnapshot) return
       lastSnapshot = encoded
@@ -344,7 +377,7 @@ export default function DialogWindow({
     // while preserving Restore state when DPI/multi-monitor scaling reports outerWidth/outerHeight below availWidth/availHeight.
     const syncMaximized = () => {
       if (!maximizable || child.closed || togglingMaximizeRef.current) return
-      const looks = childLooksMaximized(child)
+      const looks = childLooksMaximized(child, platform)
       const outerW = child.outerWidth, outerH = child.outerHeight
       if (!maximizedRef.current) {
         if (looks !== true) return

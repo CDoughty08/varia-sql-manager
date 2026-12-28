@@ -879,4 +879,97 @@ describe('preparePopoutDocument', () => {
     host5.remove()
     expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 244, y: 110, width: 820, height: 700 })
   })
+
+  it('compensates for Windows frameless thickFrame TLBR(0, T, T, T) HWND outset when saving dialog bounds (electron#51679)', async () => {
+    const previousVaria = (window as unknown as { varia?: unknown }).varia
+    const anchor = {
+      closed: false,
+      screenX: 0,
+      screenY: 0,
+      outerWidth: 1024,
+      outerHeight: 728,
+      screen: { availWidth: 1024, availHeight: 720, availTop: 0 },
+      focus: vi.fn()
+    } as unknown as Window
+    vi.spyOn(windows, 'active').mockReturnValue(anchor)
+    cleanups.push(() => { ;(window as unknown as { varia?: unknown }).varia = previousVaria })
+    const winWorkbench = { platform: 'win32', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
+    const linuxWorkbench = { platform: 'linux', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
+    const macWorkbench = { platform: 'darwin', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
+
+    const mountAndClose = async (wb: Workbench, childProps: Partial<Window>) => {
+      const host = document.createElement('div')
+      document.body.append(host)
+      const fake = fakeChild()
+      Object.assign(fake.child, childProps)
+      vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
+      const root = createRoot(host)
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: wb,
+          children: createElement(DialogWindow, { kind: 'options', onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) })
+        }))
+      })
+      act(() => { root.unmount() })
+      host.remove()
+      return JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')
+    }
+
+    // 1. Windows at 120% zoom on 1024x720 workArea: logical getBounds() = {x:17,y:20,w:991,h:688}, raw HWND = {screenX:9,screenY:20,outerW:1007,outerH:696}.
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
+    expect(await mountAndClose(winWorkbench, { screenX: 9, screenY: 20, innerWidth: 826, innerHeight: 573, outerWidth: 1007, outerHeight: 696 })).toEqual({ x: 17, y: 20, width: 826, height: 573 })
+
+    // 2. Windows at 100% zoom and negative left-monitor screenX (-1208 -> -1200).
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 }
+    expect(await mountAndClose(winWorkbench, { screenX: -1208, screenY: 20, innerWidth: 826, innerHeight: 573, outerWidth: 842, outerHeight: 581 })).toEqual({ x: -1200, y: 20, width: 826, height: 573 })
+
+    // 3. Windows fractional DPI odd-delta averaging: T≈7.27 (deltaW=15, deltaH=7) resolves to 7, not 8.
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 }
+    expect(await mountAndClose(winWorkbench, { screenX: 100, screenY: 20, innerWidth: 826, innerHeight: 573, outerWidth: 841, outerHeight: 580 })).toEqual({ x: 107, y: 20, width: 826, height: 573 })
+
+    // 4. Windows with 0 inset (future Electron fix) + 1 px zoom rounding at 144% (800*1.44=1152 vs 1153, 560*1.44=806 vs 807): no false +1 shift.
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.44 }
+    expect(await mountAndClose(winWorkbench, { screenX: 17, screenY: 20, innerWidth: 800, innerHeight: 560, outerWidth: 1153, outerHeight: 807 })).toEqual({ x: 17, y: 20, width: 800, height: 560 })
+
+    // 5. Windows staleZoom fast close at 120% zoom with 8 px thickFrame outset restores x=17 and strips 16/8 inset before dividing by zoom.
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
+    expect(await mountAndClose(winWorkbench, { screenX: 9, screenY: 20, innerWidth: 991, innerHeight: 688, outerWidth: 1007, outerHeight: 696 })).toEqual({ x: 17, y: 20, width: 826, height: 573 })
+
+    // 6. Windows zoomed out (1/1.44): min-clamped 800x560 DIPs with 8 px inset preserves 960x700 CSS (both normal and staleZoom), while explicit larger resize persists.
+    const largeAnchor = { ...anchor, screenX: 100, screenY: 50, outerWidth: 1440, outerHeight: 960, screen: { availWidth: 1920, availHeight: 1040, availTop: 0 } } as unknown as Window
+    vi.spyOn(windows, 'active').mockReturnValue(largeAnchor)
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 / 1.44 }
+    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 1152, innerHeight: 806, outerWidth: 816, outerHeight: 568 })).toEqual({ x: 420, y: 250, width: 960, height: 700 })
+    localStorage.clear()
+    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 800, innerHeight: 560, outerWidth: 816, outerHeight: 568 })).toEqual({ x: 420, y: 250, width: 960, height: 700 })
+    localStorage.clear()
+    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 1296, innerHeight: 893, outerWidth: 916, outerHeight: 628 })).toEqual({ x: 420, y: 250, width: 1296, height: 893 })
+
+    // 7. Unmaximized Windows dialog near workArea edge (logical 1900x1030, raw HWND 1916x1038 on 1920x1040) is NOT misclassified as maximized, while a truly maximized dialog still skips saving.
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 }
+    expect(await mountAndClose(winWorkbench, { screenX: 2, screenY: 5, innerWidth: 1900, innerHeight: 1030, outerWidth: 1916, outerHeight: 1038, screen: { availWidth: 1920, availHeight: 1040 } as Screen })).toEqual({ x: 10, y: 5, width: 1900, height: 1030 })
+    localStorage.clear()
+    expect(await mountAndClose(winWorkbench, { screenX: -8, screenY: -8, innerWidth: 1920, innerHeight: 1040, outerWidth: 1936, outerHeight: 1056, screen: { availWidth: 1920, availHeight: 1040 } as Screen })).toEqual({})
+    localStorage.clear()
+    expect(await mountAndClose(winWorkbench, { screenX: -8, screenY: 0, innerWidth: 1920, innerHeight: 1040, outerWidth: 1936, outerHeight: 1048, screen: { availWidth: 1920, availHeight: 1040 } as Screen })).toEqual({})
+
+    // 8. Non-Windows (Linux & macOS) never adjust screenX even if outerWidth/outerHeight differ.
+    localStorage.clear()
+    expect(await mountAndClose(linuxWorkbench, { screenX: 9, screenY: 20, innerWidth: 826, innerHeight: 573, outerWidth: 842, outerHeight: 581 })).toEqual({ x: 9, y: 20, width: 826, height: 573 })
+    localStorage.clear()
+    expect(await mountAndClose(macWorkbench, { screenX: 9, screenY: 20, innerWidth: 826, innerHeight: 573, outerWidth: 842, outerHeight: 581 })).toEqual({ x: 9, y: 20, width: 826, height: 573 })
+
+    // 9. Windows with docked bottom or side DevTools does not misidentify DevTools as a thickFrame inset.
+    localStorage.clear()
+    expect(await mountAndClose(winWorkbench, { screenX: 100, screenY: 50, innerWidth: 960, innerHeight: 560, outerWidth: 976, outerHeight: 868 })).toEqual({ x: 100, y: 50, width: 960, height: 560 })
+    localStorage.clear()
+    expect(await mountAndClose(winWorkbench, { screenX: 100, screenY: 50, innerWidth: 820, innerHeight: 700, outerWidth: 1116, outerHeight: 708 })).toEqual({ x: 100, y: 50, width: 820, height: 700 })
+  })
 })
