@@ -1,5 +1,5 @@
 {
-  "comment": "Typed values by SSIS data type. SsisActionService.ConvertVariant takes `accept` and refuses `refuse` and `backendOnly`; src/shared/ssis/values.ts takes `accept` and `backendOnly` and refuses `refuse`.",
+  "comment": "Typed values by SSIS data type. SsisActionService.ConvertVariant takes `accept` and refuses `refuse` and `backendOnly`; src/shared/ssis/values.ts takes `accept` and `backendOnly` and refuses `refuse`. `design` holds the same lists for a design value of a package or Project.params, which SsisValue.TryParseDesignValue decides.",
   "types": {
     "Boolean": { "accept": ["True", "false", " TRUE ", "1", "0", "-1"], "refuse": ["", "yes", "2", "+1"], "backendOnly": [] },
     "Byte": { "accept": ["0", "255", "+7", "-0", " 12 ", "0007"], "refuse": ["", "256", "-1", "1.0", "abc", "0x10"], "backendOnly": [] },
@@ -11,15 +11,54 @@
     "UInt64": { "accept": ["0", "9223372036854775807"], "refuse": ["-1", "9223372036854775808", "18446744073709551615"], "backendOnly": [] },
     "Single": { "accept": ["1.5", "-3.4e38", "1,234.5", ".5", "5.", "1E-50"], "refuse": ["", "1.5f", "3.5e38", "NaN", "Infinity", "."], "backendOnly": [] },
     "Double": { "accept": ["1.5", "+2e10", "1,2,3", "1,", "-1.7e308"], "refuse": ["1.5.2", "1e400", ",5", "1e", "5-", "ten"], "backendOnly": [] },
-    "Decimal": { "accept": ["12.34", "-1,000.50", "5-", "5 +", "79228162514264337593543950335", ".5"], "refuse": ["", "1e3", "-5-", "79228162514264337593543950336", "$5"], "backendOnly": [] },
+    "Decimal": { "accept": ["12.34", "-1,000.50", "5-", "5 +", "79228162514264337593543950335", ".5"], "refuse": ["", "1e3", "-5-", "79228162514264337593543950336", "79228162514264337593543950335.5", "$5"], "backendOnly": [] },
     "DateTime": {
       "accept": [
         "2026-10-21", "2026-10-21 14:05", "2026-10-21T14:05:06Z", "2026-10-21T14:05:06.123+02:00", "10/21/2026", "10/21/2026 2:05 PM", "Oct 21, 2026", "21 October 2026",
         "Wednesday, 21 October 2026", "Wed, 21 Oct 2026 14:05:06 GMT", "October 2026", "14:05", "10 AM", "2024-02-29", "1753-01-01"
       ],
-      "refuse": ["", "next week", "today", "tomorrow 5", "abc", "Monday", "2026-13-01", "2026-02-30", "2026-10-00", "1752-12-31", "0001-01-01T00:00:00"],
-      "backendOnly": ["13/45/2026", "99999", "2026-10-21 25:00"]
+      "refuse": ["", "next week", "today", "tomorrow 5", "abc", "Monday", "2026-13-01", "2026-02-30", "2026-10-00", "1752-12-31", "0001-01-01T00:00:00", "13/45/2026", "13/01/2026", "2026/02/30", "2026-10-21 25:00"],
+      "backendOnly": ["99999"]
     },
     "String": { "accept": ["", "anything"], "refuse": [], "backendOnly": [] }
+  },
+  "design": {
+    "Boolean": { "accept": ["", "True", " false ", "1", "0", "-1"], "refuse": ["maybe", "2"], "backendOnly": [] },
+    "Byte": { "accept": ["", "0", "255"], "refuse": ["-1", "256"], "backendOnly": [] },
+    "SByte": { "accept": ["", "-128", "127"], "refuse": ["-129", "128"], "backendOnly": [] },
+    "Int16": { "accept": ["", "-32768", "32767"], "refuse": ["-32769", "32768"], "backendOnly": [] },
+    "UInt16": { "accept": ["", "0", "65535"], "refuse": ["-1", "65536"], "backendOnly": [] },
+    "Int32": { "accept": ["", " ", "+7", "2147483647"], "refuse": ["not a number", "2147483648", "1,000", "1.0"], "backendOnly": [] },
+    "Int64": { "accept": ["", "9223372036854775807"], "refuse": ["9223372036854775808"], "backendOnly": [] },
+    "UInt32": { "accept": ["", "-0", "4294967295"], "refuse": ["-1", "4294967296"], "backendOnly": [] },
+    "UInt64": { "accept": ["", "18446744073709551615"], "refuse": ["-1", "18446744073709551616"], "backendOnly": [] },
+    "Single": { "accept": ["", "1.5", ".5", "5.", "-3.4e38"], "refuse": ["1e39", "1,234.5", "NaN"], "backendOnly": [] },
+    "Double": { "accept": ["", "1.5", "+2e10"], "refuse": ["1e400", "1,234.5", "NaN", "ten"], "backendOnly": [] },
+    "Decimal": {
+      "accept": ["", "1,234.50", "5-", "79228162514264337593543950335.4", "79228162514264337593543950335.5", "-12345678901234567890123456789012345678"],
+      "refuse": [
+        "abc", "1e5", ",5", "79,228,162,514,264,337,593,543,950,335.5", "79228162514264337593543950335.6000000000",
+        "12345678901234567890123456789012345678-", "123456789012345678901234567890123456789"
+      ],
+      "backendOnly": []
+    },
+    "DateTime": {
+      "accept": [
+        "", "2026-12-03", "2026-12-03t14:30:00", "2026-12-03 9:5:3", "2026/12/03", "03-Dec-2026", "2026-Dec-03", "12/03/26", "1/1/1900 12:00:00 AM", "0001-01-01", "0004-02-29",
+        "14:30:00", "10 AM", "October 2026", "Thu, 03 Dec 2026 14:30:00 GMT", "2026-12-03 12:00:00 AM +02:00", "Thu, 01/01/32"
+      ],
+      "refuse": ["not a date", "2026-02-30", "02/30/2026", "13/01/2026", "2026-12-03 25:00", "2026-12-03 14:60", "2026-12-03TTT14:30:00"],
+      "backendOnly": ["Sept 3, 2026", "2026-12-03T12:00:00 AM", "Fri, 01/01/32", "9999-12-31T23:59:59-14:00"]
+    },
+    "Guid": {
+      "accept": [
+        "", "12345678123412341234123456789012", "12345678-1234-1234-1234-1234567890ab", "{12345678-1234-1234-1234-1234567890AB}", "(12345678-1234-1234-1234-1234567890AB)",
+        "{0x12345678,0x1234,0x1234,{0x12,0x34,0x56,0x78,0x90,0xab,0xcd,0xef}}", "{0x12345678, 0x1234, 0x1234, {0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef}}"
+      ],
+      "refuse": ["not-a-guid", "{12345678-1234-1234-1234-1234567890AB", "12345678-1234-1234-1234-1234567890"],
+      "backendOnly": []
+    },
+    "String": { "accept": ["", "anything"], "refuse": [], "backendOnly": [] },
+    "Object": { "accept": ["", "anything"], "refuse": [], "backendOnly": [] }
   }
 }

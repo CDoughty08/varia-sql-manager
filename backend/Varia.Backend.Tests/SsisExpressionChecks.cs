@@ -995,7 +995,7 @@ internal static class SsisExpressionChecks
             check(refusedPrevSensSwitch && prevSensSwitchErr is not null && !prevSensSwitchErr.Contains("LEGACY_SECRET_STR_888", StringComparison.Ordinal),
                 "saveProjectParams validates preserved decrypted sensitive param value on type change without echoing secret");
 
-            // 7. SsisDesignValidation parity matrix (identifiers, numeric bounds, Decimal/Cy, DateTime, Guid)
+            // 7. The identifiers and design values the editors take (tests/ssis-expressions-ui.test.ts, tests/ssis-values.test.ts)
             check(SsisDesignValidation.IsValidIdentifier("_ok_1")
                 && SsisDesignValidation.IsValidIdentifier("Übersicht_2")
                 && SsisDesignValidation.IsValidIdentifier(new string('a', 256))
@@ -1004,37 +1004,20 @@ internal static class SsisExpressionChecks
                 && !SsisDesignValidation.IsValidIdentifier("\uD800"),
                 "SsisDesignValidation identifier rules cover Unicode letters, 256/257 bounds, and unpaired surrogates");
 
-            check(SsisDesignValidation.ValidateDesignValue("-128", SsisDataType.I1) is null
-                && SsisDesignValidation.ValidateDesignValue("128", SsisDataType.I1) is not null
-                && SsisDesignValidation.ValidateDesignValue("32767", SsisDataType.I2) is null
-                && SsisDesignValidation.ValidateDesignValue("32768", SsisDataType.I2) is not null
-                && SsisDesignValidation.ValidateDesignValue("9223372036854775807", SsisDataType.I8) is null
-                && SsisDesignValidation.ValidateDesignValue("9223372036854775808", SsisDataType.I8) is not null
-                && SsisDesignValidation.ValidateDesignValue("65535", SsisDataType.UI2) is null
-                && SsisDesignValidation.ValidateDesignValue("4294967295", SsisDataType.UI4) is null
-                && SsisDesignValidation.ValidateDesignValue("18446744073709551615", SsisDataType.UI8) is null
-                && SsisDesignValidation.ValidateDesignValue("-0", SsisDataType.UI4) is null
-                && SsisDesignValidation.ValidateDesignValue("1e39", SsisDataType.R4) is not null
-                && SsisDesignValidation.ValidateDesignValue("79,228,162,514,264,337,593,543,950,335.5", SsisDataType.Decimal(4)) is not null
-                && SsisDesignValidation.ValidateDesignValue("12345678901234567890123456789012345678", SsisDataType.Decimal(4)) is null
-                && SsisDesignValidation.ValidateDesignValue("123456789012345678901234567890123456789", SsisDataType.Decimal(4)) is not null
-                && SsisDesignValidation.ValidateDesignValue("{0x12345678,0x1234,0x1234,{0x12,0x34,0x56,0x78,0x90,0xab,0xcd,0xef}}", SsisDataType.Guid) is null,
-                "SsisDesignValidation numeric/decimal/float/guid boundary matrix matches SsisValue.TryParseDesignValue");
-
-            var validDateCases = new[]
+            using var valueCases = JsonDocument.Parse(File.ReadAllText(Fixtures.Path("tests/fixtures/ssis-values.json")));
+            var designTypes = new Dictionary<string, SsisDataType>
             {
-                "2026-12-03", "2026-12-03t14:30:00", "2026-12-03 9:5:3", "03-Dec-2026", "2026-Dec-03",
-                "12/03/26", "1/1/1900 12:00:00 AM", "14:30:00", "Thu, 03 Dec 2026 14:30:00 GMT",
-                "2026-12-03 12:00:00 AM +02:00", "Thu, 01/01/32"
+                ["Boolean"] = SsisDataType.Bool, ["Byte"] = SsisDataType.UI1, ["SByte"] = SsisDataType.I1, ["Int16"] = SsisDataType.I2, ["UInt16"] = SsisDataType.UI2,
+                ["Int32"] = SsisDataType.I4, ["UInt32"] = SsisDataType.UI4, ["Int64"] = SsisDataType.I8, ["UInt64"] = SsisDataType.UI8, ["Single"] = SsisDataType.R4,
+                ["Double"] = SsisDataType.R8, ["Decimal"] = SsisDataType.Decimal(4), ["DateTime"] = SsisDataType.DbTimestamp, ["Guid"] = SsisDataType.Guid,
+                ["String"] = SsisDataType.FromDtsxVariableTypeCode(8), ["Object"] = SsisDataType.FromDtsxVariableTypeCode(13)
             };
-            var invalidDateCases = new[]
-            {
-                "Sept 3, 2026", "2026-12-03TTT14:30:00", "2026-12-03T12:00:00 AM",
-                "Fri, 01/01/32", "9999-12-31T23:59:59-14:00", "2026-02-30", "not a date"
-            };
-            check(validDateCases.All(d => SsisDesignValidation.ValidateDesignValue(d, SsisDataType.DbTimestamp) is null)
-                && invalidDateCases.All(d => SsisDesignValidation.ValidateDesignValue(d, SsisDataType.DbTimestamp) is not null),
-                "SsisDesignValidation DateTime matrix matches TS parity expectations");
+            var designDifferences = new List<string>();
+            foreach (var type in valueCases.RootElement.GetProperty("design").EnumerateObject())
+                foreach (var (list, taken) in new[] { ("accept", true), ("refuse", false), ("backendOnly", false) })
+                    designDifferences.AddRange(type.Value.GetProperty(list).EnumerateArray().Select(value => value.GetString()!)
+                        .Where(value => SsisDesignValidation.ValidateDesignValue(value, designTypes[type.Name]) is null != taken).Select(value => $"{type.Name} {list} '{value}'"));
+            check(designDifferences.Count == 0, "SsisDesignValidation agrees with tests/fixtures/ssis-values.json: " + string.Join("; ", designDifferences));
         }
         finally
         {

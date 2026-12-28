@@ -16,7 +16,7 @@ import {
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
 import { expressionVariableRefs, nearestScopeId, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
-import { isValidSsisIdentifier, validateSsisDesignValue } from '../src/shared/ssis-studio/variable-validation'
+import { isValidSsisIdentifier } from '../src/shared/ssis-studio/variable-validation'
 import type { SsisEventHandlerDto, SsisExecutableDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
 import { reparentExecutables, type PackageDesignerModel } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { createPackageLivePropertySource } from '../src/renderer/src/ssis-studio/properties/package-live-source'
@@ -1040,7 +1040,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(saveParams.mock.calls[0]![0].parameters.find(p => p.name === 'RowGood')?.previousName).toBe('Row]Bad::x')
   })
 
-  it('matches C# SsisDesignValidation across identifiers, numeric/decimal/guid bounds, and DateTime formats', () => {
+  it('matches the identifiers C# SsisDesignValidation takes', () => {
     // Identifiers: Unicode letters, 256/257 bounds, unpaired surrogates, Zod 257-char length error
     expect(isValidSsisIdentifier('_ok_1')).toBe(true)
     expect(isValidSsisIdentifier('Übersicht_2')).toBe(true)
@@ -1055,39 +1055,6 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(tooLongParam.success).toBe(false)
     if (!tooLongParam.success) {
       expect(tooLongParam.error.issues[0]?.message).toContain('256')
-    }
-
-    // Numeric, Decimal/Cy, Single overflow, unsigned -0, and Guid X format
-    expect(validateSsisDesignValue('-128', 'variable', 16)).toBeNull()
-    expect(validateSsisDesignValue('128', 'variable', 16)).not.toBeNull()
-    expect(validateSsisDesignValue('32767', 'variable', 2)).toBeNull()
-    expect(validateSsisDesignValue('32768', 'variable', 2)).not.toBeNull()
-    expect(validateSsisDesignValue('9223372036854775807', 'variable', 20)).toBeNull()
-    expect(validateSsisDesignValue('9223372036854775808', 'variable', 20)).not.toBeNull()
-    expect(validateSsisDesignValue('65535', 'variable', 18)).toBeNull()
-    expect(validateSsisDesignValue('4294967295', 'variable', 19)).toBeNull()
-    expect(validateSsisDesignValue('18446744073709551615', 'variable', 21)).toBeNull()
-    expect(validateSsisDesignValue('-0', 'variable', 19)).toBeNull()
-    expect(validateSsisDesignValue('1e39', 'variable', 4)).not.toBeNull()
-    expect(validateSsisDesignValue('79,228,162,514,264,337,593,543,950,335.5', 'variable', 14)).not.toBeNull()
-    expect(validateSsisDesignValue('79228162514264337593543950335.6000000000', 'variable', 14)).not.toBeNull()
-    expect(validateSsisDesignValue('12345678901234567890123456789012345678', 'variable', 14)).toBeNull()
-    expect(validateSsisDesignValue('123456789012345678901234567890123456789', 'variable', 14)).not.toBeNull()
-    expect(validateSsisDesignValue('{0x12345678,0x1234,0x1234,{0x12,0x34,0x56,0x78,0x90,0xab,0xcd,0xef}}', 'variable', 72)).toBeNull()
-
-    // DateTime parity table (verified 1:1 against .NET 11 DateTime.TryParse InvariantCulture)
-    for (const validDate of [
-      '2026-12-03', '2026-12-03t14:30:00', '2026-12-03 9:5:3', '03-Dec-2026', '2026-Dec-03',
-      '12/03/26', '1/1/1900 12:00:00 AM', '14:30:00', 'Thu, 03 Dec 2026 14:30:00 GMT',
-      '2026-12-03 12:00:00 AM +02:00', 'Thu, 01/01/32'
-    ]) {
-      expect(validateSsisDesignValue(validDate, 'variable', 7), `valid date ${validDate}`).toBeNull()
-    }
-    for (const badDate of [
-      'Sept 3, 2026', '2026-12-03TTT14:30:00', '2026-12-03T12:00:00 AM',
-      'Fri, 01/01/32', '9999-12-31T23:59:59-14:00', '2026-02-30', 'not a date'
-    ]) {
-      expect(validateSsisDesignValue(badDate, 'variable', 7), `bad date ${badDate}`).not.toBeNull()
     }
   })
 
