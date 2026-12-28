@@ -4,6 +4,7 @@ import type { WorkspaceId } from '../../../shared/workspace'
 import { nextFrame } from '../core/frame'
 import type { Disposable } from '../core/types'
 import type { PopoutWindowKind } from '../core/windows'
+import { KeptLength } from '../popouts/kept-length'
 import { pageZoomFactor, preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
 import { EditorStatusService } from '../services/editor-status'
 import { clampPopoutCoordinate, clampPopoutSize } from './layout-bounds'
@@ -61,7 +62,7 @@ export function measureWindowBounds(record: EditorPopoutRecord): EditorPopoutBou
   const view = record.window
   // Minimized Windows BrowserWindows report (-32000, -32000) and 0×0 content size: keep the last visible bounds.
   if (view.closed || view.innerWidth <= 0 || view.innerHeight <= 0 || view.screenX <= -30_000 || view.screenY <= -30_000) return record.bounds
-  const scale = pageZoomFactor()
+  const scale = pageZoomFactor(), contentWidth = view.innerWidth * scale, contentHeight = view.innerHeight * scale
   const rawX = Math.round(view.screenX)
   let rawY = Math.round(view.screenY)
   const viewScreen = view.screen as Screen & { availTop?: number }
@@ -70,8 +71,8 @@ export function measureWindowBounds(record: EditorPopoutRecord): EditorPopoutBou
   return {
     x: clampPopoutCoordinate(rawX),
     y: clampPopoutCoordinate(rawY),
-    width: clampPopoutSize(view.innerWidth * scale, editorPopoutLimits.minWidth),
-    height: clampPopoutSize(view.innerHeight * scale, editorPopoutLimits.minHeight)
+    width: clampPopoutSize(record.keptSize.width.read(view.outerWidth || contentWidth, contentWidth), editorPopoutLimits.minWidth),
+    height: clampPopoutSize(record.keptSize.height.read(view.outerHeight || contentHeight, contentHeight), editorPopoutLimits.minHeight)
   }
 }
 
@@ -183,6 +184,11 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     root: frame.root,
     status,
     bounds: options.dipBounds,
+    // Above the content: the frame, the title bar and, until main hides it, the menu bar.
+    keptSize: {
+      width: new KeptLength(options.dipBounds.width, options.dipBounds.width, 16, 80),
+      height: new KeptLength(options.dipBounds.height, options.dipBounds.height, 16, 80)
+    },
     pendingInit: options.pendingInit,
     ...(suppressInitialFocus ? { suppressInitialFocus: true, refocusMainOnInitialFocus: false } : {}),
     title: frame.setTitle,

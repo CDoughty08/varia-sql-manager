@@ -1,6 +1,6 @@
 import type { DockviewApi, DockviewGroupPanel, Position, SerializedDockview } from 'dockview-react'
 import { editorGroupLimits, parseWindowGroupId, windowGroupId, type EditorPopoutBounds, type EditorTabRows, type RestoredEditorWindow } from '../../../shared/editor-groups'
-import { editorPopoutLimits } from '../../../shared/popouts'
+import { editorPopoutLimits, minimumCssLength } from '../../../shared/popouts'
 import { focusWindowOf } from '../core/focus'
 import { windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
@@ -542,8 +542,8 @@ export class EditorPopoutCoordinator {
     const openRect = {
       x: dipBounds.x,
       y: dipBounds.y,
-      width: Math.min(maxWidthCss, clampPopoutSize(Math.round(dipBounds.width / scale), editorPopoutLimits.minWidth)),
-      height: Math.min(maxHeightCss, clampPopoutSize(Math.round(dipBounds.height / scale), editorPopoutLimits.minHeight))
+      width: Math.min(maxWidthCss, clampPopoutSize(Math.round(dipBounds.width / scale), minimumCssLength(editorPopoutLimits.minWidth, scale))),
+      height: Math.min(maxHeightCss, clampPopoutSize(Math.round(dipBounds.height / scale), minimumCssLength(editorPopoutLimits.minHeight, scale)))
     }
     const name = 'varia-editor-' + crypto.randomUUID()
     const opened = openEditorPopoutWindow({

@@ -686,12 +686,9 @@ try {
     expectOnWorkArea(first)
     expect(second.zoom).toBe(first.zoom)
     expect(third.zoom).toBe(first.zoom)
-    // Clamped sizes on 1024x768 displays or fractional OS DPI can round by 1 DIP on the first save, then hit a fixed point.
-    for (const key of ['x', 'y', 'width', 'height']) {
-      expect(Math.abs(second.bounds[key] - first.bounds[key]), `bounds.${key} ${JSON.stringify({ first, second, third })}`).toBeLessThanOrEqual(1)
-      expect(Math.abs(second.contentBounds[key] - first.contentBounds[key]), `contentBounds.${key} ${JSON.stringify({ first, second, third })}`).toBeLessThanOrEqual(1)
-    }
-    expect(third).toEqual(second)
+    // An untouched window asks for the same bounds each time, so display scaling's rounding is the same each time too.
+    expect(second).toEqual(first)
+    expect(third).toEqual(first)
   }
 
   const openAndCloseOptions = async expectedZoom => {
@@ -745,7 +742,7 @@ try {
   await expect.poll(windowCount).toBe(1)
 
   // Reverse case: zoom while Options is open (storing 120% in about:blank's HostZoomMap), close it, Reset Zoom to 100%,
-  // and verify Options opens at 100% with identical bounds across three reopenings (never shrinking).
+  // and verify Options opens at 100% with the bounds it had before the zoom across three reopenings (never shrinking).
   await page.evaluate(() => window.varia.runRole('resetZoom'))
   await expect.poll(mainZoomLevel).toBe(0)
   await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(baseDpr, 2)
@@ -755,6 +752,8 @@ try {
   openForZoom.on('pageerror', error => failures.push(error.message))
   const openForZoomDlg = openForZoom.getByRole('dialog', { name: 'Options', exact: true })
   await expect(openForZoomDlg).toBeVisible()
+  await expect.poll(() => windowMetrics(openForZoom).then(m => m.zoom)).toBe(0)
+  const beforeZoom = await windowMetrics(openForZoom)
   await page.evaluate(() => window.varia.runRole('zoomIn'))
   await page.evaluate(() => window.varia.runRole('zoomIn'))
   await expect.poll(() => windowMetrics(openForZoom).then(m => m.zoom)).toBe(1)
@@ -766,7 +765,9 @@ try {
   await page.evaluate(() => window.varia.runRole('resetZoom'))
   await expect.poll(mainZoomLevel).toBe(0)
   await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(baseDpr, 2)
-  expectStableBounds([await openAndCloseOptions(0), await openAndCloseOptions(0), await openAndCloseOptions(0)])
+  const afterZoom = [await openAndCloseOptions(0), await openAndCloseOptions(0), await openAndCloseOptions(0)]
+  expectStableBounds(afterZoom)
+  expect(afterZoom[0]).toEqual(beforeZoom)
   console.log('Popout checks: zoomed child windows (Options, Connect, Object Explorer, query popout, and Reset Zoom) keep zoom and stable bounds.')
 
   await popsOut(() => movePane(page, 'explorer', 'window'))

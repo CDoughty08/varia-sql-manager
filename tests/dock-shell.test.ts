@@ -760,6 +760,26 @@ describe('DockShell shared outer dock', () => {
       expect(manager.openWindow(roundTripped, true)).toBe(true)
       expect(openSpy.mock.calls[0]?.[2]).toBe('left=2000,top=160,width=300,height=400')
       manager.disposeAll()
+
+      // A window at its 240x160 DIP minimum has fewer CSS pixels when zoomed in, and reopens at the same size.
+      isClosed = false
+      Object.assign(childWin, { innerWidth: 200, innerHeight: 133, outerWidth: 256, outerHeight: 199 })
+      const narrow = { ...roundTripped, bounds: { x: 2000, y: 160, width: 200, height: 133 } }
+      openSpy.mockClear()
+      expect(manager.openWindow(narrow, true)).toBe(true)
+      expect(openSpy.mock.calls[0]?.[2]).toBe('left=2000,top=160,width=200,height=133')
+      expect(manager.snapshot()[0].bounds).toEqual(narrow.bounds)
+      // The page grows by a menu bar or display scaling's rounding while the window opens: the saved size stands.
+      Object.assign(childWin, { innerHeight: 155, outerHeight: 225 })
+      expect(manager.snapshot()[0].bounds).toEqual(narrow.bounds)
+      manager.disposeAll()
+      // At 100 % the request is raised to the minimum, which main would refuse to go under.
+      isClosed = false
+      ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 }
+      openSpy.mockClear()
+      expect(manager.openWindow(narrow, true)).toBe(true)
+      expect(openSpy.mock.calls[0]?.[2]).toBe('left=2000,top=160,width=240,height=160')
+      manager.disposeAll()
     } finally {
       ;(window as unknown as { varia?: unknown }).varia = previousVaria
       if (prevScreenX) Object.defineProperty(window, 'screenX', prevScreenX)

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dialogRequest, editorPopoutRequest, onDisplay, popoutRequest, PopoutWindows, scaleBounds, settledNativeTheme, zoomFactor, type OpenDetails, type PopoutWindow, restoreFocusMs } from '../src/main/popout-windows'
-import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, dialogWindowName, editorPopoutLimits, editorPopoutWindowName, popoutWindowName } from '../src/shared/popouts'
+import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, dialogWindowName, editorPopoutLimits, editorPopoutWindowName, popoutLimits, popoutWindowName } from '../src/shared/popouts'
 import { windowControls } from '../src/shared/theme/metrics'
 import { nextActivationSequence, UserActivation } from '../src/main/window-roles'
 
@@ -260,6 +260,39 @@ describe('PopoutWindows', () => {
     Object.assign(afterCloseWin.window, { getBounds: () => ({ x: 152, y: 70, width: 784, height: 584 }), setPosition: afterCloseSetPosition })
     popouts.adopt(afterCloseWin.window, clearedName)
     expect(afterCloseSetPosition).not.toHaveBeenCalled()
+  })
+  it('gives a window back the content size asked for, which hiding the menu bar or display scaling made larger, before its place', () => {
+    const { popouts } = registry()
+    const create = (frameName: string, id: number, created: { width: number; height: number }, menuBar: number) => {
+      const child = fakeWindow(id), content = { x: 100, y: 111, ...created }, calls: string[] = []
+      Object.assign(child.window, {
+        getBounds: () => ({ x: 92, y: 80, width: content.width + 16, height: content.height + 39 }), getContentBounds: () => ({ ...content }),
+        setMenuBarVisibility: () => { content.height += menuBar },
+        setContentSize: (width: number, height: number) => { calls.push('size'); Object.assign(content, { width, height }) },
+        setPosition: () => { calls.push('place') }
+      })
+      expect(popouts.open(request({ frameName }), base).action).toBe('allow')
+      popouts.adopt(child.window, frameName)
+      return { content, calls }
+    }
+    // Object Explorer in its own window grew by its menu bar at every restart.
+    const panel = create('varia-popout-' + crypto.randomUUID(), 40, { width: 640, height: 420 }, 26)
+    expect(panel).toEqual({ content: { x: 100, y: 111, width: 640, height: 420 }, calls: ['size', 'place'] })
+    const scaled = create('varia-editor-' + crypto.randomUUID(), 41, { width: 645, height: 424 }, 0)
+    expect(scaled.content).toMatchObject({ width: 640, height: 420 })
+    expect(create('varia-popout-' + crypto.randomUUID(), 42, { width: 640, height: 420 }, 0).calls).toEqual(['place'])
+  })
+  it('allows a window at its minimum in screen DIPs at any zoom, and nothing smaller', () => {
+    const zoom = 1, factor = zoomFactor(zoom)
+    const cases = [['varia-popout-', popoutLimits], ['varia-editor-', editorPopoutLimits], ['varia-dialog-options-', dialogWindowKinds.options]] as const
+    for (const [prefix, limits] of cases) {
+      const ask = (level: number, width: number, height: number) =>
+        registry({ zoom: level }).popouts.open(request({ frameName: prefix + crypto.randomUUID(), features: `left=100,top=80,width=${width},height=${height}` }), base)
+      const width = Math.floor(limits.minWidth / factor + 1e-6), height = Math.floor(limits.minHeight / factor + 1e-6)
+      expect(ask(zoom, width, height), prefix).toMatchObject({ action: 'allow', overrideBrowserWindowOptions: { width: limits.minWidth, height: limits.minHeight } })
+      expect(ask(zoom, width - 1, height), prefix).toEqual({ action: 'deny' })
+      expect(ask(0, limits.minWidth - 1, limits.minHeight), prefix).toEqual({ action: 'deny' })
+    }
   })
   it('tracks the popout that most recently received trusted input and forgets it once expired or closed', () => {
     vi.useFakeTimers()

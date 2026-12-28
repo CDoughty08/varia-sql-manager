@@ -1312,5 +1312,19 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       expect(openSpy.mock.calls[0]?.[2]).toBe(`left=-1200,top=140,width=${expectedW},height=${expectedH}`)
       await act(async () => { controller.popoutCoordinator.resetForRestore() })
     }
+
+    // A window near its 420x280 DIP minimum reopens as it was, and pixels gained while opening are not saved.
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
+    openSpy.mockClear()
+    const small = fakeChildWindow()
+    Object.assign(small, { innerWidth: 379, innerHeight: 272, outerWidth: 471, outerHeight: 365 })
+    openSpy.mockImplementation(() => small)
+    const bounds = { x: 100, y: 140, width: 450, height: 300 }
+    const json = { grid: { root: { type: 'branch' as const, data: [{ type: 'leaf' as const, data: { id: '1', views: ['q2'], activeView: 'q2' }, size: 600 }], size: 600 }, width: 800, height: 600, orientation: 'HORIZONTAL' as never }, panels: {}, activeGroup: '1' }
+    expect(controller.popoutCoordinator.openRestoredPopout({ id: 'restored-small', bounds, documents: ['q2'], active: 'q2', json }, false)).toBe(true)
+    expect(openSpy.mock.calls[0]?.[2]).toBe('left=100,top=140,width=375,height=250')
+    controller.popoutCoordinator.pollPopouts()
+    expect(controller.popoutCoordinator.records[0].bounds).toMatchObject({ width: 450, height: 300 })
+    await act(async () => { controller.popoutCoordinator.resetForRestore() })
   })
 })

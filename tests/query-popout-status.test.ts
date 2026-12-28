@@ -6,6 +6,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { EditorAreaController, QueryPopoutRecord } from '../src/renderer/src/editor-groups/EditorArea'
 import QueryPopoutWindow from '../src/renderer/src/editor-groups/QueryPopoutWindow'
+import { KeptLength } from '../src/renderer/src/popouts/kept-length'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -25,7 +26,7 @@ it('shows a query window\'s connection as the main window does: a dot and the se
   const tab = f.documents.create('Popout.sql', 'SELECT 1', 'master', 'c1')
   f.editorGroups.update({ activeGroup: 'g', groups: [{ id: 'g', windowId: 'w', activeInWindow: true, documents: [tab.id], active: tab.id }] })
   const theme = { getSnapshot: () => 0, subscribe: () => () => {}, accent: () => undefined }
-  const record: QueryPopoutRecord = { id: 'w', name: 'w', window, root: document.body, status: new EditorStatusService(), bounds: { x: 0, y: 0, width: 800, height: 600 }, title: () => {}, dispose: () => {} }
+  const record: QueryPopoutRecord = { id: 'w', name: 'w', window, root: document.body, status: new EditorStatusService(), bounds: { x: 0, y: 0, width: 800, height: 600 }, keptSize: { width: new KeptLength(800, 800, 16, 80), height: new KeptLength(600, 600, 16, 80) }, title: () => {}, dispose: () => {} }
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
