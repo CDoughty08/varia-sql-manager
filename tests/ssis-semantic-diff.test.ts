@@ -772,6 +772,16 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(prBanner.textContent).toContain('PR #42')
     expect(prBanner.textContent).toContain('ghe.company.com')
     expect(container.querySelector('[data-testid="ssis-monaco-diff-field"]')).toBeTruthy()
+
+    // The chosen layout outlives the comparison: a filter that hides the change and brings it back keeps it.
+    const layoutSwitch = () => container.querySelector<HTMLButtonElement>('.ssis-diff-mode-toggle')
+    const filterBy = (label: string) => act(() => { [...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(option => option.textContent?.startsWith(label))!.click() })
+    act(() => { layoutSwitch()!.click() })
+    expect(layoutSwitch()!.textContent).toBe('Inline')
+    filterBy('Added')
+    expect(layoutSwitch()).toBeNull()
+    filterBy('All')
+    expect(layoutSwitch()!.textContent).toBe('Inline')
   })
 
   it('asks for the two files in Local File mode, which has no list of changed files, and sizes the language list to its text', () => {
@@ -1377,6 +1387,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
         createDiffEditor: vi.fn((_host: unknown, _options: unknown) => ({
           createViewModel: () => viewModel,
           getModifiedEditor: () => modifiedPane().editor,
+          getOriginalEditor: () => ({ updateOptions: () => {} }),
           setModel,
           updateOptions: updateOptionsSpy,
           layout,
@@ -1446,6 +1457,8 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     const resizeTo = (next: number) => { width = next; act(() => { resized!() }) }
     expect(fakeMonaco.editor.createDiffEditor).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ renderSideBySide: false }))
     expect(layoutSwitch.textContent).toBe('Inline')
+    // The switch keeps its width in both layouts, so the language beside it does not move.
+    expect([...layoutSwitch.querySelectorAll<HTMLElement>('[data-reserve]')].map(label => label.dataset.reserve)).toEqual(['Side-by-Side', 'Inline'])
     resizeTo(1200)
     expect(layoutSwitch.textContent).toBe('Side-by-Side')
     resizeTo(231)

@@ -657,6 +657,7 @@ export default function SemanticDiffView({
   const [manualMonacoPropPath, setManualMonacoPropPath] = useState<string | null>(() => hydrated?.manualMonacoPropPath ?? null)
   const [canvasSurface, setCanvasSurface] = useState<'controlFlow' | string>(() => hydrated?.canvasSurface ?? defaultCanvasSurfaceFor(initialResult))
   const [langOverrides, setLangOverrides] = useState<Readonly<Record<string, SsisDiffLanguage>>>(() => hydrated?.langOverrides ?? {})
+  const [codeSideBySide, setCodeSideBySide] = useState(() => hydrated?.codeSideBySide)
   const refsListId = useId()
 
   const mountedRef = useRef(true)
@@ -709,6 +710,7 @@ export default function SemanticDiffView({
       sess.manualMonacoPropPath = manualMonacoPropPath
       sess.canvasSurface = canvasSurface
       sess.langOverrides = langOverrides
+      sess.codeSideBySide = codeSideBySide
       sess.modeSnapshots = { ...modeStateRef.current }
       sess.initialContextAttempted = initialContextAttemptedRef.current
       sess.initialTargetTriggered = initialTriggeredRef.current
@@ -738,7 +740,8 @@ export default function SemanticDiffView({
     activeCodePropPath,
     manualMonacoPropPath,
     canvasSurface,
-    langOverrides
+    langOverrides,
+    codeSideBySide
   ])
 
   useEffect(() => {
@@ -1581,6 +1584,8 @@ export default function SemanticDiffView({
               modified={diffResult.codeDocument.afterText}
               detectedLanguage={diffResult.codeDocument.language}
               languageOverride={langOverrides[scriptOverrideKey]}
+              sideBySideChoice={codeSideBySide}
+              onSideBySideChoice={setCodeSideBySide}
               onLanguageOverrideChange={next => setLangOverrides(prev => {
                 const copy = { ...prev }
                 if (next) copy[scriptOverrideKey] = next
@@ -1813,6 +1818,8 @@ export default function SemanticDiffView({
                       modified={monacoTargetProp.afterValue ?? ''}
                       detectedLanguage={monacoTargetProp.language}
                       languageOverride={langOverrides[propOverrideKey]}
+                      sideBySideChoice={codeSideBySide}
+                      onSideBySideChoice={setCodeSideBySide}
                       onLanguageOverrideChange={next => setLangOverrides(prev => {
                         const copy = { ...prev }
                         if (next) copy[propOverrideKey] = next

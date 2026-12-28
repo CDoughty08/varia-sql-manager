@@ -77,6 +77,8 @@
 - **Flash of red and blue on quick queries:** A query that is over in a few milliseconds no longer turns Execute red, grays the controls around it and colors the status bar and the output's status line for an instant. The running look appears once a query has taken 0.3 seconds, not counting the time a question before it waited for your answer. Cancel still works from the start.
 - **BigQuery cost hints missing for some joined tables:** Tables joined after an array read `WITH OFFSET`, after a `|>` stage, after a name such as `options` or `pivot`, or inside parentheses, also doubled ones, are now checked like the others. A partition filter that comes after a name such as `offset` or `t.order`, or after `LEFT(...)` or `RIGHT(...)` in a join's `ON`, is now seen, so the table is no longer reported as unfiltered.
 - **`SELECT *` not expanded for joins on `LEFT(...)` or `RIGHT(...)`:** With one of these functions in a join's `ON`, the words after it were read as more tables. Expand `*` was refused, for SQL Server and BigQuery, and BigQuery's wide-table hints could be missing. Only the joined tables are read now.
+- **Old text cut off in a comparison switched to side by side:** After an inline view, the old text ran past its edge while the new text wrapped. Both now wrap, in Semantic SSIS Diff, in the Tier B script preview, and with word wrap on also in object and Agent job comparisons.
+- **The Side-by-Side button in Semantic SSIS Diff:** It changed its width and moved the language list beside it, and a filter or a change without code put the layout back to the default. The button keeps its width, and the comparison tab keeps the layout you choose.
 
 ## [0.13.2] - 2026-12-26
 
