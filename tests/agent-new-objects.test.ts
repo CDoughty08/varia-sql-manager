@@ -199,6 +199,21 @@ describe('an Agent document\'s header', () => {
     await act(async () => { fixture.connect(connectionInfo('c1', 2)); await settled() })
     expect(heading.textContent).toBe(before)
   })
+  it.each([
+    { title: 'Operators and Notifications', state: undefined, described: { agentOperators: { ...operatorsModel, sysadmin: false, readOnly: 'Only sysadmin can change them.' } } },
+    { title: 'New Credential', state: undefined, described: { credentialDocument: { ...described.credentialDocument, readOnly: 'Only sysadmin can change it.' } } },
+    { title: 'New Alert', state: 'Not saved yet', described: { agentAlertDocument: { ...described.agentAlertDocument, sysadmin: false, readOnly: 'Only sysadmin can change it.' } } }
+  ])('of $title says Read-only beside the title or the state, in the same place once its server is gone', async ({ title, state, described: patch }) => {
+    const { document, open } = documentCases.find(item => item.title === title)!, fixture = workbench(patch as unknown as Partial<ActionDescribeResult>), id = open(fixture)
+    await settled()
+    const host = await mount(fixture, document, id), chip = headerButton(host, 'Read-only')!
+    const before = () => { const item = chip.previousElementSibling!; return item.matches('.document-state-room') ? [...item.children].map(child => child.textContent) : item.className }
+    // The room of a page without a state is empty, and wide while it holds the progress: the chip comes before it.
+    expect(before()).toEqual(state ? [state] : 'document-title')
+    await disconnect(fixture)
+    expect(headerButton(host, 'Read-only')).toBe(chip)
+    expect(before()).toEqual(state ? ['Disconnected'] : 'document-title')
+  })
   it.each(livePages)('of $title keeps its commands while a query of another engine is active beside it', async ({ document, open, verbs }) => {
     const fixture = workbench()
     fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile: { platform: 'windows', engineEdition: 3, msdbAccess: true, sysadmin: true, userRole: false, readerRole: false, operatorRole: false, purgeHistory: true, serverServices: true, sessions: true, alterAnyCredential: true, clustered: false, databaseMail: true } } } as never)

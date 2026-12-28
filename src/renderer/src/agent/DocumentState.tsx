@@ -54,6 +54,7 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
  * A state that comes with the read has its `room` from the start, and the read's progress stands there until it does. What the document
  * waits for stands in that room as well, which is never less than the Disconnected chip's: a server that goes or comes back leaves the title where it is.
+ * Read-only follows the state. A document without one of its own says it before that room, which is empty or grows with the progress there.
  */
 export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live, readOnly, room, children, awaited = !children }: Props) {
   const doing = <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
@@ -63,10 +64,13 @@ export default function DocumentState({ progress, unread, unreadLabel = 'Reload 
     : undefined
   const hasRoom = room !== undefined || live !== undefined
   const inRoom = hasRoom && awaited && !notice
+  const hasState = room !== undefined || !!children
+  // The reasons that are also errors of their own begin with the word the chip already says.
+  const readOnlyChip = readOnly && <NoticeChip label="Read-only" about="Read-only" text={readOnly.replace(/^Read-only\. /, '')} icon="lock" />
   return <>
+    {!hasState && readOnlyChip}
     {hasRoom ? <span className="document-state-room" data-room={room} data-notice={live === undefined ? undefined : disconnectedLabel}>{notice ?? children}{inRoom && doing}</span> : notice ?? children}
-    {/* The reasons that are also errors of their own begin with the word the chip already says. */}
-    {readOnly && <NoticeChip label="Read-only" about="Read-only" text={readOnly.replace(/^Read-only\. /, '')} icon="lock" />}
+    {hasState && readOnlyChip}
     {!inRoom && doing}
     <span className="visually-hidden" role="status">{progress ?? (live === false && !kept ? disconnectedText : '')}</span>
   </>
