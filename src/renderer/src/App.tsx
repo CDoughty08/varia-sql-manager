@@ -34,6 +34,7 @@ import UnsavedDocumentsDialog from './UnsavedDocumentsDialog'
 import ScriptingStatus from './scripting/ScriptingStatus'
 import BackendBanner from './BackendBanner'
 import MemoryIndicator from './results/MemoryIndicator'
+import { useRunningLook } from './results/use-running-look'
 import DiscardStatus from './results/DiscardStatus'
 import AgentJobStatus from './agent/AgentJobStatus'
 import AgentStartReviews from './agent/AgentStartReviews'
@@ -310,7 +311,7 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
   const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
-  const activeRunning = useServiceSelector(workbench.queries, snapshot => !!snapshot[active.id]?.running)
+  const activeRunning = useRunningLook(active.id)
   const activeWaiting = !!useUnsentRunWaiting(active.id)
   const queryStatusBar = useServiceSelector(workbench.shellOptions, snapshot => snapshot.queryStatusBar)
   const activeKind = documentKind(active), isQuery = activeKind === 'sql', isCustom = isCustomKind(activeKind)

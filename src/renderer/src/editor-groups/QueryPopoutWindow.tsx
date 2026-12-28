@@ -7,6 +7,7 @@ import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/W
 import { connectionEdge, statusBarAppearance } from '../status-bar-appearance'
 import { BackendReadyDot } from '../BackendBanner'
 import { useUnsentRunWaiting } from '../query-prompts'
+import { useRunningLook } from '../results/use-running-look'
 import EnvironmentTag from '../EnvironmentTag'
 import QueryStatusBar from '../QueryStatusBar'
 import EditorStatus from '../EditorStatus'
@@ -25,14 +26,14 @@ export default function QueryPopoutWindow({ record, controller }: {
   readonly controller: EditorAreaController
 }) {
   const workbench = useWorkbench()
-  const { documents, queries, connections: connectionService, targets, editorGroups, backend } = workbench
+  const { documents, connections: connectionService, targets, editorGroups, backend } = workbench
   const activeTabId = useServiceSelector(editorGroups, snapshot => {
     const owned = snapshot.groups.filter(group => group.windowId === record.id)
     const activeGroup = owned.find(group => group.id === snapshot.activeGroup) ?? owned.find(group => group.activeInWindow) ?? owned[0]
     return activeGroup?.active ?? activeGroup?.documents[0] ?? ''
   })
   const activeTab = useServiceSelector(documents, snapshot => activeTabId ? snapshot.documents.find(tab => tab.id === activeTabId) : undefined)
-  const activeRunning = useServiceSelector(queries, snapshot => !!activeTabId && !!snapshot[activeTabId]?.running)
+  const activeRunning = useRunningLook(activeTabId)
   const severity = useServiceSelector(backend, snapshot => backendSeverity(snapshot.state))
   const activeWaiting = !!useUnsentRunWaiting(activeTabId)
   const runtime = useServiceSelector(backend, snapshot => snapshot.state.status === 'ready' ? snapshot.state.runtime : undefined)

@@ -67,7 +67,7 @@ Only `:hover` rules carry the fast transition, and rules that mark a state (a se
 | `--varia-motion-move` | 180 | List items moving to a new place, in or out, and highlights that follow a selection there (the column profile's cards); transform and opacity only. |
 | `--varia-motion-spin` | 1500 | One turn of a loading spinner (a loop). |
 | `--varia-motion-pulse` | 2000 | One beat of the live dot, 0.5 Hz (a loop). |
-| `--varia-motion-delay` | 300 | The wait before a loading placeholder appears, so a quick load never flashes one. Not motion: reduced motion keeps it. |
+| `--varia-motion-delay` | 300 | The wait before a loading placeholder appears, or a query looks like it is running, so a quick one never flashes. Not motion: reduced motion keeps it. |
 
 ## Icon sizes
 

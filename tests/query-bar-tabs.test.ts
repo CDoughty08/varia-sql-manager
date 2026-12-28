@@ -10,6 +10,7 @@ import QueryBar from '../src/renderer/src/QueryBar'
 import { keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
 import { windows } from '../src/renderer/src/core/windows'
 import QuerySplit from '../src/renderer/src/results/QuerySplit'
+import QueryStatusBar from '../src/renderer/src/QueryStatusBar'
 import { DocumentTab } from '../src/renderer/src/editor-groups/EditorArea'
 import { useSqlTabMarks } from '../src/renderer/src/editor-groups/SqlDocumentTab'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
@@ -486,16 +487,18 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
       expect(document.activeElement).toBe(primary1)
       await act(async () => { publish({ [q1.id]: { running: { queryId: 'run-1', connectionId: 'a', startedAt: 10_000 } } }) })
       expect(primary1.getAttribute('aria-label')).toBe('Cancel')
-      expect(primary1.className).toContain('cancel')
       expect(primary1.disabled).toBe(false)
-      expect(primary1.querySelector('.query-elapsed')?.textContent).toBe('0.0s')
+      expect(document.activeElement).toBe(primary1)
+      await act(async () => { vi.advanceTimersByTime(300) })
+      expect(primary1.className).toContain('cancel')
+      expect(primary1.querySelector('.query-elapsed')?.textContent).toBe('0.3s')
       expect(document.activeElement).toBe(primary1)
       // Tab 2 stays idle and un-morphed.
       expect(bars[1].querySelector<HTMLButtonElement>('button.query-bar-action')?.getAttribute('aria-label')).toBe('Execute')
       expect(bars[1].querySelector('.query-run-face .query-elapsed')).toBeNull()
 
-      // Advance timers by 1.4s -> tab 1's elapsed timer ticks cleanly.
-      await act(async () => { vi.advanceTimersByTime(1400) })
+      // 1.4 s into the run, tab 1's elapsed timer ticks cleanly.
+      await act(async () => { vi.advanceTimersByTime(1100) })
       expect(primary1.querySelector('.query-elapsed')?.textContent).toBe('1.4s')
 
       // Transition back to idle -> morphs back to Execute, keeping focus seamlessly.
@@ -522,6 +525,87 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('the running look', () => {
+  type Running = { queryId: string; connectionId: string; startedAt: number; requestedAt?: number; canceling?: true; gated?: true }
+  /** A query's bar, tab and status bar on a clock at 10,000 ms; `run` publishes what its run is, or that it ended. */
+  async function shown() {
+    vi.useFakeTimers()
+    cleanups.push(() => { vi.useRealTimers() })
+    vi.setSystemTime(10_000)
+    const { connections, documents, queries, commands, mount, costPrompts } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const tab = documents.create('q.sql', 'SELECT 1', 'master', 'a')
+    documents.activate(tab.id)
+    let snapshot: Record<string, unknown> = {}
+    const listeners = new Set<() => void>()
+    vi.spyOn(queries, 'getSnapshot').mockImplementation(() => snapshot as never)
+    vi.spyOn(queries, 'isRunning').mockImplementation(id => id === tab.id && !!(snapshot[id] as { running?: Running } | undefined)?.running)
+    vi.spyOn(queries, 'subscribe').mockImplementation(listener => { listeners.add(listener); return () => listeners.delete(listener) })
+    const run = (running?: Running) => act(async () => { snapshot = running ? { [tab.id]: { running } } : {}; listeners.forEach(listener => listener()) })
+    const all = () => createElement(Fragment, null, createElement(QueryBar, { tabId: tab.id }), createElement(DocumentTab, tabProps(tab.id)), createElement(QueryStatusBar, { tab: documents.get(tab.id)!, connection: connections.get('a') as never, variant: 'bar' }))
+    const { host } = await mount(all())
+    const button = host.querySelector<HTMLButtonElement>('button.query-run')!, status = host.querySelector<HTMLElement>('.query-status-bar')!
+    const looks = () => ({ button: button.querySelector('.query-run-face .query-bar-label')!.textContent, cancel: button.classList.contains('cancel'), mark: host.querySelector('.tab-running')?.getAttribute('aria-label') ?? undefined,
+      tone: status.dataset.tone, text: status.querySelector('.query-status-text')!.textContent })
+    const pass = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+    return { host, button, run, looks, pass, commands, costPrompts, tab }
+  }
+  const idle = { button: 'Execute', cancel: false, mark: undefined, tone: 'ready', text: 'Connected.' }
+  const executing = { button: 'Cancel', cancel: true, mark: 'Executing', tone: 'executing', text: 'Executing query…' }
+  const start = { queryId: 'run-1', connectionId: 'a', startedAt: 10_000 }
+
+  it('never shows for a query that is over at once, though Cancel works and the controls refuse input from the start', async () => {
+    const { host, button, run, looks, pass, commands } = await shown()
+    expect(looks()).toEqual(idle)
+    await run(start)
+    expect(looks()).toEqual(idle)
+    expect(button.getAttribute('aria-label')).toBe('Cancel')
+    expect(host.querySelector<HTMLButtonElement>('.parse-button')!.disabled).toBe(true)
+    expect(host.querySelector<HTMLElement>('.query-bar')!.dataset.running).toBe('')
+    const execute = vi.spyOn(commands, 'execute').mockResolvedValue(undefined as never)
+    await act(async () => { button.click() })
+    expect(execute).toHaveBeenCalledWith('query.cancel', expect.anything(), 'toolbar')
+    await pass(299)
+    expect(looks()).toEqual(idle)
+    await run()
+    await pass(1000)
+    expect(looks()).toEqual(idle)
+    expect(host.querySelector<HTMLElement>('.query-bar')!.dataset.running).toBeUndefined()
+  })
+  it('shows everywhere together once the query has run that long, for each run anew', async () => {
+    const { run, looks, pass } = await shown()
+    await run(start)
+    await pass(300)
+    expect(looks()).toEqual(executing)
+    await run()
+    expect(looks()).toEqual(idle)
+    await run({ ...start, queryId: 'run-2', startedAt: 10_300 })
+    expect(looks()).toEqual(idle)
+    await pass(300)
+    expect(looks()).toEqual(executing)
+  })
+  it('shows at once when Cancel is pressed or a prompt asks, and stays when a checked run is sent', async () => {
+    const { run, looks, pass, costPrompts, tab } = await shown()
+    await run({ ...start, canceling: true })
+    expect(looks()).toMatchObject({ button: 'Canceling…', cancel: true, mark: 'Canceling', tone: 'executing' })
+    await run()
+    await run({ ...start, gated: true })
+    expect(looks()).toEqual(idle)
+    await act(async () => { void costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'c', thresholdBytes: 2 ** 33, prices: true, tabId: tab.id }) })
+    expect(looks()).toMatchObject({ button: 'Cancel', cancel: true, mark: 'Waiting for cost confirmation' })
+    await pass(5000)
+    await act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }) })
+    await run({ ...start, requestedAt: 10_000, startedAt: 15_000 })
+    expect(looks()).toEqual(executing)
+  })
+  it('grays the controls the run turned off with it, not before', () => {
+    const rules = stylesheetRules().filter(rule => rule.selector.includes('.query-bar[data-running]'))
+    expect(rules).toHaveLength(1)
+    for (const part of ['.ui-button:disabled', '.ui-field:disabled']) expect(rules[0].selector.split(', ')).toContain(`.query-bar[data-running] ${part}`)
+    expect(rules[0].declarations.find(({ property }) => property === 'transition')?.value).toContain('opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay)')
   })
 })
 
@@ -643,7 +727,7 @@ describe('QueryElapsed isolation and adaptive cadence', () => {
   it('updates at 100 ms under 60 s, switches to 1 s at 60 s, and does not re-render QueryBar on ticks', async () => {
     vi.useFakeTimers()
     try {
-      vi.setSystemTime(10_000)
+      vi.setSystemTime(10_300)
       const { connections, documents, queries, mount } = fixture()
       connections.add(connectionInfo('prod'), connectionOptions)
       const doc = documents.create('q.sql', 'SELECT 1', 'master', 'prod')
@@ -653,21 +737,21 @@ describe('QueryElapsed isolation and adaptive cadence', () => {
       const isRunningSpy = vi.spyOn(queries, 'isRunning').mockReturnValue(true)
 
       const { host, rerender } = await mount(createElement(QueryBar, { tabId: doc.id }))
-      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.0s')
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.3s')
       const bar = host.querySelector('.query-bar')!
       const settleQuerySpy = vi.spyOn(bar, 'querySelectorAll')
       queriesSnapSpy.mockClear()
 
       // Under 60 s: updates every 100 ms without re-rendering QueryBar or re-running its layout effect.
       await act(async () => { vi.advanceTimersByTime(100) })
-      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.1s')
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.4s')
       await act(async () => { vi.advanceTimersByTime(400) })
-      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.5s')
+      expect(host.querySelector('.query-elapsed')?.textContent).toBe('0.8s')
       expect(queriesSnapSpy).not.toHaveBeenCalled()
       expect(settleQuerySpy).not.toHaveBeenCalled()
 
       // At 60 s: formats as minutes and seconds and slows cadence to 1000 ms.
-      await act(async () => { vi.advanceTimersByTime(59_500) })
+      await act(async () => { vi.advanceTimersByTime(59_200) })
       expect(host.querySelector('.query-elapsed')?.textContent).toBe('1m 00s')
       expect(queriesSnapSpy).not.toHaveBeenCalled()
       expect(settleQuerySpy).not.toHaveBeenCalled()

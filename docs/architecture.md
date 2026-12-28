@@ -1542,7 +1542,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
-    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
+    running move nothing. What a run looks like (Cancel's face, the grayed controls, the running color of both status bars,
+    the tab's mark) waits `--varia-motion-delay` from when it was asked for (`useRunningLook`, `RunningQuery.requestedAt`),
+    while Cancel, the accessible name and the refusal of input take effect at once; a surface that shows a query running
+    asks the same hook. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
     appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
     BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
     hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow

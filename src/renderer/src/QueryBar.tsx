@@ -25,6 +25,7 @@ import type { ReadOnlyBlockedState } from './services/queries'
 import { useUnsentRunWaiting } from './query-prompts'
 import { cancelingLabel } from './results/status'
 import { useCanceling } from './results/use-canceling'
+import { useRunningLook } from './results/use-running-look'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
 
@@ -461,6 +462,8 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   // which would lose the keyboard focus.
   const canceling = useCanceling(queryKey)
   const timed = startedAt !== undefined && !waiting && !canceling
+  // The button is Cancel to a press and by name at once, but keeps Execute's face until the run is seen to be running.
+  const shown = useRunningLook(queryKey)
   const keys = { execute: useKeybindingLabel('query.execute'), cancel: useKeybindingLabel('query.cancel') }
   const accent = useConnectionAccent(model.color)
   const accentStyle = accent ? { '--query-bar-accent': accent } as CSSProperties : undefined
@@ -536,13 +539,13 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const multiUnreadyHint = isCross
     ? 'Select at least 1 connected SQL Server and 1 connected BigQuery target to execute.'
     : 'Select at least 1 connected target to execute.'
-  return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-tab-id={tabId} data-bigquery={isBigQuery ? '' : undefined} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onPointerDown={onPointerDown} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
+  return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-running={running ? '' : undefined} data-tab-id={tabId} data-bigquery={isBigQuery ? '' : undefined} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onPointerDown={onPointerDown} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
     <div className="query-bar-actions">
       {/* Same button element across Execute ↔ Cancel so keyboard focus rides the morph without dropping to body. */}
       <button type="button"
-        className={`ui-button query-bar-action query-run ${running ? 'cancel' : 'execute primary'}`}
-        data-waiting={waiting && running ? '' : undefined}
-        data-selection={scope.selected && !running ? '' : undefined}
+        className={`ui-button query-bar-action query-run ${shown ? 'cancel' : 'execute primary'}`}
+        data-waiting={waiting && shown ? '' : undefined}
+        data-selection={scope.selected && !shown ? '' : undefined}
         aria-label={running ? canceling ? cancelingLabel : 'Cancel' : scope.label}
         aria-disabled={running && canceling || undefined}
         aria-keyshortcuts={running ? keys.cancel?.aria : keys.execute?.aria}
@@ -554,7 +557,7 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
             : model.connection?.lost ? lostHint : withKey(scope.selected ? `${scope.label} · ${scope.detail}` : scope.label, keys.execute)}
         onPointerDown={keepFocus}
         onClick={() => { beforeButtonExecute(); if (!(running && canceling)) void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar') }}>
-        <span className="query-run-face">{running
+        <span className="query-run-face">{shown
           ? canceling ? <><Icon name="loading" spin /><span className="query-bar-label" data-long="">{cancelingLabel}</span></>
             : <><Icon name="debug-stop" /><span className="query-bar-label" data-long={timed ? '' : undefined}>Cancel</span>{timed && <QueryElapsed startedAt={startedAt} />}</>
           : <><Icon name="play" /><span className="query-bar-label">{scope.selected ? <>Run<span data-long=""> Selection</span></> : scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}</span>

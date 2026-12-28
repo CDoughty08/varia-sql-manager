@@ -17,7 +17,9 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   With text selected it reads **Run Selection**, and a filled label gives the lines (`Line N` / `Lines N–M`); a click inside
   the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.
   Once the query is sent, the button becomes a red **Cancel** with a live timer (`1.4s`), in the same place and with the
-  keyboard focus it had. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost
+  keyboard focus it had. A press cancels from the start, and the bar's other controls take no input, but the red button,
+  the gray controls, the status bar's running color and the tab's spinner appear only after 0.3 seconds, so a quick query
+  does not flash them. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost
   question waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query**
   or what it waits for instead of **Executing**. After you press Cancel, the button, the output's status line, the status
   bar and the tab say **Canceling…** until the server has stopped the query; more presses do nothing. If the server found

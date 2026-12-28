@@ -1588,6 +1588,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-bar-action.cancel:hover:not(:disabled) { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-banner-errorForeground); }
 /* Canceling: a press does nothing more, so the pointer changes nothing. */
 .query-bar-action.cancel[aria-disabled="true"], .query-bar-action.cancel[aria-disabled="true"]:hover:not(:disabled) { border-color: var(--varia-errorForeground); cursor: default; }
+/* The controls a run turns off refuse input at once but gray only as the running look appears (useRunningLook), so a quick
+   query never flashes them. It ends with the run, so they come back at once. */
+.query-bar[data-running] .ui-button:disabled, .query-bar[data-running] .ui-field:disabled, .query-bar[data-running] .query-connection::before, .query-bar[data-running] .query-connection::after { transition: opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), background-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), border-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay); }
 /* Being checked or waiting at its own prompt, the run has sent nothing: no running color. */
 .query-bar-action.cancel[data-waiting] { background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
 .query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-button-border); }

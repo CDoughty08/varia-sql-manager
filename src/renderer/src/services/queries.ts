@@ -37,6 +37,8 @@ export interface RunningQuery {
   /** Asked to stop, until it ends or the request fails: the server can take a while (a rollback, a slow network). */
   readonly canceling?: true
   readonly startedAt: number
+  /** When it was asked for, where that is not `startedAt`: before its checks and prompts, or a re-attach to an older job. */
+  readonly requestedAt?: number
   readonly kind?: 'estimate' | 'parse' | 'attach' | 'preview'
   readonly estimateMode?: EstimatedPlanMode
   readonly jobId?: string
@@ -1286,9 +1288,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.sources.set(tabId, { queryId, revision })
     const connectionIds = resolvedTargets.map(target => target.connectionId)
     const initialTargets = initialMultiTargetStates(identities)
-    const multiStartedAt = this.now()
+    const multiStartedAt = this.now(), checked = this.getSnapshot()[tabId]?.running
     this.update(tabId, {
-      running: { queryId, connectionId: connectionIds[0]!, connectionIds, multi: true, mode: request.mode, startedAt: multiStartedAt },
+      running: { queryId, connectionId: connectionIds[0]!, connectionIds, multi: true, mode: request.mode, startedAt: multiStartedAt, ...checked?.gated ? { requestedAt: checked.startedAt } : {} },
       multiTargets: initialTargets
     })
 
@@ -1708,7 +1710,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       // A CTE preview checks generated SQL. Leave source markers under the edit and unlock watchers.
       ...cte && atGate?.readOnlyBlocked && { readOnlyBlocked: atGate.readOnlyBlocked },
       running: { queryId, connectionId: connection.id, ...willGate ? { gated: true as const } : {}, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(),
-        ...attach ? { kind: 'attach' as const, jobId: attach.jobId, jobProject: attach.project, ...attach.detached ? { detached: true as const } : {}, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} },
+        ...attach ? { requestedAt: this.now(), kind: 'attach' as const, jobId: attach.jobId, jobProject: attach.project, ...attach.detached ? { detached: true as const } : {}, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} },
       session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {},
       ...atGate?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {}
     })
@@ -1794,7 +1796,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       const current = this.getSnapshot()[tabId]
       if (current?.running?.queryId === queryId) {
         const { gated: _gated, ...running } = current.running
-        this.update(tabId, { ...current, running: { ...running, startedAt: this.now() } })
+        this.update(tabId, { ...current, running: { ...running, requestedAt: running.startedAt, startedAt: this.now() } })
       }
     }
     // The estimate the job prompt names: the dry run of the text sent (the gate's), never the whole document's or an
