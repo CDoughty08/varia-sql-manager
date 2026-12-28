@@ -21,6 +21,21 @@ export interface StackLayout {
   /** The stack's height: the pane's, or more when the minimum heights overflow it. */
   readonly total: number
 }
+/** How a stack was laid out last, and from what: while `by` is the same, a comparison that shows something else leaves the
+ *  rest in place (`held`, see `heldLayout`). */
+export interface StackPlacement {
+  /** The pane's height. */
+  readonly pane: number
+  /** The pane, the sets, what is collapsed and each result's own rows. */
+  readonly by: readonly unknown[]
+  /** The shares a splitter had left (`TabViewState.weights`), by identity. */
+  readonly weights: ReadonlyMap<string, number> | undefined
+  readonly layout: StackLayout
+  /** Per set, what a comparison shows and the height it needs for it; '' for any other. */
+  readonly shows: readonly string[]
+  readonly needs: readonly string[]
+  readonly held: boolean
+}
 export interface StackSizing {
   /** Each set's `contentHeight` once it has all its rows; undefined while it streams. Weights from a splitter drag replace it as
    *  the set's height, but a set with fewer rows than the minimum may still shrink only to them. */

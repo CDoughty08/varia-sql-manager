@@ -544,9 +544,9 @@ The toolbar's **Results as Tabs** button switches the current query between one 
 all groups together. You can also use **Results as Tabs** in the palette or the **Window** menu. Stacked scrolls to a
 comparison when you make it or ask for one it has, unless you are using another result it would scroll out of view, and
 gives it room for its header and about four rows under its toolbar and notices. When its options leave it fewer rows or
-notices, it keeps its height, so its toolbar stays in place, until the pane or the results change. To size the results
-automatically again, double-click a splitter between them, or press **Enter** on it. The arrow keys scroll the stack too
-when the selected cell would leave the view.
+notices, it keeps its height, so its toolbar stays in place, until the pane or the results change. Showing another query
+and coming back moves nothing either. To size the results automatically again, double-click a splitter between them, or
+press **Enter** on it. The arrow keys scroll the stack too when the selected cell would leave the view.
 **Show results** (`queryResults.grid.layout`) in Options sets the default. The button is among the first buttons to
 fold in [narrow panes](#narrow-and-short-panes).
 

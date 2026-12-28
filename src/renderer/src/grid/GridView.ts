@@ -216,8 +216,9 @@ export interface GridViewOptions {
   /** Escape outside a drag or resize: cancels the tab's copy or save; false when there was none. */
   onEscape(): boolean
   onStatus(status: GridStatus): void
-  /** Whether the columns are wider than the grid, so it shows a horizontal scroll bar when it has no vertical one; reported on change. */
-  onWide?(wide: boolean): void
+  /** Whether the columns are wider than the grid, so it shows a horizontal scroll bar when it has no vertical one; reported on
+   *  change. `sized`: false while the columns still have the widths of their types, until the first rows are measured. */
+  onWide?(wide: boolean, sized: boolean): void
   onError(error: unknown): void
   /** Opens an XML, JSON or plan value, or what a live table's link cell names; without it no cell is a link. */
   onOpenValue?(row: number, column: number): void
@@ -433,6 +434,7 @@ export class GridView {
   /** The scroller's width with its vertical scroll bar, if any. */
   private outerWidth = 0
   private wide: boolean | undefined
+  private wideSized = false
   private viewportHeight = 0
   private outerScroller: HTMLElement | undefined
   private outerViewportHeight = 0
@@ -2466,7 +2468,9 @@ export class GridView {
     // Against the width beside a vertical scroll bar when there is one (a card past its rows): a grid sized to its rows
     // has none, and measuring it with one it only shows while short of room would flip back and forth.
     const wide = total > Math.min(this.viewportWidth, this.outerWidth)
-    if (wide !== this.wide && this.outerWidth > 0) { this.wide = wide; this.o.onWide?.(wide) }
+    const widths = this.rotated ? this.o.state.transposed! : this.o.state
+    const sized = !!widths.sized || this.unmeasured === widths || rows <= 0
+    if ((wide !== this.wide || sized !== this.wideSized) && this.outerWidth > 0) { this.wide = wide; this.wideSized = sized; this.o.onWide?.(wide, sized) }
     if (model.spacerHeight !== this.spacerHeight) { this.spacerHeight = model.spacerHeight; this.spacer.style.height = model.spacerHeight + 'px' }
     if ((model.mode === 'virtual') !== this.wheelAttached) {
       this.wheelAttached = model.mode === 'virtual'

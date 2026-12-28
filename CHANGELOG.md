@@ -17,6 +17,7 @@
 - **Comparison toolbar jumping:** The buttons moved left and back on every change of Rows, Layout or Exact text. They now stay where they are while the results are compared again, when Exact text or a kind of change is pressed, and when you step through the differences. In stacked results they also stay when a notice or some of the rows go.
 - **Comparison buttons cut off in a new window:** After you moved a query with a comparison to its own window, Save and Column Profile were past the window's edge until you resized it. The toolbar now fits the window from the start.
 - **Double-click on a splitter between short results:** The first click already moved the splitter when the results did not fill the output, so the double-click missed it and the sizes were not reset. A click without dragging now moves nothing.
+- **Stacked results moved after switching queries:** After you pressed a comparison's options, and perhaps dragged a splitter, showing another query and coming back gave every result a new height. They now keep the heights they had while the output is as tall as before.
 
 ## [0.13.2] - 2026-12-26
 

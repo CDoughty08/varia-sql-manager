@@ -26,6 +26,7 @@ import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
 
 // The grid's stand-in says which entry it was given and what the stack told it; a click is the grid taking the focus.
 // Each mounted one has a number of its own, so a grid React handed to another entry, or built again, shows.
+const reportWide = vi.hoisted(() => new Map<string, ResultGridProps['onWide']>())
 vi.mock('../src/renderer/src/grid/ResultGrid', async () => {
   const { createElement, useRef } = await import('react')
   let made = 0
@@ -33,6 +34,7 @@ vi.mock('../src/renderer/src/grid/ResultGrid', async () => {
     default: (props: ResultGridProps) => {
       const instance = useRef(0)
       if (instance.current === 0) instance.current = ++made
+      reportWide.set(props.entry.key, props.onWide)
       return createElement('div', {
         'data-grid': props.entry.key, 'data-result-entry': props.entry.key, 'data-instance': instance.current, 'data-focused': String(props.focused), 'data-count': props.count, 'data-sorted': String(!!props.sort),
         'data-view': props.view, 'data-group': props.group, 'data-bare': String(!!props.bare), 'data-pane-focus': 'grid', tabIndex: 0,
@@ -41,6 +43,9 @@ vi.mock('../src/renderer/src/grid/ResultGrid', async () => {
     }
   }
 })
+
+// The page's scroll bars take no room without a layout engine; the platforms' do.
+vi.mock('../src/renderer/src/grid/scrollbar', async original => ({ ...await original<typeof import('../src/renderer/src/grid/scrollbar')>(), scrollbarSize: () => 8 }))
 
 let paneHeight = 2000
 let root: Root | undefined, container: HTMLElement | undefined
@@ -97,6 +102,8 @@ function fixture(queryNames: readonly (string | undefined)[] = [], held = 10_000
     act(() => { root!.render(createElement(WorkbenchProvider, { workbench, children: createElement('div', { className: 'output-panel' }, createElement('button', { role: 'tab', 'data-output-tab': 'results' }), createElement(ResultsStack, { tabId: 't1', tab: closable ? results.getSnapshot().t1 : { ...results.getSnapshot().t1, bare: true }, revealFocused, visible })) })) })
     for (let frame = 0; frame < 4; frame++) act(() => { vi.advanceTimersByTime(50) })
   }
+  /** Another query is shown, and this one again: its stack is built anew. */
+  const leave = () => { act(() => { root!.unmount() }); root = createRoot(host) }
   const all = <T extends Element = HTMLElement>(selector: string) => [...host.querySelectorAll<T>(selector)]
   const items = () => all('.rs-item')
   const names = () => all('.rs-caption-name').map(element => element.textContent)
@@ -111,7 +118,7 @@ function fixture(queryNames: readonly (string | undefined)[] = [], held = 10_000
   const key = (name: string, place: number) => act(() => { all('.rs-splitter')[place].dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true })) })
   /** The grid a new search starts in, where a stack is on screen to say so. */
   const searchStart = () => { expect(shown.size).toBeLessThanOrEqual(1); return [...shown][0]?.() }
-  return { results, client, keys, commands, pivot, compare, draw, reveal, searchStart, tracked: () => shown.size, names, grids, grid, focused, collapsed, heights, splitters, toggle, key, all }
+  return { results, client, keys, commands, pivot, compare, draw, leave, reveal, searchStart, tracked: () => shown.size, names, grids, grid, focused, collapsed, heights, splitters, toggle, key, all }
 }
 
 describe('the stacked results', () => {
@@ -386,6 +393,95 @@ describe('the stacked results', () => {
     // The other's option leaves it as tall.
     replace(1, 914, 2)
     expect(heights()).toEqual(long)
+  })
+
+  it('keep the heights on screen when another query was shown meanwhile, until the pane or a splitter\'s reset ends them', () => {
+    const { results, draw, leave, heights, key: press } = fixture([], 8)
+    let made = ''
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    const replace = (id: number, rows: number) => { results.replaceComparison('t1', made, diff(id, rows), 'Differences: Result 1 → Result 2', ['1:1', '1:2'], { moved: new Map() }); draw() }
+    let report = () => {}
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { report = callback } observe() {} disconnect() {} })
+    const resize = (height: number) => { paneHeight = height; act(() => { report() }); draw() }
+    try {
+      paneHeight = 3000
+      draw()
+      made = results.addSet('t1', diff(901, 8), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+      draw()
+      act(() => { for (const report of [...reportWide.values()]) report?.(made, false, true) })
+      const full = heights()
+      replace(902, 1)
+      expect(heights()).toEqual(full)
+      // Whether a splitter was dragged or not. The pane is taller for a moment as it is drawn, which moves nothing.
+      for (const drag of [false, true]) {
+        if (drag) press('ArrowUp', 0)
+        const kept = heights()
+        expect(kept.reduce((sum, height) => sum + height, 0)).toBeLessThan(2000)
+        leave()
+        paneHeight = 3072
+        draw()
+        expect(heights()).toEqual(kept)
+        resize(3000)
+        expect(heights()).toEqual(kept)
+        // Two reports before the pane has its height do not lose them.
+        leave()
+        draw()
+        resize(3072)
+        resize(3000)
+        expect(heights()).toEqual(kept)
+        leave()
+        draw()
+        resize(3000)
+        expect(heights()).toEqual(kept)
+      }
+      // The comparison shows all its rows again while the heights are kept, and a splitter still moves by its own step.
+      const kept = heights()
+      replace(903, 8)
+      expect(heights()).toEqual(kept)
+      press('ArrowUp', 0)
+      expect(heights()).toEqual([kept[0] - g.rowHeight, kept[1] + g.rowHeight, ...kept.slice(2)])
+      // A pane of another height ends them, also once it is as tall as before.
+      resize(2900)
+      const spread = heights()
+      expect(spread.reduce((sum, height) => sum + height, 0)).toBeGreaterThan(2800)
+      resize(3000)
+      expect(heights().reduce((sum, height) => sum + height, 0)).toBeGreaterThan(2900)
+      // So does a reset.
+      replace(904, 1)
+      press('Enter', 0)
+      const automatic = heights()
+      leave()
+      draw()
+      resize(3000)
+      expect(heights()).toEqual(automatic)
+      expect(automatic.at(-1)).toBeLessThan(kept.at(-1)!)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('make no room for a scroll bar that a comparison\'s new grid needs only until its columns are sized', () => {
+    const { results, draw, heights } = fixture([], 8)
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    const replace = (id: number, rows: number) => { results.replaceComparison('t1', made, diff(id, rows), 'Differences: Result 1 → Result 2', ['1:1', '1:2'], { moved: new Map() }); draw() }
+    const report = (wide: boolean, sized: boolean) => { act(() => { reportWide.get(made)!(made, wide, sized) }); draw() }
+    paneHeight = 3000
+    draw()
+    const made = results.addSet('t1', diff(901, 8), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    draw()
+    const roomy = heights()
+    report(false, true)
+    const before = heights()
+    expect(before.at(-1)).toBe(roomy.at(-1)! - scrollbarSize())
+    for (const [id, rows] of [[902, 1], [903, 8]] as const) {
+      replace(id, rows)
+      report(true, false)
+      expect(heights()).toEqual(before)
+      report(false, true)
+      expect(heights()).toEqual(before)
+    }
+    // One whose columns are too wide once sized gets the room.
+    replace(904, 8)
+    report(true, true)
+    expect(heights()).toEqual(roomy)
   })
 
   it('leave a comparison as tall as it is when another one gives up its rows', () => {

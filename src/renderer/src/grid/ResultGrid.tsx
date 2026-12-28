@@ -57,7 +57,7 @@ export interface ResultGridProps {
   readonly sort?: GridSort
   onFocus(key: EntryKey): void
   /** Whether the set's columns are wider than its grid (it needs a horizontal scroll bar), for sizing the stack to its rows. */
-  onWide?(key: EntryKey, wide: boolean): void
+  onWide?(key: EntryKey, wide: boolean, sized: boolean): void
 }
 
 /** What a comparison's gutter calls its inputs (the names they were compared under) and the larger one's row count. */
@@ -353,7 +353,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
         if (target) void commands.execute('output.copy', argsFor({ ...target, drawn: shownRef.current.handle }), 'keybinding')
       },
       onEscape: () => results.cancelTabJob(tabId),
-      onWide: wide => latest.current.onWide?.(key, wide),
+      onWide: (wide, sized) => latest.current.onWide?.(key, wide, sized),
       onOpenValue: (row, column) => {
         const role = entry.descriptor.columns[column]?.role
         // Bare grids (Peek, Properties Preview) have no Cell Preview drawer and keep opening values in a new tab.

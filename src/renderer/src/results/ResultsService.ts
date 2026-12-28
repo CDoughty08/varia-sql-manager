@@ -7,6 +7,7 @@ import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore, SavedResultSource } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
+import type { StackPlacement } from '../grid/stack'
 import { beginCopy, latestCopy, type CopyGeneration } from '../grid/copy-generation'
 import { blockRange, columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isEmptyRange, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
 import { MessagesViewState } from './messages-view-state'
@@ -444,11 +445,13 @@ export interface GridViewState {
 /**
  * A tab's stack, all of it by entry key: `weights` are the shares a splitter drag left (used while every entry of the run
  * has one), `focused` the entry whose grid last had the focus, `collapsed` the entries shown as their caption alone (a
- * caption toggles it), `grids` each grid's own state.
+ * caption toggles it), `grids` each grid's own state. `narrow` are the entries whose grids said their columns fit, and `held`
+ * the heights comparisons keep while they show something else, for a stack drawn again in a pane as tall.
  */
 export interface TabViewState {
   stackScrollTop: number; weights?: ReadonlyMap<EntryKey, number>; focused?: EntryKey
   grids: Map<EntryKey, GridViewState>; collapsed: ReadonlySet<EntryKey>
+  narrow?: ReadonlySet<EntryKey>; held?: StackPlacement
   /** The grid last focused in this query, even when a toolbar or a caption now has focus. */
   profiled?: { readonly entry: EntryKey; readonly ordinal?: number }
   /** One completed scan per query. Replace the map on success so neither a discarded result nor the

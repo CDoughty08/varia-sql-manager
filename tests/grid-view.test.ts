@@ -50,7 +50,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; growColumns?: boolean; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; growColumns?: boolean; onWide?: ConstructorParameters<typeof GridView>[0]['onWide']; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -62,7 +62,7 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, growColumns: o.growColumns, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, growColumns: o.growColumns, onWide: o.onWide, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
     onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter: () => {}
   })
   /** The reads answered and the frame after them painted. */
@@ -803,6 +803,25 @@ describe('the first measure', () => {
       await vi.waitFor(() => expect((grid.state.transposed ?? grid.state).sized).toBe(true))
       expect(grid.handle.measure).toHaveBeenCalledTimes(2)
     } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('says whether its columns are too wide for it once they are sized, and that they are not until then', async () => {
+    const onWide = vi.fn(), widths = [500, 500, 500]
+    const grid = mount({ rows: 5, columns: 3, unsized: true, widths, onWide })
+    expect(onWide.mock.calls).toEqual([[true, false]])
+    await vi.waitFor(async () => { await grid.frame(); expect(onWide).toHaveBeenLastCalledWith(false, true) })
+    expect(onWide).toHaveBeenCalledTimes(2)
+    grid.view.dispose()
+    // A measure that is refused leaves the widths as they are, which is then the answer.
+    onWide.mockClear()
+    const refused = mount({ rows: 5, columns: 3, unsized: true, widths, onWide, before: handle => { vi.mocked(handle.measure).mockRejectedValue(new Error('Gone.')) } })
+    await vi.waitFor(async () => { await refused.frame(); expect(onWide).toHaveBeenLastCalledWith(true, true) })
+    refused.view.dispose()
+    // So are those of a grid without rows, which nothing sizes.
+    onWide.mockClear()
+    const empty = mount({ rows: 0, columns: 3, unsized: true, widths, onWide })
+    expect(onWide.mock.calls).toEqual([[true, true]])
+    empty.view.dispose()
   })
 
   it('ignores a late successful measurement from a previous revision', async () => {
