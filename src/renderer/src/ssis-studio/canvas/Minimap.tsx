@@ -151,8 +151,11 @@ const Minimap = memo(function Minimap({
       ctx.lineWidth = 1.1
       for (const edge of p.dataFlowScene.paths) {
         const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
-        ctx.strokeStyle = lit ? p.colors.accent : edge.path.isErrorOutput ? p.colors.error : p.colors.teal
-        ctx.globalAlpha = lineageDims(lineageSets, lit, false) ? 0.18 : 0.85
+        const dimmed = lineageDims(lineageSets, lit, false)
+        // A contrast theme has a gray for what a theme fades, which stays readable.
+        const c = (dimmed && p.colors.faded) || p.colors
+        ctx.strokeStyle = lit ? c.accent : edge.path.isErrorOutput ? c.error : c.teal
+        ctx.globalAlpha = dimmed && !p.colors.faded ? 0.18 : 0.85
         ctx.setLineDash(edge.path.isErrorOutput ? [3, 2] : [])
         ctx.beginPath()
         if (edge.routedViaSamples && edge.samples.length >= 2) {
@@ -174,14 +177,17 @@ const Minimap = memo(function Minimap({
 
       for (const comp of p.dataFlowScene.components) {
         const lit = lineageSets ? lineageSets.components.has(comp.id) : false
-        ctx.fillStyle = p.selectedNodes.has(comp.id) || lit
-          ? p.colors.accent
+        const selected = p.selectedNodes.has(comp.id)
+        const dimmed = lineageDims(lineageSets, lit, selected)
+        const c = (dimmed && p.colors.faded) || p.colors
+        ctx.fillStyle = selected || lit
+          ? c.accent
           : comp.component.role === 'Source'
-            ? p.colors.blue
+            ? c.blue
             : comp.component.role === 'Destination'
-              ? p.colors.success
-              : p.colors.purple
-        ctx.globalAlpha = lineageDims(lineageSets, lit, p.selectedNodes.has(comp.id)) ? 0.25 : 0.88
+              ? c.success
+              : c.purple
+        ctx.globalAlpha = dimmed && !p.colors.faded ? 0.25 : 0.88
         ctx.fillRect(toX(comp.x), toY(comp.y), Math.max(3, comp.width * scale), Math.max(2.5, comp.height * scale))
       }
     } else if (p.scene) {

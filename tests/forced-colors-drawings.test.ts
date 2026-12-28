@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Drawings that the forced-colors rules of the style sheet cannot reach: each takes the system colors itself while forced
 // colors are on, and the theme's again once they are off.
-import { act, createElement, type ReactElement } from 'react'
+import { act, createElement, type ComponentProps, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { windows } from '../src/renderer/src/core/windows'
@@ -13,11 +13,13 @@ import QueryStoreChart from '../src/renderer/src/query-store/QueryStoreChart'
 import SemanticDiffView from '../src/renderer/src/ssis-studio/SemanticDiffView'
 import ControlFlowCanvasView from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
 import { buildControlFlowScene, type ControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { buildDataFlowScene } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
 import { ssisSystemColors, ssisThemeColors } from '../src/renderer/src/ssis-studio/canvas/canvas-colors'
 import type { SsisCanvasColors } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 import type { DeadlockGraph } from '../src/shared/deadlocks/schema'
 import type { QueryStorePlanDto } from '../src/shared/query-store/schema'
+import type { SsisColumnTraceDto, SsisDataFlowComponentDto, SsisDataFlowPathDto } from '../src/shared/ssis-studio/dataflow'
 import type { SsisSemanticDiffResultDto } from '../src/shared/ssis-studio/diff'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
@@ -187,22 +189,48 @@ it('draws the package comparison in the system colors while forced colors are on
   expect(words()).toEqual({ Success: '', Failure: '', Completion: '' })
 })
 
-it('fills only the selected task of the SSIS minimap with the selection\'s color, also a disabled one, and a disabled one beside it with the gray', () => {
-  const fills: [string, number][] = []
+/** What a minimap fills and strokes, in order: the color and the opacity. */
+function minimap(props: Partial<ComponentProps<typeof Minimap>>) {
+  const fills: [string, number][] = [], strokes: [string, number][] = []
   const nothing = () => {}, context = {
     fillStyle: '', strokeStyle: '', globalAlpha: 1, lineWidth: 1,
-    save: nothing, restore: nothing, scale: nothing, clearRect: nothing, strokeRect: nothing, beginPath: nothing, moveTo: nothing, lineTo: nothing, bezierCurveTo: nothing, stroke: nothing, setLineDash: nothing,
+    save: nothing, restore: nothing, scale: nothing, clearRect: nothing, strokeRect: nothing, beginPath: nothing, moveTo: nothing, lineTo: nothing, bezierCurveTo: nothing, setLineDash: nothing,
+    stroke() { strokes.push([context.strokeStyle, context.globalAlpha]) },
     fillRect() { fills.push([context.fillStyle, context.globalAlpha]) }
   }
   const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as null)
   try {
-    // A Data Flow task is one that the theme gives its accent or another color of its own.
-    const tasks = [task('Chosen', true), task('Off', true), task('On'), { ...task('Flow'), kind: 'DataFlow' } as SsisExecutableDto]
-    draw(createElement(Minimap, { scene: buildControlFlowScene(tasks, [], { nodes: {}, annotations: [] }), selectedNodes: new Set(['Chosen']), colors: ssisSystemColors(system), onNavigate: nothing }))
-    // The background comes first and the frame of the visible part last.
-    expect(fills.slice(1, 1 + tasks.length)).toEqual([[system.highlight, 0.85], [system.gray, 0.85], [system.text, 0.85], [system.text, 0.85]])
-    expect(fills[0][0]).toBe(system.canvas)
+    draw(createElement(Minimap, { selectedNodes: new Set<string>(), colors: ssisSystemColors(system), onNavigate: nothing, ...props }))
   } finally { getContext.mockRestore() }
+  // The background comes first and the frame of the visible part last.
+  expect(fills[0][0]).toBe(system.canvas)
+  return { fills: fills.slice(1, -1), strokes }
+}
+
+it('fills only the selected task of the SSIS minimap with the selection\'s color, also a disabled one, and a disabled one beside it with the gray', () => {
+  // A Data Flow task is one that the theme gives its accent or another color of its own.
+  const tasks = [task('Chosen', true), task('Off', true), task('On'), { ...task('Flow'), kind: 'DataFlow' } as SsisExecutableDto]
+  const { fills } = minimap({ scene: buildControlFlowScene(tasks, [], { nodes: {}, annotations: [] }), selectedNodes: new Set(['Chosen']) })
+  expect(fills).toEqual([[system.highlight, 0.85], [system.gray, 0.85], [system.text, 0.85], [system.text, 0.85]])
+})
+
+it('draws what is beside a traced column in the gray on the SSIS minimap, as solid as the rest, but not a selected component', () => {
+  const component = (id: string, role: string) => ({ id, refId: id, name: id, kind: 'DerivedColumn', role, inputs: [], outputs: [], columns: [] }) as unknown as SsisDataFlowComponentDto
+  const path = (id: string, sourceComponentId: string, targetComponentId: string, isErrorOutput = false) => ({ id, refId: id, name: id, sourceComponentId, targetComponentId, isErrorOutput, carriedLineageIds: [] }) as unknown as SsisDataFlowPathDto
+  const dataFlowScene = buildDataFlowScene(
+    [component('Read', 'Source'), component('Shape', 'Transform'), component('Chosen', 'Transform'), component('Write', 'Destination')],
+    [path('traced', 'Read', 'Shape'), path('beside', 'Shape', 'Chosen'), path('errors', 'Shape', 'Write', true)], { nodes: {}, annotations: [] }
+  )
+  const drawn = (activeLineage: SsisColumnTraceDto | null) => {
+    const { fills, strokes } = minimap({ dataFlowScene, activeLineage, selectedNodes: new Set(['Chosen']) })
+    cleanup()
+    const named = (items: readonly { readonly id: string }[], colors: [string, number][]) => Object.fromEntries(items.map(({ id }, index) => [id, colors[index]]))
+    return { ...named(dataFlowScene.components, fills), ...named(dataFlowScene.paths, strokes) }
+  }
+  const chosen = { Chosen: [system.highlight, 0.88] }
+  expect(drawn(null)).toEqual({ Read: [system.text, 0.88], Shape: [system.text, 0.88], ...chosen, Write: [system.text, 0.88], traced: [system.text, 0.85], beside: [system.text, 0.85], errors: [system.text, 0.85] })
+  expect(drawn({ highlightedComponentIds: ['Read', 'Shape'], highlightedPathIds: ['traced'], errorBranchPathIds: [], highlightedLineageIds: ['1'] } as unknown as SsisColumnTraceDto))
+    .toEqual({ Read: [system.highlight, 0.88], Shape: [system.highlight, 0.88], ...chosen, Write: [system.gray, 0.88], traced: [system.highlight, 0.85], beside: [system.gray, 0.85], errors: [system.gray, 0.85] })
 })
 
 it('gives an SSIS canvas only system colors: text on the background, the selection alone in the selection\'s, a disabled part in the gray', () => {
