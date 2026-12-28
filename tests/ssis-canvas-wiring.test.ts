@@ -566,6 +566,25 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(nested.at('in')).toEqual({ x: inside.x + 8, y: inside.y })
   })
 
+  it('selects the first item with an arrow key, and steps to the next and the previous one', async () => {
+    const { engine, host, at } = await mountDesigner(designer)
+    const start = [at('a'), at('b')], canvas = getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
+    const step = async (move: () => void) => { await act(async () => { move() }); return [...engine.selected] }
+    expect(await step(() => canvas.nudgeSelection!(0, 8))).toEqual(['a'])
+    expect([at('a'), at('b')]).toEqual(start)
+    // The second one is below the canvas, which shows 240 px, or cut off by its edge.
+    const cameras = engine.cameras.length
+    expect(await step(() => canvas.selectBeside!(1))).toEqual(['b'])
+    expect(engine.cameras.length).toBeGreaterThan(cameras)
+    expect(host.querySelector('.ssis-sel-title')?.textContent).toBe(engine.options.dataFlow ? 'b' : 'Prepare')
+    // Nothing follows the last one.
+    expect(await step(() => canvas.selectBeside!(1))).toEqual(['b'])
+    expect(await step(() => canvas.selectBeside!(-1))).toEqual(['a'])
+    if (designer === 'Control Flow') await act(async () => { engine.options.onSelectNodes(new Set()) })
+    else await act(async () => { engine.options.dataFlow!.onSelectComponents(new Set()) })
+    expect(await step(() => canvas.selectBeside!(-1))).toEqual(['b'])
+  })
+
   it('zooms to fit clear of the minimap', async () => {
     const { engine, button } = await mountDesigner(designer)
     expect(engine.options.overlays!().minimap).toEqual({ width: 198, height: 152 })

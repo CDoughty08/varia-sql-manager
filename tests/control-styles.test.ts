@@ -441,6 +441,12 @@ describe('shared control styles', () => {
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
   })
 
+  it('draws the ring on a focused SSIS canvas, whose menu mark does not replace it', () => {
+    const ring = '.ssis-canvas-surface:focus-visible', order = base.map(({ selector }) => selector)
+    expect([value(ring, 'outline'), value(ring, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])
+    expect(order.indexOf(ring)).toBeGreaterThan(order.indexOf('.ssis-canvas-surface[data-menu-target]'))
+  })
+
   it('draws a Query History entry\'s ring once, around its whole card', () => {
     expect(value('.qh-item-select:focus-visible', 'outline')).toBe('none')
     const card = '.qh-item:has(> .qh-item-select:focus-visible)'

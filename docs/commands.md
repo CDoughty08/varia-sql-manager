@@ -10,7 +10,7 @@ All, whose key Varia takes where the browser engine would select the text of the
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (705)
+## Commands (707)
 
 ### File
 
@@ -619,6 +619,8 @@ keys it uses are listed below.
 | Nudge Selected Nodes Down (Large) (not in the palette) | `ssisCanvas.nudgeDownLarge` | Shift+Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧↓ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Nudge Selected Nodes Left (Large) (not in the palette) | `ssisCanvas.nudgeLeftLarge` | Shift+Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧← (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Nudge Selected Nodes Right (Large) (not in the palette) | `ssisCanvas.nudgeRightLarge` | Shift+Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧→ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Select Next Task or Component | `ssisCanvas.selectNext` | Alt+Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | Alt+Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⌥↓ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Select Previous Task or Component | `ssisCanvas.selectPrevious` | Alt+Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | Alt+Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⌥↑ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Rename SSIS Executable (not in the palette) | `ssisCanvas.rename` | F2 (`ssisCanvasFocus && !textInputFocus`) | F2 (`ssisCanvasFocus && !textInputFocus`) | F2 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Rename |
 | Disable SSIS Executable (not in the palette) | `ssisCanvas.disable` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Disable |
 | Enable SSIS Executable (not in the palette) | `ssisCanvas.enable` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Enable |

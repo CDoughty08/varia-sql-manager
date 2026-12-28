@@ -24,7 +24,10 @@ export interface SsisCanvasCommandHandler {
   zoomIn(): void
   zoomOut(): void
   resetZoom?(): void
+  /** Moves the selected items, or selects the first one while nothing is selected. */
   nudgeSelection?(dx: number, dy: number): void
+  /** Selects the task or component after (1) or before (-1) the selected one and brings it into view. */
+  selectBeside?(step: 1 | -1): void
   runPackage?(): void
   stopExecution?(): void
   autoLayout(): void

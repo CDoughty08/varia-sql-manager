@@ -60,6 +60,7 @@ import {
   resolveDataFlowPropertySelection,
   type DataFlowLivePropertySourceHandle
 } from './dataflow-properties'
+import { itemBeside } from './canvas-selection'
 import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, showsNone, unionRect, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import type { SelectionOverflowItem } from './CanvasSelectionOverflow'
@@ -1383,7 +1384,7 @@ export default function DataFlowView({
     }
   }, [durableStore, packageGraph.packageId, scheduleLayoutSave, pruneSelectionForModel, syncDirtyRegistrations])
 
-  /** Selects components just added to the canvas and brings them into view once the scene has them. */
+  /** Selects components, such as those just added to the canvas, and brings them into view once the scene has them. */
   const selectAdded = useCallback((ids: readonly string[]) => {
     setSelectedComponents(new Set(ids))
     setSelectedPaths(new Set())
@@ -1544,6 +1545,16 @@ export default function DataFlowView({
     setSelectedComponents(new Set(model.components.map(c => c.id)))
     setSelectedPaths(new Set())
   }, [model])
+
+  const handleSelectBeside = useCallback((step: 1 | -1) => {
+    const id = itemBeside(latestRef.current.scene.components, selectedComponents, step)
+    if (id) selectAdded([id])
+  }, [selectedComponents, selectAdded])
+
+  const handleNudge = useCallback((dx: number, dy: number) => {
+    if (selectedComponents.size > 0 || selectedPaths.size > 0) handleCommitDrag(dx, dy)
+    else handleSelectBeside(1)
+  }, [selectedComponents, selectedPaths, handleCommitDrag, handleSelectBeside])
 
   const handleAutoLayout = useCallback(() => {
     commitMutation('layout', cur => ({
@@ -2353,7 +2364,8 @@ export default function DataFlowView({
     saveAllDataFlowAndPackage,
     handleDeleteSelection,
     handleSelectAll,
-    handleCommitDrag,
+    handleSelectBeside,
+    handleNudge,
     onRunPackage,
     onStopExecution,
     handleAutoLayout,
@@ -2375,7 +2387,8 @@ export default function DataFlowView({
     saveAllDataFlowAndPackage,
     handleDeleteSelection,
     handleSelectAll,
-    handleCommitDrag,
+    handleSelectBeside,
+    handleNudge,
     onRunPackage,
     onStopExecution,
     handleAutoLayout,
@@ -2405,7 +2418,8 @@ export default function DataFlowView({
       zoomIn: () => engineRef.current?.zoom(1.2),
       zoomOut: () => engineRef.current?.zoom(1 / 1.2),
       resetZoom: () => engineRef.current?.resetZoom(),
-      nudgeSelection: (dx, dy) => controllerActionsRef.current.handleCommitDrag(dx, dy),
+      nudgeSelection: (dx, dy) => controllerActionsRef.current.handleNudge(dx, dy),
+      selectBeside: step => controllerActionsRef.current.handleSelectBeside(step),
       runPackage: () => controllerActionsRef.current.onRunPackage?.(),
       stopExecution: () => controllerActionsRef.current.onStopExecution?.(),
       autoLayout: () => controllerActionsRef.current.handleAutoLayout(),
@@ -3443,7 +3457,7 @@ export default function DataFlowView({
                     size={16}
                   />
                 </span>
-                <strong className="ssis-sel-title" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
+                <strong className="ssis-sel-title" aria-live="polite" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
                 <span className="ssis-sel-kind" {...overflowText}>{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
                 {selectedSingleComp.kind === 'ScriptComponent' ? <>
                   <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>

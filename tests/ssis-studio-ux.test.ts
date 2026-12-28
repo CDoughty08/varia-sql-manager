@@ -350,6 +350,10 @@ describe('SSIS Studio package designer keybindings and SSIS Canvas scope', () =>
     expect(resolveCommand('enter', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: true, textInputFocus: false })).toBe('ssisCanvas.edit')
     expect(resolveCommand('up', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: true, textInputFocus: false })).toBe('ssisCanvas.nudgeUp')
     expect(resolveCommand('shift+right', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: true, textInputFocus: false })).toBe('ssisCanvas.nudgeRightLarge')
+    for (const [key, command] of [['alt+down', 'ssisCanvas.selectNext'], ['alt+up', 'ssisCanvas.selectPrevious']] as const) {
+      expect(resolveCommand(key, 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: true, textInputFocus: false })).toBe(command)
+      expect(resolveCommand(key, 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: false, textInputFocus: false })).not.toBe(command)
+    }
 
     // Verify DOM focusFacts separates canvas surface focus from toolbar buttons and sub-tabs.
     const designer = document.createElement('div')

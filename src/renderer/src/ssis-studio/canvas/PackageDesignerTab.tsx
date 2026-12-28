@@ -1309,12 +1309,17 @@ export default function PackageDesignerTab({
     if (constraintNoticeRef.current) notifications?.dropActions(constraintNoticeKey)
   }, [notifications, constraintNoticeKey])
 
-  /** Selects items just added to the canvas and brings them into view. */
+  /** Selects items, such as those just added to the canvas, and brings them into view. */
   const selectAdded = useCallback((ids: readonly string[]) => {
     setSelectedNodes(new Set(ids))
     setSelectedConstraints(new Set())
     getActiveCanvasHandle()?.revealNodes(ids)
   }, [getActiveCanvasHandle])
+
+  const handleSelectBeside = useCallback((step: 1 | -1) => {
+    const id = getActiveCanvasHandle()?.nodeBeside(step)
+    if (id) selectAdded([id])
+  }, [getActiveCanvasHandle, selectAdded])
 
   const handleDropToolboxItem = useCallback((kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => {
     let createdId = ''
@@ -2759,6 +2764,7 @@ export default function PackageDesignerTab({
     ensureAllPackageChangesSaved,
     handleDeleteSelection,
     handleSelectAll,
+    handleSelectBeside,
     handleCommitDrag,
     handleStartExecution,
     handleStopExecution,
@@ -2792,6 +2798,7 @@ export default function PackageDesignerTab({
     ensureAllPackageChangesSaved,
     handleDeleteSelection,
     handleSelectAll,
+    handleSelectBeside,
     handleCommitDrag,
     handleStartExecution,
     handleStopExecution,
@@ -2837,7 +2844,12 @@ export default function PackageDesignerTab({
       zoomIn: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomIn(),
       zoomOut: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomOut(),
       resetZoom: () => controllerActionsRef.current.getActiveCanvasHandle()?.resetZoom(),
-      nudgeSelection: (dx, dy) => controllerActionsRef.current.handleCommitDrag(dx, dy),
+      nudgeSelection: (dx, dy) => {
+        const { selectedNodes: nodes, selectedConstraints: constraints, handleCommitDrag: move, handleSelectBeside: select } = controllerActionsRef.current
+        if (nodes.size > 0 || constraints.size > 0) move(dx, dy)
+        else select(1)
+      },
+      selectBeside: step => controllerActionsRef.current.handleSelectBeside(step),
       runPackage: () => { void controllerActionsRef.current.handleStartExecution('package') },
       stopExecution: () => { void controllerActionsRef.current.handleStopExecution() },
       autoLayout: () => controllerActionsRef.current.handleAutoLayout(),
@@ -3249,7 +3261,7 @@ export default function PackageDesignerTab({
           size={16}
         />
       </span>
-      <strong className="ssis-sel-title" title={`${selectedSingleExec.objectName} (${toolboxItemForKind(selectedSingleExec.kind).label})`}>{selectedSingleExec.objectName}</strong>
+      <strong className="ssis-sel-title" aria-live="polite" title={`${selectedSingleExec.objectName} (${toolboxItemForKind(selectedSingleExec.kind).label})`}>{selectedSingleExec.objectName}</strong>
       <span className="ssis-sel-kind" {...overflowText}>{toolboxItemForKind(selectedSingleExec.kind).label}</span>
       {selectedSingleExec.kind === 'ScriptTask' ? <>
         <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptTask(selectedSingleExec.id) }}>

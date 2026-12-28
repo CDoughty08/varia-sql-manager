@@ -26,6 +26,7 @@ import {
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
+import { itemBeside } from './canvas-selection'
 import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, showsNone, unionRect, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import { useMinimapFits } from './useMinimapFits'
@@ -50,6 +51,8 @@ export interface ControlFlowCanvasHandle {
   panToNode(nodeId: string): boolean
   /** Pans just enough to show the given nodes clear of what floats over the canvas, once they are in the scene. */
   revealNodes(nodeIds: readonly string[]): void
+  /** The node after (1) or before (-1) the selected ones. */
+  nodeBeside(step: 1 | -1): string | undefined
   /** Brings the first task a starting run reaches into view, once. */
   revealNextRunningTask(): void
   /** Takes that back when the run did not start or is over. */
@@ -707,6 +710,7 @@ export default function ControlFlowCanvasView({
         }, true)
         return true
       },
+      nodeBeside: step => itemBeside(latestRef.current.scene.nodes, latestRef.current.selectedNodes, step),
       revealNodes: nodeIds => {
         const current = latestRef.current.scene
         pendingRevealRef.current = { ids: nodeIds, from: current }

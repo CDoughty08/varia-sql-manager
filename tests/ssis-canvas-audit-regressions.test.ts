@@ -1874,7 +1874,7 @@ describe('P0-02, P0-13, P0-14, P0-15, P1-03, P1-05, P1-07, P1-10, P1-19, P1-23, 
     // Round 1 fix #3: packageReloadSeq clears taskSessionsRef & calls syncDirtyRegistrations() even when !resolvedTaskId
     const reloadIdx = dfSrc.indexOf('if (packageReloadSeq === lastReloadSeqRef.current) return')
     expect(reloadIdx).toBeGreaterThan(-1)
-    const reloadBlock = dfSrc.slice(reloadIdx, reloadIdx + 650)
+    const reloadBlock = dfSrc.slice(reloadIdx, reloadIdx + 900)
     expect(reloadBlock).toContain('taskSessionsRef.current.clear()')
     expect(reloadBlock).toContain('syncDirtyRegistrations()')
     expect(reloadBlock.indexOf('syncDirtyRegistrations()')).toBeLessThan(reloadBlock.indexOf('if (!resolvedTaskId) return'))

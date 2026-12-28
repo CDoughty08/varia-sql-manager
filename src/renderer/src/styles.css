@@ -8656,6 +8656,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-canvas-shell.is-drop-active { box-shadow: inset 0 0 0 2px var(--varia-focusBorder); }
 .ssis-canvas-surface { position: absolute; inset: 0; outline: none; overflow: hidden; }
 .ssis-canvas-surface[data-menu-target] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.ssis-canvas-surface:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .ssis-canvas-surface > canvas { display: block; }
 .ssis-canvas-fallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); z-index: 10; text-align: center; padding: var(--varia-space-5); }
 .ssis-canvas-fallback.is-error { color: var(--varia-errorForeground); }

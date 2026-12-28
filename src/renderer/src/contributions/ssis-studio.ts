@@ -599,6 +599,12 @@ export function ssisStudioContribution({
     commands.register('ssisCanvas.nudgeRightLarge', {
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(32, 0) }
     }),
+    commands.register('ssisCanvas.selectNext', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectBeside?.(1) }
+    }),
+    commands.register('ssisCanvas.selectPrevious', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectBeside?.(-1) }
+    }),
     commands.register('ssisCanvas.rename', {
       run: args => {
         const target = ssisCanvasOf(args)
