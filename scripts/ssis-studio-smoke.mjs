@@ -26,6 +26,7 @@ import {
   popoutTab,
   popoutTabs,
   searchBox,
+  ssisDiffFit,
   ssisDocumentTab,
   ssisDocumentTabs,
   ssisEditorGroups,
@@ -1706,14 +1707,10 @@ try {
   })
   expect(cutOff).toEqual({ width: 300, count: 7, cut: [] })
   // At the smallest usual window both side panes leave the comparison about this much: every control fits and the code can be read.
-  const small = await diffView.evaluateHandle(view => { view.style.maxWidth = '414px'; return view })
+  await diffView.evaluate(view => { view.style.maxWidth = '414px' })
   await expect(diffView.getByRole('combobox', { name: 'Filter semantic changes' })).toBeVisible()
-  expect(await small.evaluate(view => {
-    const { right } = view.getBoundingClientRect(), counts = view.querySelector('.ssis-diff-summary-counts').getBoundingClientRect()
-    const controls = [...view.querySelectorAll('.ssis-sdiff-header :is(button, select), .ssis-diff-tree-hdr select')]
-    return { cut: controls.filter(control => control.getBoundingClientRect().right > right).map(control => control.textContent), countsOnOneLine: counts.right <= right && counts.height < 24 }
-  })).toEqual({ cut: [], countsOnOneLine: true })
-  await small.evaluate(view => { view.style.maxWidth = '' })
+  expect(await ssisDiffFit(diffView)).toEqual({ cut: [], countsOnOneLine: true })
+  await diffView.evaluate(view => { view.style.maxWidth = '' })
 
   // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through & durable diff restore.
   await overviewTab.click()

@@ -11342,7 +11342,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-diff-pick > span:not([data-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The document tab names the comparison, so a narrow pane gives the title's room to the mode control and the controls. */
 @container ssis-diff-head (max-width: 599px) {
-  .ssis-diff-title > :is(strong, .ssis-diff-branch) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-diff-title > strong,
+  .ssis-diff-title > .ssis-diff-branch { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-diff-field input,
   .ssis-diff-field select,
   .ssis-diff-controls-row > select { min-width: 0; width: 132px; }
@@ -11691,7 +11692,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   border-bottom: 1px solid var(--varia-panel-border);
   background: var(--varia-sideBar-background);
 }
-.ssis-diff-tree-hdr > * { flex: none; }
+.ssis-diff-tree-title,
+.ssis-diff-tree-hdr > .ssis-bar-choice { flex: none; }
 .ssis-diff-tree-hdr > .ssis-bar-choice { margin-left: auto; }
 .ssis-diff-tree-hdr .segmented-option { padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
 .ssis-diff-tree-title { overflow: hidden; text-overflow: ellipsis; }
