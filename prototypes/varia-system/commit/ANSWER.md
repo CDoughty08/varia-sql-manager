@@ -33,7 +33,7 @@ Both versions gave the same answers.
 
 | Sentence | Result |
 | --- | --- |
-| A closed attempt can never commit | **Holds with a condition.** 0 of 396 closed attempts in the combinations left a row. 600 questions that arrived just as the limit closed their attempt got either a yes or a closed attempt, never both. SQL that commits by itself, or that may fire a trigger, gets permission first and gives Unknown. **It fails** if a person takes the mark away, see below |
+| A closed attempt can never commit | **Holds with a condition.** 0 of 396 closed attempts in the combinations left a row. For 88 of them the test could have missed it, because a later attempt deletes the rows of the step first. 600 questions that arrived just as the limit closed their attempt got either a yes or a closed attempt, never both. SQL that commits by itself, or that may fire a trigger, gets permission first and gives Unknown. **It fails** if a person takes the mark away, see below |
 | No answer never means yes, and a second question saves again | **Holds.** The worker kept its transaction open until an answer came |
 | SQL Server shows an active transaction only with the right `VIEW SERVER PERFORMANCE STATE` | **Holds.** `VIEW SERVER STATE` includes it. `VIEW SERVER SECURITY STATE` and `VIEW DATABASE STATE` are not enough |
 | Without the right the result is *cannot tell* | **Holds** |
@@ -370,7 +370,7 @@ Three cases still fail. They have headings of their own at the end of this page.
 
 | Sentence of the page | Result |
 | --- | --- |
-| A closed attempt can never commit | **Holds with a condition.** 0 of 198 closed attempts left a row. **It fails** if a person takes the mark away from SQL with a `COMMIT` |
+| A closed attempt can never commit | **Holds with a condition.** 0 of 154 closed attempts left a row. For 44 more the test could have missed it, because a later attempt deletes the rows of the step first. **It fails** if a person takes the mark away from SQL with a `COMMIT` |
 | PostgreSQL can say what became of a recent transaction. That should settle most lost replies without anyone | **Holds.** All of them, as long as the server did not restart and permission did not come before SQL of your own. In those two cases it is none |
 | A check that looks too early finds nothing | **True here too.** While the transaction runs, the answer is *in progress*, and Rune waits. Without waiting the test doubled 15 of 15 |
 | After a restart Rune counts the old transaction as one it cannot see | **Holds,** but the number, the server's name and its start do not show every restart |
@@ -387,7 +387,7 @@ These are findings and suggestions. The page is not changed.
 | --- | --- |
 | SQL stays unmarked only if every statement is recognised as plain | **Needs a parser,** and none of the allowed packages has one. So the proof marks all SQL. PostgreSQL itself can [do a part of this](#sql-inside-a-do-block) |
 | Marked SQL gets permission first, and *not loaded* counts only once the old connection is gone | **Needed.** `ROLLBACK`, a wait and then an insert wrote its rows after somebody had looked. No right is needed: the login of the step sees its own old connection. Another login sees only that a process with this number is there |
-| Rune looks for triggers first | **Not needed.** A trigger cannot commit or roll back, also not with a procedure or with SQL put together at run time. It gets an error, and the load is Failed with no rows. Without the look, a table with a harmless trigger had 45 Unknowns in 120 loads, the same as one without. On SQL Server the look makes that 60 |
+| Rune looks for triggers first | **Not needed for the end of the transaction.** A trigger cannot commit or roll back, also not with a procedure or with SQL put together at run time. It gets an error, and the load is Failed with no rows. Without the look, a table with a harmless trigger had 45 Unknowns in 120 loads, the same as one without. On SQL Server the look makes that 60. **But the look also protects from something else:** a trigger that writes over a connection of its own, see [below](#fails-on-postgresql-a-trigger-that-writes-over-a-connection-of-its-own) |
 | Rune checks after an error if its transaction was committed | **Needed only for SQL of your own.** The savepoint tells, so there is no temporary table |
 | A procedure, or SQL that catches errors, is Unknown when it fails | **Not needed.** Neither can end Rune's transaction. After the error the savepoint shows that it is still the same one, so Failed is right |
 | An own transaction that was left open is rolled back | **Cannot happen.** There is none inside another. A second `BEGIN` is only a warning, and the load is committed as usual |
@@ -438,9 +438,9 @@ behind the same address, and each gave the old number to another transaction, wh
 - **The number really comes back.** After 10 of 10 crashes and 5 of 5 kills it was given again, and the number alone gave
   the wrong answer each time. PostgreSQL does not write a number to the disk when it gives it.
 - **It can be written first.** After `pg_logical_emit_message(false, '...', '', true)` the number was never given again, in
-  15 of 15, and the status was right also after the restart. It takes one more write to the disk. That could settle a restart
-  without a person. But Rune cannot tell a restarted server from an old copy of its files under the same address, so I would
-  keep *cannot tell*.
+  15 of 15. The status was right also after the restart, for 15 transactions that were still running and 15 that were
+  committed. It takes one more write to the disk. That could settle a restart without a person. But Rune cannot tell a
+  restarted server from an old copy of its files under the same address, so I would keep *cannot tell*.
 - **A number that is too old** gives an empty answer, after more than two million later transactions and a clean-up of all
   databases. **One that was never given** gives an error. Both count as *cannot tell*.
 
@@ -455,20 +455,32 @@ If every attempt first takes a lock that belongs to the step, `pg_advisory_xact_
 Then all 120 were loaded once, also without the right. The lock makes nothing in the database and
 ends with the transaction. Its cost: a stalled worker holds up the next attempt until its connection is gone.
 
+**The lock works only with `READ COMMITTED`,** and Rune has to ask for that itself, because a database can be set to
+something else. With `REPEATABLE READ` the first statement of the transaction, here the one that reads its number, fixes what
+the `DELETE` can see. Then the lock comes too late: the test had 20 rows instead of 10, and no error.
+
 ### Settings of the connection
 
 Each login may set these for its own connection:
 
 - **`client_connection_check_interval`,** here 1 second. Without it, SQL that writes row after row still wrote 5 seconds
-  after its line was cut. With it, the connection was gone after 1,067 ms at the longest in 60 rounds, and nothing was
-  written afterwards.
+  after its line was cut. With it, the connection was gone after 1,018 ms at the longest in 60 rounds, and nothing was
+  written afterwards. **A PostgreSQL server on Windows refuses it.** [The
+  manual](https://www.postgresql.org/docs/19/runtime-config-connection.html) names only Linux, macOS, illumos and BSD. The
+  build has to go on without it there, and somebody may wait for as long as the SQL takes. The code of this proof does not
+  go on: each of its loads would fail on such a server.
 - **`synchronous_commit = on`,** if the database has it off. With `off`, a crash took a confirmed row away in 10 of 10 tries.
   With `on` it was 0 of 10. Rune would call such a load *committed*, so nobody would hear of it.
 
+**SQL of your own can switch both off again,** and the transaction is still Rune's. A `DO` block does not prevent it, tried
+with `synchronous_commit`. So Rune sets that one once more in its last statement before the commit. Without this, a crash
+took a confirmed load away in 10 of 10 tries, and with it in 0 of 10. The other setting cannot be saved like this, because the
+SQL is still running when it matters. Then somebody waits longer, but nothing is doubled.
+
 ### Numbers for PostgreSQL
 
-From the proof workflow, [run 52178800343](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52178800343) on
-commit 21b4a3225: 115 cases passed and 3 failed as expected. The code has not changed since. None of the numbers decides the
+From the proof workflow, [run 52190034754](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52190034754) on
+commit 4dee0e391: 121 cases passed and 3 failed as expected. The code has not changed since. None of the numbers decides the
 answer except the zeros. The right means the right to call
 `pg_xact_status`. Everybody has it, and the proof took it away from one login on purpose. What that login shows is also what
 is left whenever the answer is *cannot tell*.
@@ -487,14 +499,14 @@ is left whenever the answer is *cannot tell*.
   counts the rows once the old connection is gone, settled all 53. After a restart 0.
 - **Rules broken on purpose** were caught every time, 40 of 40.
 - **What the extra steps cost,** on the shared machine of the workflow, so only to see that none is large, 500 times each:
-  the savepoint nothing that could be measured, reading what the request carries 1.6 ms in the middle, writing the number to
-  the disk 0.4 ms, and asking what became of it 5.8 ms, with a new connection.
+  the savepoint nothing that could be measured, reading what the request carries 1.9 ms in the middle, writing the number to
+  the disk 0.5 ms, and asking what became of it 6.9 ms, with a new connection.
 
-**Machine and versions.** GitHub's `ubuntu-24.04` with 4 processors (AMD EPYC 9V74) and 15 GB of memory. PostgreSQL 19.0 in
+**Machine and versions.** GitHub's `ubuntu-24.04` with 4 processors (AMD EPYC 7763) and 15 GB of memory. PostgreSQL 19.0 in
 the official image, on Debian 13, pinned by digest in `proof.json`. Npgsql 11.0.0, under the PostgreSQL License. The
 files that build the image are under the MIT License, and what is inside it has licenses of its own. Both are used only here.
 
-**Run it again:** `node prototypes/varia-system/run.mjs commit --phase 2` on Linux with Docker. It takes 11 to 15 minutes.
+**Run it again:** `node prototypes/varia-system/run.mjs commit --phase 2` on Linux with Docker. It takes 11 to 14 minutes.
 
 ### Things the build has to know about PostgreSQL
 
@@ -512,6 +524,9 @@ files that build the image are under the MIT License, and what is inside it has 
 - PostgreSQL before 19, and services such as Azure, Amazon RDS or a connection pooler in between, where the number of a
   process and the settings of a connection mean something else
 - An ordinary restart. The server was always killed
+- PostgreSQL on Windows. That it refuses `client_connection_check_interval` is from the manual, not from a run
+- A trigger that waits for the commit (`DEFERRABLE INITIALLY DEFERRED`) and switches `synchronous_commit` off there. It runs
+  after Rune's last statement, so Rune may not be able to prevent it
 - A copy of a running machine with its memory. It would have every value in the table
 - A computer that vanishes without closing its connection
 - A foreign table (`postgres_fdw`), extensions that start work of their own, and languages that can do anything, such as
@@ -528,15 +543,21 @@ Suggestions for [platform-recovery.md](../../../docs/platform-recovery.md):
 2. The same section, on `pg_xact_status`: say that its answer settles a lost reply only if permission came after your SQL.
    Otherwise *rolled back* says nothing about what the SQL did next.
 3. [Did it arrive](../../../docs/platform-recovery.md#did-it-arrive): *deleting one day's rows and loading them again* is safe
-   on PostgreSQL only if Rune sees the old transaction or takes a lock for the step.
+   on PostgreSQL only if Rune sees the old transaction, or takes a lock for the step in a transaction with `READ COMMITTED`.
 4. [Your own SQL](../../../docs/platform-recovery.md#your-own-sql) and
    [Triggers](../../../docs/platform-recovery.md#triggers): say that these rules are about SQL Server. For PostgreSQL the
-   look for triggers and Unknown for a procedure that fails can go. Marking needs a parser, which is a new package and a
-   question for the owner. Until then all SQL is marked, or runs in a `DO` block.
+   look for triggers and Unknown for a procedure that fails can go. Without the look there is a price: if a trigger writes
+   over a connection of its own and the worker is lost before permission, the step runs again by itself, and that write is
+   done twice. With the look a person would decide, but also for a table with a harmless trigger whenever its worker is lost.
+   Marking needs a parser, which is a new package and a question for the owner. Until then all SQL is marked, or runs in a
+   `DO` block.
 5. [Ask before committing](../../../docs/platform-recovery.md#ask-before-committing): *the target confirmed it* needs
-   `synchronous_commit` on, and a look at the answer to `COMMIT`.
+   `synchronous_commit` on, set again after your SQL, and a look at the answer to `COMMIT`.
 6. [What each step can promise](../../../docs/platform-recovery.md#what-each-step-can-promise): a step that adds rows in
    PostgreSQL can show *once*, if it has no SQL of its own. After a restart of the server a person is still asked.
+7. [Wait until the old attempt is over](../../../docs/platform-recovery.md#wait-until-the-old-attempt-is-over-then-look): say
+   that Rune sets `client_connection_check_interval` for its connection, so that the server ends SQL whose line was cut. A
+   server on Windows cannot do this, and there the wait can last for as long as the SQL does.
 
 ## Fails: SQL that commits, and a person took the mark away
 
@@ -570,8 +591,14 @@ runs again at once*.
 
 The target has a trigger that writes rows of the load into the same database with `dblink`. The load then fails and is
 rolled back. What the trigger wrote stays, and the next try writes it again. Rune cannot see this, because the
-transaction itself was rolled back as it should. A trigger that writes only to a log in this way does no harm. The sentence
-is *the target confirmed it did not happen*.
+transaction itself was rolled back as it should. A look for triggers would not help here.
+
+The same happens without an error, if the worker is lost before it asks for permission. The attempt is closed, the row of
+the trigger is there, and the step runs again by itself. Here a look for triggers would help: permission would come first, and
+the result would be Unknown, so a person decides. That is how it works on SQL Server. It was not built for PostgreSQL.
+
+A trigger that writes only to a log in this way does no harm. The sentences are *the target confirmed it did not happen* and,
+for the lost worker, *its piece runs again at once*.
 
 ## Fails on PostgreSQL: a step that replaces its rows does not wait
 
