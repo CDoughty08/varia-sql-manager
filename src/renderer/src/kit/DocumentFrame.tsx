@@ -451,12 +451,13 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
 /** `headerVerbs` for a rendered header, kept current as commands become available and toggles change. */
 export function useHeaderVerbs(verbs: readonly Verb[]): readonly HeaderVerb[] {
   const workbench = useWorkbench()
-  const enabled = useCommandsEnabled(verbs.map(verb => ({ id: verb.command, args: verb.args })))
-  const toggled = useCommandsToggled(verbs.map(verb => verb.command))
+  // A page's buttons say what works on that page, also while a document in another group is the active one.
+  const own = verbs.map(({ command, args }) => ({ id: command, args: args?.tabId === undefined ? args : { ...args, judgedBy: args.tabId } }))
+  const enabled = useCommandsEnabled(own), toggled = useCommandsToggled(own)
   const { values } = useServiceSnapshot(workbench.settings)
   // Tooltips name each verb's key, which the Shortcuts page can change.
   useKeybindingsRevision()
-  return headerVerbs(verbs, { platform: workbench.platform, settings: values, enabled, toggled, keyOf: id => workbench.keybindings.lookup(id), execute: (id, args) => void workbench.commands.execute(id, args, 'toolbar') })
+  return headerVerbs(verbs, { platform: workbench.platform, settings: values, enabled, toggled, keyOf: id => workbench.keybindings.lookup(id), execute: (id, args) => void workbench.commands.execute(id, args?.tabId === undefined ? args : { ...args, judgedBy: args.tabId }, 'toolbar') })
 }
 
 export interface DocumentFrameProps extends Omit<DocumentFrameViewProps, 'verbs'> { readonly verbs?: readonly Verb[] }

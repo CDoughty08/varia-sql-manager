@@ -372,7 +372,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     inlay or CodeLens contribution. `editor/query-hint-renderer.ts` uses an editor-owned decoration collection
     for injected text and an overlay for end-of-line actions and overflow. Neither changes the SQL or adds a view
     zone. Limit drawing to visible lines and at most 100 rows. Recheck ownership before navigating from the keyboard
-    inspector. Retire on edit, rebind, composition or disposal, including any open picker. Tagged hits bypass
+    inspector. Retire on edit, rebind, composition or disposal, including any open picker. While the SQL and its target
+    are unchanged (a run, its evidence, an index refresh), retire only the actions and the inspector: the injected text
+    rests in place and is swapped once, when the new facts and wildcards are in, or dropped if none will come. A running
+    BigQuery job keeps its session from answering the analysis, so incomplete facts wait for the end of the run,
+    and actions drawn from them wait for it even while its checks and prompts are open. Types
+    known from an earlier run or estimate last until the run ends. Tagged hits bypass
     definition gestures. The unpackaged smoke hook supplies positions and labels without a language request.
   - Resolve label appearance by hint ID in `shared/theme/query-hints.ts`. Inline text and statement actions
     inherit style, size and opacity independently. A blank colour uses the live `editorHint.<id>` theme token.
@@ -859,6 +864,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 Every path: constant text, values as parameters, names only through server-side `QUOTENAME`, checked by its offline
 lint, on its own pool or connection with a fixed prologue (the actual-plan collector has none, below). Never log names, SQL, values or messages.
+The background reads' prologues and shared texts start with `OwnSql.Marker`, a constant comment by which Recent Expensive
+Queries tells Varia's own statements; a new one starts with it too, and so does the text it passes to `sp_executesql`
+(`OwnSql.Mark`). What the user asks to run (query tabs, object actions, Kill Process, scripts) never carries it.
 - **Database switching (`DatabaseSwitch.UseAsync`, sole exception).** Microsoft.Data.SqlClient's `ChangeDatabaseAsync` delegates synchronously to `ChangeDatabase` (ignoring cancellation and hanging indefinitely when `ConnectTimeout` is 0), T-SQL `USE` cannot be parameterized, `EXEC(N'USE ' + QUOTENAME(@db))` does not persist database context after `EXEC` returns, and a session with `SET NOEXEC`/`PARSEONLY`/`SHOWPLAN` cannot run a pre-query `SELECT QUOTENAME(@db)`. Every SQL Server database switch therefore goes exclusively through `DatabaseSwitch.UseAsync` (`backend/Varia.Backend/DatabaseSwitch.cs`), which validates a non-blank, NUL-free `<= 128`-character `sysname`, bracket-escapes `]` to `]]` in `USE [...];`, attaches `SqlService.Attention`, and enforces a bounded 30-second fallback timeout when `ConnectTimeout == 0`. `tests/database-switch-lint.test.ts` forbids `ChangeDatabase`/`ChangeDatabaseAsync` everywhere in the backend and forbids client-constructed `USE [` SQL outside `DatabaseSwitch.cs`.
 Metadata built-ins stay out of every read: they ignore READ UNCOMMITTED, so behind another session's uncommitted DDL they
 wait out LOCK_TIMEOUT and fail with 1222, and `HAS_PERMS_BY_NAME` waits and then answers 0 without an error. The lints
@@ -1360,6 +1368,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   active window's: `useCommandEnabled` and the other hooks of `useCommand.ts` do so, and a component that calls
   `commands.isEnabled` or `isToggled` itself while it draws passes `scoped(args, useWorkspaceScope())`
   (`tests/window-workspace-scope.test.ts`).
+- **Document of a button.** A page's own buttons are judged by that page, not by the active document, so they stay as they
+  are while a query in another group is in use: `CommandArgs.judgedBy` names the document whose context keys count.
+  `useHeaderVerbs` sets it for every verb whose arguments name a `tabId`, and the Table Designer's toolbar sets it itself.
+  Menus and keys leave it out: they act on the active document.
 - **Provider gating.** Commands, submenus, Explorer kinds, object actions, live sources, settings pages and Script As
   kinds have `providers`, SQL Server only when absent. Commands (object and server actions' commands take their spec's)
   are gated at run time, and submenus in Object Explorer's menu: `CommandService.isEnabled` checks a command against `activeDocumentProvider`, or
@@ -1497,6 +1509,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; pressed, the stack stays put until the click; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+    A sort, filter, highlight, comparison, Pivot update or Combined rebuild that failed is an error toast (`ResultsService.fail`), unless
+    the Compare popover it was asked from still shows it. It replaces only a toast of the same work on the same result (for a
+    comparison, the same two results). The results toolbar's 8 s notice (`ResultsService.notify`) says only what was done or
+    canceled, or a limit reached.
     A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
@@ -1531,7 +1547,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`useQueryPromptFocus`). It goes with the document into any window and shifts nothing.
     It is never `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert
     (`guardModals`) and raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its
-    document (not its tab strip) or nowhere in its window (in a window the user is not in, only focus that was with its
+    document (of its tab strip only its own tab, for a run started since the query came into view) or nowhere in its window (in a window the user is not in, only focus that was with its
     document, without raising the window). Focus returns (`returnFocusTo`, after a closing modal's `inert` lifts; a dismissed toast's), output
     focus (`focusOutput`), editor commands (`focusedEditor`, `promptHolds`), Query Output, pane and run commands (`outputHeld`, the
     `CommandService`'s `held`), bookmarks (`BookmarkService`'s `waiting`) and the Query Bar's cost-hint actions
@@ -1562,7 +1578,16 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
-    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
+    running move nothing. What a run looks like (Cancel's face, the running color of both status bars, the output's
+    status line, the tab's mark, the workspace switcher's) waits `--varia-motion-delay` from when it was sent (`useRunLook`),
+    while Cancel, the accessible name and the refusal of input take effect at once. Its checks show, quietly, once they have
+    taken as long since it was asked for (`RunningQuery.requestedAt`), and a prompt at once; that quiet look then stays until
+    the run is seen running, so an answered prompt goes straight to a quick query's outcome. Until then
+    the status bars and the output's line keep what they said before, and a bar whose controls the run turned off carries
+    `data-run-starting` (`useRunStarting`: the Query Bar, a cross-engine pane's targets; `useOutputStarting`: the results
+    tools), which delays only their graying. A surface that shows a query running asks the same hook (the switcher, which speaks for every query, its
+    `useLongEnough`), except what is built anew for each run:
+    the grids, the messages, and the summary of a multi-server run, whose servers' phases are live from the start. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
     appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
     BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
     hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow

@@ -1022,6 +1022,7 @@ if (liveGroup is null)
         ("Entra", () => EntraChecks.RunAsync(Check)),
         ("Network", () => NetworkChecks.RunAsync(Check)),
         ("ConnectionPrincipal", () => ConnectionPrincipalChecks.RunAsync(Check)),
+        ("OwnSession", () => OwnSessionChecks.RunAsync(Check)),
         ("Store", Sync(() => StoreChecks.Run(Check))),
         ("View", Sync(() => ViewChecks.Run(Check))),
         ("WorkerGate", Sync(() => WorkerGateChecks.Run(Check))),

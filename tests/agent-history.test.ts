@@ -391,6 +391,7 @@ describe('the Log File Viewer', () => {
     // Switch to Run B (Backup:5): stepsFor and headStep clear immediately, table 1 gridState resets scroll/selection while preserving widths/sized, and loading shows.
     const stepGridState = logViewer.gridState(id, 1)
     stepGridState.topRow = 7
+    stepGridState.pushed = { from: 140, activeRow: undefined }
     stepGridState.widths = new Float64Array([140])
     stepGridState.sized = true
     api.agentHistoryMessage.mockClear()
@@ -400,6 +401,7 @@ describe('the Log File Viewer', () => {
     expect(logViewer.get(id)?.stepsFor).toBeUndefined()
     expect(logViewer.get(id)?.headStep).toBeUndefined()
     expect(logViewer.gridState(id, 1).topRow).toBe(0)
+    expect(logViewer.gridState(id, 1).pushed).toBeUndefined()
     expect(logViewer.gridState(id, 1).widths?.[0]).toBe(140)
     expect(logViewer.gridState(id, 1).sized).toBe(true)
     expect(logViewer.stepsWaiting(id)).toEqual({ kind: 'loading', text: "Reading the run's steps…" })

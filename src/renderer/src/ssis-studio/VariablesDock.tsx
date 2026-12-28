@@ -263,6 +263,13 @@ export default function VariablesDock({
     })
   }, [filter, showSystem, snapshot])
 
+  // A jump to a variable lands on its name, once its row is there.
+  const rowsRef = useRef<HTMLTableSectionElement>(null)
+  useEffect(() => {
+    const row = activeStore.takeReveal(packageId, filteredUserRows)
+    if (row) rowsRef.current?.children[filteredUserRows.indexOf(row)]?.querySelector('input')?.focus()
+  }, [activeStore, packageId, filteredUserRows, session.reveal, loading])
+
   return <><PaneKeyboard pane="variables" /><section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
@@ -361,7 +368,7 @@ export default function VariablesDock({
             <th className="ssis-col-actions">Actions</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody ref={rowsRef}>
           {loading && rows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">Loading variables…</td>
           </tr> : filteredUserRows.length === 0 && filteredSystemRows.length === 0 ? <tr>

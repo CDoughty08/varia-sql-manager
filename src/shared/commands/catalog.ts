@@ -343,7 +343,7 @@ export const commandCatalog = {
     menus: [{ menu: 'query', group: '1_execute', order: 2, mnemonic: 'u' }, { menu: 'editor.context', group: '2_execute', order: 2, mnemonic: 'u' }]
   },
   'query.cancel': {
-    title: 'Cancel Executing Query', category: 'Query', icon: 'debug-stop', precondition: 'queryRunning', unavailableHint: 'No query is running in this tab.', providers: both, methods: ['query.cancel'],
+    title: 'Cancel Executing Query', category: 'Query', icon: 'debug-stop', precondition: 'queryRunning && !queryCanceling', unavailableHint: 'No query is running in this tab.', providers: both, methods: ['query.cancel'],
     keybindings: [{ win: 'alt+pause', linux: 'alt+pause' }],
     menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'c' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'n' }]
   },

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { fileViews, rowTones, tableSpecs } from '../src/shared/activity/catalog'
 import { activityLiveArgsSchema } from '../src/shared/activity/schema'
 import { liveProbes } from '../src/shared/live/catalog'
-import { defaultFilesFilter, defaultProcessesFilter, defaultWaitsFilter, monitorArgs, type FilesFilter, type WaitsFilter } from '../src/renderer/src/activity/ActivityMonitorService'
+import { defaultFilesFilter, defaultProcessesFilter, defaultQueriesFilter, defaultWaitsFilter, monitorArgs, type FilesFilter, type WaitsFilter } from '../src/renderer/src/activity/ActivityMonitorService'
 import { MetricRing } from '../src/renderer/src/live/ring'
 import { errorLatencyMs, fileToneLabel, filesStatus, resourceEmptyNote, resourceTableIndex, sampleRated, waitsStatus, type ResourceFacts } from '../src/renderer/src/activity/panes/ResourcePanes'
 
@@ -25,7 +25,7 @@ describe('Resource Waits and Data File I/O panes', () => {
   })
   it('send args the live schema accepts for every view and the thresholds at their bounds', () => {
     for (const view of fileViews) for (const [warningMs, errorMs] of [[1, 1], [10_000, 10_000], [50, 20]]) {
-      const args = monitorArgs({ processes: defaultProcessesFilter, waits: waits({ hideBenign: false }), files: files({ view, warningMs, errorMs }) })
+      const args = monitorArgs({ processes: defaultProcessesFilter, waits: waits({ hideBenign: false }), queries: defaultQueriesFilter, files: files({ view, warningMs, errorMs }) })
       expect(activityLiveArgsSchema.safeParse(args).success, JSON.stringify(args)).toBe(true)
     }
   })

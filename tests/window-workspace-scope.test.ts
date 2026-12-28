@@ -178,7 +178,7 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     ssisPop.setFocused(true)
     expect(windows.activeWorkspace()).toBe('ssis')
     expect(commands.isEnabled('ssisWindow.variables')).toBe(true)
-    expect(stateSpy).toHaveBeenCalledWith('ssis')
+    expect(stateSpy).toHaveBeenCalledWith('ssis', undefined)
     expect(commands.isEnabled('query.execute')).toBe(false)
 
     // MenuService menubar stays pinned to Main Window ('sql') even while SSIS popout has focus.

@@ -171,6 +171,33 @@ const designers = [
 ] as const
 const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 
+describe('a row of the Problems panel', () => {
+  it('opens the variable, the package or the event handler it is about', async () => {
+    const mail = task('m', 'Send Mail', 'SendMail')
+    const graph = { ...nightly, eventHandlers: [{ id: 'h', refId: 'Package.EventHandlers[OnWarning]', dtsId: '{h}', eventName: 'OnWarning', disabled: false, executables: [mail], precedenceConstraints: [] }] } as unknown as SsisPackageGraphDto
+    const problem = (code: string, more: object) => ({ code, severity: 'warning', source: 'linter', message: code, ...more })
+    const linterDiagnostics = [
+      problem('SSIS004', { surface: 'variables', objectName: 'User::BatchDate' }), problem('SSIS010', { surface: 'package', objectName: 'Nightly' }), problem('SSIS002', { surface: 'eventHandlers', nodeId: 'm', objectName: 'Send Mail' })
+    ]
+    const requestOpenPackageVariables = vi.fn()
+    const { host, properties } = await mountDesigner('Control Flow', graph, 2, {
+      studio: { requestOpenPackageVariables },
+      snapshot: { diagnosticsByPackage: { [packageId]: { packageId, linterDiagnostics, validationDiagnostics: [], linting: false, validating: false, lintConfigLoaded: false, lintTruncated: false, validationTruncated: false, validationStatus: 'idle' } } }
+    })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Problems"]')!.click() })
+    const press = (code: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Package diagnostics"] button')].find(row => row.textContent?.includes(code))!.click() })
+    await press('SSIS004')
+    expect(requestOpenPackageVariables.mock.calls).toEqual([[undefined, packageId, 'Nightly.dtsx', 'User::BatchDate']])
+    const open = vi.spyOn(properties, 'open')
+    await press('SSIS010')
+    expect(open).toHaveBeenCalledWith({ kind: 'package', packageId, packageName: 'Nightly' }, { focus: false })
+    await press('SSIS002')
+    expect(host.querySelector('[role="tab"][title="Event Handlers"]')?.getAttribute('aria-selected')).toBe('true')
+    // The handler that holds the task, not the one the tab starts on.
+    expect(engines.at(-1)?.items.map(item => item.id)).toEqual(['m'])
+  })
+})
+
 describe('a run of the package designer', () => {
   const execution = (status: string, more: object = {}) => ({
     executionsByPackage: { [packageId]: { runId: 'run-1', packageId, packageName: 'Nightly', scope: 'package', status, targetBand: '16.0', startedAtMs: 1, nodeStatuses: {}, pathRowCounts: {}, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, skippedExecutableIds: [], ...more } }

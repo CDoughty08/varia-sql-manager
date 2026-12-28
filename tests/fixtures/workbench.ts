@@ -737,7 +737,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
     startupReconnect,
     activeElement
   })
-  const commands = new CommandService({ state: ws => context.getState(ws), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
+  const commands = new CommandService({ state: (ws, documentId) => context.getState(ws, documentId), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
@@ -768,7 +768,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const menuTargets = new MenuTargetService({ commandEnabled: () => true })
   const jobCategories = new JobCategoriesService({ api })
   const followCategories = followJobCategories(explorer, connections, jobCategories)
-  const menus = new MenuService({ platform, commands, context, keybindings, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus: focus.adapter, modalOpen: options.modal ?? (() => false), timers: options.timers, keyActsOnTab: event => { const command = keybindings.commandFor(event); return !!command && actsOnTab(command) }, targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined })
+  const menus = new MenuService({ platform, commands, context, keybindings, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus: focus.adapter, modalOpen: options.modal ?? (() => false), timers: options.timers, keyActsOnTab: event => { const command = keybindings.commandFor(event); return !!command && actsOnTab(command) }, targets: menuTargets, opens: operations.menuOpens, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : operations.readMenuTarget(target) })
   const sqlLanguage = { refreshCache: vi.fn(async (_id?: string) => true) }
   const indexCompletion = { refreshCache: vi.fn(async (_id?: string) => true) }
   const sqlDiagnostics = { getSnapshot: () => ({ documents: new Map() }), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined }

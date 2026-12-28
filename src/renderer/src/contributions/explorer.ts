@@ -419,10 +419,11 @@ export function explorerContribution({ commands, documents, connections, explore
       when: args => !!dependencies?.canOpen(nodeOf(args)),
       run: args => { peek?.close(); dependencies?.open(nodeOf(args)) }
     }),
-    // F5 in the card refreshes the card; elsewhere it refreshes the active Peek tab.
+    // F5 in the card refreshes the card; elsewhere it refreshes the active Peek tab. A tab's own button names its tab.
     commands.register('peek.refresh', {
-      when: () => !!peek?.getSnapshot().open || !!peekTabs?.view(documents.getSnapshot().activeId),
-      run: () => {
+      when: args => args?.tabId !== undefined ? !!peekTabs?.view(args.tabId) : !!peek?.getSnapshot().open || !!peekTabs?.view(documents.getSnapshot().activeId),
+      run: args => {
+        if (args?.tabId !== undefined) { peekTabs?.view(args.tabId)?.refresh(); return }
         const inCard = typeof document !== 'undefined' && !!windows.activeElement()?.closest('[data-peek-card]')
         if (inCard || !peekTabs?.view(documents.getSnapshot().activeId)) peek?.refresh()
         else peekTabs.view(documents.getSnapshot().activeId)?.refresh()

@@ -1311,7 +1311,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editors: () => documents.activeEditors()
   })
   const commands = new CommandService({
-    state: ws => context.getState(ws),
+    state: (ws, documentId) => context.getState(ws, documentId),
     modalOpen,
     // Query Output commands for a query that waits behind its own prompt (safety, Run Mode or cost) go to the prompt, as its editor's do
     // (`promptHolds`): its output waits, inert, and opens nothing over the prompt.
@@ -1356,7 +1356,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focusBeside: ({ id, element }) => { if (element.ownerDocument === windows.activeDocument()) { editorGroups.focusDocument(id); ssisEditorGroups.focusDocument(id) } },
     keyActsOnTab: event => { const command = keybindings.commandFor(event); return !!command && actsOnTab(command) },
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
-    menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined, editorCaret: () => editorCaret(documents, monaco),
+    menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, opens: operations.menuOpens, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : operations.readMenuTarget(target), editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api,
     onMenubarOpen: id => { if (id !== 'window') { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } },
     onMenubarCommand: id => { if (!passiveMainChannelCommands.has(id)) activateMainForCommand(id) },

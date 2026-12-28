@@ -186,10 +186,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     if (compare.getSnapshot().pinPicker !== picker || !home.current?.isConnected || home.current.ownerDocument.body !== host) {
       if (!('error' in outcome)) return
       const message = `Could not pin baseline “${trimmed}”. ${outcome.error}`
-      // A notice in hidden Results can expire unseen, and the tab may already show another run.
-      const source = workbench.results.currentEntry(tabId, picker.entryKey)
-      if (source && source.handle === entry?.handle && workbench.output.onScreen(tabId, 'results')) workbench.results.notify(tabId, message)
-      else workbench.notifications.notify({ severity: 'error', message })
+      workbench.notifications.notify({ severity: 'error', message, whole: true })
       return
     }
     if ('error' in outcome) {

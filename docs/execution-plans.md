@@ -435,6 +435,8 @@ Turning collection off keeps the tab and its history. Reset removes the tab unti
 - Each query tab keeps ten attempts in memory, including the running one. The report follows the latest run until you
   choose an execution. Switching tabs or output views keeps that choice and each report’s selected cells and scroll
   position. When the chosen execution falls out of history, the report follows the latest run again.
+- The notes line under the table shows the measurement scope and comparison rules over the report. Press it again, or
+  Escape, to close them.
 - Close Results, re-execution and turning collection off keep the history. **Query › Reset Client Statistics** clears
   it without changing the toggle or affecting SQL Server. Converting to Multi-Server, closing the tab or reloading or
   closing the workbench also clears it. A connection or database change, session loss, reconnect or change to Actual

@@ -28,9 +28,10 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { dateText } from '../properties/fields'
+import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
-import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import CreateSeveral, { SeveralBanner, SeveralState } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
 import { jobCopySection, jobLastRun, jobLastRunDuration, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
@@ -386,8 +387,10 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
 }
 
 /** Vitals right rail: Live Status, Identity (Job ID, Start step, Created, Last modified), and active Problems. */
-function JobVitals({ state, model, draft, problems, missing, nextRun, usualSeconds, onSelectTab }: {
+function JobVitals({ state, live, model, draft, problems, missing, nextRun, usualSeconds, onSelectTab }: {
   readonly state: JobDocumentState
+  /** The server is connected; without it, nothing says what the job does now. */
+  readonly live: boolean
   readonly model: AgentJobDocumentModel
   readonly draft: AgentJobDraft
   readonly problems: readonly AgentJobProblem[]
@@ -406,7 +409,7 @@ function JobVitals({ state, model, draft, problems, missing, nextRun, usualSecon
     {
       id: 'state',
       label: 'State',
-      content: <LiveState state={state} short />,
+      content: live ? <LiveState state={state} short /> : <StatusPill tone="neutral" label="Disconnected" />,
       copyable: false
     },
     {
@@ -468,6 +471,7 @@ function JobVitals({ state, model, draft, problems, missing, nextRun, usualSecon
 export default function JobDocument({ documentId }: { documentId: string }) {
   const { jobDocuments, connections } = useWorkbench()
   const { documents } = useServiceSnapshot(jobDocuments)
+  const live = useDocumentLive(jobDocuments, documentId)
   // What needs the server follows it at once, as a lost connection changes nothing of the document's own.
   useServiceSnapshot(connections)
   const { documents: historyDocs } = useServiceSnapshot(jobDocuments.history)
@@ -477,7 +481,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   if (!state) return <div className="agent-job-document" />
   const { model, draft } = state
   const editable = jobDocuments.canEdit(state.id), problems = jobDocuments.shownProblems(state.id), blocked = jobDocuments.saveBlocked(state.id), missing = jobDocuments.missing(state.id), problemSections = jobDocuments.problemSections(state.id)
-  const args = { tabId: state.id }
+  const args = agentDocumentArgs(state.id, 'activeDocumentIsAgentJob')
   // A new job shows its start panel first, so what comes before it has the panel's own header; a job on the server has its whole page from the start.
   const starting = state.phase === 'choosing' || (!draft && state.target.kind !== 'agentJob'), awaited = !model && state.target.kind === 'agentJob'
   const verbs: Verb[] = starting ? [] : [{ command: 'agentJob.reload', args, label: 'Reload' }, { command: 'agentJob.save', args, ...saveVerbLabel(!!model?.job || createdUnread(state) || awaited, state.changes), reason: blocked, emphasis: 'primary' }]
@@ -511,7 +515,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   </>
   const header = { title: name, subtitle: createdUnread(state) ? 'Job Properties' : state.promote ? (state.promote.mode === 'update' ? `Update from ${state.promote.sourceServer}` : `Copy from ${state.promote.sourceServer}`) : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.target.kind === 'agentJob' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
   const placeholder = state.phase === 'loading' ? <Skeleton rows={4} label="Reading the job" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the job could not be read.' : ''}</p>
-  if (starting) return <DocumentFrame id={frameId} {...header} state={<DocumentState progress={phaseLabel} readOnly={readOnly} />} banner={banner} attributes={{ 'data-agent-job': state.id }}>
+  if (starting) return <DocumentFrame id={frameId} {...header} state={<DocumentState progress={phaseLabel} readOnly={readOnly} live={live} />} banner={banner} attributes={{ 'data-agent-job': state.id }}>
     {/* It holds the focus of a New Job just opened, until the start panel is there to take it. */}
     {state.phase === 'choosing' ? <StartPanel state={state} service={jobDocuments} /> : <div className="agent-job-awaited" tabIndex={-1} data-agent-job-focus="">{placeholder}</div>}
   </DocumentFrame>
@@ -647,7 +651,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id={frameId}
       {...header}
       surface="full"
-      state={<DocumentState progress={phaseLabel} readOnly={readOnly} unread={unreadNotice(state)} kept={keptNotice(state, 'job', jobDocuments.live(state.id))} room={stateRoom}>{model && <LiveState state={state} />}</DocumentState>}
+      state={<DocumentState progress={phaseLabel} readOnly={readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'job', live)} room={stateRoom}>{model && <LiveState state={state} />}</DocumentState>}
       tools={<StartTools state={state} service={jobDocuments} />}
       verbs={verbs}
       kpis={kpis}
@@ -655,7 +659,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       tabs={tabs}
       activeTab={activeTab}
       onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))}
-      vitals={model && draft ? <JobVitals state={state} model={model} draft={draft} problems={problems} {...missing ? { missing } : {}} nextRun={nextRun} usualSeconds={usualSeconds} onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))} /> : <AwaitedVitals loading={state.phase === 'loading'} />}
+      vitals={model && draft ? <JobVitals state={state} live={live} model={model} draft={draft} problems={problems} {...missing ? { missing } : {}} nextRun={nextRun} usualSeconds={usualSeconds} onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))} /> : <AwaitedVitals loading={state.phase === 'loading'} />}
       vitalsTitle="Vitals"
       attributes={{ 'data-agent-job': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void jobDocuments.deliver(state.id, destination) }}

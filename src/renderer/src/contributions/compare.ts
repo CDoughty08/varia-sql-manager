@@ -5,27 +5,28 @@ import { stackReveals } from '../grid/result-picker'
 import { outputOf } from '../menus/targets'
 import { compareSources, fallbackText, type CompareChange } from '../results/CompareService'
 import { entryOf, hasMultiSummary, setKey, slotOf, summaryEntryKey } from '../results/ResultsService'
-import { captureTool, outputRun } from './output-target'
+import { captureTool, currentGrid, outputRun } from './output-target'
 
 /**
  * Compare Results… (the picker) and Compare with Previous Result with its Exact Text form (CompareService): the menu's grid, else
- * the focused one. Compare Results… opens the picker on that Table while another group's Table of the run shares a column with it;
+ * the focused one, else the one used last, else the run's first (as the toolbar's buttons take it). Compare Results… opens the picker on that Table while another group's Table of the run shares a column with it;
  * Compare with Previous compares it at once with the nearest earlier one. Tables of rows that have every row only: never a
  * Pivot, a comparison, a plan set or a Peek grid. The picker is a popover beside what opened it: the toolbar's Compare
  * button (which passes itself as `anchor`), else the grid it opens on.
  */
 export function compareContribution({ commands, compare, results, documents, menuTargets, output, queries, editorGroups }: Pick<Workbench, 'commands' | 'compare' | 'results' | 'documents' | 'menuTargets' | 'output' | 'queries'> & Partial<Pick<Workbench, 'editorGroups'>>): Disposable {
-  const capture = (args?: CommandArgs) => captureTool({ results, documents, menuTargets }, args, 'used')
+  const capture = (args?: CommandArgs) => captureTool({ results, documents, menuTargets }, args, 'grid')
   const gridOf = (args?: CommandArgs) => {
     const run = outputRun({ results, documents, menuTargets }, args)
     if (!run || run.view?.bare || run.tab.bare || args?.target && !run.grid) return undefined
-    const key = run.grid?.key ?? run.tab.focused ?? (hasMultiSummary(run.tab) ? summaryEntryKey : undefined)
+    const key = run.grid?.key ?? run.tab.focused ?? results.focusedEntry(run.tabId)?.key ?? (hasMultiSummary(run.tab) ? summaryEntryKey : undefined)
     return key !== undefined ? { tabId: run.tabId, key } : undefined
   }
   const previousOf = (args?: CommandArgs) => { const target = gridOf(args); return target && compare.canCompare(target.tabId, target.key) ? target : undefined }
   // The popover is drawn in the Results panel, so it is offered only while that panel shows: opened unseen, it would wait
   // there and take the focus when the panel came back.
   const showing = (tabId: string) => output.onScreen(tabId, 'results')
+  const hiddenText = 'Show the query’s results first.'
   const pickerOf = (args?: CommandArgs) => {
     const target = gridOf(args)
     return target && showing(target.tabId) && compare.canPick(target.tabId, target.key) ? target : undefined
@@ -94,9 +95,39 @@ export function compareContribution({ commands, compare, results, documents, men
       if (target && unitsOf(target) > 0) await compare.navigate(target.tabId, target.key, direction, { focus: true })
     }
   })
+  /** Why there is no result to compare or pin: none yet, the run not over, or the one meant gone. */
+  const missingReason = (args?: CommandArgs) => {
+    const view = outputOf(args)
+    if (view?.view === 'live') return undefined
+    const target = gridOf(args), tabId = target?.tabId ?? view?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
+    const tab = tabId ? results.getSnapshot()[tabId] : undefined
+    if (tab?.status === 'running') return 'Wait for the query to finish first.'
+    if (!tabId || !tab || tab.status === 'closed' || tab.sets.length === 0) return 'Execute a query that returns results first.'
+    // No command acts on a grid the backend lost or replaced, so a menu or the palette names one here that `gridOf` leaves out.
+    const key = target?.key ?? view?.entry ?? args?.outputEntry?.key
+    return key !== undefined && key !== summaryEntryKey && !currentGrid(results, tabId, key, { result: (view ?? args?.outputEntry)?.result }) ? 'This result is no longer available. Execute the query again.' : undefined
+  }
+  /** Why a result cannot be compared: `alone` when nothing it could be compared with shares a column. */
+  const comparingReason = (args: CommandArgs | undefined, alone: string) => {
+    const missing = missingReason(args)
+    if (missing) return missing
+    const target = gridOf(args), tab = target && results.getSnapshot()[target.tabId]
+    const entry = target && entryOf(tab?.sets, target.key)
+    if (!entry || entry.descriptor.kind !== 'rows' || slotOf(tab, entry.key)?.view !== 'table') return 'Only a query result table can be compared. Select one first.'
+    const { residence, state } = entry.handle.getSnapshot()
+    if (residence === 'remote') return 'Load result into memory first.'
+    return state === 'complete' ? alone : 'Wait for the result to finish loading first.'
+  }
   const command = (options: { readonly exact?: boolean }) => ({
     capture,
     when: (args?: CommandArgs) => !!previousOf(args),
+    unavailable: (args?: CommandArgs) => {
+      if (previousOf(args)) return undefined
+      const target = gridOf(args), tab = target && results.getSnapshot()[target.tabId]
+      // The first result stands in for a run whose grids were never used, and nothing comes before it.
+      const later = target && tab?.focused === undefined && tab?.sets.some(entry => compare.canCompare(target.tabId, entry.key))
+      return comparingReason(args, later ? 'Click the result to compare first.' : 'No earlier result has a column in common with this one.')
+    },
     run: async (args?: CommandArgs) => { const target = previousOf(args); if (target) await compare.compare(target.tabId, target.key, options) }
   })
   const registrations = [
@@ -107,11 +138,8 @@ export function compareContribution({ commands, compare, results, documents, men
       when: (args?: CommandArgs) => !!pickerOf(args),
       unavailable: (args?: CommandArgs) => {
         const target = gridOf(args)
-        if (!target) return undefined
-        const tab = results.getSnapshot()[target.tabId]
-        const entry = entryOf(tab?.sets, target.key)
-        if (entry?.handle.getSnapshot().residence === 'remote') return 'Load result into memory first.'
-        return undefined
+        if (pickerOf(args)) return undefined
+        return target && compare.canPick(target.tabId, target.key) ? hiddenText : comparingReason(args, 'No other result has a column in common with this one.')
       },
       run: (args?: CommandArgs) => {
         const target = pickerOf(args)
@@ -127,10 +155,10 @@ export function compareContribution({ commands, compare, results, documents, men
         return !!target && showing(target.tabId) && compare.canPinBaseline(target.tabId, target.key).ok
       },
       unavailable: (args?: CommandArgs) => {
-        const target = gridOf(args)
-        if (!target) return undefined
+        const target = gridOf(args), missing = missingReason(args)
+        if (missing || !target) return missing
         const check = compare.canPinBaseline(target.tabId, target.key)
-        return check.ok ? undefined : check.reason
+        return !check.ok ? check.reason : showing(target.tabId) ? undefined : hiddenText
       },
       run: (args?: CommandArgs) => {
         const target = gridOf(args)

@@ -56,13 +56,21 @@ describe('the results strip\'s Stop query', () => {
     // Reached by Tab: a button is in the tab order unless told otherwise.
     expect(button.tabIndex).toBe(0)
     const ran: string[] = []
+    api.cancel.mockResolvedValueOnce({ ok: true, value: { cancelled: true } })
     const off = commands.onDidExecute(event => ran.push(event.id))
+    button.focus()
+    await act(async () => { button.click() })
+    expect(ran).toEqual(['query.cancel'])
+    expect(api.cancel).toHaveBeenCalledWith(queryId)
+    // A cancel acknowledgement is not completion: the button stays, with its focus, until the run ends, then goes with the
+    // query. Meanwhile it says that it waits, and takes no more presses.
+    expect(stop()).toBe(button)
+    expect(document.activeElement).toBe(button)
+    expect([button.textContent, button.title, button.getAttribute('aria-disabled'), button.getAttribute('aria-keyshortcuts')]).toEqual(['Canceling…', 'Canceling: waiting for the server to stop the query', 'true', null])
+    expect(button.querySelector('[data-icon="loading"]')).not.toBeNull()
     await act(async () => { button.click() })
     off.dispose()
     expect(ran).toEqual(['query.cancel'])
-    expect(api.cancel).toHaveBeenCalledWith(queryId)
-    // A cancel acknowledgement is not completion: the button stays until the run ends, then goes with the query.
-    expect(stop()).not.toBeNull()
     await finish()
     expect(stop()).toBeNull()
   })

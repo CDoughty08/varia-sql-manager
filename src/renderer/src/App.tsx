@@ -34,6 +34,7 @@ import UnsavedDocumentsDialog from './UnsavedDocumentsDialog'
 import ScriptingStatus from './scripting/ScriptingStatus'
 import BackendBanner from './BackendBanner'
 import MemoryIndicator from './results/MemoryIndicator'
+import { useRunLook } from './results/use-running-look'
 import DiscardStatus from './results/DiscardStatus'
 import AgentJobStatus from './agent/AgentJobStatus'
 import AgentStartReviews from './agent/AgentStartReviews'
@@ -66,7 +67,6 @@ import { guardModals } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
 import { connectionEdge, statusBarAppearance } from './status-bar-appearance'
-import { useUnsentRunWaiting } from './query-prompts'
 import EnvironmentDialog from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
 import { environmentTag } from '../../shared/environments'
@@ -311,8 +311,7 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
   const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
-  const activeRunning = useServiceSelector(workbench.queries, snapshot => !!snapshot[active.id]?.running)
-  const activeWaiting = !!useUnsentRunWaiting(active.id)
+  const activeRunning = useRunLook(active.id).running
   const queryStatusBar = useServiceSelector(workbench.shellOptions, snapshot => snapshot.queryStatusBar)
   const activeKind = documentKind(active), isQuery = activeKind === 'sql', isCustom = isCustomKind(activeKind)
   const connection = connections.find(value => value.id === active.connectionId)
@@ -348,7 +347,7 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
   const compactConnection = backendState.status === 'ready' && !!active.id && isQuery && !queryStatusBar
   const queryStatus = active.id && !isCustom ? <QueryStatusBar tab={active} connection={connection} versions={versions} variant={queryStatusBar ? 'bar' : 'segment'} compact={compactConnection} /> : null
   const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
-  const sqlDataState = severity ?? (activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready')
+  const sqlDataState = severity ?? (activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready')
 
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (severity ?? 'ready') : sqlDataState}

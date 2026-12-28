@@ -11,9 +11,11 @@ import { useTicker } from '../core/useTicker'
 import { observeResize, watchCovered, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { useCanceling } from './use-canceling'
+import { useOutputStarting, useSaidBefore } from './use-running-look'
 import { useGridSetting } from './useGridSetting'
 import { gridLimits as g } from '../grid/constants'
-import ResultsStack, { scrollbarSize, stackRoom } from '../grid/ResultsStack'
+import ResultsStack, { scrollbarSize, stackRoom, useComparisonNotices } from '../grid/ResultsStack'
 import ResultsTabs, { selectedEntry, tabsLeast, tabsNeed } from '../grid/ResultsTabs'
 import { minGridHeight } from '../grid/stack'
 import ResultPlans from '../plans/ResultPlans'
@@ -36,7 +38,7 @@ import { usePulse } from './usePulse'
 import type { EndedRun, OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
-import { formatCount, formatDuration, formatElapsed, messagesSummary, multiRowsText, plural, runSummary, endedAt } from './status'
+import { formatCount, formatDuration, formatElapsed, isRunError, messagesSummary, multiRowsText, plural, runSummary, endedAt, type RunSummary } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
 interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
@@ -50,6 +52,7 @@ export function jobText(job: ResultJob): { readonly what: string; readonly done:
 }
 
 type SummaryRoom = readonly [outcome: string, rows: string]
+const noSets: TabResults['sets'] = []
 const usualRoom: SummaryRoom = ['Completed with errors', ' · 999,999 rows']
 const roomOf = (outcome: string, facts: readonly string[]): SummaryRoom => [outcome, facts.map(fact => ' · ' + fact).join('')]
 /** How a run's summary starts, on several servers or on one: the outcome, and the facts up to its rows. */
@@ -70,24 +73,32 @@ export function summaryRoom(tab: EndedRun & Pick<TabResults, 'heldRun'>): Summar
   return rooms.reduce((most, room) => room.join('').length > most.join('').length ? room : most, usualRoom)
 }
 /** The run summary in its room, drawn unseen (styles.css). */
-function RunStatus({ tab, tone, sentence, icon, outcome, facts }: { tab: TabResults; tone: string; sentence: string; icon: IconId; outcome: string; facts: readonly string[] }) {
+function RunStatus({ tab, starting, words }: { tab: TabResults; starting: boolean; words?: RunWords }) {
   const [room, rows] = summaryRoom(tab)
-  return <span className="output-status run-status" data-status={tab.status} data-tone={tone} title={sentence} data-room={room} data-room-rows={rows}>
+  return <span className="output-status run-status" data-status={tab.status} data-run-starting={starting ? '' : undefined} data-tone={words?.tone} title={words?.sentence} data-room={room} data-room-rows={rows}>
     <span className="run-summary">
-      <span className="run-outcome"><Icon name={icon} spin={icon === 'loading'} /><strong>{outcome}</strong></span>{facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}
+      {words && <><span className="run-outcome"><Icon name={words.icon} spin={words.icon === 'loading'} /><strong>{words.outcome}</strong></span>{words.facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}</>}
     </span>
   </span>
 }
+type RunWords = Omit<RunSummary, 'icon'> & { readonly icon: IconId }
 
 /** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence with every fact is its tooltip.
- *  A run that ended without a summary took until it ended, not until now. */
-function RunSummaryView({ tab }: { tab: TabResults }) {
+ *  A run that ended without a summary took until it ended, not until now. One that only just started leaves what the line
+ *  said before it. */
+function RunSummaryView({ tabId, tab }: { tabId: string; tab: TabResults }) {
   const { settings } = useWorkbench()
   const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
-  const now = useTicker(tab.status === 'running')
+  const canceling = useCanceling(tabId, tab.queryId)
+  const starting = useOutputStarting(tabId) && tab.status === 'running'
+  const now = useTicker(tab.status === 'running', 1000, tab.startedAt)
   const elapsedMs = tab.status === 'running' ? now - tab.startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
-  if (hasMultiSummary(tab)) {
-    const outcome = multiOutcomeInfo(tab)
+  const say = (): RunWords => {
+    if (!hasMultiSummary(tab)) return runSummary({
+      status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
+      bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly, canceling
+    })
+    const outcome = multiOutcomeInfo(tab, canceling)
     const tone = outcome.tone === 'ok' ? 'success' : outcome.tone === 'warn' ? 'warning' : outcome.tone === 'err' ? 'error' : 'running'
     const bytes = aggregateBytesProcessed(tab.multi!.targets)
     const facts = multiCounts(tab)
@@ -95,14 +106,10 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
     facts.push(tab.status === 'running' ? formatElapsed(elapsedMs) : formatDuration(elapsedMs))
     const time = tab.status === 'running' ? '' : endedAt(tab.multiSummary?.completedAt)
     if (time) facts.push(time)
-    const sentence = [outcome.label, ...facts].join(' · ')
-    return <RunStatus tab={tab} tone={tone} sentence={sentence} icon={outcome.icon} outcome={outcome.label} facts={facts} />
+    return { tone, sentence: [outcome.label, ...facts].join(' · '), icon: outcome.icon, outcome: outcome.label, facts }
   }
-  const summary = runSummary({
-    status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
-    bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly
-  })
-  return <RunStatus tab={tab} tone={summary.tone} sentence={summary.sentence} icon={summary.icon} outcome={summary.outcome} facts={summary.facts} />
+  const words = useSaidBefore(tabId, starting, say())
+  return <RunStatus tab={tab} starting={starting} words={words} />
 }
 
 /** Subscribe at the document, so a virtualized comparison and a collapsed output can still speak.
@@ -575,7 +582,7 @@ function OutputPane(props: Props) {
   const layoutFocus = useLayoutFocus(tabs, () => tabId ? results.focusedEntry(tabId)?.key : undefined)
   const plans = plansOf(tab)
   const planCount = estimated ? estimated.result?.plans.length ?? 0 : plans.length
-  const errors = !!tab?.messages.some(entry => entry.kind === 'error')
+  const errors = !!tab?.messages.some(isRunError)
   // Closed results keep the tab, without a count of sets that are gone. The count is of the query's own results (groups):
   // a Pivot or a comparison is a view of them, not one more, so with only comparisons left the badge hides.
   const sets = tab && tab.status !== 'closed' ? tab.groups.length : 0, messages = tab?.messages.length ?? 0
@@ -601,13 +608,14 @@ function OutputPane(props: Props) {
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
   const showStrip = !!tab && hasSets && messages > 0 && (stripSummary!.readable || tab.strip)
   const [summaryOpen, setSummaryOpen] = useState(false)
+  const comparisonNotices = useComparisonNotices(tab?.sets ?? noSets)
   let need = 0, least = 0
   if (tab && showStrip) {
-    const { grids, collapsed } = results.viewState(tabId)
+    const { grids, collapsed } = results.viewState(tabId), sized = { ...tab, comparisonNotices }
     // In place of closed results is a notice, which keeps the room of a grid.
     if (!shown) least = minGridHeight(scrollbarSize())
-    else if (tabs) { need = tabsNeed(tab, grids); least = tabsLeast(tab) }
-    else ({ need, least } = stackRoom(tab, collapsed, grids, summaryOpen))
+    else if (tabs) { need = tabsNeed(sized, grids); least = tabsLeast(sized) }
+    else ({ need, least } = stackRoom(sized, collapsed, grids, summaryOpen))
   }
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen
   // The results tools share the views' row until the pane needs a second row to keep the controls available.
@@ -682,7 +690,7 @@ function OutputPane(props: Props) {
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} onFocusLost={toolsFocusLost} />}
       {pane === 'plan' && estimated ? <EstimatedPlanChip state={estimated} tabId={tabId} />
-        : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
+        : tab && !tab.messagesOnly ? <RunSummaryView tabId={tabId} tab={tab} /> : <span className="output-spacer" />}
       {tab?.jobNotice && <div className="job-strip job-notice" title={tab.jobNotice}>{tab.jobNotice}</div>}
       <OutputTools {...props} tab={tab} pane={pane} />
     </div>

@@ -51,6 +51,8 @@ describe('the query status bar', () => {
     expect(lead({})).toEqual(['ready', 'plug', 'Connected.'])
     expect(lead({ connection: undefined })).toEqual(['disconnected', 'debug-disconnect', 'Disconnected.'])
     expect(lead({ running: true, run: run('running') })).toEqual(['executing', 'loading', 'Executing query…'])
+    expect(lead({ running: true, canceling: true, run: run('running') })).toEqual(['executing', 'loading', 'Canceling query…'])
+    expect(lead({ running: true, canceling: true, run: run('running'), multiMode: 'same', multiTargets: [{ provider: 'sqlserver', connected: true, enabled: true, phase: 'running' }] })).toEqual(['executing', 'loading', 'Canceling query…'])
     expect(lead({ run: run('completedWithErrors') })).toEqual(['ready', 'warning', 'Query completed with errors.'])
     expect(lead({ run: run('failed') })).toEqual(['error', 'error', 'Query failed.'])
     expect(lead({ run: run('cancelled') })).toEqual(['error', 'debug-stop', 'Query was canceled.'])
@@ -92,6 +94,8 @@ describe('the query status bar', () => {
     expect(servers({ running: true, run: run('running') }).text).toBe('2 SQL Servers (1 PROD) · Running')
     expect(servers({ running: true, run: run('running') }).segments[0].text).toBe('2 SQL Servers (1 PROD) · Running')
     expect([servers({}).text, servers({ run: run('completed') }).text]).toEqual(Array(2).fill('2 SQL Servers (1 PROD) · Ready'))
+    expect(servers({ running: true, canceling: true, run: run('running') }).text).toBe('2 SQL Servers (1 PROD) · Canceling…')
+    expect(servers({ running: true, canceling: true, run: run('running') }).segments[0].text).toBe('2 SQL Servers (1 PROD) · Canceling…')
     expect(multiTargetSummaryText('same', [target, { ...target, connected: false }], true).label).toBe('2 SQL Servers · 1 of 2 connected')
   })
   it('names the prompt a run waits at in place of running, on one server or many', () => {
