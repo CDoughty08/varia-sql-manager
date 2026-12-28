@@ -20,7 +20,7 @@ import { heldReason } from './operations'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
 import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
 import { compactCount, formatCount } from './status'
-import { useRunStarting } from './use-running-look'
+import { useOutputStarting } from './use-running-look'
 
 /** A tool's name: its command's, as the ⋯ menu, the grid's menu and the palette show it, without the ellipsis. */
 const nameOf = (id: CommandId): string => commandDescriptor(id).title.replace(/…$/, '')
@@ -699,7 +699,7 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
   // A re-run keeps the toolbar in place, disabled, until its first result arrives.
   const waiting = !!tab?.heldViews && tab.sets.length === 0
-  const starting = useRunStarting(tabId)
+  const starting = useOutputStarting(tabId)
   const unavailable = waiting ? 'available once a result arrives' : 'unavailable on Summary'
   // Saving to a table waits for the run's end, so its button keeps its place, disabled, while the query runs again.
   const couldSaveBqTable = useRef(false)

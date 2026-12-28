@@ -155,6 +155,8 @@ const isPunct = (t: Tok | undefined, ...chars: string[]): boolean => !!t && t.ki
 const isName = (t: Tok | undefined): t is Tok => !!t && (t.kind === 'word' || t.kind === 'quotedIdentifier')
 const isPiece = (t: Tok | undefined): t is Tok => !!t && (t.kind === 'word' || t.kind === 'number')
 
+const startsQuery = (t: Tok | undefined): boolean => isWord(t, 'SELECT', 'WITH', 'FROM')
+
 /** The pipe operator `|>`, which ends every clause before it. */
 const isPipe = (toks: readonly Tok[], at: number): boolean => isPunct(toks[at], '|') && isPunct(toks[at + 1], '>') && toks[at].end === toks[at + 1].start
 
@@ -281,7 +283,9 @@ function skipModifiers(toks: readonly Tok[], at: number, end: number, match: Int
   while (i < end) {
     if (isWord(toks[i], 'FOR') && isWord(toks[i + 1], 'SYSTEM_TIME')) {
       i += 2
-      while (i < end && !isPunct(toks[i], ',', ')') && !JOIN_WORDS.has(toks[i].upper) && !FROM_END.has(toks[i].upper) && !isWord(toks[i], 'ON', 'USING', 'AS')) {
+      // The AS of `AS OF` names no alias.
+      if (isWord(toks[i], 'AS') && isWord(toks[i + 1], 'OF')) i += 2
+      while (i < end && !isPipe(toks, i) && !isPunct(toks[i], ',', ')') && !JOIN_WORDS.has(toks[i].upper) && !FROM_END.has(toks[i].upper) && !isWord(toks[i], 'ON', 'USING', 'AS')) {
         if (isPunct(toks[i], '(')) { i = match[i] >= 0 ? match[i] + 1 : end; continue }
         i++
       }
@@ -289,6 +293,7 @@ function skipModifiers(toks: readonly Tok[], at: number, end: number, match: Int
     }
     if (isWord(toks[i], 'TABLESAMPLE', 'PIVOT', 'UNPIVOT')) {
       i++
+      if (isWord(toks[i], 'INCLUDE', 'EXCLUDE') && isWord(toks[i + 1], 'NULLS')) i++
       if (i < end && toks[i].kind === 'word') i++
       if (i < end && isPunct(toks[i], '(')) i = match[i] >= 0 ? match[i] + 1 : end
       continue
@@ -296,6 +301,18 @@ function skipModifiers(toks: readonly Tok[], at: number, end: number, match: Int
     break
   }
   return i
+}
+
+/** Whether the parentheses at `open`, where a FROM expects a table, hold a join (or one table) rather than a query. */
+function holdsJoin(toks: readonly Tok[], match: Int32Array, open: number): boolean {
+  for (let at = open; at - open <= COST_HYGIENE_MAX_DEPTH; at++) {
+    if (startsQuery(toks[at + 1])) return false
+    if (!isPunct(toks[at + 1], '(')) return true
+    // A group first inside it: what follows that one tells, and where nothing does, the parentheses are doubled.
+    const after = match[at + 1] + 1
+    if (after !== match[at]) return !isWord(toks[after], 'UNION', 'INTERSECT', 'EXCEPT', 'ORDER', 'LIMIT') && !isPipe(toks, after)
+  }
+  return false
 }
 
 /** Collects column references inside a pruning predicate token range (WHERE / ON / USING), without descending into subqueries. */
@@ -316,8 +333,7 @@ function collectPredicateRefs(
     if (isPunct(tok, '(')) {
       const close = match[i]
       if (close > i && close < end) {
-        const first = toks[i + 1]
-        if (isWord(first, 'SELECT', 'WITH')) {
+        if (startsQuery(toks[i + 1])) {
           analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
         } else {
           collectPredicateRefs(toks, match, i + 1, close, out, ctx, ctes, depth + 1)
@@ -499,6 +515,12 @@ function analyzeSingleBlock(
   }
 
   let i = from
+  // A query in parentheses: what follows it (a set operation's other side is a block of its own) filters its rows.
+  if (isPunct(lead, '(') && match[from] > from && match[from] < end) {
+    const target = analyzeRange(toks, match, from + 1, match[from], ctes, ctx, depth + 1)
+    if (target) referencedNested.push({ target })
+    i = match[from] + 1
+  }
   // Handle DML target: DELETE [FROM] tbl, UPDATE tbl, MERGE [INTO] tbl
   if (isWord(lead, 'DELETE', 'UPDATE', 'MERGE')) {
     let at = from + 1
@@ -512,7 +534,7 @@ function analyzeSingleBlock(
     if (isPunct(tok, '(')) {
       const close = match[i]
       if (close > i && close < end) {
-        if (isWord(toks[i + 1], 'SELECT', 'WITH')) analyzeRange(toks, match, i + 1, close, inner, ctx, depth + 1)
+        if (startsQuery(toks[i + 1])) analyzeRange(toks, match, i + 1, close, inner, ctx, depth + 1)
         i = close + 1
         continue
       }
@@ -568,13 +590,10 @@ function analyzeSingleBlock(
           const close = match[i]
           if (close > i && close < end) {
             // A join in parentheses: its tables are read like any others.
-            if (expected && !isWord(toks[i + 1], 'SELECT', 'WITH', 'FROM') && !isPunct(toks[i + 1], '(')) { i++; continue }
+            if (expected && holdsJoin(toks, match, i)) { i++; continue }
+            const derivedNode = expected ? analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1) : undefined
             expected = false
-            let derivedNode: BlockNode | undefined
-            if (isWord(toks[i + 1], 'SELECT', 'WITH')) {
-              derivedNode = analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
-            }
-            i = close + 1
+            i = skipModifiers(toks, close + 1, end, match)
             let derivedAlias: string | undefined
             if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) {
               derivedAlias = partsOf(toks[i + 1]).at(-1)
@@ -584,6 +603,7 @@ function analyzeSingleBlock(
               i++
             }
             if (derivedAlias) ranges.names.add(derivedAlias.toLowerCase())
+            i = skipModifiers(toks, i, end, match)
             if (derivedNode) {
               referencedNested.push({ alias: derivedAlias, target: derivedNode })
             }

@@ -972,6 +972,12 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     ['FROM p.d.t t |> JOIN p.d.u u ON t.a = u.a |> AGGREGATE COUNT(*) AS n GROUP BY b', false],
     ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET AS pos JOIN u ON TRUE', true],
     ['SELECT * FROM (p.d.t t JOIN u ON t.a = u.a)', true],
+    ['SELECT * FROM p.d.t FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP(), t.items', false],
+    ['SELECT * FROM p.d.t AS o FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP(), o.items', false],
+    ['FROM p.d.t FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP() |> EXTEND a AS b, c', false],
+    ['SELECT * FROM ((p.d.t t JOIN p.d.u u USING (a)) JOIN t.items ON TRUE)', false],
+    ['SELECT a FROM ((t JOIN u USING (a)) JOIN p.d.u USING (b))', true],
+    ['SELECT a FROM ((SELECT a FROM t))', true],
     ['FROM p.d.t |> WHERE a > 1 |> EXTEND a AS b, c |> LEFT JOIN u USING (a)', true],
     ['FROM t |> AGGREGATE COUNT(*)', true],
     // A table after all: another query's name, one declared later, a path quoted as one, and names around a derived table.
@@ -998,11 +1004,32 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
   it.each([
     ['SELECT 1 FROM a, UNNEST(a.x) AS i WITH OFFSET AS pos, b JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
     ['FROM a |> WHERE x > 1 |> JOIN b USING (x) |> EXTEND y, z |> CROSS JOIN c', ['p.d.a', 'p.d.b', 'p.d.c']],
-    ['SELECT 1 FROM (a JOIN b ON a.x = b.x) JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']]
-  ])('goes on to the tables joined after an offset, a pipe stage or a join in parentheses: %s', async (sql, tables) => {
+    ['SELECT 1 FROM (a JOIN b ON a.x = b.x) JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM ((a JOIN b USING (x)) JOIN c USING (y))', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (((a JOIN b USING (x))) JOIN c USING (y))', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM ((a)) JOIN (b JOIN (c)) ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM ((SELECT x FROM a) AS i JOIN b USING (x)) JOIN c USING (x)', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (((SELECT x FROM a)) i JOIN ((SELECT x FROM b) UNION ALL (SELECT x FROM c)) USING (x))', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (FROM a |> WHERE x > 1) JOIN ((SELECT x FROM b) LIMIT 5) USING (x) JOIN c USING (x)', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (SELECT * FROM a) PIVOT(SUM(x) FOR y IN (1, 2)) AS q JOIN b USING (z) JOIN c USING (z)', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (SELECT * FROM a) UNPIVOT INCLUDE NULLS (x FOR y IN (q, r)) JOIN b USING (z) JOIN c USING (z)', ['p.d.a', 'p.d.b', 'p.d.c']]
+  ])('goes on to the tables joined after an offset, a pipe stage or what is in parentheses: %s', async (sql, tables) => {
     const seen: string[] = []
     await analyzeBigQueryCostHygieneResult(sql, { project: 'p', dataset: 'd' }, async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined })
-    expect(seen).toEqual(tables)
+    expect(seen.toSorted()).toEqual(tables)
+  })
+
+  it('counts the filter around a query in doubled parentheses, and reads thousands of them at once', async () => {
+    const codes = async (sql: string) => (await analyzeBigQueryCostHygiene(sql, { project: 'proj', dataset: 'analytics' }, async requests => requests.map(({ path }): LanguageLookupAnswer => ({
+      state: 'ready', path, object: { name: 'events', kind: 'bqTable', detailed: true, bytes: 200 * MiB, partitioning: 'DAY on event_date', requirePartitionFilter: true } as LanguageLookupObject,
+      items: [{ name: 'event_date', kind: 'bqColumn', type: 'DATE', nullable: true }], truncated: false
+    } as LanguageLookupAnswer)))).map(hint => hint.code)
+    expect(await codes('SELECT id FROM ((SELECT id, event_date FROM events)) AS e')).toEqual(['unfiltered-partition'])
+    for (const filtered of ["SELECT id FROM ((SELECT id, event_date FROM events)) AS e WHERE e.event_date = '2026-01-01'", "SELECT id FROM ((SELECT id, event_date FROM events) UNION ALL (SELECT 1, DATE '2026-01-01')) WHERE event_date = '2026-01-01'",
+      "(SELECT id, event_date FROM events) |> WHERE event_date = '2026-01-01'"]) expect(await codes(filtered), filtered).toEqual([])
+    const deep = 100_000, started = performance.now()
+    await codes('SELECT 1 FROM ' + '('.repeat(deep) + 'events' + ')'.repeat(deep))
+    expect(performance.now() - started).toBeLessThan(5_000)
   })
 
   it('takes only the WHERE of a pipe for a filter, not the stages after it', async () => {

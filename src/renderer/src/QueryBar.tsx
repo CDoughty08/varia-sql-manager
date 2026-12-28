@@ -25,7 +25,7 @@ import type { ReadOnlyBlockedState } from './services/queries'
 import { useUnsentRunWaiting } from './query-prompts'
 import { cancelingLabel, cancelingTitle } from './results/status'
 import { useCanceling } from './results/use-canceling'
-import { useRunningLook } from './results/use-running-look'
+import { useRunLook } from './results/use-running-look'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
 
@@ -457,13 +457,13 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const isBigQuery = !!tab && documentProvider(tab) === 'bigquery' && !isMulti
   const canCancel = useCommandEnabled('query.cancel', commandArgs)
   // Reserved, but nothing is sent until its checks pass and its prompt is answered: Cancel stays, without the running color and time.
-  const waiting = useUnsentRunWaiting(queryKey)
+  const unsent = useUnsentRunWaiting(queryKey)
   // Cancel was pressed: the button says so until the server has stopped the query, and takes no more presses. Not disabled,
   // which would lose the keyboard focus.
   const canceling = useCanceling(queryKey)
+  // The button is Cancel to a press and by name at once, but keeps Execute's face until something of the run is seen.
+  const { shown, waiting } = useRunLook(queryKey)
   const timed = startedAt !== undefined && !waiting && !canceling
-  // The button is Cancel to a press and by name at once, but keeps Execute's face until the run is seen to be running.
-  const shown = useRunningLook(queryKey)
   const keys = { execute: useKeybindingLabel('query.execute'), cancel: useKeybindingLabel('query.cancel') }
   const accent = useConnectionAccent(model.color)
   const accentStyle = accent ? { '--query-bar-accent': accent } as CSSProperties : undefined
@@ -549,9 +549,9 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
         aria-label={running ? canceling ? cancelingLabel : 'Cancel' : scope.label}
         aria-disabled={running && canceling || undefined}
         aria-keyshortcuts={running ? canceling ? undefined : keys.cancel?.aria : keys.execute?.aria}
-        disabled={running ? !canCancel : !canExecute}
+        disabled={running ? !canCancel && !canceling : !canExecute}
         title={running
-          ? canceling ? cancelingTitle : waiting ? withKey(`${waiting} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
+          ? canceling ? cancelingTitle : unsent ? withKey(`${unsent} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
           : isMulti && !model.live
             ? multiUnreadyHint
             : model.connection?.lost ? lostHint : withKey(scope.selected ? `${scope.label} · ${scope.detail}` : scope.label, keys.execute)}

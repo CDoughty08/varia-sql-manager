@@ -12,7 +12,7 @@ import { observeResize, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useCanceling } from './use-canceling'
-import { useRunStarting, useSaidBefore } from './use-running-look'
+import { useOutputStarting, useSaidBefore } from './use-running-look'
 import { useGridSetting } from './useGridSetting'
 import { gridLimits as g } from '../grid/constants'
 import ResultsStack, { scrollbarSize, stackRoom } from '../grid/ResultsStack'
@@ -89,7 +89,7 @@ function RunSummaryView({ tabId, tab }: { tabId: string; tab: TabResults }) {
   const { settings } = useWorkbench()
   const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
   const canceling = useCanceling(tabId, tab.queryId)
-  const starting = useRunStarting(tabId) && tab.status === 'running'
+  const starting = useOutputStarting(tabId) && tab.status === 'running'
   const now = useTicker(tab.status === 'running', 1000, tab.startedAt)
   const elapsedMs = tab.status === 'running' ? now - tab.startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   const say = (): RunWords => {

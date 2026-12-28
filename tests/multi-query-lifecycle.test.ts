@@ -1455,7 +1455,7 @@ describe('Wave 2 Domain 1 Round 2 adversarial regression checks', () => {
     expect(after?.multiTargets).toBeUndefined()
     expect(after?.error).toContain('READ_ONLY_VIOLATION')
 
-    // A checked run that is sent still knows when it was asked for: the running look counts from there (useRunningLook).
+    // A checked run that is sent still knows when it was asked for: the running look tells from it whether the checks were seen (useRunLook).
     queries.beginMultiGate(doc.id)
     const asked = queries.getSnapshot()[doc.id]!.running!.startedAt, seen: (number | undefined)[] = []
     const watch = queries.subscribe(() => { const running = queries.getSnapshot()[doc.id]?.running; if (running && !running.gated) seen.push(running.requestedAt) })

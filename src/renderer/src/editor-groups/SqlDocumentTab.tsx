@@ -15,7 +15,8 @@ import Icon from '../Icon'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { useQueryPromptWaiting, useUnsentRunWaiting } from '../query-prompts'
 import { useCanceling } from '../results/use-canceling'
-import { useRunningLook } from '../results/use-running-look'
+import { checkingRun } from '../results/query-status'
+import { useRunLook } from '../results/use-running-look'
 import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
 import { queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
@@ -99,8 +100,8 @@ function useTabConnection(workbench: Workbench, tab: QueryTab | undefined) {
 function useTabRun(workbench: Workbench, id: string) {
   const running = useServiceSelector(workbench.queries, snapshot => !!snapshot[id]?.running)
   const canceling = useCanceling(id)
-  const prompt = useQueryPromptWaiting(id), unsent = useUnsentRunWaiting(id), shown = useRunningLook(id)
-  return { executing: running && !unsent, asking: !!prompt, state: prompt ?? (shown ? unsent ?? (canceling ? 'Canceling' : 'Executing') : undefined) }
+  const prompt = useQueryPromptWaiting(id), unsent = useUnsentRunWaiting(id), look = useRunLook(id)
+  return { executing: running && !unsent, asking: !!prompt || look.waiting !== undefined && look.waiting !== checkingRun, state: prompt ?? look.waiting ?? (look.running ? canceling ? 'Canceling' : 'Executing' : undefined) }
 }
 
 /** The language that tints a query tab's icon; undefined for any other document. */

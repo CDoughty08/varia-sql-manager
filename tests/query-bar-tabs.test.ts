@@ -448,8 +448,12 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
         await act(async () => { next(); await vi.advanceTimersByTimeAsync(0) })
       }
       expect(execute).toHaveBeenCalledOnce()
-      expect([time(), cancel().dataset.waiting]).toEqual(['0.0s', undefined])
-      await pass(1_400)
+      // The quiet Cancel of the checks stays until the query has run long enough to be seen running.
+      await pass(299)
+      expect([time(), cancel().dataset.waiting]).toEqual([undefined, ''])
+      await pass(1)
+      expect([time(), cancel().dataset.waiting]).toEqual(['0.3s', undefined])
+      await pass(1_100)
       expect(time()).toBe('1.4s')
     } finally {
       vi.useRealTimers()
@@ -550,7 +554,7 @@ describe('the running look', () => {
     const all = () => createElement(Fragment, null, createElement(QueryBar, { tabId: tab.id }), createElement(DocumentTab, tabProps(tab.id)), createElement(QueryStatusBar, { tab: documents.get(tab.id)!, connection: connections.get('a') as never, variant: 'bar' }), createElement(Slow))
     const { host } = await mount(all())
     const button = host.querySelector<HTMLButtonElement>('button.query-run')!, status = host.querySelector<HTMLElement>('.query-status-bar')!
-    const looks = () => ({ button: button.querySelector('.query-run-face .query-bar-label')!.textContent, cancel: button.classList.contains('cancel'), mark: host.querySelector('.tab-running')?.getAttribute('aria-label') ?? undefined,
+    const looks = () => ({ button: button.querySelector('.query-run-face .query-bar-label')!.textContent, cancel: button.classList.contains('cancel') ? 'waiting' in button.dataset ? 'quiet' : true : false, mark: host.querySelector('.tab-running')?.getAttribute('aria-label') ?? undefined,
       tone: status.dataset.tone, text: status.querySelector('.query-status-text')!.textContent })
     const pass = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
     return { host, button, run, looks, pass, commands, costPrompts, tab, results }
@@ -612,19 +616,72 @@ describe('the running look', () => {
     await run(start)
     expect(looks()).toEqual(executing)
   })
-  it('shows at once when Cancel is pressed or a prompt asks, and stays when a checked run is sent', async () => {
-    const { run, looks, pass, costPrompts, tab } = await shown()
+  it('shows at once when Cancel is pressed, on a button that keeps the focus', async () => {
+    const { button, commands, run, looks, tab } = await shown()
+    await run(start)
+    await act(async () => { button.focus() })
     await run({ ...start, canceling: true })
     expect(looks()).toMatchObject({ button: 'Canceling…', cancel: true, mark: 'Canceling', tone: 'executing' })
-    await run()
+    // The command itself is unavailable then.
+    expect(commands.isEnabled('query.cancel', { tabId: tab.id, state: { queryRunning: true } })).toBe(false)
+    expect([button.disabled, button.getAttribute('aria-disabled'), document.activeElement === button]).toEqual([false, 'true', true])
+  })
+  const checking = { button: 'Cancel', cancel: 'quiet', mark: 'Checking the query', tone: 'ready', text: 'Checking the query…' }
+  const asked = { button: 'Cancel', cancel: 'quiet', mark: 'Waiting for cost confirmation', tone: 'ready', text: 'Waiting for cost confirmation.' }
+  // Answered long after the run was asked for, and before a run without a prompt would have shown anything.
+  it.each([5000, 100])('goes from a prompt answered after %i ms straight to the outcome of a query that is over at once', async wait => {
+    const { run, looks, pass, costPrompts, tab } = await shown()
+    const prompt = () => act(async () => { void costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'c', thresholdBytes: 2 ** 33, prices: true, tabId: tab.id }) })
+    const answer = () => act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }) })
     await run({ ...start, gated: true })
     expect(looks()).toEqual(idle)
-    await act(async () => { void costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'c', thresholdBytes: 2 ** 33, prices: true, tabId: tab.id }) })
-    expect(looks()).toMatchObject({ button: 'Cancel', cancel: true, mark: 'Waiting for cost confirmation' })
-    await pass(5000)
-    await act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }) })
-    await run({ ...start, requestedAt: 10_000, startedAt: 15_000 })
+    await prompt()
+    expect(looks()).toEqual(asked)
+    await pass(wait)
+    await answer()
+    expect(looks()).toEqual(asked)
+    await run({ ...start, requestedAt: 10_000, startedAt: 10_000 + wait })
+    expect(looks()).toEqual(asked)
+    await pass(299)
+    expect(looks()).toEqual(asked)
+    await run()
+    expect(looks()).toEqual(idle)
+
+    // A longer one is seen running from there; checks that go on after the answer are said to.
+    const again = 10_000 + wait + 299
+    await run({ ...start, startedAt: again, gated: true })
+    await prompt()
+    await answer()
+    await pass(299)
+    expect(looks()).toEqual(asked)
+    await pass(1)
+    expect(looks()).toEqual(checking)
+    await run({ ...start, requestedAt: again, startedAt: again + 300 })
+    await pass(299)
+    expect(looks()).toEqual(checking)
+    await pass(1)
     expect(looks()).toEqual(executing)
+  })
+  it('counts from when a checked query is sent, so one that is over at once flashes nothing after its checks', async () => {
+    const { run, looks, pass } = await shown()
+    await run({ ...start, gated: true })
+    await pass(299)
+    expect(looks()).toEqual(idle)
+    // Sent before its checks were seen: nothing shows until it is seen running.
+    await run({ ...start, requestedAt: 10_000, startedAt: 10_299 })
+    await pass(299)
+    expect(looks()).toEqual(idle)
+    await pass(1)
+    expect(looks()).toEqual(executing)
+    await run()
+    await run({ ...start, startedAt: 10_599, gated: true })
+    await pass(300)
+    expect(looks()).toEqual(checking)
+    await run({ ...start, requestedAt: 10_599, startedAt: 10_899 })
+    await pass(299)
+    expect(looks()).toEqual(checking)
+    await run()
+    expect(looks()).toEqual(idle)
   })
   it('grays the controls the run turned off with it, not before, and holds nothing back after it', async () => {
     // The mark that delays the graying goes as the look shows: a delay left on for the whole run would hold a theme change back.
@@ -720,6 +777,8 @@ describe('refined 2-line DocumentTab', () => {
   })
 
   it('says a run that is not sent yet is checked or waits, never that it executes, in its mark, description, tooltip, Close and the overflow list', async () => {
+    vi.useFakeTimers()
+    cleanups.push(() => { vi.useRealTimers() })
     const { connections, documents, queries, mount, costPrompts } = fixture()
     connections.add(connectionInfo('prod'), connectionOptions)
     const tab = documents.create('Daily.sql', 'SELECT 1', 'master', 'prod'), run = { queryId: 'run-1', connectionId: 'prod', startedAt: 1 }
@@ -740,6 +799,7 @@ describe('refined 2-line DocumentTab', () => {
     await act(async () => { answer = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'c', thresholdBytes: 2 ** 33, prices: true, tabId: tab.id }) })
     expect(said()).toEqual(['Waiting for cost confirmation', true, 'Close Daily.sql'])
     await act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }); await answer })
+    await act(async () => { vi.advanceTimersByTime(300) })
     expect(said()).toEqual(['Checking the query', false, 'Close Daily.sql'])
     snapshot.mockReturnValue({ [tab.id]: { running: run } })
     await view.rerender(both())

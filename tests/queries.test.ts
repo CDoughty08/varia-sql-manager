@@ -760,7 +760,7 @@ describe('query orchestration', () => {
     expect(queries.isGated(f.tab.id)).toBe(false)
     // The gate ends in the update that sets the time: no bar can show the earlier one.
     expect(new Set(seen.map(String))).toEqual(new Set([',61000']))
-    // When Execute was pressed stays known: the running look counts from there, so it does not go away as the run is sent.
+    // When Execute was pressed stays known: the running look tells from it whether the checks were seen (useRunLook).
     expect(queries.getSnapshot()[f.tab.id].running?.requestedAt).toBe(1000)
     sent.resolve({ ok: true, value: output() })
     await execution

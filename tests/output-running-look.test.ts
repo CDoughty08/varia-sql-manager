@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// The output's own signs of a run wait as the Query Bar's do (useRunningLook): its status line and its tools go from one
+// The output's own signs of a run wait as the Query Bar's do (useRunLook): its status line and its tools go from one
 // outcome to the next when a query is over at once.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
@@ -97,6 +97,24 @@ describe('the output while a query only just runs', () => {
     expect(seconds()).toBe(' · 00:00:01')
     await pass(1000)
     expect(seconds()).toBe(' · 00:00:02')
+  })
+
+  it('keeps its last outcome also for a query that is over at once after a prompt or its checks', async () => {
+    const { queries, draw, pass, start, said, tools } = await output()
+    await (await start())(3)
+    await draw()
+    const gate = deferred<{ allowed: true }>()
+    queries.setSafetyGate(() => gate.promise)
+    const end = await start()
+    await pass(5_000)
+    // Nothing was sent: the tools still work, and nothing holds their look back.
+    expect([tools().dataset.runStarting, said()[0]]).toEqual([undefined, 'Completed'])
+    await act(async () => { gate.resolve({ allowed: true }); await vi.advanceTimersByTimeAsync(0) })
+    expect([tools().dataset.runStarting, tools().querySelector<HTMLButtonElement>('.results-choice-trigger')!.disabled]).toEqual(['', true])
+    await pass(299)
+    expect(said()).toEqual(['Completed', ' · 3 rows', 'success'])
+    await end(5)
+    expect(said()).toEqual(['Completed', ' · 5 rows', 'success'])
   })
 
   it('is blank until a first run is seen running', async () => {

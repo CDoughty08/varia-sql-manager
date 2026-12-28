@@ -11,7 +11,7 @@ import Icon from './Icon'
 import { resolveMultiTargets } from './MultiTargetPopover'
 import { queryStatusModel, type MultiQueryStatusTarget, type QueryStatusModel } from './results/query-status'
 import type { TabResults } from './results/ResultsService'
-import { useRunningLook } from './results/use-running-look'
+import { useRunLook } from './results/use-running-look'
 import type { LiveConnection } from './services/connections'
 import { liveBigQuerySession, liveQuerySession, type QueryState } from './services/queries'
 import { datasetOverride } from './BigQuerySessionChip'
@@ -19,7 +19,6 @@ import BigQuerySpendChip from './bigquery/BigQuerySpendChip'
 import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import { queryConnectionPresentation } from './query-connection'
 import { connectionEdge } from './status-bar-appearance'
-import { useUnsentRunWaiting } from './query-prompts'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
 const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
@@ -101,10 +100,10 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   const presentation = queryConnectionPresentation(tab, connection, rememberedTargets.find(target => target.id === tab.targetId))
   const values = useServiceSnapshot(settings).values
   const query = useServiceSnapshot(queries)[tab.id]
-  const shown = useRunningLook(tab.id), starting = !!query?.running && !shown
+  // One that was sent and is not seen running yet leaves what the bar said before it, also where that was what it waited for.
+  const { running, shown, waiting } = useRunLook(tab.id), starting = !!query?.running && !running && !(shown && query.running.gated)
   const current = useServiceSnapshot(results)[tab.id], run = starting ? undefined : current
-  const unsent = useUnsentRunWaiting(tab.id), waiting = shown ? unsent : undefined
-  const running = shown && !waiting, canceling = !!query?.running?.canceling
+  const canceling = !!query?.running?.canceling
   // A run that only just started leaves what the bar said before it, so a quick one changes the text once, to its outcome.
   const said = useRef<{ readonly tabId: string; readonly model: QueryStatusModel }>(undefined)
   const saying = useRef<QueryStatusModel>(undefined)

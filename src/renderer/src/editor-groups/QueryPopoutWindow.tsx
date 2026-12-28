@@ -6,8 +6,7 @@ import { isQueryDocument, type QueryTab } from '../documents'
 import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { connectionEdge, statusBarAppearance } from '../status-bar-appearance'
 import { BackendReadyDot } from '../BackendBanner'
-import { useUnsentRunWaiting } from '../query-prompts'
-import { useRunningLook } from '../results/use-running-look'
+import { useRunLook } from '../results/use-running-look'
 import EnvironmentTag from '../EnvironmentTag'
 import QueryStatusBar from '../QueryStatusBar'
 import EditorStatus from '../EditorStatus'
@@ -33,9 +32,8 @@ export default function QueryPopoutWindow({ record, controller }: {
     return activeGroup?.active ?? activeGroup?.documents[0] ?? ''
   })
   const activeTab = useServiceSelector(documents, snapshot => activeTabId ? snapshot.documents.find(tab => tab.id === activeTabId) : undefined)
-  const activeRunning = useRunningLook(activeTabId)
+  const activeRunning = useRunLook(activeTabId).running
   const severity = useServiceSelector(backend, snapshot => backendSeverity(snapshot.state))
-  const activeWaiting = !!useUnsentRunWaiting(activeTabId)
   const runtime = useServiceSelector(backend, snapshot => snapshot.state.status === 'ready' ? snapshot.state.runtime : undefined)
   const isQuery = !!activeTab && isQueryDocument(activeTab)
   // Single-connection tabs subscribe directly to the active connection object (Object.is skips unrelated connections while
@@ -89,7 +87,7 @@ export default function QueryPopoutWindow({ record, controller }: {
       <EditorAreaPane controller={controller} windowId={record.id} localStatus={record.status} />
     </main>
     <footer className="status-bar query-popout-footer" aria-label="Status bar"
-      data-state={severity ?? (activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready')}
+      data-state={severity ?? (activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready')}
       {...connectionEdge(accent)}
       onPointerDown={activateOnPrimaryPress} onFocus={activateWindow}>
       {appearance.environment && <span className="status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={appearance.environment} place="status" about={appearance.environmentAbout} /></span>}
