@@ -204,6 +204,13 @@ describe('New Database as a document', () => {
     act(() => name.blur())
     expect([shown(), marks(), room(), page.querySelectorAll('.new-database-problems').length]).toEqual([['Enter a database name.'], ['general'], undefined, 0])
     expect(name.getAttribute('aria-invalid')).toBe('true')
+    // What is wrong with their other fields is said, name or not.
+    const [data, log] = state().files
+    act(() => { newDatabase.setFile(id, data.key, { sizeMb: 0 }); newDatabase.setFile(id, log.key, { path: 'relative' }) })
+    expect(shown()).toEqual(['Enter a database name.', 'File 1: the initial size is a whole number of MB from 1 to 16,777,215.', expect.stringContaining('_log: Enter a full path')])
+    expect([...page.querySelectorAll('table [aria-invalid="true"]')].map(item => item.getAttribute('aria-label'))).toEqual(['Initial Size (MB) of File 1', 'Path of _log'])
+    act(() => { newDatabase.setFile(id, data.key, { sizeMb: data.sizeMb }); newDatabase.setFile(id, log.key, { path: log.path }) })
+    expect(shown()).toEqual(['Enter a database name.'])
     act(() => newDatabase.setName(id, 'Sales'))
     expect([shown(), room()]).toEqual([[], 'Enter a database name.'])
     await press('Add Filegroup to Rows')

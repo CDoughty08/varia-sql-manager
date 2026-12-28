@@ -10,6 +10,7 @@ import type { StatusTone } from '../../../shared/theme/tones.ts'
 import { useActionProgress } from '../actions/ActionProgressService'
 import DocumentState from '../agent/DocumentState'
 import { findInWindows } from '../core/focus'
+import { focusHeld } from '../core/modal'
 import { useTicker } from '../core/useTicker'
 import { windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -212,10 +213,12 @@ const restoreRoot = (documentId: string) => findInWindows(`[data-restore="${CSS.
 const focusPage = (documentId: string) => restoreRoot(documentId)?.querySelector<HTMLElement>('.document-sections')?.focus({ preventScroll: true })
 /**
  * Where focus goes once a question has its answer, after the question is gone: back to the header verb it answered for (Cancel,
- * Escape, Keep restoring), or on to the Run panel's title (Restore, Stop), so it never drops to the page.
+ * Escape, Keep restoring), or on to the Run panel's title (Restore, Stop), so it never drops to the page. The menus and the
+ * quick input keep it: moving it would close them, and they give it back themselves.
  */
 function focusAfter(documentId: string, target: CommandId | 'run', frames = 4): void {
   requestAnimationFrame(() => {
+    if (focusHeld()) return
     const frame = restoreRoot(documentId)
     const element = target === 'run' ? frame?.querySelector<HTMLElement>(`#${CSS.escape(`restore-${documentId}-run`)}`) : frame?.querySelector<HTMLElement>(`[data-command="${CSS.escape(target)}"]`)
     element?.focus()
@@ -227,12 +230,13 @@ function focusAfter(documentId: string, target: CommandId | 'run', frames = 4): 
 /**
  * A question about one verb, over the page under that verb, so nothing below it moves. It puts the danger answer first and the
  * safe one last, as SSIS's Stop Operation does, and the safe one is the default: it has focus and is drawn as the default
- * button. Escape answers it, and so does a press elsewhere or another tab over the document.
+ * button. Escape answers it, and so does a press elsewhere, a menu or another tab over the document.
  */
 function VerbQuestion({ documentId, verb, label, textId, children, danger, safe, onDanger, onSafe }: {
   readonly documentId: string; readonly verb: CommandId; readonly label: string; readonly textId: string; readonly children: ReactNode
   readonly danger: string; readonly safe: string; readonly onDanger: () => void; readonly onSafe: () => void
 }) {
+  const { menus } = useWorkbench()
   // A hidden tab's document is unmounted, and the question with it: it does not stay pending where nobody can answer it.
   const leave = useRef(onSafe), mounted = useRef(false)
   leave.current = onSafe
@@ -242,7 +246,8 @@ function VerbQuestion({ documentId, verb, label, textId, children, danger, safe,
     return () => { mounted.current = false; queueMicrotask(() => { if (!mounted.current) leave.current() }) }
   }, [])
   // Withdrawn while it has the focus (its server was lost), or answered: the page holds the focus until the answer moves it on.
-  useLayoutEffect(() => () => { if (windows.activeElement()?.closest('.restore-question')) focusPage(documentId) }, [documentId])
+  // Not for the menus (F10), which are about to take it: on the page it would close them.
+  useLayoutEffect(() => () => { if (!menus.ownsKeyboard() && windows.activeElement()?.closest('.restore-question')) focusPage(documentId) }, [documentId, menus])
   const anchor = () => {
     const root = restoreRoot(documentId)
     return root?.querySelector<HTMLElement>(`[data-command="${verb}"]`) ?? root?.querySelector<HTMLElement>('.document-header') ?? root
@@ -254,7 +259,7 @@ function VerbQuestion({ documentId, verb, label, textId, children, danger, safe,
       onSafe()
       // At once for a press elsewhere, so that what is pressed takes the focus next.
       if (pressed) focusPage(documentId)
-      else focusAfter(documentId, verb)
+      else if (!menus.ownsKeyboard()) focusAfter(documentId, verb)
     }}>
     {dismiss => <div className="ssis-stop-question">
       <Icon name="warning" className="state-chip-popover-icon" />

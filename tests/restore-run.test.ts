@@ -454,6 +454,35 @@ describe('Restore Database\'s questions on the page', () => {
     await answer('Stop')
     expect([question(), api.cancelObjectActions.mock.calls.length]).toEqual([null, 1])
   })
+  it('gives way to the menus, which keep the focus: F10 answers it with the safe answer and stays on the menu bar', async () => {
+    const fixture = await opened(), { restore, id, state, menus, sent } = fixture
+    mount(fixture)
+    const attached = menus.attach(window)
+    // The menu bar's button, which the title bar focuses once it has drawn the menus' state.
+    const bar = document.body.appendChild(document.createElement('nav')), file = bar.appendChild(document.createElement('button'))
+    bar.className = 'title-bar-menus'
+    file.dataset.menu = 'file'
+    cleanups.push(() => { attached.dispose(); bar.remove() })
+    const frames = () => act(async () => { for (let frame = 0; frame < 6; frame++) await new Promise(resolve => requestAnimationFrame(resolve)) })
+    const f10 = async () => {
+      expect(question()?.contains(document.activeElement)).toBe(true)
+      await act(async () => { menus.handleAccessKey('f10', new KeyboardEvent('keydown', { key: 'F10' })); await settled() })
+      expect([question(), menus.controller.view.menubar.focused]).toEqual([null, 'file'])
+      file.focus()
+      await frames()
+      expect([menus.controller.view.menubar.focused, document.activeElement]).toEqual(['file', file])
+      act(() => { menus.close('escape'); file.blur() })
+    }
+    await act(async () => { restore.updateDraft(id, { closeConnections: true }); await restore.run(id); await settled() })
+    await f10()
+    expect([state().run, sent()]).toEqual([undefined, []])
+    await act(async () => { await restore.run(id); await settled() })
+    await answer('Restore')
+    await frames()
+    await act(async () => { void restore.stop(id); await settled() })
+    await f10()
+    expect([state().run?.phase, state().run?.stopConfirm]).toEqual(['running', undefined])
+  })
   it('says that it reads the server in the header, and what the check found under the form', async () => {
     const fixture = await opened(), { restore, id, state } = fixture, page = mount(fixture)
     const held = deferred<ApiResult<ActionDescribeResult>>()

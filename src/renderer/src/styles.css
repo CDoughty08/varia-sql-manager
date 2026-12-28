@@ -6757,6 +6757,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .state-chip-trigger.ssis-state-chip[data-pill="warning"], .state-chip-trigger.ssis-state-chip[data-pill="warning"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .state-chip-trigger.ssis-state-chip[data-pill="critical"], .state-chip-trigger.ssis-state-chip[data-pill="critical"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 .state-chip-popover:is(.ssis-stop-popover, .ssis-state-popover) { width: max-content; max-width: min(400px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* A question fits its document beside another one (StateChipPopover), down to the width its two answers need. */
+.state-chip-popover.ssis-stop-popover { max-width: min(400px, calc(100vw - 16px), max(240px, var(--document-room, 100vw))); }
 .ssis-state-popover > .inline-error { padding: 0; }
 .ssis-stop-question { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-2); }
 .ssis-stop-question > p { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }

@@ -1243,6 +1243,17 @@ try {
   await expect(runConfirm).toHaveCount(0)
   await expect(restoreVerb('Restore')).toBeFocused()
   expect(await restoreRuns()).toHaveLength(0)
+  // In half a window, where the verbs start at the left, the question stays over its own document.
+  for (const width of [500, 360]) {
+    await runFrame.evaluate((frame, max) => { frame.style.maxWidth = `${max}px` }, width)
+    await restoreVerb('Restore').click()
+    await expect(runConfirm).toBeVisible()
+    const [form, asked] = await Promise.all([runFrame.boundingBox(), runConfirm.boundingBox()])
+    expect([asked.x >= form.x, asked.x + asked.width <= form.x + form.width], `the question stays over a document ${width} px wide`).toEqual([true, true])
+    await page.keyboard.press('Escape')
+    await expect(restoreVerb('Restore')).toBeFocused()
+  }
+  await runFrame.evaluate(frame => { frame.style.maxWidth = '' })
   await restoreVerb('Restore').click()
   await runConfirm.getByRole('button', { name: 'Restore', exact: true }).click()
   const runPanel = runFrame.getByRole('region', { name: 'Restoring AppData', exact: true })

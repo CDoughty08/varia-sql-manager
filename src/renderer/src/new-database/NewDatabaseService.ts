@@ -199,10 +199,10 @@ function waits(state: NewDatabaseState, problem: NewDatabaseProblem): boolean {
   return !!row && state.fresh.includes(row.key)
 }
 /** The problems the document shows, and those of rows still being filled in, whose room it keeps so that leaving one moves nothing.
- *  While the database has no name, that alone is said, not that the files which follow it have none either. */
+ *  While the database has no name, that is said, and not that the files which follow it have none either; what else is wrong with them is. */
 export function newDatabaseShownProblems(state: NewDatabaseState): { readonly shown: readonly NewDatabaseProblem[]; readonly waiting: readonly NewDatabaseProblem[] } {
   if (!state.touched) return { shown: [], waiting: [] }
-  const problems = newDatabaseStateProblems(state).filter(problem => problem.file === undefined || state.files[problem.file].named || state.name.trim() !== '')
+  const problems = newDatabaseStateProblems(state).filter(problem => problem.file === undefined || problem.column !== 'name' || state.files[problem.file].named || state.name.trim() !== '')
   return { shown: problems.filter(problem => !waits(state, problem)), waiting: problems.filter(problem => waits(state, problem) && problem.field !== 'name') }
 }
 

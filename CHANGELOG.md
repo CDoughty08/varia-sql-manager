@@ -20,6 +20,7 @@
 - **File names were cut off in Restore and New Database:** A field too narrow for its path now shows the end, so you can tell the files apart in Restore As, in the folder and device fields, and in New Database. In Select backup devices, a long folder is shortened and the file name stays whole. In New Database, the name columns are wider.
 - **New Database and Restore moved the form while you used them:** Progress now shows beside the title, and messages show under the form. Restore's questions open under the Restore or Stop button. They no longer push the form down.
 - **New Database showed the same error twice:** The error now appears once, and Dismiss removes it completely. When there are several steps, they are listed by name.
+- **The keyboard could stay on the menu bar after Escape:** If what you were working in was gone by the time you closed a menu, a button of the menu bar kept the focus. It now goes back to the open document.
 
 ## [0.13.2] - 2026-12-26
 

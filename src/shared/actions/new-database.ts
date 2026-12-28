@@ -185,12 +185,12 @@ function growthProblem(file: NewDatabaseFile): string | undefined {
   return undefined
 }
 
+export const databaseNameNeeded = 'Enter a database name.'
 /**
  * Every problem with a design, in the order the document shows them. `facts` adds the server's rules: Linux has no FILESTREAM,
  * FILESTREAM must be enabled, ledger needs SQL Server 2022, Partial containment needs contained database authentication, an
  * option's version band, and the file names the server's platform refuses.
  */
-export const databaseNameNeeded = 'Enter a database name.'
 export function newDatabaseProblems(name: string, design: NewDatabaseDesign, facts?: NewDatabaseFacts): NewDatabaseProblem[] {
   const problems: NewDatabaseProblem[] = []
   const add = (problem: NewDatabaseProblem) => { problems.push(problem) }
