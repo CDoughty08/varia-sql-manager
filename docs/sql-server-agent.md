@@ -125,7 +125,7 @@ keep their place.
   triangle. A new object shows none until something is typed, a required field is left empty or Save is tried, unless it
   opened as a copy; until then `Problems` in Vitals says what a new job or schedule still needs, under the other
   problems.
-- **The focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `ObjectInspectorFrame` and Schedules)
+- **The focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `DocumentFrame`, `ObjectInspectorFrame` and Schedules)
   while a save or a read turns its controls off. The control has it back once it can take it, or the one drawn in its
   place, or else the section's tab; in Schedules the selected schedule's row, so a schedule just created has it. A
   button that opens a part in its own place passes it into that part, and back when the part closes (`useFocusNext`): a

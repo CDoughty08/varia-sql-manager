@@ -36,7 +36,8 @@ import {
   tableModifiedTabs, tableProblemTabs, tableSpaceRatio, tableStatusPills, tableVitalsFacts, toFactItems,
   versioningFacts, type TableCatalogCounts, type TableInspectorTabId
 } from './table-fields'
-import type { TablePropertiesService, TablePropertiesState } from './TablePropertiesService'
+import ServerState from './Disconnected'
+import { tablePropertiesMessages, type TablePropertiesService, type TablePropertiesState } from './TablePropertiesService'
 
 const fieldId = (documentId: string, key: string) => `table-properties-${documentId}-${key}`
 const monoIdentity = new Set(['Name', 'Schema'])
@@ -439,7 +440,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
 
   if (!state) return <div className="table-properties" />
   const { model, draft } = state
-  const connected = tableProperties.isConnected(state.id)
+  const connected = tableProperties.isConnected(state.id), reason = connected ? undefined : tablePropertiesMessages.disconnected
   const editable = tableProperties.canEdit(state.id)
   const errors = tableProperties.errors(state.id)
   const problemTabs = tableProblemTabs(errors)
@@ -449,9 +450,9 @@ export default function TableProperties({ documentId }: { documentId: string }) 
   const verbs: Verb[] = state.phase === 'applying'
     ? [{ command: 'tableProperties.stop', args, emphasis: 'danger' }]
     : [
-      { command: 'tableProperties.refresh', args },
+      { command: 'tableProperties.refresh', args, reason },
       { command: 'tableProperties.discard', args },
-      applyVerb('tableProperties.apply', args, changeCount)
+      applyVerb('tableProperties.apply', args, changeCount, reason)
     ]
   const phaseLabel = state.phase === 'loading' ? 'Reading the table…' : state.phase === 'applying' ? 'Applying the changes…' : state.phase === 'confirming' ? 'Waiting for your answer…' : undefined
   const stopped = state.error?.code === 'CANCELLED'
@@ -475,7 +476,9 @@ export default function TableProperties({ documentId }: { documentId: string }) 
   const badges = model ? tableStatusPills(model) : []
   const headerState = <span className="table-inspector-badges">
     <StatusPill variant="tag" size="small" tone="neutral" label="SQL Server" />
-    {badges.map(badge => <StatusPill key={badge.id} size="small" tone={badge.tone} label={badge.label} title={badge.title} />)}
+    <ServerState documentId={state.id} disconnected={!connected} server={state.server} text={tablePropertiesMessages.disconnected}>
+      {badges.map(badge => <StatusPill key={badge.id} size="small" tone={badge.tone} label={badge.label} title={badge.title} />)}
+    </ServerState>
   </span>
 
   const tabProps: TabProps | undefined = model && draft ? { state, model, draft, editable, errors, service: tableProperties } : undefined

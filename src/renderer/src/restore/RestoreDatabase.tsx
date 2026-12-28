@@ -26,7 +26,8 @@ import {
   checkable, destinationNote, destinationOf, deviceDatabases, draftPlan, draftProblems, fileRows, restoreToText, setCells, setColumns, setManual, setReason, sourceDatabase, sourceSets,
   tailLogPossible, toggleSet, type RestoreDraft
 } from './model'
-import type { RestoreRun, RestoreService, RestoreState } from './RestoreService'
+import ServerState, { useDisconnected } from '../properties/Disconnected'
+import { restoreServiceMessages, type RestoreRun, type RestoreService, type RestoreState } from './RestoreService'
 import BackupTimeline from './BackupTimeline'
 import { outcomeTitle, overallPercent, restoredText, runNote, runSteps, sectionSummaries, stopQuestion, type RunOutcome } from './run'
 import { fieldId, PathField, Problems, type SectionProps } from './fields'
@@ -275,10 +276,10 @@ function RunPanel({ state, run, service }: { readonly state: RestoreState; reado
   const left = outcome ? [restoredText(run.database, run.restored, run.steps), restoring].filter(Boolean).join(' ') || undefined : undefined
   const again = service.canRun(state.id) ? [{ label: 'Restore again', run: () => void service.run(state.id) }] : []
   // A restore that runs at once (no confirm bar) replaces the verb that had focus with Stop, and Restore again goes with the panel it
-  // was in: the panel's title takes focus once drawn, so it never drops to the page. Focus elsewhere in the window stays where it is.
+  // was in: the panel's title takes focus once drawn, from Stop too, which the header gave it to. Focus elsewhere in the window stays where it is.
   useEffect(() => {
     const active = document.activeElement
-    if (!active || active === document.body || !active.isConnected) focusAfter(state.id, 'run')
+    if (!active || active === document.body || !active.isConnected || active.matches('[data-command="restoreDatabase.stop"]')) focusAfter(state.id, 'run')
   }, [state.id])
   return <section className="restore-run" aria-labelledby={titleId} data-run={run.phase}>
     <div className="restore-run-head">
@@ -344,6 +345,7 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
   const { documents } = useServiceSnapshot(restore)
   const state = documents[documentId]
   useFocusAfterCheck(documentId, state?.run?.phase)
+  const disconnected = useDisconnected(documentId, restore)
   if (!state) return <div className="restore-database" />
   const connectionId = workbench.documents.get(state.id)?.connectionId
   const browse: SectionProps['browse'] = (purpose, initialPath, options) => connectionId
@@ -371,10 +373,10 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
     content: <div data-restore-section={section.id} inert={checking}>{content(section.id)}</div> }))
   const loading = state.phase === 'loading' ? 'Reading the backups…' : state.sets === 'loading' ? 'Reading the backup sets…' : checking ? 'Reading the server before the restore…' : undefined
   const source = draft ? sourceDatabase(draft, facts) : ''
-  const args = { tabId: state.id }
+  const args = { tabId: state.id }, reason = disconnected ? restoreServiceMessages.disconnected : undefined
   const verbs: Verb[] = run?.phase === 'running'
     ? [{ command: 'restoreDatabase.stop', args, emphasis: 'danger' }]
-    : [{ command: 'restoreDatabase.refresh', args }, { command: 'restoreDatabase.run', args, emphasis: 'primary' }]
+    : [{ command: 'restoreDatabase.refresh', args, reason }, { command: 'restoreDatabase.run', args, emphasis: 'primary', reason }]
   const outcome = run && run.phase !== 'running' && run.phase !== 'checking' && run.phase !== 'confirm' ? run.phase : undefined
   const pill = run?.phase === 'running' ? <RunPill run={run} />
     : outcome ? <StatusPill tone={outcomeTones[outcome]} icon={outcomeIcons[outcome]} size="small" label={{ done: 'Restored', failed: 'Failed', stopped: 'Stopped', unknown: 'Unknown' }[outcome]} /> : undefined
@@ -387,7 +389,8 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
     {run && run.phase !== 'checking' && run.phase !== 'confirm' && <RunPanel state={state} run={run} service={restore} />}
   </>
   return <><DocumentFrame id={`restore-${state.id}`} title={draft?.destination ? `${title} - ${draft.destination}` : title} subtitle={source && source !== draft?.destination ? `from ${source}` : undefined}
-    crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]} state={pill} verbs={verbs} banner={banner} sections={sections} brief={!!summaries} frame={state.frame}
+    crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
+    state={<ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={restoreServiceMessages.disconnected}>{pill}</ServerState>} verbs={verbs} banner={banner} sections={sections} brief={!!summaries} frame={state.frame}
     onFrame={frame => restore.setFrame(state.id, frame)} attributes={{ 'data-restore': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void restore.deliver(state.id, destination) }} />
     {state.dialog === 'devices' && draft && <SelectBackupDevices state={state} draft={draft} service={restore} browse={browse} />}

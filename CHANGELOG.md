@@ -8,6 +8,9 @@
 - **An unhealthy availability group could be hidden in Object Explorer:** On a server with running jobs, the group's warning came second and was cut off in a narrow pane. It now comes first on the server's row. While all groups are healthy, the running jobs still come first.
 - **No sign of a slow refresh in Object Explorer:** Refreshing an expanded folder on a slow server looked as if nothing happened. The folder's icon now shows a spinner until the refresh is done, and the list stays readable meanwhile.
 - **Connect Folder did not say what failed:** Each failed server replaced the notice of the one before, and offline servers reported nothing at all. One notice now counts the servers that connected and lists each one that did not, with the reason.
+- **Properties, New Database and Restore did not say that the server was gone:** Database Properties, Table Properties, New Database and Restore Database now show Disconnected in the header, with a Reconnect button when you click it. The grayed buttons give the reason in their tooltips. What you entered is kept.
+- **Database Properties still said Normal after the connection was lost:** The green state is hidden until the server is back, in Table Properties too. The tabs of these pages have the same disconnected icon as query tabs.
+- **Keyboard focus was lost when a run started or stopped:** In New Database and the Properties pages, the focus now moves from OK or Apply to Stop, and back when the run ends. If you started it from a field, the focus returns to that field.
 
 ## [0.13.2] - 2026-12-26
 

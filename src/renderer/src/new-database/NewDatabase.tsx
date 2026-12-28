@@ -19,7 +19,8 @@ import Skeleton from '../kit/Skeleton'
 import StepList from '../kit/StepList'
 import Switch from '../kit/Switch'
 import { OptionField, SelectOwner } from '../properties/DatabaseProperties'
-import { filegroupsFor, fileTypesFor, newDatabaseKey, newDatabaseStateProblems, rowFileName, type NewDatabaseService, type NewDatabaseState, type NewFileRow, type NewGroupRow } from './NewDatabaseService'
+import ServerState, { useDisconnected } from '../properties/Disconnected'
+import { filegroupsFor, fileTypesFor, newDatabaseKey, newDatabaseMessages, newDatabaseStateProblems, rowFileName, type NewDatabaseService, type NewDatabaseState, type NewFileRow, type NewGroupRow } from './NewDatabaseService'
 
 const fieldId = (documentId: string, key: string) => `new-database-${documentId}-${key}`
 /** SSMS's header fields above the other options; Collation and Containment type are CREATE DATABASE's own. */
@@ -324,6 +325,7 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const { newDatabase, commands } = useWorkbench()
   const { documents } = useServiceSnapshot(newDatabase)
   const state = documents[documentId]
+  const disconnected = useDisconnected(documentId, newDatabase)
   if (!state) return <div className="new-database" />
   const editable = newDatabase.canEdit(state.id)
   const problems = state.model ? newDatabaseStateProblems(state) : []
@@ -331,7 +333,7 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const args = { tabId: state.id }
   const verbs: Verb[] = state.phase === 'creating'
     ? [{ command: 'newDatabase.stop', args, emphasis: 'danger' }]
-    : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary' }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
+    : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary', reason: disconnected ? newDatabaseMessages.disconnected : undefined }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the server…' : state.phase === 'creating' ? 'Creating the database…' : undefined
   const content = (page: PageId) => {
     if (!state.model) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the server" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the server could not be read.' : ''}</p>
@@ -364,6 +366,6 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   }
   return <FieldHints><DocumentFrame id={`new-database-${state.id}`} title={state.title} onKeyDown={onKeyDown}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
-    verbs={verbs} banner={banner} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
+    state={<ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={newDatabaseMessages.disconnected} />} verbs={verbs} banner={banner} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void newDatabase.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }
