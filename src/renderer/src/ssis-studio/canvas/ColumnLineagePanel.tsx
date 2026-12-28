@@ -14,6 +14,8 @@ import TabLabel from '../../kit/TabLabel'
 
 export interface ColumnLineagePanelProps {
   readonly taskKey?: string
+  /** The Data Flow has not arrived, or could not be read: nothing below says that it has no columns or no problems. */
+  readonly unread?: 'loading' | 'failed'
   readonly components: readonly SsisDataFlowComponentDto[]
   readonly tracesByLineageId: Readonly<Record<string, SsisColumnTraceDto>>
   readonly diagnostics: readonly SsisDataFlowDiagnosticDto[]
@@ -51,8 +53,16 @@ function hopToneClass(hopKind: SsisLineageHopDto['hopKind']): string {
   }
 }
 
+/** In a list's place until the Data Flow is read; the canvas beside it says why one could not be. */
+function UnreadLine({ unread, what }: { readonly unread: 'loading' | 'failed'; readonly what: string }) {
+  return <div className="ssis-lineage-empty" role="status">
+    {unread === 'loading' ? <><Icon name="loading" spin /><span>{`Loading ${what}…`}</span></> : <span>{`This Data Flow could not be loaded, so its ${what} are not known.`}</span>}
+  </div>
+}
+
 const ColumnLineagePanel = memo(function ColumnLineagePanel({
   taskKey,
+  unread,
   components,
   tracesByLineageId,
   diagnostics,
@@ -144,7 +154,8 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           onClick={() => setPanelTab('lineage')}
         >
           <TabLabel text="Lineage" />
-          <span className="ssis-sub-tab-count">{Object.keys(tracesByLineageId).length}</span>
+          {/* An unread Data Flow has no count, but its room is kept, so Diagnostics stays put when the count comes. */}
+          <span className="ssis-sub-tab-count" data-room={unread ? 'empty' : ''} aria-hidden={unread ? true : undefined}>{unread ? '' : Object.keys(tracesByLineageId).length}</span>
         </button>
         <button
           type="button"
@@ -334,7 +345,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           </button>}
         </div>
         <div className="ssis-lineage-list">
-          {allTraces.length === 0 ? (totalTraceCount > 0 && filter.trim() ? <div className="ssis-lineage-empty">
+          {unread ? <UnreadLine unread={unread} what="columns" /> : allTraces.length === 0 ? (totalTraceCount > 0 && filter.trim() ? <div className="ssis-lineage-empty">
             <span>No columns match &ldquo;{filter.trim()}&rdquo;.</span>
             <button type="button" className="ssis-lineage-clear-link" onClick={() => setFilter('')}>
               Clear search
@@ -364,6 +375,8 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           })}
         </div>
       </section>
+    </div> : unread ? <div className="ssis-lineage-body" aria-label="Data Flow diagnostics">
+      <UnreadLine unread={unread} what="diagnostics" />
     </div> : <div className="ssis-lineage-body" aria-label="Data Flow diagnostics">
       <div className="ssis-lineage-diag-summary">
         <span className={`ssis-pill ${errorCount > 0 ? 'err' : 'ok'}`}>

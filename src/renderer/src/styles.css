@@ -23,6 +23,15 @@ button, select { user-select: none; }
 button, input, select, textarea { font: inherit; }
 /* A value or placeholder wider than its field ends in an ellipsis, not mid-letter. */
 input { text-overflow: ellipsis; }
+/* Scrolled to its end, the file name (EndInput); with an ellipsis Chromium paints nothing of a value scrolled so. */
+input.end-input { text-overflow: clip; }
+/* A default name (a placeholder) cannot be scrolled, so the field's direction cuts it at its start; EndInput isolates the name, which keeps its own. */
+.end-input:placeholder-shown:not(:focus) { direction: rtl; text-align: left; text-overflow: ellipsis; }
+/* A path keeps its file name (PathText): only the folder gives way (a fraction of a pixel taken from the name would cut it with an ellipsis), unless the name alone is too long. */
+.path-text { display: flex; min-width: 0; }
+.path-text-folder, .path-text-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.path-text-folder { flex: 0 1000 auto; }
+.path-text-name { flex: 0 0 auto; max-width: 100%; }
 /* A check box or option button beside its text is centered on it; a label with a rule of its own keeps that. */
 :where(label:has(> input:is([type="checkbox"], [type="radio"]):first-child)) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 button { color: var(--varia-button-secondaryForeground); background: transparent; border: 1px solid transparent; border-radius: var(--varia-radius-sm); cursor: pointer; padding: 6px 9px; font-size: var(--varia-size-sm); line-height: 16px; white-space: nowrap; }
@@ -166,7 +175,7 @@ html, body { overflow: clip; }
 kbd { padding: 0 4px; color: var(--varia-keybindingLabel-foreground); font: var(--varia-size-xs)/14px var(--varia-font-ui); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); }
 select, input, textarea.property-input { background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-input-foreground); padding: 7px 9px; font-size: var(--varia-size-sm); line-height: 16px; }
 /* A .ui-field colors its own outline below: a border color here would also show its list's transparent side borders. */
-select:hover:not(.ui-field, :disabled, :focus-visible), input:hover:not(.ui-field, :disabled, :focus-visible), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
+select:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
 /* Selected text in a box looks as it does in the editor. High contrast keeps the system's own selection colors. */
 @media (forced-colors: none) { input::selection, textarea::selection { background: var(--varia-editor-selectionBackground); } }
@@ -1779,7 +1788,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-session-override-dataset { flex: 0 2 auto; }
 .query-session-reset { flex: 0 0 auto; width: 24px; min-width: 24px; height: calc(var(--varia-control) - 6px); margin-inline-end: 2px; padding: 0; display: inline-grid; place-items: center; border: 0; background: transparent; color: var(--varia-chip-activeForeground); }
 .query-session-reset:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
-.bigquery-session-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; width: 340px; max-width: calc(100vw - 16px); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); overflow: hidden; }
+.bigquery-session-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; width: 340px; max-width: calc(100vw - 16px); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); overflow: hidden auto; }
+/* Only the list of temp tables gives way to a short window, down to two lines; under that the whole popover scrolls. */
+.bigquery-session-popover > .bigquery-session-temps[data-scrolls] { flex: 0 1 auto; grid-template-rows: minmax(0, 1fr); min-height: calc(var(--varia-line-sm) + 2 * var(--varia-line-xs) + 14px); }
+.bigquery-session-temps > div { display: flex; flex-direction: column; min-height: 0; max-height: 100%; }
+.bigquery-session-temps .bigquery-session-value { min-height: 0; overflow-y: auto; }
+/* Room for the focus ring beside the names, which keep their place. */
+.bigquery-session-temps[data-scrolls] .bigquery-session-value { margin-inline: calc(-1 * var(--varia-space-1)); padding-inline: var(--varia-space-1); }
 .bigquery-session-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-session-head > span { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .bigquery-session-row { display: grid; grid-template-columns: 18px 1fr; align-items: start; gap: var(--varia-space-2); padding: 6px var(--varia-space-3); }
@@ -2822,7 +2837,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) { .rg-compare-chip[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; } .rg-compare-notice-action[aria-disabled="true"] { color: GrayText; opacity: 1; } }
 /* A live log scrolled up: rows that arrived since, and a way back to the tail (LiveGridPane). */
 .live-grid-new-rows { position: absolute; bottom: var(--varia-space-3); left: 50%; z-index: 5; transform: translateX(-50%); padding: var(--varia-space-0) var(--varia-space-3); border-radius: var(--varia-radius-pill); font: var(--varia-size-xs)/var(--varia-line-xs) var(--varia-font-ui); background: var(--varia-button-background); color: var(--varia-button-foreground); }
-.live-grid-new-rows:hover { background: var(--varia-button-hoverBackground); }
+.live-grid-new-rows:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .rg-overlay { position: absolute; inset: 22px 0 0; z-index: 4; display: grid; place-items: center; padding: 16px; text-align: center; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); background: var(--varia-resultsGrid-background); }
 .rg-overlay[data-empty] { pointer-events: none; }
 @media (forced-colors: active) {
@@ -2930,7 +2945,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .bq-job-card-head[data-scrolls] { position: static; }
 .bq-job-card[data-has-body] > .bq-job-card-head { border-bottom: 1px solid var(--varia-panel-border); margin-bottom: -1px; }
 .bq-job-card-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); flex: 1 1 320px; min-width: 0; font-size: var(--varia-size-xs); }
-.bq-job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.bq-job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }
 .bq-job-id { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 110px; max-width: 240px; color: var(--varia-foreground); user-select: text; }
 .bq-job-id-prefix { color: var(--varia-descriptionForeground); flex-shrink: 0; white-space: pre; }
 .bq-job-id-value { font-family: var(--varia-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2959,7 +2974,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .bq-job-table-link { display: inline-block; vertical-align: bottom; max-width: 100%; padding: 1px var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-resultsGrid-linkForeground); font: var(--varia-size-xs)/1.45 var(--varia-font-mono); text-decoration: underline; text-underline-offset: 2px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; user-select: text; }
 .bq-job-table-link:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .bq-job-table-link:disabled { opacity: 0.6; cursor: default; text-decoration: none; }
-.bq-job-dest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.bq-job-dest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }
 
 .bq-job-children { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-statusPill-infoBackground); }
 .bq-job-children[data-expired] { background: var(--varia-statusPill-criticalBackground); }
@@ -3447,7 +3462,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .intellisense-popover-footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding-top: var(--varia-space-2); margin-top: var(--varia-space-2); border-top: 1px solid var(--varia-menu-separatorBackground); }
 .intellisense-popover-primary, .intellisense-popover-secondary { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); font-weight: 600; cursor: pointer; }
 .intellisense-popover-primary { border: 1px solid transparent; background: var(--varia-button-background); color: var(--varia-button-foreground); }
-.intellisense-popover-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
+.intellisense-popover-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .intellisense-popover-secondary { border: 1px solid var(--varia-button-border); background: transparent; color: var(--varia-button-secondaryForeground); }
 .intellisense-popover-secondary:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .intellisense-popover-kbd { padding: 0 var(--varia-space-1); color: inherit; border: 1px solid currentColor; border-radius: var(--varia-radius-sm); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); }
@@ -3526,6 +3541,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connection-heading h2 { font-size: var(--varia-size-md); font-weight: 600; margin: 0; overflow-wrap: anywhere; }
 .connection-heading > .icon-button { flex: none; }
 .connection-heading + .connection-scroll { padding-top: var(--varia-space-3); }
+/* Disconnect's list of servers: what belongs to one stays together, and the gap is between them. */
+.disconnect-servers > li + li { margin-top: var(--varia-space-3); }
+.disconnect-servers p { margin: var(--varia-space-1) 0 0; }
 .connection-scroll { padding: var(--varia-space-1) var(--varia-space-4) var(--varia-space-3); overflow-y: auto; min-height: 0; }
 .connection-footer { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); flex-shrink: 0; }
 .connection-footer > span, .dialog-footer-spacer, .dialog-footer-message { flex: 1; min-width: 0; }
@@ -3993,14 +4011,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .attach-database-grid .attach-database-cell { box-sizing: border-box; width: 100%; min-width: 0; height: var(--varia-row); font-size: var(--varia-size-xs); }
 .attach-database-path { display: flex; gap: var(--varia-space-0); min-width: 0; }
 .attach-database-path > .attach-database-cell { flex: 1; }
-/* These inputs scroll to their end, the file name; with an ellipsis Chromium paints nothing of a value scrolled so. */
-.attach-database-path > .attach-database-cell { text-overflow: clip; }
 .attach-database-cell[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
-/* A path keeps its file name: only the folder gives way (a fraction of a pixel taken from the name would cut it with an ellipsis), unless the name alone is too long. */
-.attach-path { display: flex; min-width: 0; }
-.attach-path-folder, .attach-path-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attach-path-folder { flex: 0 1000 auto; }
-.attach-path-name { flex: 0 0 auto; max-width: 100%; }
 @media (forced-colors: active) {
   .attach-database-grid tr[data-selected] > td { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .attach-database-grid tr[data-selected] .attach-database-cell, .attach-database-grid tr[data-selected] .property-browse { forced-color-adjust: auto; }
@@ -4891,6 +4902,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   @media (forced-colors: active) { .document-nav { scrollbar-width: thin; } }
   .document-nav-item[aria-current="location"], .document-nav-item[aria-current="location"]:hover:not(:disabled) { box-shadow: inset 0 -2px 0 var(--varia-panelTitle-activeBorder); }
   .document-actions { flex: 0 1 auto; margin-left: 0; }
+  /* While they run, New Database and Restore have Stop in place of two verbs. The verbs' row is always their own, so that one less
+     never takes a row from the header and moves the form. */
+  .document-frame:is([data-new-database], [data-restore]) .document-actions { flex: 1 1 100%; }
 }
 @media (forced-colors: active) {
   /* Forced colors would box every item as a button and drop the current one's fill and edge: the list keeps no borders,
@@ -4914,8 +4928,10 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
    document that cannot read again, or whose lists stop short). */
 .document-banner { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: 0 var(--varia-space-4) var(--varia-space-2); }
 .document-banner:empty { display: none; }
+/* Under the content, which gives up its lower end for it: the page keeps its place, and a long message scrolls. */
+.document-outcome { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); box-sizing: border-box; max-height: 40%; overflow-y: auto; padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-panel-border); }
 .document-status { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
-.document-banner > .inline-error { padding: 0; }
+:is(.document-banner, .document-outcome) > .inline-error { padding: 0; }
 /* Property sheets (Database Properties as a document): label and control side by side, the note and error under the
    control. A field's description shows whole in the hint strip under the sections while its row is hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
@@ -5010,6 +5026,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    horizontal scroll. The columns of a few short words (types, sizes, counts, Yes or No) never wrap. */
 .properties-table > .object-dialog-grid { table-layout: auto; }
 .properties-table > .object-dialog-grid th, .properties-table > .object-dialog-grid td { white-space: normal; overflow-wrap: break-word; text-overflow: clip; }
+/* A row's name, value and bin stay level when the name has a line, or the room for one, under it. */
+.properties-extended .object-dialog-grid td { vertical-align: top; }
+.properties-extended .object-dialog-grid td > button { box-sizing: border-box; height: var(--varia-control); padding-block: 0; }
 .properties-table > .object-dialog-grid [data-wrap="anywhere"] { overflow-wrap: anywhere; }
 .properties-table > .object-dialog-grid [data-wrap="never"] { white-space: nowrap; }
 .properties-table + .field-note, .properties-filegroups > .field-note { margin-top: var(--varia-space-2); }
@@ -5020,18 +5039,14 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    stop), the Select backup devices list and the Backup Timeline. The timeline draws in CSS pixels; its marks take chart
    series colours from the page (ChartView's keys) and, under forced colours, system colours from here, with shapes that
    tell them apart either way. */
-/* Restore Database's run (D1f): the confirm bar, the Run panel at the top of the document, and the sections' summaries while it runs. */
-.restore-confirm { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.restore-confirm > .codicon, .restore-confirm > .icon { margin-top: 2px; }
-.restore-confirm-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.restore-confirm-text > p { margin: 0; }
-.restore-confirm-text > p + p { margin-top: var(--varia-space-1); }
-.restore-confirm button { flex: none; color: inherit; border-color: currentColor; }
-.restore-confirm button.danger, .restore-confirm button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
-/* The bar's buttons read danger first, safe last (as SSIS's Stop Operation bar), and the safe one is the default: filled and
-   ringed whether or not focus is visible, so Enter's answer shows before any key is pressed. */
-.restore-confirm button.default { background: var(--varia-editor-background); border-color: var(--varia-button-border); box-shadow: 0 0 0 1px currentColor; }
-@media (forced-colors: active) { .restore-confirm button.default { outline: 2px solid Highlight; outline-offset: 1px; } }
+/* Restore Database's run (D1f): its questions, the Run panel at the top of the document, and the sections' summaries while it runs. */
+.restore-question-text { min-width: 0; overflow-wrap: anywhere; }
+.restore-question-text > p { margin: 0; }
+.restore-question-text > p + p { margin-top: var(--varia-space-1); }
+/* The buttons read danger first, safe last (as SSIS's Stop Operation), and the safe one is the default: ringed whether or not
+   focus is visible, so Enter's answer shows before any key is pressed. */
+.restore-question button.default { border-color: var(--varia-button-border); box-shadow: 0 0 0 1px currentColor; }
+@media (forced-colors: active) { .restore-question button.default { outline: 2px solid Highlight; outline-offset: 1px; } }
 .restore-run { display: grid; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .restore-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); }
 .restore-run-title { flex: 1 1 0; min-width: 0; margin: 0; font-size: var(--varia-size-md); font-weight: 600; overflow-wrap: anywhere; }
@@ -5073,7 +5088,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .restore-media { display: flex; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .restore-media > .list-box { flex: 1; min-width: 0; }
 .restore-media-buttons { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.connection-modal.sub-dialog.restore-timeline { width: min(560px, calc(100vw - 48px)); }
+.connection-modal.sub-dialog:is(.restore-timeline, .restore-devices) { width: min(560px, calc(100vw - 48px)); }
 .restore-timeline-mode { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0 0 var(--varia-space-2); padding: 0; border: 0; }
 .restore-timeline-mode > legend { margin-bottom: var(--varia-space-1); padding: 0; font-size: var(--varia-size-xs); }
 .restore-recovery { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: var(--varia-space-2) 0; padding: 0; border: 0; min-width: 0; }
@@ -5101,7 +5116,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* New Database (D1b): its grids edit in place, so a cell holds a borderless field that fills it; the File Name's
    default shows as an italic placeholder, as SSMS shows <default> names. */
 .new-database-cell { width: 100%; min-width: 0; height: var(--varia-row); padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
-.new-database-cell:hover:not(:disabled), .new-database-cell:focus { border-color: var(--varia-input-border); background: var(--varia-input-background); }
+.new-database-cell:hover:not(:disabled, [aria-invalid="true"]), .new-database-cell:focus { border-color: var(--varia-input-border); background: var(--varia-input-background); }
 .new-database-cell[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
 .new-database-number { min-width: 9ch; font-variant-numeric: tabular-nums; }
 .new-database-file-name::placeholder { font-style: italic; color: var(--varia-descriptionForeground); }
@@ -5109,10 +5124,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .new-database-browse { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
 .new-database-browse > .new-database-cell, .new-database-growth { flex: 1; min-width: 0; }
 /* Each field keeps room for a readable name or path at any width: past that the grid scrolls (.properties-table) rather
-   than squeezing a field to a few letters. Its title shows the whole value. */
-.new-database-cell.new-database-name { min-width: 16ch; }
-.new-database-cell.new-database-file-name { min-width: 20ch; }
-.new-database-browse > .new-database-path { min-width: 24ch; }
+   than squeezing a field to a few letters. The names get more than the path, which most rows share, and each shows its end
+   (EndInput); its title shows the whole value. */
+.new-database-cell.new-database-name { min-width: 22ch; }
+.new-database-cell.new-database-file-name { min-width: 24ch; }
+.new-database-browse > .new-database-path { min-width: 18ch; }
 /* A select also holds its arrow: File Type takes its longest choice, and Filegroup, whose names are free, room for PRIMARY. */
 .new-database-cell.new-database-type { min-width: max-content; }
 .new-database-cell.new-database-filegroup { min-width: 14ch; }
@@ -6747,6 +6763,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .state-chip-trigger.ssis-state-chip[data-pill="warning"], .state-chip-trigger.ssis-state-chip[data-pill="warning"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .state-chip-trigger.ssis-state-chip[data-pill="critical"], .state-chip-trigger.ssis-state-chip[data-pill="critical"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 .state-chip-popover:is(.ssis-stop-popover, .ssis-state-popover) { width: max-content; max-width: min(400px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* A question fits its document beside another one (StateChipPopover), down to the width its two answers need. */
+.state-chip-popover.ssis-stop-popover { max-width: min(400px, calc(100vw - 16px), max(240px, var(--document-room, 100vw))); }
 .ssis-state-popover > .inline-error { padding: 0; }
 .ssis-stop-question { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-2); }
 .ssis-stop-question > p { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
@@ -6997,7 +7015,24 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
   .ssis-history-bar[data-warnings]::after { background: CanvasText; }
 }
 /* BigQuery Properties inspector (OP-2b): surface-specific pills, flow section headers, fill toolbars and label chips. */
-.bq-props-pills { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }
+/* One line, as tall with the Refresh failed chip as without it, and no wider: the chip's box has no width of its own in the heading's sum
+   (its containment), so the path and the name keep theirs, and it takes its room in here, from the space left over, then the kind, then the
+   longest pills (each keeps a few letters, and its tooltip). Only a name that leaves less than all of them need at the least gives way.
+   The chip's room (its gap, its words, its icon and its edges) is in the font of its words, which differs from system to system. */
+.bq-props-state { --bq-props-failed-room: calc(12ch + 42px); --bq-props-pills-least: calc(30px + var(--bq-props-more-pills) * (48px + var(--varia-space-1))); display: flex; flex: 1 1e5 auto; align-items: center; align-self: center; gap: var(--varia-space-2); min-width: var(--bq-props-pills-least); min-height: 20px; font-size: var(--varia-size-xs); font-weight: 600; }
+.bq-props-state:has(> .bq-props-failed) { min-width: calc(var(--bq-props-pills-least) + var(--bq-props-failed-room)); }
+/* On the line of the path and the name, whose text is larger. */
+.bq-props-state > .document-subtitle { position: relative; top: 1px; font-weight: 400; }
+.bq-props-failed { display: flex; flex: 0 1 var(--bq-props-failed-room); min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); contain: inline-size; }
+/* The gap before it, inside its box so that it counts for nothing in the heading either. */
+.bq-props-failed > .state-chip-trigger.document-kept-chip { flex: 0 1 auto; min-width: 0; height: 20px; margin-inline-start: var(--varia-space-2); }
+/* The first pill says BigQuery, as the kind before it does, so it may lose the most. */
+.bq-props-pills { display: grid; flex: 0 1e5 auto; grid-auto-flow: column; grid-template-columns: minmax(30px, max-content); grid-auto-columns: minmax(48px, max-content); justify-items: start; align-items: center; gap: var(--varia-space-1); }
+/* Where the heading wraps, the line is always its own, and the heading's width does not follow what is in it. */
+@container inspector-frame (max-width: 640px) {
+  .bq-props-state { flex: 1 0 100%; min-width: 0; }
+  .document-heading:has(> .bq-props-state) { flex: 1 1 0; min-width: min(100%, 260px); }
+}
 .bq-props-flow { display: flex; flex-direction: column; gap: var(--varia-space-4); }
 .bq-props-subhead { margin: 0 0 var(--varia-space-2); }
 .bq-props-description { margin: 0; color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-md); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
@@ -8429,6 +8464,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-sub-tab:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
 .ssis-sub-tab.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
 .ssis-sub-tab-count { font-size: var(--varia-size-xs); line-height: 15px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ssis-sub-tab-count[data-room] { min-width: calc(2ch + 10px); min-height: 15px; text-align: center; }
+.ssis-sub-tab-count[data-room="empty"] { visibility: hidden; }
 .ssis-bar-sep { width: 1px; height: 16px; background: var(--varia-toolbar-separatorBackground); margin: 0 4px; flex: none; }
 /* Its whole group is folded into More actions. */
 .ssis-bar-sep:has(+ [data-overflowed]) { display: none; }
@@ -15425,7 +15462,7 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qs-kpi-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-kpi-value { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-variant-numeric: tabular-nums; color: var(--varia-foreground); }
 .qs-kpi-sub { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.qs-overview-jumps { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
+.qs-overview-tools, .qs-overview-jumps { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .qs-overview-grid { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 220px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); overflow: hidden; }
 /* The list and the chart are as tall as section-sizes.ts says, and the plan has the rest but never less than is usable: the
    page scrolls instead, over the Script drawer. The scroll bar's track is always drawn, so the lines end at it and nothing
@@ -16109,7 +16146,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-windowed-profile-cost strong { color: var(--varia-foreground); }
 .bq-profile-actions { display: flex; align-items: center; gap: 8px; }
 .bq-profile-run-btn { align-self: flex-start; height: 26px; padding: 0 10px; border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-button-background); color: var(--varia-button-foreground); font-size: var(--varia-size-xs); font-weight: 600; cursor: pointer; }
-.bq-profile-run-btn:hover:not(:disabled) { background: var(--varia-button-hoverBackground); }
+.bq-profile-run-btn:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .bq-profile-run-btn:disabled { opacity: 0.6; cursor: default; }
 .bq-windowed-profile-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .bq-profile-skipped-note { padding: 4px 6px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-size: var(--varia-size-xs); }

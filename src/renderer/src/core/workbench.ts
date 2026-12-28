@@ -159,7 +159,7 @@ import { CatalogPropertiesService } from '../ssis/CatalogPropertiesService'
 import { ssisContribution } from '../contributions/ssis'
 import { DatabasePropertiesService } from '../properties/DatabasePropertiesService'
 import { TablePropertiesService } from '../properties/TablePropertiesService'
-import { NewDatabaseService } from '../new-database/NewDatabaseService'
+import { focusNewDatabaseProblem, NewDatabaseService } from '../new-database/NewDatabaseService'
 import { RestoreService } from '../restore/RestoreService'
 import { focusOperations, SsisOperationsService } from '../ssis/SsisOperationsService'
 import { SsisPlacesService } from '../ssis/SsisPlacesService'
@@ -931,7 +931,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       const root = findInWindows(`[data-new-database="${CSS.escape(id)}"]`)
       const name = root?.querySelector<HTMLElement>('[data-new-database-focus]:not(:disabled)')
       ;(name ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"]'))?.focus()
-    })
+    }),
+    focusProblem: id => focusLater(() => focusNewDatabaseProblem(id))
   })
   // Before Restore Database, whose runs track their STATS progress in it.
   const actionProgress = new ActionProgressService(api)

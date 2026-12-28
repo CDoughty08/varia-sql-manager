@@ -308,7 +308,8 @@ try {
   // The chart window is one choice, a picker as the interval is.
   await monitor().getByLabel('Chart window', { exact: true }).selectOption({ label: 'Last 5 min' })
   await expect(monitor().getByLabel('Chart window', { exact: true })).toHaveValue('5')
-  await expect(charts().locator('canvas').first()).toHaveAttribute('aria-label', /over the last 5 minutes$/)
+  // A chart's name changes at most every 5 s, which is also the default wait.
+  await expect(charts().locator('canvas').first()).toHaveAttribute('aria-label', /over the last 5 minutes$/, { timeout: 15000 })
   // F5 in the monitor refreshes it.
   await monitor().getByRole('button', { name: 'Waiting Tasks chart', exact: true }).focus()
   await page.keyboard.press('F5')

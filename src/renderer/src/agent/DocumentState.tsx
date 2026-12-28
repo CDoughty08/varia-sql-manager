@@ -115,7 +115,7 @@ export function KeptRebindPopoverContent({
 }
 
 /**
- * An Agent document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
+ * A document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
  * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
  */

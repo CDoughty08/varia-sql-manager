@@ -1,4 +1,4 @@
-// Restore Database's run (D1f), pure: the steps the backend will take for a request, the confirm bar's facts, the Run
+// Restore Database's run (D1f), pure: the steps the backend will take for a request, the question's facts, the Run
 // panel's steps and overall percent, the outcome in words, and the sections' one-line summaries while it runs. The
 // service keeps the state; vitest holds each rule.
 import { pathFileName, restoreRecoveryLabels, restoreStepTitles, type RestorePlanSet } from '../../../shared/actions/restore.ts'
@@ -40,7 +40,7 @@ export function plannedSteps(request: RestoreRequest): PlannedStep[] {
   return steps
 }
 
-/** What closing connections would roll back, for the confirm bar (critic A7): the server's counts and this window's queries. */
+/** What closing connections would roll back, for the question (critic A7): the server's counts and this window's queries. */
 export interface CloseFacts { readonly tabs: readonly string[] }
 /** At most this many of Varia's own query windows are named; the rest are counted. */
 export const confirmTabNames = 8
@@ -48,7 +48,7 @@ const plural = (value: number, one: string, many: string) => `${value.toLocaleSt
 const show = (text: string) => displayText(text)
 
 /**
- * The confirm bar's lines before a restore runs, each only when its fact applies (owner decision 4); none means it runs at
+ * The question's lines before a restore runs, each only when its fact applies (owner decision 4); none means it runs at
  * once. SSMS asks none of these: they are Varia's, for data loss.
  * - Overwriting an existing database (WITH REPLACE): it is left restoring if the run stops or fails part way, and when it
  *   is not the database the backups are of, its own contents are lost outright (critic A11b).

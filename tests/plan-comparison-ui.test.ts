@@ -6,7 +6,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import PlanComparison from '../src/renderer/src/plans/PlanComparison'
 import type { PlanNavigation, PlanViewerHandle, PlanViewerProps } from '../src/renderer/src/plans/PlanViewer'
-import type { Camera, PlanCamera } from '../src/renderer/src/plans/geometry'
+import type { Camera, PlanCamera, Rect } from '../src/renderer/src/plans/geometry'
 import { PlanReservation } from '../src/renderer/src/plans/mounted-plans'
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { PlanHistoryService } from '../src/renderer/src/plans/PlanHistoryService'
@@ -24,7 +24,10 @@ const viewers = vi.hoisted(() => ({
   cameras: [undefined, undefined] as [Camera | undefined, Camera | undefined],
   restored: [vi.fn<(camera: Camera) => void>(), vi.fn<(camera: Camera) => void>()] as [ReturnType<typeof vi.fn<(camera: Camera) => void>>, ReturnType<typeof vi.fn<(camera: Camera) => void>>],
   renders: [0, 0] as [number, number],
-  graphs: [true, true] as [boolean, boolean]
+  graphs: [true, true] as [boolean, boolean],
+  /** Each statement's place in its graph, by id. */
+  areas: {} as Record<string, Rect>,
+  opened: [] as number[]
 }))
 vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { pairedView?: PlanViewerProps['pairedView']; navigation?: PlanNavigation; identity: string; scope?: string; controllerRef?: Ref<PlanViewerHandle> }) => {
   const index = props.identity.endsWith(':Left') ? 0 : 1
@@ -37,6 +40,8 @@ vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { pair
     setCamera: camera => { viewers.cameras[index] = camera },
     restoreCamera: camera => { viewers.cameras[index] = camera; viewers.restored[index](camera) },
     drawsGraph: () => viewers.graphs[index],
+    statementArea: id => viewers.areas[id],
+    openAgain: () => { viewers.opened.push(index) },
     getSelectedOperator: () => '',
     selectOperator: () => {}
   }), [index])
@@ -77,7 +82,7 @@ beforeEach(() => {
   cache = new PlanPreparationCache(); history = new RetainedPlansService(); close = vi.fn()
   planHistory = new PlanHistoryService(documents, history, cache, vi.fn()); planHistory.beginComparison()
   MatchingWorker.instances = []; viewers.navigation = []; viewers.scopes = []
-  viewers.cameras = [undefined, undefined]; viewers.renders = [0, 0]; viewers.graphs = [true, true]
+  viewers.cameras = [undefined, undefined]; viewers.renders = [0, 0]; viewers.graphs = [true, true]; viewers.areas = {}; viewers.opened = []
   viewers.restored[0].mockClear(); viewers.restored[1].mockClear()
   parse = vi.fn(async () => ({ ok: true, value: model }))
   Object.assign(window, { varia: { parsePlan: parse } })
@@ -305,7 +310,12 @@ it('reserves both sides before matching and preserves the frozen pair when a vie
   expect(MatchingWorker.instances[0].terminated).toBe(true)
   await act(async () => stale({ data: { ok: true, pairs: [] } }))
   expect(host.querySelector('[aria-label="Left plan view"]')).toBeNull()
-  expect(host.querySelectorAll('[aria-label^="Open "][aria-label$="comparison XML"]')).toHaveLength(2)
+  for (const side of ['Left', 'Right']) {
+    const line = () => [...host.querySelectorAll<HTMLButtonElement>('.comparison-input')].find(button => button.textContent!.startsWith(side))!
+    await act(async () => line().click())
+    expect(host.querySelector(`[aria-label="Open ${side.toLowerCase()} comparison XML"]`)).not.toBeNull()
+    await act(async () => line().click())
+  }
   await click('Load comparison')
   await act(async () => MatchingWorker.instances[1].complete())
   const views = [...viewers.views]
@@ -442,6 +452,77 @@ it('keeps a matching failure through remount and swap, retrying only on Compare'
   expect(host.textContent).toContain('1 paired operators')
 })
 
+it('asks for an operator while none is chosen, instead of a table with no values, and keeps the statements\' table', async () => {
+  parse.mockImplementation(async (xml: string) => ({ ok: true, value: xml.includes('b') ? { ...model, statements: [{ ...model.statements[0], nodes: [] }] } : model }))
+  await render(); await click('Compare selected plans')
+  await act(async () => MatchingWorker.instances[0].complete())
+  await click('Differences')
+  const details = () => host.querySelector('[aria-label="Plan differences"]')!, toggle = 'Statement estimates, parameters, memory grants and warnings'
+  expect(details().querySelector('p')!.textContent).toBe('Select an operator in either view or in the pairing list.')
+  for (const absent of ['Operator differences', 'Delta =', 'unavailable']) expect(details().textContent).not.toContain(absent)
+  await click(toggle)
+  expect(details().textContent).toContain('Statement differences')
+  expect(details().textContent).toContain('Delta =')
+  await click(toggle)
+  // An operator without a counterpart still has a side to show.
+  await act(async () => viewers.navigation[0]!.select!('a:n'))
+  expect(details().textContent).toContain('Operator differences')
+  expect(details().textContent).not.toContain('Select an operator')
+})
+
+it('keeps the inputs, the counts and the statement on one row, whose text does not come and go', async () => {
+  await render(); await click('Compare selected plans')
+  const row = () => host.querySelector('.comparison-provenance')!, counts = () => row().querySelector('[role="status"]')!
+  expect(host.querySelectorAll('.comparison-controls:not(.comparison-pair)')).toHaveLength(1)
+  expect(counts().textContent).toBe('Preparing comparison…')
+  await act(async () => MatchingWorker.instances[0].complete())
+  expect(counts().textContent).toContain('1 paired operators')
+  // What is zero is left out, so there is room for how each capture ended.
+  expect(counts().textContent).toBe('1 paired statements · 1 paired operators')
+  expect(row().querySelectorAll('.comparison-input')).toHaveLength(2)
+  expect(row().querySelector('[aria-label="Comparison statement pair"]')).not.toBeNull()
+  expect(row().nextElementSibling!.className).toBe('comparison-viewers')
+  // What the lines open follows the whole row, so Tab goes down the page and never back up.
+  for (const line of row().querySelectorAll<HTMLButtonElement>('.comparison-input')) await act(async () => line.click())
+  expect([...row().querySelectorAll('button, select')].map(control => control.getAttribute('aria-label') ?? control.textContent!.split(' · ')[0]))
+    .toEqual(['Left', 'Right', 'Comparison statement pair', 'Open left comparison XML', 'Open right comparison XML'])
+})
+
+it('opens linked plans on the chosen pair in both, also one that only the side that follows has, until they are moved', async () => {
+  const text = (id: string, sql: string, nodes = 1): PlanStatement => ({ ...model.statements[0], id, text: sql, nodes: nodes ? [{ ...model.statements[0].nodes[0], id: 'n' + id }] : [] })
+  const plan = (...statements: PlanStatement[]) => ({ ok: true, value: { ...model, statements } })
+  parse.mockImplementation(async (xml: string) => xml.includes('b') ? plan(text('0', 'SET NOCOUNT ON', 0), text('1', 'SELECT extra FROM dbo.Other'), text('2', 'SELECT 1')) : plan(text('0', 'SET NOCOUNT ON', 0), text('1', 'SELECT 1')))
+  viewers.areas = { 'a:0': { x: 0, y: 0, width: 216, height: 43 }, 'b:0': { x: 0, y: 0, width: 216, height: 43 }, 'a:1': { x: 0, y: 60, width: 500, height: 100 }, 'b:1': { x: 0, y: 60, width: 400, height: 200 }, 'b:2': { x: 0, y: 280, width: 500, height: 100 } }
+  await render(); await click('Compare selected plans')
+  await act(async () => MatchingWorker.instances[0].complete())
+  const target = () => viewers.navigation.map(navigation => navigation?.openingTarget?.())
+  const list = () => host.querySelector<HTMLSelectElement>('[aria-label="Comparison statement pair"]')!
+  const choose = (name: string) => act(async () => { list().value = [...list().options].find(option => option.text.includes(name))!.value; list().dispatchEvent(new Event('change', { bubbles: true })) })
+  // SET has no operators. The next pair is at another height in each plan, and both places are in the view.
+  expect(list().selectedOptions[0].text).toContain('SET NOCOUNT ON')
+  expect(target()).toEqual([{ x: 0, y: 60, width: 500, height: 320 }, { x: 0, y: 60, width: 500, height: 320 }])
+  await act(async () => viewers.navigation[0]!.cameraChanged!({ x: 1, y: 2, scale: 0.5, fitted: 'opening' }))
+  viewers.opened = []
+  // The other plan's graph can come later.
+  await act(async () => viewers.navigation[1]!.layoutChanged!())
+  expect(viewers.opened).toEqual([0])
+  await choose('SELECT extra')
+  expect(viewers.opened).toEqual([0, 0])
+  expect(target()[0]).toEqual(viewers.areas['b:1'])
+  // Behind its Statement SQL the plan that leads has no graph, so the other one does.
+  viewers.graphs = [false, true]
+  await choose('SELECT 1')
+  expect(viewers.opened).toEqual([0, 0, 1])
+  viewers.graphs = [true, true]
+  // A clicked operator is in view already, and a plan moved by hand stays.
+  await act(async () => viewers.navigation[1]!.select!('b:n1'))
+  await act(async () => viewers.navigation[0]!.cameraChanged!({ x: 1, y: 2, scale: 0.5 }))
+  await choose('SET NOCOUNT ON')
+  expect(viewers.opened).toEqual([0, 0, 1])
+  await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+  expect(viewers.navigation.map(navigation => navigation?.openingTarget)).toEqual([undefined, undefined])
+})
+
 it('restores linked, differences, pairing, selected statement and operator and each side’s camera on return', async () => {
   const second = { ...model.statements[0], id: 's2', text: 'SELECT 2', nodes: [{ ...model.statements[0].nodes[0], id: 'n2' }] }
   parse.mockResolvedValue({ ok: true, value: { ...model, statements: [...model.statements, second] } })
@@ -453,13 +534,13 @@ it('restores linked, differences, pairing, selected statement and operator and e
   await click('Differences')
   await click('Statement estimates, parameters, memory grants and warnings')
   await click('Pairing list')
-  const details = host.querySelector('details')!
-  await act(async () => { details.open = true; details.dispatchEvent(new Event('toggle')) })
+  await act(async () => host.querySelector<HTMLButtonElement>('.comparison-input')!.click())
   await act(async () => viewers.navigation[1]!.cameraChanged!(camera))
   await render(false); await render()
   await act(async () => MatchingWorker.instances[1].complete())
   expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
-  expect(host.querySelector('details')!.open).toBe(true)
+  expect([...host.querySelectorAll('.comparison-input')].map(line => line.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
+  expect(host.querySelector('[role="group"][aria-label="Left input details"]')).not.toBeNull()
   expect(host.textContent).toContain('Statement differences')
   expect(host.querySelector<HTMLSelectElement>('[aria-label="Comparison statement pair"]')!.value).toBe('1')
   expect(host.querySelector('[aria-label="Operator pairing list"] [aria-pressed="true"]')).not.toBeNull()
@@ -523,7 +604,9 @@ it('says in words how the run behind each retained snapshot ended', async () => 
     await act(async () => { select.value = [...select.options].find(option => option.value.includes(entry.id))!.value; select.dispatchEvent(new Event('change', { bubbles: true })) })
   }
   await click('Compare selected plans')
-  const sides = [...host.querySelectorAll('.comparison-provenance > details')]
-  expect(sides.map(side => side.querySelector('summary')!.textContent)).toEqual([expect.stringContaining(' · canceled'), expect.stringContaining(' · completed with errors')])
+  const lines = [...host.querySelectorAll<HTMLButtonElement>('.comparison-input')]
+  for (const line of lines) await act(async () => line.click())
+  const sides = lines.map(line => host.ownerDocument.getElementById(line.getAttribute('aria-controls')!)!)
+  expect(lines.map(line => line.textContent)).toEqual([expect.stringContaining(' · canceled'), expect.stringContaining(' · completed with errors')])
   expect(sides.map(side => side.querySelector('dd')!.textContent)).toEqual(['cancelled · canceled', 'completedWithErrors · completed with errors'])
 })

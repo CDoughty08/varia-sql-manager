@@ -70,12 +70,16 @@ async function mount(initialAutoReconnect?: 'inherit' | 'on' | 'off', setup: {
     if (!found) throw new Error('Missing saved profile: ' + name)
     await act(async () => found.click())
   }
+  /** Answers the question about unsaved edits. */
+  const answer = async (label: 'Save' | "Don't Save" | 'Cancel') => {
+    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(value => value.textContent === label)!.click())
+  }
   const select = () => host.querySelector<HTMLSelectElement>('#connect-auto-reconnect')!
   const preference = async (value: 'inherit' | 'on' | 'off') => {
     await act(async () => { select().value = value; select().dispatchEvent(new Event('change', { bubbles: true })) })
   }
   const releaseLibrary = async () => { await act(async () => held.resolve()) }
-  return { ...workbench, host, button, choose, select, preference, reopen, saveConnectionProfile, onAcceptRequest, onConnected, closed: onClose, releaseLibrary, profiles: () => library.profiles }
+  return { ...workbench, host, button, choose, answer, select, preference, reopen, saveConnectionProfile, onAcceptRequest, onConnected, closed: onClose, releaseLibrary, profiles: () => library.profiles }
 }
 
 describe('saved profile startup reconnect preference', () => {
@@ -189,6 +193,7 @@ describe('saved profile startup reconnect preference', () => {
     expect(view.select().value).toBe('inherit')
     await view.preference('off')
     await view.choose('On profile')
+    await view.answer("Don't Save")
     expect(view.select().value).toBe('on')
     await act(async () => view.button('Reset').click())
     expect(view.select().value).toBe('inherit')
@@ -300,6 +305,7 @@ const pick = async (view: Awaited<ReturnType<typeof mount>>, selector: string, v
 }
 /** What the line above the footer says, its tone, and whether it has the warning icon. */
 const notice = (view: Awaited<ReturnType<typeof mount>>) => { const note = view.host.querySelector('.connect-outcome .field-note[role="status"]')!; return [note.textContent, note.getAttribute('data-tone'), !!note.querySelector('[data-icon="warning"]')] }
+const text = (view: Awaited<ReturnType<typeof mount>>) => view.host.textContent ?? ''
 const prompt = () => document.body.querySelector<HTMLElement>('.sub-dialog')
 const promptButton = (label: string) => [...prompt()!.querySelectorAll('button')].find(value => value.textContent === label)!
 describe('saving connection details', () => {
@@ -624,7 +630,6 @@ describe('Save and Test Connection', () => {
     ;(window as unknown as { varia: VariaApi }).varia.discoverDatabases = fn
     return fn
   }
-  const text = (view: Awaited<ReturnType<typeof mount>>) => view.host.textContent ?? ''
   const remember = (view: Awaited<ReturnType<typeof mount>>) => [...view.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(box => box.parentElement?.textContent === 'Remember password')!
 
   it('checks a typed password with the server before Save remembers it, and saves nothing when the check fails', async () => {
@@ -781,6 +786,7 @@ describe('Save and Test Connection', () => {
     await again()
     await view.preference('off')
     expect(text(view)).not.toContain('Saved to History.')
+    await press('Reset')
     await save()
     await press('New connection folder')
     await pick(view, 'input[aria-label="New folder name"]', 'Production')
@@ -790,6 +796,7 @@ describe('Save and Test Connection', () => {
     const folder = view.host.querySelector<HTMLSelectElement>('#connect-folder')!
     await pick(view, '#connect-folder', [...folder.options].find(option => option.textContent === 'Production')!.value)
     expect(text(view)).not.toContain('Saved to History.')
+    await press('Reset')
     await save()
     await press('Rename folder Production')
     await pick(view, '.connect-folder-input', 'Live')
@@ -1737,6 +1744,7 @@ describe('closing with a new, unsaved connection', () => {
 })
 
 describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
+  const mouse = (target: Element, type: string, detail: number) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })) })
   it('keeps the end of a server\'s own name, and of a BigQuery project, in the lists and leads the second line with its domain', async () => {
     const own = (value: number, server: string, displayName = ''): ConnectionProfile => ({ ...profile('', value, 'inherit'), options: { ...connectionDefaults('win32'), server, displayName, authentication: 'sql', username: 'reader' } })
     const view = await mount(undefined, { profiles: [own(20, 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local'), own(21, 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local', 'Reporting'), own(22, 'sql-07')],
@@ -1778,6 +1786,225 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(restoredCall).toMatchObject({ registered: false, favorite: false, lastConnected: recentOnly.lastConnected, options: recentOnly.options })
     expect(restoredCall.saved).toBeUndefined()
     expect(view.host.textContent).toContain('The saved password was removed; enter it again to remember it.')
+  })
+
+  describe('unsaved edits and the list of saved connections', () => {
+    const server = (view: Awaited<ReturnType<typeof mount>>) => view.host.querySelector<HTMLInputElement>('#connect-server')!.value
+    const row = (view: Awaited<ReturnType<typeof mount>>, name: string) => [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.querySelector('strong')?.textContent === name)!
+    /** main's library with removals, as `saveConnectionProfile` adds without an id. */
+    const removable = (view: Awaited<ReturnType<typeof mount>>, start: ConnectionProfile[], bigQuery: BigQueryConnectionProfile[] = []) => {
+      let profiles = start, projects = bigQuery, added = 90
+      const answer = () => ({ ok: true as const, value: { library: { version: 1 as const, profiles }, savedPasswords: [], bigQuery: { profiles: projects } } })
+      ;(window as unknown as { varia: VariaApi }).varia.removeConnectionProfile = vi.fn<VariaApi['removeConnectionProfile']>(async removed => {
+        profiles = profiles.filter(item => item.id !== removed); projects = projects.filter(item => item.id !== removed)
+        return answer()
+      })
+      view.saveConnectionProfile.mockImplementation(async value => {
+        if ('provider' in value.options && value.options.provider === 'bigquery') {
+          projects = [...projects, { id: id(added++), options: value.options, favorite: !!value.favorite, lastConnected: '2026-11-12T10:00:00.000Z' }]
+          return answer()
+        }
+        const input = value as ConnectionProfileInput
+        profiles = [...profiles, { id: id(added++), options: input.options, favorite: !!input.favorite, registered: !!input.registered, autoReconnect: input.autoReconnect }]
+        return answer()
+      })
+    }
+
+    it('restores a removed connection without touching the form, unless the form showed it as saved', async () => {
+      const profiles = [profile('First', 1), profile('Second', 2)], view = await mount(undefined, { profiles })
+      removable(view, profiles)
+      await pick(view, '#connect-server', 'my-new-server')
+      await pick(view, '#connect-auth', 'sql')
+      await pick(view, '#connect-user', 'report_user')
+      await pick(view, '#connect-password', 'typed-secret')
+      await act(async () => view.button('Remove saved Second').click())
+      await act(async () => view.button('Undo').click())
+      expect(notice(view)[0]).toBe('Restored Second.')
+      expect(row(view, 'Second')).toBeDefined()
+      expect([server(view), ...['#connect-user', '#connect-password'].map(name => view.host.querySelector<HTMLInputElement>(name)!.value)]).toEqual(['my-new-server', 'report_user', 'typed-secret'])
+      await act(async () => view.button('Reset').click())
+      // The form of the removed entry itself goes back to being that entry.
+      await view.choose('First')
+      await act(async () => view.button('Remove saved First').click())
+      await act(async () => view.button('Undo').click())
+      expect(row(view, 'First').closest('.connection-list-row')!.classList.contains('selected')).toBe(true)
+    })
+
+    it('gives a removed connection back to the form that shows it with what was typed, which its row still asks about', async () => {
+      const profiles = [profile('First', 1), profile('Second', 2)], view = await mount(undefined, { profiles })
+      removable(view, profiles)
+      const value = (name: string) => view.host.querySelector<HTMLInputElement>(name)!.value
+      await view.choose('First')
+      await pick(view, '#connect-auth', 'sql')
+      await pick(view, '#connect-user', 'report_user')
+      await pick(view, '#connect-password', 'typed-secret')
+      await pick(view, '#connect-name', 'Renamed')
+      await act(async () => view.button('Remove saved First').click())
+      await act(async () => view.button('Undo').click())
+      expect(notice(view)[0]).toBe('Restored First.')
+      expect(['#connect-server', '#connect-user', '#connect-password', '#connect-name'].map(value)).toEqual(['server-1', 'report_user', 'typed-secret', 'Renamed'])
+      expect(row(view, 'First').closest('.connection-list-row')!.classList.contains('selected')).toBe(true)
+      await view.choose('Second')
+      expect(prompt()?.textContent).toContain('Save changes to First?')
+      await view.answer('Cancel')
+      expect(['#connect-server', '#connect-password', '#connect-name'].map(value)).toEqual(['server-1', 'typed-secret', 'Renamed'])
+      // The label is an edit of the restored entry as well.
+      await view.choose('Second')
+      await view.answer('Save')
+      expect(view.saveConnectionProfile.mock.calls.at(-1)![0]).toMatchObject({ options: { server: 'server-1', displayName: 'Renamed' } })
+    })
+
+    it('does the same for BigQuery projects, one for each press on the bin', async () => {
+      const project = (name: string, n: number): BigQueryConnectionProfile => ({ id: id(30 + n), favorite: false, lastConnected: '2026-11-12T10:00:00.000Z', options: { provider: 'bigquery', project: `varia-${name.toLowerCase()}`, authentication: 'gcloud', displayName: name } })
+      const projects = [project('Alpha', 0), project('Beta', 1)], view = await mount(undefined, { profiles: [], bigQueryProfiles: projects })
+      removable(view, [], projects)
+      const typed = () => [view.host.querySelector<HTMLInputElement>('#connect-bq-project')!.value, view.host.querySelector<HTMLInputElement>('#connect-name')!.value]
+      await view.choose('Alpha')
+      await pick(view, '#connect-name', 'Renamed')
+      // The second press of a double-click lands on the row that slid under the pointer.
+      await mouse(view.button('Remove saved Beta'), 'click', 1)
+      await mouse(view.button('Remove saved Alpha'), 'click', 2)
+      expect([!!row(view, 'Beta'), !!row(view, 'Alpha')]).toEqual([false, true])
+      await act(async () => view.button('Undo').click())
+      expect([notice(view)[0], !!row(view, 'Beta'), typed()]).toEqual(['Restored Beta.', true, ['varia-alpha', 'Renamed']])
+      await act(async () => view.button('Remove saved Alpha').click())
+      await act(async () => view.button('Undo').click())
+      expect([notice(view)[0], typed()]).toEqual(['Restored Alpha.', ['varia-alpha', 'Renamed']])
+      expect(row(view, 'Alpha').closest('.connection-list-row')!.classList.contains('selected')).toBe(true)
+      await view.choose('Beta')
+      expect(prompt()?.textContent).toContain('Save changes to Alpha?')
+      await view.answer('Cancel')
+      expect(typed()).toEqual(['varia-alpha', 'Renamed'])
+    })
+
+    it('asks before another saved connection replaces unsaved edits, and keeps the form on Cancel', async () => {
+      const view = await mount(undefined, { profiles: [profile('First', 1), profile('Second', 2)] })
+      await pick(view, '#connect-server', 'my-new-server')
+      await view.choose('Second')
+      expect(prompt()?.textContent).toContain('Save my-new-server to History?')
+      expect(prompt()?.textContent).toContain('before switching connections')
+      await view.answer('Cancel')
+      expect([prompt(), server(view)]).toEqual([null, 'my-new-server'])
+      await view.choose('Second')
+      await view.answer("Don't Save")
+      expect([server(view), view.saveConnectionProfile.mock.calls.length, view.closed.mock.calls.length]).toEqual(['server-2', 0, 0])
+      // An untouched form is left without a question; an edited saved entry is saved first, and the row chosen again has the edits.
+      await view.choose('First')
+      expect([prompt(), server(view)]).toEqual([null, 'server-1'])
+      await pick(view, '#connect-name', 'Renamed')
+      await view.choose('First')
+      expect(prompt()?.textContent).toContain('Save changes to First?')
+      await view.answer('Save')
+      expect(view.profiles()[0].options.displayName).toBe('Renamed')
+      expect([server(view), view.host.querySelector<HTMLInputElement>('#connect-name')!.value]).toEqual(['server-1', 'Renamed'])
+    })
+
+    it('connects after the answer when the press was a double-click or Enter, and never answers with the second press', async () => {
+      const view = await mount(undefined, { profiles: [profile('First', 1), profile('Second', 2)] })
+      await pick(view, '#connect-server', 'my-new-server')
+      const double = async () => {
+        await mouse(row(view, 'Second'), 'click', 1)
+        // The question opened under the pointer, so the second press lands on one of its buttons.
+        const under = [...prompt()!.querySelectorAll('button')].find(item => item.textContent === "Don't Save")!
+        await mouse(under, 'mousedown', 2)
+        await mouse(under, 'click', 2)
+        await mouse(under, 'dblclick', 2)
+        expect(prompt()).not.toBeNull()
+      }
+      await double()
+      expect(view.api.connect).not.toHaveBeenCalled()
+      await view.answer('Cancel')
+      expect([view.api.connect.mock.calls.length, server(view)]).toEqual([0, 'my-new-server'])
+      await double()
+      await view.answer("Don't Save")
+      expect(view.api.connect).toHaveBeenCalledOnce()
+      expect(view.api.connect.mock.calls[0][0]).toMatchObject({ server: 'server-2' })
+      await pick(view, '#connect-server', 'another-server')
+      await act(async () => row(view, 'First').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+      // Enter held down repeats on the question's own Save, which it must not press.
+      const held = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, repeat: true })
+      await act(async () => { promptButton('Save').dispatchEvent(held) })
+      expect([held.defaultPrevented, !!prompt(), view.saveConnectionProfile.mock.calls.length]).toEqual([true, true, 0])
+      expect(view.api.connect).toHaveBeenCalledOnce()
+      await view.answer("Don't Save")
+      expect(view.api.connect.mock.calls[1][0]).toMatchObject({ server: 'server-1' })
+      // A later double-click in the question is not the row's.
+      await pick(view, '#connect-server', 'third-server')
+      await view.choose('Second')
+      const text = prompt()!.querySelector('p')!
+      await mouse(text, 'mousedown', 1)
+      await mouse(text, 'click', 1)
+      await mouse(text, 'dblclick', 2)
+      await view.answer("Don't Save")
+      expect([server(view), view.api.connect.mock.calls.length]).toEqual(['server-2', 2])
+    })
+
+    it('deletes one folder on a double-click of its bin, and Undo puts it back in place with its connections', async () => {
+      const profiles = [profile('First', 1), profile('Second', 2)], keys = profiles.map(item => connectionFolderMemberKey({ options: item.options }))
+      const view = await mount(undefined, { profiles })
+      const names = () => view.connectionFolders.getSnapshot().folders.map(folder => folder.name)
+      const alpha = '10000000-0000-4000-8000-000000000001'
+      await act(async () => {
+        view.connectionFolders.createFolder('Alpha', alpha)
+        view.connectionFolders.createFolder('Beta'); view.connectionFolders.createFolder('Gamma')
+        view.connectionFolders.assignConnection(keys[1], alpha); view.connectionFolders.assignConnection(keys[0], alpha)
+      })
+      const before = view.connectionFolders.getSnapshot()
+      await mouse(view.button('Delete folder Alpha'), 'click', 1)
+      await mouse(view.button('Delete folder Beta'), 'click', 2)
+      expect(names()).toEqual(['Beta', 'Gamma'])
+      expect(notice(view)[0]).toBe('Deleted Alpha. Undo')
+      await act(async () => view.button('Undo').click())
+      const { folders: _folders, ...members } = before
+      expect(names()).toEqual(['Alpha', 'Beta', 'Gamma'])
+      expect(view.connectionFolders.getSnapshot()).toMatchObject(members)
+      expect(notice(view)[0]).toBe('Restored Alpha.')
+      // A name taken meanwhile (Object Explorer shares the folders) is said, and nothing changes.
+      await act(async () => view.button('Delete folder Alpha').click())
+      await act(async () => { view.connectionFolders.createFolder('alpha') })
+      await act(async () => view.button('Undo').click())
+      expect(names()).toEqual(['Beta', 'Gamma', 'alpha'])
+      expect(text(view)).toContain('Could not restore Alpha. A folder with this name already exists.')
+      // Nor does the second press of a double-click remove the connection that slid under the pointer.
+      removable(view, profiles)
+      await mouse(view.button('Remove saved First'), 'click', 1)
+      await mouse(view.button('Remove saved Second'), 'click', 2)
+      expect(row(view, 'Second')).toBeDefined()
+    })
+  })
+
+  it('opens no browser sign-in when Database Name gets the focus, and stops one from its button or with Escape', async () => {
+    const view = await mount(undefined, { profiles: [], initial: { ...connectionDefaults('win32'), server: 'entra-server', authentication: 'entraMfa' } })
+    const calls = vi.fn<VariaApi['discoverDatabases']>(() => new Promise(() => {}))
+    ;(window as unknown as { varia: VariaApi }).varia.discoverDatabases = calls
+    const database = view.host.querySelector<HTMLInputElement>('#connect-database')!
+    await act(async () => database.focus())
+    expect(calls).not.toHaveBeenCalled()
+    for (const stop of ['button', 'Escape']) {
+      vi.mocked(view.api.cancelConnectionRequests).mockClear()
+      await act(async () => view.button('Load databases').click())
+      const requestId = calls.mock.calls.at(-1)![1]?.requestId
+      expect(text(view)).toContain('Loading databases… Complete the sign-in in your web browser.')
+      expect(view.button('Stop loading databases').disabled).toBe(false)
+      if (stop === 'button') await act(async () => view.button('Stop loading databases').click())
+      else await act(async () => database.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+      expect(view.api.cancelConnectionRequests).toHaveBeenCalledWith([requestId])
+      expect(text(view)).toContain('Loading databases canceled.')
+      expect(view.button('Load databases').disabled).toBe(false)
+      expect([prompt(), view.closed.mock.calls.length]).toEqual([null, 0])
+    }
+    // A double-click on Load databases starts one sign-in: its second press lands on Stop, which it does not mean.
+    vi.mocked(view.api.cancelConnectionRequests).mockClear()
+    await mouse(view.button('Load databases'), 'click', 1)
+    await mouse(view.button('Stop loading databases'), 'click', 2)
+    expect([calls.mock.calls.length, vi.mocked(view.api.cancelConnectionRequests).mock.calls.length]).toEqual([3, 0])
+    await mouse(view.button('Stop loading databases'), 'click', 1)
+    expect(view.api.cancelConnectionRequests).toHaveBeenCalledTimes(1)
+    // Other sign-ins still load the list on focus.
+    await pick(view, '#connect-auth', 'windows')
+    await act(async () => { database.blur() })
+    await act(async () => database.focus())
+    expect(calls).toHaveBeenCalledTimes(4)
   })
 
   it('asks before an incoming Reconnect request drops unsaved edits, ignores requests while locked, and clears typed passwords on connection string paste', async () => {
