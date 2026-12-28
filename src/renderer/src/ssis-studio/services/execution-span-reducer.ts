@@ -79,6 +79,36 @@ function findClosedRun(tracker: LivePerfRunTracker, nodeKey: string, hostStartMs
   return undefined
 }
 
+const bracedId = (id: string | null | undefined): string | undefined => {
+  const trimmed = id?.trim().toLowerCase()
+  return trimmed && /^\{.+\}$/.test(trimmed) ? trimmed : undefined
+}
+
+/**
+ * The node an update belongs to. A child package reports into its caller's run, and its paths and names repeat the caller's
+ * (every package is `Package`), so a path or a name counts only when the ids do not say that it is another executable.
+ */
+function resolveUpdateNode(
+  u: SsisNodeStatusUpdate,
+  resolve: (keys: readonly (string | undefined)[]) => LiveNodeMeta | undefined
+): { readonly meta?: LiveNodeMeta; readonly statusKeys: SsisNodeStatusUpdate; readonly sharedPath: boolean } {
+  const byId = resolve([u.executableId])
+  const id = bracedId(u.executableId)
+  if (byId || !id) return { meta: byId ?? resolve([u.refId, u.name]), statusKeys: u, sharedPath: false }
+  const isOther = (meta: LiveNodeMeta | undefined): boolean => {
+    const otherId = bracedId(meta?.executableId)
+    return otherId !== undefined && otherId !== id
+  }
+  const byPath = resolve([u.refId]), byName = resolve([u.name])
+  const sharedPath = isOther(byPath), sharedName = isOther(byName)
+  if (!sharedPath && !sharedName) return { meta: byPath ?? byName, statusKeys: u, sharedPath: false }
+  return {
+    meta: sharedPath ? undefined : byPath,
+    statusKeys: { ...u, refId: sharedPath ? undefined : u.refId, name: sharedName ? undefined : u.name },
+    sharedPath
+  }
+}
+
 function writeNodeStatusKeys(
   target: Record<string, SsisNodeExecutionStatus>,
   u: { readonly executableId?: string; readonly refId?: string; readonly name?: string; readonly status: SsisNodeExecutionStatus }
@@ -97,19 +127,19 @@ export function reduceNodeStatusUpdates(
   const updated: Record<string, SsisNodeExecutionStatus> = { ...baseNodeStatuses }
   const nowRelMs = Math.max(0, Math.round(Date.now() - tracker.startedAtMs))
   for (const u of updates) {
+    const { meta, statusKeys, sharedPath } = resolveUpdateNode(u, resolveLiveNodeMeta)
     if (u.status === 'pending') {
-      writeNodeStatusKeys(updated, u)
+      writeNodeStatusKeys(updated, statusKeys)
       continue
     }
-    const meta = resolveLiveNodeMeta([u.executableId, u.refId, u.name])
     const canonicalNodeId = (meta?.nodeId ?? u.executableId ?? u.refId ?? u.name ?? '').trim()
     if (!canonicalNodeId) {
-      writeNodeStatusKeys(updated, u)
+      writeNodeStatusKeys(updated, statusKeys)
       continue
     }
     const nodeKey = canonicalNodeId.toLowerCase()
     if (u.status === 'skipped') {
-      writeNodeStatusKeys(updated, u)
+      writeNodeStatusKeys(updated, statusKeys)
       const closed = closeOpenSpans(tracker.activeByNodeKey.get(nodeKey), nowRelMs, true)
       if (closed) {
         tracker.lastClosedSpanByNodeKey.set(nodeKey, closed)
@@ -118,9 +148,11 @@ export function reduceNodeStatusUpdates(
       continue
     }
     const execName = meta?.executableName ?? (u.name?.trim() || canonicalNodeId)
-    const execPath = meta?.executablePath ?? (u.refId?.trim() || null)
-    const parentNodeId = meta?.parentNodeId ?? deriveLiveParentPath(execPath)
-    const kind = meta?.kind ?? inferLiveKind(execPath, execName)
+    const reportedPath = meta?.executablePath ?? (u.refId?.trim() || null)
+    const parentNodeId = meta?.parentNodeId ?? deriveLiveParentPath(reportedPath)
+    const kind = meta?.kind ?? inferLiveKind(reportedPath, execName)
+    // The snapshot finds parents and heat by path, so a path that is another executable's stays with that one.
+    const execPath = sharedPath ? null : reportedPath
     const lastClosed = tracker.lastClosedSpanByNodeKey.get(nodeKey)
     const lastHostClosedEnd = tracker.lastHostClosedEndByNodeKey.get(nodeKey)
 
@@ -137,16 +169,17 @@ export function reduceNodeStatusUpdates(
           const hostFloor = tracker.lastHostClosedEndByNodeKey.get(nodeKey)
           top.startedAtMs = hostFloor !== undefined ? Math.max(hostFloor, startedAtMs) : startedAtMs
           top.hostStartMs = hostStartMs
-          writeNodeStatusKeys(updated, u)
+          writeNodeStatusKeys(updated, statusKeys)
           continue
         }
         if (startedAtMs <= (hasHostStart ? top.hostStartMs ?? top.startedAtMs : top.startedAtMs)) {
-          writeNodeStatusKeys(updated, u)
+          writeNodeStatusKeys(updated, statusKeys)
           continue
         }
-        // An executable of the control flow never runs twice at once, so a new start means that status coalescing hid
-        // the completion: close the open span there. Tasks of an event handler can overlap when parallel tasks raise the
-        // same event; they are drawn one after the other, and their late completions are settled below.
+        // An executable of the package's own control flow never runs twice at once, so a new start means that status
+        // coalescing hid the completion: close the open span there. Two kinds of tasks can overlap: those of an event
+        // handler that parallel tasks raise, and those of a child package that parallel tasks call. Nothing tells their
+        // runs apart until one completes; its true end is then set below.
         const closed = closeOpenSpans(stack, startedAtMs, !hasHostStart)
         if (closed) {
           tracker.lastClosedSpanByNodeKey.set(nodeKey, closed)
@@ -159,7 +192,7 @@ export function reduceNodeStatusUpdates(
       // A run can report a start before the last recorded end (rounding, or an overlapping event handler). It is still a
       // run, so it is shown from that end on instead of being dropped.
       if (hasHostStart) startedAtMs = Math.max(startedAtMs, tracker.lastHostClosedEndByNodeKey.get(nodeKey) ?? 0)
-      writeNodeStatusKeys(updated, u)
+      writeNodeStatusKeys(updated, statusKeys)
       const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
       tracker.iterCountByNodeKey.set(nodeKey, iter)
       const span: MutableLiveSpan = {
@@ -191,6 +224,45 @@ export function reduceNodeStatusUpdates(
       const rawEnd = u.endedAtMs !== undefined ? Math.max(0, Math.round(u.endedAtMs)) : undefined
       const rawDurInput = u.durationMs !== undefined ? Math.max(0, Math.round(u.durationMs)) : undefined
       const effectiveEnd = rawEnd ?? (rawStart !== undefined && rawDurInput !== undefined ? rawStart + rawDurInput : undefined)
+      const latestHostStart = (top ?? lastClosed)?.hostStartMs
+      if (
+        rawStart !== undefined && effectiveEnd !== undefined && latestHostStart !== undefined
+        && rawStart < latestHostStart && effectiveEnd > latestHostStart
+      ) {
+        // This run started before the latest one and ended after that one's start, so the two overlapped. Its span was
+        // closed too early, or its start was never sent.
+        const overlapped = findClosedRun(tracker, nodeKey, rawStart)
+        if (overlapped) {
+          overlapped.endedAtMs = Math.max(overlapped.endedAtMs!, effectiveEnd)
+          overlapped.durationMs = overlapped.endedAtMs - overlapped.startedAtMs
+          if (overlapped.status !== 'failed') overlapped.status = u.status
+        } else if (tracker.spans.length < ssisPerfLimits.maxSpans) {
+          const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
+          tracker.iterCountByNodeKey.set(nodeKey, iter)
+          tracker.totalSpanCount += 1
+          tracker.spans.push({
+            spanId: `${canonicalNodeId}#${iter}`,
+            nodeId: canonicalNodeId,
+            parentNodeId,
+            executableId: meta?.executableId ?? (u.executableId?.trim() || null),
+            executableName: execName,
+            executablePath: execPath,
+            kind,
+            status: u.status,
+            startedAtMs: rawStart,
+            endedAtMs: effectiveEnd,
+            durationMs: effectiveEnd - rawStart,
+            iterationIndex: iter,
+            rowsProcessed: null,
+            hostOrigin: u.hostOrigin ?? null,
+            hostStartMs: rawStart
+          })
+        } else {
+          tracker.spansTruncated = true
+        }
+        if (!top) writeNodeStatusKeys(updated, statusKeys)
+        continue
+      }
       if (top) {
         if (
           effectiveEnd !== undefined
@@ -211,7 +283,7 @@ export function reduceNodeStatusUpdates(
           if (earlier) earlier.status = 'failed'
           continue
         }
-        writeNodeStatusKeys(updated, u)
+        writeNodeStatusKeys(updated, statusKeys)
         const popped = stack!.pop()!
         popped.status = u.status
         if (rawStart !== undefined) {
@@ -250,7 +322,7 @@ export function reduceNodeStatusUpdates(
           && rawStart === lastClosed.hostStartMs
           && (rawEnd !== undefined || rawDurInput !== undefined)
         ) {
-          writeNodeStatusKeys(updated, u)
+          writeNodeStatusKeys(updated, statusKeys)
           if (lastClosed.status !== 'failed') lastClosed.status = u.status
           const prevEnd = lastClosed.endedAtMs ?? lastClosed.startedAtMs
           const end = rawEnd !== undefined
@@ -264,7 +336,7 @@ export function reduceNodeStatusUpdates(
           recordHostClosedEnd(tracker, nodeKey, end)
           continue
         }
-        writeNodeStatusKeys(updated, u)
+        writeNodeStatusKeys(updated, statusKeys)
         // The completion of a run whose span a later start already closed: it is counted, only its outcome is new.
         if (effectiveEnd !== undefined && rawStart !== undefined && lastHostClosedEnd !== undefined && rawStart < lastHostClosedEnd) {
           const earlier = findClosedRun(tracker, nodeKey, rawStart)

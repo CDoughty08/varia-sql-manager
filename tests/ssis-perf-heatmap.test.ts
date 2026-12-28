@@ -2069,7 +2069,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
       [50, 60, 10, 'succeeded']
     ])
 
-    // 3. Active-top with startedAtMs+durationMs (no endedAtMs) and rawStart < lastHostClosedEnd uses effectiveEnd (250, not 300)
+    // 3. Active-top with startedAtMs+durationMs (no endedAtMs) uses effectiveEnd (250)
     snap = reducer.reduceExecutionEventBatch(snap, [
       {
         type: 'nodeStatus',
@@ -2077,7 +2077,7 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
         updates: [
           { executableId: '{C}', name: 'Task C', status: 'succeeded', startedAtMs: 100, endedAtMs: 200, durationMs: 100 },
           { executableId: '{C}', name: 'Task C', status: 'running', startedAtMs: 200 },
-          { executableId: '{C}', name: 'Task C', status: 'succeeded', startedAtMs: 150, durationMs: 100 }
+          { executableId: '{C}', name: 'Task C', status: 'succeeded', startedAtMs: 200, durationMs: 50 }
         ]
       }
     ])
@@ -2368,6 +2368,62 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     expect(reducer.livePerfRunsByPackage.get('pkg-clock-l')?.activeByNodeKey.get('{l2}')).toHaveLength(1)
   })
 
+  it('keeps the calling package and its tasks apart from a child package that has the same paths and names', () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    vi.setSystemTime(t0)
+    const reducer = new SsisExecutionEventReducer({ isWorkspaceEverOpened: () => false, trackLocalLongRun: () => {}, releaseLocalLongRun: () => {} })
+    const run = { runId: 'run-child', packageId: 'pkg-parent' }
+    const task = (dtsId: string, objectName: string, kind: string) => ({
+      id: dtsId, dtsId, refId: `Package\\${objectName}`, objectName, creationName: kind, kind, isContainer: false, disabled: false,
+      delayValidation: false, hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables: []
+    })
+    reducer.packageNodeMetaByPackage.set(run.packageId, indexPackageExecutablesMeta(
+      [task('{CALL}', 'Call Child', 'ExecutePackage'), task('{LOAD}', 'Load', 'ExecuteSql')] as unknown as Parameters<typeof indexPackageExecutablesMeta>[0],
+      { dtsId: '{P}', refId: 'Package', packageName: 'Parent.dtsx' }
+    ))
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+      { type: 'started', ...run, packageName: 'Parent.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    type Update = Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number]
+    const send = (atMs: number, ...updates: Update[]) => {
+      vi.setSystemTime(t0 + atMs)
+      snap = reducer.reduceExecutionEventBatch(snap, [{ type: 'nodeStatus', ...run, updates }])
+      const perf = snap.perfByPackage[run.packageId]!
+      return {
+        perf,
+        statuses: snap.executionsByPackage[run.packageId]!.nodeStatuses,
+        spans: (nodeId: string) => perf.spans.filter(s => s.nodeId === nodeId).map(s => [s.startedAtMs, s.endedAtMs, s.status])
+      }
+    }
+    const parent = { executableId: '{P}', refId: 'Package', name: 'Parent' }
+    const child = { executableId: '{C}', refId: 'Package', name: 'Child' }
+    const childLoad = { executableId: '{C-LOAD}', refId: 'Package\\Load', name: 'Load' }
+
+    send(100, { ...parent, status: 'running', startedAtMs: 0 }, { executableId: '{CALL}', refId: 'Package\\Call Child', name: 'Call Child', status: 'running', startedAtMs: 10 })
+    const during = send(5_000, { ...child, status: 'running', startedAtMs: 4_000 }, { ...childLoad, status: 'running', startedAtMs: 4_100 })
+    expect(during.spans('{P}')).toEqual([[0, 5_000, 'running']])
+    expect(during.spans('{C}')).toEqual([[4_000, 5_000, 'running']])
+    expect(during.spans('{LOAD}')).toEqual([])
+    expect(during.statuses['{LOAD}'] ?? during.statuses['Package\\Load'] ?? during.statuses['Load']).toBeUndefined()
+    expect(during.perf.heatMapByNodeId['package']?.nodeId).toBe('{P}')
+    expect(during.perf.nodeMetrics.find(m => m.nodeId === '{C-LOAD}')?.parentNodeId).toBe('{P}')
+
+    const after = send(9_000, { ...childLoad, status: 'failed', startedAtMs: 4_100, endedAtMs: 8_800, durationMs: 4_700 }, { ...child, status: 'succeeded', startedAtMs: 4_000, endedAtMs: 8_900, durationMs: 4_900 })
+    expect(after.spans('{P}')).toEqual([[0, 9_000, 'running']])
+    expect(after.spans('{C}')).toEqual([[4_000, 8_900, 'succeeded']])
+    expect(after.statuses['Package']).toBe('running')
+    expect(after.perf.nodeMetrics.find(m => m.nodeId === '{P}')).toMatchObject({ executionCount: 1, status: 'running' })
+
+    const load = send(12_000, { executableId: '{LOAD}', refId: 'Package\\Load', name: 'Load', status: 'running', startedAtMs: 9_100 })
+    expect(load.spans('{LOAD}')).toEqual([[9_100, 12_000, 'running']])
+    expect(load.perf.heatMapByNodeId['package\\load']?.nodeId).toBe('{LOAD}')
+
+    const end = send(20_000, { ...parent, status: 'succeeded', startedAtMs: 0, endedAtMs: 20_000, durationMs: 20_000 })
+    expect(end.spans('{P}')).toEqual([[0, 20_000, 'succeeded']])
+    expect(end.perf.nodeMetrics.find(m => m.nodeId === '{P}')).toMatchObject({ executionCount: 1, totalDurationMs: 20_000 })
+  })
+
   describe('runs whose reported times overlap the last recorded end', () => {
     type Update = Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number]
     const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
@@ -2419,13 +2475,24 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
       expect(third.total).toBeLessThanOrEqual(1_900)
     })
 
-    it('keeps the failure and the count of overlapping event handler runs', () => {
+    it('gives overlapping runs of an event handler or a child package their true times once they complete', () => {
       const send = start()
       send(20, running(10), running(12), running(14))
-      expect(send(50, ended('succeeded', 10, 50), ended('failed', 12, 49)).status).toBe('failed')
+      expect(send(50, ended('succeeded', 10, 50), ended('failed', 12, 49)).status).toBe('running')
       expect(send(80, ended('succeeded', 14, 80))).toEqual({
-        status: 'succeeded', peak: 1, total: 70, spans: [[10, 12, 'succeeded'], [12, 14, 'failed'], [14, 80, 'succeeded']]
+        status: 'succeeded', peak: 3, total: 143, spans: [[10, 50, 'succeeded'], [12, 49, 'failed'], [14, 80, 'succeeded']]
       })
+    })
+
+    it('counts an overlapping run whose start the batcher replaced, whichever run ends first', () => {
+      const send = start()
+      send(50, running(12))
+      expect(send(500, ended('succeeded', 10, 500))).toMatchObject({ status: 'running', peak: 2, spans: [[12, 500, 'running'], [10, 500, 'succeeded']] })
+      expect(send(600, ended('succeeded', 12, 600))).toMatchObject({ status: 'succeeded', peak: 2, total: 1_078, spans: [[12, 600, 'succeeded'], [10, 500, 'succeeded']] })
+      const latestFirst = start()
+      latestFirst(50, running(12))
+      latestFirst(300, ended('succeeded', 12, 300))
+      expect(latestFirst(500, ended('failed', 10, 500))).toMatchObject({ status: 'failed', peak: 2, spans: [[12, 300, 'succeeded'], [10, 500, 'failed']] })
     })
 
     it('marks an earlier run failed without ending the run that is open', () => {

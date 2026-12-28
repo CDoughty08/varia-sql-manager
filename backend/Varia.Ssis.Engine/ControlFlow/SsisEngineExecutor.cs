@@ -160,7 +160,9 @@ public sealed class SsisEngineExecutor
 
         await using var state = new SsisExecutionRuntimeState(package, effectiveOptions, telemetry, connections, instanceGuid);
 
-        var pkgNodeId = ResolveNodeId(package.DtsId, package.RefId, package.ObjectName);
+        // Every package has the path "Package", so a child package goes by its own id in the run it reports into.
+        var isChildPackage = effectiveOptions.TelemetrySink is SsisExecutionTelemetryCollector && !string.IsNullOrWhiteSpace(package.DtsId);
+        var pkgNodeId = isChildPackage ? package.DtsId!.Trim() : ResolveNodeId(package.DtsId, package.RefId, package.ObjectName);
         var hybridActive = effectiveOptions.HybridRemoteProxy is not null;
         var localOrigin = hybridActive ? HybridTaskProxyExecutor.LocalHostOrigin : null;
         var startedAtMs = telemetry.ElapsedMs;
@@ -259,7 +261,7 @@ public sealed class SsisEngineExecutor
             parentNodeId: null,
             executableId: package.DtsId,
             executableName: package.ObjectName,
-            executablePath: package.RefId,
+            executablePath: isChildPackage ? null : package.RefId,
             kind: "Package",
             status: statusWire,
             startedAtMs: startedAtMs,

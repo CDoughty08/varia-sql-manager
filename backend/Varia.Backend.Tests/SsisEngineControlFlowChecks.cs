@@ -565,6 +565,11 @@ internal static class SsisEngineControlFlowChecks
             "A child package's times count from the start of the whole run, not from 0 at each call");
         var stepSpans = spans.Where(s => s.ExecutableName == "Step").ToList();
         check(stepSpans.Count == 2 && stepSpans[1].StartedAtMs >= stepSpans[0].EndedAtMs, "A child package's spans count from the start of the whole run");
+        var packages = result.Perf.NodeStats.Where(n => n.Kind == "Package").ToDictionary(n => n.ExecutableName);
+        check(packages.Count == 2 && packages["Parent"].ExecutionCount == 1 && packages["Child"].ExecutionCount == 2
+            && packages["Parent"].TotalDurationMs <= result.ElapsedMs
+            && packages["Child"].NodeId == child.DtsId && stepSpans.All(s => s.ParentNodeId == child.DtsId),
+            "A child package has its own totals, and the calling package counts one run");
     }
 
     private static DtsxPackage BuildEventPropagationPackage(bool stopPropagationInSequence)
