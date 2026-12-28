@@ -47,7 +47,7 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
     public override async Task LinkAsync()
     {
         foreach (var side in Sides) await Master(Main).ScalarAsync($"BACKUP DATABASE [{side.Database}] TO DISK = 'NUL'");
-        for (int i = 1; !await JoinAsync(); i++)
+        for (int i = 1; !(await JoinAsync() && await FillAsync()); i++)
         {
             if (i == 6) throw new TimeoutException("The copy does not join.");
             // Now and then the two servers are connected and the copy waits all the same, and goes on waiting. A new start helps.
@@ -57,8 +57,15 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             foreach (var box in new[] { Copy, Main })
                 foreach (var side in Sides)
                     await UntilAsync("the group is gone", async () => { await Master(box).ScalarAsync($"IF EXISTS (SELECT * FROM sys.availability_groups WHERE name = '{side.Database}') DROP AVAILABILITY GROUP [{side.Database}]"); return true; });
+            // What it had received so far is of no use for the next try.
+            foreach (var side in Sides) await UntilAsync("the half copy is gone", async () => { await Master(Copy).ScalarAsync($"IF DB_ID('{side.Database}') IS NOT NULL DROP DATABASE [{side.Database}]"); return true; });
         }
-        await Task.WhenAll(Sides.Select(FillAsync));
+    }
+
+    private async Task<bool> FillAsync()
+    {
+        try { await Task.WhenAll(Sides.Select(FillAsync)); return true; }
+        catch (TimeoutException error) { Console.WriteLine($"  {Main.Name}: {error.Message}"); return false; }
     }
 
     private static string Mode(Side side) => side.Behind ? "ASYNCHRONOUS_COMMIT" : "SYNCHRONOUS_COMMIT";
@@ -92,7 +99,9 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             if (waited.Elapsed.TotalSeconds > 25)
             {
                 waited.Restart();
-                Console.WriteLine($"  {Main.Name}: {database} is not copied yet: {await SeedingAsync(Main, database)} | {await SeedingAsync(Copy, database)}");
+                // The help must not depend on what can be read about it.
+                try { Console.WriteLine($"  {Main.Name}: {database} is not copied yet: {await SeedingAsync(Main, database)} | {await SeedingAsync(Copy, database)}"); }
+                catch (SqlException error) { Console.WriteLine($"  {Main.Name}: {database} is not copied yet: {error.Message}"); }
                 await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] MODIFY REPLICA ON N'{_names[Copy]}' WITH (SEEDING_MODE = AUTOMATIC)");
             }
             return (int)(await Master(Main).ScalarAsync("SELECT count(*) FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID(@database) AND is_local = 0 AND synchronization_state_desc = @state",
@@ -103,11 +112,12 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         await UntilAsync($"the copy of {database} can be read", async () => { await new SqlServerTarget(Direct(Copy, side)).CountAsync(""); return true; });
     }
 
+    // The texts of these views have another collation than those of the server.
     private static async Task<string> SeedingAsync(Box box, string database) => $"{await Master(box).ScalarAsync($"""
-        SELECT CONCAT((SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(s.start_time, ' ', s.current_state, ' ', s.failure_state_desc, ' ', s.error_code, ' tried ', s.number_of_attempts)), '; ') FROM sys.dm_hadr_automatic_seeding AS s JOIN sys.availability_groups AS g ON g.group_id = s.ag_id WHERE g.name = '{database}'),
-          ' / replicas: ', (SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(role_desc, ' ', connected_state_desc, ' ', last_connect_error_number)), '; ') FROM sys.dm_hadr_availability_replica_states AS r JOIN sys.availability_groups AS g ON g.group_id = r.group_id WHERE g.name = '{database}'),
-          ' / database: ', (SELECT CONCAT(state_desc, ' ', CONVERT(nvarchar(20), DATABASEPROPERTYEX(name, 'Updateability'))) FROM sys.databases WHERE name = '{database}'),
-          ' / states: ', (SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(is_local, ' ', synchronization_state_desc, ' ', suspend_reason_desc)), '; ') FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID('{database}')))
+        SELECT CONCAT((SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(s.start_time, ' ', s.current_state COLLATE DATABASE_DEFAULT, ' ', s.failure_state_desc COLLATE DATABASE_DEFAULT, ' ', s.error_code, ' tried ', s.number_of_attempts)), '; ') FROM sys.dm_hadr_automatic_seeding AS s JOIN sys.availability_groups AS g ON g.group_id = s.ag_id WHERE g.name = '{database}'),
+          ' / replicas: ', (SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(role_desc COLLATE DATABASE_DEFAULT, ' ', connected_state_desc COLLATE DATABASE_DEFAULT, ' ', last_connect_error_number)), '; ') FROM sys.dm_hadr_availability_replica_states AS r JOIN sys.availability_groups AS g ON g.group_id = r.group_id WHERE g.name = '{database}'),
+          ' / database: ', (SELECT CONCAT(state_desc COLLATE DATABASE_DEFAULT, ' ', CONVERT(nvarchar(20), DATABASEPROPERTYEX(name, 'Updateability'))) FROM sys.databases WHERE name = '{database}'),
+          ' / states: ', (SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(is_local, ' ', synchronization_state_desc COLLATE DATABASE_DEFAULT, ' ', suspend_reason_desc COLLATE DATABASE_DEFAULT)), '; ') FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID('{database}')))
         """)}";
 
     public override Task FallBehindAsync(Side side) => Master(Main).ScalarAsync($"ALTER DATABASE [{side.Database}] SET HADR SUSPEND");
