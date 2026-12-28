@@ -304,8 +304,13 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       unavailable: args => { const id = documentOf(args); return id && operations.actionPlace(id)?.kind === 'list' && operations.paused(id) ? operationsText.resumeFirst : undefined }
     }),
     commands.register('ssis.pauseOperations', on(id => operations.togglePause(id), id => operations.pausable(id))),
-    commands.register('ssis.copyOperations', on(id => operations.copy(id, settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']), id => operations.listFocused(id))),
-    commands.register('ssis.copyOperationsWithHeaders', on(id => operations.copy(id, true), id => operations.listFocused(id))),
+    ...([
+      ['ssis.copyOperations', () => settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']],
+      ['ssis.copyOperationsWithHeaders', () => true]
+    ] as const).map(([command, headers]) => commands.register(command, {
+      ...on(id => operations.copy(id, headers()), id => operations.copyable(id)),
+      unavailable: args => { const id = documentOf(args); return id && operations.listFocused(id) ? operationsText.copyNothing : undefined }
+    })),
     // Open on an execution's row drills to its run page in place; Back and Forward walk the document's places.
     commands.register('ssis.openExecution', {
       // Enter opens the highlighted row, which a refresh may have moved the highlight to; a button acts on the chosen one only.

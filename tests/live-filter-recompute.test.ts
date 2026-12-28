@@ -277,7 +277,7 @@ describe('Live filter recompute & UI interaction regressions', () => {
     await act(async () => { fixture.operations.update(id, filters => ({ ...filters, statuses: [4] })) })
     expect(said()).toEqual(['Paused', expect.stringContaining('No operations match the filters')])
     await act(async () => { fixture.operations.update(id, filters => ({ ...filters, folder: 'Sales' })); handle.argsWait('ssis.operations.list', true) })
-    expect(said()).toEqual(['Paused · filters apply when you resume', expect.stringContaining('Operations are paused')])
+    expect(said()).toEqual(['Paused · filters apply on resume', expect.stringContaining('Operations are paused')])
     // Resume goes with the note it is in, so the list takes the keyboard.
     fixture.operations.focus = focusOperations
     const resume = [...host.querySelectorAll<HTMLButtonElement>('.ssis-operations-empty button')].find(button => button.textContent === 'Resume')!

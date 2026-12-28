@@ -941,6 +941,10 @@ it('keeps room in the heading for a stop on its way, so its chip moves nothing t
   expect(least).toMatchObject({ flex: '1 1 0', 'max-width': 'max-content' })
   expect(css('.document-heading .ssis-stopping-room')).toMatchObject({ flex: 'none', width: least['min-width'] })
   for (const heading of ['.ssis-monitor-list .document-heading', '.document-frame[data-ssis-run] .document-heading']) expect(css(heading)['flex-wrap']).toBe('nowrap')
+  // In a narrow page the live state's words give way, never the name of the list or run.
+  expect(css('.document-frame[data-ssis-operations] .document-title')).toMatchObject({ flex: 'none' })
+  expect(css('.ssis-run-state-pills > .live-pill')).toMatchObject({ flex: '0 1 auto' })
+  expect(css('.ssis-run-state-pills > .live-pill > span:last-child')).toMatchObject({ 'min-width': '0', 'text-overflow': 'ellipsis' })
 })
 
 it('keeps a run whose refresh fails on the page, with the reason and Retry behind a chip in its header', async () => {

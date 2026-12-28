@@ -512,6 +512,12 @@ describe('Integration Services Operations documents', () => {
     expect(grid.cleared).toBe(1)
     expect(grid.getSnapshot().selection).toBeUndefined()
     expect([open(), service.get(id)?.selected]).toEqual([false, undefined])
+    // Nor is there a row to copy, until the user chooses one.
+    const copies = ['ssis.copyOperations', 'ssis.copyOperationsWithHeaders'] as const
+    const target = { target: { kind: 'ssisOperations', tabId: id } } as const
+    expect(copies.map(command => [commands.isEnabled(command, target), commands.unavailableReason(command, target)])).toEqual(copies.map(() => [false, operationsText.copyNothing]))
+    grid.snapshot('103')
+    expect(copies.map(command => commands.isEnabled(command, target))).toEqual([true, true])
   })
   it('keeps a choice through a refresh of the list while its row is still the active one, and never moves it to another', async () => {
     const { operations: service, panes } = operations()
@@ -566,7 +572,7 @@ describe('Integration Services Operations documents', () => {
     } finally { vi.useRealTimers() }
   })
   it('opens the run a double-click chose when a refresh replaces the list between its presses, and never another row\'s', async () => {
-    const { operations: service, panes } = operations()
+    const { operations: service, panes, commands } = operations()
     panes.set({ ...panes.getSnapshot(), editor: true })
     const id = service.open('c1', 'operations')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
@@ -628,6 +634,30 @@ describe('Integration Services Operations documents', () => {
       const late = open()
       await vi.advanceTimersByTimeAsync(2100)
       expect(late()).toBeUndefined()
+      // Enter, or the row's menu, before the refreshed list says where the chosen row went: it stands for that choice too,
+      // whether its operation was read before the refresh or not.
+      for (const known of [true, false]) {
+        if (known) grid.snapshot('102')
+        else grid.unread('102')
+        service.choosePreview(id, 'click')
+        if (known) await vi.advanceTimersByTimeAsync(10)
+        grid.unread('103')
+        service.menuOpens({ kind: 'ssisOperations', tabId: id })
+        void commands.execute('ssis.openExecution', undefined, 'keybinding')
+        await vi.advanceTimersByTimeAsync(10)
+        grid.setKey('103')
+        await vi.advanceTimersByTimeAsync(30)
+        expect([service.place(id)?.kind, service.get(id)?.selected]).toEqual(['list', undefined])
+      }
+      // Where the row stayed, Enter opens it.
+      grid.snapshot('102')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(10)
+      grid.unread('102')
+      void commands.execute('ssis.openExecution', undefined, 'keybinding')
+      grid.setKey('102')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(service.place(id)).toMatchObject({ kind: 'execution', executionId: 102 })
     } finally { vi.useRealTimers() }
   })
   it('never promotes a displaced row to preview or Stop while the selected execution leaves the grid', async () => {
@@ -939,6 +969,7 @@ describe('Integration Services Operations documents', () => {
     expect(handle().refreshes).toBe(1)
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.snapshot('108')
     await commands.execute('ssis.copyOperationsWithHeaders', undefined, 'api')
     expect(grid.copy).toHaveBeenCalledWith(true)
     grid.copy.mockResolvedValueOnce({ ok: false, error: 'This live view stopped; its rows are no longer available.', code: 'RESULT_RELEASED' } as never)
@@ -951,6 +982,7 @@ describe('Integration Services Operations documents', () => {
     handle().set({ status: 'live' })
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.snapshot('108')
     await commands.execute('ssis.copyOperations', undefined, 'api')
     expect(grid.copy).toHaveBeenLastCalledWith(false)
     await settings.update({ 'queryResults.grid.copyColumnHeaders': true })

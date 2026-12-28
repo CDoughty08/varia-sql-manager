@@ -198,7 +198,8 @@ export const operationsText = {
   failed: 'Operations stopped reading the catalog.',
   disconnected: (server: string) => `${server} is not connected. Connect to it again to refresh these operations.`,
   resumeFirst: 'Resume first: a paused view reads nothing.',
-  waitingFilters: 'Paused, filters apply when you resume',
+  copyNothing: 'Select an operation first.',
+  waitingFilters: 'Paused, filters apply on resume',
   noRuns: (name: string) => `The catalog has no runs of ${name} that this login may read.`,
   copyFailed: (message: string) => `Could not copy the rows: ${message}`,
   permissions: 'The catalog shows each login only the operations it has permission to read.',
@@ -1580,8 +1581,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   readonly menuOpens = (target: MenuTarget): void => { if (target.kind === 'ssisOperations') this.chooseHighlighted(target.tabId) }
   /** Enter, or a menu opened on the highlighted row, chooses it: a refresh may have moved the highlight there by itself. */
   chooseHighlighted(id: string): void {
-    const table = this.grids.get(id)?.grid.getSnapshot().table
-    if (!table || this.get(id)?.selected) return
+    const { table, activeKey } = this.grids.get(id)?.grid.getSnapshot() ?? {}
+    // A choice whose row a refresh has unread still stands: the row now in its place is not what the user chose.
+    if (!table || this.get(id)?.selected || (activeKey === undefined && this.choiceUnread(id))) return
     this.protect(id)
     this.choices.set(id, (this.choices.get(id) ?? 0) + 1)
     this.intent.set(id, { table })
@@ -1875,10 +1877,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       handle.setUserPaused(pause)
     }
   }
-  /** Copy (with headers): the rows selected in the grid, as the results grid copies them. */
   listFocused(id: string): boolean { return this.actionPlace(id)?.kind === 'list' }
+  /** Copy (with headers): the rows selected in the grid, as the results grid copies them; with none selected there is nothing to copy. */
+  copyable(id: string): boolean { return this.listFocused(id) && !!this.grids.get(id)?.grid.getSnapshot().selection }
   async copy(id: string, headers: boolean): Promise<void> {
-    if (!this.listFocused(id)) return
+    if (!this.copyable(id)) return
     const result = await this.grids.get(id)?.grid.copy(headers)
     if (result && !result.ok && result.code !== 'CANCELLED') this.tell(id, 'error', operationsText.copyFailed(result.error))
   }

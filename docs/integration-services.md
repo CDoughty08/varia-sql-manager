@@ -156,7 +156,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   When a filter or a tile leaves the selected operation out, nothing is selected until you choose another row. When a refresh takes it
   away, the highlight moves to the next row, which Enter or its menu then chooses. While the list is paused it reads nothing, so
   **Refresh** is gray. A filter that the rows already read can answer still applies; for any other, the header says
-  **Paused · filters apply when you resume**.
+  **Paused · filters apply on resume**.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. Failed runs are tinted as in Operations, and
