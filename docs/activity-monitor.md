@@ -683,7 +683,8 @@ Object Actions connection to that server was given when it opened, and that it m
 session's until its connection closes, a pool session's while a connection holds it and for 10 minutes after the last
 closes, past the 4 to 8 minutes SqlClient keeps an idle pooled connection (SQL Server gives a freed id to the next
 client). SqlClient lets the login of a cancelled pooled open finish and keeps its session in the pool, so Varia takes that
-session once to record its id and gives it back (`SqlService.RecordLeftover`). A session that only claims them, under any other id, shows as itself. The ledger can be wrong for a while:
+session once to record its id and gives it back (`SqlService.RecordLeftover`).
+A session that only claims them, under any other id, shows as itself. The ledger can be wrong for a while:
 SqlClient's idle connection resiliency, which the Object Explorer and Scripting pools keep, can give a held connection a
 new session id without opening it again, so that session shows as itself and its old id, which SQL Server may give to
 another client, still counts. That only labels; ending a session (`VariaSessions.Protected`, for Kill) refuses every
@@ -827,8 +828,8 @@ connection; a lock wait or another passing failure waits out the keep time.
 
 The Agent Job cell is a link: a click, or Enter on it, opens the job's document (focused if it is open) at its History, which
 shows the run live. Query Output's menu in the three session panes adds **Open Job** (`activity.openJob`) and **Stop Job**
-(`activity.stopJob`), and the palette has both; they act on the row as Details does, and are off for a session that runs no
-job. Stop Job is the job menu's guarded
+(`activity.stopJob`), and the palette has both; they act on the row as Details does, and are off
+for a session that runs no job. Stop Job is the job menu's guarded
 Stop, run without a confirm as Object Explorer's is (the `stopJob` object action with the job id the program name carries, so a job since replaced under the name is
 refused); its answer is a notification, as Kill's (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job's name, so a
 login msdb names no job to is told why instead. The Details flyout lists the job under Identity and Now, as a link, and Copy

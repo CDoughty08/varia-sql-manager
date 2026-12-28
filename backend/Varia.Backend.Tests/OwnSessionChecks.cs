@@ -141,9 +141,10 @@ internal static class OwnSessionChecks
 
         public async ValueTask DisposeAsync()
         {
+            // The accept loop ends before the listener stops: accepting on a stopped one is an error of its own.
             stop.Cancel();
-            listener.Stop();
             await accepting;
+            listener.Stop();
             stop.Dispose();
         }
     }
