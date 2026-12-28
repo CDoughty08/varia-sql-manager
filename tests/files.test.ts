@@ -202,7 +202,7 @@ describe('file commands', () => {
     await commands.run('file.new')
     expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'sales', name: 'SQLQuery5.sql' })
   })
-  it('opens New Query on Object Explorer\'s selected server or the only live connection when no query is open (UI-019)', async () => {
+  it('opens New Query on Object Explorer\'s selected server or the only live connection when no query is open', async () => {
     const { documents, commands, explorer, liveConnections } = fixture()
     const serverA: LiveConnection = { ...connectionInfo('server-a'), options: connectionOptions, database: 'analytics' }
     const serverB: LiveConnection = { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' }
@@ -260,7 +260,7 @@ describe('file commands', () => {
     await commands.run('file.new')
     expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
   })
-  it('falls back from connectionless non-query tabs and empty groups, keeps connected custom tabs, and enforces SQL-Server-only refusal on the resolved target', async () => {
+  it('falls back from tabs of no server and empty groups, keeps the server of a custom tab, connected or lost, and enforces SQL-Server-only refusal on the resolved target', async () => {
     const { documents, commands, explorer, groups, liveConnections, extraConnections } = fixture()
     const bigQuery: LiveConnection = {
       ...connectionInfo('bq-1'),
@@ -303,20 +303,37 @@ describe('file commands', () => {
     await commands.run('file.new')
     expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'Orders' })
 
-    // Custom tab whose connection was lost (backend restart): falls back instead of copying the dead connectionId,
-    // and opens disconnected (not bound to the dead handle) when no fallback target exists.
+    // Custom tab whose connection was lost: stays on its own server, though another is selected and one other is live,
+    // from the toolbar and from its group's + button.
     extraConnections.set('dead-sql', { ...connectionInfo('dead-sql'), options: connectionOptions, database: 'Orders', lost: true })
     const lostDesigner = documents.openCustom('tableDesigner', 'dbo.Lost', 'dead-sql', 'Orders')
     documents.activate(lostDesigner.id)
     explorer.target = { connectionId: 'server-b', database: 'AppData' }
+    groups.groups = [{ id: 'g-lost', active: lostDesigner.id, documents: [lostDesigner.id] }]
+    expect(liveConnections).toHaveLength(1)
+    for (const args of [undefined, { editorGroup: 'g-lost' }]) {
+      documents.activate(lostDesigner.id)
+      await commands.run('file.new', args)
+      expect(documents.active?.id).not.toBe(lostDesigner.id)
+      expect(documents.active).toMatchObject({ connectionId: 'dead-sql', database: 'Orders' })
+    }
+    // The focused tree's selection is an explicit choice, as it is from a query.
+    documents.activate(lostDesigner.id)
+    explorer.panel = 'explorer'
     await commands.run('file.new')
     expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
-    documents.activate(lostDesigner.id)
+    explorer.panel = ''
     explorer.target = undefined
-    liveConnections.splice(0, liveConnections.length)
-    await commands.run('file.new')
-    expect(documents.active?.connectionId).toBeUndefined()
-    expect(documents.active?.database).toBe('master')
+
+    // A tab that only remembers its server (disconnected from Object Explorer, or reopened at startup): opens disconnected.
+    const keptDesigner = documents.openKeptCustom('tableDesigner', 'dbo.Kept', 'Orders', 'target-a')
+    groups.groups = [{ id: 'g-kept', active: keptDesigner.id, documents: [keptDesigner.id] }]
+    for (const args of [undefined, { editorGroup: 'g-kept' }]) {
+      documents.activate(keptDesigner.id)
+      await commands.run('file.new', args)
+      expect(documents.active?.id).not.toBe(keptDesigner.id)
+      expect(documents.active?.connectionId).toBeUndefined()
+    }
 
     // SQL Server connection with an empty database string resolves to 'master'; BigQuery with a default dataset keeps it.
     await commands.run('file.closeAll')

@@ -199,7 +199,7 @@ describe('BigQuery connections in the workbench', () => {
     } finally { value.dispose() }
   })
 
-  it('resolves New Query from Object Explorer or the sole live connection when no query is open, across SQL Server and BigQuery (UI-019)', async () => {
+  it('resolves New Query from Object Explorer or the sole live connection when no query is open, across SQL Server and BigQuery', async () => {
     const value = workbenchFixture()
     value.api.push(readyBackend())
     const reportError = vi.spyOn(value.commands, 'reportError')
@@ -241,6 +241,26 @@ describe('BigQuery connections in the workbench', () => {
       expect(value.documents.getSnapshot().documents).toHaveLength(1)
       expect(value.documents.active).toMatchObject({ database: 'master' })
       expect(value.documents.active?.connectionId).toBeUndefined()
+    } finally { value.dispose() }
+  })
+
+  it('never moves New Query from a page of a disconnected server to the other connected one', async () => {
+    const value = workbenchFixture()
+    value.api.push(readyBackend())
+    try {
+      const options = { authentication: 'sql' as const, username: 'sa', trustServerCertificate: true }
+      value.connections.add({ id: id(66), generation: 1, server: 'sql-one', database: 'Sales', serverVersion: '17.0' }, { server: 'sql-one', database: 'Sales', ...options })
+      value.connections.add({ id: id(67), generation: 1, server: 'sql-two', database: 'Ops', serverVersion: '17.0' }, { server: 'sql-two', database: 'Ops', ...options })
+      const page = value.documents.openCustom('databaseProperties', 'Database Properties - Orders', id(66), 'Orders')
+      value.connections.disconnected(id(66))
+      expect(value.connections.live().map(connection => connection.id)).toEqual([id(67)])
+      const group = value.editorGroups.getSnapshot().activeGroup
+      for (const args of [undefined, { editorGroup: group }]) {
+        value.documents.activate(page.id)
+        await value.commands.execute('file.new', args, 'toolbar')
+        expect(value.documents.active?.id).not.toBe(page.id)
+        expect(value.documents.active).toMatchObject({ connectionId: id(66), database: 'Orders' })
+      }
     } finally { value.dispose() }
   })
 })
