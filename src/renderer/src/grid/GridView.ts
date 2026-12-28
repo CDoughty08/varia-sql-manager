@@ -11,7 +11,7 @@ import { monoFontFamily, uiFontFamily } from '../fonts'
 import type { ResultHandle, ResultSnapshot, RowWindow } from '../results/ResultClient'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural, truncationLimitFor, type CellCapLimits } from '../results/status'
-import { FLAG_ERROR, FLAG_NULL, FLAG_TRUNCATED } from '../results/worker-protocol'
+import { FLAG_CAPPED, FLAG_ERROR, FLAG_NULL, FLAG_TRUNCATED } from '../results/worker-protocol'
 import { registerGridAnchor, registerGridTarget, type GridTarget } from './anchor'
 import { gridLimits as g } from './constants'
 import { GridData, portBusy } from './data'
@@ -1127,6 +1127,19 @@ export class GridView {
   }
   /** The grid's selection, when it is in this grid. */
   currentSelection(): GridSelection | undefined { return this.sourceSelection() }
+  /** A row's stored texts in these columns (NULL as null), in the result's rows and columns, from the tiles in memory: undefined
+   *  while any of them is not read whole. */
+  peekRow(row: number, columns: readonly number[]): readonly (string | null)[] | undefined {
+    const texts: (string | null)[] = []
+    for (const column of columns) {
+      const window = this.data.peek(tileKey(Math.floor(row / this.tiles.rows), Math.floor(column / this.tiles.columns)))
+      if (!window || row < window.first || row >= window.first + window.count || column < window.colStart || column >= window.colEnd) return undefined
+      const index = (row - window.first) * (window.colEnd - window.colStart) + column - window.colStart, flags = window.flags[index]
+      if (flags & (FLAG_ERROR | FLAG_CAPPED)) return undefined
+      texts.push(flags & FLAG_NULL ? null : window.text[index])
+    }
+    return texts
+  }
   /** What the last frame showed. */
   lastViewport(): GridViewport | undefined { return this.viewport }
   /**
