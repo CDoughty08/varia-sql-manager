@@ -45,6 +45,11 @@ export function toEditableParamRow(p: SsisProjectParamView, index: number): Edit
   }
 }
 
+/** Why the names of some rows cannot be saved, by `localKey`. */
+export function paramNameProblems(rows: readonly EditableParamRow[]): ReadonlyMap<string, string> {
+  return new Map(rows.filter(row => row.name.trim() === '').map(row => [row.localKey, 'Enter a name for the parameter.']))
+}
+
 export interface ProjectParamsStoreHost {
   loadParams(projectId: string): Promise<SsisProjectParamsSnapshot>
   saveParams(input: {
@@ -227,6 +232,12 @@ export class ProjectParamsSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(projectId)
     if (!session || session.disposed) return true
+    const [nameProblem] = paramNameProblems(session.rows).values()
+    if (nameProblem) {
+      session.error = nameProblem
+      this.notify(projectId)
+      return false
+    }
     session.saving = true
     session.error = ''
     session.notice = ''

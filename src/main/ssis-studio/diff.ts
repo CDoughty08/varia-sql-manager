@@ -3,7 +3,6 @@ import { open as fsOpen, stat as fsStat } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisDiffCompareInputSchema,
   ssisDiffContextInputSchema,
@@ -35,6 +34,7 @@ import {
   normalizeGitRelativePath
 } from './git-diff-runner'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export interface SsisDiffServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'getWorkspace' | 'resolveConnectionProject' | 'invokeBackend'>
@@ -52,14 +52,6 @@ interface ResolvedWorkspaceTarget {
   readonly projectDirectory?: string
   readonly trusted: boolean
   readonly snapshot?: import('../../shared/ssis-studio/contracts.ts').SsisWorkspaceSnapshot
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 const MAX_PICKED_FILES = 64

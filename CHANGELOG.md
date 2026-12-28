@@ -90,6 +90,7 @@
 - **Two package variables with the same name:** A failed save pushed the grid down with a message that stayed after the name was corrected and named the scope by its internal name. Both names are now marked as you type. Saving shows a notification with the name of the scope, and it goes with your next edit.
 - **`Project.params` moving down after every save:** A message that the parameters were saved stayed above the grid. The button and the tab already say so, and it is gone. In `Project.params`, Env Matrix and Find in Solution, failures and other messages no longer move the rows either, and an empty grid says why it could not be read.
 - **Properties claiming an open package is gone:** Opening a package emptied the Properties pane, which said "Selected object is no longer available" and named a file that does not exist before the same properties came back. The properties now stay while the package opens.
+- **Raw JSON as the answer to an empty variable or parameter name:** Saving Package Variables or `Project.params` with an empty name showed the error as program data. The name is now marked, and **Save** asks for it and puts the cursor there. A filter no longer hides a row whose name you cleared. Any other request that SSIS Studio cannot accept is answered with a sentence too.
 
 ## [0.13.2] - 2026-12-26
 

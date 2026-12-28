@@ -56,15 +56,16 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number)
 
 const variableKey = (row: EditableVariableRow) => `${row.scopeId}\0${row.namespace.trim() || 'User'}\0${row.name.trim()}`.toLowerCase()
 
-/** The rows whose name another row of the same scope has too; SSIS compares names without case. */
-export function duplicateVariableRows(rows: readonly EditableVariableRow[]): readonly EditableVariableRow[] {
+/** Why the names of some rows cannot be saved, by `localKey`: empty, or also the name of another row of the scope; SSIS compares names without case. */
+export function variableNameProblems(rows: readonly EditableVariableRow[]): ReadonlyMap<string, string> {
   const counts = new Map<string, number>()
   for (const row of rows) counts.set(variableKey(row), (counts.get(variableKey(row)) ?? 0) + 1)
-  return rows.filter(row => row.name.trim() !== '' && counts.get(variableKey(row))! > 1)
-}
-
-export function duplicateVariableText(row: EditableVariableRow): string {
-  return `There is more than one variable ${row.namespace}::${row.name.trim()} in the scope ${row.scopeName}. Rename or remove all but one.`
+  const problems = new Map<string, string>()
+  for (const row of rows) {
+    if (row.name.trim() === '') problems.set(row.localKey, 'Enter a name for the variable.')
+    else if (counts.get(variableKey(row))! > 1) problems.set(row.localKey, `There is more than one variable ${row.namespace}::${row.name.trim()} in the scope ${row.scopeName}. Rename or remove all but one.`)
+  }
+  return problems
 }
 
 export interface VariablesTarget {
@@ -364,9 +365,9 @@ export class VariablesSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return true
-    const [duplicate] = duplicateVariableRows(session.rows)
-    if (duplicate) {
-      session.error = duplicateVariableText(duplicate)
+    const [nameProblem] = variableNameProblems(session.rows).values()
+    if (nameProblem) {
+      session.error = nameProblem
       this.notify(packageId)
       return false
     }

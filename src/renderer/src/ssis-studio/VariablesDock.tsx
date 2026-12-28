@@ -19,8 +19,7 @@ import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import {
-  duplicateVariableRows,
-  duplicateVariableText,
+  variableNameProblems,
   VariablesSessionStore,
   type EditableVariableRow
 } from './variables/VariablesSessionStore'
@@ -164,7 +163,7 @@ export default function VariablesDock({
 
   // With no rows the grid itself says what went wrong.
   useSsisDocumentToasts({ id: `variables:${packageId}`, error: rows.length > 0 ? error : '', clearError: () => activeStore.setError(packageId, '') })
-  const duplicates = useMemo(() => new Set(duplicateVariableRows(rows).map(row => row.localKey)), [rows])
+  const nameProblems = useMemo(() => variableNameProblems(rows), [rows])
 
   // A new row's name takes the focus, selected, so what is typed next names it.
   const newRowRef = useRef<string | undefined>(undefined)
@@ -253,6 +252,8 @@ export default function VariablesDock({
   const filteredUserRows = useMemo(() => {
     const q = filter.trim().toLowerCase()
     return rows.filter(row => {
+      // A row whose name was cleared stays, or the filter would hide the field that has to be filled in.
+      if (row.name.trim() === '') return true
       if (scopeFilter === 'kind:package' && row.scopeKind !== 'package') return false
       if (scopeFilter === 'kind:container' && row.scopeKind !== 'container') return false
       if (scopeFilter === 'kind:dataFlow' && row.scopeKind !== 'dataFlow') return false
@@ -392,8 +393,8 @@ export default function VariablesDock({
                     type="text"
                     className="ui-field ssis-grid-input"
                     aria-label={`Variable name ${row.name}`}
-                    aria-invalid={duplicates.has(row.localKey) || undefined}
-                    title={duplicates.has(row.localKey) ? duplicateVariableText(row) : undefined}
+                    aria-invalid={nameProblems.has(row.localKey) || undefined}
+                    title={nameProblems.get(row.localKey)}
                     value={row.name}
                     onChange={event => updateRow(row.localKey, { name: event.target.value })}
                   />

@@ -13,6 +13,7 @@ import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import SearchField from '../kit/SearchField'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import {
+  paramNameProblems,
   ProjectParamsSessionStore,
   type EditableParamRow
 } from './params/ProjectParamsSessionStore'
@@ -161,8 +162,11 @@ export default function ProjectParamsTab({
     await refresh(true)
   }, [activeStore, onConfirmDirtyReload, projectId, refresh])
 
+  const sectionRef = useRef<HTMLElement | null>(null)
   const handleSave = useCallback(async (): Promise<boolean> => {
-    return activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) })
+    const saved = await activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) })
+    if (!saved) sectionRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')?.focus()
+    return saved
   }, [activeStore, projectId])
 
   const handleSaveRef = useRef(handleSave)
@@ -200,7 +204,6 @@ export default function ProjectParamsTab({
   }, [dirty, dirtyRevision])
 
   // A new row's name takes the focus, selected, so what is typed next names it.
-  const sectionRef = useRef<HTMLElement | null>(null)
   const newRowRef = useRef<string | undefined>(undefined)
   useEffect(() => {
     const added = newRowRef.current ? rows.find(row => row.localKey === newRowRef.current) : undefined
@@ -262,6 +265,8 @@ export default function ProjectParamsTab({
     const q = filter.trim().toLowerCase()
     if (!q) return rows
     return rows.filter(r => {
+      // A row whose name was cleared stays, or the filter would hide the field that has to be filled in.
+      if (r.name.trim() === '') return true
       const qualified = `$project::${r.name.toLowerCase()}`
       return r.name.toLowerCase().includes(q)
         || qualified.includes(q)
@@ -270,6 +275,7 @@ export default function ProjectParamsTab({
     })
   }, [filter, rows])
 
+  const nameProblems = useMemo(() => paramNameProblems(rows), [rows])
   const sensitiveCount = rows.filter(r => r.sensitive).length
   const requiredCount = rows.filter(r => r.required).length
   const protBadge = protectionBadge(protectionLevel)
@@ -395,6 +401,8 @@ export default function ProjectParamsTab({
                     type="text"
                     className="ui-field ssis-grid-input"
                     aria-label={`Parameter name ${row.name}`}
+                    aria-invalid={nameProblems.has(row.localKey) || undefined}
+                    title={nameProblems.get(row.localKey)}
                     value={row.name}
                     onChange={event => updateRow(row.localKey, { name: event.target.value })}
                   />

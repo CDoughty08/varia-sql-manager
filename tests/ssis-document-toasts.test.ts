@@ -56,6 +56,11 @@ const variables = {
   variables: [variable('1', 'BatchDate', 'Package', 'LoadSales'), variable('2', 'RowThreshold', 'Package', 'LoadSales'), variable('3', 'BatchDate', 'Package\\Seq', 'Stage')]
 } as unknown as SsisPackageVariablesSnapshot
 
+const batchParams: SsisProjectParamsSnapshot = {
+  projectKey: 'k', protectionLevel: 'EncryptSensitiveWithPassword', requiresPassword: false, locked: false,
+  parameters: [{ id: '{1}', name: 'BatchName', dataType: 18, dataTypeName: 'String', sensitive: false, required: false, hasValue: true, value: 'Daily', description: '' }]
+}
+
 describe('a grid document of SSIS Studio', () => {
   it('marks two variables of one name, says it in a toast with the name of the scope, and takes it back with the next edit', async () => {
     const saveVariables = vi.fn(async () => variables)
@@ -80,6 +85,26 @@ describe('a grid document of SSIS Studio', () => {
     await press('Save')
     expect(saveVariables).toHaveBeenCalledTimes(1)
     unmount()
+  })
+
+  it.each([
+    ['variable', 'Variable name RowThreshold', 'Variable name ', 'Filter package variables', 'Save', (save: () => Promise<never>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables: save })],
+    ['parameter', 'Parameter name BatchName', 'Parameter name ', 'Filter project parameters', 'Save Changes', (save: () => Promise<never>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => batchParams, saveParams: save, setSecret: async () => true })]
+  ])('asks for the name of a %s without one before anything is sent, and keeps its field in sight', async (kind, field, cleared, filter, saveLabel, element) => {
+    const save = vi.fn(async (): Promise<never> => { throw new Error('Sent.') })
+    const { host, type, press } = await mount(element(save))
+    const invalid = () => host.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
+    expect(invalid()).toBeNull()
+    type(filter, field.split(' ').at(-1)!)
+    type(field, '   ')
+    expect(invalid()!.title).toBe(`Enter a name for the ${kind}.`)
+    await press(saveLabel)
+    expect(save).not.toHaveBeenCalled()
+    expect(toasts()).toEqual([{ severity: 'error', message: `Enter a name for the ${kind}.` }])
+    expect(document.activeElement).toBe(invalid())
+
+    type(`${cleared}   `, 'Renamed')
+    expect([invalid(), toasts()]).toEqual([null, []])
   })
 
   it('keeps a failed save in one toast while the document is in front, until it is dismissed', async () => {
