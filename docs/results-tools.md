@@ -334,7 +334,8 @@ are not rebuilt.
   widths on columns named once in both. Filters, selection and scroll reset; the toolbar says when filters went.
 - Across the workbench and its query windows, up to four Pivot builds and comparisons run at once.
   The builder shows when a build is waiting. If the backend is busy, Varia retries after 1, 4 and 16 seconds.
-- A failed build's message stays until the draft is edited or built again.
+- A failed build's message shows under **Columns**, scrolled into view, until the draft is edited or built again. The
+  fields scroll with it and the builder's explanations; only **Build Pivot** and short waiting notes stay fixed below them.
 - The builder closes with the results (Close Results, a run with none, closing the last result) and the next run does not
   reopen it; drafts stay for the next **Pivot Results…**.
 - A Pivot's strip says when its result holds only part of the query's rows. It is amber only then, when it is out of date
@@ -481,14 +482,14 @@ longer pairs, or holds values too long to compare, rows are matched automaticall
 
 The chips **+ added**, **− removed** and **~ changed** show only the rows of the kinds pressed (one filter, "Kind: added,
 changed", combined with the grid's other filters); a chip with no rows is unavailable. A change keeps the pressed chips,
-releasing one whose kind has no rows left and saying so. Beside them the toolbar counts the unchanged rows and, when keys
-repeat, "≈ N repeated".
+releasing one whose kind has no rows left and saying so. After them and the arrows the toolbar says, when keys repeat,
+"≈ N repeated", then counts the unchanged rows.
 
 Under the toolbar, one line each, the comparison's notices: a change refused or cancelled; a remembered match lost; too
 many columns for one row per entry; no rows matched ("No rows matched by Id, so every row shows as removed or added.");
 possible matches; too many unmatched rows to look for them; columns not compared; values compared by the part Varia
-keeps; values that differ only by collation; no differences; inputs that were sorted or filtered. No rows matched and
-possible matches offer **Choose key columns…** and, when both sides have as many rows, **Match by row position**. Each
+keeps; values that differ only by collation; two empty results; inputs that were sorted or filtered. Equal results have no
+notice: the line under the grid says "no differences" with how rows matched. No rows matched and possible matches offer **Choose key columns…** and, when both sides have as many rows, **Match by row position**. Each
 notice has Dismiss, and a dismissed notice stays hidden until its text changes. While an input is closed the notices'
 buttons are unavailable and say why.
 
@@ -505,7 +506,8 @@ a comparison has the focus. Match, Rows, Layout, Exact text and Swap sides each 
 tab, number and place, renamed when its sides or Exact text change, keeping its column widths (by column name across a
 swap, as are the key columns it matched by) and its highlights, which follow their rows; its sort, filters and scroll
 reset. Swap onto a pair the run already has the other way round goes to that comparison instead. Open **Output progress**
-to follow a change or cancel it. The comparison toolbar shows the requested settings. A newer change replaces one still running
+to follow a change or cancel it. The comparison toolbar shows the requested settings; while Rows, Layout or Exact text
+changes, Automatic keeps the column it matched by, so no control moves. A newer change replaces one still running
 and builds on it (Swap sides then Exact text keeps both). While a comparison is swapped away from its pair, that pair
 reads as being compared (its Cancel stops the swap) until the swap lands. If a change fails or is cancelled the
 comparison stays as it was and **Output progress** explains why ("The comparison was not changed: …", "The change was canceled.").
@@ -548,9 +550,9 @@ fold in [narrow panes](#narrow-and-short-panes).
 
 - A tab row of results then comparisons. When the selected result is a solo **Table** (or **Plan set**) with no Pivot
   and no active filters, its row/column facts and **Save Results As** sit inline at the right end of that row so the
-  grid reclaims the second bar's height. Once a Pivot exists, a comparison is selected, or filter chips are active, a
-  view bar appears beneath with the view tabs (**Table** / **Pivot**, or the **Comparison** label), facts, filter
-  chips, Pivot status and **Save Results As**.
+  grid reclaims the second bar's height. Once a Pivot exists or filter chips are active, a view bar appears beneath with
+  the view tabs (**Table** / **Pivot**), facts, filter chips, Pivot status and **Save Results As**. A comparison never has
+  that bar: its facts and filter chips sit at the end of the tab row, and Save is in its own toolbar.
 - Numeric columns (`int`, `bigint`, `smallint`, `tinyint`, `decimal`, `numeric`, `money`, `smallmoney`, `float`, `real`,
   and BigQuery `INT64`, `NUMERIC`, `BIGNUMERIC`, `FLOAT64`) right-align their cells and column headers with tabular
   figures; column names are semibold ahead of their muted monospace SQL types. Transposed grids keep cells left-aligned
@@ -680,8 +682,7 @@ Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through ma
 **Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort text by**, **White space** and
 finally Column Profile, Row Size and Pivot Results. The search field narrows last. Below 400 px the tools move to a second
 row, while the outcome stays in the first between the view tabs and the output's buttons (in **Messages**, **Execution
-plan** and **Client Statistics**, which have no such tools, the summary has the second row), so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available. A short
-pane's Pivot builder drops its explanations so **Build Pivot** stays visible.
+plan** and **Client Statistics**, which have no such tools, the summary has the second row), so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available.
 
 Use **⋯** to reach folded tools, including **Results as Tabs**, **Choose Columns…** and
 **Choose Headers…** while transposed. The menu also includes **Go to Result…**, the Cell Preview and

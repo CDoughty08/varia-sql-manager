@@ -2297,6 +2297,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-inline-right { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; align-self: center; min-width: 0; margin: 0 2px 2px auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
 /* Against Save, so a fact left out leaves its room beside the tabs and not between the count and Save. */
 .rt-inline-right .rt-facts { flex: 0 1 auto; justify-content: flex-end; }
+.rt-inline-right > .result-about { justify-content: flex-end; }
+/* As wide as what it holds, so a comparison's filters ask for their whole width; the tabs give way to them. */
+.rt-inline-right .rs-filters { --rs-rows-room: 0px; flex-grow: 0; width: auto; }
 .rt-overflow:hover { background: var(--varia-toolbar-hoverBackground); }
 .rt-overflow[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); transition: none; }
 .rt-overflow:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -2327,7 +2330,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-view[data-selected] > [role="tab"] { font-weight: 600; }
 /* An out-of-date Pivot's view tab. */
 .rt-dot { display: inline-block; width: 6px; height: 6px; margin-left: var(--varia-space-1); border-radius: 50%; background: var(--varia-warningForeground); vertical-align: middle; }
-.rt-view-label { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }
 .rt-facts { flex: 1 1 auto; }
 .rt-close, .rt-save { flex: none; }
 .rt-close { height: 18px; color: inherit; opacity: .75; }
@@ -2790,7 +2792,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-compare-chip.is-changed .rg-compare-chip-sign { background: var(--varia-resultsGrid-diffChangedBackground); }
 .rg-compare-chip:hover:not([aria-disabled="true"]) { background: var(--varia-toolbar-hoverBackground); }
 .rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; }
-.rg-compare-count { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-count { flex-shrink: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-count[data-room]::after { content: attr(data-room) / ''; visibility: hidden; white-space: pre; }
 .rg-compare-gap { flex: 1 1 auto; min-width: 0; }
 /* Previous and Next Difference with "Change 2 of 31": they never fold; the words go with the chips' when the bar is tight. */
 .rg-compare-nav { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; }
@@ -3103,7 +3106,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* The report fills the pane: tools and status above, the grid (LocalGrid, page) in what is left, the notes under it. */
 .client-statistics { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; padding: var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.client-statistics > .local-grid { flex: 1; min-height: 160px; }
+/* The header and three rows: a default output pane then holds the tools and the notes too, and only the grid scrolls. */
+.client-statistics > .local-grid { flex: 1; min-height: 84px; }
 .client-statistics > details { flex: none; }
 .client-statistics-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-3); }
 .client-statistics-tools label { display: flex; align-items: center; gap: var(--varia-space-2); }
@@ -5558,6 +5562,7 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .pivot-section > select { width: 100%; }
 .pivot-section h3 { margin: 0 0 4px; }
 .pivot-hint { margin: 2px 0 4px; color: var(--varia-descriptionForeground); }
+.pivot-body .profile-note { padding-inline: 0; }
 .pivot-list { margin: 0 0 4px; padding: 0; list-style: none; }
 .pivot-list li { display: flex; align-items: center; gap: 2px; min-width: 0; margin-bottom: 3px; }
 .pivot-list .icon-button { width: 22px; height: 22px; padding: 3px; }
@@ -5569,10 +5574,6 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .pivot-foot > button { align-self: flex-end; }
 /* One button that keeps the focus as Build Pivot and Cancel take turns, so neither fades from the other's fill. */
 .pivot-foot > button:hover:not(:disabled) { transition: none; }
-/* A short results pane (dragged towards its minimum) has no room for the builder's explanations beside its rows: they go
-   so Build Pivot or Cancel stays whole. Its errors and waiting notes stay. */
-.pivot-panel { container: pivot-panel / size; }
-@container pivot-panel (max-height: 200px) { .pivot-aside { display: none; } }
 
 /* Bundled guides: normal document chrome and bounded, synthetic teaching illustrations. */
 .help-home, .help-intro, .help-prose { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }

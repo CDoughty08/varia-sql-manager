@@ -97,17 +97,19 @@ function statementLabel(group: ResultGroup, index: number): string {
   return name || `Statement ${(group.table.entry.descriptor.statementSlot ?? index) + 1}`
 }
 
-/** Whether the Tabs layout renders the `.rt-views` sub-bar: hidden for Summary or a solo Table view with no Pivot, no
- *  statement sub-tabs, and no active filters. */
+/** Whether the Tabs layout renders the `.rt-views` sub-bar: hidden for Summary, for a comparison (its own toolbar names it,
+ *  and a kind chip pressed there must not move that toolbar, so its filters show in the row of tabs) and for a solo Table
+ *  view with no Pivot, no statement sub-tabs, and no active filters. */
 export function showsViewRow(group: ReturnType<typeof selectedGroup>, sort?: GridSort, statements = 1): boolean {
-  if (!group) return true
+  if (!group) return false
   if (statements > 1) return true
   if (group.pivot) return true
   return (sort?.filters.length ?? 0) > 0
 }
 
 /** The room the Tabs layout needs before the Messages strip opens by itself: its tab row(s), any multi-server notice
- *  strips, and the selected grid at its minimum height (or its rows' height when settled and shorter). */
+ *  strips, a comparison's toolbar, and the selected grid at its minimum height (or its rows' height when settled and
+ *  shorter). */
 export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> & Partial<Pick<TabResults, 'sorts' | 'groups' | 'comparisons' | 'multi' | 'activeSummary' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, grids?: ReadonlyMap<EntryKey, GridViewState>): number {
   if (isSummaryActive(tab)) return g.resultTabsHeight + multiSummaryMinHeight
   const entry = selectedEntry(tab)
@@ -115,7 +117,8 @@ export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> &
   const turned = transposedView(grids?.get(entry.key), entry.descriptor) ? new Set([entry.key]) : undefined
   const content = settledContent(tab, undefined, turned, [entry])[0]
   const noticeHeight = entryNoticesHeight(tab, entry)
-  const minHeight = minGridHeight(scrollbarSize()) + noticeHeight
+  // A grid's height counts a caption Tabs does not draw, which leaves room for its strip but not for a comparison's toolbar.
+  const minHeight = minGridHeight(scrollbarSize()) + noticeHeight + (entry.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
   const group = tab.groups ? selectedGroup({ ...tab, groups: tab.groups, comparisons: tab.comparisons ?? [] }) : undefined
   const statements = tab.groups ? statementGroupsOf({ groups: tab.groups, multi: tab.multi }, group).length : 1
   const viewBar = tab.groups ? (showsViewRow(group, tab.sorts?.get(entry.key), statements) ? g.viewTabsHeight : 0) : g.viewTabsHeight
@@ -123,10 +126,8 @@ export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> &
 }
 
 /** The least the Tabs layout stays usable in: its rows of tabs over a grid at its minimum height, however few rows it has (in
- *  less, an empty result's tabs would fold away). That height counts a caption Tabs does not draw, which leaves room for a
- *  grid's strip, but not for a comparison's toolbar. */
-export const tabsLeast = (tab: Parameters<typeof tabsNeed>[0]): number =>
-  tabsNeed({ ...tab, settled: new Map() }) + (selectedEntry(tab)?.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
+ *  less, an empty result's tabs would fold away). */
+export const tabsLeast = (tab: Parameters<typeof tabsNeed>[0]): number => tabsNeed({ ...tab, settled: new Map() })
 
 /**
  * How the Tabs layout folds its rows of tabs in a short pane, so the grid keeps room for its header, two rows, and any
@@ -556,8 +557,14 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
         aria-label={`All results, views and comparisons; ${formatCount(hidden)} not shown as tabs`} title="All results, views and comparisons (Go to Result…)"
         onClick={() => { pickerFrom.current = undefined; setPicking(open => !open) }}>+{formatCount(hidden)}<Icon name="chevron-down" /></button>}
       {!showViewRow && selected && <div className="rt-inline-right">
-        <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
-        <SaveView tabId={tabId} entry={selected} name={spokenName(selected)} />
+        {group ? <>
+          <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
+          <SaveView tabId={tabId} entry={selected} name={spokenName(selected)} />
+        </> : <span className="result-about">
+          {/* A comparison: its toolbar has its Save Results As. */}
+          <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
+          <FilterChips tabId={tabId} entry={selected} name={spokenName(selected)} sort={sort} refocus={refocusView} />
+        </span>}
       </div>}
       {picking && visible && <ResultsPicker tabId={tabId} tab={tab} anchor={pickerAnchor} selected={summaryActive ? summaryEntryKey : selected?.key} onPick={pick} onClose={closePicker} />}
     </div>
@@ -575,7 +582,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
                 onClick={() => select(groupView(stmtGroup))}>{statementLabel(stmtGroup, index)}</button>
             })}
           </div>)}
-      {group ? (statementGroups.length <= 1 || views.length > 1) && <div className="rt-view-tabs" role="tablist" aria-label={`Views of ${distinctName(group.table.entry, tab.sets)}`} data-tab-row="view" onKeyDown={viewKey}>
+      {group && (statementGroups.length <= 1 || views.length > 1) && <div className="rt-view-tabs" role="tablist" aria-label={`Views of ${distinctName(group.table.entry, tab.sets)}`} data-tab-row="view" onKeyDown={viewKey}>
         {views.map(view => {
           const on = view.key === selected.key, pivot = view.view === 'pivot', marked = pivot && stale
           return <div key={view.key} className="rt-view" data-tab-entry={view.key} data-selected={on || undefined}>
@@ -587,7 +594,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
               onClick={event => close(view.key, 'view', event)}><Icon name="close" /></button>}
           </div>
         })}
-      </div> : <span className="rt-view-label"><Icon name="git-compare" />Comparison</span>}
+      </div>}
       <span className="result-about">
         <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
         <FilterChips tabId={tabId} entry={selected} name={spokenName(selected)} sort={sort} refocus={refocusView} />

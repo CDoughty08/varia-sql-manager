@@ -12,7 +12,7 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonControls, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
@@ -3596,6 +3596,22 @@ try {
   await expect(diff.getByRole('columnheader')).toHaveCount(4)
   // Nor are the names of its sides: the tools after them fold away first.
   expect(await comparisonSidesCut(diffTools)).toEqual([])
+  // Changes only and back, each answer held: no control of the toolbar moves while the rows are compared again, or after.
+  const controlPlaces = await comparisonControls(diffTools)
+  for (const checked of ['true', 'false']) {
+    await writeFile(join(control, 'hold', 'results.diff'), '')
+    await moreResultsTools(page).click()
+    const changesOnly = resultsToolsMenu(page).getByRole('menuitemcheckbox', { name: 'Changes Only', exact: true })
+    await changesOnly.click()
+    await moreResultsTools(page).click()
+    await expect(changesOnly).toHaveAttribute('aria-checked', checked)
+    await page.keyboard.press('Escape')
+    await expect(resultsToolsMenu(page)).toHaveCount(0)
+    expect(await comparisonControls(diffTools)).toEqual(controlPlaces)
+    await rm(join(control, 'hold', 'results.diff'))
+    await expect(diff.getByRole('rowheader')).toHaveCount(checked === 'true' ? 3 : 5)
+    expect(await comparisonControls(diffTools)).toEqual(controlPlaces)
+  }
   // Sized by the grid, no header is cut: its key or change mark has room beside the name.
   await expect.poll(() => diff.locator(gridPart.columnHeader).evaluateAll(headers => headers.filter(header => header.scrollWidth > header.clientWidth).map(header => header.textContent))).toEqual([])
   expect(await Promise.all([0, 1, 2, 3, 4].map(row => Promise.all([0, 1, 2].map(column => cell(row, column, diff).textContent()))))).toEqual([

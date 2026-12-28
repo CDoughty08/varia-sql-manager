@@ -1697,7 +1697,8 @@ export function keysByName(info: { readonly asked?: DiffMatch; readonly match: {
  *  after a change, then what follows it (the notices it newly shows, chips released). */
 export function publishText(info: CompareInfo, updated: boolean, then: readonly string[] = []): string {
   const by = info.match.mode === 'position' ? 'matched by position' : info.match.columns.length > 0 && info.match.mode !== 'rows' ? `matched by ${info.match.columns.join(', ')}` : 'matched by whole rows'
-  const text = `Comparison ${updated ? 'updated' : 'ready'}: ${by}, ${formatCount(info.changed)} changed, ${formatCount(info.added)} added, ${formatCount(info.removed)} removed.`
+  const found = nothingDiffers(info) ? 'no differences' : `${formatCount(info.changed)} changed, ${formatCount(info.added)} added, ${formatCount(info.removed)} removed`
+  const text = `Comparison ${updated ? 'updated' : 'ready'}: ${by}, ${found}.`
   return [text, ...then].join(' ')
 }
 
@@ -1768,12 +1769,20 @@ export function matchLabel(state: { readonly asked?: DiffMatch; readonly match: 
   return { text: `Automatic: ${by}`, name: `Match rows automatically, by ${by}` }
 }
 
+/** What the Match button reads while a change runs: a change that keeps the sides and the matching asked for (Rows, Layout
+ *  or Exact text) keeps saying what Automatic found, so the button keeps its width and the controls after it their place. */
+export function pendingMatch(pending: ChangeBase, info: CompareInfo): Parameters<typeof matchLabel>[0] {
+  const asked = (match: DiffMatch | undefined) => JSON.stringify(match ?? { mode: 'auto' })
+  const kept = pending.left === info.left && pending.right === info.right && asked(pending.asked) === asked(info.asked)
+  return { ...pending.asked ? { asked: pending.asked } : {}, match: kept ? info.match : { columns: pending.match.columns } }
+}
+
 /**
  * What a comparison says under its toolbar, in order (plan: Toolbar and notices): the remembered match it could not use,
  * two rows past the one-row limit, rows that look alike (with Choose key columns… and, when both inputs have as many
  * rows, Match by row position), possible matches not looked for, nothing paired (the same buttons), columns not
- * compared, long values compared by their stored part, soft differences, the empty cases, and that the inputs' filters
- * and sorts were not applied (only when one had any).
+ * compared, long values compared by their stored part, soft differences, two empty results, and that the inputs' filters
+ * and sorts were not applied (only when one had any). That nothing differs is its strip's to say (`compareDetails`).
  */
 export function comparisonNotices(info: CompareInfo): readonly ComparisonNotice[] {
   const notices: ComparisonNotice[] = []
@@ -1797,10 +1806,7 @@ export function comparisonNotices(info: CompareInfo): readonly ComparisonNotice[
   if (others.length > 0) notices.push({ kind: 'notCompared', tone: 'info', text: `Not compared: ${others.join(', ')}.` })
   if (info.approximate) notices.push({ kind: 'approximate', tone: 'info', text: 'Long values were compared by the part these results keep, so a difference past it does not show.' })
   if (info.soft > 0) notices.push({ kind: 'soft', tone: 'info', text: `${count(info.soft, 'value differs', 'values differ')} only by collation (case or trailing spaces), underlined.` })
-  if (info.leftRows === 0 && info.rightRows === 0) notices.push({ kind: 'empty', tone: 'info', text: 'Both results are empty.' })
-  else if (info.changed + info.added + info.removed === 0) {
-    notices.push({ kind: 'empty', tone: 'info', text: info.context === 0 && info.same > 0 ? `No differences. ${count(info.same, 'unchanged row')} hidden.` : 'No differences.' })
-  }
+  if (bothEmpty(info)) notices.push({ kind: 'empty', tone: 'info', text: 'Both results are empty.' })
   if (info.filtered) notices.push({ kind: 'filtered', tone: 'info', text: 'Filters and sorts on the inputs were not applied: all their stored rows were compared, in their own order.' })
   return notices
 }
@@ -1854,12 +1860,17 @@ export function matchedBy(match: DiffMatchUsed): string {
   return match.columns.length > 0 && match.mode !== 'rows' ? `rows matched by ${match.columns.join(', ')}` : 'whole rows matched'
 }
 
-/** What a diff grid's strip says after its two inputs: how rows matched and the counts, with the unchanged rows Changes
- *  only left out. What else the comparison says is in its notice strip, under its toolbar. */
+const bothEmpty = (info: CompareInfo) => info.leftRows === 0 && info.rightRows === 0
+/** Whether two results that have rows came out equal. */
+const nothingDiffers = (info: CompareInfo) => !bothEmpty(info) && info.changed + info.added + info.removed === 0
+
+/** What a diff grid's strip says after its two inputs: how rows matched and the counts (that nothing differs, first, when
+ *  all are zero), with the unchanged rows Changes only left out. What else the comparison says is in its notice strip, under its toolbar. */
 export function compareDetails(info: CompareInfo): string {
-  const by = matchedBy(info.match)
+  const by = matchedBy(info.match) + (info.exact ? ', text compared exactly' : '')
   const hidden = info.context === 0 && info.same > 0 ? ` (${formatCount(info.same)} hidden)` : ''
-  return `${by}${info.exact ? ', text compared exactly' : ''}: ${count(info.changed, 'changed row')}, ${count(info.added, 'added row')}, ${count(info.removed, 'removed row')}, ${formatCount(info.same)} unchanged${hidden}.`
+  if (nothingDiffers(info)) return `no differences: ${by}, ${formatCount(info.same)} unchanged${hidden}.`
+  return `${by}: ${count(info.changed, 'changed row')}, ${count(info.added, 'added row')}, ${count(info.removed, 'removed row')}, ${formatCount(info.same)} unchanged${hidden}.`
 }
 
 /** The whole strip as text (its tooltip, and what a screen reader reads): the inputs, a closed one so marked, then the details. */

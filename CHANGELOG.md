@@ -11,6 +11,10 @@
 - **Pin as Baseline and Compare Results in the palette:** Right after a run they were not available until you clicked a grid, and did not say why. They now take the first result when no grid was used yet. When they or Compare with Previous Result can't run, they say why.
 - **Canceling a query counted as an error:** Your own cancel no longer adds to the error count or puts an error mark on Messages. The line under the grid now says that the query was canceled, timed out or stopped on an error, instead of listing all three.
 - **Failed sorts and filters:** The reason was cut off in grey text beside "Completed" and went away after a few seconds. It is now an error notification with the whole text that stays until you dismiss it. Failed highlights and Combined rebuilds are shown the same way.
+- **Client Statistics cut off:** At the default output height the tab had two scroll bars, and its notes line was out of view. Now only the table scrolls, and the notes line stays visible below it.
+- **Pivot fields pushed out of view:** After a build, and more so after a refused one, notes and errors at the bottom of the Pivot panel left almost no room for the fields. A refusal now shows under Columns, and the notes are at the end of the fields.
+- **One row of data in a new comparison:** At the default output height most of the room went to the bars around the grid. The separate Comparison row is gone: its row count and filters are now beside the result tabs. When nothing differs, the line under the grid says so instead of a notice above it.
+- **Comparison toolbar jumping:** The buttons moved left and back on every change of Rows, Layout or Exact text. They now stay where they are while the results are compared again.
 
 ## [0.13.2] - 2026-12-26
 

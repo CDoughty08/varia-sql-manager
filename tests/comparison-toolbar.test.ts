@@ -270,6 +270,30 @@ describe('a comparison\'s toolbar', () => {
     expect(dialog()).toBeNull()
   })
 
+  it('keeps what Automatic matched by on Match while a change of the rows, layout or text runs, so no control moves', async () => {
+    const view = await fixture()
+    const { left, right, layout, exact } = view.compare.infoOf(view.slot().entry)!, base = { left, right, layout, exact, match: { columns: [] } }
+    const pending = vi.spyOn(view.compare, 'pendingChange')
+    const match = () => view.toolbar().querySelector('[data-control="match"]')!.textContent
+    const during = (change: NonNullable<ReturnType<typeof view.compare.pendingChange>>) => { pending.mockReturnValue(change); view.draw(); return match() }
+    expect(match()).toBe('Automatic: Id')
+    expect(during({ ...base, context: 0 })).toBe('Automatic: Id')
+    expect(during({ ...base, exact: true, asked: { mode: 'auto' } })).toBe('Automatic: Id')
+    // Other sides or another matching: what Automatic will find is not known yet.
+    expect(during({ ...base, left: right, right: left })).toBe('Automatic')
+    expect(during({ ...base, asked: { mode: 'position' } })).toBe('Row position')
+    // The count that gains "(hidden)" is after every other control, and keeps that room while it is not there.
+    pending.mockReturnValue(undefined)
+    view.draw({ context: -1 })
+    const count = view.toolbar().querySelector<HTMLElement>('.rg-compare-count')!
+    expect(count.previousElementSibling!.getAttribute('aria-label')).toBe('Differences')
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', ' (hidden)'])
+    view.draw({ context: 0 })
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged (hidden)', undefined])
+    // The pressed choice is bold, and each keeps the room for it.
+    for (const name of ['All rows', 'Changes only', 'One row', 'Two rows']) expect(view.button(name)!.querySelector<HTMLElement>('.tab-label')!.dataset.label).toBe(name)
+  })
+
   it('names key columns on Match without reading out the key mark it draws', async () => {
     const view = await fixture()
     view.draw({ asked: { mode: 'columns', columns: [0, 1] }, match: { mode: 'columns', columns: ['Id', 'Name'] } })

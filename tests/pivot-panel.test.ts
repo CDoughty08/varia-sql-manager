@@ -52,6 +52,29 @@ describe('pivot builder', () => {
     expect(container.textContent).toContain('Building again replaces Pivot of Totals (Result 1) once the new one is built.')
     act(() => { root.unmount() })
   })
+  it('says a refusal under Columns, scrolled into view, and leaves the foot to the button', () => {
+    const snapshot = { tabs: { t: { open: true, source: 'e1', sourceName: 'Result 1', draft: { ...emptyDraft, column: 0 }, running: false, pivot: 'e9' } as PivotTab }, info: new Map() }
+    let shown = snapshot
+    const listeners = new Set<() => void>()
+    const pivot = { subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }, getSnapshot: () => shown, canPivot: () => true, cancel: vi.fn(), close: vi.fn(), run: vi.fn(), setDraft: vi.fn() }
+    const results = { subscribe: () => () => {}, getSnapshot: () => 0, sortOf: () => ({ view: { rows: 2 } }) }
+    const tab = { sets: [{ key: 'e1', number: 1, descriptor: { kind: 'rows', rowsStored: 3, columns: [{ name: 'Region', dataType: 'nvarchar(10)', wire: 'text', nullable: true }] }, handle: { getSnapshot: () => ({ state: 'complete' }) }, label: 'Result 1' }] } as unknown as TabResults
+    const container = document.createElement('div'), root = createRoot(container)
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: { pivot, results } as unknown as Workbench, children: createElement(PivotPanel, { tabId: 't', tab }) })) })
+    const foot = container.querySelector('.pivot-foot')!, body = container.querySelector('.pivot-body')!
+    expect(scrolled).not.toHaveBeenCalled()
+    act(() => { shown = { ...snapshot, tabs: { t: { ...snapshot.tabs.t, error: 'Too many column groups.' } } }; for (const listener of listeners) listener() })
+    const error = body.querySelector('[role="status"].error')!
+    expect(error.textContent).toBe('Too many column groups.')
+    expect(error.closest('section')!.querySelector('h3')!.textContent).toBe('Columns')
+    expect(scrolled.mock.contexts.at(-1)).toBe(error)
+    // The explanations end the form, so the foot is as tall with them and an error as without.
+    expect([...body.children].slice(-2).map(note => note.textContent)).toEqual(['The pivot reads the rows as the grid shows them, sorted and filtered.', 'Building again replaces Pivot of Result 1 once the new one is built.'])
+    expect(foot.textContent).toBe('Build Pivot')
+    scrolled.mockRestore()
+    act(() => { root.unmount() })
+  })
   it.each([
     ['remote', 'complete', 'rows', windowedPivotText],
     ['memory', 'complete', 'plan', 'This result cannot be pivoted.'],

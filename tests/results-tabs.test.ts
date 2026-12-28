@@ -196,9 +196,9 @@ describe('results as tabs', () => {
     // A comparison shows its toolbar over the same rows.
     const compared = { ...tab.sets[0], descriptor: { ...tab.sets[0].descriptor, kind: 'diff' as const } }
     expect(tabsLeast({ ...tab, sets: [compared, ...tab.sets.slice(1)], settled })).toBe(empty + g.comparisonBarHeight)
-    // Result 3 has a Pivot, and diff is a comparison: both render .rt-views and need both tab rows.
+    // Result 3 has a Pivot, so it renders .rt-views and needs both tab rows; a comparison has its toolbar instead.
     expect(tabsNeed({ ...tab, focused: three })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
-    expect(tabsNeed({ ...tab, focused: diff })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
+    expect(tabsNeed({ ...tab, focused: diff })).toBe(g.resultTabsHeight + g.comparisonBarHeight + floor)
     expect(tabsNeed({ ...tab, sets: [], focused: undefined })).toBe(0)
     expect(one).toBeDefined()
   })
@@ -243,11 +243,13 @@ describe('results as tabs', () => {
     draw()
     expect(chosen(viewTabs())).toBe('Pivot')
     expect(grids()).toEqual([pivot])
-    // A comparison has no view tabs: a label says what it is in .rt-views, and aria-labelledby points to the result tab.
+    // A comparison has no view tabs and no row for them: its facts are beside the result tabs, and its toolbar has Save.
     act(() => { resultTabs()[3].click() })
     draw()
     expect(viewTabs()).toHaveLength(0)
-    expect(all('.rt-view-label')[0].textContent).toBe('Comparison')
+    expect(all('.rt-views')).toHaveLength(0)
+    expect(all('.rt-results .rt-inline-right .rt-facts')).toHaveLength(1)
+    expect(all('.rt-save')).toHaveLength(0)
     expect(document.getElementById(all('[role="tabpanel"]')[0].getAttribute('aria-labelledby')!)?.textContent).toBe('Result 1 → Result 2')
     expect(grids()).toEqual([diff])
     expect(all('[data-grid]')[0].dataset.view).toBe('comparison')
@@ -959,6 +961,25 @@ describe('moving through the results as tabs', () => {
     act(() => { results.focusEntry('t1', results.getSnapshot().t1.comparisons[0].key) })
     draw()
     expect(document.activeElement?.textContent).toBe('Result 1 → Result 2')
+  })
+
+  it('show a comparison\'s filters beside the result tabs, so a kind chip pressed in its toolbar does not move that toolbar', () => {
+    const { results, diff, draw, resultTabs, chosen, all } = fixture()
+    results.focusEntry('t1', diff)
+    draw()
+    const sorts = results.getSnapshot().t1.sorts as Map<string, NonNullable<ReturnType<ReturnType<typeof results.getSnapshot>['t1']['sorts']['get']>>>
+    sorts.set(diff, { keys: [], filters: [{ filter: { op: 'keepRows', rows: [0] }, label: 'Added rows' }], applied: [], sorting: false, approximate: false, stale: false })
+    draw()
+    expect(all('.rt-views')).toHaveLength(0)
+    expect(all('.rt-results .rs-filter-text').map(element => element.textContent)).toEqual(['Added rows'])
+    // Removing the last one gives the focus to the comparison's tab.
+    vi.spyOn(results, 'removeFilter').mockImplementation(() => { sorts.delete(diff); return true })
+    const remove = all<HTMLButtonElement>('.rs-filter-remove')[0]
+    remove.focus()
+    act(() => { remove.click() })
+    draw()
+    expect(chosen(resultTabs())).toBe('Result 1 → Result 2')
+    expect(document.activeElement).toBe(resultTabs()[3])
   })
 
   it('expand .rt-views when a solo Table has active filter chips and collapse back cleanly with focus rescue', () => {
