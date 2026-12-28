@@ -16,11 +16,10 @@ export const procedureQueries = { 'query.newSpHelp': 'EXEC sp_help;', 'query.new
 
 /**
  * File commands act on the tab a toolbar button or query tab menu names (`tabId`), otherwise on the active query. New
- * Query opens on the active query's server and database; with Object Explorer focused, or no document open to copy them
- * from, on the selected node's, as in SSMS.
+ * Query with Object Explorer focused opens on the selected node's server and database, as in SSMS.
  */
 export function filesContribution({ files, commands, documents, context, explorer, connections, recentFiles, quickInput, recovery, editorGroups, ssisStudio, ssisDocuments, ssisEditorGroups }: Pick<Workbench, 'files' | 'commands' | 'documents'> & {
-  readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get' | 'live'>
+  readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get'>
   readonly recentFiles?: ExternalStore<readonly RecentFile[]>; readonly quickInput?: Pick<Workbench['quickInput'], 'pick'>
   readonly recovery?: Pick<Workbench['recovery'], 'getSnapshot' | 'refresh' | 'openDialog' | 'flush'>
   readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup' | 'groupOf'>>
@@ -90,26 +89,20 @@ export function filesContribution({ files, commands, documents, context, explore
     commands.reportError('This is a SQL Server command. Select a SQL Server connection first.')
     return true
   }
-  /** Where New Query starts with no document open to copy its connection from: the server selected in Object Explorer, else the only connected one. */
-  const startingTarget = (): { connectionId: string; database?: string } | undefined => {
-    if (documents.active) return undefined
-    const live = connections.live().filter(connection => connection.inExplorer !== false)
-    return explorer.queryTarget() ?? (live.length === 1 ? { connectionId: live[0].id } : undefined)
-  }
   const newQuery = (args?: CommandArgs, sql = '', sqlServer = false) => {
     if (args?.editorGroup && editorGroups) {
       const group = editorGroups.getSnapshot().groups.find(group => group.id === args.editorGroup)
       if (!group) return
-      const source = group.active ? documents.get(group.active) : documents.active, start = source ? undefined : startingTarget()
-      const connectionId = source ? (source.connectionId ?? null) : start?.connectionId
+      const source = group.active ? documents.get(group.active) : documents.active
+      const connectionId = source ? (source.connectionId ?? null) : undefined
       if (refused(sqlServer, connectionId ?? (connectionId === null ? undefined : documents.active?.connectionId))) return
-      const database = source ? (source.database || documents.defaultDatabase(connectionId ?? undefined)) : start && (start.database ?? connections.get(start.connectionId)?.database)
+      const database = source ? (source.database || documents.defaultDatabase(connectionId ?? undefined)) : undefined
       const create = () => files.newFile(connectionId, database, sql)
       const created = editorGroups.withTargetGroup ? editorGroups.withTargetGroup(args.editorGroup, create) : create()
       if (created) documents.focusActive()
       return
     }
-    const target = (context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined) ?? startingTarget()
+    const target = context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
     if (refused(sqlServer, target?.connectionId ?? documents.active?.connectionId)) return
     if (!(target ? files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql) : files.newFile(undefined, undefined, sql))) return
     // Focus stays in the tree, or on the tab last clicked, otherwise; SSMS puts it in the new query window. At once, so the

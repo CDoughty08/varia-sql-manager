@@ -5,7 +5,6 @@ import { createFormatOnSaveGate, SqlFormattingService } from '../src/renderer/sr
 import { defaultSettings } from '../src/shared/settings/catalog'
 import type { ApiResult, OpenedFiles, OpenSqlFile, VariaApi } from '../src/shared/contracts'
 import { FileService, type FileServiceOptions } from '../src/renderer/src/services/files'
-import type { ConnectionService } from '../src/renderer/src/services/connections'
 import type { QueryService } from '../src/renderer/src/services/queries'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { filesContribution, watchExternalChanges } from '../src/renderer/src/contributions/files'
@@ -41,12 +40,12 @@ function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUn
   // Focus is in Object Explorer when `explorer.panel` says so; its selection is `explorer.target`.
   const explorer: { panel: '' | 'explorer'; target?: { connectionId: string; database?: string } } = { panel: '' }
   const context = { get: () => contextRecord('win32', { activePanel: explorer.panel }) }
-  const connections = { get: (id: string) => id === 'server-b' ? { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' } : undefined, live: vi.fn<ConnectionService['live']>(() => []) }
+  const connections = { get: (id: string) => id === 'server-b' ? { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' } : undefined }
   const groups = { groups: [] as EditorGroupSnapshot['groups'], activeGroup: '' }
   const contribution = filesContribution({ files, commands, documents: doc.documents, context, connections, explorer: { queryTarget: () => explorer.target }, editorGroups: { getSnapshot: () => groups } }, { writeClipboardText: async () => ({ ok: true, value: undefined }), revealSqlFile: async () => ({ ok: true, value: undefined }) })
   doc.documents.create('SQLQuery1.sql', '', 'master', 'server-a')
   cleanups.push(() => { contribution.dispose(); commands.dispose(); files.dispose(); doc.documents.dispose() })
-  return { ...doc, api, queries, files, commands, contribution, explorer, options, groups, connections }
+  return { ...doc, api, queries, files, commands, contribution, explorer, options, groups }
 }
 
 describe('file commands', () => {
@@ -194,54 +193,6 @@ describe('file commands', () => {
     explorer.target = undefined
     await commands.run('file.new')
     expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'sales', name: 'SQLQuery5.sql' })
-  })
-  it('opens New Query with no document open on the server selected in Object Explorer, else on the only connected one', async () => {
-    const { documents, commands, explorer, connections } = fixture(), a = { ...connectionInfo('server-a'), options: connectionOptions }, b = { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' }, open = async () => {
-      for (const tab of [...documents.getSnapshot().documents]) await documents.close(tab.id)
-      await commands.run('file.new')
-      return [documents.active?.connectionId, documents.active?.database]
-    }
-    explorer.target = { connectionId: 'server-b', database: 'AppData' }
-    connections.live.mockReturnValue([a, b])
-    expect(await open()).toEqual(['server-b', 'AppData'])
-    // Nothing selected, and more than one to choose from: no guess.
-    explorer.target = undefined
-    expect((await open())[0]).toBeUndefined()
-    connections.live.mockReturnValue([b])
-    expect(await open()).toEqual(['server-b', 'sales'])
-    // The same with the keyboard in the tree, on a row without a usable server.
-    explorer.panel = 'explorer'
-    expect(await open()).toEqual(['server-b', 'sales'])
-    explorer.panel = ''
-    // One the user removed from Object Explorer is not offered.
-    connections.live.mockReturnValue([{ ...b, inExplorer: false }])
-    expect((await open())[0]).toBeUndefined()
-    // An open query without a server is still copied.
-    connections.live.mockReturnValue([b])
-    await commands.run('file.new')
-    expect(documents.active?.connectionId).toBeUndefined()
-  })
-  it('starts the + of an empty group and SSMS\'s procedure shortcuts there too, but no T-SQL on a BigQuery connection', async () => {
-    const { documents, commands, explorer, connections, groups } = fixture(), closeAll = async () => { for (const tab of [...documents.getSnapshot().documents]) await documents.close(tab.id) }
-    await closeAll()
-    groups.groups = [{ id: 'empty', documents: [] }]
-    explorer.target = { connectionId: 'server-b', database: 'AppData' }
-    await commands.run('file.new', { editorGroup: 'empty' })
-    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
-    await closeAll()
-    await commands.run('query.newSpHelp')
-    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
-    await closeAll()
-    Object.assign(connections, { get: (id: string) => id === 'warehouse' ? { ...connectionInfo('warehouse'), options: { ...connectionOptions, provider: 'bigquery' } } : undefined })
-    explorer.target = { connectionId: 'warehouse' }
-    for (const args of [undefined, { editorGroup: 'empty' }]) {
-      commands.clearError()
-      await commands.run('query.newSpHelp', args)
-      expect(commands.getSnapshot().error).toContain('This is a SQL Server command.')
-    }
-    expect(documents.getSnapshot().documents).toEqual([])
-    await commands.run('file.new')
-    expect(documents.active?.connectionId).toBe('warehouse')
   })
   it('captures the open-dialog target and opens multiple clean documents', async () => {
     const { documents, api, commands } = fixture()
