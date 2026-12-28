@@ -1167,15 +1167,20 @@ static class SsisLinkedScriptChecks
             solRoot, pkgPath, [.. graph.Executables.Select(e => e with { ObjectName = "Load", RefId = @"Package\Load" })], graph.PrecedenceConstraints, graph.EventHandlers));
         CheckLinks(await Links(), @"Load\Clean Email=shared-scripts/Mask, Load\mask email=shared-scripts/Trim", "Script Components of a renamed Data Flow Task keep their shared scripts");
 
-        // An undo after a save brings the component back under its former name, which the package no longer has.
+        // The designer sends the RefId the component has in the package as its id, also when an undo after a save took the name back.
+        await Rename(name => name == "mask email" ? "Undone" : name, withLayout: false);
+        CheckLinks(await Links(), @"Load\Clean Email=shared-scripts/Mask, Load\Undone=shared-scripts/Trim", "A Script Component that an undo renamed back keeps its shared script");
+        check(Count(File.ReadAllText(pkgPath), "public class ScriptMain") == 2, "A Script Component that an undo renamed back keeps the code that is in the package");
+
+        // One the package does not know, such as one that was deleted, saved, brought back and renamed.
         var last = await Send<SsisStudioLoadDataFlowResult>("loadDataFlow", new { rootPath = solRoot, packagePath = pkgPath, taskId = dft.DtsId });
         await Send<SsisStudioSaveDataFlowResult>("saveDataFlow", new SsisStudioSaveDataFlowArgs(
             solRoot, pkgPath, dft.DtsId,
-            [.. last.Components.Select(c => c.Name == "mask email"
+            [.. last.Components.Select(c => c.Name == "Undone"
                 ? new SsisStudioDataFlowComponentEditDto(@"Package\Load\Trim", "Trim", c.ComponentClassId, @"Package\Load\Trim", c.Description, null, c.Properties, c.Connections)
                 : new SsisStudioDataFlowComponentEditDto(c.Id, c.Name, c.ComponentClassId, c.RefId, c.Description, null, c.Properties, c.Connections))],
             []));
-        CheckLinks(await Links(), @"Load\Clean Email=shared-scripts/Mask, Load\Trim=shared-scripts/Trim", "A Script Component that an undo renamed back keeps its shared script");
+        CheckLinks(await Links(), @"Load\Clean Email=shared-scripts/Mask, Load\Trim=shared-scripts/Trim", "A Script Component that comes back to the package under another name keeps its shared script");
 
         var index = await Send<SsisStudioScriptsIndexSharedResult>("scripts.indexShared", new
         {

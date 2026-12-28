@@ -1913,6 +1913,48 @@ export function rekeyDataFlowModelForTaskRename(
   }
 }
 
+/**
+ * Gives components other ids and leaves their RefIds. The id is how a save finds the component in the package, so no two may
+ * share one: a component that has an id another one gets takes the id that becomes free for it.
+ */
+export function rekeyDataFlowComponentIds(state: DataFlowModelState, ids: Iterable<readonly [from: string, to: string]>): DataFlowModelState {
+  const next = new Map<string, string>(), before = new Map<string, string>()
+  for (const [from, to] of ids) {
+    if (!from || !to || from === to) continue
+    next.set(from.toLowerCase(), to)
+    before.set(to.toLowerCase(), from)
+  }
+  if (next.size === 0) return state
+  for (const taken of [...before.keys()].filter(id => !next.has(id))) {
+    let free = taken
+    for (let from = before.get(free); from !== undefined; from = before.get(free.toLowerCase())) free = from
+    next.set(taken, free)
+  }
+  const rekey = (id: string): string => next.get(id.toLowerCase()) ?? id
+  const rekeyDiagnostic = (d: SsisDataFlowDiagnosticDto): SsisDataFlowDiagnosticDto => d.componentId ? { ...d, componentId: rekey(d.componentId) } : d
+  return {
+    ...state,
+    components: state.components.map(comp => ({
+      ...comp,
+      id: rekey(comp.id),
+      columns: comp.columns.map(col => ({ ...col, componentId: rekey(col.componentId), originComponentId: rekey(col.originComponentId) }))
+    })),
+    paths: state.paths.map(path => ({ ...path, sourceComponentId: rekey(path.sourceComponentId), targetComponentId: rekey(path.targetComponentId) })),
+    ...(state.tracesByLineageId ? {
+      tracesByLineageId: Object.fromEntries(Object.entries(state.tracesByLineageId).map(([lineageId, trace]) => [lineageId, {
+        ...trace,
+        originComponentId: rekey(trace.originComponentId),
+        upstreamComponentIds: trace.upstreamComponentIds.map(rekey),
+        downstreamComponentIds: trace.downstreamComponentIds.map(rekey),
+        highlightedComponentIds: trace.highlightedComponentIds.map(rekey),
+        hops: trace.hops.map(hop => ({ ...hop, componentId: rekey(hop.componentId) })),
+        diagnostics: trace.diagnostics.map(rekeyDiagnostic)
+      }]))
+    } : {}),
+    ...(state.diagnostics ? { diagnostics: state.diagnostics.map(rekeyDiagnostic) } : {})
+  }
+}
+
 /** A Data Flow read from the saved package, under the name and RefId its task has in the open one: a rename or a move that is not saved gives it others. */
 export function dataFlowOfOpenTask(graph: SsisDataFlowGraphDto, task: Pick<SsisExecutableDto, 'objectName' | 'refId'> | undefined): SsisDataFlowGraphDto {
   if (!task?.refId || !graph.taskRefId || task.refId === graph.taskRefId) return graph
@@ -1939,7 +1981,7 @@ export function dataFlowOfOpenTask(graph: SsisDataFlowGraphDto, task: Pick<SsisE
  */
 export function applyPropagationSnapshotToModel(
   state: DataFlowModelState,
-  propagated: Pick<SsisDataFlowGraphDto, 'components' | 'paths' | 'tracesByLineageId' | 'diagnostics'>,
+  snapshot: Pick<SsisDataFlowGraphDto, 'components' | 'paths' | 'tracesByLineageId' | 'diagnostics'>,
   addedLayoutNodes?: Readonly<Record<string, SsisNodeGeometryDto>>
 ): DataFlowModelState {
   const nextLayout: SsisCanvasLayoutDto = addedLayoutNodes && Object.keys(addedLayoutNodes).length > 0
@@ -1951,16 +1993,18 @@ export function applyPropagationSnapshotToModel(
         }
       }
     : state.layout
-  const next: DataFlowModelState = {
-    components: propagated.components,
-    paths: propagated.paths,
+  // The snapshot calls a component by the RefId it has here. The package still has a renamed one under the RefId it was saved with, its id.
+  const idByRefId = new Map(state.components.map(comp => [comp.refId, comp.id]))
+  const next = rekeyDataFlowComponentIds({
+    components: snapshot.components,
+    paths: snapshot.paths,
     layout: nextLayout,
-    tracesByLineageId: propagated.tracesByLineageId,
-    diagnostics: propagated.diagnostics
-  }
+    tracesByLineageId: snapshot.tracesByLineageId,
+    diagnostics: snapshot.diagnostics
+  }, snapshot.components.map(comp => [comp.id, idByRefId.get(comp.refId) ?? comp.id] as const))
   if (nextLayout === state.layout) return next
   const existing = new Set(state.components.map(comp => comp.id))
-  return settleDroppedComponents(state, next, new Set(propagated.components.filter(comp => !existing.has(comp.id)).map(comp => comp.id)))
+  return settleDroppedComponents(state, next, new Set(next.components.filter(comp => !existing.has(comp.id)).map(comp => comp.id)))
 }
 
 /** Collects upstream columns flowing into `targetComponentId` via incoming Data Flow paths. */
@@ -2108,6 +2152,16 @@ export class DataFlowHistory {
       ...cur,
       model: { ...cur.model, ...patch }
     }
+  }
+
+  /**
+   * A rename leaves the id of a component, and the save makes the new RefId its id. Every snapshot follows, or the save after an
+   * undo would not find the component in the package and would write a new one, without what the designer does not have.
+   */
+  adoptSavedIds(sent: readonly SsisDataFlowComponentDto[], saved: readonly SsisDataFlowComponentDto[]): void {
+    const idByRefId = new Map(saved.map(comp => [comp.refId, comp.id]))
+    const ids = sent.map(comp => [comp.id, idByRefId.get(comp.refId) ?? comp.id] as const).filter(([from, to]) => from !== to)
+    if (ids.length > 0) this.entries = this.entries.map(entry => ({ ...entry, model: rekeyDataFlowComponentIds(entry.model, ids) }))
   }
 
   /** H-10 / H-11: Rekeys every snapshot in this task's undo history when the owning task or container is renamed/reparented. */

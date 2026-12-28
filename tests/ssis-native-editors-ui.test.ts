@@ -338,6 +338,17 @@ describe('An expression that is missing', () => {
     expect(onApply).toHaveBeenCalledTimes(1)
   })
 
+  it('is not missing from a For Loop whose condition a property expression sets', () => {
+    const onApply = vi.fn()
+    const set = { ...loop, propertyExpressions: [{ name: 'evalexpression', expression: '"@[User::Rows] < 10"' }] }
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable: set, onApply }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="EvalExpression"]')!
+    expect([field.getAttribute('aria-required'), field.closest('label')!.textContent]).toEqual(['false', 'EvalExpression (continue condition, set by a property expression)'])
+    act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'Apply Changes')!.click())
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply.mock.calls[0]![0].propertyExpressions).toEqual(set.propertyExpressions)
+  })
+
   it('does not matter to a constraint that evaluates only its value', () => {
     const onApply = vi.fn()
     const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'constraint', constraint, onApply }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
@@ -390,6 +401,24 @@ describe('A For Loop in the property grid', () => {
     expect(host.querySelector('[role="alert"]')).toBeNull()
     apply()
     expect((onApply.mock.calls[0]![0] as SsisExecutableDto).attributes?.['DTS:EvalExpression']).toBe('@i < 10')
+  })
+
+  it('is applied when a property expression sets its condition', async () => {
+    let expression = '"@[User::Rows] < 10"'
+    cleanups.push(registerExpressionEditorHook(async () => ({ accepted: true, expression })))
+    const onApply = vi.fn()
+    const { host } = mount(createElement(GenericPropertyGrid, { mode: 'executable', executable: makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), packageId: 'pkg-1', onApply, onCancel: vi.fn() }))
+    const apply = () => act(() => [...host.querySelectorAll('button')].find(item => item.textContent?.includes('Apply Changes'))!.click())
+    const enter = (next: string) => act(async () => { expression = next; host.querySelector<HTMLElement>('[data-descriptor-id="forLoop:evalExpression"] button[aria-label*="xpression"]')!.click() })
+    apply()
+    expect(host.querySelector('[role="alert"]')).not.toBeNull()
+    await enter(expression)
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    apply()
+    expect((onApply.mock.calls[0]![0] as SsisExecutableDto).propertyExpressions).toEqual([{ name: 'EvalExpression', expression }])
+    await enter('')
+    apply()
+    expect(onApply).toHaveBeenCalledTimes(1)
   })
 })
 

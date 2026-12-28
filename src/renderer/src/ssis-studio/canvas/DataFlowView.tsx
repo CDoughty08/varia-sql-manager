@@ -1189,6 +1189,7 @@ export default function DataFlowView({
         mergeTaskLayoutIntoSidecar(layoutKey, updated.dataFlow.taskLayout, updated.dataFlow.layout.seededFromDesignTime)
         liveHist.markLogicalSaved(savedLogicalRev)
         liveHist.markLayoutSaved(savedLayoutRev)
+        liveHist.adoptSavedIds(cur.components, updated.dataFlow.components)
         // H-14: Sync backend-canonicalized components/paths/lineage/diagnostics back into DataFlowHistory & model
         // ONLY when no newer logical edits landed while saveDataFlow was in flight.
         if (liveHist.logicalRevision === savedLogicalRev) {
@@ -1198,15 +1199,15 @@ export default function DataFlowView({
             tracesByLineageId: updated.dataFlow.tracesByLineageId,
             diagnostics: updated.dataFlow.diagnostics
           })
-          liveSess.tracesByLineageId = updated.dataFlow.tracesByLineageId
-          liveSess.diagnostics = updated.dataFlow.diagnostics
-          if (targetTaskId === currentSessionTaskIdRef.current) {
-            setTaskMeta(liveSess.taskMeta)
-            setModel(liveHist.current)
-            pruneSelectionForModelRef.current(liveHist.current)
-            setTracesByLineageId(updated.dataFlow.tracesByLineageId)
-            setDiagnostics(updated.dataFlow.diagnostics)
-          }
+          if (targetTaskId === currentSessionTaskIdRef.current) setTaskMeta(liveSess.taskMeta)
+        }
+        liveSess.tracesByLineageId = liveHist.current.tracesByLineageId ?? {}
+        liveSess.diagnostics = liveHist.current.diagnostics ?? []
+        if (targetTaskId === currentSessionTaskIdRef.current) {
+          setModel(liveHist.current)
+          pruneSelectionForModelRef.current(liveHist.current)
+          setTracesByLineageId(liveSess.tracesByLineageId)
+          setDiagnostics(liveSess.diagnostics)
         }
         syncDirtyRegistrations()
         setSaving(false)
@@ -1966,8 +1967,6 @@ export default function DataFlowView({
         }
 
         commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, plannedGraph), { preservePropagationPlan: true })
-        setTracesByLineageId(plannedGraph.tracesByLineageId)
-        setDiagnostics(plannedGraph.diagnostics)
         propagationPrevColsRef.current = previousOutputColumns
         setPropagationPlan(detectedPlan)
         if (detectedPlan && detectedPlan.totalCount > 0) {
@@ -2037,8 +2036,6 @@ export default function DataFlowView({
       // Push ONE atomic DataFlowHistory snapshot (zero disk writes; Ctrl+Z undoes everything in 1 click!)
       const next = ofOpenTask(applied.dataFlow)
       commitMutation('logical', state => applyPropagationSnapshotToModel(state, next), { preservePropagationPlan: true })
-      setTracesByLineageId(next.tracesByLineageId)
-      setDiagnostics(next.diagnostics)
       const nextPlan = applied.remainingPlan.totalCount > 0 ? applied.remainingPlan : null
       setPropagationPlan(nextPlan)
       setPropagationDrawerOpen(false)
@@ -3730,7 +3727,7 @@ export default function DataFlowView({
           error={propagationError}
           onApply={ids => { void handleApplySchemaPropagation(ids) }}
           onClose={() => setPropagationDrawerOpen(false)}
-          onFocusComponent={handleFocusComponent}
+          onFocusComponent={refId => handleFocusComponent(model?.components.find(comp => comp.refId === refId)?.id ?? refId)}
         />}
       </div>
 
@@ -3961,12 +3958,11 @@ export default function DataFlowView({
         const addedLayoutNodes = result.addedLayoutNodes && Object.fromEntries(Object.entries(result.addedLayoutNodes).map(([id, box]) => [inOpenTask(id), box]))
         // P1-48: Merge result.addedLayoutNodes so blueprint drop (dropX, dropY) placement is honored!
         commitMutation('logical', cur => applyPropagationSnapshotToModel(cur, nextGraph, addedLayoutNodes))
-        setTracesByLineageId(nextGraph.tracesByLineageId)
-        setDiagnostics(nextGraph.diagnostics)
         const layoutKey = nextGraph.taskRefId || targetTaskId
         const mergedTaskLayout = historyRef.current?.current.layout ?? nextGraph.taskLayout
         mergeTaskLayoutIntoSidecar(layoutKey, mergedTaskLayout, nextGraph.layout.seededFromDesignTime)
-        if (result.instanceRef.memberIds.length > 0) selectAdded(result.instanceRef.memberIds.map(inOpenTask))
+        const members = new Set(result.instanceRef.memberIds.map(inOpenTask)), added = new Set(nextGraph.components.filter(comp => members.has(comp.id)).map(comp => comp.refId))
+        if (added.size > 0) selectAdded((historyRef.current?.current.components ?? []).filter(comp => added.has(comp.refId)).map(comp => comp.id))
         setRefreshNotice({
           kind: 'ok',
           text: `Inserted Data Flow blueprint "${bindings.blueprintName}" as a single undoable operation.`

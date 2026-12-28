@@ -455,6 +455,7 @@ export class PackageDesignerSessionStore implements Disposable {
         this.mergeDataFlowSidecarLayout(packageId, layoutKey, updated.dataFlow.taskLayout, updated.dataFlow.layout.seededFromDesignTime)
         liveHist.markLogicalSaved(savedLogicalRev)
         liveHist.markLayoutSaved(savedLayoutRev)
+        liveHist.adoptSavedIds(cur.components, updated.dataFlow.components)
         if (liveHist.logicalRevision === savedLogicalRev) {
           liveHist.replaceCanonicalModelInPlace({
             components: updated.dataFlow.components,
@@ -462,9 +463,9 @@ export class PackageDesignerSessionStore implements Disposable {
             tracesByLineageId: updated.dataFlow.tracesByLineageId,
             diagnostics: updated.dataFlow.diagnostics
           })
-          liveSess.tracesByLineageId = updated.dataFlow.tracesByLineageId
-          liveSess.diagnostics = updated.dataFlow.diagnostics
         }
+        liveSess.tracesByLineageId = liveHist.current.tracesByLineageId ?? {}
+        liveSess.diagnostics = liveHist.current.diagnostics ?? []
         this.syncDataFlowDirty(packageId)
         session.dfSaving = false
         this.notify(packageId)

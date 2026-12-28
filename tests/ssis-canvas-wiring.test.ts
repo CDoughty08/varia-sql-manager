@@ -171,8 +171,8 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     at: (id: string) => { const item = engine.items.find(placed => placed.id === id)!; return { x: item.x, y: item.y } }
   }
 }
-const sessionStore = () => {
-  const store = new PackageDesignerSessionStore({ registerDirtyDocument: () => ({ dispose() {} }), markDocumentClean() {}, savePackageLayout: vi.fn(async () => ({})) } as unknown as PackageDesignerStoreHost)
+const sessionStore = (more: object = {}) => {
+  const store = new PackageDesignerSessionStore({ registerDirtyDocument: () => ({ dispose() {} }), markDocumentClean() {}, savePackageLayout: vi.fn(async () => ({})), ...more } as unknown as PackageDesignerStoreHost)
   cleanups.push(() => store.dispose())
   return store
 }
@@ -887,6 +887,65 @@ describe('what the designers pass on', () => {
     refreshMetadata.mockClear()
     await press('Run Metadata Refresh')
     expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Package\\Seq\\Again\\Source' }))
+  })
+
+  it.each([['its own', false], ['the durable', true]])('finds a renamed component in the package again after a save and an undo, with %s session', async (_, durable) => {
+    // Like the backend: the id says which component of the package is meant, or else the RefId, and only the package has the code.
+    const ref = (name: string) => `${flowRef}\\${name}`
+    let disk = ['Email', 'Load'].map(name => ({ refId: ref(name), name, code: `code of ${name}` })), answer = Promise.resolve()
+    const code = () => disk.map(item => [item.name, item.code])
+    const onDisk = () => ({ ...flow, components: disk.map(({ refId, name }) => ({ ...component(name, 'Sort'), id: refId, refId })), taskLayout: { nodes: {}, annotations: [] } })
+    const saveDataFlow = vi.fn(async ({ components }: { components: readonly { readonly id: string; readonly refId: string; readonly name: string }[] }) => {
+      const before = new Map(disk.map(item => [item.refId, item.code]))
+      disk = components.map(({ id, refId, name }) => ({ refId, name, code: before.get(id) ?? before.get(refId) ?? 'none' }))
+      const dataFlow = onDisk()
+      await answer
+      return { dataFlow }
+    })
+    const { engine, host, press } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow: async () => onDisk(), saveDataFlow }, ...(durable ? { sessions: sessionStore({ saveDataFlow }) } : {}) })
+    const controller = () => getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')!.getAttribute('data-ssis-controller-id')!)!
+    const step = (name: 'undo' | 'redo' | 'save') => act(async () => { controller()[name]!() })
+    const shown = () => engine.items.map(item => (item as unknown as { component: SsisDataFlowComponentDto }).component)
+    const rename = async (from: string, to: string) => {
+      await act(async () => { engine.options.dataFlow!.onDoubleClickComponent(shown().find(item => item.name === from)!.id) })
+      const field = await vi.waitFor(() => document.querySelector<HTMLInputElement>('.ssis-editor-modal input[aria-label="Name"]') ?? expect.fail('No editor.'))
+      await act(async () => {
+        field.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, to)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+        field.blur()
+      })
+      await press('Apply Changes')
+    }
+    await rename('Email', 'Clean')
+    await step('save')
+    await step('undo')
+    expect(shown().map(item => item.name)).toEqual(['Email', 'Load'])
+    await step('save')
+    expect(code()).toEqual([['Email', 'code of Email'], ['Load', 'code of Load']])
+    await step('redo')
+    await step('save')
+    expect(code()).toEqual([['Clean', 'code of Email'], ['Load', 'code of Load']])
+
+    // So it does for two that swapped their names.
+    await rename('Load', 'Free')
+    await rename('Clean', 'Load')
+    await rename('Free', 'Clean')
+    await step('save')
+    expect(code()).toEqual([['Load', 'code of Email'], ['Clean', 'code of Load']])
+    for (let press = 0; press < 3; press++) await step('undo')
+    await step('save')
+    expect(code()).toEqual([['Clean', 'code of Email'], ['Load', 'code of Load']])
+
+    // Also when the undo comes before the save has answered.
+    let release = () => {}
+    answer = new Promise(resolve => { release = resolve })
+    await rename('Clean', 'Late')
+    await step('save')
+    await step('undo')
+    await act(async () => { release() })
+    await step('save')
+    expect(code()).toEqual([['Clean', 'code of Email'], ['Load', 'code of Load']])
   })
 
   it('opens an empty Data Flow in a view of its own, not in that of the one shown before', async () => {

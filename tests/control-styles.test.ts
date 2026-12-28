@@ -452,6 +452,13 @@ describe('shared control styles', () => {
     expect(value('.ssis-ed-var-field > [aria-invalid="true"] ~ [data-icon]', 'color')).toBe('var(--varia-errorForeground)')
   })
 
+  it('cuts off a long preview error at its cell, so that it neither covers the delete button nor widens the grid', () => {
+    const pill = '.ssis-studio-grid .ssis-pill.error'
+    expect([value(pill, 'max-width'), value(pill, 'box-sizing')]).toEqual(['100%', 'border-box'])
+    expect(['min-width', 'overflow', 'text-overflow'].map(property => value(`${pill} > span`, property))).toEqual(['0', 'hidden', 'ellipsis'])
+    expect(value(`${pill} > [data-icon]`, 'flex')).toBe('none')
+  })
+
   it('keeps room for the mark of a mapped variable whether it is marked or not, so that no column moves', () => {
     const room = allRules.filter(({ selector, declarations }) => selector.includes('.ssis-ed-var-field') && declarations.some(({ property }) => property.startsWith('padding')))
     expect(room.map(({ selector }) => selector)).toEqual(['.ssis-ed-table .ssis-ed-var-field > .ui-field'])

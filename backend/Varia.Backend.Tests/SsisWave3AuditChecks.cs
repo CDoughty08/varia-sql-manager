@@ -231,6 +231,20 @@ internal static class SsisWave3AuditChecks
         var chainAnalysis = DataFlowLineageEngine.Analyze(chainDf);
         check(chainAnalysis.Diagnostics.Count == 0, $"C-08: chained rename A->B, B->C produces zero lineage diagnostics (got {chainAnalysis.Diagnostics.Count})");
 
+        // A component renamed before its first save leaves its first name free, also in a package where an earlier version kept that name as its id.
+        const string first = @"Package\DFT\Script Component", clean = @"Package\DFT\Clean";
+        foreach (var staleId in new[] { false, true })
+        {
+            var flow = new DtsxExecutable { ObjectName = "DFT", RefId = @"Package\DFT", CreationName = "Microsoft.Pipeline", DataFlow = new DtsxDataFlowPipeline() };
+            DataFlowPipelineEditor.MergePipelineEdits(flow, [new(first, clean, "Clean", "Microsoft.RowCount", null)], []);
+            var kept = flow.DataFlow.Components.Single();
+            if (staleId) kept.Id = first;
+            DataFlowPipelineEditor.MergePipelineEdits(flow, [new(first, first, "Script Component", "Microsoft.RowCount", null), new(clean, clean, "Clean", "Microsoft.RowCount", null)], []);
+            var ids = string.Join(", ", flow.DataFlow.Components.Select(c => $"{c.Name}={c.Id}"));
+            check(ids == $"Script Component={first}, Clean={clean}" && ReferenceEquals(flow.DataFlow.Components[1], kept),
+                $"A new component can take the first name of one renamed before its first save{(staleId ? ", also from an earlier version" : "")}, not {ids}");
+        }
+
         // Round 2 BE-2: Omitted RefId on a new component colliding with an explicit RefId must be rejected by effective RefId uniqueness check
         var threwDuplicate = false;
         try

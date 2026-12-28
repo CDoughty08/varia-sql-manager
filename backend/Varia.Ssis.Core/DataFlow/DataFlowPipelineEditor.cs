@@ -175,6 +175,9 @@ public static class DataFlowPipelineEditor
         var existingById = new Dictionary<string, DtsxPipelineComponent>(StringComparer.OrdinalIgnoreCase);
         foreach (var comp in pipeline.Components)
         {
+            // A component that Varia wrote has its RefId as its id. One from an earlier version can have that of a name it no
+            // longer has, which another component may have by now.
+            if (IsRefId(comp.Id) && !string.IsNullOrWhiteSpace(comp.RefId)) comp.Id = comp.RefId;
             if (!string.IsNullOrWhiteSpace(comp.RefId)) existingByRefId.TryAdd(comp.RefId, comp);
             if (!string.IsNullOrWhiteSpace(comp.Id)) existingById.TryAdd(comp.Id, comp);
         }
@@ -278,7 +281,7 @@ public static class DataFlowPipelineEditor
                 var compRefId = !string.IsNullOrWhiteSpace(edit.RefId)
                     ? edit.RefId
                     : $"{taskRef}\\{edit.Name}";
-                var created = CreateDefaultComponent(compRefId, edit.Id, edit.Name, edit.ComponentClassId, edit.Description, edit.Properties);
+                var created = CreateDefaultComponent(compRefId, IsRefId(edit.Id) ? compRefId : edit.Id, edit.Name, edit.ComponentClassId, edit.Description, edit.Properties);
                 if (edit.OutputColumns is { Count: > 0 })
                 {
                     ApplyOutputColumnUpdates(created, edit.OutputColumns);
@@ -1277,6 +1280,8 @@ public static class DataFlowPipelineEditor
             }
         }
     }
+
+    private static bool IsRefId(string? id) => id is not null && id.Contains('\\', StringComparison.Ordinal);
 
     private static void CascadeComponentStructuralIdentity(DtsxPipelineComponent comp, string oldPrefix, string newPrefix)
     {

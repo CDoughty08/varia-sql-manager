@@ -17,6 +17,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
+import { hasPropertyExpression } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
 import FieldProblem, { missingLoopCondition, useRequiredExpression } from './FieldProblem'
@@ -49,7 +50,8 @@ export function ForLoopEditor({
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
   const [loop, setLoop] = useState<ForLoopConfig>(() => parseForLoopConfig(executable.attributes))
-  const condition = useRequiredExpression<HTMLInputElement>(loop.evalExpression, true, missingLoopCondition)
+  const conditionSetElsewhere = hasPropertyExpression(executable, 'EvalExpression')
+  const condition = useRequiredExpression<HTMLInputElement>(loop.evalExpression, !conditionSetElsewhere, missingLoopCondition)
 
   const openLoopFx = async (field: keyof ForLoopConfig, label: string) => {
     const res = await openExpressionEditor({
@@ -131,7 +133,7 @@ export function ForLoopEditor({
 
           <label className="ssis-ed-field ssis-ed-checked-field">
             <span className="ssis-ed-label-row">
-              <span className="ssis-ed-label">EvalExpression (continue condition, required)</span>
+              <span className="ssis-ed-label">EvalExpression (continue condition, {conditionSetElsewhere ? 'set by a property expression' : 'required'})</span>
               <button type="button" className={`ssis-ed-fx-btn${loop.evalExpression ? ' has-expr' : ''}`} aria-label="Edit EvalExpression" title="Edit EvalExpression" onClick={() => { void openLoopFx('evalExpression', 'EvalExpression') }}>
                 <Icon name="ssis-expression" />
               </button>
@@ -141,7 +143,7 @@ export function ForLoopEditor({
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="EvalExpression"
-              aria-required="true"
+              aria-required={!conditionSetElsewhere}
               aria-invalid={condition.problem ? true : undefined}
               aria-describedby={condition.problem ? condition.errorId : undefined}
               placeholder="e.g. @[User::Counter] < 10"

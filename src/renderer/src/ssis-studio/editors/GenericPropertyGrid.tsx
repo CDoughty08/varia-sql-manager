@@ -13,6 +13,7 @@ import {
   buildDataFlowComponentPropertyDescriptors,
   buildExecutablePropertyDescriptors,
   executablePropertyProblem,
+  hasPropertyExpression,
   removeCustomExecutableAttribute,
   type SsisPropertyDescriptor
 } from '../../../../shared/ssis-studio/properties'
@@ -106,8 +107,10 @@ function GenericExecutableGrid({
   draftRef.current = draft
   const [asked, setAsked] = useState<{ readonly id: string; readonly text: string }>()
   const apply = () => {
-    if (draftRef.current.kind === 'ForLoop' && !parseForLoopConfig(draftRef.current.attributes).evalExpression.trim()) setAsked({ id: 'forLoop:evalExpression', text: missingLoopCondition })
-    else onApply(draftRef.current)
+    const { kind, attributes } = draftRef.current
+    if (kind === 'ForLoop' && !parseForLoopConfig(attributes).evalExpression.trim() && !hasPropertyExpression(draftRef.current, 'EvalExpression')) {
+      setAsked({ id: 'forLoop:evalExpression', text: missingLoopCondition })
+    } else onApply(draftRef.current)
   }
   const { checkValue, applyButton } = useApplyGuard((descriptorId, nextValue) => descriptorId === 'exec:objectName'
     ? nameProblem?.(nextValue ?? '') ?? null
