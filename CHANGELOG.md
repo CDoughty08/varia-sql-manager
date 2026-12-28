@@ -93,6 +93,7 @@
 - **Properties claiming an open package is gone:** Opening a package emptied the Properties pane, which said "Selected object is no longer available" and named a file that does not exist before the same properties came back. The properties now stay while the package opens, and if it cannot be opened the pane says so. That goes for tabs that come back at startup too, and what you changed in Properties before such a tab was there continues in it, unsaved. **Open** then brings that tab forward without asking about the changes.
 - **Raw JSON as the answer to an empty variable or parameter name:** Saving Package Variables or `Project.params` with an empty name showed the error as program data. The name is now marked, and **Save** asks for it and puts the cursor there. A filter no longer hides a row whose name you cleared. Any other request that SSIS Studio cannot accept is answered with a sentence too.
 - **An old error after a save in SSIS Properties worked:** When a save failed, its message stayed until you closed it, also over the **Save** button, and even after a later save had worked. It now goes when you change something, save again or revert.
+- **A package opening before you answered about its unsaved properties:** From a search result, or from **Task Settings** of a script, the tab opened behind the question whether to save what you had changed in Properties, and Cancel left it open. It now opens after **Save** or **Don't Save**, and stays closed on Cancel.
 
 ## [0.13.2] - 2026-12-26
 

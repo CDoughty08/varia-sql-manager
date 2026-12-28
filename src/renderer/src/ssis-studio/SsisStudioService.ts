@@ -421,7 +421,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   saveAllDirty(): Promise<boolean> { return this.dirtyPanelsCtrl.saveAllDirty() }
   canCloseActive(): boolean { return this.dirtyPanelsCtrl.canCloseActive() }
   closeActiveTab(): Promise<boolean> { return this.dirtyPanelsCtrl.closeActiveTab() }
-  openPackage(pkg: SsisOpenPackageRef): void { this.dirtyPanelsCtrl.openPackage(pkg) }
+  openPackage(pkg: SsisOpenPackageRef, opened?: () => void): void { this.dirtyPanelsCtrl.openPackage(pkg, opened) }
   syncActivePackageFromDock(packageId: string | null): void { this.dirtyPanelsCtrl.syncActivePackageFromDock(packageId) }
   closePackage(packageId: string): void { this.dirtyPanelsCtrl.closePackage(packageId) }
   closePackageGuarded(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.closePackageGuarded(packageId) }

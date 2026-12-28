@@ -40,6 +40,8 @@ export class SsisDirtyAndPanelsController {
   private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
   private activePropertiesTargetProvider: (() => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null) | null = null
   private hasPackageTab: ((packageId: string) => boolean) | null = null
+  /** What opens once the question about a package's unsaved properties is answered: the latest request for it. */
+  private readonly openingPackages = new Map<string, () => void>()
   private readonly discardListeners = new Set<(docId: string) => void>()
 
   readonly dirtyCloseGuard: SsisDirtyCloseGuard = {
@@ -316,16 +318,30 @@ export class SsisDirtyAndPanelsController {
     return false
   }
 
-  openPackage(pkg: SsisOpenPackageRef): void {
+  /** `opened` runs as the package opens: at once, or after the user has answered for its unsaved properties, and never on Cancel. */
+  openPackage(pkg: SsisOpenPackageRef, opened?: () => void): void {
     const closedPropsDocId = `ssis-props:package:${pkg.id}`
+    const open = (): void => { this.openPackageNow(pkg); opened?.() }
     // A package that has a tab only comes to the front: its designer takes the edits made in Properties once it has loaded.
     if (this.host.dirtyMap.has(closedPropsDocId) && !this.hasPackageTab?.(pkg.id)) {
-      void this.confirmDirtyDocument(closedPropsDocId).then(ok => {
-        if (ok && !this.host.isDisposed()) this.openPackageNow(pkg)
-      })
+      const asked = this.openingPackages.has(pkg.id)
+      this.openingPackages.set(pkg.id, open)
+      if (!asked) void this.openPackageOnceAnswered(pkg.id, closedPropsDocId)
       return
     }
-    this.openPackageNow(pkg)
+    open()
+  }
+
+  private async openPackageOnceAnswered(packageId: string, closedPropsDocId: string): Promise<void> {
+    let open: (() => void) | undefined
+    try {
+      if (await this.confirmDirtyDocument(closedPropsDocId) && !this.host.isDisposed()) open = this.openingPackages.get(packageId)
+    } catch (error) {
+      if (!this.host.isDisposed()) this.host.patch({ error: error instanceof Error ? error.message : 'Could not open package.' })
+    } finally {
+      this.openingPackages.delete(packageId)
+    }
+    open?.()
   }
 
   private openPackageNow(pkg: SsisOpenPackageRef): void {
