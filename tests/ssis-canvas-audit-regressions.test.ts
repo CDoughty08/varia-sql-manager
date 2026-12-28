@@ -1774,7 +1774,7 @@ describe('P0-02, P0-13, P0-14, P0-15, P1-03, P1-05, P1-07, P1-10, P1-19, P1-23, 
     expect(dfSrc).not.toContain('loading ? <div className="ssis-designer-state"')
 
     // P1-03: Close SsisEditorModal on Open in SQL Workbench handoff
-    expect(pkgSrc).toContain('setEditorTarget(null)')
+    expect(pkgSrc).toMatch(/if \(mountedRef\.current && plan\) \{\s*setOpenEditor\(null\)/)
 
     // P1-05: Guard Control Flow controller registration & focus/pointer capture while subTab === 'dataFlow'
     expect(pkgSrc).toContain("if (subTab === 'dataFlow') return")
