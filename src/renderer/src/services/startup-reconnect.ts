@@ -162,6 +162,9 @@ export class StartupReconnectService implements Disposable {
     return added
   }
 
+  /** Whether a target waits for its turn, which looks offline, or is being connected, by whichever pass. */
+  isUnderWay(targetId: string): boolean { return this.queue.includes(targetId) || this.active.has(targetId) }
+
   /** Foreground connects pause startup work. A close checkpoint also stops new explicit reconnects while draining. */
   beginManual(closing = false): Disposable {
     if (this.disposed) return { dispose() {} }

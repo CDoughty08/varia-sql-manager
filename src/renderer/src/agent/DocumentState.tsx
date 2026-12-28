@@ -15,6 +15,10 @@ interface Props {
   readonly kept?: string
   /** Why nothing in the document can change, known once it is read: a chip, as a line above the page would push the page down. */
   readonly readOnly?: string
+  /** The longest words the object's own state (`children`) usually says, where a read brings it: it has their room from the start. */
+  readonly room?: string
+  /** Whether that state is still to come; by default while there are no `children`. */
+  readonly awaited?: boolean
   readonly children?: ReactNode
 }
 /** The last save is not read back, and no read is under way that may still do it (as after every save): the header says so until one lands. */
@@ -27,15 +31,19 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
  * An Agent document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
  * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
+ * A state that comes with the read has its `room` from the start, and the read's progress stands there until it does.
  */
-export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, readOnly, children }: Props) {
+export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, readOnly, room, children, awaited = !children }: Props) {
+  const doing = <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
+  const inRoom = room !== undefined && awaited && !kept && !unread
   return <>
     {kept ? <NoticeChip label="Kept from last session" about="Unsaved changes from last session" text={kept} />
       : unread ? <StatusPill tone="warning" label={unreadLabel} title={`${unreadLabel}: this could not be read again after the last save, so it may not show what the server has now.`} />
+      : room !== undefined ? <span className="document-state-room" data-room={room}>{children}{inRoom && doing}</span>
       : children}
     {/* The reasons that are also errors of their own begin with the word the chip already says. */}
     {readOnly && <NoticeChip label="Read-only" about="Read-only" text={readOnly.replace(/^Read-only\. /, '')} icon="lock" />}
-    <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
+    {!inRoom && doing}
     <span className="visually-hidden" role="status">{progress ?? ''}</span>
   </>
 }

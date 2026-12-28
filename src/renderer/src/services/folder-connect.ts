@@ -22,12 +22,11 @@ export const signInSuffix = (count: number) => count > 0 ? ` (${count} require i
  */
 export function folderConnectNotice(folder: string, outcomes: readonly FolderConnectOutcome[], signIns = 0): Pick<ToastInput, 'severity' | 'message' | 'whole' | 'report'> {
   const connected = outcomes.filter(outcome => outcome.connected).length, failed = outcomes.filter(outcome => outcome.error !== undefined)
-  const suffix = signInSuffix(signIns)
-  if (!failed.length) {
-    const count = connected === outcomes.length ? `Connected ${connected} connection${connected === 1 ? '' : 's'}` : `${connected} of ${outcomes.length} connected`
-    return { severity: 'info', message: `${count} in ${folder}${suffix}.` }
-  }
-  const head = `${connected} of ${outcomes.length} connected in ${folder}${suffix}.`
+  // What the run did, never "1 of 2": the folder's own count, beside its name in Object Explorer, has the connections that were open already.
+  const left = outcomes.length - connected, count = (value: number) => `${value} connection${value === 1 ? '' : 's'}`
+  const did = !connected ? `${count(left)} in ${folder} did not connect` : `Connected ${count(connected)} in ${folder}${left ? `, and ${left} did not connect` : ''}`
+  const head = `${did}${signInSuffix(signIns)}.`
+  if (!failed.length) return { severity: 'info', message: head }
   const room = Math.floor((notificationLimits.fullMessage - head.length) / failed.length) - 1
   const lines = failed.map(({ name, error }) => {
     const line = `${name}: ${error!.replace(/\s+/g, ' ').trim()}`

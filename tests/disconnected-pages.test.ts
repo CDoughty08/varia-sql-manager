@@ -84,7 +84,7 @@ describe('a page whose server goes while it is idle', () => {
     await act(async () => view.connections.disconnected(view.connectionId))
     expect(view.chip()?.title).toBe(page.message)
     // Straight in the heading, whose rules keep the chips on its line and short.
-    expect(view.chip()!.parentElement!.className).toContain('document-heading')
+    expect(view.chip()!.parentElement!.className).toMatch(/^document-(heading|state-room)$/)
     expect(view.status()).toBe(page.message)
     // Normal, or the table's own states, is what was read before: it does not stand beside Disconnected.
     expect(pills()).toEqual([])

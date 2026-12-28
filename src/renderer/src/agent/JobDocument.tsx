@@ -42,6 +42,8 @@ const fieldId = (documentId: string, key: string) => `agent-job-${documentId}-${
 /** What each headline fact usually shows at its longest. The widest weekday depends on the font. */
 const kpiRoom = { lastRun: 'Succeeded 2026-10-20 20:00', duration: 'In progress usual 00:00:00', nextRun: 'Mon 2026-10-20 20:00\nWed 2026-10-20 20:00' } as const
 const outcomeWords: Readonly<Record<number, string>> = { 0: 'Last run failed', 1: 'Last run succeeded', 3: 'Last run canceled', 5: 'Never ran' }
+/** What the header keeps room for while the job is read, and as its state changes. */
+const stateRoom = `Idle · ${outcomeWords[1]}`
 const shortOutcomeWords: Readonly<Record<number, string>> = { 0: 'Failed', 1: 'Succeeded', 3: 'Canceled', 5: 'Never ran' }
 
 export type JobInspectorTabId = 'changes' | 'general' | 'steps' | 'schedules' | 'notifications' | 'history'
@@ -645,7 +647,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id={frameId}
       {...header}
       surface="full"
-      state={<DocumentState progress={phaseLabel} readOnly={readOnly} unread={unreadNotice(state)} kept={keptNotice(state, 'job', jobDocuments.live(state.id))}><LiveState state={state} /></DocumentState>}
+      state={<DocumentState progress={phaseLabel} readOnly={readOnly} unread={unreadNotice(state)} kept={keptNotice(state, 'job', jobDocuments.live(state.id))} room={stateRoom}>{model && <LiveState state={state} />}</DocumentState>}
       tools={<StartTools state={state} service={jobDocuments} />}
       verbs={verbs}
       kpis={kpis}

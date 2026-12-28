@@ -159,12 +159,12 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const name = displayText(model?.name ?? state.target.name ?? '')
   // Only what is worth saying: the catalog is shown as it was last read, and nothing about it is "online" beyond that.
   const pill = state.disconnected ? { tone: 'warning' as const, label: 'Disconnected' } : undefined
-  // What says why the fields can or cannot change; the schema is in General. While the catalog is read each is a dash in its place.
-  const facts = model || state.phase === 'loading' ? [
+  // What says why the fields can or cannot change; the schema is in General. Until the catalog is read, and where that fails, each is a dash in its place.
+  const facts = [
     { label: 'Folders', value: model?.folders.toLocaleString() ?? '—', reserve: '00' },
     { label: 'Signed in with', value: !model ? '—' : model.profile.auth === 'sql' ? 'SQL Server authentication' : model.profile.auth === 'entra' ? 'Microsoft Entra ID' : 'Windows authentication', reserve: 'Windows authentication' },
     { label: 'Role', value: !model ? '—' : model.profile.roles.sysadmin ? 'sysadmin' : model.profile.roles.ssisAdmin ? 'ssis_admin' : 'no SSIS admin role' }
-  ] : undefined
+  ]
   // As Database Properties: nothing to script, or a value to fix first, is a message rather than a script.
   const scriptText = Object.keys(problems).length ? undefined : catalogPropertiesScript(changes)
   const scriptContent = Object.keys(problems).length ? { state: 'idle' as const, message: catalogPropertiesText.fixFirst } : scriptText ? { state: 'ready' as const, text: scriptText } : { state: 'idle' as const, message: noScriptNotice }

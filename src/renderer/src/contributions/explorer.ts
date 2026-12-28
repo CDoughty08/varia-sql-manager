@@ -39,7 +39,7 @@ export function explorerContribution({ commands, documents, connections, explore
   & { queries?: Pick<Workbench['queries'], 'execute'>; bigQueryProperties?: Pick<Workbench['bigQueryProperties'], 'canOpen' | 'open'>; bigQueryTimeTravel?: Pick<Workbench['bigQueryTimeTravel'], 'open'>; objectDiff?: Pick<Workbench['objectDiff'], 'canCompare' | 'pickAndCompare'> }
   & { objectSearch?: Pick<Workbench['objectSearch'], 'refreshNode'> & Partial<Pick<Workbench['objectSearch'], 'refreshBigQuery'>> }
   & { quickInput?: Pick<Workbench['quickInput'], 'show' | 'setAnswer' | 'hide' | 'setMessage'>; bigQueryStarred?: Pick<Workbench['bigQueryStarred'], 'starredFor' | 'isStarred' | 'setStarred'> }
-  & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets' | 'cancel'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify' | 'dismissByKey'>; targets?: Pick<Workbench['targets'], 'rememberConnection' | 'attachTarget' | 'coalesceTarget'> }
+  & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets' | 'isUnderWay' | 'cancel'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify' | 'dismissByKey'>; targets?: Pick<Workbench['targets'], 'rememberConnection' | 'attachTarget' | 'coalesceTarget'> }
   & { explorerStatus?: Pick<Workbench['explorerStatus'], 'refresh'>; settings?: Pick<Workbench['settings'], 'toggle'>; peek?: Pick<Workbench['peek'], 'canPeek' | 'peek' | 'getSnapshot' | 'close' | 'refresh'>
     peekTabs?: Pick<Workbench['peekTabs'], 'canOpen' | 'open' | 'view'>; dependencies?: Pick<Workbench['dependencies'], 'canOpen' | 'open'> },
   api: Pick<VariaApi, 'writeClipboardText'> & Partial<Pick<VariaApi, 'bigQueryConnectionProjects' | 'explorerChildren' | 'explorerCancel' | 'loadConnectionLibrary' | 'connect' | 'acceptConnectionRequest' | 'cancelConnectionRequests'>>): Disposable {
@@ -77,6 +77,11 @@ export function explorerContribution({ commands, documents, connections, explore
     const { autoReconnect: _autoReconnect, ...presentation } = target.details
     return connectionFolderMemberKey({ options: { ...target.options, ...presentation }, targetId: target.id })
   }
+  /** Says that the run is under way, which stays until the result replaces it, with those an earlier Connect Folder still has under way. */
+  const announceFolderRun = (folderId: string, folderName: string, run: FolderRun, connecting: number) => {
+    run.announced = true
+    notifications?.notify({ severity: 'info', key: folderConnectKey(folderId), autoHide: false, message: `Connecting ${connecting} connection${connecting === 1 ? '' : 's'} in ${folderName}…${signInSuffix(run.signIns)}` })
+  }
   /** One connection of the run ended; the last one replaces "Connecting…" with the result, or takes it away when there is none. */
   const settleFolderRun = (folderId: string, folderName: string, run: FolderRun) => {
     run.pending--
@@ -106,12 +111,12 @@ export function explorerContribution({ commands, documents, connections, explore
     run.controller.abort()
     notifications?.dismissByKey(folderConnectKey(folderId))
   }
-  /** What Connect Folder has left to connect: the folder's offline servers in Object Explorer, and the members assigned to it
+  /** What Connect Folder has left to connect: the folder's offline servers in Object Explorer that do not wait for their turn already, and the members assigned to it
    *  that are neither there nor connected or connecting elsewhere (their saved profiles are looked up when it runs). */
   const folderOffline = (folderId: string) => {
     const servers = explorer.folderServerNodes(folderId)
     const offlineTargets = servers
-      .filter(server => server.lost && !!server.targetId
+      .filter(server => server.lost && !!server.targetId && !startupReconnect?.isUnderWay(server.targetId)
         && (!server.connectionLifecycle || server.connectionLifecycle.state === 'disconnected' || server.connectionLifecycle.state === 'lost'))
       .map(server => server.targetId!)
     const existingKeys = new Set(servers.map(server => explorer.folderMemberKeyFor(server.connectionId)).filter((key): key is string => !!key))
@@ -249,8 +254,10 @@ export function explorerContribution({ commands, documents, connections, explore
         }
 
         if (!offlineTargets.length && !connectableProfiles.length && interactiveProfiles === 0) {
-          const inFlight = servers.some(server => server.connectionLifecycle?.state === 'connecting' || server.connectionLifecycle?.state === 'disconnecting')
-            || (folderConnectRuns.get(folderId)?.inFlight.size ?? 0) > 0
+          // Chosen twice before the first had anything under way: that one's notice stays, or is shown again.
+          const running = folderConnectRuns.get(folderId)
+          if (running) return announceFolderRun(folderId, folderName, running, running.pending)
+          const inFlight = servers.some(server => server.connectionLifecycle?.state === 'connecting' || server.connectionLifecycle?.state === 'disconnecting' || !!server.targetId && !!startupReconnect?.isUnderWay(server.targetId))
           const message = !servers.length && !inFlight
             ? `No connections are in ${folderName}.`
             : inFlight
@@ -331,12 +338,11 @@ export function explorerContribution({ commands, documents, connections, explore
         }
         const totalStarted = startedOffline + startedProfiles
         const totalSkipped = (offlineTargets.length - startedOffline) + interactiveProfiles
-        if (totalStarted > 0) {
+        const connecting = activeRun.pending - 1
+        // Also with nothing new to start while an earlier Connect Folder is under way: its notice stays until the result.
+        if (totalStarted > 0 || connecting > 0) {
           activeRun.signIns = totalSkipped
-          activeRun.announced = true
-          // It stays until the result replaces it, and counts those an earlier Connect Folder still has under way.
-          const connecting = activeRun.pending - 1
-          notifications?.notify({ severity: 'info', key: folderConnectKey(folderId), autoHide: false, message: `Connecting ${connecting} connection${connecting === 1 ? '' : 's'} in ${folderName}…${signInSuffix(totalSkipped)}` })
+          announceFolderRun(folderId, folderName, activeRun, connecting)
         } else {
           activeRun.announced = false
           const message = servers.length

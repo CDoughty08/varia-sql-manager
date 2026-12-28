@@ -101,6 +101,8 @@ async function opening(component: ComponentType<{ documentId: string }>, open: (
     controls: [...host.querySelectorAll<HTMLElement>('.document-actions button')].map(button => button.getAttribute('aria-label') ?? button.textContent!.trim()),
     facts: [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].map(item => [item.querySelector('dt')!.textContent, item.querySelector<HTMLElement>('dd')!.dataset.reserve ?? (item.dataset.fill && 'the rest of the row')]),
     tabs: [...host.querySelectorAll<HTMLElement>('[role="tab"]')].map(tab => [tab.dataset.inspectorTab, !!tab.querySelector('.inspector-tab-count[data-room]')]),
+    // The room of the state the read brings, which the title would otherwise give way to.
+    room: host.querySelector<HTMLElement>('.document-heading > .document-state-room')?.dataset.room,
     banner: texts('.document-banner').filter(text => text), vitals: host.querySelectorAll('.inspector-vitals-body').length
   })
   return { ...fixture, id, host, answer, texts, shape, off: () => [...host.querySelectorAll<HTMLButtonElement>('.document-actions button:disabled')].map(button => button.getAttribute('aria-label') ?? button.textContent!.trim()) }
@@ -118,13 +120,16 @@ describe('a page that is still being read', () => {
     expect(before.controls).not.toContain('Create')
     expect(view.host.querySelectorAll('.inspector-kpi-wait')).toHaveLength(4)
     expect(view.off()).toEqual(expect.arrayContaining(['Compare…', 'Copy to Server…', 'Start']))
+    expect(before.room).toBe('Idle · Last run succeeded')
     expect(view.texts('.document-progress')).toEqual(['Reading the job…'])
+    expect(view.texts('.document-state-room > .document-progress')).toEqual(['Reading the job…'])
     // A tab chosen meanwhile is the one the job opens at.
     await act(async () => view.host.querySelector<HTMLElement>('[data-inspector-tab="notifications"]')!.click())
     expect(view.host.querySelector('[role="tab"][aria-selected="true"]')!.getAttribute('data-inspector-tab')).toBe('notifications')
     await view.answer({ ok: true, value: { agentJobDocument: job, elapsedMs: 1 } })
     expect(view.shape()).toEqual(before)
     expect(view.host.querySelectorAll('.inspector-kpi-wait')).toHaveLength(0)
+    expect(view.texts('.document-state-room > *')).toEqual(['Idle · Last run succeeded'])
     expect(view.host.querySelector('[role="tab"][aria-selected="true"]')!.getAttribute('data-inspector-tab')).toBe('notifications')
   })
   it('starts no row for a job\'s owner, and saves none, whatever the length of the name: it is cut where its row ends', async () => {
@@ -150,7 +155,7 @@ describe('a page that is still being read', () => {
   })
   it('gives New Job the header of its start panel, never a job\'s tabs or verbs, and hands the panel the focus', async () => {
     const view = await opening(JobDocument, fixture => fixture.jobDocuments.newJob('c1'))
-    expect(view.shape()).toEqual({ controls: [], facts: [], tabs: [], banner: [], vitals: 0 })
+    expect(view.shape()).toEqual({ controls: [], facts: [], tabs: [], room: undefined, banner: [], vitals: 0 })
     act(() => focusJobDocument(view.id))
     expect(document.activeElement).toBe(view.host.querySelector('.agent-job-awaited'))
     await view.answer({ ok: true, value: { agentJobDocument: { ...job, job: undefined, steps: [], alerts: undefined, jobs: ['Nightly load'], jobIds: [job.job!.jobId] }, elapsedMs: 1 } })
@@ -197,15 +202,16 @@ describe('a page that is still being read', () => {
     expect(document.querySelector('.state-chip-popover')!.textContent).not.toContain('Read-only. ')
   })
   it.each([
-    ['alert', AlertDocument, (fixture: Fixture) => fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' }), { agentAlertDocument: alert }, []],
-    ['operator', OperatorDocument, (fixture: Fixture) => fixture.operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA' }), { agentOperatorDocument: operator }, ['notifications']],
-    ['operators', OperatorsDocument, (fixture: Fixture) => fixture.operatorsDocuments.open('c1', { kind: 'agent' }), { agentOperators: operators }, ['matrix', 'jobs']],
-    ['proxy', ProxyDocument, (fixture: Fixture) => fixture.proxyDocuments.openProxy('c1', 'FileShareWriter'), { agentProxyDocument: proxy }, ['principals', 'references']],
-    ['credential', CredentialDocument, (fixture: Fixture) => fixture.credentialDocuments.openCredential('c1', 'FileShareWriterCred'), { credentialDocument: credential }, ['usedBy']]
-  ] as const)('keeps the tabs, the room of their counts and Save of the %s page through its read', async (_name, component, open, value, rooms) => {
+    ['alert', AlertDocument, (fixture: Fixture) => fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' }), { agentAlertDocument: alert }, [], 'Last fired 2026-10-20 20:00:00 · 99 times'],
+    ['operator', OperatorDocument, (fixture: Fixture) => fixture.operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA' }), { agentOperatorDocument: operator }, ['notifications'], 'Enabled'],
+    ['operators', OperatorsDocument, (fixture: Fixture) => fixture.operatorsDocuments.open('c1', { kind: 'agent' }), { agentOperators: operators }, ['matrix', 'jobs'], undefined],
+    ['proxy', ProxyDocument, (fixture: Fixture) => fixture.proxyDocuments.openProxy('c1', 'FileShareWriter'), { agentProxyDocument: proxy }, ['principals', 'references'], 'Enabled'],
+    ['credential', CredentialDocument, (fixture: Fixture) => fixture.credentialDocuments.openCredential('c1', 'FileShareWriterCred'), { credentialDocument: credential }, ['usedBy'], undefined]
+  ] as const)('keeps the tabs, the room of their counts and of its state, and Save of the %s page through its read', async (_name, component, open, value, rooms, state) => {
     const view = await opening(component, open)
     const before = view.shape()
     expect(before.tabs.filter(([, room]) => room).map(([tab]) => tab)).toEqual(rooms)
+    expect(before.room).toBe(state)
     expect(before.controls).toContain('Save')
     expect(before.controls).not.toContain('Create')
     await view.answer({ ok: true, value: { ...value, elapsedMs: 1 } })
@@ -215,12 +221,13 @@ describe('a page that is still being read', () => {
     expect({ ...after, controls: after.controls.filter(label => !['Add Recommended Alerts…', 'New Operator'].includes(label)) }).toEqual(before)
   })
   it.each([
-    ['Database Properties', DatabaseProperties, (fixture: Fixture) => fixture.properties.open(appData), { databaseProperties: databaseModel() }, 'Reading the database…'],
-    ['New Database', NewDatabase, openNewDatabase, { newDatabase: created }, 'Reading the server…'],
-    ['Restore Database', RestoreDatabase, (fixture: Fixture) => fixture.restore.open('c1', 'AppData', 41), { restore: { server, historyDatabases: ['AppData'], sets: [backup], setsTruncated: false, files: [], filesTruncated: false } }, 'Reading the backups…']
-  ] as const)('says what %s reads in the header, with no line above the page', async (_name, component, open, value, reading) => {
+    ['Database Properties', DatabaseProperties, (fixture: Fixture) => fixture.properties.open(appData), { databaseProperties: databaseModel() }, 'Reading the database…', 'Normal'],
+    ['New Database', NewDatabase, openNewDatabase, { newDatabase: created }, 'Reading the server…', undefined],
+    ['Restore Database', RestoreDatabase, (fixture: Fixture) => fixture.restore.open('c1', 'AppData', 41), { restore: { server, historyDatabases: ['AppData'], sets: [backup], setsTruncated: false, files: [], filesTruncated: false } }, 'Reading the backups…', undefined]
+  ] as const)('says what %s reads in the header, with no line above the page', async (_name, component, open, value, reading, room) => {
     const view = await opening(component, open)
     const before = view.shape()
+    expect(before.room).toBe(room)
     expect(view.texts('.document-progress')).toEqual([reading])
     expect(view.host.querySelector('.document-status')).toBeNull()
     // Restore reads the backup sets after the server, and says so in the same place.

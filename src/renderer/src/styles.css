@@ -4433,10 +4433,16 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 :is(.document-heading, .activity-state) > .live-pill > span:last-child { align-self: baseline; }
 /* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e5; min-width: 30px; }
+/* A state that a read brings, or that changes its words, has the room of its usual ones all along, so none of them moves the title. */
+.document-state-room { display: flex; flex: 0 1e5 auto; flex-direction: column; align-self: center; min-width: 30px; }
+.document-state-room::after { content: attr(data-room) / ''; height: 0; padding-inline: calc(var(--varia-space-2) + var(--varia-glyph-sm) + var(--varia-space-1)) var(--varia-space-2); overflow: hidden; overflow-wrap: anywhere; visibility: hidden; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.document-state-room > .status-pill, .document-state-room > .state-chip-trigger { align-self: flex-start; min-width: 30px; max-width: 100%; }
 /* A pill without an icon would leave a cut letter, so its word or two stay whole. */
 .document-heading > .status-pill:not(:has(> .icon, > .codicon)) { flex-shrink: 0; }
+.document-state-room:has(> .status-pill):not(:has(> .status-pill > .icon, > .status-pill > .codicon)) { min-width: min-content; }
 /* As tall as a state pill, so a header without buttons does not grow with it. */
 .document-heading > .state-chip-trigger.document-kept-chip { height: 20px; }
+.document-state-room > .state-chip-trigger.document-kept-chip { height: 20px; }
 .document-kept-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The gap before it, inside it so that it goes with it. */
 .document-subtitle::before { content: ''; display: inline-block; width: var(--varia-space-2); }
@@ -4444,6 +4450,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
    progress comes and goes. Without room for the pill the spinner stands alone in the gap before the controls. */
 .document-progress { container: document-progress / inline-size; position: relative; display: flex; flex: 1 1 0; align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); }
 .document-progress > .status-pill { flex: 0 1 auto; margin-inline-start: var(--varia-space-2); }
+/* In the place of the state it waits for, with what the header has left over as well. */
+.document-state-room:has(> .document-progress) { flex-grow: 1; }
+.document-state-room > .document-progress { flex: none; align-self: stretch; }
 @container document-progress (max-width: 35px) {
   .document-progress > .status-pill { position: absolute; inset-inline-start: var(--varia-space-0); max-width: none; margin: 0; padding: 0; border: 0; background: transparent; }
   .document-progress .status-pill-label { display: none; }
@@ -4888,6 +4897,11 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   .document-heading { flex: 1 1 auto; }
   .document-crumbs ol { height: auto; }
   .document-crumbs ~ .document-title, .document-crumbs ~ :where(button):not(.visually-hidden), .document-crumbs ~ :where(span):not(.visually-hidden) { inset-inline-start: auto; }
+  /* A document that says its state there keeps one line, with its path cut as in a wide one, always over the row of its verbs: a state
+     that comes, changes or goes would otherwise start a line and push the page down. */
+  .document-heading:has(> .document-progress, > .document-state-room) { flex: 1 1 100%; flex-wrap: nowrap; }
+  .document-heading:has(> .document-progress, > .document-state-room) > .document-crumbs ol { height: var(--varia-line-sm); }
+  .document-heading:has(> .document-progress, > .document-state-room) > .document-crumbs ~ .document-title, .document-heading:has(> .document-progress, > .document-state-room) > .document-crumbs ~ :where(button):not(.visually-hidden), .document-heading:has(> .document-progress, > .document-state-room) > .document-crumbs ~ :where(span):not(.visually-hidden) { inset-inline-start: calc(-1 * var(--document-path-gap, 0px)); }
   .document-body { flex-direction: column; }
   /* Thinner than the standard bar, so the horizontal strip does not crowd the current section's underline. */
   .document-nav { flex: none; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0 var(--varia-space-2); border-right: 0; border-bottom: 1px solid var(--varia-panel-border); }
