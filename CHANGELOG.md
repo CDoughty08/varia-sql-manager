@@ -25,6 +25,7 @@
 - **Escape ignored by a prompt after clicking a query's tab:** The cost, safety and Run Mode prompts left the keyboard on the tab, so Escape and Enter did nothing. After a click on the query's own tab, the prompt that Execute opens now takes the keyboard.
 - **SQL moving sideways on every run:** The hints written into a query, such as column types and `ORDER BY` names, stay in place while the query runs and change once, when new ones are ready. They used to disappear and come back, moving the text beside them each time.
 - **Flash of red and blue on quick queries:** A query that is over in a few milliseconds no longer turns Execute red, grays the controls around it and colors the status bar and the output's status line for an instant. The running look appears once a query has taken 0.3 seconds. Cancel still works from the start.
+- **BigQuery cost hints missing for some joined tables:** Tables joined after an array read `WITH OFFSET`, after a `|>` stage or inside parentheses are now checked like the others.
 
 ## [0.13.2] - 2026-12-26
 
