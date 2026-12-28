@@ -859,7 +859,9 @@ Messages).
   The check knows a table written without its project by the query's own project and dataset. A session can change what
   such a name means, so once a run in the query's session has set `@@dataset_id` or `@@dataset_project_id`, made a
   temporary table, or called a procedure or `EXECUTE IMMEDIATE`, only tables written as `project.dataset.table` are
-  checked until the session ends. The badge then stays, and its tooltip and popover say so. Other runs change nothing.
+  checked until the session ends. The same holds for a session taken over from a re-attached job, because Varia does not
+  know what ran in it before, and while the query still has a job to follow. The badge then stays, and its tooltip and
+  popover say so.
 - **Today's Spend Counter.** BigQuery query tabs show a clickable status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
   **Show cost as: Bytes only**; its icon alone in a narrow bar, with the amount in its
   tooltip) tracking billed bytes and on-demand estimates **since Varia started today (resets on

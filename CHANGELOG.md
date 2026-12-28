@@ -20,11 +20,11 @@
 - **Clicks on query hints doing nothing:** A click on a hint's label, or on the gap it makes in a line, left the caret where it was. It now goes to that place in the SQL.
 - **Unrelated commands in the header's Search:** Typing a table name listed commands that only had its letters scattered through their names, above the table. Those are now left out, and commands that cannot run at the moment come last.
 - **No sign that Cancel was pressed:** While the server took its time to stop a query, the button still said Cancel and its time went on. The button, the output, the status bar and the tab now say Canceling… until the query has stopped.
-- **Failures on the SQL Formatting page easy to miss:** Importing a file that is not a formatting profile showed technical text in small gray type. It now says that the file is not a formatting profile and that nothing was changed. Failures on this page appear in red with an error icon.
+- **Failures on the SQL Formatting page easy to miss:** Importing a file that is not a formatting profile showed technical text in small gray type. It now says that the file is not a formatting profile and that nothing was changed. Failures on this page appear in red with an error icon until you try again or choose another profile.
 - **BigQuery cost hints gone after the first run:** The badge and the marks in the text disappeared once a query had run in its session. They now stay. If a run may have changed the session's default project or dataset, or made a temporary table, the badge says which tables are not checked and why.
-- **Escape ignored by a prompt after clicking a query's tab:** The cost, safety and Run Mode prompts left the keyboard on the tab, so Escape and Enter did nothing. A prompt that opens because you pressed Execute now takes the keyboard.
+- **Escape ignored by a prompt after clicking a query's tab:** The cost, safety and Run Mode prompts left the keyboard on the tab, so Escape and Enter did nothing. After a click on the query's own tab, the prompt that Execute opens now takes the keyboard.
 - **SQL moving sideways on every run:** The hints written into a query, such as column types and `ORDER BY` names, stay in place while the query runs and change once, when new ones are ready. They used to disappear and come back, moving the text beside them each time.
-- **Flash of red and blue on quick queries:** A query that is over in a few milliseconds no longer turns Execute red, grays the controls beside it and colors the status bar for an instant. The running look appears once a query has taken 0.3 seconds. Cancel still works from the start.
+- **Flash of red and blue on quick queries:** A query that is over in a few milliseconds no longer turns Execute red, grays the controls around it and colors the status bar and the output's status line for an instant. The running look appears once a query has taken 0.3 seconds. Cancel still works from the start.
 
 ## [0.13.2] - 2026-12-26
 

@@ -126,6 +126,22 @@ describe('A re-attach that adopts its session (docs/bigquery.md, Fresh each run)
     await settle(); await settle()
     expect(g.documents.get(g.tab.id)).not.toHaveProperty('bigQueryMode')
   })
+  it('takes a name without its project as uncertain in the session it took over, whose earlier runs are not known, until that ends', async () => {
+    const f = fixture()
+    f.queryApi.attach.mockResolvedValueOnce({ ok: true, value: output({ bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } }) })
+    f.queries.restoreJobs(f.tab.id, [job('job_1')])
+    await vi.waitFor(() => expect(f.queryApi.attach).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(f.queries.getSnapshot()[f.tab.id].running).toBeUndefined())
+    expect(f.queries.sessionNamesChanged(f.tab.id)).toBe(true)
+    f.events.emit({ type: 'session.ended', tabId: f.tab.id })
+    expect(f.queries.sessionNamesChanged(f.tab.id)).toBe(false)
+    // One opened only to read its results takes nothing over.
+    const g = fixture()
+    g.queries.restoreJobs(g.tab.id, [job('job_1', { state: 'done', adopt: false })])
+    await vi.waitFor(() => expect(g.queryApi.attach).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(g.queries.getSnapshot()[g.tab.id].running).toBeUndefined())
+    expect(g.queries.sessionNamesChanged(g.tab.id)).toBe(false)
+  })
 })
 
 describe('BigQuery job keys', () => {
@@ -587,6 +603,7 @@ describe('Close Results while a BigQuery job runs', () => {
     const closing = f.queries.closeRunningJob(f.tab.id)
     await settle()
     expect(f.queryApi.cancel).toHaveBeenCalledWith(f.queryApi.execute.mock.calls[0][0].queryId)
+    expect(f.queries.getSnapshot()[f.tab.id].running).toMatchObject({ canceling: true })
     f.pending.resolve({ ok: true, value: output({ status: 'cancelled' }) })
     await expect(closing).resolves.toBe(true)
     expect(f.queries.getSnapshot()[f.tab.id].jobs).toBeUndefined()
@@ -968,6 +985,8 @@ describe('the prompt beside a cost gate and held jobs', () => {
     await settle()
     await f.queries.prepareSessions('close', [f.tab.id])
     expect(f.queryApi.confirmSessions.mock.calls[0][0].tabs[0].job).toMatchObject({ elapsedMs: 4000 })
+    // The tab only just asked for it, however old the job: a quick re-attach does not flash as running either.
+    expect(f.queries.getSnapshot()[f.tab.id].running).toMatchObject({ startedAt: 1000, requestedAt: 5000 })
     pending.resolve({ ok: true, value: output() })
   })
   it("never holds a finished job's reference for the prompt", async () => {

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { useServiceSelector, WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import QueryBar from '../src/renderer/src/QueryBar'
 import { keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
 import { windows } from '../src/renderer/src/core/windows'
@@ -20,7 +20,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { stylesheetRules } from './fixtures/css-rules'
-import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -530,12 +530,13 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
 
 describe('the running look', () => {
   type Running = { queryId: string; connectionId: string; startedAt: number; requestedAt?: number; canceling?: true; gated?: true }
-  /** A query's bar, tab and status bar on a clock at 10,000 ms; `run` publishes what its run is, or that it ended. */
-  async function shown() {
+  /** A query's bar, tab and status bar on a clock at 10,000 ms; `run` publishes what its run is, or that it ended. `slow` is
+   *  how long the window takes to draw a run's first change. */
+  async function shown(slow = 0) {
     vi.useFakeTimers()
     cleanups.push(() => { vi.useRealTimers() })
     vi.setSystemTime(10_000)
-    const { connections, documents, queries, commands, mount, costPrompts } = fixture()
+    const { connections, documents, queries, results, commands, mount, costPrompts } = fixture()
     connections.add(connectionInfo('a'), connectionOptions)
     const tab = documents.create('q.sql', 'SELECT 1', 'master', 'a')
     documents.activate(tab.id)
@@ -545,13 +546,14 @@ describe('the running look', () => {
     vi.spyOn(queries, 'isRunning').mockImplementation(id => id === tab.id && !!(snapshot[id] as { running?: Running } | undefined)?.running)
     vi.spyOn(queries, 'subscribe').mockImplementation(listener => { listeners.add(listener); return () => listeners.delete(listener) })
     const run = (running?: Running) => act(async () => { snapshot = running ? { [tab.id]: { running } } : {}; listeners.forEach(listener => listener()) })
-    const all = () => createElement(Fragment, null, createElement(QueryBar, { tabId: tab.id }), createElement(DocumentTab, tabProps(tab.id)), createElement(QueryStatusBar, { tab: documents.get(tab.id)!, connection: connections.get('a') as never, variant: 'bar' }))
+    const Slow = () => { if (useServiceSelector(queries, value => !!value[tab.id]?.running) && slow) vi.setSystemTime(10_000 + slow); return null }
+    const all = () => createElement(Fragment, null, createElement(QueryBar, { tabId: tab.id }), createElement(DocumentTab, tabProps(tab.id)), createElement(QueryStatusBar, { tab: documents.get(tab.id)!, connection: connections.get('a') as never, variant: 'bar' }), createElement(Slow))
     const { host } = await mount(all())
     const button = host.querySelector<HTMLButtonElement>('button.query-run')!, status = host.querySelector<HTMLElement>('.query-status-bar')!
     const looks = () => ({ button: button.querySelector('.query-run-face .query-bar-label')!.textContent, cancel: button.classList.contains('cancel'), mark: host.querySelector('.tab-running')?.getAttribute('aria-label') ?? undefined,
       tone: status.dataset.tone, text: status.querySelector('.query-status-text')!.textContent })
     const pass = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
-    return { host, button, run, looks, pass, commands, costPrompts, tab }
+    return { host, button, run, looks, pass, commands, costPrompts, tab, results }
   }
   const idle = { button: 'Execute', cancel: false, mark: undefined, tone: 'ready', text: 'Connected.' }
   const executing = { button: 'Cancel', cancel: true, mark: 'Executing', tone: 'executing', text: 'Executing query…' }
@@ -564,7 +566,7 @@ describe('the running look', () => {
     expect(looks()).toEqual(idle)
     expect(button.getAttribute('aria-label')).toBe('Cancel')
     expect(host.querySelector<HTMLButtonElement>('.parse-button')!.disabled).toBe(true)
-    expect(host.querySelector<HTMLElement>('.query-bar')!.dataset.running).toBe('')
+    expect(host.querySelector<HTMLElement>('.query-bar')!.dataset.runStarting).toBe('')
     const execute = vi.spyOn(commands, 'execute').mockResolvedValue(undefined as never)
     await act(async () => { button.click() })
     expect(execute).toHaveBeenCalledWith('query.cancel', expect.anything(), 'toolbar')
@@ -573,7 +575,25 @@ describe('the running look', () => {
     await run()
     await pass(1000)
     expect(looks()).toEqual(idle)
-    expect(host.querySelector<HTMLElement>('.query-bar')!.dataset.running).toBeUndefined()
+    expect(host.querySelector<HTMLElement>('.query-bar')!.dataset.runStarting).toBeUndefined()
+  })
+  it('leaves what the status bar said of the run before until it shows, so a quick query changes it once', async () => {
+    const { run, looks, pass, results, tab } = await shown()
+    const begin = (id: string) => act(async () => { results.begin(tab.id, id) })
+    const end = (id: string, status: 'completed' | 'completedWithErrors') => act(async () => { await results.finish(tab.id, id, { summary: { ...queryOutput, status } as never }) })
+    await begin('run-1')
+    await end('run-1', 'completed')
+    const before = looks().text
+    expect(before).toBe('Query executed successfully.')
+    await run({ ...start, queryId: 'run-2' })
+    await begin('run-2')
+    await pass(299)
+    expect(looks().text).toBe(before)
+    await pass(1)
+    expect(looks()).toEqual(executing)
+    await end('run-2', 'completedWithErrors')
+    await run()
+    expect(looks().text).toBe('Query completed with errors.')
   })
   it('shows everywhere together once the query has run that long, for each run anew', async () => {
     const { run, looks, pass } = await shown()
@@ -585,6 +605,11 @@ describe('the running look', () => {
     await run({ ...start, queryId: 'run-2', startedAt: 10_300 })
     expect(looks()).toEqual(idle)
     await pass(300)
+    expect(looks()).toEqual(executing)
+  })
+  it('shows also when the window takes longer than that to draw the start of the run', async () => {
+    const { run, looks } = await shown(400)
+    await run(start)
     expect(looks()).toEqual(executing)
   })
   it('shows at once when Cancel is pressed or a prompt asks, and stays when a checked run is sent', async () => {
@@ -601,10 +626,17 @@ describe('the running look', () => {
     await run({ ...start, requestedAt: 10_000, startedAt: 15_000 })
     expect(looks()).toEqual(executing)
   })
-  it('grays the controls the run turned off with it, not before', () => {
-    const rules = stylesheetRules().filter(rule => rule.selector.includes('.query-bar[data-running]'))
+  it('grays the controls the run turned off with it, not before, and holds nothing back after it', async () => {
+    // The mark that delays the graying goes as the look shows: a delay left on for the whole run would hold a theme change back.
+    const { host, run, pass } = await shown()
+    const held = () => host.querySelector<HTMLElement>('.query-bar')!.dataset.runStarting
+    await run(start)
+    expect(held()).toBe('')
+    await pass(300)
+    expect(held()).toBeUndefined()
+    const rules = stylesheetRules().filter(rule => rule.selector.includes('[data-run-starting]'))
     expect(rules).toHaveLength(1)
-    for (const part of ['.ui-button:disabled', '.ui-field:disabled']) expect(rules[0].selector.split(', ')).toContain(`.query-bar[data-running] ${part}`)
+    for (const part of ['.query-bar[data-run-starting] :is(.ui-button, .ui-field):disabled', '.cross-engine-chips[data-run-starting] button:disabled', '.results-toolbar[data-run-starting] .results-search[data-disabled]']) expect(rules[0].selector).toContain(part)
     expect(rules[0].declarations.find(({ property }) => property === 'transition')?.value).toContain('opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay)')
   })
 })

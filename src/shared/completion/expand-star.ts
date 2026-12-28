@@ -308,6 +308,14 @@ function splitBigQueryQuoted(body: string): string[] {
   return prefix.length === body.length ? [prefix] : [prefix, ...body.slice(prefix.length + 1).split('.')]
 }
 
+/** A word's keyword. The FROM of `a IS [NOT] DISTINCT FROM b` compares values and starts no clause, so it counts as part of DISTINCT. */
+export function keywordOf(text: string, before: readonly { readonly upper: string }[]): string {
+  const upper = text.toUpperCase()
+  if (upper !== 'FROM' || before.at(-1)?.upper !== 'DISTINCT') return upper
+  const lead = before.at(-2)?.upper
+  return lead === 'IS' || lead === 'NOT' && before.at(-3)?.upper === 'IS' ? 'DISTINCT' : upper
+}
+
 function tokenizeForDialect(sql: string, dialect: ExpandStarDialect): NormToken[] {
   const out: NormToken[] = []
   if (dialect === 'sqlserver') {
@@ -320,7 +328,7 @@ function tokenizeForDialect(sql: string, dialect: ExpandStarDialect): NormToken[
       const lineStart = sawNewline
       sawNewline = false
       if (token.kind === 'word') {
-        out.push({ kind: 'word', start: token.start, end: token.end, text, upper: text.toUpperCase(), parts: [text], lineStart })
+        out.push({ kind: 'word', start: token.start, end: token.end, text, upper: keywordOf(text, out), parts: [text], lineStart })
       } else if (token.kind === 'temp') {
         out.push({ kind: 'word', start: token.start, end: token.end, text, upper: text.toUpperCase(), parts: [text], lineStart })
       } else if (token.kind === 'bracketed') {
@@ -351,7 +359,7 @@ function tokenizeForDialect(sql: string, dialect: ExpandStarDialect): NormToken[
     const text = sql.slice(token.start, token.end)
     if (token.kind === 'word') {
       // In GoogleSQL even a reserved word after a dot is a path component, never a clause.
-      const upper = out.at(-1)?.text === '.' ? '' : text.toUpperCase()
+      const upper = out.at(-1)?.text === '.' ? '' : keywordOf(text, out)
       out.push({ kind: 'word', start: token.start, end: token.end, text, upper, parts: [text] })
     } else if (token.kind === 'quotedIdentifier') {
       // Dots in a range alias or CTE name are literal. Only a table path can split a quoted token.

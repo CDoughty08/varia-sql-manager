@@ -1266,6 +1266,27 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(line.getAttribute('data-tone')).toBeNull()
       expect(line.querySelector('[role="alert"]')).toBeNull()
       expect(line.querySelector('[role="status"]')?.textContent).toMatch(/^Saved profile/)
+      // So does moving on to another profile, and a new try that is then canceled.
+      const api = (window as unknown as { varia: { formattingProfiles: { importProfile: { mockResolvedValueOnce(value: unknown): void }; exportProfile: unknown } } }).varia.formattingProfiles
+      const refuse = async () => {
+        api.importProfile.mockResolvedValueOnce({ ok: false, error: refused })
+        await act(async () => { importButton.click() })
+        expect(line.querySelector('[role="alert"]')?.textContent).toBe(refused)
+      }
+      await refuse()
+      await pick('varia-calm')
+      expect(line.getAttribute('data-tone')).toBeNull()
+      expect(line.textContent).not.toContain(refused)
+      await refuse()
+      api.importProfile.mockResolvedValueOnce({ ok: true, value: null })
+      await act(async () => { importButton.click() })
+      expect(line.querySelector('[role="alert"]')).toBeNull()
+      await refuse()
+      api.exportProfile = vi.fn(async () => ({ ok: true, value: false }))
+      await act(async () => { ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Export…') as HTMLButtonElement).click() })
+      expect(api.exportProfile).toHaveBeenCalled()
+      expect(line.querySelector('[role="alert"]')).toBeNull()
+      await pick(reExpanded.id)
 
       // 6. The rule classes belong to the profile card as switches, apart from the filters.
       const classes = [...host.querySelectorAll<HTMLInputElement>('[aria-label="Formatting profile bar"] [role="switch"]')]
@@ -2581,7 +2602,7 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
             defaults: { global: 'my-custom', dialect: { tsql: null, bigquery: null }, connections: {} }
           }
         })),
-        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [{ canonicalRoot: 'C:\\trusted-a', trustedAt: '2026-01-01T00:00:00.000Z' }] })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [{ canonicalRoot: 'C:\\trusted-a', trustedAt: '2026-01-01T00:00:00.000Z' }, { canonicalRoot: 'C:\\trusted-b', trustedAt: '2026-01-02T00:00:00.000Z' }] })),
         resolveFolderConfig: vi.fn(async () => ({
           ok: true as const,
           value: {
@@ -2674,6 +2695,29 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       await vi.waitFor(() => {
         expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error', message: 'Revoke disk failure' }))
       })
+
+      // What was done and what could not be read after it are said together, once, as a failure; never the plain success over it.
+      const api = (window as unknown as { varia: { formattingProfiles: Record<'resolveFolderConfig' | 'listTrustedFolders', { mockResolvedValueOnce(value: unknown): void }> } }).varia.formattingProfiles
+      const line = host.querySelector('.sql-fmt-feedback-text')!
+      const press = (label: string) => act(async () => { ([...popover.querySelectorAll('button')].find(b => b.textContent?.trim() === label) as HTMLButtonElement).click() })
+      const failedWith = (message: string) => {
+        expect(line.getAttribute('data-tone')).toBe('error')
+        expect(line.querySelector('[role="alert"]')?.textContent).toBe(message)
+        expect(notifications.notify.mock.calls.map(([notice]) => notice.message)).toEqual([message])
+        notifications.notify.mockClear()
+      }
+      notifications.notify.mockClear()
+      revokeSpy.mockResolvedValue({ ok: true, value: true } as never)
+      await press('Revoke')
+      expect(line.querySelector('[role="status"]')?.textContent).toBe('Revoked SQL folder trust.')
+      expect(notifications.notify).not.toHaveBeenCalled()
+      trustFolderSpy.mockResolvedValueOnce({ ok: true, value: { found: true, trusted: true, configDir: 'C:\\repo' } } as never)
+      api.listTrustedFolders.mockResolvedValueOnce({ ok: false, error: 'The list is locked.' })
+      await press('Trust Folder')
+      failedWith('Trusted folder "C:\\repo" for .varia-format.json, but the list of trusted folders could not be refreshed: The list is locked.')
+      api.resolveFolderConfig.mockResolvedValueOnce({ ok: false, error: 'The folder is offline.' })
+      await press('Revoke')
+      failedWith('Revoked SQL folder trust, but the active file\'s folder could not be checked again: The folder is offline.')
 
       // 4. SF-1, Nit-2 & Perf-2: Live editor edit updates Current Editor SQL preview (capped at PREVIEW_MAX_LINES), locks dialect to BigQuery, and Apply delegates to sqlFormatting.formatDocument!
       const huge2k = Array.from({ length: 2000 }, (_, i) => `select col_${i} from t;`).join('\n')
@@ -3544,6 +3588,16 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
       await act(async () => { applyBtn.click() })
       expect(formatDocumentDetailedSpy).toHaveBeenCalledWith(ed2.editor, doc2, expect.objectContaining({ overrideProfileId: 'varia-calm' }))
+
+      // An Apply that failed is said as a failure; one that applied, or that the user canceled, is not.
+      const line = host.querySelector('.sql-fmt-feedback-text')!
+      expect([line.getAttribute('data-tone'), line.textContent]).toEqual([null, 'Applied to Tab 2.'])
+      for (const [status, tone] of [['error', 'error'], ['aborted', 'error'], ['stale', 'error'], ['cancelled', null]] as const) {
+        const message = `The run ended ${status}.`
+        formatDocumentDetailedSpy.mockResolvedValueOnce({ status, message } as never)
+        await act(async () => { applyBtn.click() })
+        expect([line.getAttribute('data-tone'), line.textContent], status).toEqual([tone, message])
+      }
     } finally {
       await act(async () => { root.unmount() })
       host.remove()

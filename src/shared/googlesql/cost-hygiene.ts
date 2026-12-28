@@ -1,5 +1,5 @@
 import { formatBytes } from '../bigquery/cost'
-import { findStarsInQuery, matchesStarPath, selectedStarSources, starPathKey, supportsBigQueryStarShape, type ExpandStarDefaults, type StarFromSource, type StarTarget } from '../completion/expand-star'
+import { findStarsInQuery, keywordOf, matchesStarPath, selectedStarSources, starPathKey, supportsBigQueryStarShape, type ExpandStarDefaults, type StarFromSource, type StarTarget } from '../completion/expand-star'
 import type { IndexLookup, TextSpan } from '../completion/model'
 import { languageLookupLimits, type LanguageLookupAnswer, type LanguageLookupObject, type LanguageLookupPath } from '../language-lookup'
 import { googleSqlReservedKeywords } from './catalog'
@@ -58,6 +58,19 @@ interface BlockTableSource {
   readonly alias?: string
   readonly refName: string
   readonly span: TextSpan
+  /** The first word of a dotted path, in lower case, and the range variables around the block: one of that name makes the path its array, not a table. */
+  readonly outer?: { readonly name: string; readonly ranges: RangeScope }
+}
+
+/** The range variables (table names and aliases) of a block's FROM, and of the blocks around it. */
+interface RangeScope {
+  readonly parent?: RangeScope
+  readonly names: Set<string>
+}
+
+function hasRange(scope: RangeScope | undefined, nameLower: string): boolean {
+  for (let cur = scope; cur; cur = cur.parent) if (cur.names.has(nameLower)) return true
+  return false
 }
 
 interface PredicateRef {
@@ -67,7 +80,7 @@ interface PredicateRef {
 }
 
 interface QueryBlockInfo {
-  readonly sources: readonly BlockTableSource[]
+  sources: readonly BlockTableSource[]
   readonly predicateRefs: readonly PredicateRef[]
   readonly outerPredicateRefs: PredicateRef[]
   /** True when this block sits inside a CTE or derived subquery whose outer query has a WHERE/ON predicate. */
@@ -84,6 +97,8 @@ interface CteScope {
   readonly parent?: CteScope
   readonly entries?: ReadonlyMap<string, CteEntry>
   readonly visibleUpTo: number
+  /** What a correlated subquery here can name besides tables. */
+  readonly ranges?: RangeScope
 }
 
 const EMPTY_CTE_SCOPE: CteScope = { visibleUpTo: -1 }
@@ -175,7 +190,7 @@ function tokenize(sql: string): Tok[] {
       out.push({ kind: 'punctuation', start: tok.end - 1, end: tok.end, text: '.', upper: '' })
       continue
     }
-    out.push({ ...tok, text, upper: tok.kind === 'word' ? text.toUpperCase() : '' })
+    out.push({ ...tok, text, upper: tok.kind === 'word' ? keywordOf(text, out) : '' })
   }
   return out
 }
@@ -393,13 +408,13 @@ function analyzeRange(
       const cteOrder = order++
       const cteEntry: CteEntry = { order: cteOrder }
       frameEntries.set(cteName, cteEntry)
-      const bodyScope: CteScope = { parent: outerCtes, entries: frameEntries, visibleUpTo: cteOrder }
+      const bodyScope: CteScope = { parent: outerCtes, entries: frameEntries, visibleUpTo: cteOrder, ranges: outerCtes.ranges }
       cteEntry.node = analyzeRange(toks, match, bodyOpen + 1, bodyClose, bodyScope, ctx, depth + 1)
       i = bodyClose + 1
       if (i < end && isPunct(toks[i], ',')) { i++; continue }
       break
     }
-    if (order > 0) ctes = { parent: outerCtes, entries: frameEntries, visibleUpTo: order - 1 }
+    if (order > 0) ctes = { parent: outerCtes, entries: frameEntries, visibleUpTo: order - 1, ranges: outerCtes.ranges }
   }
 
   // Split top-level UNION / INTERSECT / EXCEPT segments (ignoring `* EXCEPT (...)`).
@@ -439,8 +454,13 @@ function analyzeSingleBlock(
   const predicateRefs: PredicateRef[] = []
   const referencedNested: { readonly alias?: string; readonly cteName?: string; readonly target: BlockNode }[] = []
   const lead = toks[from]
+  // A subquery in an expression sees this block's range variables. A derived table in its FROM sees only those around the block.
+  const ranges: RangeScope = { parent: ctes.ranges, names: new Set() }
+  const inner: CteScope = { ...ctes, ranges }
 
-  const addObjectSource = (read: { parts: string[]; next: number; span: TextSpan }): number => {
+  const addObjectSource = (read: { parts: string[]; next: number; span: TextSpan }, at: number): number => {
+    const first = isPunct(toks[at + 1], '.') ? partsOf(toks[at]) : []
+    const name = first.length === 1 ? first[0].toLowerCase() : undefined
     let next = skipModifiers(toks, read.next, end, match)
     let alias: string | undefined
     if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) {
@@ -452,12 +472,15 @@ function analyzeSingleBlock(
     }
     next = skipModifiers(toks, next, end, match)
     const cteHit = read.parts.length === 1 ? lookupCte(ctes, read.parts[0].toLowerCase()) : { found: false }
+    const refName = alias ?? read.parts[read.parts.length - 1]
+    // `FROM t, t.items` reads the array `items` of each row of `t`.
+    const implicitUnnest = name !== undefined && ranges.names.has(name)
     if (cteHit.found) {
       if (cteHit.node) referencedNested.push({ alias, cteName: read.parts[0].toLowerCase(), target: cteHit.node })
-    } else if (!(next < end && isPunct(toks[read.next], '('))) {
-      const refName = alias ?? read.parts[read.parts.length - 1]
-      sources.push({ parts: read.parts, alias, refName, span: read.span })
+    } else if (!implicitUnnest && !(next < end && isPunct(toks[read.next], '('))) {
+      sources.push({ parts: read.parts, alias, refName, span: read.span, ...name !== undefined && ctes.ranges ? { outer: { name, ranges: ctes.ranges } } : {} })
     }
+    ranges.names.add(refName.toLowerCase())
     return next
   }
 
@@ -467,7 +490,7 @@ function analyzeSingleBlock(
     let at = from + 1
     if (at < end && isWord(toks[at], 'FROM', 'INTO')) at++
     const read = readTableName(toks, at, end)
-    if (read) i = addObjectSource(read)
+    if (read) i = addObjectSource(read, at)
   }
 
   while (i < end) {
@@ -475,7 +498,7 @@ function analyzeSingleBlock(
     if (isPunct(tok, '(')) {
       const close = match[i]
       if (close > i && close < end) {
-        if (isWord(toks[i + 1], 'SELECT', 'WITH')) analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
+        if (isWord(toks[i + 1], 'SELECT', 'WITH')) analyzeRange(toks, match, i + 1, close, inner, ctx, depth + 1)
         i = close + 1
         continue
       }
@@ -504,7 +527,7 @@ function analyzeSingleBlock(
             if (isPunct(t, ',')) break
             onEnd++
           }
-          collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes, depth + 1)
+          collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, inner, depth + 1)
           i = onEnd
           continue
         }
@@ -512,7 +535,7 @@ function analyzeSingleBlock(
           const open = i + 1
           const close = match[open]
           if (close > open && close < end) {
-            collectPredicateRefs(toks, match, open + 1, close, predicateRefs, ctx, ctes, depth + 1)
+            collectPredicateRefs(toks, match, open + 1, close, predicateRefs, ctx, inner, depth + 1)
             i = close + 1
             continue
           }
@@ -533,6 +556,7 @@ function analyzeSingleBlock(
               derivedAlias = partsOf(toks[i]).at(-1)
               i++
             }
+            if (derivedAlias) ranges.names.add(derivedAlias.toLowerCase())
             if (derivedNode) {
               referencedNested.push({ alias: derivedAlias, target: derivedNode })
             }
@@ -543,14 +567,16 @@ function analyzeSingleBlock(
         if (isWord(cur, 'UNNEST') && i + 1 < end && isPunct(toks[i + 1], '(')) {
           const close = match[i + 1]
           i = close >= 0 && close < end ? close + 1 : end
-          if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) i += 2
-          else if (i < end && isAliasTok(toks[i])) i++
+          let alias: Tok | undefined
+          if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) { alias = toks[i + 1]; i += 2 }
+          else if (i < end && isAliasTok(toks[i])) alias = toks[i++]
+          if (alias) ranges.names.add(partsOf(alias).at(-1)!.toLowerCase())
           if (isMergeUsing) break
           continue
         }
         const read = readTableName(toks, i, end)
         if (read) {
-          i = addObjectSource(read)
+          i = addObjectSource(read, i)
           if (isMergeUsing) break
           continue
         }
@@ -575,7 +601,7 @@ function analyzeSingleBlock(
         }
         onEnd++
       }
-      collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes, depth + 1)
+      collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, inner, depth + 1)
       i = onEnd
       continue
     }
@@ -601,7 +627,7 @@ function analyzeSingleBlock(
         at++
       }
       if (andPos >= 0 && thenPos > andPos + 1) {
-        collectPredicateRefs(toks, match, andPos + 1, thenPos, predicateRefs, ctx, ctes, depth + 1)
+        collectPredicateRefs(toks, match, andPos + 1, thenPos, predicateRefs, ctx, inner, depth + 1)
       }
       i = thenPos >= 0 ? thenPos + 1 : at
       continue
@@ -627,7 +653,7 @@ function analyzeSingleBlock(
         }
         clauseEnd++
       }
-      collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, ctx, ctes, depth + 1)
+      collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, ctx, inner, depth + 1)
       i = clauseEnd
       continue
     }
@@ -901,6 +927,11 @@ export async function analyzeBigQueryCostHygieneResult(
   }
   propagateOuterPredicates(ctx.nodes)
   const { blocks } = ctx
+  // Only now are the range variables of every enclosing block known: a SELECT list comes before its FROM.
+  for (const block of blocks) {
+    if (block.sources.some(({ outer }) => outer && hasRange(outer.ranges, outer.name)))
+      block.sources = block.sources.filter(({ outer }) => !outer || !hasRange(outer.ranges, outer.name))
+  }
 
   // Reuse QOL-08's `findStarsInQuery` for accurate `SELECT *` / `alias.*` / `EXCEPT` / `REPLACE` detection.
   const candidates = findStarsInQuery(sql, 'bigquery')

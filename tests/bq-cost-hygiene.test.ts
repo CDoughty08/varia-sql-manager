@@ -930,6 +930,40 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
   })
 
   it.each([
+    ['SELECT * FROM `p.d.t` t, t.items', false],
+    ['SELECT * FROM p.d.t, t.items, items.parts', false],
+    ['SELECT * FROM `p.d.t` AS T CROSS JOIN t.items AS i LEFT JOIN i.parts', false],
+    ['SELECT * FROM `p.d.t` t, UNNEST(t.items) AS i, i.parts', false],
+    ['SELECT * FROM (SELECT * FROM `p.d.t`) x, x.items', false],
+    ['WITH c AS (SELECT * FROM `p.d.t`) SELECT * FROM c, c.items', false],
+    ['SELECT (SELECT COUNT(*) FROM t.items) FROM `p.d.t` t', false],
+    ['SELECT ARRAY(SELECT AS STRUCT * FROM t.items) FROM `p.d.t` t', false],
+    ['SELECT a FROM `p.d.t` t WHERE EXISTS (SELECT 1 FROM t.items WHERE (SELECT COUNT(*) FROM t.parts) > 1)', false],
+    ['SELECT a IS DISTINCT FROM b FROM `p.d.t` t', false],
+    ['SELECT *, a IS NOT DISTINCT FROM b FROM `p.d.t` t', false],
+    ['SELECT * FROM `p.d.t` t JOIN `p.d.u` u ON t.a IS NOT DISTINCT FROM u.a', false],
+    // A table after all: another query's name, one declared later, a path quoted as one, and names around a derived table.
+    ['SELECT 1 FROM `p.d.t` t; SELECT * FROM t.items', true],
+    ['SELECT * FROM t.items, `p.d.t` t', true],
+    ['SELECT * FROM `p.d.t` t, `t.items`', true],
+    ['SELECT * FROM `p.d.t` t, (SELECT * FROM t.items)', true],
+    ['SELECT a IS DISTINCT FROM b FROM t', true],
+    ['SELECT * FROM `p.d.t` t JOIN u ON t.a IS DISTINCT FROM u.a', true]
+  ])('says that tables are left out only for a table, not for an array or a comparison: %s', async (sql, limited) => {
+    const seen: string[] = []
+    const result = await analyzeBigQueryCostHygieneResult(sql, {}, async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined }, { project: 'p', dataset: 'd' })
+    expect(!!result.limited).toBe(limited)
+    expect(seen.filter(path => !/^p\.d\.[tu]$/.test(path))).toEqual([])
+  })
+
+  it('checks the table joined after a null-safe comparison', async () => {
+    const seen: string[] = []
+    await analyzeBigQueryCostHygieneResult('SELECT 1 FROM a JOIN b ON a.x IS DISTINCT FROM b.x JOIN c ON TRUE', { project: 'p', dataset: 'd' },
+      async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined })
+    expect(seen).toEqual(['p.d.a', 'p.d.b', 'p.d.c'])
+  })
+
+  it.each([
     ['SELECT * FROM t', false],
     ['SELECT 1; SELECT 2', false],
     ['SELECT @@dataset_id', false],

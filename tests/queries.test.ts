@@ -155,10 +155,17 @@ describe('query orchestration', () => {
     const prepared = await f.queries.prepareSessions('disconnect', [f.tab.id])
     expect(prepared?.plan.get(f.tab.id)).toBe('rollback')
     expect(f.queryApi.cancel).not.toHaveBeenCalled()
-    f.queryApi.cancel.mockImplementationOnce(async () => { pending.resolve({ ok: true, value: output({ status: 'cancelled' }) }); return { ok: true, value: { cancelled: true } } })
+    let shown: unknown
+    f.queryApi.cancel.mockImplementationOnce(async () => {
+      shown = f.queries.getSnapshot()[f.tab.id].running
+      pending.resolve({ ok: true, value: output({ status: 'cancelled' }) })
+      return { ok: true, value: { cancelled: true } }
+    })
     await f.queries.cancelPreparedSessions(prepared!)
     await run
     expect(f.queryApi.cancel).toHaveBeenCalledTimes(1)
+    // Shown as canceling meanwhile, as by Cancel.
+    expect(shown).toMatchObject({ canceling: true })
     expect(f.queries.isRunning(f.tab.id)).toBe(false)
   })
   it.each(['response', 'rejection'] as const)('fails strict cancellation on %s without treating acknowledgement as completion', async kind => {
@@ -171,6 +178,7 @@ describe('query orchestration', () => {
     else f.queryApi.cancel.mockRejectedValueOnce(new Error('Cancel transport failed.'))
     await expect(f.queries.cancelPreparedSessions(prepared!)).rejects.toThrow('outcome may be unknown')
     expect(f.queries.isRunning(f.tab.id)).toBe(true)
+    expect(f.queries.getSnapshot()[f.tab.id].running).not.toHaveProperty('canceling')
     pending.resolve({ ok: true, value: output() })
     await run
   })

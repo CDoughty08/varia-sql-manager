@@ -4011,6 +4011,60 @@ describe('editor query hints', () => {
       expect(paints.at(-1)).toEqual(['tinyint'])
     })
 
+    it('keeps them through a BigQuery run, whose SQL is known less well until it ends, and swaps them once then', async () => {
+      const f = fixture(typed), { labels, paints, start, finish } = watched(f)
+      f.doc.provider = 'bigquery'
+      f.slot.setVisible(true)
+      await tick()
+      expect(labels()).toEqual(['NUMERIC'])
+      paints.length = 0
+      const poor = async (source: { getVersionId(): number }) => ({ ...graph, provider: 'bigquery' as const, version: source.getVersionId(), isIncomplete: true, reasons: ['unresolved' as const],
+        items: graph.items.map(item => item.kind === 'output' ? { ...item, type: undefined } : item) })
+      f.queryHints.mockImplementationOnce(poor)
+      start()
+      await tick(5000)
+      expect(f.queryHints).toHaveBeenCalledTimes(2)
+      expect(labels()).toEqual(['NUMERIC'])
+      // A move of the caret paints nothing of them either.
+      f.editor.setPosition({ lineNumber: 1, column: 3 })
+      await tick()
+      finish()
+      await tick()
+      expect(f.queryHints).toHaveBeenCalledTimes(3)
+      expect(labels()).toEqual(['NUMERIC'])
+      expect(paints).toEqual([])
+
+      // No facts at all while it runs: the same.
+      f.queryHints.mockRejectedValueOnce(new Error('Test failure'))
+      start()
+      await tick(5000)
+      expect(labels()).toEqual(['NUMERIC'])
+      finish()
+      await tick()
+      expect(paints).toEqual([])
+      // Nor any after it: they go.
+      f.queryHints.mockRejectedValueOnce(new Error('Test failure')).mockRejectedValueOnce(new Error('Test failure'))
+      start()
+      await tick()
+      expect(labels()).toEqual(['NUMERIC'])
+      finish()
+      await tick()
+      expect(labels()).toEqual([])
+      f.events.emit({ type: 'session.ended', tabId: tab })
+      await tick()
+      expect(labels()).toEqual(['NUMERIC'])
+
+      // What is known in full comes back with its actions at once, and a run that never got as far as query.finished holds nothing.
+      f.queryHints.mockImplementationOnce(poor)
+      start()
+      await tick()
+      expect(labels()).toEqual(['NUMERIC'])
+      f.queries.running = undefined
+      f.queries.notify()
+      await tick()
+      expect(labels()).toEqual([])
+    })
+
     it('waits for the wildcards of the new facts before it swaps the labels', async () => {
       const sql = 'SELECT * FROM (SELECT 1 AS n, 2 AS m) d'
       const sample = queryHintGraphSchema(sql).parse({ ...graph, isIncomplete: true, reasons: ['unknownWidth'], items: [

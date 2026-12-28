@@ -374,7 +374,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     zone. Limit drawing to visible lines and at most 100 rows. Recheck ownership before navigating from the keyboard
     inspector. Retire on edit, rebind, composition or disposal, including any open picker. While the SQL and its target
     are unchanged (a run, its evidence, an index refresh), retire only the actions and the inspector: the injected text
-    rests in place and is swapped once, when the new facts and wildcards are in, or dropped if none will come. Types
+    rests in place and is swapped once, when the new facts and wildcards are in, or dropped if none will come. A running
+    BigQuery job keeps its session from answering the analysis, so incomplete facts wait for the end of the run. Types
     known from an earlier run or estimate last until the run ends. Tagged hits bypass
     definition gestures. The unpackaged smoke hook supplies positions and labels without a language request.
   - Resolve label appearance by hint ID in `shared/theme/query-hints.ts`. Inline text and statement actions
@@ -1542,10 +1543,13 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
-    running move nothing. What a run looks like (Cancel's face, the grayed controls, the running color of both status bars,
-    the tab's mark) waits `--varia-motion-delay` from when it was asked for (`useRunningLook`, `RunningQuery.requestedAt`),
-    while Cancel, the accessible name and the refusal of input take effect at once; a surface that shows a query running
-    asks the same hook. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
+    running move nothing. What a run looks like (Cancel's face, the running color of both status bars, the output's
+    status line, the tab's mark) waits `--varia-motion-delay` from when it was asked for (`useRunningLook`,
+    `RunningQuery.requestedAt`), while Cancel, the accessible name and the refusal of input take effect at once. Until then
+    the status bars and the output's line keep what they said before, and a bar whose controls the run turned off carries
+    `data-run-starting` (`useRunStarting`: the Query Bar, the results tools, a cross-engine pane's targets), which delays
+    only their graying. A surface that shows a query running asks the same hook, except what is built anew for each run:
+    the grids, the messages, and the summary of a multi-server run, whose servers' phases are live from the start. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
     appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
     BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
     hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow

@@ -608,6 +608,8 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
     setStatus({ message, failed: true })
     workbench?.notifications?.notify({ severity: 'error', message })
   }, [workbench])
+  // A failure is about what was last tried, so it goes once something else is: another profile chosen, a new Import, Export or Detect.
+  const clearFailure = useCallback(() => setStatus(current => current.failed ? { message: '' } : current), [])
 
   useEffect(() => {
     setConfirmingDelete(false)
@@ -910,6 +912,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   const handleImportProfile = async () => {
     const api = window.varia?.formattingProfiles
     if (!api?.importProfile) return
+    clearFailure()
     const res = await api.importProfile()
     if (!mountedRef.current) return
     if (!res.ok) { reportError(res.error); return }
@@ -932,6 +935,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   const handleExportProfile = async () => {
     const api = window.varia?.formattingProfiles
     if (!api?.exportProfile) return
+    clearFailure()
     const res = await api.exportProfile(selectedProfile)
     if (!mountedRef.current) return
     if (res.ok && res.value) setStatusMessage(`Exported "${selectedProfile.name}".`)
@@ -939,6 +943,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   }
 
   const handleDetectStyle = async () => {
+    clearFailure()
     const source = detectSourceRef.current?.()
     const sqlToScan = source?.sql ?? ''
     if (!sqlToScan.trim()) {
@@ -1002,12 +1007,15 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
       const listRes = await api.listTrustedFolders()
       if (mountedRef.current) {
         if (listRes.ok) setTrustedFolders(listRes.value)
-        else reportError(listRes.error || 'Failed to refresh trusted folders.')
-      }
-      if (res.value.ignoredReason) {
-        reportError(res.value.error ?? `Trusted folder, but .varia-format.json was ignored (${res.value.ignoredReason}).`)
-      } else {
-        setStatusMessage(`Trusted folder "${res.value.configDir ?? expectedConfigDir}" for .varia-format.json.`)
+        // One line says how it went, so a list that could not be read is said with the trust, not before it.
+        const unread = listRes.ok ? '' : `the list of trusted folders could not be refreshed: ${listRes.error || 'unknown error'}`
+        if (res.value.ignoredReason) {
+          reportError((res.value.error ?? `Trusted folder, but .varia-format.json was ignored (${res.value.ignoredReason}).`) + (unread && ` Also, ${unread}`))
+        } else {
+          const trusted = `Trusted folder "${res.value.configDir ?? expectedConfigDir}" for .varia-format.json`
+          if (unread) reportError(`${trusted}, but ${unread}`)
+          else setStatusMessage(`${trusted}.`)
+        }
       }
       void workbench?.sqlFormatting?.refresh()
     } else {
@@ -1023,14 +1031,16 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
     if (res.ok) {
       retainTrustFocus(button)
       setTrustedFolders(prev => prev.filter(entry => entry.canonicalRoot !== canonicalRoot))
+      let unread = ''
       if (activeDoc?.file?.id && api.resolveFolderConfig) {
         const refreshed = await api.resolveFolderConfig(activeDoc.file.id)
-        if (mountedRef.current) {
-          if (refreshed.ok) setFolderResolution(refreshed.value)
-          else reportError(refreshed.error || 'Failed to refresh folder trust state.')
-        }
+        if (!refreshed.ok) unread = refreshed.error || 'unknown error'
+        else if (mountedRef.current) setFolderResolution(refreshed.value)
       }
-      setStatusMessage('Revoked SQL folder trust.')
+      if (mountedRef.current) {
+        if (unread) reportError(`Revoked SQL folder trust, but the active file's folder could not be checked again: ${unread}`)
+        else setStatusMessage('Revoked SQL folder trust.')
+      }
       void workbench?.sqlFormatting?.refresh()
     } else {
       reportError(res.error || 'Failed to revoke SQL folder trust.')
@@ -1150,7 +1160,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               id="sql-fmt-profile-select"
               className="ui-field sql-fmt-profile-select"
               value={selectedProfile.id}
-              onChange={event => { setSelectedProfileId(event.target.value); setRenaming(false); setCreating(false) }}
+              onChange={event => { setSelectedProfileId(event.target.value); clearFailure(); setRenaming(false); setCreating(false) }}
             >
               <optgroup label="Built-in Profiles">
                 {BUILT_IN_FORMAT_PROFILES.map(p => (

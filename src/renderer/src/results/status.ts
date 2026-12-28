@@ -96,6 +96,8 @@ const parseOutcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, str
 }
 /** `outcomes.running` once Cancel was pressed; the Cancel button and a multi-server run's summary say the same. */
 export const cancelingLabel = 'Canceling…'
+/** The tooltip of a button that says so: it stays where it was, but a press does nothing more. */
+export const cancelingTitle = 'Canceling: waiting for the server to stop the query'
 /** A run's status as words inside a line of facts ("Run 3: completed with errors"). The status itself is a code. */
 export const runStatusWords: Readonly<Record<QueryStatus | 'lost', string>> = {
   completed: 'completed', completedWithErrors: 'completed with errors', failed: 'failed', cancelled: 'canceled', timedOut: 'timed out', detached: 'left running', superseded: 're-attached elsewhere', lost: 'connection lost'

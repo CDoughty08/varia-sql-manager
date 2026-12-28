@@ -86,7 +86,8 @@ export const part = {
   /** The results search box (input, count, Previous and Next, Data or Columns), whose field keeps its whole placeholder until every group has folded. */
   resultsSearch: '.results-search',
   outputToolbar: '.output-toolbar',
-  outputStatus: '.output-status',
+  // Not while a run that only just started still leaves what the line said before it.
+  outputStatus: '.output-status:not([data-run-starting])',
   jobProgress: '.job-strip:has(> .job-done)',
   jobNotice: '.job-notice',
   /** How the last operation over a whole result ended when it did not finish (Sort cancelled. …), beside the toolbar's strip. */

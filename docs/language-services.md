@@ -430,7 +430,8 @@ follows the caret. Always includes every eligible site within the configured lim
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
 Each edit clears the old hints immediately. Running a query leaves the hints within the text in place until new
-facts replace them, so the SQL does not move. The actions at the end of a line go when the run starts. With **Appearance › Wait for typing pause** on, set
+facts replace them, so the SQL does not move. For a BigQuery query that is often when the run ends, because its session
+answers nothing else meanwhile. The actions at the end of a line go when the run starts. With **Appearance › Wait for typing pause** on, set
 **General › Typing pause** to choose how long to wait after the last edit before checking for new hints.
 Turn it off to use the 100 ms minimum. Turning it back on restores your saved delay.
 

@@ -23,7 +23,7 @@ import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import StateChipPopover from './kit/StateChipPopover'
 import type { ReadOnlyBlockedState } from './services/queries'
 import { useUnsentRunWaiting } from './query-prompts'
-import { cancelingLabel } from './results/status'
+import { cancelingLabel, cancelingTitle } from './results/status'
 import { useCanceling } from './results/use-canceling'
 import { useRunningLook } from './results/use-running-look'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
@@ -539,7 +539,7 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const multiUnreadyHint = isCross
     ? 'Select at least 1 connected SQL Server and 1 connected BigQuery target to execute.'
     : 'Select at least 1 connected target to execute.'
-  return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-running={running ? '' : undefined} data-tab-id={tabId} data-bigquery={isBigQuery ? '' : undefined} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onPointerDown={onPointerDown} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
+  return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-run-starting={running && !shown ? '' : undefined} data-tab-id={tabId} data-bigquery={isBigQuery ? '' : undefined} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onPointerDown={onPointerDown} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
     <div className="query-bar-actions">
       {/* Same button element across Execute ↔ Cancel so keyboard focus rides the morph without dropping to body. */}
       <button type="button"
@@ -548,10 +548,10 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
         data-selection={scope.selected && !shown ? '' : undefined}
         aria-label={running ? canceling ? cancelingLabel : 'Cancel' : scope.label}
         aria-disabled={running && canceling || undefined}
-        aria-keyshortcuts={running ? keys.cancel?.aria : keys.execute?.aria}
+        aria-keyshortcuts={running ? canceling ? undefined : keys.cancel?.aria : keys.execute?.aria}
         disabled={running ? !canCancel : !canExecute}
         title={running
-          ? canceling ? 'Canceling: waiting for the server to stop the query' : waiting ? withKey(`${waiting} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
+          ? canceling ? cancelingTitle : waiting ? withKey(`${waiting} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
           : isMulti && !model.live
             ? multiUnreadyHint
             : model.connection?.lost ? lostHint : withKey(scope.selected ? `${scope.label} · ${scope.detail}` : scope.label, keys.execute)}

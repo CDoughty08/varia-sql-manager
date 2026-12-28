@@ -1588,9 +1588,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-bar-action.cancel:hover:not(:disabled) { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-banner-errorForeground); }
 /* Canceling: a press does nothing more, so the pointer changes nothing. */
 .query-bar-action.cancel[aria-disabled="true"], .query-bar-action.cancel[aria-disabled="true"]:hover:not(:disabled) { border-color: var(--varia-errorForeground); cursor: default; }
-/* The controls a run turns off refuse input at once but gray only as the running look appears (useRunningLook), so a quick
-   query never flashes them. It ends with the run, so they come back at once. */
-.query-bar[data-running] .ui-button:disabled, .query-bar[data-running] .ui-field:disabled, .query-bar[data-running] .query-connection::before, .query-bar[data-running] .query-connection::after { transition: opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), background-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), border-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay); }
+/* The controls a run turns off refuse input at once but gray only as the running look appears, so a quick query never flashes
+   them. The mark goes then (useRunStarting), so a theme change during a long run is not held back. */
+.query-bar[data-run-starting] :is(.ui-button, .ui-field):disabled, .query-bar[data-run-starting] .query-connection::before, .query-bar[data-run-starting] .query-connection::after,
+.cross-engine-chips[data-run-starting] button:disabled, .results-toolbar[data-run-starting] button:disabled,
+.results-toolbar[data-run-starting] .results-search[data-disabled], .results-toolbar[data-run-starting] .results-search[data-disabled] :is(input, .results-search-count, button) { transition: opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), background-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), border-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay); }
 /* Being checked or waiting at its own prompt, the run has sent nothing: no running color. */
 .query-bar-action.cancel[data-waiting] { background: transparent; color: var(--varia-button-secondaryForeground); border-color: var(--varia-button-border); }
 .query-bar-action.cancel[data-waiting]:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-button-border); }
@@ -2767,6 +2769,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* A comparison's input links: words with a link's behaviour, so the strip keeps its one line. */
 .rg-strip .rg-strip-link { margin: 0; padding: 0; border: 0; background: none; color: var(--varia-resultsGrid-linkForeground); font: inherit; text-decoration: underline; cursor: pointer; }
 .rg-strip .rg-strip-action { flex-shrink: 0; display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+/* Pressed and not done yet: a press does nothing more, so the pointer changes nothing. */
+.rg-strip .rg-strip-action[aria-disabled="true"], .rg-strip .rg-strip-action[aria-disabled="true"]:hover:not(:disabled) { background: transparent; color: var(--varia-foreground); cursor: default; }
 /* A comparison's toolbar above its grid (ComparisonToolbar): one line, gridLimits.comparisonBarHeight tall (24 px controls,
    2 px padding each side, 1 px border); the sides' names are cut first. */
 .rg-compare-bar { flex-shrink: 0; display: flex; align-items: center; gap: var(--varia-space-2); height: 29px; box-sizing: border-box; padding: 2px 8px; overflow: hidden; border-bottom: 1px solid var(--varia-panel-border); font: var(--varia-size-xs)/16px var(--varia-font-ui); color: var(--varia-panelTitle-activeForeground); }

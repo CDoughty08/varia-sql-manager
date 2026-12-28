@@ -18,7 +18,7 @@ import { compareDetails, compareSources, compareText, type CompareInfo } from '.
 import { highlightText, type SetHighlights } from '../results/HighlightsService'
 import ComparisonToolbar from '../results/ComparisonToolbar'
 import { pivotStrip, type PivotInfo } from '../results/pivot'
-import { cancelingLabel, formatBytes, formatCount } from '../results/status'
+import { cancelingLabel, cancelingTitle, formatBytes, formatCount } from '../results/status'
 import { useCanceling } from '../results/use-canceling'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridShellBusy, type GridSpec, type StripLead } from './GridShell'
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
@@ -556,7 +556,8 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   // While the query that filled the budget still runs, the strip can stop it: the catalogue's Cancel Executing Query, for this
   // grid's tab, whose running state stands in for the active tab's in the command's precondition.
   const stop = running && other !== undefined && other === truncation && stopsQuery(snapshot.truncated)
-    ? { label: canceling ? cancelingLabel : 'Stop query', icon: commandDescriptor('query.cancel').icon, title: withKey(commandDescriptor('query.cancel').title, cancelKey), keys: cancelKey?.aria,
+    ? { ...canceling ? { label: cancelingLabel, icon: 'loading' as const, title: cancelingTitle, waiting: true }
+        : { label: 'Stop query', icon: commandDescriptor('query.cancel').icon, title: withKey(commandDescriptor('query.cancel').title, cancelKey), keys: cancelKey?.aria },
       run: () => void commands.execute('query.cancel', { tabId, outputQueryId: runningId, state: { queryRunning: running } }, 'toolbar') }
     : undefined
   const offer = loadOffer({ loading, loadable, other, stopping: !!stop, sampleable })
