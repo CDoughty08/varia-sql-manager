@@ -168,7 +168,7 @@ describe('shared control styles', () => {
     // The kind, the pills and the chip share one line that is as tall without the chip.
     expect([own('.bq-props-state', 'display'), own('.bq-props-state', 'flex-wrap'), own('.bq-props-state', 'min-height')]).toEqual(['flex', undefined, own(chip, 'height')])
     expect(compare(specificity(chip), specificity('.state-chip-trigger.document-kept-chip'))).toBeGreaterThan(0)
-    expect([own('.bq-props-pills', 'grid-auto-flow'), own('.bq-props-pills', 'grid-auto-columns')]).toEqual(['column', 'minmax(48px, max-content)'])
+    expect(['grid-auto-flow', 'grid-template-columns', 'grid-auto-columns'].map(name => own('.bq-props-pills', name))).toEqual(['column', 'minmax(30px, max-content)', 'minmax(48px, max-content)'])
     // The chip adds nothing to the width the heading shares out, not even its gap, or the path would make room for it. The kind gives way
     // before the pills and those before the chip, and the least they all need is asked of the name, not of the chip's own box.
     expect([own('.bq-props-failed', 'contain'), own('.bq-props-failed', 'min-width'), own('.bq-props-failed', 'margin-inline-start')]).toEqual(['inline-size', '0', `calc(-1 * ${own('.bq-props-state', 'gap')})`])
@@ -177,7 +177,8 @@ describe('shared control styles', () => {
     const order = ['.document-subtitle', '.bq-props-pills', '.bq-props-failed'].map(shrink)
     expect(order).toEqual([...order].sort((a, b) => b - a))
     expect(new Set(order).size).toBe(3)
-    expect(own('.bq-props-state:has(> .bq-props-failed)', 'min-width')).toContain(`${own('.bq-props-state', 'gap')} + 88px`)
+    expect(own('.bq-props-failed', 'flex')).toBe('0 1 var(--bq-props-failed-room)')
+    expect(own('.bq-props-state:has(> .bq-props-failed)', 'min-width')).toBe('calc(var(--bq-props-pills-least) + var(--bq-props-failed-room))')
     // Where the heading wraps, that line is always its own, and the verbs go under the title or not whatever is in it.
     expect([own('.bq-props-state', 'flex', true), own('.document-heading:has(> .bq-props-state)', 'flex', true)]).toEqual(['1 0 100%', '1 1 0'])
   })

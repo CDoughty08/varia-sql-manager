@@ -649,7 +649,7 @@ export function BigQueryInspectorBody({
   // In a document the kind stands with the pills, so a failed refresh's chip finds its room among them and the path and the name keep theirs.
   const full = surface === 'full'
   const state = <>
-    <span className="bq-props-state" style={{ '--bq-props-pill-count': pills.length + 1 } as CSSProperties}>
+    <span className="bq-props-state" style={{ '--bq-props-more-pills': pills.length } as CSSProperties}>
       {full && <span className="document-subtitle">{subtitle}</span>}
       <span className="bq-props-pills">
         <StatusPill tone="neutral" variant="tag" size="small" label="BigQuery" />
