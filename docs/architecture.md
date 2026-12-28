@@ -1519,7 +1519,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     failure goes with the next edit. When nothing could be read it is an `InlineError` in the grid instead. Its Retry reads
     again, so a failed save is never shown there: reading would drop the edits. `GridReadFailure` keeps the message and the
     focus on Retry while it reads. Then the focus goes to the first field of the grid's rows, or in Package Variables, a pane
-    `PaneKeyboard` keeps, to the pane's own first control, its filter.
+    `PaneKeyboard` keeps, to the control the pane marks `data-pane-focus`, its filter box.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
     its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
   - A dialog asks about unsaved changes in its footer (`DialogFooter`'s `confirm`), never in a banner above the form. Discard comes
