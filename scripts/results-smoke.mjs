@@ -3596,6 +3596,21 @@ try {
   await expect(diff.getByRole('columnheader')).toHaveCount(4)
   // Nor are the names of its sides: the tools after them fold away first.
   expect(await comparisonSidesCut(diffTools)).toEqual([])
+  // Sized by the grid, no header is cut: its key or change mark has room beside the name.
+  await expect.poll(() => diff.locator(gridPart.columnHeader).evaluateAll(headers => headers.filter(header => header.scrollWidth > header.clientWidth).map(header => header.textContent))).toEqual([])
+  expect(await Promise.all([0, 1, 2, 3, 4].map(row => Promise.all([0, 1, 2].map(column => cell(row, column, diff).textContent()))))).toEqual([
+    ['1', 'apple', '1.50\u21921.75'],
+    ['2', 'PEAR', '2.00'],
+    ['3', 'plum', '3.00'],
+    ['4', 'fig', '4.00'],
+    ['5', 'kiwi', '5.00']
+  ])
+  await expect(diff.locator(gridPart.changedCell)).toHaveCount(1)
+  // Its gutter names the changed entry as changed, numbered in the new result.
+  await expect(diff.getByRole('rowheader').first()).toHaveAccessibleName(/^Changed; row 1 in Result 1, row 1 in Result 2$/)
+  await cell(0, 2, diff).click()
+  await expect(cell(0, 2, diff)).toHaveAttribute('aria-label', 'Price, changed from 1.50 to 1.75')
+  await expect(outputAnnouncer(page)).toContainText('1 row, 1 column selected')
   // Changes only and back, each answer held: no control of the toolbar moves while the rows are compared again, or after.
   const controlPlaces = await comparisonControls(diffTools)
   for (const checked of ['true', 'false']) {
@@ -3612,21 +3627,6 @@ try {
     await expect(diff.getByRole('rowheader')).toHaveCount(checked === 'true' ? 3 : 5)
     expect(await comparisonControls(diffTools)).toEqual(controlPlaces)
   }
-  // Sized by the grid, no header is cut: its key or change mark has room beside the name.
-  await expect.poll(() => diff.locator(gridPart.columnHeader).evaluateAll(headers => headers.filter(header => header.scrollWidth > header.clientWidth).map(header => header.textContent))).toEqual([])
-  expect(await Promise.all([0, 1, 2, 3, 4].map(row => Promise.all([0, 1, 2].map(column => cell(row, column, diff).textContent()))))).toEqual([
-    ['1', 'apple', '1.50\u21921.75'],
-    ['2', 'PEAR', '2.00'],
-    ['3', 'plum', '3.00'],
-    ['4', 'fig', '4.00'],
-    ['5', 'kiwi', '5.00']
-  ])
-  await expect(diff.locator(gridPart.changedCell)).toHaveCount(1)
-  // Its gutter names the changed entry as changed, numbered in the new result.
-  await expect(diff.getByRole('rowheader').first()).toHaveAccessibleName(/^Changed; row 1 in Result 1, row 1 in Result 2$/)
-  await cell(0, 2, diff).click()
-  await expect(cell(0, 2, diff)).toHaveAttribute('aria-label', 'Price, changed from 1.50 to 1.75')
-  await expect(outputAnnouncer(page)).toContainText('1 row, 1 column selected')
   // Exact text and Layout are the first controls ComparisonToolbar folds into ⋯ on a narrow pane (Linux 1024x768 has wider fonts).
   const oneRowButton = diffTools.getByRole('button', { name: 'One row', exact: true })
   const exactButton = diffTools.getByRole('button', { name: 'Exact text', exact: true })

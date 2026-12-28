@@ -451,32 +451,36 @@ try {
   const inPanel = locator => locator.evaluate(element => { const box = element.getBoundingClientRect(), panel = element.closest('[role="tabpanel"]').getBoundingClientRect(); return box.height > 0 && box.top >= panel.top - 0.5 && box.bottom <= panel.bottom + 0.5 })
   await expect.poll(() => inPanel(anyResultGrid(page).getByRole('columnheader').first())).toBe(true)
   await expect.poll(() => inPanel(gridCell(anyResultGrid(page), 0, 0))).toBe(true)
-  // The Pivot builder at the output's default height (262 px): a Pivot built and a build refused leave its fields their room
-  // (the note and the reason are among them), the reason in view, and Build Pivot whole, also in that short pane.
+  // The Pivot builder at the output's default height (262 px): a Pivot built and then a build refused leave its fields their
+  // room (the note and the reason are among them), the reason in view, and Build Pivot whole.
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
+  await run('-- varia-fake: sets=W1*400')
   await moreResultsTools(page).click()
   await resultsToolsMenu(page).getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
   const builder = pivotPanel(page)
-  await builder.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ index: 1 })
-  await builder.getByRole('button', { name: 'Build Pivot', exact: true }).click()
-  await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
-  await expect(builder.getByText(/^Building again replaces /)).toBeAttached()
+  const build = () => builder.getByRole('button', { name: 'Build Pivot', exact: true }).click()
   const buildWhole = () => builder.getByRole('button', { name: 'Build Pivot', exact: true }).evaluate(button => {
     const box = button.getBoundingClientRect(), panel = button.closest('aside').getBoundingClientRect()
     return box.height > 0 && box.top >= panel.top - 0.5 && box.bottom <= panel.bottom + 0.5
   })
-  await run('-- varia-fake: sets=W1*400')
-  await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: 'key' })
+  await build()
+  await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
   await sizeOutput(page, 262)
-  await builder.getByRole('button', { name: 'Build Pivot', exact: true }).click()
-  const refused = builder.getByRole('status').filter({ hasText: 'The column group has 400 distinct values' })
-  await expect(refused).toBeInViewport({ ratio: 0.9 })
+  await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: 'key' })
+  await build()
+  await expect(builder.getByRole('status').filter({ hasText: 'The column group has 400 distinct values' })).toBeInViewport({ ratio: 0.9 })
+  await expect(builder.getByText(/^Building again replaces /)).toBeAttached()
   expect(await pivotFieldsHeight(page)).toBeGreaterThanOrEqual(100)
   await expect.poll(buildWhole).toBe(true)
+  // The named results again, with a Pivot: Build Pivot stays whole in the short pane too.
+  await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: '(None)' })
+  await run(longNamed)
+  await builder.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ index: 1 })
+  await build()
+  await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
   await sizeOutput(page, 120)
   await expect.poll(buildWhole).toBe(true)
   await builder.getByRole('button', { name: 'Close Pivot', exact: true }).click()
-  await run(longNamed)
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
   console.log('Grouped results checks: a narrow pane folds the results toolbar with ⋯ holding every tool, a 128-character name is cut in its tab, caption and picker row without pushing anything out, the search field keeps its whole placeholder, a short pane keeps the toolbar one row and Build Pivot whole, and a refused build leaves the Pivot builder its fields.')
 
