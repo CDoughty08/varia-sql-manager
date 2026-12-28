@@ -304,7 +304,9 @@ export function cubicPoint(p0: Point, cp1: Point, cp2: Point, p3: Point, t: numb
   }
 }
 
-export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalOp' | 'logicalAnd'>): string {
+export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalOp' | 'logicalAnd' | 'value'>, nameOutcome = false): string {
+  // Success is what an arrow without a word means.
+  if (nameOutcome && pc.value !== 'Success') return [pc.value, constraintBadgeText(pc)].filter(Boolean).join(' · ')
   const hasFx = pc.evalOp !== 'Constraint'
   const isOr = !pc.logicalAnd
   if (hasFx && isOr) return 'fx · OR'
@@ -319,7 +321,8 @@ function routeConstraint(
   from: PlacedControlFlowNode,
   to: PlacedControlFlowNode,
   parallelIndex: number,
-  parallelCount: number
+  parallelCount: number,
+  nameOutcome: boolean
 ): PlacedConstraint {
   const offset = parallelCount > 1 ? (parallelIndex - (parallelCount - 1) / 2) * 24 : 0
   const dx = (to.x + to.width / 2) - (from.x + from.width / 2)
@@ -384,7 +387,7 @@ function routeConstraint(
     samples,
     mid,
     endAngle,
-    badgeText: constraintBadgeText(pc),
+    badgeText: constraintBadgeText(pc, nameOutcome),
     bounds: { x: minX - 10, y: minY - 10, width: Math.max(20, maxX - minX + 20), height: Math.max(20, maxY - minY + 20) }
   }
 }
@@ -398,7 +401,9 @@ export function buildControlFlowScene(
   constraints: readonly SsisPrecedenceConstraintDto[],
   layout: SsisCanvasLayoutDto,
   rootScopeKey = 'Package',
-  collapsedOverride?: ReadonlySet<string>
+  collapsedOverride?: ReadonlySet<string>,
+  /** Say Failure and Completion in the constraints' badges, where color cannot tell them. */
+  nameOutcomes = false
 ): ControlFlowScene {
   const placedList: PlacedControlFlowNode[] = []
   const nodeById = new Map<string, PlacedControlFlowNode>()
@@ -801,7 +806,7 @@ export function buildControlFlowScene(
       const key = `${from.id}->${to.id}`
       const idx = pairSeen.get(key) ?? 0
       pairSeen.set(key, idx + 1)
-      const routed = routeConstraint(pc, scopeKey, from, to, idx, pairCounts.get(key) ?? 1)
+      const routed = routeConstraint(pc, scopeKey, from, to, idx, pairCounts.get(key) ?? 1, nameOutcomes)
       placedConstraints.push(routed)
       constraintById.set(routed.id, routed)
     }
@@ -910,7 +915,7 @@ export function hitTestScene(scene: ControlFlowScene, worldX: number, worldY: nu
     const edge = scene.constraints[i]!
     if (!pointInRect(worldX, worldY, edge.bounds, 12)) continue
     // Badge midpoint hit
-    if (edge.badgeText && Math.abs(worldX - edge.mid.x) <= 28 && Math.abs(worldY - edge.mid.y) <= 12) {
+    if (edge.badgeText && Math.abs(worldX - edge.mid.x) <= Math.max(28, 8 + edge.badgeText.length * 3.5) && Math.abs(worldY - edge.mid.y) <= 12) {
       return { kind: 'constraint', constraintId: edge.id }
     }
     for (let s = 1; s < edge.samples.length; s++) {

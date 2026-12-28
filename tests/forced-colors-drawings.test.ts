@@ -9,8 +9,13 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { deadlockCanvasColors, deadlockSystemColors, type DeadlockCanvasColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
 import DeadlockViewer from '../src/renderer/src/deadlocks/DeadlockViewer'
 import QueryStoreChart from '../src/renderer/src/query-store/QueryStoreChart'
+import ControlFlowCanvasView from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
+import type { ControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { ssisSystemColors, ssisThemeColors } from '../src/renderer/src/ssis-studio/canvas/canvas-colors'
+import type { SsisCanvasColors } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 import type { DeadlockGraph } from '../src/shared/deadlocks/schema'
 import type { QueryStorePlanDto } from '../src/shared/query-store/schema'
+import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -23,6 +28,24 @@ vi.mock('../src/renderer/src/deadlocks/DeadlockCanvas', async load => ({
     setColors(colors: DeadlockCanvasColors) { canvas.colors = colors }
     setData() {}
     select() {}
+    dispose() {}
+  }
+}))
+
+const ssis = vi.hoisted(() => ({ colors: undefined as unknown, scene: undefined as unknown }))
+vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
+  SsisCanvasEngine: class {
+    constructor({ colors, scene }: { readonly colors: SsisCanvasColors; readonly scene: ControlFlowScene }) { ssis.colors = colors; ssis.scene = scene }
+    colors(colors: SsisCanvasColors) { ssis.colors = colors }
+    update(scene: ControlFlowScene) { ssis.scene = scene }
+    isReady() { return true }
+    getCamera() { return { x: 0, y: 0, scale: 1 } }
+    getViewportSize() { return { width: 960, height: 600 } }
+    getViewportCenterWorld() { return { x: 0, y: 0 } }
+    setCamera() {}
+    setRunActive() {}
+    zoomToFit() {}
+    syncSurface() {}
     dispose() {}
   }
 }))
@@ -89,4 +112,45 @@ it('keys the Query Store chart\'s plans by the dashes of its lines while forced 
   expect(new Set(keys().dashes).size).toBe(2)
   force(false)
   expect(keys()).toEqual({ colors: 2, dashes: [] })
+})
+
+it('draws an SSIS canvas in the system colors while forced colors are on, and names the outcomes that color told apart', async () => {
+  const task = (name: string) => ({
+    id: name, dtsId: name, refId: `Package\\${name}`, objectName: name, kind: 'ExecuteSql', creationName: 'Microsoft.ExecuteSQLTask', isContainer: false, disabled: false, delayValidation: false,
+    hasDataFlow: false, dataFlowComponentCount: 0, executables: [], precedenceConstraints: [], eventHandlers: [], propertyExpressions: []
+  }) as SsisExecutableDto
+  const after = (value: SsisPrecedenceConstraintDto['value'], to: string) => ({
+    id: value, dtsId: value, refId: `Package.PrecedenceConstraints[${value}]`, objectName: value, fromId: 'Load', toId: to, fromRefId: 'Package\\Load', toRefId: `Package\\${to}`, value, evalOp: 'Constraint', logicalAnd: true, disabled: false
+  }) as SsisPrecedenceConstraintDto
+  const theme = { subscribe: () => () => {}, getSnapshot: () => state }, state = { active: dark }, none = new Set<string>(), nothing = () => {}
+  draw(createElement(WorkbenchProvider, {
+    workbench: { platform: 'win32', gestures: { mod: 'Ctrl', isMod: () => false }, theme, menuTargets: { register: () => nothing } } as unknown as Workbench,
+    children: createElement(ControlFlowCanvasView, {
+      packageId: 'p', scopeKey: 'Package', executables: ['Load', 'Next', 'Report', 'Clean'].map(task), precedenceConstraints: [after('Success', 'Next'), after('Failure', 'Report'), after('Completion', 'Clean')],
+      layout: { nodes: {}, annotations: [] }, selectedNodes: none, selectedConstraints: none, interactionMode: 'select', showMinimap: false, active: true, onInteractionModeChange: nothing, onSelectNodes: nothing,
+      onSelectConstraint: nothing, onToggleContainerCollapse: nothing, onCommitDrag: nothing, onConnect: nothing, onDropToolboxItem: nothing, onDoubleClickNode: nothing, onDoubleClickConstraint: nothing, onViewportChanged: nothing
+    })
+  }))
+  // The canvas opens once its host is laid out.
+  await act(async () => {})
+  const words = () => Object.fromEntries((ssis.scene as ControlFlowScene).constraints.map(({ constraint, badgeText }) => [constraint.value, badgeText]))
+  expect(ssis.colors).toEqual(ssisThemeColors(dark))
+  expect(words()).toEqual({ Success: '', Failure: '', Completion: '' })
+  force(true)
+  expect(ssis.colors).toEqual(ssisSystemColors(system))
+  expect(words()).toEqual({ Success: '', Failure: 'Failure', Completion: 'Completion' })
+  force(false)
+  expect(ssis.colors).toEqual(ssisThemeColors(dark))
+  expect(words()).toEqual({ Success: '', Failure: '', Completion: '' })
+})
+
+it('gives an SSIS canvas only system colors: text on the background, the selection alone in the selection\'s, a disabled part in the gray', () => {
+  const { isDark, faded, ...colors } = ssisSystemColors(system)
+  expect(isDark).toBe(false)
+  expect(ssisSystemColors({ ...system, text: 'rgb(255, 255, 255)', canvas: 'rgb(0, 0, 0)' }).isDark).toBe(true)
+  const named = (color: string) => Object.entries(colors).filter(([, value]) => value === color).map(([name]) => name).sort()
+  expect(named(system.canvas)).toEqual(['accentSurface', 'canvas', 'card', 'cardHeader', 'containerBg', 'overlay', 'selection'])
+  expect([named(system.highlight), named(system.gray)]).toEqual([['accent'], ['dots']])
+  expect(named(system.text)).toHaveLength(Object.keys(colors).length - 9)
+  expect([faded!.text, faded!.border, faded!.error, faded!.card]).toEqual([system.gray, system.gray, system.gray, system.canvas])
 })

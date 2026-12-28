@@ -164,6 +164,7 @@ import {
   snapWorldPosition
 } from '../src/renderer/src/core/pixi-canvas'
 import { buildControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { ssisSystemColors } from '../src/renderer/src/ssis-studio/canvas/canvas-colors'
 import { SsisCanvasEngine, type SsisCanvasColors } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 
 beforeEach(() => {
@@ -621,6 +622,49 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
       engine.update(scene, new Set(), new Set(), 'select', { t1: 'succeeded' }, () => iconUrl, undefined, undefined, undefined, null)
       internals.draw()
       expect(internals.pool.active.has('t:t1')).toBe(true)
+    } finally {
+      engine.dispose()
+      raf.mockRestore()
+    }
+  })
+
+  it('SsisCanvasEngine writes a disabled task in the contrast theme\'s gray instead of fading it, and draws each badge over every line', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1200 })
+    Object.defineProperty(root, 'clientHeight', { value: 700 })
+    const task = (id: string, disabled: boolean) => ({
+      id, refId: `Package\\${id}`, dtsId: id, objectName: id, creationName: 'Microsoft.ExecuteSQLTask', kind: 'ExecuteSql' as const, isContainer: false, disabled, delayValidation: false,
+      hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: []
+    })
+    const after = (toId: string) => ({
+      id: `to ${toId}`, refId: toId, dtsId: toId, objectName: toId, fromId: 'Load', toId, fromRefId: 'Package\\Load', toRefId: `Package\\${toId}`, value: 'Failure' as const, evalOp: 'Constraint' as const, logicalAnd: true, disabled: false
+    })
+    const scene = buildControlFlowScene([task('Load', false), task('On', false), task('Off', true)], [after('On'), after('Off')], { nodes: {}, annotations: [] }, 'Package', undefined, true)
+    const system = ssisSystemColors({ text: 'rgb(1, 1, 1)', canvas: 'rgb(2, 2, 2)', gray: 'rgb(3, 3, 3)', highlight: 'rgb(4, 4, 4)' })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors: system, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select',
+      onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {}, onPreviewDrag() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {},
+      onFailed() { throw new Error('SsisCanvasEngine failed unexpectedly') }
+    })
+    const internals = engine as unknown as {
+      draw(): void
+      drawConstraint(...args: unknown[]): void
+      drawConstraintBadge(...args: unknown[]): void
+      pool: { active: Map<string, { alpha: number; style: { fill: string } }> }
+    }
+    try {
+      await Promise.resolve()
+      const lines = vi.spyOn(internals, 'drawConstraint'), badges = vi.spyOn(internals, 'drawConstraintBadge')
+      internals.draw()
+      const title = (id: string) => { const { alpha, style } = internals.pool.active.get(`t:${id}`)!; return { alpha, fill: style.fill } }
+      expect([title('On'), title('Off')]).toEqual([{ alpha: 1, fill: system.text }, { alpha: 1, fill: system.faded!.text }])
+      expect([lines.mock.calls.length, badges.mock.calls.length]).toEqual([2, 2])
+      expect(Math.max(...lines.mock.invocationCallOrder)).toBeLessThan(Math.min(...badges.mock.invocationCallOrder))
+      engine.colors({ ...system, faded: undefined })
+      internals.draw()
+      expect(title('Off').fill).toBe(system.text)
+      expect(title('Off').alpha).toBeLessThan(1)
     } finally {
       engine.dispose()
       raf.mockRestore()

@@ -158,9 +158,13 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     // Constraint badge reflects fx + OR
     const placedOuter = scene.constraintById.get('{C-OUTER}')!
     expect(placedOuter.badgeText).toBe('fx · OR')
-    expect(constraintBadgeText({ evalOp: 'Expression', logicalAnd: true })).toBe('fx')
-    expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: false })).toBe('OR')
-    expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: true })).toBe('')
+    expect(constraintBadgeText({ evalOp: 'Expression', logicalAnd: true, value: 'Failure' })).toBe('fx')
+    expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: false, value: 'Failure' })).toBe('OR')
+    expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: true, value: 'Failure' })).toBe('')
+    // Where color cannot tell the outcome, the badge says it, and Success is the arrow without a word.
+    expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: true, value: 'Failure' }, true)).toBe('Failure')
+    expect(constraintBadgeText({ evalOp: 'Expression', logicalAnd: false, value: 'Completion' }, true)).toBe('Completion · fx · OR')
+    expect(constraintBadgeText({ evalOp: 'Expression', logicalAnd: true, value: 'Success' }, true)).toBe('fx')
 
     // Collapse the outer Sequence container (pure layout-only mutation!)
     const collapsedLayout = toggleContainerCollapsedLayoutOnly([seq, doneTask], [outerEdge], emptyLayout, '{SEQ1}')

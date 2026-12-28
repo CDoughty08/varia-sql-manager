@@ -223,6 +223,7 @@ const Minimap = memo(function Minimap({
         const spec = toolboxItemForKind(node.executable.kind)
         const fill = p.selectedNodes.has(node.id)
           ? p.colors.accent
+          : p.colors.faded ? p.colors.text // In a contrast theme the accent is the selection's color alone.
           : spec.accent === 'blue'
             ? p.colors.blue
             : spec.accent === 'purple'

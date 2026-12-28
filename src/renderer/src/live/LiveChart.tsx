@@ -17,7 +17,7 @@ import { LocalGrid } from '../grid/LocalGrid'
 import { columnsWiden } from '../grid/measure'
 import { scrollbarSize } from '../grid/scrollbar'
 import type { GridViewState } from '../results/ResultsService'
-import { bindChart, ChartView, chartLimits, forcedColorsDashes, probeCurrent, type ChartLabels, type ChartLink, type ChartScale, type ChartSeries, type ChartSource, type ChartWindow, chartTable } from './ChartView'
+import { bindChart, browserChartEnvironment, ChartView, chartLimits, forcedColorsDashes, probeCurrent, type ChartLabels, type ChartLink, type ChartScale, type ChartSeries, type ChartSource, type ChartWindow, chartTable, type SystemColors } from './ChartView'
 
 export interface LiveChartProps {
   readonly handle: ChartSource
@@ -56,6 +56,36 @@ function subscribeForced(listener: () => void): () => void {
 const forcedNow = () => typeof matchMedia === 'function' && matchMedia(forcedQuery).matches
 /** Whether forced colours are on: a drawing that fills with theme colours leaves its fills to the forced-colours CSS then. */
 export const useForcedColors = (): boolean => useSyncExternalStore(subscribeForced, forcedNow)
+
+/** The system colors a drawing takes while forced colors are on. */
+export interface SystemPalette extends SystemColors { readonly highlight: string }
+/** What an element styled with the system colors (styles.css) resolves them to, as ChartView reads its own. */
+function readSystemPalette(): SystemPalette | undefined {
+  const environment = browserChartEnvironment()
+  if (!environment.forcedColors()) return undefined
+  const probe = document.createElement('span')
+  probe.className = 'live-chart-system'
+  probe.hidden = true
+  document.body.append(probe)
+  const palette = { ...environment.systemColors(probe), highlight: getComputedStyle(probe).outlineColor }
+  probe.remove()
+  return palette
+}
+const samePalette = (a: SystemPalette | undefined, b: SystemPalette | undefined) =>
+  a === b || (!!a && !!b && a.text === b.text && a.canvas === b.canvas && a.gray === b.gray && a.highlight === b.highlight)
+/** The system colors while forced colors are on, for a canvas, which the style sheet does not reach; undefined otherwise. */
+export function useSystemColors(): SystemPalette | undefined {
+  const [palette, setPalette] = useState(readSystemPalette)
+  useEffect(() => {
+    const sync = () => { const next = readSystemPalette(); setPalette(now => samePalette(now, next) ? now : next) }
+    sync()
+    const stop = browserChartEnvironment().observeForcedColors(sync)
+    // No event tells of another contrast theme chosen while forced colors stay on, but the window was left to choose it.
+    window.addEventListener('focus', sync)
+    return () => { stop(); window.removeEventListener('focus', sync) }
+  }, [])
+  return palette
+}
 
 const noTable = { data: chartTable([], []), shown: 0, total: 0 }
 

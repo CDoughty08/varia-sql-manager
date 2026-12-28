@@ -30,6 +30,7 @@ import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
+import { useSsisPalette } from './canvas-colors'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
 import {
   SSIS_TOOLBOX_BLUEPRINT_MIME,
@@ -122,34 +123,7 @@ const executableKindSet = new Set<string>(ssisExecutableKinds)
 
 export function useSsisCanvasColors(): SsisCanvasColors {
   const { theme } = useWorkbench()
-  const active = useServiceSnapshot(theme).active
-  const colors = active.colors
-  const isDark = active.type === 'dark'
-
-  return useMemo<SsisCanvasColors>(() => ({
-    isDark,
-    canvas: colors['editor.background'],
-    dots: colors['charts.canvasDots'],
-    card: colors['editorWidget.background'],
-    cardHeader: colors['sideBar.background'],
-    containerBg: colors['sideBar.background'],
-    overlay: colors['menu.background'],
-    text: colors.foreground,
-    textStrong: colors['settings.headerForeground'],
-    muted: colors.descriptionForeground,
-    border: colors['panel.border'],
-    borderStrong: colors['editorWidget.border'],
-    accent: colors.focusBorder,
-    accentSurface: colors['list.inactiveSelectionBackground'],
-    textAccent: colors['list.highlightForeground'],
-    selection: colors['list.activeSelectionBackground'],
-    success: colors.successForeground,
-    error: colors.errorForeground,
-    warning: colors.warningForeground,
-    blue: colors['charts.blue'],
-    purple: colors['charts.purple'],
-    teal: colors['charts.green']
-  }), [colors, isDark])
+  return useSsisPalette(useServiceSnapshot(theme).active)
 }
 
 export default function ControlFlowCanvasView({
@@ -193,6 +167,8 @@ export default function ControlFlowCanvasView({
 }: ControlFlowCanvasViewProps) {
   const { platform, gestures } = useWorkbench()
   const palette = useSsisCanvasColors()
+  // The system colors leave no hue to tell a constraint's outcome by.
+  const nameOutcomes = palette.faded !== undefined
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const pendingPanNodeIdRef = useRef<string | null>(null)
@@ -236,8 +212,8 @@ export default function ControlFlowCanvasView({
   const [engineReadyTick, setEngineReadyTick] = useState(0)
 
   const scene: ControlFlowScene = useMemo(
-    () => buildControlFlowScene(executables, precedenceConstraints, layout, scopeKey),
-    [executables, precedenceConstraints, layout, scopeKey]
+    () => buildControlFlowScene(executables, precedenceConstraints, layout, scopeKey, undefined, nameOutcomes),
+    [executables, precedenceConstraints, layout, scopeKey, nameOutcomes]
   )
 
   const latestRef = useRef({
