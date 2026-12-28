@@ -100,6 +100,37 @@ describe('dialog window sizes', () => {
     // On a smaller screen at 144% zoom, default height fits within the screen DIP work area.
     expect(dialogWindowSize('options', { width: 1600, height: 1000 }, null, 1.44)).toEqual({ width: 960, height: 672 })
   })
+  it('move inside the screen where a zoom since makes them reach past its edge, and only then', () => {
+    const work = { width: 1920, height: 1040 }, main = { screenX: -8, screenY: -8, outerWidth: 1936, outerHeight: 1056, screen: { availLeft: 0, availTop: 0 } }
+    const at = (kind: 'options' | 'connect' | 'ssisEditor', zoom: number, stored: object, on = main) => {
+      const opened = dialogWindowBounds(kind, on, work, JSON.stringify(stored), zoom)
+      return { ...opened, right: opened.x + Math.round(opened.width * zoom), bottom: opened.y + Math.round(opened.height * zoom) }
+    }
+    // Opened once at 100 % and closed, each is remembered centred there.
+    for (const [kind, zoom] of [['ssisEditor', 1.2], ['connect', 1.31], ['options', 1.31], ['options', 1.44]] as const) {
+      const { positioned: _, ...centred } = dialogWindowBounds(kind, main, work, null, 1), opened = at(kind, zoom, centred)
+      expect(opened, kind + zoom).toMatchObject({ x: centred.x, width: centred.width, height: centred.height, bottom: 1040, positioned: true })
+      expect(opened.right).toBeLessThanOrEqual(1920)
+    }
+    // Left at the bottom right corner.
+    const corner = { x: 960, y: 340, width: 960, height: 700 }
+    expect(at('options', 1.2, corner)).toMatchObject({ x: 768, y: 200, right: 1920, bottom: 1040 })
+    expect(at('options', 1, corner)).toMatchObject({ x: 960, y: 340 })
+    // An edge the user left it over at this zoom is theirs, as is one that zooming out does not make worse.
+    const over = { x: 1500, y: 600, width: 960, height: 700, zoom: 1.2, area: { x: 0, y: 0, ...work } }
+    expect(at('options', 1.2, over)).toMatchObject({ x: 1500, y: 600 })
+    expect(at('options', 1, over)).toMatchObject({ x: 1500, y: 600 })
+    expect(at('options', 1.31, over)).toMatchObject({ right: 1920, bottom: 1040 })
+    // Zoomed out, the minimum decides the size on the screen, which stays the same between these two zooms.
+    expect(at('options', 1 / 1.31, { x: 1500, y: 600, width: 960, height: 700, zoom: 1 / 1.44 })).toMatchObject({ x: 1500, y: 600 })
+    // On another display its own work area counts, not that of the window it is opened from.
+    const second = { x: 1920, y: 0, width: 2560, height: 1400 }
+    expect(at('options', 1.2, { x: 3520, y: 700, width: 960, height: 700, area: second })).toMatchObject({ x: 3328, y: 560 })
+    expect(at('options', 1.2, { x: 2200, y: 300, width: 960, height: 700, area: second })).toMatchObject({ x: 2200, y: 300 })
+    expect(at('options', 1.2, { x: 2200, y: 300, width: 960, height: 700 })).toMatchObject({ x: 2200, y: 300 })
+    // A damaged zoom or area leaves the size and place.
+    for (const damaged of [{ zoom: 'x' }, { zoom: -1 }, { area: 3 }, { area: null }, { area: { x: 0 } }]) expect(at('options', 1, { ...corner, ...damaged })).toMatchObject({ x: 960, y: 340, width: 960 })
+  })
   it('round-trips saved bounds identically across repeated openings at 120% zoom and after reset to 100%', () => {
     const main = { screenX: 2000, screenY: 100, outerWidth: 1440, outerHeight: 960 }
     const zoomedScreen = { width: 2560, height: 1440 }
@@ -801,7 +832,7 @@ describe('preparePopoutDocument', () => {
     })
     act(() => { root1.unmount() })
     host1.remove()
-    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 244, y: 110, width: 960, height: 700 })
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 244, y: 110, width: 960, height: 700, zoom: 1.2 })
 
     // 2. Reverse fast close at 100% zoom while child briefly has stale 120% innerWidth/innerHeight (800x583) with 960x700 outer DIPs.
     localStorage.clear()
@@ -839,7 +870,7 @@ describe('preparePopoutDocument', () => {
     })
     act(() => { root3.unmount() })
     host3.remove()
-    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 420, y: 250, width: 960, height: 700 })
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 420, y: 250, width: 960, height: 700, zoom: 1 / 1.44 })
 
     // 4. Explicitly resizing larger while zoomed out (outerWidth 900 > minWidth 800) persists the larger CSS size instead of reverting.
     localStorage.clear()
@@ -857,7 +888,7 @@ describe('preparePopoutDocument', () => {
     })
     act(() => { root4.unmount() })
     host4.remove()
-    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 420, y: 250, width: 1296, height: 893 })
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 420, y: 250, width: 1296, height: 893, zoom: 1 / 1.44 })
 
     // 5. Single-axis innerWidth vs outerWidth mismatch (e.g. docked side DevTools) does not trigger the dual-axis stale-zoom override.
     localStorage.clear()
@@ -917,7 +948,7 @@ describe('preparePopoutDocument', () => {
     // 1. Windows at 120% zoom, resized to 991x688 DIPs at (17, 20): the raw HWND is 1007x696 at (9, 20).
     localStorage.clear()
     ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
-    expect(await mountAndClose(winWorkbench, { screenX: 9, screenY: 20, innerWidth: 826, innerHeight: 573, outerWidth: 1007, outerHeight: 696 })).toEqual({ x: 17, y: 20, width: 826, height: 573 })
+    expect(await mountAndClose(winWorkbench, { screenX: 9, screenY: 20, innerWidth: 826, innerHeight: 573, outerWidth: 1007, outerHeight: 696 })).toEqual({ x: 17, y: 20, width: 826, height: 573, zoom: 1.2 })
 
     // 2. Windows at 100% zoom and negative left-monitor screenX (-1208 -> -1200).
     localStorage.clear()
@@ -932,23 +963,23 @@ describe('preparePopoutDocument', () => {
     // 4. Windows with 0 inset (future Electron fix) + 1 px zoom rounding at 144% (800*1.44=1152 vs 1153, 560*1.44=806 vs 807): no false +1 shift.
     localStorage.clear()
     ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.44 }
-    expect(await mountAndClose(winWorkbench, { screenX: 17, screenY: 20, innerWidth: 800, innerHeight: 560, outerWidth: 1153, outerHeight: 807 })).toEqual({ x: 17, y: 20, width: 800, height: 560 })
+    expect(await mountAndClose(winWorkbench, { screenX: 17, screenY: 20, innerWidth: 800, innerHeight: 560, outerWidth: 1153, outerHeight: 807 })).toEqual({ x: 17, y: 20, width: 800, height: 560, zoom: 1.44 })
 
     // 5. Windows staleZoom fast close at 120% zoom with 8 px thickFrame outset restores x=17 and strips 16/8 inset before dividing by zoom.
     localStorage.setItem('varia.dialogWindow.options', JSON.stringify({ width: 826, height: 573 }))
     ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
-    expect(await mountAndClose(winWorkbench, { screenX: 9, screenY: 20, innerWidth: 991, innerHeight: 688, outerWidth: 1007, outerHeight: 696 })).toEqual({ x: 17, y: 20, width: 826, height: 573 })
+    expect(await mountAndClose(winWorkbench, { screenX: 9, screenY: 20, innerWidth: 991, innerHeight: 688, outerWidth: 1007, outerHeight: 696 })).toEqual({ x: 17, y: 20, width: 826, height: 573, zoom: 1.2 })
 
     // 6. Windows zoomed out (1/1.44): min-clamped 800x560 DIPs with 8 px inset preserves 960x700 CSS (both normal and staleZoom), while explicit larger resize persists.
     const largeAnchor = { ...anchor, screenX: 100, screenY: 50, outerWidth: 1440, outerHeight: 960, screen: { availWidth: 1920, availHeight: 1040, availTop: 0 } } as unknown as Window
     vi.spyOn(windows, 'active').mockReturnValue(largeAnchor)
     localStorage.clear()
     ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 / 1.44 }
-    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 1152, innerHeight: 806, outerWidth: 816, outerHeight: 568 })).toEqual({ x: 420, y: 250, width: 960, height: 700 })
+    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 1152, innerHeight: 806, outerWidth: 816, outerHeight: 568 })).toEqual({ x: 420, y: 250, width: 960, height: 700, zoom: 1 / 1.44 })
     localStorage.clear()
-    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 800, innerHeight: 560, outerWidth: 816, outerHeight: 568 })).toEqual({ x: 420, y: 250, width: 960, height: 700 })
+    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 800, innerHeight: 560, outerWidth: 816, outerHeight: 568 })).toEqual({ x: 420, y: 250, width: 960, height: 700, zoom: 1 / 1.44 })
     localStorage.clear()
-    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 1296, innerHeight: 893, outerWidth: 916, outerHeight: 628 })).toEqual({ x: 420, y: 250, width: 1296, height: 893 })
+    expect(await mountAndClose(winWorkbench, { screenX: 412, screenY: 250, innerWidth: 1296, innerHeight: 893, outerWidth: 916, outerHeight: 628 })).toEqual({ x: 420, y: 250, width: 1296, height: 893, zoom: 1 / 1.44 })
 
     // 7. Unmaximized Windows dialog near workArea edge (logical 1900x1030, raw HWND 1916x1038 on 1920x1040) is NOT misclassified as maximized, while a truly maximized dialog still skips saving.
     localStorage.clear()
@@ -976,7 +1007,7 @@ describe('preparePopoutDocument', () => {
 describe('a dialog window left open, zoomed, resized and reopened', () => {
   /** Opens child windows as main and the OS do: the requested CSS size times the zoom in screen DIPs, at least the kind's
    *  minimum, `grow` larger (display scaling), with the page's inner size following the zoom and its outer size not. */
-  function desktop(options: { grow?: number; refuse?: number } = {}) {
+  function desktop(options: { grow?: number; refuse?: number; screen?: object } = {}) {
     const state = { zoom: 1 }
     let refuse = options.refuse ?? 0
     const previousVaria = (window as unknown as { varia?: unknown }).varia
@@ -996,6 +1027,7 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
         screenX: { get: () => dip.x }, screenY: { get: () => dip.y }, outerWidth: { get: () => dip.width }, outerHeight: { get: () => dip.height },
         innerWidth: { get: () => Math.round(dip.width / state.zoom) }, innerHeight: { get: () => Math.round(dip.height / state.zoom) }
       })
+      if (options.screen) Object.assign(fake.child, { screen: options.screen })
       current = { child: fake.child, dip }
       return fake.child as unknown as Window
     })
@@ -1019,7 +1051,7 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
   it('keeps a size between the minimum in screen DIPs and that minimum times the zoom, and its place', async () => {
     const { session } = desktop()
     await session(1.2, dip => Object.assign(dip, { x: 700, y: 300, width: 900, height: 650 }))
-    expect(saved()).toEqual({ x: 700, y: 300, width: 750, height: 542 })
+    expect(saved()).toEqual({ x: 700, y: 300, width: 750, height: 542, zoom: 1.2 })
     expect(await session(1.2)).toEqual({ x: 700, y: 300, width: 900, height: 650 })
     // At 100 % the minimum raises it, in the same place, and leaving it alone keeps the smaller size for 120 %.
     expect(await session(1)).toEqual({ x: 700, y: 300, width: 800, height: 560 })
@@ -1035,7 +1067,35 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     expect(await session(1)).toEqual({ x: 300, y: 200, width: 960, height: 700 })
     // A resize after the zoom is the user's.
     await session(1, dip => { state.zoom = 1.2; Object.assign(dip, { width: 1200, height: 900 }) })
-    expect(saved()).toEqual({ x: 300, y: 200, width: 1000, height: 750 })
+    expect(saved()).toEqual({ x: 300, y: 200, width: 1000, height: 750, zoom: 1.2 })
+  })
+  it('moves in at a zoom that would put its buttons off the screen, and is back in its place at 100 %', async () => {
+    const { session } = desktop()
+    const corner = { x: 960, y: 340, width: 960, height: 700 }
+    await session(1, dip => Object.assign(dip, corner))
+    expect(saved()).toEqual(corner)
+    for (let round = 0; round < 2; round++) expect(await session(1.2)).toEqual({ x: 768, y: 200, width: 1152, height: 840 })
+    expect(await session(1)).toEqual(corner)
+    // Moved while zoomed, it is remembered where it was left, with that zoom: also over an edge.
+    await session(1.2, dip => Object.assign(dip, { x: 1200, y: 400 }))
+    expect(saved()).toEqual({ x: 1200, y: 400, width: 960, height: 700, zoom: 1.2 })
+    expect(await session(1.2)).toMatchObject({ x: 1200, y: 400 })
+    // Left alone at 100 %, it still counts as left at 120 %.
+    expect(await session(1)).toMatchObject({ x: 1200, y: 400 })
+    expect(saved()).toMatchObject({ zoom: 1.2 })
+    expect(await session(1.2)).toMatchObject({ x: 1200, y: 400 })
+    // Moved after a zoom that left its size on the screen alone, it counts as left at the zoom it opened at.
+    localStorage.clear()
+    const other = desktop()
+    await other.session(1, dip => { other.state.zoom = 1.2; Object.assign(dip, { x: 700, y: 300 }) })
+    expect(saved()).toEqual({ x: 700, y: 300, width: 960, height: 700 })
+    expect(await other.session(1.2)).toEqual({ x: 700, y: 200, width: 1152, height: 840 })
+  })
+  it('remembers the work area of the display it is on', async () => {
+    const { session } = desktop({ screen: { availLeft: 1920, availTop: 0, availWidth: 2560, availHeight: 1400 } })
+    await session(1, dip => Object.assign(dip, { x: 3520, y: 700 }))
+    expect(saved()).toEqual({ x: 3520, y: 700, width: 960, height: 700, area: { x: 1920, y: 0, width: 2560, height: 1400 } })
+    expect(await session(1.2)).toMatchObject({ x: 3328, y: 560 })
   })
   it('reopens at the same size when only one side was resized after a zoom', async () => {
     for (const [side, length] of [['width', 1100], ['height', 800]] as const) {

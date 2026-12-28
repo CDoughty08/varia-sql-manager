@@ -48,16 +48,58 @@ const safeDim = (value: unknown): value is number => typeof value === 'number' &
 const safeScale = (value: number): number => Number.isFinite(value) && value > 0 ? value : 1
 const fitSize = (value: number, min: number, max: number) => Math.max(min, Math.min(value, Math.max(min, max)))
 
+/** A place in screen DIPs: a window's, or a display's work area. */
+interface Area extends Size { readonly x: number; readonly y: number }
+/** What is remembered of a resizable dialog window: its CSS-pixel size and, once it has one, its screen-DIP place. */
+interface StoredBounds extends Size {
+  readonly place?: { readonly x: number; readonly y: number }
+  /** The zoom the user left it at, which gives the length on the screen its place was for. */
+  readonly zoom: number
+  /** The work area of the display it was on, which need not be the one the dialog is opened from. */
+  readonly area?: Area
+}
+function storedBounds(kind: DialogWindowKind, stored: string | null | undefined): StoredBounds | undefined {
+  if (!dialogWindowKinds[kind].resizable || !stored) return undefined
+  try {
+    const { x, y, width, height, zoom, area } = JSON.parse(stored) as { x?: unknown; y?: unknown; width?: unknown; height?: unknown; zoom?: unknown; area?: Partial<Record<keyof Area, unknown>> | null }
+    if (!safeDim(width) || !safeDim(height)) return undefined
+    return {
+      width, height,
+      ...safeCoord(x) && safeCoord(y) ? { place: { x, y } } : {},
+      zoom: typeof zoom === 'number' ? safeScale(zoom) : 1,
+      ...area && safeCoord(area.x) && safeCoord(area.y) && safeDim(area.width) && safeDim(area.height) ? { area: { x: area.x, y: area.y, width: area.width, height: area.height } } : {}
+    }
+  } catch { return undefined /* A damaged cache entry is ignored. */ }
+}
+
 /** The size a dialog window should have: the one the user last left it (resizable kinds only), else its kind's default. */
 function wantedSize(kind: DialogWindowKind, stored: string | null | undefined): Size {
-  const limits = dialogWindowKinds[kind]
-  if (limits.resizable && stored) {
-    try {
-      const value = JSON.parse(stored) as Partial<Size>
-      if (safeDim(value.width) && safeDim(value.height)) return { width: value.width, height: value.height }
-    } catch { /* A damaged cache entry is ignored. */ }
-  }
-  return { width: limits.width, height: limits.height }
+  const { width, height } = storedBounds(kind, stored) ?? dialogWindowKinds[kind]
+  return { width, height }
+}
+
+/** The size on the screen main gives a dialog window of `size` CSS pixels at `zoom`. */
+const dipSize = (kind: DialogWindowKind, size: Size, zoom: number): Size =>
+  ({ width: Math.max(dialogWindowKinds[kind].minWidth, Math.round(size.width * zoom)), height: Math.max(dialogWindowKinds[kind].minHeight, Math.round(size.height * zoom)) })
+const overlap = (a: Area, b: Area): number =>
+  Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+/** One coordinate of a window that was `was` long there and is now `now`: moved in where it reaches further past the far edge
+ *  (by more than rounding) than the user left it, else as it is. */
+const movedIn = (at: number, was: number, now: number, start: number, length: number): number => {
+  const past = (size: number) => Math.max(0, at + size - (start + length))
+  return past(now) > past(was) + 1 ? Math.max(start, start + length - now) : at
+}
+/**
+ * Where a window remembered at `value` opens at `size` and `zoom`: its place, moved in on its display as far as a zoom since
+ * then needs, or a zoomed dialog would have its buttons below the screen. A window the user left over an edge stays so.
+ */
+function remembered(kind: DialogWindowKind, value: StoredBounds, place: { readonly x: number; readonly y: number }, size: Size, zoom: number, current: Area): { x: number; y: number } {
+  const was = { ...place, ...dipSize(kind, value, value.zoom) }, now = dipSize(kind, size, zoom)
+  // The current screen's area is the up-to-date one. Without a stored area, a window mostly elsewhere is on an unknown display.
+  const here = overlap(was, current), there = value.area ? overlap(was, value.area) : was.width * was.height / 2
+  const area = here > 0 && here >= there ? current : value.area
+  if (!area) return place
+  return { x: Math.round(movedIn(place.x, was.width, now.width, area.x, area.width)), y: Math.round(movedIn(place.y, was.height, now.height, area.y, area.height)) }
 }
 
 /**
@@ -105,7 +147,8 @@ export function centredBounds(anchor: AnchorWindow, size: Size, zoom = 1, minDip
 
 /**
  * Full window bounds for a dialog window: restores the user's saved position and size when both remain valid and fit
- * within the current screen; otherwise falls back to centred (and default size if the saved size was too large).
+ * within the current screen, moved in where a zoom since then has made it reach past the screen's edge (`remembered`);
+ * otherwise falls back to centred (and default size if the saved size was too large).
  */
 export function dialogWindowBounds(
   kind: DialogWindowKind,
@@ -114,31 +157,32 @@ export function dialogWindowBounds(
   stored: string | null | undefined = storage()?.getItem(storageKey(kind)),
   zoom = 1
 ): WindowBounds {
-  const limits = dialogWindowKinds[kind], size = dialogWindowSize(kind, screen, stored, zoom)
-  if (limits.resizable && stored) {
-    try {
-      const value = JSON.parse(stored) as { x?: unknown; y?: unknown; width?: unknown; height?: unknown }
-      if (safeDim(value.width) && safeDim(value.height) && safeCoord(value.x) && safeCoord(value.y)) {
-        const { x, y } = value
-        // A size raised to the minimum (it was saved further zoomed in, or the minimum grew) keeps its place where it still
-        // fits on the screen; any other changed size is centred.
-        const raised = value.width <= size.width && value.height <= size.height, scale = safeScale(zoom)
-        const left = main.screen?.availLeft ?? 0, top = main.screen?.availTop ?? 0
-        const fits = x >= left && y >= top && x + Math.max(limits.minWidth, size.width * scale) <= left + screen.width && y + Math.max(limits.minHeight, size.height * scale) <= top + screen.height
-        if ((value.width === size.width && value.height === size.height) || (raised && fits)) return { x, y, ...size, positioned: true }
-      }
-    } catch { /* Ignored below. */ }
+  const limits = dialogWindowKinds[kind], size = dialogWindowSize(kind, screen, stored, zoom), value = storedBounds(kind, stored)
+  if (value?.place) {
+    // A size raised to the minimum because it was saved further zoomed in keeps its place too; any other changed size is centred.
+    const raised = value.width <= size.width && value.height <= size.height
+      && value.width >= minimumCssLength(limits.minWidth, value.zoom) && value.height >= minimumCssLength(limits.minHeight, value.zoom)
+    if ((value.width === size.width && value.height === size.height) || raised) {
+      const current: Area = { x: main.screen?.availLeft ?? 0, y: main.screen?.availTop ?? 0, ...screen }
+      return { ...remembered(kind, value, value.place, size, safeScale(zoom), current), ...size, positioned: true }
+    }
   }
   return { ...centredBounds(main, size, zoom, { width: limits.minWidth, height: limits.minHeight }), positioned: false }
 }
 
-/** Remembers a resizable dialog window's CSS-pixel size and, when finite integers are provided, its screen-DIP coordinates. */
-export function rememberDialogWindowBounds(kind: DialogWindowKind, bounds: { readonly x?: number; readonly y?: number; readonly width: number; readonly height: number }): void {
+interface SavedBounds extends Size { readonly x?: number; readonly y?: number; readonly zoom?: number; readonly area?: Area }
+/** Remembers a resizable dialog window's CSS-pixel size and, when finite integers are provided, its screen-DIP coordinates
+ *  with the zoom (left out at 100 %) and the work area they were for. */
+export function rememberDialogWindowBounds(kind: DialogWindowKind, bounds: SavedBounds): void {
   if (!dialogWindowKinds[kind].resizable || !(bounds.width >= 1) || !(bounds.height >= 1)) return
-  const payload: { width: number; height: number; x?: number; y?: number } = { width: Math.round(bounds.width), height: Math.round(bounds.height) }
+  const payload: { -readonly [key in keyof SavedBounds]: SavedBounds[key] } = { width: Math.round(bounds.width), height: Math.round(bounds.height) }
   if (typeof bounds.x === 'number' && Number.isFinite(bounds.x) && typeof bounds.y === 'number' && Number.isFinite(bounds.y)) {
     const x = Math.round(bounds.x), y = Math.round(bounds.y)
-    if (safeCoord(x) && safeCoord(y)) { payload.x = x; payload.y = y }
+    if (safeCoord(x) && safeCoord(y)) {
+      Object.assign(payload, { x, y })
+      if (bounds.zoom !== undefined && bounds.zoom !== 1) payload.zoom = bounds.zoom
+      if (bounds.area) payload.area = bounds.area
+    }
   }
   try { storage()?.setItem(storageKey(kind), JSON.stringify(payload)) } catch { /* Storage blocked or full. */ }
 }
@@ -154,6 +198,9 @@ interface OpenedBounds {
   readonly kept: KeptSize
   readonly x: KeptLength
   readonly y: KeptLength
+  readonly at: { readonly x: number; readonly y: number }
+  /** The zoom to save with bounds the user leaves alone: the one they were left at, when they were remembered. */
+  readonly zoom: number
   /** It did not open as the user left it (or at the default size), which did not fit or was off every screen: leaving it
    *  alone keeps those bounds. */
   readonly refitted: boolean
@@ -213,6 +260,7 @@ function openHost(
     return undefined
   }
   const frame = prepared, listeners = attached, wanted = wantedSize(kind, stored)
+  const left = first.positioned ? storedBounds(kind, stored) : undefined
   const width = Math.max(limits.minWidth, at.width * zoom), height = Math.max(limits.minHeight, at.height * zoom)
   // On Windows the reported size includes the invisible resize border (`winThickFrameInset`), and the place starts at it.
   const bounds: OpenedBounds = {
@@ -220,7 +268,9 @@ function openHost(
     kept: new KeptSize(new KeptLength(at.width, width, 16, 24), new KeptLength(at.height, height, 16, 24), zoom),
     x: new KeptLength(at.x, at.x, 16, 16),
     y: new KeptLength(at.y, at.y, 16, 16),
-    refitted: (first.positioned && at !== first) || at.width !== wanted.width || at.height !== wanted.height
+    at: { x: at.x, y: at.y },
+    zoom: left?.zoom ?? zoom,
+    refitted: (left?.place && (at.x !== left.place.x || at.y !== left.place.y)) || at.width !== wanted.width || at.height !== wanted.height
   }
   return { child, name, root: frame.root, bounds, dispose: () => { listeners.dispose(); frame.dispose() } }
 }
@@ -245,7 +295,7 @@ function readChildBounds(
   opened: OpenedBounds,
   platform: Platform,
   zoom = pageZoomFactor()
-): { x?: number; y?: number; width: number; height: number } | undefined {
+): SavedBounds | undefined {
   // A minimized window reports no size and a place off every screen.
   if (!(child.innerWidth > 0) || !(child.innerHeight > 0) || child.screenX <= -30_000 || child.screenY <= -30_000) return undefined
   const openedSize = opened.size, scale = safeScale(zoom), limits = dialogWindowKinds[kind]
@@ -280,7 +330,11 @@ function readChildBounds(
   const size = opened.kept.read({ width: reportedWidth, height: reportedHeight }, { width, height }, zoom)
   const place = x !== undefined && y !== undefined ? { x: opened.x.read(child.screenX, x), y: opened.y.read(child.screenY, y) } : undefined
   if (opened.refitted && size.width === openedSize.width && size.height === openedSize.height && !opened.kept.changed && !opened.x.changed && !opened.y.changed) return undefined
-  return { ...place, ...size }
+  const untouched = size.width === openedSize.width && size.height === openedSize.height && place?.x === opened.at.x && place.y === opened.at.y
+  const { availLeft, availTop, availWidth, availHeight } = (child.screen ?? {}) as Partial<Screen> & { availLeft?: number; availTop?: number }
+  const area = safeCoord(availLeft) && safeCoord(availTop) && safeDim(availWidth) && safeDim(availHeight) ? { x: availLeft, y: availTop, width: availWidth, height: availHeight } : undefined
+  // `kept.zoom`, not the zoom now: the size kept is the window's length on the screen at that one.
+  return { ...place, ...size, zoom: untouched ? opened.zoom : opened.kept.zoom, ...area ? { area } : {} }
 }
 
 function childLooksMaximized(child: Window, platform: Platform, zoom = pageZoomFactor()): boolean | undefined {

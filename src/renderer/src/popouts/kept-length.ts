@@ -46,14 +46,16 @@ export class KeptLength {
  * the other is too: each means a different length on the screen at each zoom.
  */
 export class KeptSize {
-  constructor(private readonly width: KeptLength, private readonly height: KeptLength, private zoom: number) {}
+  constructor(private readonly width: KeptLength, private readonly height: KeptLength, private measuredAt: number) {}
+  /** The zoom at which the size kept is the window's length on the screen. */
+  get zoom(): number { return this.measuredAt }
   /** The user changed either after the window had settled. */
   get changed(): boolean { return this.width.changed || this.height.changed }
   /** `reported` is in screen DIPs and `measured` in CSS pixels at `zoom`, as for `KeptLength.read`. */
   read(reported: { readonly width: number; readonly height: number }, measured: { readonly width: number; readonly height: number }, zoom: number): { width: number; height: number } {
     const size = { width: this.width.read(reported.width, measured.width), height: this.height.read(reported.height, measured.height) }
-    if (zoom === this.zoom || !(this.width.measured || this.height.measured)) return size
-    this.zoom = zoom
+    if (zoom === this.measuredAt || !(this.width.measured || this.height.measured)) return size
+    this.measuredAt = zoom
     if (!this.width.measured) this.width.keep(size.width = measured.width)
     if (!this.height.measured) this.height.keep(size.height = measured.height)
     return size
