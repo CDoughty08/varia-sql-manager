@@ -5,6 +5,7 @@ import { autogrowthText, fileTypeLabel, notApplicable, optionDef, type Growth } 
 import { newDatabaseBaseline, newDatabaseOptionKeys, newDatabaseScopedKeys, primaryFilegroup, type NewDatabaseProblem, type NewFilegroupType, type NewFileType } from '../../../shared/actions/new-database.ts'
 import type { DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
+import DocumentState, { NoticeChip } from '../agent/DocumentState'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import type { DatabaseDraft } from '../dialogs/database-properties'
 import { greyNotes, optionGroups } from '../dialogs/database-properties'
@@ -327,13 +328,13 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const state = documents[documentId]
   const disconnected = useDisconnected(documentId, newDatabase)
   if (!state) return <div className="new-database" />
-  const editable = newDatabase.canEdit(state.id)
+  const editable = newDatabase.canEdit(state.id), forbidden = !!state.model && !state.model.canCreate
   const problems = state.model ? newDatabaseStateProblems(state) : []
   const marked = new Set(state.touched ? problems.map(newDatabaseProblemSection) : [])
   const args = { tabId: state.id }
   const verbs: Verb[] = state.phase === 'creating'
     ? [{ command: 'newDatabase.stop', args, emphasis: 'danger' }]
-    : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary', reason: disconnected ? newDatabaseMessages.disconnected : undefined }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
+    : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary', reason: disconnected ? newDatabaseMessages.disconnected : forbidden ? newDatabaseMessages.cannotCreate : undefined }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the server…' : state.phase === 'creating' ? 'Creating the database…' : undefined
   const content = (page: PageId) => {
     if (!state.model) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the server" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the server could not be read.' : ''}</p>
@@ -348,10 +349,8 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const sections: FrameSection[] = dialogSpecs.newDatabase.pages.map(page => ({ id: page.id, title: page.title, problem: marked.has(page.id), content: content(page.id) }))
   const stopped = state.error?.code === 'CANCELLED'
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
     {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`New Database on ${state.server}`}
       actions={state.phase === 'loadFailed' ? [{ label: 'Retry', run: () => newDatabase.retry(state.id) }] : state.phase === 'ready' ? [{ label: 'Dismiss', run: () => newDatabase.dismissError(state.id) }] : []} />}
-    {state.model && !state.model.canCreate && <p className="document-status"><Icon name="lock" />You do not have permission to create a database on this server.</p>}
     {state.steps && state.steps.length > 0 && <StepList labelledBy={`${state.id}-new-steps`} steps={state.steps.map(step => ({ state: step.status, text: step.message ?? step.title }))} />}
     <span id={`${state.id}-new-steps`} className="visually-hidden">Steps</span>
   </>
@@ -366,6 +365,8 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   }
   return <FieldHints><DocumentFrame id={`new-database-${state.id}`} title={state.title} onKeyDown={onKeyDown}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
-    state={<ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={newDatabaseMessages.disconnected} />} verbs={verbs} banner={banner} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
+    state={<DocumentState progress={phaseLabel}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={newDatabaseMessages.disconnected}>
+      {forbidden && <NoticeChip label="No permission" about="No permission to create a database" text={newDatabaseMessages.cannotCreate} icon="lock" />}
+    </ServerState></DocumentState>} verbs={verbs} banner={banner} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void newDatabase.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }

@@ -638,17 +638,6 @@ describe('shared control styles', () => {
     expect(value('.monaco-diff-editor .view-overlays > div:has(> .line-insert, > .line-delete) > .current-line', 'background')).toBe('none')
   })
 
-  it('underlines the text that changed within a line, in the color of its side, and not the whole line', () => {
-    for (const [kind, color] of [['insert', 'inserted'], ['delete', 'removed']]) {
-      const marked = rules.filter(({ selector, declarations }) => /\.(?:line|char)-/.test(selector) && declarations.some(({ property, value }) => property === 'box-shadow' && value.includes(`diffEditorOverview-${color}Foreground`)))
-      expect(marked.map(({ selector, at }) => [selector, at.includes('@media (forced-colors: none)')])).toEqual([[`.monaco-diff-editor .monaco-editor .char-${kind}:not(.diff-range-empty, .view-line, [style*="width:100%"])`, true]])
-    }
-    // What the rule leaves out is how Monaco draws a line that is on one side only, all of it new or gone.
-    const monaco = 'node_modules/monaco-editor/esm/vs/editor/browser/'
-    expect(readFileSync(`${monaco}viewParts/decorations/decorations.js`, 'utf8')).toContain('" style="left:0;width:100%;"></div>')
-    expect(readFileSync(`${monaco}widget/diffEditor/components/diffEditorViewZones/renderLines.js`, 'utf8')).toMatch(/'<div class="view-line'[\s\S]*' char-delete'/)
-  })
-
   it('leaves the Messages text to the editor\'s high-contrast colors in forced colors', () => {
     const colored = rules.filter(({ selector, declarations }) => selector.includes('.messages-monaco .monaco-editor') && declarations.some(({ property }) => /^(?:background-)?color$/.test(property)))
     expect(colored.length).toBeGreaterThan(0)

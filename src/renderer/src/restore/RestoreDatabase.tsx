@@ -8,6 +8,7 @@ import type { CommandId } from '../../../shared/commands/catalog.ts'
 import type { IconId } from '../../../shared/icons.ts'
 import type { StatusTone } from '../../../shared/theme/tones.ts'
 import { useActionProgress } from '../actions/ActionProgressService'
+import DocumentState from '../agent/DocumentState'
 import { findInWindows } from '../core/focus'
 import { useTicker } from '../core/useTicker'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -371,7 +372,7 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
   const sections: FrameSection[] = (files ? restoreFilesSections : restoreSections).map(section => ({ id: section.id, title: section.title, problem: !summaries && problems[section.id].length > 0,
     // Locked as it stands while the server is read before the run, so the page keeps its height and its place.
     content: <div data-restore-section={section.id} inert={checking}>{content(section.id)}</div> }))
-  const loading = state.phase === 'loading' ? 'Reading the backups…' : state.sets === 'loading' ? 'Reading the backup sets…' : checking ? 'Reading the server before the restore…' : undefined
+  const progress = state.phase === 'loading' ? 'Reading the backups…' : state.sets === 'loading' ? 'Reading the backup sets…' : checking ? 'Reading the server before the restore…' : undefined
   const source = draft ? sourceDatabase(draft, facts) : ''
   const args = { tabId: state.id }, reason = disconnected ? restoreServiceMessages.disconnected : undefined
   const verbs: Verb[] = run?.phase === 'running'
@@ -381,7 +382,6 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
   const pill = run?.phase === 'running' ? <RunPill run={run} />
     : outcome ? <StatusPill tone={outcomeTones[outcome]} icon={outcomeIcons[outcome]} size="small" label={{ done: 'Restored', failed: 'Failed', stopped: 'Stopped', unknown: 'Unknown' }[outcome]} /> : undefined
   const banner = <>
-    {loading && <p className="document-status" role="status"><Icon name="loading" spin />{loading}</p>}
     {state.error && <InlineError message={state.error.message} code={state.error.code} role="alert" context={`${title} on ${state.server}`} actions={restore.canRefresh(state.id) ? [{ label: 'Refresh', run: () => restore.refresh(state.id) }] : []} />}
     {state.runNotice && <p className="document-status" role="status"><Icon name="warning" />{state.runNotice}</p>}
     {state.refusal && <p className="document-status" role="alert"><Icon name="warning" />{state.refusal}</p>}
@@ -390,7 +390,7 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
   </>
   return <><DocumentFrame id={`restore-${state.id}`} title={draft?.destination ? `${title} - ${draft.destination}` : title} subtitle={source && source !== draft?.destination ? `from ${source}` : undefined}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
-    state={<ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={restoreServiceMessages.disconnected}>{pill}</ServerState>} verbs={verbs} banner={banner} sections={sections} brief={!!summaries} frame={state.frame}
+    state={<DocumentState progress={progress}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={restoreServiceMessages.disconnected}>{pill}</ServerState></DocumentState>} verbs={verbs} banner={banner} sections={sections} brief={!!summaries} frame={state.frame}
     onFrame={frame => restore.setFrame(state.id, frame)} attributes={{ 'data-restore': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void restore.deliver(state.id, destination) }} />
     {state.dialog === 'devices' && draft && <SelectBackupDevices state={state} draft={draft} service={restore} browse={browse} />}

@@ -476,6 +476,10 @@ how to go on and offers **Reconnect**, Refresh and Apply give the reason in thei
 fields stay editable and the changes are kept, so Apply works again once the server is back. Table Properties, New Database and
 Restore Database do the same (`properties/Disconnected.tsx`).
 
+What a page reads or runs is said beside its title in the header (`agent/DocumentState.tsx`), never in a line above the page, which would
+push the page down and up again. New Database also says there, in a **No permission** chip, that the login may not create a database;
+its script can still be made.
+
 Apply (also File › Save, Ctrl+S, and the close prompt's Save, which bring the document forward with its Stop) is
 SSMS's OK that keeps the document open: it runs only the values that changed, reloads the Databases listing, and
 reads the database again; if that read fails, the message says the changes were applied. File › Save All leaves the

@@ -119,6 +119,33 @@ describe('startup reconnect scheduling', () => {
     service.dispose()
   })
 
+  it('tells both calls how a target ended that was still queued when the second one came on a new backend', async () => {
+    const { service, attempts, next } = fixture([1, 2, 3].map(value => record(value)))
+    const first: string[] = [], second: string[] = []
+    expect(service.reconnectTargets(1, [1, 2, 3].map(id), target => first.push(target))).toBe(3)
+    expect(service.reconnectTargets(2, [1, 2, 3].map(id), target => second.push(target))).toBe(1)
+    attempts[0].resolve({ interrupted: true })
+    attempts[1].resolve({ interrupted: true })
+    await next(3)
+    expect([first, second]).toEqual([[id(1), id(2)], []])
+    attempts[2].resolve({ connectionId: 'c3' })
+    await service.whenIdle()
+    expect([first, second]).toEqual([[id(1), id(2), id(3)], [id(3)]])
+    service.dispose()
+  })
+
+  it.each([
+    ['Reconnect All', (service: StartupReconnectService) => service.reconnectAll(2)],
+    ['Connect Folder on another folder', (service: StartupReconnectService) => service.reconnectTargets(2, [id(9)])]
+  ])('tells who waits for a queued target that %s on a new backend leaves out', async (_name, again) => {
+    const { service } = fixture([1, 2, 3].map(value => record(value, { resumeWanted: false })))
+    const ended: string[] = []
+    service.reconnectTargets(1, [1, 2, 3].map(id), target => ended.push(target))
+    expect(again(service)).toBe(0)
+    expect(ended).toEqual([id(3)])
+    service.dispose()
+  })
+
   it('drops removed queued targets and aborts removed active targets immediately', async () => {
     const { registry, service, attempts } = fixture([record(1), record(2), record(3)])
     service.start(1)

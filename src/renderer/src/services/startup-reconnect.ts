@@ -98,6 +98,17 @@ export class StartupReconnectService implements Disposable {
     return true
   }
 
+  /** The first explicit pass on a new backend: what was queued or under way for the one before is over. */
+  private renew(generation: number): boolean {
+    if (generation <= this.generation) return false
+    this.generation = generation
+    for (const pending of this.active.values()) if (!pending.explicit || pending.generation !== generation) pending.controller.abort()
+    this.queue = []
+    this.bulkQueued.clear()
+    this.targetBulkQueued.clear()
+    return true
+  }
+
   /** Whether at least one offline Explorer target with resume intent is ready for the manual Reconnect All pass. */
   canReconnectAll(): boolean {
     return !this.disposed && !this.closing && this.targets.getSnapshot().some(target => !this.active.has(target.id) && !this.queue.includes(target.id) && this.eligibleForBulk(target))
@@ -109,13 +120,7 @@ export class StartupReconnectService implements Disposable {
    */
   reconnectAll(generation: number): number {
     if (this.disposed || this.closing || !Number.isSafeInteger(generation) || generation < 0 || generation < this.generation) return 0
-    if (generation > this.generation) {
-      this.generation = generation
-      for (const pending of this.active.values()) if (!pending.explicit || pending.generation !== generation) pending.controller.abort()
-      this.queue = []
-      this.bulkQueued.clear()
-      this.targetBulkQueued.clear()
-    }
+    const renewed = this.renew(generation)
     let added = 0
     for (const target of this.targets.getSnapshot()) {
       if (this.active.has(target.id) || this.queue.includes(target.id) || !this.eligibleForBulk(target)) continue
@@ -123,7 +128,8 @@ export class StartupReconnectService implements Disposable {
       this.bulkQueued.add(target.id)
       added++
     }
-    if (added > 0) this.refresh()
+    // Also for those a new backend's pass left out of the queue, whose watchers hear of it now.
+    if (added > 0 || renewed) this.refresh()
     return added
   }
 
@@ -133,29 +139,26 @@ export class StartupReconnectService implements Disposable {
    * targets previously disconnected explicitly (`resumeWanted: false`), while still respecting interactive-auth
    * requirements and rejected credentials. `settled` hears once of each target this call queued, when it is neither queued
    * nor connecting any more, with its last attempt's answer (none when it never started). A Reconnect of a queued one is
-   * such an attempt too.
+   * such an attempt too, and so is one of a later call that queues it again on a new backend: both calls hear of that.
    */
   reconnectTargets(generation: number, targetIds: readonly string[], settled?: (targetId: string, result: StartupReconnectResult | undefined) => void): number {
     if (this.disposed || this.closing || !Number.isSafeInteger(generation) || generation < 0 || generation < this.generation) return 0
     const wanted = new Set(targetIds)
     if (!wanted.size) return 0
-    if (generation > this.generation) {
-      this.generation = generation
-      for (const pending of this.active.values()) if (!pending.explicit || pending.generation !== generation) pending.controller.abort()
-      this.queue = []
-      this.bulkQueued.clear()
-      this.targetBulkQueued.clear()
-    }
+    const renewed = this.renew(generation)
     let added = 0
     for (const target of this.targets.getSnapshot()) {
       if (!wanted.has(target.id)) continue
       if (this.active.has(target.id) || this.queue.includes(target.id) || !this.eligibleForTargetBulk(target)) continue
       this.queue.push(target.id)
       this.targetBulkQueued.add(target.id)
-      if (settled) this.watched.set(target.id, { settled })
+      if (settled) {
+        const earlier = this.watched.get(target.id)
+        this.watched.set(target.id, { settled: earlier ? (id, result) => { earlier.settled(id, result); settled(id, result) } : settled })
+      }
       added++
     }
-    if (added > 0) this.refresh()
+    if (added > 0 || renewed) this.refresh()
     return added
   }
 

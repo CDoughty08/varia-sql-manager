@@ -21,8 +21,11 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { greyNotes } from '../src/renderer/src/dialogs/database-properties'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
+import NewDatabase from '../src/renderer/src/new-database/NewDatabase'
+import { newDatabaseMessages } from '../src/renderer/src/new-database/NewDatabaseService'
 import DatabaseProperties from '../src/renderer/src/properties/DatabaseProperties'
 import TableProperties from '../src/renderer/src/properties/TableProperties'
+import RestoreDatabase from '../src/renderer/src/restore/RestoreDatabase'
 import { databaseModel } from './fixtures/database-properties'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -67,7 +70,14 @@ const credential: CredentialDocumentModel = {
   credential: { id: 9, name: 'FileShareWriterCred', identity: 'CONTOSO\\svc-fswriter', created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' },
   platform: 'box', providers: [], usedBy: [{ proxy: 'FileShareWriter', subsystems: ['CmdExec'], steps: [{ job: 'Export', stepId: 2, step: 'Upload' }] }], usedByTruncated: false
 }
+const created = { model: databaseModel(), canCreate: true, linux: false, dataPath: 'D:\\DATA', logPath: 'L:\\LOG' }
+const server = { separator: '\\', dataPath: 'D:\\DATA\\', logPath: 'L:\\LOG\\', backupPath: 'B:\\Backup\\', canRestore: true, destinations: [], destinationsTruncated: false, files: [], filesTruncated: false }
+const backup = {
+  id: '22222222-2222-2222-2222-222222222222', name: 'full', type: 'full', server: 'SQLHOST', database: 'AppData', position: 1, firstLsn: '43200001', lastLsn: '45600001', checkpointLsn: '43200001', databaseBackupLsn: '0',
+  start: '2026-10-29T21:05:40', finish: '2026-10-29T21:05:40', sizeBytes: 2_097_152, userName: 'sa', copyOnly: false, damaged: false, devices: ['B:\\Backup\\AppData.bak']
+}
 type Fixture = ReturnType<typeof workbenchFixture>
+const openNewDatabase = (fixture: Fixture) => fixture.newDatabase.open({ id: 3, connectionId: 'c1', ref: { type: 'folder', folder: 'databases', owner: { kind: 'server' } }, kind: 'folder', label: 'Databases', lost: false })
 
 /** A page opened while its read is on its way: `answer` ends the read. */
 async function opening(component: ComponentType<{ documentId: string }>, open: (fixture: ReturnType<typeof workbenchFixture>) => string) {
@@ -190,11 +200,29 @@ describe('a page that is still being read', () => {
     const after = view.shape()
     expect({ ...after, controls: after.controls.filter(label => !['Add Recommended Alerts…', 'New Operator'].includes(label)) }).toEqual(before)
   })
-  it('says what Database Properties reads in the header, with no line above the page', async () => {
-    const view = await opening(DatabaseProperties, fixture => fixture.properties.open(appData))
-    expect(view.texts('.document-progress')).toEqual(['Reading the database…'])
+  it.each([
+    ['Database Properties', DatabaseProperties, (fixture: Fixture) => fixture.properties.open(appData), { databaseProperties: databaseModel() }, 'Reading the database…'],
+    ['New Database', NewDatabase, openNewDatabase, { newDatabase: created }, 'Reading the server…'],
+    ['Restore Database', RestoreDatabase, (fixture: Fixture) => fixture.restore.open('c1', 'AppData', 41), { restore: { server, historyDatabases: ['AppData'], sets: [backup], setsTruncated: false, files: [], filesTruncated: false } }, 'Reading the backups…']
+  ] as const)('says what %s reads in the header, with no line above the page', async (_name, component, open, value, reading) => {
+    const view = await opening(component, open)
+    const before = view.shape()
+    expect(view.texts('.document-progress')).toEqual([reading])
     expect(view.host.querySelector('.document-status')).toBeNull()
-    await view.answer({ ok: true, value: { databaseProperties: databaseModel(), elapsedMs: 1 } })
+    // Restore reads the backup sets after the server, and says so in the same place.
+    for (let reads = 0; reads < 3; reads++) await view.answer({ ok: true, value: { ...value, elapsedMs: 1 } })
     expect(view.texts('.document-progress')).toEqual([''])
+    expect(view.host.querySelector('.document-status')).toBeNull()
+    expect(view.shape()).toEqual(before)
+  })
+  it('says in New Database\'s header, and on OK, that the login may not create one, moving nothing', async () => {
+    const view = await opening(NewDatabase, openNewDatabase)
+    const before = view.shape()
+    await view.answer({ ok: true, value: { newDatabase: { ...created, canCreate: false }, elapsedMs: 1 } })
+    expect(view.shape()).toEqual(before)
+    expect(view.host.querySelector('.document-status')).toBeNull()
+    const chip = [...view.host.querySelectorAll<HTMLButtonElement>('.document-heading button')].find(button => button.textContent === 'No permission')!
+    expect(chip.title).toBe(newDatabaseMessages.cannotCreate)
+    expect(view.host.querySelector<HTMLElement>('[data-command="newDatabase.ok"]')!.title).toContain(newDatabaseMessages.cannotCreate)
   })
 })
