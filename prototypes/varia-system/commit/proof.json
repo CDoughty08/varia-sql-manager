@@ -1,65 +1,226 @@
 {
-  "minutes": 90,
-  "containers": [
+ "minutes": 90,
+ "containers": [
+  {
+   "name": "sql2022",
+   "image": "mcr.microsoft.com/mssql/server:2022-latest",
+   "env": {
+    "ACCEPT_EULA": "Y",
+    "MSSQL_SA_PASSWORD": "{password}",
+    "MSSQL_PID": "Developer",
+    "MSSQL_MEMORY_LIMIT_MB": "3072"
+   },
+   "ports": [
+    1433
+   ],
+   "ready": [
+    "/bin/sh",
+    "-c",
+    "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"
+   ],
+   "user": "sa"
+  },
+  {
+   "name": "sql2025",
+   "image": "mcr.microsoft.com/mssql/server:2025-latest",
+   "env": {
+    "ACCEPT_EULA": "Y",
+    "MSSQL_SA_PASSWORD": "{password}",
+    "MSSQL_PID": "Developer",
+    "MSSQL_MEMORY_LIMIT_MB": "3072"
+   },
+   "ports": [
+    1433
+   ],
+   "ready": [
+    "/bin/sh",
+    "-c",
+    "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"
+   ],
+   "user": "sa"
+  },
+  {
+   "name": "postgres19",
+   "image": "postgres:19.0-trixie@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8",
+   "env": {
+    "POSTGRES_PASSWORD": "{password}"
+   },
+   "ports": [
+    5432,
+    5433,
+    5434,
+    5435
+   ],
+   "command": [
+    "postgres",
+    "-c",
+    "max_connections=200",
+    "-c",
+    "max_prepared_transactions=8"
+   ],
+   "ready": [
+    "pg_isready",
+    "--host=127.0.0.1",
+    "--username=postgres"
+   ],
+   "user": "postgres"
+  },
+  {
+   "name": "sql2022-a",
+   "image": "mcr.microsoft.com/mssql/server:2022-latest",
+   "env": {
+    "ACCEPT_EULA": "Y",
+    "MSSQL_SA_PASSWORD": "{password}",
+    "MSSQL_PID": "Developer",
+    "MSSQL_MEMORY_LIMIT_MB": "2560",
+    "MSSQL_ENABLE_HADR": "1"
+   },
+   "ports": [
+    1433
+   ],
+   "ready": [
+    "/bin/sh",
+    "-c",
+    "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"
+   ],
+   "user": "sa"
+  },
+  {
+   "name": "sql2022-b",
+   "image": "mcr.microsoft.com/mssql/server:2022-latest",
+   "env": {
+    "ACCEPT_EULA": "Y",
+    "MSSQL_SA_PASSWORD": "{password}",
+    "MSSQL_PID": "Developer",
+    "MSSQL_MEMORY_LIMIT_MB": "2560",
+    "MSSQL_ENABLE_HADR": "1"
+   },
+   "ports": [
+    1433
+   ],
+   "ready": [
+    "/bin/sh",
+    "-c",
+    "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"
+   ],
+   "user": "sa"
+  },
+  {
+   "name": "sql2025-a",
+   "image": "mcr.microsoft.com/mssql/server:2025-latest",
+   "env": {
+    "ACCEPT_EULA": "Y",
+    "MSSQL_SA_PASSWORD": "{password}",
+    "MSSQL_PID": "Developer",
+    "MSSQL_MEMORY_LIMIT_MB": "2560",
+    "MSSQL_ENABLE_HADR": "1"
+   },
+   "ports": [
+    1433
+   ],
+   "ready": [
+    "/bin/sh",
+    "-c",
+    "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"
+   ],
+   "user": "sa"
+  },
+  {
+   "name": "sql2025-b",
+   "image": "mcr.microsoft.com/mssql/server:2025-latest",
+   "env": {
+    "ACCEPT_EULA": "Y",
+    "MSSQL_SA_PASSWORD": "{password}",
+    "MSSQL_PID": "Developer",
+    "MSSQL_MEMORY_LIMIT_MB": "2560",
+    "MSSQL_ENABLE_HADR": "1"
+   },
+   "ports": [
+    1433
+   ],
+   "ready": [
+    "/bin/sh",
+    "-c",
+    "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"
+   ],
+   "user": "sa"
+  },
+  {
+   "name": "postgres19-a",
+   "image": "postgres:19.0-trixie@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8",
+   "env": {
+    "POSTGRES_PASSWORD": "{password}"
+   },
+   "ports": [
+    5432,
+    5433
+   ],
+   "command": [
+    "sleep",
+    "infinity"
+   ],
+   "ready": [
+    "true"
+   ],
+   "user": "postgres"
+  },
+  {
+   "name": "postgres19-b",
+   "image": "postgres:19.0-trixie@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8",
+   "env": {
+    "POSTGRES_PASSWORD": "{password}"
+   },
+   "ports": [
+    5432,
+    5433
+   ],
+   "command": [
+    "sleep",
+    "infinity"
+   ],
+   "ready": [
+    "true"
+   ],
+   "user": "postgres"
+  }
+ ],
+ "phases": [
+  {
+   "systems": [
+    "linux"
+   ],
+   "commands": [
     {
-      "name": "sql2022",
-      "image": "mcr.microsoft.com/mssql/server:2022-latest",
-      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "3072" },
-      "ports": [1433],
-      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
-      "user": "sa"
-    },
-    {
-      "name": "sql2025",
-      "image": "mcr.microsoft.com/mssql/server:2025-latest",
-      "env": { "ACCEPT_EULA": "Y", "MSSQL_SA_PASSWORD": "{password}", "MSSQL_PID": "Developer", "MSSQL_MEMORY_LIMIT_MB": "3072" },
-      "ports": [1433],
-      "ready": ["/bin/sh", "-c", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"],
-      "user": "sa"
-    },
-    {
-      "name": "postgres19",
-      "image": "postgres:19.0-trixie@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8",
-      "env": { "POSTGRES_PASSWORD": "{password}" },
-      "ports": [5432, 5433, 5434, 5435],
-      "command": ["postgres", "-c", "max_connections=200", "-c", "max_prepared_transactions=8"],
-      "ready": ["pg_isready", "--host=127.0.0.1", "--username=postgres"],
-      "user": "postgres"
+     "name": "failover",
+     "run": [
+      "dotnet",
+      "run",
+      "-c",
+      "Release",
+      "--project",
+      "app",
+      "--",
+      "failover",
+      "2",
+      "sql2022",
+      "sql2025",
+      "postgres19"
+     ],
+     "systems": [
+      "linux"
+     ],
+     "containers": [
+      "sql2022-a",
+      "sql2022-b",
+      "sql2025-a",
+      "sql2025-b",
+      "postgres19-a",
+      "postgres19-b"
+     ],
+     "writesCases": true
     }
-  ],
-  "phases": [
-    {
-      "systems": ["linux"],
-      "commands": [
-        { "name": "time of one permission", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "time"], "writesCases": true },
-        { "name": "combinations", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "combinations", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
-        { "name": "mistakes", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "mistakes", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
-        { "name": "sentences", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "sentences", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
-        { "name": "own SQL", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "own-sql", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
-        { "name": "safeguards", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "safeguards", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true },
-        { "name": "cost", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "cost", "sql2022", "sql2025"], "systems": ["linux"], "containers": ["sql2022", "sql2025"], "writesCases": true }
-      ]
-    },
-    {
-      "systems": ["linux"],
-      "commands": [
-        { "name": "combinations on PostgreSQL", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "combinations", "postgres19"], "systems": ["linux"], "containers": ["postgres19"], "writesCases": true },
-        { "name": "mistakes on PostgreSQL", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "mistakes", "postgres19"], "systems": ["linux"], "containers": ["postgres19"], "writesCases": true },
-        { "name": "sentences on PostgreSQL", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "sentences", "postgres19"], "systems": ["linux"], "containers": ["postgres19"], "writesCases": true },
-        { "name": "own SQL on PostgreSQL", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "own-sql", "postgres19"], "systems": ["linux"], "containers": ["postgres19"], "writesCases": true },
-        { "name": "servers of PostgreSQL", "run": ["dotnet", "run", "-c", "Release", "--project", "app", "--", "servers", "postgres19"], "systems": ["linux"], "containers": ["postgres19"], "writesCases": true }
-      ]
-    }
-  ],
-  "expectedToFail": [
-    { "command": "own SQL", "case": "sql2022: a closed attempt can never commit: SQL that commits, and a person took the mark away", "systems": ["linux"], "heading": "Fails: SQL that commits, and a person took the mark away" },
-    { "command": "safeguards", "case": "sql2022: a transaction that Rune did not end: the load, a trigger rolls back and then writes a row of the load", "systems": ["linux"], "heading": "Fails: a trigger that rolls back and then writes" },
-    { "command": "own SQL", "case": "sql2025: a closed attempt can never commit: SQL that commits, and a person took the mark away", "systems": ["linux"], "heading": "Fails: SQL that commits, and a person took the mark away" },
-    { "command": "safeguards", "case": "sql2025: a transaction that Rune did not end: the load, a trigger rolls back and then writes a row of the load", "systems": ["linux"], "heading": "Fails: a trigger that rolls back and then writes" },
-    { "command": "combinations on PostgreSQL", "case": "postgres19: nothing is doubled or lost in silence: run it again, replaces rows, without the right", "systems": ["linux"], "heading": "Fails on PostgreSQL: a step that replaces its rows does not wait" },
-    { "command": "own SQL on PostgreSQL", "case": "postgres19: a closed attempt can never commit: SQL that commits, and a person took the mark away", "systems": ["linux"], "heading": "Fails on PostgreSQL: SQL that commits, and a person took the mark away" },
-    { "command": "own SQL on PostgreSQL", "case": "postgres19: a load that failed left nothing: its trigger writes a row over a connection of its own", "systems": ["linux"], "heading": "Fails on PostgreSQL: a trigger that writes over a connection of its own" },
-    { "command": "own SQL on PostgreSQL", "case": "postgres19: a step that failed is not done twice: a procedure writes a row over a connection of its own, and then the SQL fails", "systems": ["linux"], "heading": "Fails on PostgreSQL: SQL that writes over a connection of its own and then fails" },
-    { "command": "own SQL on PostgreSQL", "case": "postgres19: a step that failed is not done twice: a function in a SELECT writes a row over a connection of its own, and then the SQL fails", "systems": ["linux"], "heading": "Fails on PostgreSQL: SQL that writes over a connection of its own and then fails" }
-  ]
+   ]
+  }
+ ],
+ "expectedToFail": []
 }

@@ -76,8 +76,8 @@ sealed class PostgresTarget(Server server) : ITarget
         var transaction = await connection.BeginTransactionAsync(Isolation);
         string savepoint = "varia_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
         // Which connection this is has to be read before SQL of your own. That can switch to another role, which does not see when the connection began.
-        string[] own = ((string)(await ScalarAsync(connection, $"SELECT pg_current_xact_id()::text || '/' || {Own}{(knowsItsEnd ? $"; SAVEPOINT {savepoint}" : "")}"))!).Split('/');
-        return new Load(connection, transaction, step, attempt, own[0], own[1], savepoint);
+        string[] own = ((string)(await ScalarAsync(connection, $"SELECT pg_current_xact_id()::text || '/' || {Own} || '/' || current_setting('synchronous_commit'){(knowsItsEnd ? $"; SAVEPOINT {savepoint}" : "")}"))!).Split('/');
+        return new Load(connection, transaction, step, attempt, own[0], own[1], own[2], savepoint);
     }
 
     public async Task<Sight> LookAsync(OldTransaction old)
@@ -112,6 +112,18 @@ sealed class PostgresTarget(Server server) : ITarget
         catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InsufficientPrivilege or PostgresErrorCodes.InvalidParameterValue) { return Sight.CannotSee; }
     }
 
+    public async Task<Sight> LookAtNumberAsync(string number)
+    {
+        try { return (string?)await ScalarAsync("SELECT pg_xact_status(@number::xid8)", ("number", number)) switch { "in progress" => Sight.Active, "committed" => Sight.Committed, null => Sight.CannotSee, _ => Sight.RolledBack }; }
+        catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InsufficientPrivilege or PostgresErrorCodes.InvalidParameterValue) { return Sight.CannotSee; }
+    }
+
+    public async Task<string[]> WhatChangedAsync(OldTransaction old)
+    {
+        string[] now = ((string)(await ScalarAsync($"SELECT {SystemIdentifier} || '|' || {Timeline}"))!).Split('|');
+        return [.. new[] { now[0] != old.Server ? "system identifier" : "", now[1] != old.RestoreMark ? "timeline" : "" }.Where(one => one != "")];
+    }
+
     public async Task<int> CountAsync(string step) => Convert.ToInt32(await ScalarAsync("SELECT (SELECT count(*) FROM loaded WHERE step = @step) + (SELECT count(*) FROM triggered WHERE step = @step)", ("step", step)));
 
     public async Task<Marker> CloseMarkerAsync(string attempt)
@@ -140,7 +152,7 @@ sealed class PostgresTarget(Server server) : ITarget
         return server with { User = name, Password = password };
     }
 
-    public async Task<(Server Sees, Server Blind)> SetUpAsync()
+    public async Task<(Server Sees, Server Blind)> SetUpAsync(string namesEnd = "")
     {
         await using (var connection = await OpenAsync(database: "postgres"))
         {
@@ -197,24 +209,24 @@ sealed class PostgresTarget(Server server) : ITarget
         return logins;
     }
 
-    public async Task<Dictionary<string, int>> TruthAsync(string step)
+    public async Task<Dictionary<string, int>> TruthAsync(string? step)
     {
         await using var connection = await OpenAsync();
         var waited = Stopwatch.StartNew();
-        while ((long)(await ScalarAsync(connection, "SELECT count(*) FROM pg_stat_activity WHERE application_name = @step", ("step", step)))! > 0)
+        while (step is not null && (long)(await ScalarAsync(connection, "SELECT count(*) FROM pg_stat_activity WHERE application_name = @step", ("step", step)))! > 0)
         {
             if (waited.Elapsed.TotalSeconds > 60) throw new TimeoutException("A connection of the step is still there after a minute.");
             await Task.Delay(20);
         }
         var rows = new Dictionary<string, int>();
-        await using var command = new NpgsqlCommand("SELECT attempt, count(*)::int FROM (SELECT step, attempt FROM loaded UNION ALL SELECT step, attempt FROM triggered) AS every WHERE step = @step GROUP BY attempt", connection);
-        command.Parameters.AddWithValue("step", step);
+        await using var command = new NpgsqlCommand("SELECT attempt, count(*)::int FROM (SELECT step, attempt FROM loaded UNION ALL SELECT step, attempt FROM triggered) AS every WHERE step = @step OR @step IS NULL GROUP BY attempt", connection);
+        command.Parameters.Add(new NpgsqlParameter("step", NpgsqlDbType.Text) { Value = step ?? (object)DBNull.Value });
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) rows[reader.GetString(0)] = reader.GetInt32(1);
         return rows;
     }
 
-    private sealed class Load(NpgsqlConnection connection, NpgsqlTransaction transaction, string step, string attempt, string number, string own, string savepoint) : ILoad
+    private sealed class Load(NpgsqlConnection connection, NpgsqlTransaction transaction, string step, string attempt, string number, string own, string waits, string savepoint) : ILoad
     {
         /// <summary>A delete does not see the rows of another attempt that has not committed yet, and does not wait for it. The lock goes away with the
         /// transaction, and is a statement of its own, so that the delete sees what the other one committed.</summary>
@@ -278,9 +290,9 @@ sealed class PostgresTarget(Server server) : ITarget
 
         private async Task<Inside> ReadInsideAsync()
         {
-            // SQL of your own may have switched the setting off. This is the last statement before the commit, and it comes before permission, so that no
+            // SQL of your own may have changed the setting, also to one that waits for this server and not for its copy. So it becomes what it was at the beginning. This is the last statement before the commit, and it comes before permission, so that no
             // request stands between the note and the commit.
-            await using var command = new NpgsqlCommand($"{WaitForTheDisk}; SELECT coalesce(pg_current_xact_id_if_assigned()::text, ''), {SystemIdentifier}, {Started}, {Timeline}", connection);
+            await using var command = new NpgsqlCommand($"SELECT set_config('synchronous_commit', '{waits}', false); SELECT coalesce(pg_current_xact_id_if_assigned()::text, ''), {SystemIdentifier}, {Started}, {Timeline}", connection);
             await using var row = await command.ExecuteReaderAsync();
             await row.NextResultAsync();
             await row.ReadAsync();

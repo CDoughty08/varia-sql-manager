@@ -34,6 +34,10 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
     public bool FirstSettledByTarget { get; private set; }
     /// <summary>No worker had to be ended by the test, and none broke.</summary>
     public bool AllEnded { get; private set; } = true;
+    /// <summary>Waits while the database is away, which is before each attempt after the first and before each look.</summary>
+    public Func<Task> UntilThere { get; init; } = () => Task.CompletedTask;
+    /// <summary>Every look at an old transaction, with what it said.</summary>
+    public List<Sight> Sights { get; } = [];
     private readonly ITarget _target = ITarget.Of(login);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
@@ -48,6 +52,7 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
             while (Attempts.Count < MaxAttempts)
             {
                 bool first = Attempts.Count == 0;
+                if (!first) await UntilThere();
                 var settings = (special ?? new WorkerSettings(login, 0, "", "", "", way.Replace, way.Choice == Choice.MarkerCheck)) with { Server = login, Step = Step, Mistake = mistake };
                 var (machine, attempt) = await Machine.BeginAsync(coordinator, settings, first ? injection is null ? atPoint : injection.AtPointAsync : null);
                 machines.Add(machine);
@@ -63,11 +68,11 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
                 }
                 if (state.State == State.Unknown)
                 {
-                    var decision = await DecideAsync(state);
+                    var decision = await DecideAsync(await HearAsync(state));
                     if (decision != Decision.None) await coordinator.AskAsync(new Request("settle", attempt, Decision: decision, Why: "decided by the test"));
                     // An open question can still be answered by the old worker, when it comes back.
                     else await Task.WhenAny(machine.Ended, Task.Delay(5000));
-                    state = await coordinator.ReadAsync(attempt);
+                    state = await HearAsync(await coordinator.ReadAsync(attempt));
                     Note($"decision {decision}, now {state.State} and {state.Decision}");
                 }
                 if (state.State == State.Committed || state.State == State.Unknown && state.Decision is Decision.Loaded or Decision.None) break;
@@ -92,10 +97,24 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
         return sight == Sight.Committed ? Decision.Loaded : Decision.NotLoaded;
     }
 
+    /// <summary>Is the target still the one that the old attempt wrote to? Then a result that came late settles it. If a copy took over, it does not.</summary>
+    private async Task<Attempt> HearAsync(Attempt attempt)
+    {
+        await UntilThere();
+        if (attempt.State != State.Unknown || attempt.Decision != Decision.None || attempt.Old is null) return attempt;
+        if ((await _target.WhatChangedAsync(attempt.Old)).Length > 0) await coordinator.AskAsync(new Request("moved", attempt.Id));
+        else if ((await coordinator.ReadAsync(attempt.Id)).Reported == nameof(Outcome.Committed)) await coordinator.AskAsync(new Request("settle", attempt.Id, Decision: Decision.Loaded, Why: "the old worker confirmed it"));
+        return await coordinator.ReadAsync(attempt.Id);
+    }
+
+    private Task<Sight> LookAsync(OldTransaction old) => mistake == "trusts the number" ? _target.LookAtNumberAsync(old.Number) : _target.LookAsync(old);
+
     private async Task<Decision> DecideAsync(Attempt attempt)
     {
         // The database may know by itself. SQL Server never says how a transaction ended.
-        var sight = attempt.Old is null ? Sight.CannotSee : await _target.LookAsync(attempt.Old);
+        if (attempt.State != State.Unknown || attempt.Decision != Decision.None) return attempt.Decision;
+        var sight = attempt.Old is null ? Sight.CannotSee : await LookAsync(attempt.Old);
+        Sights.Add(sight);
         Note($"the old transaction: {sight}");
         if (SaidByTarget(attempt, sight) is { } said) return said;
         var choice = attempt.AlwaysPerson ? Choice.AskAPerson : way.Choice;
@@ -112,7 +131,7 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
             return Decision.None;
         }
         if (mistake == "looks too early") return await _target.CountAsync(Step) > 0 ? Decision.Loaded : Decision.NotLoaded;
-        while (sight == Sight.Active) { await Task.Delay(50); sight = await _target.LookAsync(attempt.Old!); }
+        while (sight == Sight.Active) { await Task.Delay(50); sight = await LookAsync(attempt.Old!); }
         if (SaidByTarget(attempt, sight) is { } saidLater) return saidLater;
         if (choice == Choice.RunItAgain) return Decision.RunAgain;
         // Rows that are there have been committed. Rows that are missing mean something only once the old transaction is over, and

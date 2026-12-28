@@ -19,7 +19,8 @@ enum Outcome { Committed, Failed, NoAnswer, Ended }
 /// began, because its number is given again. UntilGone: the attempt is over only when that connection is gone too.</summary>
 record OldTransaction(string Number, string Server, string? Started, string? RestoreMark, string? Connection = null, bool UntilGone = false);
 
-record Attempt(string Id, string Step, string Process, State State, Decision Decision, int Saves, bool Permitted, bool AlwaysPerson, OldTransaction? Old, string? Reported, string? Why, string? Alert)
+/// <summary>Moved: another server answers for the target now, or it went back to an earlier time.</summary>
+record Attempt(string Id, string Step, string Process, State State, Decision Decision, int Saves, bool Permitted, bool AlwaysPerson, OldTransaction? Old, string? Reported, string? Why, string? Alert, bool Moved = false)
 {
     public bool Running => State is State.InProgress or State.MayCommit;
 }
