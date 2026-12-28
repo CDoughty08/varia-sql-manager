@@ -179,11 +179,11 @@ const typeKeys = async (doc: Document, keys: string) => { for (const keyName of 
 const part = (host: Element, field: string, name: string) => host.querySelector<HTMLInputElement>(`[role="group"][aria-label="${field}"] [role="spinbutton"][aria-label="${name}"]`)!
 const shown = (host: Element, field: string) => [...host.querySelectorAll<HTMLInputElement>(`[role="group"][aria-label="${field}"] [role="spinbutton"]`)].map(input => input.value).join(' ')
 
-function Editor({ seen }: { readonly seen: number[] }) {
-  const [current, setCurrent] = useState(fields)
+function Editor({ seen, base, ended }: { readonly seen: number[]; readonly base?: AgentScheduleFields; readonly ended?: number[] }) {
+  const [current, setCurrent] = useState(base ?? fields)
   return createElement(ScheduleEditor, {
-    idPrefix: 't', fields: current, problems: [], now: { date: 20261122, time: 143000 },
-    onChange: next => { seen.push(next.activeStartTime); setCurrent(next) }
+    idPrefix: 't', fields: current, ...base ? { base } : {}, problems: [], now: { date: 20261122, time: 143000 },
+    onChange: next => { seen.push(next.activeStartTime); ended?.push(next.activeEndDate); setCurrent(next) }
   })
 }
 
@@ -233,6 +233,34 @@ describe('The schedule editor\'s fields', () => {
     expect(weekdays.getAttribute('aria-pressed')).toBe('true')
     expect(weekdays.querySelector('.codicon-check')).not.toBeNull()
     expect([...host.querySelectorAll('button.chip')].filter(chip => !chip.matches('[data-plain]'))).toEqual([])
+  })
+})
+
+describe('The schedule editor\'s end date', () => {
+  const box = (host: Element) => host.querySelector<HTMLInputElement>('input[aria-label="End date"]')!
+  const none = (host: Element) => [...host.querySelectorAll('label')].find(item => item.textContent === 'No end date')!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+
+  it('is always there, off and empty while No end date is checked, and starts late enough not to end the schedule at once', async () => {
+    const ended: number[] = []
+    const host = await mount(createElement(Editor, { seen: [], ended }))
+    expect([none(host).checked, box(host).disabled, box(host).value]).toEqual([true, true, ''])
+    await act(async () => { none(host).click() })
+    expect(ended).toEqual([20271122])
+    expect([none(host).checked, box(host).disabled, box(host).value]).toEqual([false, false, '2027-11-22'])
+    await act(async () => { none(host).click() })
+    expect(ended).toEqual([20271122, noEndDate])
+    expect([none(host).checked, box(host).disabled, box(host).value]).toEqual([true, true, ''])
+  })
+
+  it('goes back to the end date the schedule was read with, unless that is over', async () => {
+    for (const [read, expected] of [[20270131, 20270131], [20261101, 20271122]] as const) {
+      const ended: number[] = []
+      const host = await mount(createElement(Editor, { seen: [], ended, base: { ...fields, activeEndDate: read } }))
+      expect(none(host).checked).toBe(false)
+      await act(async () => { none(host).click() })
+      await act(async () => { none(host).click() })
+      expect(ended).toEqual([noEndDate, expected])
+    }
   })
 })
 

@@ -717,7 +717,8 @@ what stops Save) on two lines that are cut rather than wrapped, and the selected
 - **Editor.** SSMS's fields (Occurs, Daily frequency, Duration), with [time fields](#time-fields) and the platform's
   date field, preset chips that only fill those fields, without moving them, as choosing a frequency does not either
   ("Every day at…", "Weekdays at…", "Weekly on…", "Every N minutes", "Monthly on day…", and under More… agent start, CPU
-  idle and one time), SSMS's sentence and the next five runs in server time. Disabled, agent-start and idle schedules
+  idle and one time), SSMS's sentence and the next five runs in server time. **No end date** is a box beside the end date;
+  unchecking it puts back the date the schedule was read with, or a year on. Disabled, agent-start and idle schedules
   say why they have none. An ending time of 00:00 is 23:59:59, as msdb stores it. Past SSMS's own limits that msdb
   accepts, such as every 365 days, the editor warns instead of refusing. A schedule as read is checked only once it is
   changed. Managed Instance offers no CPU idle and refuses a schedule set to it; an idle schedule warns where Agent has

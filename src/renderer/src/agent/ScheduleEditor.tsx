@@ -4,7 +4,7 @@
 // fields, and problems come from scheduleProblems.
 import { agentLimits, frequencyTypes, relativeDays, relativeIntervals, weekDays, type AgentPlatform } from '../../../shared/agent/catalog.ts'
 import {
-  defaultSchedule, endOfDay, formatDate, formatRun, freq, idleOffered, matchingPreset, nextRuns, noEndDate, noRunsReason, parseDate, sameTiming, secondsOf, schedulePresets, scheduleSentence, scheduleText, subday, timeOf, withFrequency,
+  dateOfDay, dayNumber, defaultSchedule, endOfDay, formatDate, formatRun, freq, idleOffered, matchingPreset, nextRuns, noEndDate, noRunsReason, parseDate, sameTiming, secondsOf, schedulePresets, scheduleSentence, scheduleText, subday, timeOf, withFrequency,
   type AgentMoment, type AgentScheduleFields, type ScheduleField, type ScheduleProblem
 } from '../../../shared/agent/schedule.ts'
 import Icon from '../Icon'
@@ -160,6 +160,13 @@ const longestSentences = (fields: AgentScheduleFields, today: number) => recurri
   ...type === freq.weekly ? { freqInterval: 127 } : type === freq.relative ? { freqRelativeInterval: 2, freqInterval: 10 } : {}
 }))
 
+/** The end date a schedule gets when it stops having none: the one it was read with, unless that is over, else a year on, so that saving it
+ *  before choosing another does not end the schedule at once. */
+function firstEndDate(fields: AgentScheduleFields, base: AgentScheduleFields | undefined, today: number): number {
+  const from = Math.max(fields.activeStartDate, today)
+  return base && base.activeEndDate !== noEndDate && base.activeEndDate > from ? base.activeEndDate : Math.min(dateOfDay(dayNumber(from) + 365), noEndDate - 1)
+}
+
 export default function ScheduleEditor({ idPrefix, fields, base, onChange, disabled, problems, now, freeSlot, aside, platform, anchor, onLeaveName }: ScheduleEditorProps) {
   const idle = idleOffered(platform) || fields.freqType === freq.idle
   const presets = schedulePresets.filter(preset => idleOffered(platform) || preset.id !== 'idle')
@@ -226,10 +233,11 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
               onCommit={date => set({ activeStartDate: date })} />
           <span className="agent-schedule-phrase">
             <span>to</span>
-            {fields.activeEndDate !== noEndDate && <DraftInput className="property-input" type="date" aria-label="End date" value={fields.activeEndDate} format={formatDate} parse={parseDate} disabled={disabled}
-              onCommit={date => set({ activeEndDate: date })} />}
-            <button type="button" disabled={disabled} onClick={() => set({ activeEndDate: fields.activeEndDate === noEndDate ? Math.max(fields.activeStartDate, now.date) : noEndDate })}>No end date</button>
+            <DraftInput className="property-input" type="date" aria-label="End date" value={fields.activeEndDate} format={date => date === noEndDate ? '' : formatDate(date)} parse={parseDate}
+              disabled={disabled || fields.activeEndDate === noEndDate} onCommit={date => set({ activeEndDate: date })} />
           </span>
+          <label className="agent-schedule-phrase"><input type="checkbox" checked={fields.activeEndDate === noEndDate} disabled={disabled}
+            onChange={event => set({ activeEndDate: event.target.checked ? noEndDate : firstEndDate(fields, base, now.date) })} />No end date</label>
         </span>
       </PropertyField>}
     </div>
