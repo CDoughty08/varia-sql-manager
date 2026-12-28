@@ -13,7 +13,7 @@ abstract class Pair(Box a, Box b)
     public static readonly string[] Names = ["complete", "behind"];
     public Box Main { get; private set; } = a;
     public Box Copy { get; private set; } = b;
-    public Side[] Sides { get; private set; } = [];
+    public Side[] Sides { get; protected set; } = [];
 
     /// <summary>Makes both targets on the first server, and everything that a link needs.</summary>
     protected abstract Task<Side[]> MakeAsync();

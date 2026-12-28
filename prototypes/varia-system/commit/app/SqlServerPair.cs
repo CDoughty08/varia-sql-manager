@@ -44,10 +44,12 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         return [.. sides];
     }
 
-    public override async Task LinkAsync()
+    public override Task LinkAsync() => LinkAsync(Sides);
+
+    private async Task LinkAsync(Side[] sides)
     {
-        foreach (var side in Sides) await Master(Main).ScalarAsync($"BACKUP DATABASE [{side.Database}] TO DISK = 'NUL'");
-        for (int i = 1; !(await JoinAsync() && await FillAsync()); i++)
+        foreach (var side in sides) await Master(Main).ScalarAsync($"BACKUP DATABASE [{side.Database}] TO DISK = 'NUL'");
+        for (int i = 1; !(await JoinAsync(sides) && await FillAsync(sides)); i++)
         {
             if (i == 6) throw new TimeoutException("The copy does not join.");
             // Now and then the two servers are connected and the copy waits all the same, and goes on waiting. A new start helps.
@@ -55,28 +57,28 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             await Copy.KillAsync();
             await Copy.StartAsync();
             foreach (var box in new[] { Copy, Main })
-                foreach (var side in Sides)
+                foreach (var side in sides)
                     await UntilAsync("the group is gone", async () => { await Master(box).ScalarAsync($"IF EXISTS (SELECT * FROM sys.availability_groups WHERE name = '{side.Database}') DROP AVAILABILITY GROUP [{side.Database}]"); return true; });
             // What it had received so far is of no use for the next try.
-            foreach (var side in Sides) await UntilAsync("the half copy is gone", async () => { await Master(Copy).ScalarAsync($"IF DB_ID('{side.Database}') IS NOT NULL DROP DATABASE [{side.Database}]"); return true; });
+            foreach (var side in sides) await UntilAsync("the half copy is gone", async () => { await Master(Copy).ScalarAsync($"IF DB_ID('{side.Database}') IS NOT NULL DROP DATABASE [{side.Database}]"); return true; });
         }
     }
 
-    private async Task<bool> FillAsync()
+    private async Task<bool> FillAsync(Side[] sides)
     {
-        try { await Task.WhenAll(Sides.Select(FillAsync)); return true; }
+        try { await Task.WhenAll(sides.Select(FillAsync)); return true; }
         catch (TimeoutException error) { Console.WriteLine($"  {Main.Name}: {error.Message}"); return false; }
     }
 
     private static string Mode(Side side) => side.Behind ? "ASYNCHRONOUS_COMMIT" : "SYNCHRONOUS_COMMIT";
 
-    private async Task<bool> JoinAsync()
+    private async Task<bool> JoinAsync(Side[] sides)
     {
         // A server that has just started takes connections before it is ready for this.
         foreach (var box in new[] { Main, Copy }) await UntilAsync("the server is ready for groups", async () => await Master(box).ScalarAsync("SELECT CONVERT(int, SERVERPROPERTY('HadrManagerStatus'))") is 1);
         try
         {
-            foreach (var side in Sides)
+            foreach (var side in sides)
             {
                 string Replica(Box box) => $"N'{_names[box]}' WITH (ENDPOINT_URL = 'tcp://{box.Name}:5022', AVAILABILITY_MODE = {Mode(side)}, FAILOVER_MODE = MANUAL, SEEDING_MODE = AUTOMATIC, SESSION_TIMEOUT = 5, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL))";
                 await Master(Main).ScalarAsync($"CREATE AVAILABILITY GROUP [{side.Database}] WITH (CLUSTER_TYPE = NONE) FOR REPLICA ON {Replica(Main)}, {Replica(Copy)}");
@@ -166,6 +168,69 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             await Master(Copy).ScalarAsync($"DROP AVAILABILITY GROUP [{side.Database}]");
         }
     }
+
+    /// <summary>From now on the copies of both targets are complete.</summary>
+    public void BothComplete() => Sides = [.. Sides.Select(side => side with { Behind = false })];
+
+    private static async Task<bool> HasRoleAsync(Box box, Side side, string role) =>
+        await Master(box).ScalarAsync("SELECT s.role_desc FROM sys.dm_hadr_availability_replica_states AS s JOIN sys.availability_groups AS g ON g.group_id = s.group_id WHERE s.is_local = 1 AND g.name = @group", ("@group", side.Database)) as string == role;
+
+    /// <summary>The copy that took over dies before the old main server has heard of it. That one comes back and is the main server again.
+    /// Anew: it leaves its group first, as in the other failovers. GoesOn: it goes on in its group.</summary>
+    public async Task OldMainTakesOverAsync(Side anew, Side goesOn)
+    {
+        Watch = null;
+        await Copy.KillAsync();
+        await Main.StartAsync();
+        await OpenOldAsync(anew);
+        await UntilAsync($"the old main server has the group {goesOn.Database} again", async () =>
+        {
+            if (await HasRoleAsync(Main, goesOn, "PRIMARY")) return true;
+            Console.WriteLine($"  {Main.Name}: it is not the main server of {goesOn.Database} by itself");
+            await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{goesOn.Database}] FORCE_FAILOVER_ALLOW_DATA_LOSS");
+            return false;
+        });
+        await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{goesOn.Database}] SET (REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 0)");
+        foreach (var side in Sides)
+        {
+            await UntilAsync($"{side.Database} can be written again", async () => (string)(await new SqlServerTarget(Direct(Main, side)).ScalarAsync("SELECT CONVERT(varchar(20), DATABASEPROPERTYEX(DB_NAME(), 'Updateability'))"))! == "READ_WRITE");
+            side.Address.TargetPort = Direct(Main, side).Port;
+        }
+    }
+
+    /// <summary>The server that had taken over becomes the copy again. Anew: with a new copy of the database. GoesOn: in its group, where it takes back
+    /// what the main server does not have.</summary>
+    public async Task CopyAgainAsync(Side anew, Side goesOn)
+    {
+        await Copy.StartAsync();
+        // It comes back as a main server too. It becomes a copy only if its group is offline and the other server has started again since. Before that the command is refused with error 41104.
+        await UntilAsync($"{goesOn.Database} is offline", async () =>
+        {
+            if (await HasRoleAsync(Copy, goesOn, "RESOLVING")) return true;
+            await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{goesOn.Database}] OFFLINE");
+            return false;
+        });
+        await Main.KillAsync();
+        await Main.StartAsync();
+        await UntilAsync($"the server is a copy in {goesOn.Database} again", async () =>
+        {
+            if (await HasRoleAsync(Copy, goesOn, "SECONDARY")) return true;
+            await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{goesOn.Database}] SET (ROLE = SECONDARY)");
+            return false;
+        });
+        await UntilAsync($"{goesOn.Database} follows", async () => { await Master(Copy).ScalarAsync($"ALTER DATABASE [{goesOn.Database}] SET HADR RESUME"); return true; });
+        await UntilAsync($"{goesOn.Database} is complete", () => CompleteAsync(goesOn));
+
+        await UntilAsync("the group is gone", async () => { await Master(Copy).ScalarAsync($"IF EXISTS (SELECT * FROM sys.availability_groups WHERE name = '{anew.Database}') DROP AVAILABILITY GROUP [{anew.Database}]"); return true; });
+        await UntilAsync("the database is gone", async () => { await Master(Copy).ScalarAsync($"IF DB_ID('{anew.Database}') IS NOT NULL DROP DATABASE [{anew.Database}]"); return true; });
+        await UntilAsync($"{anew.Database} is ready", async () => { await new SqlServerTarget(Direct(Main, anew)).CountAsync(""); return true; });
+        await LinkAsync([anew]);
+        // If the new copy needed another start of its server, the other target has to follow again too.
+        await UntilAsync($"{goesOn.Database} is still complete", () => CompleteAsync(goesOn));
+    }
+
+    private async Task<bool> CompleteAsync(Side side) =>
+        await Master(Main).ScalarAsync("SELECT count(*) FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID(@database) AND is_local = 0 AND synchronization_state_desc = 'SYNCHRONIZED'", ("@database", side.Database)) is 1;
 
     private async Task<SqlServerMarks.Mark> ReadMarkAsync(Box box, Side side)
     {
