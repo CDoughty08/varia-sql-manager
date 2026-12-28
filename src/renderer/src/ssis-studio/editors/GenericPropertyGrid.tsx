@@ -18,6 +18,7 @@ import {
 import Icon from '../../Icon'
 import { unlistedSettingsNote } from './editor-router'
 import SsisPropertyGrid from '../properties/SsisPropertyGrid'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface GenericExecutablePropertyGridProps {
   readonly mode: 'executable'
@@ -123,6 +124,7 @@ function GenericExecutableGrid({
     })
   }
 
+  useRegisterSsisEditorApply(() => { onApply(draft); return true })
   const note = unlistedSettingsNote({ executable, descriptors, nativeEditor: Boolean(onOpenWinForms) })
   return <div className="ssis-ed-shell">
     {note && <p className="ssis-ed-hint ssis-ed-unlisted">{note}</p>}
@@ -188,6 +190,7 @@ function GenericDataFlowGrid({
       openRowset: rowsetProp ? (rowsetProp.value?.trim() || undefined) : draft.openRowset
     })
   }
+  useRegisterSsisEditorApply(() => { handleSave(); return true })
 
   const note = unlistedSettingsNote({ component, descriptors })
   return <div className="ssis-ed-shell">

@@ -51,7 +51,7 @@ import type {
   SsisSaveProjectPropertiesInput,
   SsisSaveProjectPropertiesResult
 } from '../../../../shared/ssis-studio/properties'
-import { PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
+import { isPackageDirtyDoc, PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, connectionViewFor } from './workspace-collection'
 
@@ -540,7 +540,7 @@ export class SsisConnectionsAndPackagesController {
       const dirtyMemberDocs = [...this.host.dirtyMap.values()].map(e => e.doc).filter(doc =>
         doc.id === `ssis-params:${input.projectId}`
         || doc.id.startsWith(`ssis-props:conn:${input.projectId}:`)
-        || [...pkgIds].some(id => doc.id === `pkg:${id}` || doc.id === `ssis-vars:${id}` || doc.id === `ssis-props:package:${id}` || doc.id.startsWith(`df:${id}:`))
+        || [...pkgIds].some(id => isPackageDirtyDoc(doc, id))
       )
       if (dirtyMemberDocs.length > 0) {
         const ok = await this.host.confirmDirtyDocs(dirtyMemberDocs, { commitDiscard: true })

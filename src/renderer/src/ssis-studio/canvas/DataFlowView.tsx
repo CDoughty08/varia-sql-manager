@@ -124,7 +124,7 @@ import SchemaPropagationDrawer from '../SchemaPropagationDrawer'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
-import { saveFailureText } from '../services/changed-files'
+import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorDirtyDocPrefix } from '../services/changed-files'
 
 const emptyControlFlowScene: ControlFlowScene = {
   nodes: [],
@@ -246,6 +246,14 @@ export default function DataFlowView({
   const extensionsLoading = useServiceSelector(ssisStudio, s => s.extensionsLoading)
   const extensionsError = useServiceSelector(ssisStudio, s => s.extensionsError)
   const sharedScripts = useServiceSelector(ssisStudio, s => sharedScriptsForSolution(s, solutionId))
+  const hasDirtyComponentEditor = useServiceSelector(
+    ssisStudio,
+    s => s.dirtyDocuments.some(doc => doc.id.startsWith(`${ssisEditorDirtyDocPrefix(packageGraph.packageId)}comp:`))
+  )
+  const hasDirtyAnyEditor = useServiceSelector(
+    ssisStudio,
+    s => s.dirtyDocuments.some(doc => isSsisEditorDirtyDoc(doc.id, packageGraph.packageId))
+  )
   const blueprints = useServiceSelector(ssisStudio, s => blueprintsForSolution(s, solutionId))
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
@@ -1268,8 +1276,43 @@ export default function DataFlowView({
   const commitMutation = useCallback((
     kind: 'logical' | 'layout',
     transform: (cur: DataFlowModelState) => DataFlowModelState,
-    options?: { readonly preservePropagationPlan?: boolean }
+    options?: { readonly preservePropagationPlan?: boolean; readonly targetTaskId?: string }
   ) => {
+    const activeTaskId = currentSessionTaskIdRef.current
+    const targetTaskId = options?.targetTaskId
+    if (targetTaskId && targetTaskId !== activeTaskId) {
+      const targetSess = taskSessionsRef.current.get(targetTaskId)
+      if (!targetSess) return
+      const prev = targetSess.history.current
+      const next = transform(prev)
+      if (
+        next === prev
+        || (next.components === prev.components && next.paths === prev.paths && next.layout === prev.layout)
+      ) {
+        return
+      }
+      if (kind === 'logical') {
+        targetSess.history.pushLogical(next)
+        if (!options?.preservePropagationPlan) {
+          targetSess.propagationPlan = null
+          targetSess.propagationPrevCols = []
+        }
+        if (next.tracesByLineageId !== undefined) targetSess.tracesByLineageId = next.tracesByLineageId
+        if (next.diagnostics !== undefined) targetSess.diagnostics = next.diagnostics
+        if (next.layout !== prev.layout) {
+          const layoutKey = targetSess.taskMeta.taskRefId || targetTaskId
+          if (durableStore) {
+            durableStore.scheduleDataFlowLayoutSave(packageGraph.packageId, layoutKey, next.layout, { taskId: targetTaskId })
+          } else {
+            mergeTaskLayoutIntoSidecar(layoutKey, next.layout)
+          }
+        }
+        syncDirtyRegistrations()
+      } else {
+        targetSess.history.pushLayout(next)
+      }
+      return
+    }
     const hist = historyRef.current
     if (!hist) return
     const prev = hist.current
@@ -1296,7 +1339,7 @@ export default function DataFlowView({
       if (next.diagnostics !== undefined) {
         setDiagnostics(next.diagnostics)
       }
-      const sess = currentSessionTaskIdRef.current ? taskSessionsRef.current.get(currentSessionTaskIdRef.current) : undefined
+      const sess = activeTaskId ? taskSessionsRef.current.get(activeTaskId) : undefined
       if (sess) {
         if (next.tracesByLineageId !== undefined) sess.tracesByLineageId = next.tracesByLineageId
         if (next.diagnostics !== undefined) sess.diagnostics = next.diagnostics
@@ -1311,7 +1354,7 @@ export default function DataFlowView({
     }
     setModel(next)
     setRevisionTick(t => t + 1)
-  }, [scheduleLayoutSave, syncDirtyRegistrations])
+  }, [durableStore, mergeTaskLayoutIntoSidecar, packageGraph.packageId, scheduleLayoutSave, syncDirtyRegistrations])
 
   const handleUndo = useCallback(() => {
     const hist = historyRef.current
@@ -1593,6 +1636,7 @@ export default function DataFlowView({
     if (!id || !liveModel) return
     const comp = liveModel.components.find(c => c.id === id)
     if (!comp) return
+    const owningTaskId = currentSessionTaskIdRef.current ?? undefined
     const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
     setEditorTarget({
       kind: 'component',
@@ -1600,7 +1644,7 @@ export default function DataFlowView({
       upstreamColumns: upstream,
       forceGeneric,
       onApply: updated => {
-        commitMutation('logical', cur => replaceDataFlowComponent(cur, updated))
+        commitMutation('logical', cur => replaceDataFlowComponent(cur, updated), owningTaskId ? { targetTaskId: owningTaskId } : undefined)
       }
     })
   }, [selectedComponents, model, commitMutation])
@@ -2310,12 +2354,28 @@ export default function DataFlowView({
   }, [model])
 
   const saveAllDataFlowAndPackage = useCallback(async (): Promise<boolean> => {
-    if (packageDirty && onEnsurePackageSaved) {
-      const ok = await onEnsurePackageSaved()
-      if (!ok) return false
+    const editorDocs = ssisStudio.getSnapshot().dirtyDocuments.filter(doc => isSsisEditorDirtyDoc(doc.id, packageGraph.packageId))
+    for (const doc of editorDocs) {
+      const applied = await ssisStudio.dirtyCloseGuard.saveDocument(doc.id)
+      if (!applied || !mountedRef.current) return false
     }
-    return await saveLogicalDataFlow()
-  }, [packageDirty, onEnsurePackageSaved, saveLogicalDataFlow])
+    const pkgDirtyNow = packageDirty || ssisStudio.getSnapshot().dirtyDocuments.some(doc => doc.id === `pkg:${packageGraph.packageId}`)
+    if (pkgDirtyNow && onEnsurePackageSaved) {
+      const ok = await onEnsurePackageSaved()
+      if (!ok || !mountedRef.current) return false
+    }
+    return await flushAllDirtySessions()
+  }, [flushAllDirtySessions, onEnsurePackageSaved, packageDirty, packageGraph.packageId, ssisStudio])
+
+  const saveOpenComponentEditorsAndDataFlow = useCallback(async (): Promise<boolean> => {
+    const compPrefix = `${ssisEditorDirtyDocPrefix(packageGraph.packageId)}comp:`
+    const compEditorDocs = ssisStudio.getSnapshot().dirtyDocuments.filter(doc => doc.id.startsWith(compPrefix))
+    for (const doc of compEditorDocs) {
+      const applied = await ssisStudio.dirtyCloseGuard.saveDocument(doc.id)
+      if (!applied || !mountedRef.current) return false
+    }
+    return await flushAllDirtySessions()
+  }, [flushAllDirtySessions, packageGraph.packageId, ssisStudio])
 
   const handleOpenProperties = useCallback((targetNodeId?: string, targetConstraintId?: string) => {
     const liveModel = resolvedTaskId && currentSessionTaskIdRef.current === resolvedTaskId
@@ -2798,15 +2858,16 @@ export default function DataFlowView({
     if (!taskMeta) return
     setSaveError('')
     try {
-      // M-15 + H-12: Flush unsaved .dtsx edits (Control Flow & Data Flow) before invoking remote extension reflection.
-      if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
+      // M-15 + H-12: Confirm open editors and flush unsaved .dtsx edits (Control Flow & Data Flow) before invoking remote extension reflection.
+      const editorsOk = await ssisStudio.confirmPackageEditorsDirty(packageGraph.packageId)
+      if (!editorsOk || !mountedRef.current) return
+      const pkgDirtyNow = packageDirtyRef.current || ssisStudio.getSnapshot().dirtyDocuments.some(doc => doc.id === `pkg:${packageGraph.packageId}`)
+      if (pkgDirtyNow && onEnsurePackageSavedRef.current) {
         const pkgOk = await onEnsurePackageSavedRef.current()
         if (!pkgOk || !mountedRef.current) return
       }
-      if (historyRef.current?.isLogicalDirty) {
-        const dfOk = await saveLogicalDataFlow()
-        if (!dfOk || !mountedRef.current) return
-      }
+      const dfOk = await flushAllDirtySessions()
+      if (!dfOk || !mountedRef.current) return
       await ssisStudio.openRemoteExtensionEditor({
         packageId: packageGraph.packageId,
         targetKind: 'component',
@@ -2821,7 +2882,7 @@ export default function DataFlowView({
         setSaveError(error instanceof Error ? error.message : 'Could not open extension properties editor.')
       }
     }
-  }, [taskMeta, saveLogicalDataFlow, ssisStudio, packageGraph.packageId])
+  }, [taskMeta, flushAllDirtySessions, ssisStudio, packageGraph.packageId])
 
   const selectedSingleComp: SsisDataFlowComponentDto | undefined = useMemo(() => {
     if (!model || selectedComponents.size !== 1) return undefined
@@ -2929,7 +2990,8 @@ export default function DataFlowView({
       taskId: targetTaskId,
       getModel: () => (currentSessionTaskIdRef.current === targetTaskId ? (historyRef.current?.current ?? null) : null),
       getAttachedViewerPathIds: () => livePropsHostRef.current.attachedViewerPathIds,
-      isDirty: () => (currentSessionTaskIdRef.current === targetTaskId ? (historyRef.current?.isLogicalDirty ?? false) : false),
+      isDirty: () => (currentSessionTaskIdRef.current === targetTaskId ? (historyRef.current?.isLogicalDirty ?? false) : false)
+        || ssisStudio.getSnapshot().dirtyDocuments.some(doc => isSsisEditorDirtyDoc(doc.id, packageGraph.packageId)),
       commitLogical: transform => {
         if (currentSessionTaskIdRef.current !== targetTaskId) return
         livePropsHostRef.current.commitMutation('logical', transform)
@@ -2950,11 +3012,11 @@ export default function DataFlowView({
       if (livePropSourceHandleRef.current === handle) livePropSourceHandleRef.current = null
       disp.dispose()
     }
-  }, [packageGraph.packageId, packageGraph.packageName, packageGraph.projectId, resolvedTaskId, isCurrentTaskLoaded, ssisDocuments])
+  }, [packageGraph.packageId, packageGraph.packageName, packageGraph.projectId, resolvedTaskId, isCurrentTaskLoaded, ssisDocuments, ssisStudio])
 
   useEffect(() => {
     livePropSourceHandleRef.current?.notify()
-  }, [model, revisionTick, attachedViewerPathIds])
+  }, [model, revisionTick, attachedViewerPathIds, hasDirtyAnyEditor])
 
   // Publish selection changes to the unified Properties pane (single component, single path, or parent Data Flow Task; multi-select leaves target unchanged).
   const selectedPropertyLabel = selectedSingleComp
@@ -3159,9 +3221,9 @@ export default function DataFlowView({
       <div className="ssis-bar-spacer" />
 
       <DesignerSaveState
-        dirty={isLogicalDirty}
+        dirty={isLogicalDirty || hasDirtyComponentEditor}
         dirtyLabel="Unsaved Data Flow"
-        dirtyTitle="Unsaved logical Data Flow changes to .dtsx XML"
+        dirtyTitle={hasDirtyComponentEditor && !isLogicalDirty ? 'Unsaved changes in an open component editor' : 'Unsaved logical Data Flow changes to .dtsx XML'}
         cleanLabel="Data Flow Clean"
         cleanTitle="Clean Git: Data Flow layout lives in .varia.json without dirtying .dtsx"
         layoutSaving={layoutSaving}
@@ -3169,11 +3231,11 @@ export default function DataFlowView({
 
       <button
         type="button"
-        className={`ui-button${isLogicalDirty ? ' primary' : ''}`}
-        data-control-variant={isLogicalDirty ? undefined : 'secondary'}
-        disabled={saving || !isLogicalDirty}
+        className={`ui-button${(isLogicalDirty || hasDirtyComponentEditor) ? ' primary' : ''}`}
+        data-control-variant={(isLogicalDirty || hasDirtyComponentEditor) ? undefined : 'secondary'}
+        disabled={saving || !(isLogicalDirty || hasDirtyComponentEditor)}
         title="Save Data Flow pipeline changes to .dtsx (Ctrl+S)"
-        onClick={() => { void saveLogicalDataFlow() }}
+        onClick={() => { void saveOpenComponentEditorsAndDataFlow() }}
       >
         <Icon name="save" />
         <ReservedLabel text={saving ? 'Saving…' : 'Save Data Flow'} options={['Saving…', 'Save Data Flow']} />

@@ -11,6 +11,7 @@ import { ColumnLineageStore } from './properties/column-lineage-store'
 import { SsisPropertiesStore } from './properties/properties-store'
 import { ScriptSessionStore, scriptSessionKey, type ScriptStoreApi } from './scripts/ScriptSessionStore'
 import type { SemanticDiffInitialTarget } from './SemanticDiffView'
+import { isPackageDesignerDirtyDoc } from './services/changed-files'
 import type { SsisStudioService } from './SsisStudioService'
 import { VariablesSessionStore } from './variables/VariablesSessionStore'
 
@@ -65,6 +66,7 @@ export interface SsisDocumentServiceDeps {
     | 'savePackageVariables'
   > & Partial<Pick<
     SsisStudioService,
+    | 'confirmPackageDirty'
     | 'lintPackage'
     | 'analyzePortability'
     | 'detachActiveDataViewers'
@@ -158,8 +160,7 @@ export function dirtyDocIdsForDocument(
 ): readonly string[] {
   if (doc.kind === 'package' && doc.packageId) {
     const pkgId = doc.packageId
-    const dfPrefix = `df:${pkgId}:`
-    return dirtyDocs.filter(d => d.id === `pkg:${pkgId}` || d.id.startsWith(dfPrefix)).map(d => d.id)
+    return dirtyDocs.filter(d => isPackageDesignerDirtyDoc(d.id, pkgId)).map(d => d.id)
   }
   if (doc.kind === 'script' && doc.scriptKey) {
     const fromStore = new Set(scripts.getDirtyDocIds(doc.scriptKey))

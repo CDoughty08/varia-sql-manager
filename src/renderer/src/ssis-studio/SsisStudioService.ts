@@ -40,6 +40,7 @@ import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
 import type { LongRunService } from '../services/long-runs'
 import type { WorkspaceService } from '../services/workspace'
 import type { SsisProjectEnvPreview } from './env-matrix-merge'
+import { isSsisEditorDirtyDoc } from './services/changed-files'
 import { SsisConnectionsAndPackagesController } from './services/connections-and-packages'
 import { SsisDiagnosticsAndDiffController } from './services/diagnostics-and-diff'
 import { SsisDirtyAndPanelsController } from './services/dirty-and-panels'
@@ -51,7 +52,7 @@ import { SsisRemoteAndPluginsController } from './services/remote-and-plugins'
 import { SsisSearchAndLibrariesController } from './services/search-and-libraries'
 import {
   deactivatedSsisStudioPatch, emptySsisWorkspace, initialSsisStudioSnapshot,
-  type DirtyEntry, type SsisConnectionEditorState, type SsisOpenPackageRef, type SsisPackageDiagnosticsState,
+  type DirtyEntry, type RegisterDirtyDocumentOptions, type SsisConnectionEditorState, type SsisOpenPackageRef, type SsisPackageDiagnosticsState,
   type SsisPackageExecutionState, type SsisPackagePortabilityState, type SsisServiceHost,
   type SsisSolutionAppearanceTarget, type SsisSolutionClosedEvent, type SsisStudioConfirmApi,
   type SsisStudioContextState, type SsisStudioSnapshot
@@ -324,7 +325,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   private syncDirtyList(): void {
-    this.patch({ dirtyDocuments: [...this.dirtyMap.values()].map(entry => entry.doc) })
+    const editors: SsisDirtyDocument[] = []
+    const rest: SsisDirtyDocument[] = []
+    for (const { doc } of this.dirtyMap.values()) {
+      if (isSsisEditorDirtyDoc(doc.id)) editors.push(doc)
+      else rest.push(doc)
+    }
+    this.patch({ dirtyDocuments: editors.length === 0 ? rest : [...editors, ...rest] })
     this.syncContextStore(undefined, undefined, this.dirtyMap.size > 0)
   }
 
@@ -401,9 +408,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   async cancelRequest(requestId: string): Promise<void> { if (this.api.ssisStudio) await this.api.ssisStudio.cancel([requestId]).catch(() => {}) }
 
   // Delegations: Dirty & Panels
-  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable { return this.dirtyPanelsCtrl.registerDirtyDocument(doc, onSave) }
+  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>, options?: RegisterDirtyDocumentOptions): Disposable { return this.dirtyPanelsCtrl.registerDirtyDocument(doc, onSave, options) }
   markDocumentClean(id: string): void { this.dirtyPanelsCtrl.markDocumentClean(id) }
   confirmDirtyDocument(docId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmDirtyDocument(docId) }
+  confirmPackageEditorsDirty(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageEditorsDirty(packageId) }
+  confirmPackageDirty(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageDirty(packageId) }
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }
   registerActivePropertiesTargetProvider(provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null): Disposable { return this.dirtyPanelsCtrl.registerActivePropertiesTargetProvider(provider) }

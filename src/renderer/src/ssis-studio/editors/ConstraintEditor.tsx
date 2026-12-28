@@ -16,6 +16,7 @@ import {
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConstraintEditorProps {
   readonly constraint: SsisPrecedenceConstraintDto
@@ -72,6 +73,7 @@ export default function ConstraintEditor({
   const handleSave = () => {
     onApply(applyConstraintConfig(constraint, config))
   }
+  useRegisterSsisEditorApply(() => { handleSave(); return true })
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">

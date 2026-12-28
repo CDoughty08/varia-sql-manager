@@ -24,6 +24,7 @@ import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ScriptTaskEditorProps {
   readonly executable: SsisExecutableDto
@@ -364,21 +365,25 @@ export default function ScriptTaskEditor({
     setRefsDirty(false)
   }
 
-  const handleApplyOnly = async () => {
-    if (actionBusy) return
+  const handleApplyOnly = async (): Promise<boolean> => {
+    if (actionBusy) return false
     setActionBusy(true)
     setActionError('')
     try {
       await persistExternalizedRefsIfNeeded()
-      if (!aliveRef.current) return
+      if (!aliveRef.current) return false
       onApply(buildUpdatedExecutable())
+      return true
     } catch (err) {
-      if (!aliveRef.current) return
-      setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+      if (aliveRef.current) {
+        setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+      }
+      return false
     } finally {
       if (aliveRef.current) setActionBusy(false)
     }
   }
+  useRegisterSsisEditorApply(handleApplyOnly)
 
   const handleApplyAndEdit = async () => {
     if (actionBusy || isVisualBasic || !onApplyAndEditScript) return

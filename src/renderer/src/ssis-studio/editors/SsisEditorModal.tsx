@@ -1,7 +1,8 @@
 // Unified Calm Pro modal host & Inspector Router for all PR 3C-1 Control Flow & Data Flow native editors.
 // Hosted in a resizable/maximizable OS DialogWindow (`ssisEditor`) with automatic in-page fallback (z-index 800,
 // below ExpressionEditorModal 900 and MenuService 30000).
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
@@ -18,9 +19,15 @@ import Icon from '../../Icon'
 import DialogFooter from '../../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../../popouts/DialogWindow'
 import { trapFocus } from '../../trap-focus'
+import { ssisEditorDirtyDocPrefix } from '../services/changed-files'
 import ConditionalSplitEditor from './ConditionalSplitEditor'
 import ConstraintEditor from './ConstraintEditor'
 import DerivedColumnEditor from './DerivedColumnEditor'
+import {
+  SsisEditorApplyContext,
+  type SsisEditorApplyHandler,
+  type SsisEditorApplyRegistrar
+} from './editor-apply-context'
 import {
   resolveConstraintEditorRoute,
   resolveDataFlowEditorRoute,
@@ -110,6 +117,7 @@ export default function SsisEditorModal({
   onExtractProtectedScript
 }: SsisEditorModalProps) {
   const workbench = useOptionalWorkbench()
+  const ssisStudio = workbench?.ssisStudio
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const targetKey = target.kind === 'executable'
@@ -117,23 +125,68 @@ export default function SsisEditorModal({
     : target.kind === 'constraint'
       ? `pc:${target.constraint.id || target.constraint.refId}`
       : `comp:${target.component.id || target.component.refId}`
+  const editorDocId = `${ssisEditorDirtyDocPrefix(packageId)}${targetKey}`
 
-  const [showPropertyGrid, setShowPropertyGrid] = useState(
-    (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
-  )
-  const [dirty, setDirty] = useState(false)
+  const forceGenericFlag = (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
+  const dirtyScopeKey = `${editorDocId}:${forceGenericFlag}`
+
+  const [showPropertyGrid, setShowPropertyGrid] = useState(forceGenericFlag)
+  const [dirtyState, setDirtyState] = useState<{ readonly scopeKey: string; readonly revision: number } | null>(null)
+  const dirty = dirtyState?.scopeKey === dirtyScopeKey && dirtyState.revision > 0
+  const dirtyRevision = dirty ? dirtyState!.revision : 0
+  const [raiseSeq, setRaiseSeq] = useState(0)
   const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | null>(null)
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
+  const applyHandlerRef = useRef<SsisEditorApplyHandler | null>(null)
+  const applyingFromGuardRef = useRef(false)
+  const dirtyScopeKeyRef = useRef(dirtyScopeKey)
+  dirtyScopeKeyRef.current = dirtyScopeKey
+  const dirtyDisposerRef = useRef<{
+    readonly id: string
+    readonly revision: number
+    readonly name: string
+    readonly projectId: string | undefined
+    dispose(): void
+  } | null>(null)
+
+  const registerApply = useCallback<SsisEditorApplyRegistrar>(handler => {
+    applyHandlerRef.current = handler
+    return () => {
+      if (applyHandlerRef.current === handler) applyHandlerRef.current = null
+    }
+  }, [])
+
+  const clearDirtyRegistration = useCallback(() => {
+    if (dirtyDisposerRef.current) {
+      dirtyDisposerRef.current.dispose()
+      dirtyDisposerRef.current = null
+    }
+  }, [])
+
+  const clearDirtyState = useCallback(() => {
+    clearDirtyRegistration()
+    setDirtyState(null)
+  }, [clearDirtyRegistration])
+
   useEffect(() => {
-    setShowPropertyGrid((target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false)
-    setDirty(false)
+    setShowPropertyGrid(forceGenericFlag)
+    clearDirtyState()
     setPendingAction(null)
-  }, [targetKey, target.kind === 'executable' || target.kind === 'component' ? target.forceGeneric : false])
+  }, [targetKey, forceGenericFlag, clearDirtyState])
+
+  const bumpDirty = useCallback(() => {
+    const scopeKey = dirtyScopeKeyRef.current
+    setDirtyState(prev => ({
+      scopeKey,
+      revision: prev?.scopeKey === scopeKey ? prev.revision + 1 : 1
+    }))
+  }, [])
 
   const markDirty = useCallback((isDirty: boolean) => {
-    setDirty(prev => prev || isDirty)
-  }, [])
+    if (!isDirty || applyingFromGuardRef.current) return
+    bumpDirty()
+  }, [bumpDirty])
 
   useEffect(() => {
     if (!dialogEl) return
@@ -144,19 +197,33 @@ export default function SsisEditorModal({
     ;(firstInput ?? dialogEl).focus()
   }, [dialogEl, targetKey, showPropertyGrid])
 
+  useEffect(() => {
+    if (raiseSeq <= 0 || !dialogEl) return
+    const doc = dialogEl.ownerDocument
+    if (dialogEl.contains(doc.activeElement)) return
+    const firstInput =
+      dialogEl.querySelector<HTMLElement>('.ssis-ed-body input:not(:disabled), .ssis-ed-body select:not(:disabled), .ssis-ed-body textarea:not(:disabled)')
+      ?? dialogEl.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
+      ?? dialogEl.querySelector<HTMLElement>('button:not(:disabled)')
+    ;(firstInput ?? dialogEl).focus()
+  }, [raiseSeq, dialogEl])
+
   // After the field's own handler. Drawing the editor again before it would put the old text back and lose the first character.
   const noteEdit = (event: FormEvent) => {
+    if (applyingFromGuardRef.current) return
     const field = event.target as HTMLInputElement | null
     if (field?.type === 'search' || field?.dataset?.ssisNonDirty === 'true') return
-    setDirty(true)
+    bumpDirty()
   }
 
   const forceClose = () => {
-    setDirty(false)
+    clearDirtyState()
     setPendingAction(null)
     onClose()
     returnFocusTo(returnFocus)
   }
+  const forceCloseRef = useRef(forceClose)
+  forceCloseRef.current = forceClose
 
   const requestClose = () => {
     if (dirty) {
@@ -187,7 +254,7 @@ export default function SsisEditorModal({
   const confirmPendingAction = () => {
     const action = pendingAction
     setPendingAction(null)
-    setDirty(false)
+    clearDirtyState()
     if (action === 'toggleView') {
       setShowPropertyGrid(v => !v)
     } else if (action === 'openWinForms') {
@@ -213,6 +280,96 @@ export default function SsisEditorModal({
   const fixedHeightModal = !showPropertyGrid && (route.editor === 'scriptTask' || route.editor === 'scriptComponent')
 
   const headingTitle = showPropertyGrid ? `${route.subtitle} — Properties` : route.title
+  const rawDirtyDocName = showPropertyGrid || !route.subtitle || route.subtitle === headingTitle || headingTitle.startsWith(route.subtitle)
+    ? headingTitle
+    : `${route.subtitle} (${headingTitle})`
+  const dirtyDocName = rawDirtyDocName.slice(0, 240)
+
+  const applyFromCloseGuard = async (): Promise<boolean> => {
+    if (dialogEl?.querySelector('[aria-invalid="true"]')) {
+      setRaiseSeq(n => n + 1)
+      return false
+    }
+    const active = dialogEl?.ownerDocument.activeElement as HTMLElement | null | undefined
+    if (active && dialogEl?.contains(active) && typeof active.blur === 'function') {
+      applyingFromGuardRef.current = true
+      try {
+        flushSync(() => { active.blur() })
+      } finally {
+        applyingFromGuardRef.current = false
+      }
+    }
+    if (dialogEl?.querySelector('[aria-invalid="true"]')) {
+      setRaiseSeq(n => n + 1)
+      return false
+    }
+    const handler = applyHandlerRef.current
+    if (!handler) {
+      setRaiseSeq(n => n + 1)
+      return false
+    }
+    const applied = await handler()
+    if (!applied) {
+      setRaiseSeq(n => n + 1)
+      return false
+    }
+    return true
+  }
+  const applyFromCloseGuardRef = useRef(applyFromCloseGuard)
+  applyFromCloseGuardRef.current = applyFromCloseGuard
+
+  const raiseEditorWindow = () => {
+    setRaiseSeq(n => n + 1)
+  }
+  const raiseEditorWindowRef = useRef(raiseEditorWindow)
+  raiseEditorWindowRef.current = raiseEditorWindow
+
+  useEffect(() => {
+    if (!ssisStudio?.registerDirtyDocument) return
+    if (!dirty || dirtyRevision <= 0) {
+      clearDirtyRegistration()
+      return
+    }
+    const existing = dirtyDisposerRef.current
+    if (
+      existing
+      && existing.id === editorDocId
+      && existing.revision === dirtyRevision
+      && existing.name === dirtyDocName
+      && existing.projectId === projectId
+    ) {
+      return
+    }
+    const disp = ssisStudio.registerDirtyDocument({
+      id: editorDocId,
+      name: dirtyDocName,
+      ...(projectId ? { projectId } : {}),
+      packageId,
+      revision: dirtyRevision
+    }, () => applyFromCloseGuardRef.current(), {
+      onCancel: () => raiseEditorWindowRef.current()
+    })
+    dirtyDisposerRef.current = {
+      id: editorDocId,
+      revision: dirtyRevision,
+      name: dirtyDocName,
+      projectId,
+      dispose: () => disp.dispose()
+    }
+    existing?.dispose()
+  }, [ssisStudio, dirty, dirtyRevision, editorDocId, dirtyDocName, projectId, packageId, clearDirtyRegistration])
+
+  useEffect(() => () => {
+    clearDirtyRegistration()
+  }, [clearDirtyRegistration])
+
+  useEffect(() => {
+    if (!ssisStudio?.onDidDiscardDirtyDocument) return
+    const disp = ssisStudio.onDidDiscardDirtyDocument(docId => {
+      if (docId === editorDocId) forceCloseRef.current()
+    })
+    return () => disp.dispose()
+  }, [ssisStudio, editorDocId])
 
   return <DialogWindow
     kind="ssisEditor"
@@ -220,7 +377,9 @@ export default function SsisEditorModal({
     backdropClassName="ssis-editor-backdrop"
     onBackdropMouseDown={requestClose}
     onClose={requestClose}
+    raise={raiseSeq > 0 ? raiseSeq : undefined}
   >
+    <SsisEditorApplyContext.Provider value={registerApply}>
     <div
       ref={setDialogEl}
       className={`connection-modal ssis-editor-modal${wideModal ? ' is-wide' : ''}${fixedHeightModal ? ' is-fixed-height' : ''}`}
@@ -320,7 +479,7 @@ export default function SsisEditorModal({
         onApply={updated => { target.onApply(updated); forceClose() }}
         onApplyAndEditScript={onEditScript ? async (updated, opts) => {
           target.onApply(updated)
-          setDirty(false)
+          clearDirtyState()
           await onEditScript(opts)
           forceClose()
         } : undefined}
@@ -397,7 +556,7 @@ export default function SsisEditorModal({
         onApply={updated => { target.onApply(updated); forceClose() }}
         onApplyAndEditScript={onEditScript ? async (updated, opts) => {
           target.onApply(updated)
-          setDirty(false)
+          clearDirtyState()
           await onEditScript(opts)
           forceClose()
         } : undefined}
@@ -441,5 +600,6 @@ export default function SsisEditorModal({
         }}
       />}
     </div>
+    </SsisEditorApplyContext.Provider>
   </DialogWindow>
 }

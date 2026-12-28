@@ -16,6 +16,7 @@ import {
   type FlatFileSourceConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface FlatFileEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -35,6 +36,7 @@ export default function FlatFileEditor(props: FlatFileEditorProps) {
 
 function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatFileEditorProps) {
   const [config, setConfig] = useState<FlatFileSourceConfig>(() => parseFlatFileSourceConfig(component))
+  useRegisterSsisEditorApply(() => { onApply(applyFlatFileSourceConfig(component, config)); return true })
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 
@@ -150,6 +152,7 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
 
 function FlatFileDestinationForm({ component, upstreamColumns, connections, onApply, onCancel, onDirtyChange }: FlatFileEditorProps) {
   const [config, setConfig] = useState<FlatFileDestinationConfig>(() => parseFlatFileDestinationConfig(component))
+  useRegisterSsisEditorApply(() => { onApply(applyFlatFileDestinationConfig(component, config)); return true })
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 

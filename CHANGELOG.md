@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Unsaved changes in open SSIS editors lost on close:** Closing a package, closing its solution, or quitting Varia now asks about unapplied changes in open task, precedence constraint, and Data Flow component editors before closing—applying them into the package on Save, discarding them on Don't Save, or bringing the editor window forward on Cancel.
 
 ## [0.13.2] - 2026-12-26
 

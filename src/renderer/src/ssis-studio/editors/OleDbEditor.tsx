@@ -22,6 +22,7 @@ import {
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import TabLabel from '../../kit/TabLabel'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface OleDbEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -43,6 +44,7 @@ function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyCha
   const [tab, setTab] = useState<'connection' | 'columns'>('connection')
   const [config, setConfig] = useState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
   const [timeoutText, setTimeoutText] = useState(() => String(parseOleDbSourceConfig(component).commandTimeout))
+  useRegisterSsisEditorApply(() => { onApply(applyOleDbSourceConfig(component, config)); return true })
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
@@ -254,6 +256,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
   const [tab, setTab] = useState<'connection' | 'mappings'>('connection')
   const [config, setConfig] = useState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
   const [commitSizeText, setCommitSizeText] = useState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
+  useRegisterSsisEditorApply(() => { onApply(applyOleDbDestinationConfig(component, config)); return true })
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections

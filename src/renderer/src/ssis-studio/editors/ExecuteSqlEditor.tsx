@@ -22,6 +22,7 @@ import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../s
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import TabLabel from '../../kit/TabLabel'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ExecuteSqlEditorProps {
   readonly executable: SsisExecutableDto
@@ -198,6 +199,7 @@ export default function ExecuteSqlEditor({
     }
     onApply(updated)
   }
+  useRegisterSsisEditorApply(() => { handleSave(); return true })
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="Execute SQL Task sections">

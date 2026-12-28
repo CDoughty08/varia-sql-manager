@@ -295,9 +295,15 @@ export type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & {
   readonly platform?: string
 }
 
+export interface RegisterDirtyDocumentOptions {
+  /** Called when the user cancels a close confirmation for this dirty document (e.g. to focus its editor window). */
+  readonly onCancel?: () => void
+}
+
 export interface DirtyEntry {
   readonly doc: SsisDirtyDocument
   readonly onSave: () => Promise<boolean>
+  readonly onCancel?: () => void
 }
 
 export interface SsisServiceHost {

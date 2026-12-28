@@ -10,6 +10,7 @@ import type {
   SsisWorkspaceOpenMode,
   SsisWorkspaceSnapshot
 } from '../../../../shared/ssis-studio/contracts'
+import { isPackageDirtyDoc } from './changed-files'
 import {
   unwrap,
   waitForNextPaint,
@@ -378,9 +379,7 @@ export class SsisWorkspaceLifecycleController {
       } else {
         for (const [id, entry] of [...this.host.dirtyMap.entries()]) {
           const matchesProject = !!entry.doc.projectId && closingProjectIds.has(entry.doc.projectId)
-          const matchesPkg = [...closingPackageIds].some(pkgId => (
-            id === `pkg:${pkgId}` || id === `ssis-vars:${pkgId}` || id.startsWith(`df:${pkgId}:`)
-          ))
+          const matchesPkg = [...closingPackageIds].some(pkgId => isPackageDirtyDoc(entry.doc, pkgId))
           if (matchesProject || matchesPkg) this.host.dirtyMap.delete(id)
         }
       }

@@ -19,6 +19,7 @@ import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface LoopEditorProps {
   readonly executable: SsisExecutableDto
@@ -70,6 +71,7 @@ export function ForLoopEditor({
       attributes: nextAttributes
     })
   }
+  useRegisterSsisEditorApply(() => { handleSave(); return true })
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
@@ -313,6 +315,7 @@ export function ForEachLoopEditor({
       forEachXml
     })
   }
+  useRegisterSsisEditorApply(() => { handleSave(); return true })
 
   const totalExpressionsCount = enumExprs.length + propertyExpressions.length
 

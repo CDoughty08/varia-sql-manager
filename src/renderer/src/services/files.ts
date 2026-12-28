@@ -18,6 +18,7 @@ export interface SsisDirtyDocument {
   readonly name: string
   readonly revision: number
   readonly projectId?: string
+  readonly packageId?: string
   /** The connection manager the edits are for, by its listed id. One inside a package belongs to that package's file. */
   readonly connection?: { readonly id: string; readonly packageId?: string }
 }
@@ -28,6 +29,8 @@ export interface SsisDirtyCloseGuard {
   saveDocument(id: string): Promise<boolean>
   /** Current edit revision of a dirty SSIS document, or undefined if it is no longer dirty/open. */
   documentRevision(id: string): number | undefined
+  /** Called when the user cancels a close confirmation for a dirty SSIS document (e.g. to focus its editor window). */
+  cancelClose?(id: string): void
 }
 export interface FileServiceOptions {
   /** Tools › Options › Environment › Documents › Reload modified files unless there are unsaved changes. */
@@ -487,11 +490,20 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         else approved.delete(id)
       }
       // Confirm any unsaved SSIS Studio documents before ending SQL sessions or closing the window.
+      // Re-reads dirtyDocuments() each step so applying an open task/component editor (which can dirty or bump
+      // its package/data-flow entry) prompts for that updated package before quitting.
       const approvedSsis = new Map<string, number>()
+      const skippedSsis = new Set<string>()
       if (ssisDirty) {
-        for (const doc of ssisDirty.dirtyDocuments()) {
+        for (;;) {
+          const doc = ssisDirty.dirtyDocuments().find(entry => !approvedSsis.has(entry.id) && !skippedSsis.has(entry.id))
+          if (!doc) break
           const decision = unwrap(await this.api.confirmClose(doc.name))
-          if (this.disposed || decision === 'cancel') return
+          if (this.disposed) return
+          if (decision === 'cancel') {
+            ssisDirty.cancelClose?.(doc.id)
+            return
+          }
           if (decision === 'save') {
             if (!await ssisDirty.saveDocument(doc.id)) return
             if (ssisDirty.documentRevision(doc.id) !== undefined)
@@ -502,6 +514,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
           if (currentRevision !== undefined && currentRevision !== doc.revision)
             throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing it.`)
           if (currentRevision !== undefined) approvedSsis.set(doc.id, currentRevision)
+          else skippedSsis.add(doc.id)
         }
       }
       // A kept single-server BigQuery tab's job keeps running and re-attaches at the next start (docs/bigquery.md, Quitting Varia leaves

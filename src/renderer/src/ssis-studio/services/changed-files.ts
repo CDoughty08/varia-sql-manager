@@ -15,9 +15,39 @@ export function saveFailureText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
-/** Whether a dirty document is one of the package's editors: designer, data flow, Variables, Properties or a connection manager in it. */
+/** Dirty document ID prefix for an open SSIS task/component/constraint modal editor tied to a package. */
+export const ssisEditorDirtyDocPrefix = (packageId: string): string => `ssis-editor:${packageId}:`
+
+/** Whether a dirty document ID represents an open SSIS modal editor (optionally scoped to one package). */
+export function isSsisEditorDirtyDoc(docId: string, packageId?: string): boolean {
+  return packageId !== undefined ? docId.startsWith(ssisEditorDirtyDocPrefix(packageId)) : docId.startsWith('ssis-editor:')
+}
+
+/** Extracts the owning `packageId` from an `ssis-editor:<packageId>:<targetKey>` dirty document, or undefined. */
+export function ssisEditorPackageId(docOrId: SsisDirtyDocument | string): string | undefined {
+  const docId = typeof docOrId === 'string' ? docOrId : docOrId.id
+  if (!docId.startsWith('ssis-editor:')) return undefined
+  if (typeof docOrId !== 'string' && docOrId.packageId) return docOrId.packageId
+  const rest = docId.slice('ssis-editor:'.length)
+  for (const marker of [':exec:', ':pc:', ':comp:']) {
+    const idx = rest.lastIndexOf(marker)
+    if (idx > 0) return rest.slice(0, idx)
+  }
+  const sep = rest.indexOf(':')
+  return sep > 0 ? rest.slice(0, sep) : undefined
+}
+
+/** Whether a dirty document belongs to a package designer tab (Control Flow, Data Flow, or open task/component/constraint editor). */
+export function isPackageDesignerDirtyDoc(docId: string, packageId: string): boolean {
+  return docId === `pkg:${packageId}` || docId.startsWith(`df:${packageId}:`) || isSsisEditorDirtyDoc(docId, packageId)
+}
+
+/** Whether a dirty document is one of the package's editors: designer, data flow, open modal editor, Variables, Properties or a connection manager in it. */
 export function isPackageDirtyDoc({ id: docId, connection }: SsisDirtyDocument, packageId: string): boolean {
-  return connection?.packageId === packageId || docId === `pkg:${packageId}` || docId === `ssis-vars:${packageId}` || docId === `ssis-props:package:${packageId}` || docId.startsWith(`df:${packageId}:`)
+  return connection?.packageId === packageId
+    || isPackageDesignerDirtyDoc(docId, packageId)
+    || docId === `ssis-vars:${packageId}`
+    || docId === `ssis-props:package:${packageId}`
 }
 
 export interface SaveChangeActions {

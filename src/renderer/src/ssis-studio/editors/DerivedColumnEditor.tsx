@@ -17,6 +17,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface DerivedColumnEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -205,6 +206,7 @@ export default function DerivedColumnEditor({
   const handleSave = () => {
     onApply(applyDerivedColumnConfig(component, config))
   }
+  useRegisterSsisEditorApply(() => { handleSave(); return true })
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">

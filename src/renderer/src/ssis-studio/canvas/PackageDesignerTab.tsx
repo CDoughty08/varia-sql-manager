@@ -127,7 +127,7 @@ import {
   type PackageCanvasSelectionSnapshot
 } from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
-import { saveFailureText } from '../services/changed-files'
+import { isSsisEditorDirtyDoc, saveFailureText } from '../services/changed-files'
 
 export type { PackageSubTab }
 
@@ -359,6 +359,7 @@ export default function PackageDesignerTab({
   const workspaceKind = ownerSolution.kind
   const standalonePackageId = ownerSolution.standalonePackage?.id
   const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
+  const hasDirtyOpenEditor = useServiceSelector(ssisStudio, s => s.dirtyDocuments.some(doc => isSsisEditorDirtyDoc(doc.id, packageId)))
   const allConnections = useServiceSnapshot(connections)
   const sqlServerConnections = useMemo(
     () => allConnections
@@ -977,28 +978,70 @@ export default function PackageDesignerTab({
     return true
   }, [durableStore, packageId, saveLogicalPackage])
 
+  const saveOpenEditorsAndPackage = useCallback(async (): Promise<boolean> => {
+    const editorDocs = ssisStudio.getSnapshot().dirtyDocuments.filter(doc => isSsisEditorDirtyDoc(doc.id, packageId))
+    for (const doc of editorDocs) {
+      const applied = await ssisStudio.dirtyCloseGuard.saveDocument(doc.id)
+      if (!applied || !mountedRef.current) return false
+    }
+    return ensureAllPackageChangesSaved()
+  }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
+
+  const confirmOpenEditorsThenSavePackage = useCallback(async (): Promise<boolean> => {
+    const confirmed = await ssisStudio.confirmPackageEditorsDirty(packageId)
+    if (!confirmed || !mountedRef.current) return false
+    return ensureAllPackageChangesSaved()
+  }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
+
   const isLogicalDirty = historyRef.current?.isLogicalDirty ?? false
   const logicalRevision = historyRef.current?.logicalRevision ?? 0
+  const fallbackDirtyDisposerRef = useRef<{ readonly revision: number; readonly name: string; readonly projectId: string | undefined; dispose(): void } | null>(null)
+  const saveLogicalPackageRef = useRef(saveLogicalPackage)
+  saveLogicalPackageRef.current = saveLogicalPackage
+  const packageDirtyMetaRef = useRef({ packageName, projectId, graphPackageName: graphMeta?.packageName })
+  packageDirtyMetaRef.current = { packageName, projectId, graphPackageName: graphMeta?.packageName }
 
-  // Integrate with PR 2A's dirty SSIS close guard ONLY when logical .dtsx XML is dirty (Clean Git!).
-  // When backed by PackageDesignerSessionStore, dirty registrations survive React unmount until explicit package close.
-  useEffect(() => {
+  const syncControlFlowDirty = useCallback(() => {
     if (durableStore) {
       durableStore.syncControlFlowDirty(packageId)
       return
     }
-    if (!isLogicalDirty) {
-      ssisStudio.markDocumentClean(`pkg:${packageId}`)
+    const hist = historyRef.current
+    const docId = `pkg:${packageId}`
+    if (!hist?.isLogicalDirty) {
+      if (fallbackDirtyDisposerRef.current) {
+        fallbackDirtyDisposerRef.current.dispose()
+        fallbackDirtyDisposerRef.current = null
+      }
+      ssisStudio.markDocumentClean(docId)
       return
     }
-    const disp = ssisStudio.registerDirtyDocument({
-      id: `pkg:${packageId}`,
-      name: graphMeta?.packageName ? `${graphMeta.packageName}.dtsx` : packageName,
-      projectId,
-      revision: logicalRevision
-    }, saveLogicalPackage)
-    return () => disp.dispose()
-  }, [durableStore, isLogicalDirty, logicalRevision, packageId, packageName, projectId, graphMeta?.packageName, ssisStudio, saveLogicalPackage])
+    const rev = hist.logicalRevision
+    const meta = packageDirtyMetaRef.current
+    const name = meta.graphPackageName ? `${meta.graphPackageName}.dtsx` : meta.packageName
+    const existing = fallbackDirtyDisposerRef.current
+    if (!existing || existing.revision !== rev || existing.name !== name || existing.projectId !== meta.projectId) {
+      const disp = ssisStudio.registerDirtyDocument({
+        id: docId,
+        name,
+        ...(meta.projectId ? { projectId: meta.projectId } : {}),
+        revision: rev
+      }, () => saveLogicalPackageRef.current())
+      fallbackDirtyDisposerRef.current = { revision: rev, name, projectId: meta.projectId, dispose: () => disp.dispose() }
+      existing?.dispose()
+    }
+  }, [durableStore, packageId, ssisStudio])
+
+  // Integrate with PR 2A's dirty SSIS close guard ONLY when logical .dtsx XML is dirty (Clean Git!).
+  // When backed by PackageDesignerSessionStore, dirty registrations survive React unmount until explicit package close.
+  useEffect(() => {
+    syncControlFlowDirty()
+  }, [syncControlFlowDirty, isLogicalDirty, logicalRevision, packageName, projectId, graphMeta?.packageName])
+
+  useEffect(() => () => {
+    fallbackDirtyDisposerRef.current?.dispose()
+    fallbackDirtyDisposerRef.current = null
+  }, [durableStore, packageId, ssisStudio])
 
   // Helpers to read/write the currently active scope (Control Flow root vs active Event Handler)
   const activeScope = useMemo((): {
@@ -1141,7 +1184,7 @@ export default function PackageDesignerTab({
       authoritativeLayoutRef.current = nextModel.layout
       if (durableSession) durableSession.authoritativeLayout = nextModel.layout
       hist.pushLogical(nextModel)
-      if (durableStore) durableStore.syncControlFlowDirty(packageId)
+      syncControlFlowDirty()
     } else {
       authoritativeLayoutRef.current = nextModel.layout
       if (durableSession) durableSession.authoritativeLayout = nextModel.layout
@@ -1150,7 +1193,7 @@ export default function PackageDesignerTab({
     }
     setModel(nextModel)
     setRevisionTick(t => t + 1)
-  }, [durableSession, durableStore, graphMeta, packageId, subTab, ehTargetId, ehEventName, scheduleLayoutSave])
+  }, [durableSession, graphMeta, subTab, ehTargetId, ehEventName, scheduleLayoutSave, syncControlFlowDirty])
 
   const pruneSelectionAgainst = useCallback((nextModel: PackageDesignerModel) => {
     const valid = collectModelEntityIds(nextModel)
@@ -2016,14 +2059,14 @@ export default function PackageDesignerTab({
     setActiveDockTab('problems')
     setOutputOpen(true)
     try {
-      const saved = await ensureAllPackageChangesSaved()
+      const saved = await confirmOpenEditorsThenSavePackage()
       if (!saved || !mountedRef.current) return
       await ssisStudio.validatePackage(packageId)
     } catch (error) {
       if (!mountedRef.current) return
       setSaveError(error instanceof Error ? error.message : 'Could not validate SSIS package.')
     }
-  }, [model, graphMeta, projectTrusted, ensureAllPackageChangesSaved, ssisStudio, packageId])
+  }, [model, graphMeta, projectTrusted, confirmOpenEditorsThenSavePackage, ssisStudio, packageId])
 
   const handleJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => {
     if (!model) return
@@ -2323,7 +2366,7 @@ export default function PackageDesignerTab({
     setStartingExecution(true)
     let started = false
     try {
-      const saved = await ensureAllPackageChangesSaved()
+      const saved = await confirmOpenEditorsThenSavePackage()
       if (!saved || !mountedRef.current || launchAbortedRef.current) return
 
       let scope: 'package' | 'container' | 'subset' = 'package'
@@ -2380,7 +2423,7 @@ export default function PackageDesignerTab({
         setStartingAtMs(null)
       }
     }
-  }, [model, graphMeta, projectTrusted, ensureAllPackageChangesSaved, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen])
+  }, [model, graphMeta, projectTrusted, confirmOpenEditorsThenSavePackage, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab, outputOpen])
 
   const handleResumeExecution = useCallback(async (runId: string) => {
     setExecActionBusy(true)
@@ -2434,10 +2477,9 @@ export default function PackageDesignerTab({
       return
     }
 
-    const saved = await ensureAllPackageChangesSaved()
-    if (!saved || !mountedRef.current) return
-
     try {
+      const saved = await confirmOpenEditorsThenSavePackage()
+      if (!saved || !mountedRef.current) return
       const result = await ssisStudio.openWinFormsEditor({
         packageId,
         targetKind: 'task',
@@ -2473,7 +2515,7 @@ export default function PackageDesignerTab({
     activeScope,
     winFormsSupported,
     projectTrusted,
-    ensureAllPackageChangesSaved,
+    confirmOpenEditorsThenSavePackage,
     ssisStudio,
     packageId,
     reloadPackageGraph
@@ -2483,7 +2525,7 @@ export default function PackageDesignerTab({
     setSaveError('')
     try {
       // M-15 + H-12: Flush dirty Control Flow & Data Flow edits before launching remote extension reflection.
-      const saved = await ensureAllPackageChangesSaved()
+      const saved = await confirmOpenEditorsThenSavePackage()
       if (!saved || !mountedRef.current) return
       await ssisStudio.openRemoteExtensionEditor({
         packageId,
@@ -2497,7 +2539,7 @@ export default function PackageDesignerTab({
         setSaveError(error instanceof Error ? error.message : 'Could not open extension properties editor.')
       }
     }
-  }, [ensureAllPackageChangesSaved, ssisStudio, packageId])
+  }, [confirmOpenEditorsThenSavePackage, ssisStudio, packageId])
 
   const handleRefreshLibrary = useCallback(() => {
     void ssisStudio.refreshSharedScripts()
@@ -2736,7 +2778,7 @@ export default function PackageDesignerTab({
   const controllerActionsRef = useRef({
     handleUndo,
     handleRedo,
-    ensureAllPackageChangesSaved,
+    saveOpenEditorsAndPackage,
     handleDeleteSelection,
     handleSelectAll,
     handleCommitDrag,
@@ -2769,7 +2811,7 @@ export default function PackageDesignerTab({
   controllerActionsRef.current = {
     handleUndo,
     handleRedo,
-    ensureAllPackageChangesSaved,
+    saveOpenEditorsAndPackage,
     handleDeleteSelection,
     handleSelectAll,
     handleCommitDrag,
@@ -2810,7 +2852,7 @@ export default function PackageDesignerTab({
       packageId,
       undo: () => controllerActionsRef.current.handleUndo(),
       redo: () => controllerActionsRef.current.handleRedo(),
-      save: () => { void controllerActionsRef.current.ensureAllPackageChangesSaved() },
+      save: () => { void controllerActionsRef.current.saveOpenEditorsAndPackage() },
       deleteSelection: (nodeId, constraintId) => controllerActionsRef.current.handleDeleteSelection(nodeId, constraintId),
       selectAll: () => controllerActionsRef.current.handleSelectAll(),
       zoomFit: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomToFit(),
@@ -2911,7 +2953,7 @@ export default function PackageDesignerTab({
     projectProtectionLevel: ownerProject?.protectionLevel,
     openExecutableEditor,
     openConstraintEditor,
-    ensureAllPackageChangesSaved
+    saveOpenEditorsAndPackage
   })
   propSourceStateRef.current = {
     model,
@@ -2921,12 +2963,12 @@ export default function PackageDesignerTab({
     projectProtectionLevel: ownerProject?.protectionLevel,
     openExecutableEditor,
     openConstraintEditor,
-    ensureAllPackageChangesSaved
+    saveOpenEditorsAndPackage
   }
 
   useEffect(() => {
     for (const listener of [...propSourceListenersRef.current]) listener()
-  }, [model, graphMeta, revisionTick, availableConnections, ownerProject?.protectionLevel])
+  }, [model, graphMeta, revisionTick, availableConnections, ownerProject?.protectionLevel, hasDirtyOpenEditor])
 
   useEffect(() => {
     if (!ssisDocuments) return
@@ -2959,14 +3001,16 @@ export default function PackageDesignerTab({
         setModel(nextModel)
         setRevisionTick(t => t + 1)
       },
-      isDirty: () => Boolean(historyRef.current?.isLogicalDirty) || (durableStore ? durableStore.isAnyDataFlowDirty(packageId) : false),
-      save: () => propSourceStateRef.current.ensureAllPackageChangesSaved(),
+      isDirty: () => Boolean(historyRef.current?.isLogicalDirty)
+        || (durableStore ? durableStore.isAnyDataFlowDirty(packageId) : false)
+        || ssisStudio.getSnapshot().dirtyDocuments.some(doc => isSsisEditorDirtyDoc(doc.id, packageId)),
+      save: () => propSourceStateRef.current.saveOpenEditorsAndPackage(),
       editExecutable: id => propSourceStateRef.current.openExecutableEditor(id, { forceModal: true }),
       editConstraint: id => propSourceStateRef.current.openConstraintEditor(id)
     })
     const disp = ssisDocuments.properties.registerLiveSource(source)
     return () => disp.dispose()
-  }, [ssisDocuments, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
+  }, [ssisDocuments, ssisStudio, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
 
   const resolveCanvasPropertyTarget = useCallback((nodeId?: string, constraintId?: string): SsisPropertyTarget | null => {
     if (!model || !graphMeta) return null
@@ -3336,7 +3380,7 @@ export default function PackageDesignerTab({
   void revisionTick
 
   const isStartingNewRun = startingExecution && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled')
-  const anyLogicalDirty = isLogicalDirty || dataFlowDirty
+  const anyLogicalDirty = isLogicalDirty || dataFlowDirty || hasDirtyOpenEditor
 
   return <div
     ref={designerRootRef}
@@ -3468,7 +3512,7 @@ export default function PackageDesignerTab({
       <DesignerSaveState
         dirty={anyLogicalDirty}
         dirtyLabel="Unsaved .dtsx"
-        dirtyTitle={dataFlowDirty && !isLogicalDirty ? 'Unsaved logical Data Flow changes to .dtsx XML' : 'Unsaved logical changes to .dtsx XML'}
+        dirtyTitle={hasDirtyOpenEditor && !isLogicalDirty && !dataFlowDirty ? 'Unsaved changes in an open editor' : dataFlowDirty && !isLogicalDirty ? 'Unsaved logical Data Flow changes to .dtsx XML' : 'Unsaved logical changes to .dtsx XML'}
         cleanLabel=".dtsx Clean"
         cleanTitle="Clean Git: layout lives in .varia.json without dirtying .dtsx"
         layoutSaving={layoutSaving}
@@ -3480,7 +3524,7 @@ export default function PackageDesignerTab({
         data-control-variant={anyLogicalDirty ? undefined : 'secondary'}
         disabled={saving || !anyLogicalDirty}
         title="Save logical changes to canonical .dtsx (Ctrl+S)"
-        onClick={() => { void ensureAllPackageChangesSaved() }}
+        onClick={() => { void saveOpenEditorsAndPackage() }}
       >
         <Icon name="save" />
         <ReservedLabel text={saving ? 'Saving…' : 'Save'} options={['Saving…', 'Save']} />
