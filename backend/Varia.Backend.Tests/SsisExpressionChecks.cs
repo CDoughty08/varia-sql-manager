@@ -343,14 +343,14 @@ internal static class SsisExpressionChecks
             check(repaired is [{ Id: oldId, Value: "old secret" }, { Value: "new secret" } other] && Guid.TryParse(other.Id, out _) && other.Id != oldId,
                 "Project.params with two parameters of one id saves, and the second gets an id of its own");
 
-            async Task<List<SsisProjectParameter>> Rename(bool sameId, params (int Stored, string Name)[] rows)
+            async Task<List<SsisProjectParameter>> Rename(bool sameId, params (int Row, string Name)[] rows)
             {
                 string[] names = ["ApiKey", "Token"], ids = [oldId, sameId ? oldId : "{D3333333-3333-4333-8333-333333333333}"];
                 foreach (var name in names.Append("Other")) dispatcher.State.RemoveSecret(session, key, "projectParam", "Project.params", name);
                 var parameters = names.Zip(ids).Select(p => { var stored = Parameter(p.First, p.First + " secret"); stored.Id = p.Second; return stored; });
                 WriteParameters([.. parameters]);
                 await Send<SsisStudioProjectParamsResult>("ssisStudio.getProjectParams", new SsisStudioGetProjectParamsArgs(session, tempDir, created.ProjectPath, key));
-                return await SaveParameters([.. rows.Select(r => ((string?)ids[r.Stored], r.Name, names[r.Stored] == r.Name ? null : names[r.Stored]))]);
+                return await SaveParameters([.. rows.Select(r => ((string?)ids[r.Row], r.Name, names[r.Row] == r.Name ? null : names[r.Row]))]);
             }
             foreach (var sameId in new[] { false, true })
             {
