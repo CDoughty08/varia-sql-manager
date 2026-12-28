@@ -43,15 +43,44 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         return [.. sides];
     }
 
-    public override Task LinkAsync() => Task.WhenAll(Sides.Select(LinkAsync));
-
-    private async Task LinkAsync(Side side)
+    public override async Task LinkAsync()
     {
-        string database = side.Database, mode = side.Behind ? "ASYNCHRONOUS_COMMIT" : "SYNCHRONOUS_COMMIT";
-        string Replica(Box box) => $"N'{_names[box]}' WITH (ENDPOINT_URL = 'tcp://{box.Name}:5022', AVAILABILITY_MODE = {mode}, FAILOVER_MODE = MANUAL, SEEDING_MODE = AUTOMATIC, SESSION_TIMEOUT = 5, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL))";
-        await Master(Main).ScalarAsync($"BACKUP DATABASE [{database}] TO DISK = 'NUL'");
-        await Master(Main).ScalarAsync($"CREATE AVAILABILITY GROUP [{database}] WITH (CLUSTER_TYPE = NONE) FOR REPLICA ON {Replica(Main)}, {Replica(Copy)}");
-        await UntilAsync("the copy joins", async () => { await Master(Copy).ScalarAsync($"IF NOT EXISTS (SELECT * FROM sys.availability_groups WHERE name = '{database}') ALTER AVAILABILITY GROUP [{database}] JOIN WITH (CLUSTER_TYPE = NONE)"); await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] GRANT CREATE ANY DATABASE"); return true; });
+        foreach (var side in Sides) await Master(Main).ScalarAsync($"BACKUP DATABASE [{side.Database}] TO DISK = 'NUL'");
+        for (int i = 1; !await JoinAsync(); i++)
+        {
+            if (i == 6) throw new TimeoutException("The copy does not join.");
+            // Now and then the two servers are connected and the copy waits all the same, and goes on waiting. A new start helps.
+            Console.WriteLine($"  {Main.Name}: the copy did not join, try {i}");
+            await Copy.KillAsync();
+            await Copy.StartAsync();
+            foreach (var box in new[] { Copy, Main })
+                foreach (var side in Sides)
+                    await UntilAsync("the group is gone", async () => { await Master(box).ScalarAsync($"IF EXISTS (SELECT * FROM sys.availability_groups WHERE name = '{side.Database}') DROP AVAILABILITY GROUP [{side.Database}]"); return true; });
+        }
+        await Task.WhenAll(Sides.Select(FillAsync));
+    }
+
+    private static string Mode(Side side) => side.Behind ? "ASYNCHRONOUS_COMMIT" : "SYNCHRONOUS_COMMIT";
+
+    private async Task<bool> JoinAsync()
+    {
+        try
+        {
+            foreach (var side in Sides)
+            {
+                string Replica(Box box) => $"N'{_names[box]}' WITH (ENDPOINT_URL = 'tcp://{box.Name}:5022', AVAILABILITY_MODE = {Mode(side)}, FAILOVER_MODE = MANUAL, SEEDING_MODE = AUTOMATIC, SESSION_TIMEOUT = 5, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL))";
+                await Master(Main).ScalarAsync($"CREATE AVAILABILITY GROUP [{side.Database}] WITH (CLUSTER_TYPE = NONE) FOR REPLICA ON {Replica(Main)}, {Replica(Copy)}");
+                await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] JOIN WITH (CLUSTER_TYPE = NONE)").WaitAsync(TimeSpan.FromSeconds(20));
+                await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] GRANT CREATE ANY DATABASE");
+            }
+            return true;
+        }
+        catch (Exception error) when (error is SqlException or InvalidOperationException or TimeoutException) { Console.WriteLine($"  {Main.Name}: {error.Message}"); return false; }
+    }
+
+    private async Task FillAsync(Side side)
+    {
+        string database = side.Database;
         // Only now, because a copy that may not make a database yet gives up, and nothing tries again by itself.
         await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] ADD DATABASE [{database}]");
         var waited = Stopwatch.StartNew();
