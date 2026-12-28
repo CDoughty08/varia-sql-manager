@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proofs.GraphMerge</AssemblyName>
+    <RootNamespace>Varia.Proofs.GraphMerge</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../graph-files/library/GraphFiles.csproj" />
+  </ItemGroup>
+</Project>
