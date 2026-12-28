@@ -457,7 +457,8 @@ Under **Customize a hint**, select one kind to override any of those choices. **
 shared setting. Pick separate dark and light colors or enter a six-digit hex value such as `#265584`.
 Clear either field to follow that theme again. The previews show the requested font size and contrast
 against the built-in themes. The editor reduces oversized labels to fit the SQL line height.
-Aim for at least 4.5:1 and check the editor if you use a custom theme.
+Aim for at least 4.5:1 and check the editor if you use a custom theme. With a Windows contrast theme on,
+every hint takes that theme's colors instead.
 
 **Reset appearance** clears just that hint's overrides and keeps its visibility.
 

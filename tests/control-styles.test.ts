@@ -936,6 +936,39 @@ describe('forced colors', () => {
     expect(own.filter(name => !forced.some(({ selector, declarations }) => selector.includes(`.${name}:focus-visible`) && declarations.some(({ property, value }) => /^outline(?:-color)?$/.test(property) && system.test(value))))).toEqual([])
   })
 
+  it('writes all of a selected Query History entry in the selection\'s text color', () => {
+    // Its connection, time and counts have theme colors of their own, which only the rule for what lies inside a selected item replaces.
+    const inside = forced.filter(({ selector, declarations }) => selector.includes(' :not(.connection-swatch') && declarations.some(({ property, value: set }) => property === 'color' && set.startsWith('HighlightText')))
+    expect(inside.map(({ selector }) => selector.includes('.qh-item.is-selected'))).toEqual([true])
+    const card = computed(['.qh-item', '.is-selected'], true)
+    expect([card.get('background-color'), card.get('color'), card.get('forced-color-adjust')]).toEqual(['Highlight', 'HighlightText', 'none'])
+  })
+
+  it('shows every splitter between panes: a line at rest and the selection\'s color under the pointer or with focus', () => {
+    const splitters = ['.output-sash', '.rs-splitter', '.table-designer-splitter', '.messages-job-dock-splitter', '.document-script-splitter', '.object-search-splitter', '.object-search-details-sash']
+    for (const splitter of splitters) for (const state of [':hover', ':focus-visible', ':active']) {
+      // The `background` shorthand clears the line, too.
+      const style = computed([splitter, ':not([data-inert])', state], true)
+      expect([style.get('background-color'), style.get('forced-color-adjust')], splitter + state).toEqual(['Highlight', 'none'])
+    }
+    const line = 'linear-gradient(CanvasText, CanvasText)'
+    expect(['.rs-splitter', '.table-designer-splitter'].map(splitter => computed([splitter], true).get('--splitter-line'))).toEqual(Array(2).fill(`${line} center / 100% 1px no-repeat`))
+    expect(computed(['.output-sash'], true).get('background-image')).toBe(line)
+    // The others lie on their pane's own border.
+    const sash = (...state: string[]) => computed(['.dv-sash', ...state], true, [['.varia-dock'], ['.dv-split-view-container', '.dv-horizontal'], ['.dv-sash-container']])
+    expect([sash().get('background-image'), sash().get('background-size'), sash().get('--dv-active-sash-color'), sash().get('forced-color-adjust')]).toEqual([line, '1px 100%', 'Highlight', 'none'])
+    expect(sash(':hover').get('background-image')).toBe('none')
+  })
+
+  it('writes the query hints in system colors, although the editor opts out of forced colors', () => {
+    const inline = computed(['.query-hint-inline'], true, [['.monaco-editor']])
+    // Each label also has a rule of its own with its colors, made while the app runs.
+    expect([inline.get('color'), inline.get('--hint-fill')]).toEqual(['GrayText !important', 'Canvas !important'])
+    const button = (...state: string[]) => { const style = computed(['button', '.query-hint-action', ...state], true, [['.query-hint-row']]); return [style.get('color'), style.get('background-color')] }
+    expect(button()).toEqual(['ButtonText', 'ButtonFace'])
+    expect(button(':hover', ':not(:disabled)')).toEqual(['HighlightText', 'Highlight'])
+  })
+
   it('marks only the open one of the document and panel tabs', () => {
     const top = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.find(({ property }) => property === 'border-top-color')?.value
     expect([top('.editor-groups:not([data-tab-style]) .query-tab'), top('.editor-groups:not([data-tab-style]) .query-tab.active')]).toEqual(['Canvas', 'Highlight'])
