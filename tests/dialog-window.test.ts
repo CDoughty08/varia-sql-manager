@@ -90,10 +90,39 @@ describe('dialog window sizes', () => {
     rememberDialogWindowBounds('connect', { x: 10, y: 10, width: 300, height: 200 })
     expect(dialogWindowBounds('connect', main, screen)).toEqual({ x: 240, y: 120, width: 960, height: 760, positioned: true })
   })
-  it('centre over the main window', () => {
+  it('centre over the main window in screen DIPs while keeping CSS-pixel size', () => {
     expect(centredBounds({ screenX: 100, screenY: 50, outerWidth: 1440, outerHeight: 960 }, { width: 940, height: 680 })).toEqual({ x: 350, y: 190, width: 940, height: 680 })
     // A main window shorter than the dialog keeps its top edge.
     expect(centredBounds({ screenX: 0, screenY: 40, outerWidth: 1024, outerHeight: 500 }, { width: 940, height: 680 }).y).toBe(40)
+    // At 120% zoom, a 960x700 CSS dialog occupies 1152x840 screen DIPs; centering uses DIPs for position and CSS px for size.
+    expect(centredBounds({ screenX: 2000, screenY: 100, outerWidth: 1440, outerHeight: 960 }, { width: 960, height: 700 }, 1.2)).toEqual({ x: 2144, y: 160, width: 960, height: 700 })
+    // Oversized stored bounds for zoomed screen fall back to default fitted to available CSS pixels.
+    expect(dialogWindowSize('options', { width: 1600, height: 1000 }, JSON.stringify({ width: 1400, height: 900 }), 1.2)).toEqual({ width: 960, height: 700 })
+    // On a smaller screen at 144% zoom, default height fits within the screen DIP work area.
+    expect(dialogWindowSize('options', { width: 1600, height: 1000 }, null, 1.44)).toEqual({ width: 960, height: 672 })
+  })
+  it('round-trips saved bounds identically across repeated openings at 120% zoom and after reset to 100%', () => {
+    const main = { screenX: 2000, screenY: 100, outerWidth: 1440, outerHeight: 960 }
+    const zoomedScreen = { width: 2560, height: 1440 }
+    const openAndMeasure = (zoom: number) => {
+      const requested = dialogWindowBounds('options', main, zoomedScreen, undefined, zoom)
+      // Main keeps screen-DIP x/y and scales CSS-pixel width/height by zoom.
+      const dipBounds = { x: requested.x, y: requested.y, width: Math.round(requested.width * zoom), height: Math.round(requested.height * zoom) }
+      // Child inherits zoom: screenX/screenY stay in DIPs, innerWidth/innerHeight are DIPs / zoom.
+      rememberDialogWindowBounds('options', { x: dipBounds.x, y: dipBounds.y, width: Math.round(dipBounds.width / zoom), height: Math.round(dipBounds.height / zoom) })
+      return dipBounds
+    }
+    const first = openAndMeasure(1.2)
+    const second = openAndMeasure(1.2)
+    const third = openAndMeasure(1.2)
+    expect(first).toEqual({ x: 2144, y: 160, width: 1152, height: 840 })
+    expect(second).toEqual(first)
+    expect(third).toEqual(first)
+    // After Reset Zoom to 100%, position stays put and size returns cleanly to 960x700 without shrinking.
+    const resetFirst = openAndMeasure(1)
+    const resetSecond = openAndMeasure(1)
+    expect(resetFirst).toEqual({ x: 2144, y: 160, width: 960, height: 700 })
+    expect(resetSecond).toEqual(resetFirst)
   })
 })
 
@@ -679,5 +708,175 @@ describe('preparePopoutDocument', () => {
     // Centred over Monitor 2 popout (screenX=1920, outerWidth=1200 -> left ~ 1990), never Monitor 1 Main!
     expect(left).toBeGreaterThanOrEqual(1920)
     expect(attachWindow).toHaveBeenCalledWith(fake.child, 'ssis')
+  })
+
+  it('uses pageZoomFactor() when centring and fitting a dialog window on open', async () => {
+    const anchor = {
+      closed: false,
+      screenX: 2000,
+      screenY: 100,
+      outerWidth: 1440,
+      outerHeight: 960,
+      screen: { availWidth: 2560, availHeight: 1440 },
+      focus: vi.fn()
+    } as unknown as Window
+    vi.spyOn(windows, 'active').mockReturnValue(anchor)
+    const previousVaria = (window as unknown as { varia?: unknown }).varia
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const fake = fakeChild()
+    const open = vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
+    const workbench = { platform: 'win32', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia?: unknown }).varia = previousVaria
+    })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, {
+          kind: 'options',
+          onClose: vi.fn(),
+          children: createElement('form', { role: 'dialog', 'aria-modal': 'true' })
+        })
+      }))
+    })
+
+    // 960x700 CSS px occupies 1152x840 DIPs at 120% zoom -> centred at (2144, 160) DIPs, size stays 960x700 CSS px.
+    expect(open.mock.calls[0]?.[2]).toBe('left=2144,top=160,width=960,height=700')
+  })
+
+  it('clamps centred y to availTop for a maximized Windows anchor, handles negative left monitors, and respects minDip when zoomed out', () => {
+    // Maximized Windows anchor reports screenY = -8 and outerHeight = availHeight + 16; tall zoomed dialog clamps y to availTop = 0.
+    const maxWin = { screenX: -8, screenY: -8, outerWidth: 1382, outerHeight: 744, screen: { availTop: 0 } }
+    expect(dialogWindowBounds('options', maxWin, { width: 1366, height: 728 }, null, 1.44)).toMatchObject({ y: 0, width: 926, height: 560, positioned: false })
+
+    // Negative left monitor keeps negative DIP x without zoom scaling.
+    const leftMonitor = { screenX: -1400, screenY: 120, outerWidth: 1280, outerHeight: 860, screen: { availTop: 0 } }
+    expect(dialogWindowBounds('options', leftMonitor, { width: 1600, height: 1000 }, null, 1.2)).toEqual({ x: -1336, y: 130, width: 960, height: 700, positioned: false })
+
+    // Saved positioned bounds under zoom: fitting ones restore directly; overflowing ones reset to default & re-centre.
+    const savedFit = JSON.stringify({ x: -1200, y: 140, width: 960, height: 700 })
+    expect(dialogWindowBounds('options', leftMonitor, { width: 1600, height: 1000 }, savedFit, 1.2)).toEqual({ x: -1200, y: 140, width: 960, height: 700, positioned: true })
+    const savedOverflow = JSON.stringify({ x: -1200, y: 140, width: 1400, height: 900 })
+    expect(dialogWindowBounds('options', leftMonitor, { width: 1600, height: 1000 }, savedOverflow, 1.2)).toEqual({ x: -1336, y: 130, width: 960, height: 700, positioned: false })
+
+    // Zoomed out (level -2 -> 1 / 1.44): 960x700 CSS scales below 800x560 min DIPs, so centring uses the 800x560 min DIPs main creates.
+    const zoomedOut = dialogWindowBounds('options', { screenX: 100, screenY: 50, outerWidth: 1440, outerHeight: 960, screen: { availTop: 0 } }, { width: 1920, height: 1040 }, null, 1 / 1.44)
+    expect(zoomedOut).toEqual({ x: 420, y: 250, width: 960, height: 700, positioned: false })
+  })
+
+  it('guards fast close before zoom sync and zoom-out min-size clamping when saving dialog bounds', async () => {
+    const previousVaria = (window as unknown as { varia?: unknown }).varia
+    const anchor = {
+      closed: false,
+      screenX: 100,
+      screenY: 50,
+      outerWidth: 1440,
+      outerHeight: 960,
+      screen: { availWidth: 1920, availHeight: 1040, availTop: 0 },
+      focus: vi.fn()
+    } as unknown as Window
+    vi.spyOn(windows, 'active').mockReturnValue(anchor)
+    cleanups.push(() => { ;(window as unknown as { varia?: unknown }).varia = previousVaria })
+
+    // 1. Fast close at 120% zoom while child still has stale 100% innerWidth/innerHeight (1152x840) matching outerWidth/outerHeight.
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
+    const host1 = document.createElement('div')
+    document.body.append(host1)
+    const fake1 = fakeChild()
+    Object.assign(fake1.child, { screenX: 244, screenY: 110, innerWidth: 1152, innerHeight: 840, outerWidth: 1152, outerHeight: 840 })
+    vi.spyOn(window, 'open').mockImplementation(() => fake1.child as unknown as Window)
+    const workbench = { platform: 'win32', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
+    const root1 = createRoot(host1)
+    await act(async () => {
+      root1.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, { kind: 'options', onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) })
+      }))
+    })
+    act(() => { root1.unmount() })
+    host1.remove()
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 244, y: 110, width: 960, height: 700 })
+
+    // 2. Reverse fast close at 100% zoom while child briefly has stale 120% innerWidth/innerHeight (800x583) with 960x700 outer DIPs.
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 }
+    const host2 = document.createElement('div')
+    document.body.append(host2)
+    const fake2 = fakeChild()
+    Object.assign(fake2.child, { screenX: 244, screenY: 110, innerWidth: 800, innerHeight: 583, outerWidth: 960, outerHeight: 700 })
+    vi.spyOn(window, 'open').mockImplementation(() => fake2.child as unknown as Window)
+    const root2 = createRoot(host2)
+    await act(async () => {
+      root2.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, { kind: 'options', onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) })
+      }))
+    })
+    act(() => { root2.unmount() })
+    host2.remove()
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 244, y: 110, width: 960, height: 700 })
+
+    // 3. Zoomed out (1/1.44): main clamps 960x700 CSS up to 800x560 min DIPs (innerWidth 1152x806); closing unresized keeps 960x700 CSS.
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 / 1.44 }
+    const host3 = document.createElement('div')
+    document.body.append(host3)
+    const fake3 = fakeChild()
+    Object.assign(fake3.child, { screenX: 420, screenY: 250, innerWidth: 1152, innerHeight: 806, outerWidth: 800, outerHeight: 560 })
+    vi.spyOn(window, 'open').mockImplementation(() => fake3.child as unknown as Window)
+    const root3 = createRoot(host3)
+    await act(async () => {
+      root3.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, { kind: 'options', onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) })
+      }))
+    })
+    act(() => { root3.unmount() })
+    host3.remove()
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 420, y: 250, width: 960, height: 700 })
+
+    // 4. Explicitly resizing larger while zoomed out (outerWidth 900 > minWidth 800) persists the larger CSS size instead of reverting.
+    localStorage.clear()
+    const host4 = document.createElement('div')
+    document.body.append(host4)
+    const fake4 = fakeChild()
+    Object.assign(fake4.child, { screenX: 420, screenY: 250, innerWidth: 1296, innerHeight: 893, outerWidth: 900, outerHeight: 620 })
+    vi.spyOn(window, 'open').mockImplementation(() => fake4.child as unknown as Window)
+    const root4 = createRoot(host4)
+    await act(async () => {
+      root4.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, { kind: 'options', onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) })
+      }))
+    })
+    act(() => { root4.unmount() })
+    host4.remove()
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 420, y: 250, width: 1296, height: 893 })
+
+    // 5. Single-axis innerWidth vs outerWidth mismatch (e.g. docked side DevTools) does not trigger the dual-axis stale-zoom override.
+    localStorage.clear()
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 }
+    const host5 = document.createElement('div')
+    document.body.append(host5)
+    const fake5 = fakeChild()
+    Object.assign(fake5.child, { screenX: 244, screenY: 110, innerWidth: 820, innerHeight: 700, outerWidth: 1100, outerHeight: 700 })
+    vi.spyOn(window, 'open').mockImplementation(() => fake5.child as unknown as Window)
+    const root5 = createRoot(host5)
+    await act(async () => {
+      root5.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, { kind: 'options', onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) })
+      }))
+    })
+    act(() => { root5.unmount() })
+    host5.remove()
+    expect(JSON.parse(localStorage.getItem('varia.dialogWindow.options') ?? '{}')).toEqual({ x: 244, y: 110, width: 820, height: 700 })
   })
 })

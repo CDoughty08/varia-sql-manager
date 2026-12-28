@@ -59,7 +59,7 @@ export function onDisplay(bounds: Bounds, workAreas: readonly Bounds[], grab: { 
   })
 }
 
-/** Scales CSS-pixel bounds to screen DIPs, enforcing post-scale min/max bounds so zoom cannot bypass limits or distort onDisplay(). */
+/** Scales CSS-pixel size to screen DIPs (position is already in screen DIPs), enforcing post-scale min/max bounds so zoom cannot bypass limits or distort onDisplay(). */
 function fittedBounds(requested: Bounds, factor: number, limits: { readonly minWidth: number; readonly minHeight: number; readonly maxSize: number }): Bounds | undefined {
   const scaled = scaleBounds(requested, factor)
   if (scaled.width > limits.maxSize || scaled.height > limits.maxSize) return undefined
@@ -68,10 +68,10 @@ function fittedBounds(requested: Bounds, factor: number, limits: { readonly minW
 
 /** Electron's zoom factor for a zoom level (each level is 20 %). */
 export const zoomFactor = (level: number): number => Math.pow(1.2, level)
-/** Bounds in the page's CSS pixels as screen DIPs, at the page's zoom factor. */
+/** Scales a requested window's CSS-pixel size to screen DIPs at the page's zoom factor, leaving its screen-DIP position unchanged. */
 export function scaleBounds(bounds: Bounds, factor: number): Bounds {
   const scale = Number.isFinite(factor) && factor > 0 ? factor : 1
-  return { x: Math.round(bounds.x * scale), y: Math.round(bounds.y * scale), width: Math.round(bounds.width * scale), height: Math.round(bounds.height * scale) }
+  return { x: bounds.x, y: bounds.y, width: Math.round(bounds.width * scale), height: Math.round(bounds.height * scale) }
 }
 
 /** The parts of a popout `BrowserWindow` the registry uses, so tests can pass a fake. */
@@ -107,7 +107,8 @@ export interface PopoutWindow<W = unknown> {
     setWindowOpenHandler(handler: () => { action: 'deny' }): void
     on(event: 'will-navigate' | 'will-frame-navigate' | 'will-redirect', listener: (event: { preventDefault(): void }) => void): void
     on(event: 'input-event', listener: (event: unknown, input: { type: string }) => void): void
-    on(event: 'zoom-changed' | 'destroyed', listener: () => void): void
+    on(event: 'zoom-changed' | 'destroyed' | 'did-navigate' | 'dom-ready' | 'did-finish-load', listener: () => void): void
+    isDestroyed?(): boolean
     setZoomLevel(level: number): void
     getZoomLevel(): number
     focus?(): void
@@ -193,7 +194,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     if (editorRequested) return this.openEditorPopout(editorRequested, base)
     const requested = popoutRequest(details)
     if (!requested) return { action: 'deny' }
-    // The page measures in CSS pixels, which its zoom scales; windows are placed in screen DIPs.
+    // Size is in CSS pixels (scaled by zoom to screen DIPs); position is already in screen DIPs.
     const bounds = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), popoutLimits)
     if (!bounds) return { action: 'deny' }
     // An allowed window Electron failed to create never arrives: it stops counting after a while.
@@ -309,10 +310,16 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     contents.on('input-event', (_event, input) => activation.note(input.type))
     // The application menu stays hidden, as on the main window; it still serves Electron's role keys there.
     if (this.options.platform !== 'darwin') { window.setAutoHideMenuBar(false); window.setMenuBarVisibility(false) }
-    contents.setZoomLevel(this.options.zoomLevel())
+    const syncZoom = () => {
+      if (!window.isDestroyed() && !contents.isDestroyed?.()) contents.setZoomLevel(this.options.zoomLevel())
+    }
+    syncZoom()
+    // Chromium resets a new about:blank child's zoom when it commits (inheriting whatever zoom HostZoomMap last kept
+    // for about:blank), and preparePopoutDocument's document.write/close can re-commit; re-apply main's live zoom.
+    for (const event of ['did-navigate', 'dom-ready', 'did-finish-load'] as const) contents.on(event, syncZoom)
     // Chromium's own zoom (Ctrl+wheel, a pinch) changes one window: every window takes it, so they stay alike.
     contents.on('zoom-changed', () => setImmediate(() => {
-      if (window.isDestroyed()) return
+      if (window.isDestroyed() || contents.isDestroyed?.()) return
       const level = contents.getZoomLevel()
       this.options.setZoomLevel(level)
       this.zoom(level)
@@ -562,7 +569,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     work?.()
   }
   /** Every popout follows the main window's zoom. */
-  zoom(level: number): void { for (const { window } of this.windows.values()) if (!window.isDestroyed()) window.webContents.setZoomLevel(level) }
+  zoom(level: number): void { for (const { window } of this.windows.values()) if (!window.isDestroyed() && !window.webContents.isDestroyed?.()) window.webContents.setZoomLevel(level) }
   get size(): number { return this.windows.size }
   /** Programmatically closes one of the page's tracked popouts (panel or editor), bypassing `holdClose` so close prompts never strand blank windows. Refuses while a native dialog is attached. */
   closeByName(name: string): boolean {

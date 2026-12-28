@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Zoomed child windows opening at the wrong text size or growing/drifting on reopen:** Dialog windows (Options, Connect, About, SSIS editors) and popped-out panels or query windows now inherit the main window's live zoom level when opened, and reopening a zoomed dialog or popout preserves its position and size instead of growing, shrinking, or shifting across openings.
 
 ## [0.13.2] - 2026-12-26
 

@@ -6,7 +6,7 @@ import type { Disposable } from '../core/types'
 import { windows, type PopoutWindowKind } from '../core/windows'
 import { placeHost } from '../popouts/place'
 import { PopoutMoves } from '../popouts/moves'
-import { preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
+import { pageZoomFactor, preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
 
 export interface DockPopoutRecord<TPopoutPaneId extends string> extends GenericPopoutLayout<TPopoutPaneId> {
   readonly window: Window
@@ -164,9 +164,10 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
     const panes = ids.filter(this.config.canPopOut).filter(id => !this.recordOf(id) && api.getPanel(id))
     if (!panes.length) return false
     const first = api.getPanel(panes[0])!, box = first.group.element.getBoundingClientRect(), shownId = first.group.activePanel?.id
+    const scale = pageZoomFactor()
     const bounds = {
-      x: clampCoordinate(at ? at.x - 80 : window.screenX + box.x),
-      y: clampCoordinate(at ? at.y - 16 : window.screenY + box.y),
+      x: clampCoordinate(at ? at.x - 80 : window.screenX + box.x * scale),
+      y: clampCoordinate(at ? at.y - 16 : window.screenY + box.y * scale),
       width: clampSize(box.width, popoutLimits.minWidth),
       height: clampSize(box.height, popoutLimits.minHeight)
     }

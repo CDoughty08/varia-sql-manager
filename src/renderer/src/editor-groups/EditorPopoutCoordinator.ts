@@ -229,7 +229,7 @@ export class EditorPopoutCoordinator {
       workspace: this.adapter.workspace,
       rootAttributes: this.adapter.popoutRootAttributes?.(windowId),
       openRect: at ? popoutBoundsAt(sourcePane?.root, at) : popoutBounds(sourcePane?.root),
-      retryWithNudge: at ? { sourceRoot: sourcePane?.root, scale } : undefined,
+      retryWithNudge: at ? { sourceRoot: sourcePane?.root } : undefined,
       attachWindow: (target, scope, kind) => this.workbench.attachWindow(target, scope, kind)
     })
     if (!opened) {
@@ -241,8 +241,8 @@ export class EditorPopoutCoordinator {
     }
     const { finalRect } = opened
     const dipBounds: EditorPopoutBounds = {
-      x: clampPopoutCoordinate(Math.round(finalRect.x * scale)),
-      y: clampPopoutCoordinate(Math.round(finalRect.y * scale)),
+      x: clampPopoutCoordinate(finalRect.x),
+      y: clampPopoutCoordinate(finalRect.y),
       width: clampPopoutSize(Math.round(finalRect.width * scale), editorPopoutLimits.minWidth),
       height: clampPopoutSize(Math.round(finalRect.height * scale), editorPopoutLimits.minHeight)
     }
@@ -540,12 +540,11 @@ export class EditorPopoutCoordinator {
     const maxWidthCss = Math.max(editorPopoutLimits.minWidth, Math.floor(editorPopoutLimits.maxSize / scale))
     const maxHeightCss = Math.max(editorPopoutLimits.minHeight, Math.floor(editorPopoutLimits.maxSize / scale))
     const openRect = {
-      x: clampPopoutCoordinate(Math.round(dipBounds.x / scale)),
-      y: clampPopoutCoordinate(Math.round(dipBounds.y / scale)),
+      x: dipBounds.x,
+      y: dipBounds.y,
       width: Math.min(maxWidthCss, clampPopoutSize(Math.round(dipBounds.width / scale), editorPopoutLimits.minWidth)),
       height: Math.min(maxHeightCss, clampPopoutSize(Math.round(dipBounds.height / scale), editorPopoutLimits.minHeight))
     }
-    if (Math.round(openRect.y * scale) < dipBounds.y) openRect.y = clampPopoutCoordinate(openRect.y + 1)
     const name = 'varia-editor-' + crypto.randomUUID()
     const opened = openEditorPopoutWindow({
       id: win.id,

@@ -9,6 +9,7 @@ import { windows } from '../src/renderer/src/core/windows'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { EditorAreaController } from '../src/renderer/src/editor-groups/EditorAreaController'
+import { openEditorPopoutWindow, popoutBounds, popoutBoundsAt } from '../src/renderer/src/editor-groups/popout-window-host'
 import type { TabDocumentAdapter, TabDocumentItem, TabDocumentSnapshot } from '../src/renderer/src/editor-groups/tab-document-host'
 import WorkbenchEditorArea from '../src/renderer/src/editor-groups/WorkbenchEditorArea'
 import { documentDrag, documentDragType } from '../src/renderer/src/popouts/drag'
@@ -1209,5 +1210,107 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
       explorer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 's', ctrlKey: true }))
     })
     expect(f.store.getSnapshot().activeId).toBe('q-3')
+  })
+
+  it('keeps editor popout x/y in screen DIPs and scales only width/height under 120% zoom', () => {
+    const previousVaria = (window as unknown as { varia?: unknown }).varia
+    const prevScreenX = Object.getOwnPropertyDescriptor(window, 'screenX')
+    const prevScreenY = Object.getOwnPropertyDescriptor(window, 'screenY')
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
+    Object.defineProperty(window, 'screenX', { value: 2000, configurable: true })
+    Object.defineProperty(window, 'screenY', { value: 100, configurable: true })
+    const source = document.createElement('div')
+    document.body.append(source)
+    cleanups.push(() => {
+      source.remove()
+      ;(window as unknown as { varia?: unknown }).varia = previousVaria
+      if (prevScreenX) Object.defineProperty(window, 'screenX', prevScreenX)
+      if (prevScreenY) Object.defineProperty(window, 'screenY', prevScreenY)
+    })
+    vi.spyOn(source, 'getBoundingClientRect').mockReturnValue({ x: 50, y: 80, width: 700, height: 500, top: 80, left: 50, right: 750, bottom: 580, toJSON: () => ({}) })
+    const prevScreen = Object.getOwnPropertyDescriptor(window, 'screen')
+    Object.defineProperty(window, 'screen', { value: { availLeft: 1920, availTop: 0, availWidth: 2560, availHeight: 1440 }, configurable: true })
+    cleanups.push(() => { if (prevScreen) Object.defineProperty(window, 'screen', prevScreen) })
+
+    // screenX (2000) + box.x (50) * 1.2 + 28 = 2088; screenY (100) + box.y (80) * 1.2 + 28 = 224; CSS size stays 700x500.
+    expect(popoutBounds(source)).toEqual({ x: 2088, y: 224, width: 700, height: 500 })
+    // Tear-off at screen-DIP point (2400, 300) subtracts 80x16 DIPs directly without dividing by zoom.
+    expect(popoutBoundsAt(source, { x: 2400, y: 300 })).toEqual({ x: 2320, y: 284, width: 700, height: 500 })
+
+    // openEditorPopoutWindow retryWithNudge nudges in screen DIPs (24, grabHeight+24, grabWidth) without dividing by zoom.
+    const childDoc = document.implementation.createHTMLDocument('')
+    const fakeWin = {
+      document: childDoc,
+      closed: false,
+      innerWidth: 700,
+      innerHeight: 500,
+      screenX: 2320,
+      screenY: 308,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      close: vi.fn()
+    } as unknown as Window
+    let attempt = 0
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => (++attempt === 1 ? null : fakeWin))
+    const opened = openEditorPopoutWindow({
+      id: 'w-nudge',
+      name: `varia-editor-${crypto.randomUUID()}`,
+      initialTitle: 'Nudge',
+      workspace: 'sql',
+      openRect: { x: 2320, y: 284, width: 700, height: 500 },
+      retryWithNudge: { sourceRoot: source },
+      attachWindow: () => ({ dispose: vi.fn() })
+    })
+    expect(opened).toBeDefined()
+    expect(openSpy.mock.calls[0]?.[2]).toBe('left=2320,top=284,width=700,height=500')
+    expect(openSpy.mock.calls[1]?.[2]).toBe('left=2320,top=308,width=700,height=500')
+    expect(opened!.finalRect).toEqual({ x: 2320, y: 308, width: 700, height: 500 })
+    opened!.frame.dispose()
+    opened!.status.dispose()
+    openSpy.mockRestore()
+  })
+
+  it('keeps popOutIds and openRestoredPopout x/y in screen DIPs across zoom 1.2 and zoom 0.8', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q1', 'SQLQuery1.sql'), makeDoc('q2', 'SQLQuery2.sql')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    if (!windows.has(window)) windows.add(window)
+    const previousVaria = (window as unknown as { varia?: unknown }).varia
+    cleanups.push(() => { ;(window as unknown as { varia?: unknown }).varia = previousVaria })
+
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+
+    // Tear off at screen-DIP (2400, 300) at 120% zoom: dipBounds keeps x/y unscaled (2320, 284) and scales only width/height.
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+    await act(async () => { f.editorGroups.popOut('q2', { at: { x: 2400, y: 300 } }) })
+    const torn = controller.popoutCoordinator.records[0]
+    expect(torn).toBeDefined()
+    expect(torn.bounds.x).toBe(2320)
+    expect(torn.bounds.y).toBe(284)
+    expect(openSpy.mock.calls[0]?.[2]).toMatch(/^left=2320,top=284,width=\d+,height=\d+$/)
+    await act(async () => { controller.popoutCoordinator.resetForRestore() })
+
+    // Restore saved screen-DIP bounds at 120% zoom and at 80% zoom: x/y pass straight through without zoom division.
+    for (const [zoom, expectedW, expectedH] of [[1.2, 800, 500], [0.8, 1200, 750]] as const) {
+      ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => zoom }
+      openSpy.mockClear()
+      openSpy.mockImplementation(() => fakeChildWindow())
+      const ok = controller.popoutCoordinator.openRestoredPopout({
+        id: `restored-${zoom}`,
+        bounds: { x: -1200, y: 140, width: 960, height: 600 },
+        documents: ['q2'],
+        active: 'q2',
+        json: { grid: { root: { type: 'branch', data: [{ type: 'leaf', data: { id: '1', views: ['q2'], activeView: 'q2' }, size: 600 }], size: 600 }, width: 800, height: 600, orientation: 'HORIZONTAL' as never }, panels: {}, activeGroup: '1' }
+      }, false)
+      expect(ok).toBe(true)
+      expect(openSpy.mock.calls[0]?.[2]).toBe(`left=-1200,top=140,width=${expectedW},height=${expectedH}`)
+      await act(async () => { controller.popoutCoordinator.resetForRestore() })
+    }
   })
 })

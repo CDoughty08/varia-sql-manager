@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import {
-  activeDocument, backendReady, banner, closeDocumentButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorAreaRoot, editorGroups, editorGroupSash, editorStatus, editorText, editorViewLines, focusQueryWindow,
+  activeDocument, backendReady, banner, clickToClose, closeDocumentButton, connectDialogWindow, dialogClosed, dialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, editorAreaRoot, editorGroups, editorGroupSash, editorStatus, editorText, editorViewLines, focusQueryWindow,
   expectEditorShown, explorerSearchBox, explorerTree, gridCell, movePane, moveQueryToWindow, outputPane, newQueryInGroupButton, openMenus, outputView, pane, paneTab, part, planCanvas, planViewer,
   popoutTab, popoutTabs, queryPopoutDockButton, queryPopoutDragHandle, queryStatus, quickInput, resultGrid, submitConnect, toolbarButton, editorTextbox } from './fixtures/ui.mjs'
 import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
@@ -647,12 +647,146 @@ try {
   await dockPopoutBack(back)
   await expect(pane(page, 'explorer')).toBeVisible()
   await expect.poll(windowCount).toBe(1)
+
+  // 7. Zoomed child windows: every child opens at the main window's zoom (devicePixelRatio + zoomLevel), and reopening
+  // Options/Connect three times at 120% (and again after Reset Zoom to 100%) keeps identical position and size.
+  const windowMetrics = async target => {
+    const handle = await application.browserWindow(target)
+    try {
+      return await handle.evaluate(win => ({ bounds: win.getBounds(), contentBounds: win.getContentBounds(), zoom: win.webContents.getZoomLevel() }))
+    } finally { await handle.dispose() }
+  }
+  const mainZoomLevel = () => windowMetrics(page).then(m => m.zoom)
+  const mainHandle = await application.browserWindow(page)
+  const primaryWorkArea = await application.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea)
+  let requestedMainPos
+  try {
+    requestedMainPos = await application.evaluate(({ screen }, main) => {
+      const area = screen.getPrimaryDisplay().workArea
+      if (main.isMaximized()) main.unmaximize()
+      const width = Math.min(area.width, Math.max(1024, Math.min(1280, area.width - 160)))
+      const height = Math.min(area.height, Math.max(700, Math.min(860, area.height - 80)))
+      const x = area.x + Math.min(120, Math.max(0, Math.floor((area.width - width) / 2)))
+      const y = area.y + Math.min(60, Math.max(0, Math.floor((area.height - height) / 2)))
+      main.setBounds({ x, y, width, height })
+      return { x, y }
+    }, mainHandle)
+  } finally { await mainHandle.dispose() }
+  await expect.poll(async () => {
+    const [live, dom] = await Promise.all([windowMetrics(page), page.evaluate(() => ({ x: window.screenX, y: window.screenY }))])
+    return Math.abs(live.bounds.x - requestedMainPos.x) <= 8 && Math.abs(live.bounds.y - requestedMainPos.y) <= 8
+      && Math.abs(dom.x - live.bounds.x) <= 2 && Math.abs(dom.y - live.bounds.y) <= 2
+  }).toBe(true)
+  await page.evaluate(() => {
+    localStorage.removeItem('varia.dialogWindow.options')
+    localStorage.removeItem('varia.dialogWindow.connect')
+  })
+  const baseDpr = await page.evaluate(() => window.devicePixelRatio)
+  await page.evaluate(() => window.varia.runRole('zoomIn'))
+  await page.evaluate(() => window.varia.runRole('zoomIn'))
+  await expect.poll(mainZoomLevel).toBe(1)
+  await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(baseDpr * 1.2, 2)
+  const zoomedDpr = await page.evaluate(() => window.devicePixelRatio)
+
+  const expectOnWorkArea = bounds => {
+    expect(bounds.x).toBeGreaterThanOrEqual(primaryWorkArea.x)
+    expect(bounds.x).toBeLessThan(primaryWorkArea.x + primaryWorkArea.width)
+    expect(bounds.y).toBeGreaterThanOrEqual(primaryWorkArea.y)
+    expect(bounds.y).toBeLessThan(primaryWorkArea.y + primaryWorkArea.height)
+  }
+  const expectStableBounds = ([first, second, third]) => {
+    expectOnWorkArea(first.bounds)
+    expect(second.zoom).toBe(first.zoom)
+    expect(third.zoom).toBe(first.zoom)
+    // Clamped sizes on 1024x768 displays or fractional OS DPI can round by 1 DIP on the first save, then hit a fixed point.
+    for (const key of ['x', 'y', 'width', 'height']) {
+      expect(Math.abs(second.bounds[key] - first.bounds[key])).toBeLessThanOrEqual(1)
+      expect(Math.abs(second.contentBounds[key] - first.contentBounds[key])).toBeLessThanOrEqual(1)
+    }
+    expect(third).toEqual(second)
+  }
+
+  const openAndCloseOptions = async expectedZoom => {
+    await menu('preferences.options')
+    const win = await dialogWindow(application, 'Options')
+    expect(win).not.toBe(page)
+    win.on('pageerror', error => failures.push(error.message))
+    const dlg = win.getByRole('dialog', { name: 'Options', exact: true })
+    await expect(dlg).toBeVisible()
+    await expect.poll(() => windowMetrics(win).then(m => m.zoom)).toBe(expectedZoom)
+    const expectedDpr = expectedZoom === 1 ? zoomedDpr : baseDpr
+    await expect.poll(() => win.evaluate(() => window.devicePixelRatio)).toBeCloseTo(expectedDpr, 2)
+    const metrics = await windowMetrics(win)
+    await clickToClose(dlg.getByRole('button', { name: 'Cancel', exact: true }))
+    await dialogClosed(win, 'Options')
+    await expect.poll(windowCount).toBe(1)
+    return metrics
+  }
+  expectStableBounds([await openAndCloseOptions(1), await openAndCloseOptions(1), await openAndCloseOptions(1)])
+
+  const openAndCloseConnect = async expectedZoom => {
+    await toolbarButton(page, 'Connect').click()
+    const { window: win, dialog: dlg } = await connectDialogWindow(application)
+    expect(win).not.toBe(page)
+    win.on('pageerror', error => failures.push(error.message))
+    await expect.poll(() => windowMetrics(win).then(m => m.zoom)).toBe(expectedZoom)
+    const expectedDpr = expectedZoom === 1 ? zoomedDpr : baseDpr
+    await expect.poll(() => win.evaluate(() => window.devicePixelRatio)).toBeCloseTo(expectedDpr, 2)
+    const metrics = await windowMetrics(win)
+    await clickToClose(dlg.getByRole('button', { name: 'Cancel', exact: true }))
+    await dialogClosed(win, 'Connect')
+    await expect.poll(windowCount).toBe(1)
+    return metrics
+  }
+  expectStableBounds([await openAndCloseConnect(1), await openAndCloseConnect(1), await openAndCloseConnect(1)])
+
+  // Popped-out Object Explorer and query windows also open at 120% zoom with on-display bounds.
+  const zoomedExplorer = await popsOut(() => movePane(page, 'explorer', 'window'))
+  await expect.poll(() => windowMetrics(zoomedExplorer).then(m => m.zoom)).toBe(1)
+  await expect.poll(() => zoomedExplorer.evaluate(() => window.devicePixelRatio)).toBeCloseTo(zoomedDpr, 2)
+  expectOnWorkArea((await windowMetrics(zoomedExplorer)).bounds)
+  await dockPopoutBack(zoomedExplorer)
+  await expect.poll(windowCount).toBe(1)
+
+  const zoomedQuery = await moveQueryToWindow(application, activeDocument(page))
+  zoomedQuery.on('pageerror', error => failures.push(error.message))
+  await expect.poll(() => windowMetrics(zoomedQuery).then(m => m.zoom)).toBe(1)
+  await expect.poll(() => zoomedQuery.evaluate(() => window.devicePixelRatio)).toBeCloseTo(zoomedDpr, 2)
+  expectOnWorkArea((await windowMetrics(zoomedQuery)).bounds)
+  await dockQueryPopoutBack(zoomedQuery)
+  await expect.poll(windowCount).toBe(1)
+
+  // Reverse case: zoom while Options is open (storing 120% in about:blank's HostZoomMap), close it, Reset Zoom to 100%,
+  // and verify Options opens at 100% with identical bounds across three reopenings (never shrinking).
+  await page.evaluate(() => window.varia.runRole('resetZoom'))
+  await expect.poll(mainZoomLevel).toBe(0)
+  await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(baseDpr, 2)
+  await menu('preferences.options')
+  const openForZoom = await dialogWindow(application, 'Options')
+  expect(openForZoom).not.toBe(page)
+  openForZoom.on('pageerror', error => failures.push(error.message))
+  const openForZoomDlg = openForZoom.getByRole('dialog', { name: 'Options', exact: true })
+  await expect(openForZoomDlg).toBeVisible()
+  await page.evaluate(() => window.varia.runRole('zoomIn'))
+  await page.evaluate(() => window.varia.runRole('zoomIn'))
+  await expect.poll(() => windowMetrics(openForZoom).then(m => m.zoom)).toBe(1)
+  await expect.poll(() => openForZoom.evaluate(() => window.devicePixelRatio)).toBeCloseTo(zoomedDpr, 2)
+  await clickToClose(openForZoomDlg.getByRole('button', { name: 'Cancel', exact: true }))
+  await dialogClosed(openForZoom, 'Options')
+  await expect.poll(windowCount).toBe(1)
+
+  await page.evaluate(() => window.varia.runRole('resetZoom'))
+  await expect.poll(mainZoomLevel).toBe(0)
+  await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(baseDpr, 2)
+  expectStableBounds([await openAndCloseOptions(0), await openAndCloseOptions(0), await openAndCloseOptions(0)])
+  console.log('Popout checks: zoomed child windows (Options, Connect, Object Explorer, query popout, and Reset Zoom) keep zoom and stable bounds.')
+
   await popsOut(() => movePane(page, 'explorer', 'window'))
   // Closing the main window closes its popouts.
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await application.close()
   expect(failures).toEqual([])
-  console.log('Popout checks passed: menu and drag out, keys, copy, context menu, palette and theme in the popout, button, drop, close and menu back, and restart.')
+  console.log('Popout checks passed: menu and drag out, keys, copy, context menu, palette and theme in the popout, button, drop, close and menu back, restart, and zoom.')
 } catch (error) {
   if (page) await page.screenshot({ path: resolve('artifacts', 'popout-failure.png') }).catch(() => {})
   throw error

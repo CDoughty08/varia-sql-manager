@@ -72,13 +72,17 @@ describe('PopoutWindows', () => {
     expect(options.webPreferences).toEqual({ preload: undefined, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false, additionalArguments: [], devTools: true })
     expect(Object.hasOwn(options.webPreferences as object, 'preload')).toBe(true)
   })
-  it('places CSS pixels in screen DIPs at the zoom, and checks the display there', () => {
-    expect(scaleBounds({ x: 100, y: 80, width: 640, height: 420 }, zoomFactor(1))).toEqual({ x: 120, y: 96, width: 768, height: 504 })
+  it('scales CSS-pixel size to screen DIPs at the zoom while keeping screen-DIP position, and checks the display there', () => {
+    expect(scaleBounds({ x: 100, y: 80, width: 640, height: 420 }, zoomFactor(1))).toEqual({ x: 100, y: 80, width: 768, height: 504 })
+    expect(scaleBounds({ x: 2488, y: 120, width: 960, height: 700 }, zoomFactor(1))).toEqual({ x: 2488, y: 120, width: 1152, height: 840 })
     expect(scaleBounds({ x: 10, y: 10, width: 300, height: 200 }, Number.NaN)).toEqual({ x: 10, y: 10, width: 300, height: 200 })
     const zoomed = registry({ zoom: 1 }).popouts.open(request(), base) as { overrideBrowserWindowOptions: Record<string, unknown> }
-    expect(zoomed.overrideBrowserWindowOptions).toMatchObject({ x: 120, y: 96, width: 768, height: 504 })
-    // On the display at 100 %, but past its right edge once zoomed out of it.
-    expect(registry({ workAreas: [primary], zoom: 3 }).popouts.open(request({ features: 'left=1500,top=80,width=640,height=420' }), base)).toEqual({ action: 'deny' })
+    expect(zoomed.overrideBrowserWindowOptions).toMatchObject({ x: 100, y: 80, width: 768, height: 504 })
+    // Position is already in screen DIPs: staying at x=1500 remains on the primary display at high zoom.
+    expect(registry({ workAreas: [primary], zoom: 3 }).popouts.open(request({ features: 'left=1500,top=80,width=640,height=420' }), base).action).toBe('allow')
+    // Width scales with zoom: overlapping the left edge at 100 % can shrink off the display when zoomed out.
+    expect(registry({ workAreas: [primary], zoom: 0 }).popouts.open(request({ features: 'left=-500,top=80,width=640,height=420' }), base).action).toBe('allow')
+    expect(registry({ workAreas: [primary], zoom: -3 }).popouts.open(request({ features: 'left=-500,top=80,width=640,height=420' }), base)).toEqual({ action: 'deny' })
   })
   it('denies everything else, windows off every display, and more than the limit', () => {
     const { popouts } = registry({ workAreas: [primary] })
@@ -127,6 +131,49 @@ describe('PopoutWindows', () => {
     expect(focused.activation.recent()).toBe(true)
     popouts.zoom(-1)
     expect(child.zoom()).toBe(-1)
+  })
+  it('re-applies main\'s live zoom on did-navigate, dom-ready, and did-finish-load, and skips destroyed windows', async () => {
+    let mainZoom = 1
+    const setMainZoom = vi.fn()
+    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => mainZoom, setZoomLevel: setMainZoom, changed: vi.fn() })
+    const child = fakeWindow(8)
+    popouts.adopt(child.window)
+    expect(child.zoom()).toBe(1)
+
+    // Chromium drops zoom to 0 (or whatever about:blank last had) when about:blank commits or document.write closes.
+    for (const event of ['did-navigate', 'dom-ready', 'did-finish-load'] as const) {
+      child.setZoom(0)
+      child.emitContents(event)
+      expect(child.zoom(), event).toBe(1)
+    }
+
+    // Reverse case: main zoom resets to 0 before dom-ready while about:blank inherited 120 % (level 1).
+    mainZoom = 0
+    child.setZoom(1)
+    child.emitContents('dom-ready')
+    expect(child.zoom()).toBe(0)
+
+    // Destroyed window or destroyed webContents must not invoke setZoomLevel or read zoom in zoom-changed.
+    const setZoomSpy = vi.fn()
+    const getZoomSpy = vi.fn(() => 2)
+    let contentsDestroyed = false
+    const doomed = fakeWindow(9)
+    Object.assign(doomed.window.webContents, { setZoomLevel: setZoomSpy, getZoomLevel: getZoomSpy, isDestroyed: () => contentsDestroyed })
+    mainZoom = 1
+    popouts.adopt(doomed.window)
+    expect(setZoomSpy).toHaveBeenCalledTimes(1)
+    contentsDestroyed = true
+    doomed.emitContents('dom-ready')
+    popouts.zoom(2)
+    doomed.emitContents('zoom-changed')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(setZoomSpy).toHaveBeenCalledTimes(1)
+    expect(getZoomSpy).not.toHaveBeenCalled()
+    expect(setMainZoom).not.toHaveBeenCalled()
+    contentsDestroyed = false
+    doomed.window.destroy()
+    doomed.emitContents('did-finish-load')
+    expect(setZoomSpy).toHaveBeenCalledTimes(1)
   })
   it('tracks the popout that most recently received trusted input and forgets it once expired or closed', () => {
     vi.useFakeTimers()
