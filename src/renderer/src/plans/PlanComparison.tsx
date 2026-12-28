@@ -25,6 +25,7 @@ const emptyPlanHistoryStore = { subscribe: () => () => {}, getSnapshot: () => em
 const pageSize = 50
 const sideNames = ['Left', 'Right'] as const
 const inputLabels = ['Left comparison input', 'Right comparison input'] as const
+const openedLabels = ['Left input details', 'Right input details'] as const
 const mark = (operator: ComparisonIndex['operators'][number]) => operator.status !== 'paired' ? operator.status : [operator.structural ? 'Structure changed' : operator.structureUnknown ? 'Parent relationship unavailable' : '', operator.propertiesChanged ? 'Properties changed' : operator.propertiesUnverified ? 'Property equality unverified (shortened fields)' : ''].filter(Boolean).join(' · ') || 'Paired'
 
 /** Plan History owns the immutable inputs (or standalone `initialInputs` owns its own local run). While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
@@ -330,7 +331,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
       </div>
     </div>
     {/* After the row, so no line moves when one opens and Tab leaves the row before it gets here. */}
-    {provenance.some(Boolean) && <div className="comparison-inputs-opened">{run.inputs.map((input, side) => provenance[side] && <div key={side} id={`${inputsId}-${side}`} role="group" aria-label={`${sideNames[side]} input`}>
+    {provenance.some(Boolean) && <div className="comparison-inputs-opened">{run.inputs.map((input, side) => provenance[side] && <div key={side} id={`${inputsId}-${side}`} role="group" aria-label={openedLabels[side]}>
       <p>{input.provenance}</p>
       {input.snapshot && <dl><dt>Execution</dt><dd>{input.snapshot.context.executionId} · {runStatusWords[input.snapshot.outcome.status]}</dd><dt>Estimation mode</dt><dd>{input.snapshot.context.estimateMode ?? 'Unavailable'}</dd>
         <dt>Session</dt><dd>{input.snapshot.outcome.spid ?? 'Unavailable'} · {input.snapshot.outcome.login ?? 'Login unavailable'}</dd>

@@ -540,7 +540,7 @@ it('restores linked, differences, pairing, selected statement and operator and e
   await act(async () => MatchingWorker.instances[1].complete())
   expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
   expect([...host.querySelectorAll('.comparison-input')].map(line => line.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
-  expect(host.querySelector('[role="group"][aria-label="Left input"]')).not.toBeNull()
+  expect(host.querySelector('[role="group"][aria-label="Left input details"]')).not.toBeNull()
   expect(host.textContent).toContain('Statement differences')
   expect(host.querySelector<HTMLSelectElement>('[aria-label="Comparison statement pair"]')!.value).toBe('1')
   expect(host.querySelector('[aria-label="Operator pairing list"] [aria-pressed="true"]')).not.toBeNull()
