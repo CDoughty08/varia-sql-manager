@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  aimGuide, backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, explorerTree, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
+  aimGuide, backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
   part, primaryAction, expectDialogSpacing, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -285,13 +285,14 @@ try {
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   console.log('Layout checks: a panel keeps its width when it closes and opens, docks elsewhere and back, or was tabbed or alone.')
   // The keyboard stays with a panel that shows, as panels close and open: no key is lost and none needs a click first.
+  const connectButton = pane('explorer').getByRole('button', { name: 'Connect to server', exact: true })
   await windowPane('explorer')
-  await expect(explorerTree(page)).toBeFocused()
+  await expect(connectButton).toBeFocused()
   await closePaneButton(page, 'explorer').click()
   await typesInQuery()
   await windowPane('explorer')
   await closePaneButton(page, 'editor').click()
-  await expect(explorerTree(page)).toBeFocused()
+  await expect(connectButton).toBeFocused()
   await windowPane('editor')
   await typesInQuery()
   await closePaneButton(page, 'explorer').click()

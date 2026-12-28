@@ -929,7 +929,7 @@ try {
   await page.keyboard.press('Escape')
   await expect(textbox()).toBeFocused()
   expect(await activeDocumentName(page)).toBe(seventh)
-  await page.keyboard.type('9')
+  // In the empty query it does nothing; on the tab it is Close.
   await page.keyboard.press('Backspace')
   await expect(documentTab(page, secondTab)).toHaveCount(1)
   // A title bar menu gives focus back to such a tab too, but its Close Query closes the query on screen, as it says.

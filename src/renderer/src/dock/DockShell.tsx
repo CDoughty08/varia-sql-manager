@@ -304,9 +304,8 @@ function DockShellInner<
   function focusReturned(id: TPaneId) { if (focusLost()) focusPane(id) }
 
   /** Focus that went with the panes `gone` moves to one still shown, the editor first, else to the empty workspace's button.
-   *  Focus elsewhere stays. `raise` false: a window that opened since keeps the front. */
+   *  Focus elsewhere stays. `raise` false: another window in use keeps the front. */
   function focusRemaining(gone: readonly TPaneId[], { raise = true }: { readonly raise?: boolean } = {}) {
-    let asked = false
     focusOnceDrawn('dock', () => {
       const api = apiRef.current, area = root.current
       if (!api || !area || hiddenRef.current) return true
@@ -314,8 +313,7 @@ function DockShellInner<
       if (!focusLost() && !gone.some(id => paneHosts.hosts[id]?.contains(active))) return true
       const shown = api.panels.map(panel => panel.id as TPaneId).filter(id => showing(api, id)), next = shown.find(id => id === 'editor') ?? shown[0]
       if (!next) { area.querySelector<HTMLElement>('.dock-empty button')?.focus(); return !focusLost() }
-      if (asked && !raise && windows.active() !== windows.main) return true
-      asked = true
+      if (!raise && windows.active() !== windows.main) return true
       return enterPane(next)
     })
   }
