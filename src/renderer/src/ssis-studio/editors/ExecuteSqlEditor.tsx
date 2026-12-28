@@ -22,7 +22,7 @@ import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../s
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import type { SsisScriptVariableOption } from './SsisEditorModal'
-import VariableNameField, { VariableNameList } from './VariableNameField'
+import VariableNameField, { useMappedVariables, VariableNameList } from './VariableNameField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
 
@@ -70,6 +70,8 @@ export default function ExecuteSqlEditor({
   const [tab, setTab] = useState<SqlEditorTab>('general')
   const [objectName, setObjectName] = useState(executable.objectName)
   const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('general'))
+  const parameterVariables = useMappedVariables(() => setTab('parameters'))
+  const resultVariables = useMappedVariables(() => setTab('resultSet'))
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
@@ -141,6 +143,7 @@ export default function ExecuteSqlEditor({
       parameterName: String(nextIdx),
       parameterSize: '-1'
     }
+    parameterVariables.add(row.id)
     setConfig(prev => ({ ...prev, parameterMappings: [...prev.parameterMappings, row] }))
   }
 
@@ -171,6 +174,7 @@ export default function ExecuteSqlEditor({
       resultName: String(nextIdx),
       variableName: ''
     }
+    resultVariables.add(row.id)
     setConfig(prev => ({ ...prev, resultMappings: [...prev.resultMappings, row] }))
   }
 
@@ -193,7 +197,7 @@ export default function ExecuteSqlEditor({
   }
 
   const handleSave = () => {
-    if (nameCheck.refuse()) return
+    if (nameCheck.refuse() || (!xmlReadOnly && (parameterVariables.refuse(config.parameterMappings) || resultVariables.refuse(config.resultMappings)))) return
     const serialized = executable.hasProtectedObjectData
       ? undefined
       : (!parseResult.ok ? parseResult.rawXml : serializeExecuteSqlConfig(config))
@@ -509,6 +513,7 @@ export default function ExecuteSqlEditor({
               </tr> : config.parameterMappings.map(row => <tr key={row.id}>
                 <td>
                   <VariableNameField
+                    {...parameterVariables.fieldOf(row.id)}
                     label="Parameter variable name"
                     listId={row.direction === 'Input' ? variableListId : `${variableListId}-writable`}
                     options={availableVariables}
@@ -622,6 +627,7 @@ export default function ExecuteSqlEditor({
                 </td>
                 <td>
                   <VariableNameField
+                    {...resultVariables.fieldOf(row.id)}
                     label="Result target variable"
                     listId={`${variableListId}-writable`}
                     options={availableVariables}

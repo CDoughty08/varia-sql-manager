@@ -127,7 +127,10 @@ export default function ScriptComponentEditor({
   const refsDirtyRef = useRef(false)
   const aliveRef = useRef(true)
 
-  const targetId = component.refId || component.id
+  // The RefId it was saved with: `refId` changes with a name that is not saved yet, and the script is looked up in the saved package.
+  const targetId = component.id || component.refId
+  // Linking saves the package first, a new name included.
+  const linkedIdRef = useRef<string>(undefined)
   const compSharedScripts = useMemo(
     () => sharedScripts.filter(s => s.kind === 'scriptComponent'),
     [sharedScripts]
@@ -141,7 +144,7 @@ export default function ScriptComponentEditor({
       const res = await api({
         ...(projectId ? { projectId } : {}),
         packageId,
-        targetId
+        targetId: linkedIdRef.current ?? targetId
       })
       if (!aliveRef.current) return
       if (res.ok) {
@@ -191,7 +194,11 @@ export default function ScriptComponentEditor({
     chosen: selectedSharedPath || null,
     linkedPath: isLinked ? inspected?.sourcePath : undefined,
     isVisualBasic,
-    onLink: onLinkSharedScript,
+    onLink: onLinkSharedScript && (async sharedSourcePath => {
+      const linked = await onLinkSharedScript(sharedSourcePath)
+      linkedIdRef.current = linked.id
+      return linked
+    }),
     onPendingChange: onLinkPendingChange
   })
 

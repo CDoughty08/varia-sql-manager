@@ -1365,7 +1365,8 @@ function holdNodesInPlace(
   let next = drawn ?? build()
   let changed = false
 
-  const automatic = held.filter(node => !findGeometry(node.executable, nodes))
+  // Not those that the change deleted: their positions would stay behind in the layout.
+  const automatic = held.filter(node => next.nodeById.has(node.id) && !findGeometry(node.executable, nodes))
   if (automatic.some(stood => {
     const node = next.nodeById.get(stood.id)
     return node && (node.x !== stood.x || node.y !== stood.y)

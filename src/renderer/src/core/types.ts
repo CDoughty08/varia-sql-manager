@@ -55,6 +55,8 @@ export interface CommandContext {
   /** A command that shows a pane leaves keyboard focus where it is: Search Objects' Reveal, so the arrows keep walking its hits.
    *  Reconnect from the backend's notice gives it to the document rather than to Object Explorer. */
   readonly keepFocus?: boolean
+  /** The key that runs the command is still held from an earlier run of it. */
+  readonly repeat?: true
   /** State keys the menu's target stands in for the workbench's (a Search Objects result's, for the selection's): preconditions
    *  and menu `when` clauses read them over the workbench's own. */
   readonly state?: Partial<ContextKeys>

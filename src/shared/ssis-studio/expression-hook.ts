@@ -5,6 +5,8 @@ export interface SsisExpressionVariableRef {
   readonly name: string
   readonly dataType: string
   readonly valuePreview?: string
+  /** The value is NULL; `valuePreview` is then only the word for it. */
+  readonly isNull?: true
   /** The saved package does not have it like this, so it is evaluated with this value. */
   readonly unsaved?: true
 }

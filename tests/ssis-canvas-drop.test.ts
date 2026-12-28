@@ -494,6 +494,13 @@ describe('connecting and deleting without a saved layout', () => {
     expect(places(deleteGraphSelection(lineOnly, new Set([from]), new Set()))).toEqual(places(lineOnly, [from]))
   })
 
+  it.each([['a task', ['First'], ['Box', 'A', 'B', 'C', 'Last']], ['a container', ['Box'], ['First', 'Last']]])('saves no place for %s that is deleted', (_name, deleted, left) => {
+    const wired = { ...addPrecedenceConstraint(flow, 'First', 'Box').state, layout: flow.layout }
+    const { layout } = deleteGraphSelection(wired, new Set(deleted), new Set())
+    const saved = left.map(id => drawn(flow).nodeById.get(id)!.executable.refId)
+    expect(Object.keys(layout.nodes).sort()).toEqual(saved.sort())
+  })
+
   it('leaves the package as it is when the tasks are connected already', () => {
     const wired = addPrecedenceConstraint(flow, 'A', 'B').state
     expect(addPrecedenceConstraint(wired, 'A', 'B').state).toBe(wired)

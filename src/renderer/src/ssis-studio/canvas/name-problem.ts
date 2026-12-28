@@ -6,7 +6,15 @@ export function changedNameProblem(current: string, next: string, siblingNames: 
   return next.trim() === current.trim() ? null : validateCanvasInlineRename(next, siblingNames)
 }
 
-export function componentNameProblem(components: readonly SsisDataFlowComponentDto[], componentId: string, next: string): string | null {
-  const component = components.find(item => item.id === componentId)
+/**
+ * The component as the open Data Flow has it now. A rename gives it another RefId and leaves its id, which is the RefId it was
+ * saved with, and the next save brings the id up to date, so the RefId is what an editor opened in between still knows it by.
+ */
+export function currentComponent(components: readonly SsisDataFlowComponentDto[], known: { readonly id: string; readonly refId?: string }): SsisDataFlowComponentDto | undefined {
+  return (known.refId ? components.find(item => item.refId === known.refId) : undefined) ?? components.find(item => item.id === known.id)
+}
+
+export function componentNameProblem(components: readonly SsisDataFlowComponentDto[], known: { readonly id: string; readonly refId?: string }, next: string): string | null {
+  const component = currentComponent(components, known)
   return component ? changedNameProblem(component.name, next, new Set(components.filter(item => item !== component).map(item => item.name.toLowerCase()))) : null
 }

@@ -1277,7 +1277,7 @@ export default function PackageDesignerTab({
   const handleUndoRef = useRef(handleUndo)
   handleUndoRef.current = handleUndo
   // The move that the notice about removed constraints is about, by its place in the history.
-  const constraintNoticeRef = useRef<{ readonly history: ControlFlowHistory; readonly revision: number } | null>(null)
+  const constraintNoticeRef = useRef<{ readonly history: ControlFlowHistory; readonly revision: number; readonly withoutUndo?: boolean } | null>(null)
   const constraintNoticeKey = `ssis:constraints:${packageId}`
   const noticeRemovedConstraints = useCallback((count: number) => {
     const history = historyRef.current
@@ -1301,9 +1301,14 @@ export default function PackageDesignerTab({
   useEffect(() => {
     const notice = constraintNoticeRef.current, history = historyRef.current
     if (!notice || (history === notice.history && history.layoutRevision === notice.revision)) return
+    if (history === notice.history && history.layoutRevision > notice.revision) {
+      if (notice.withoutUndo) return
+      constraintNoticeRef.current = { ...notice, withoutUndo: true }
+      notifications?.dropActions(constraintNoticeKey)
+      return
+    }
     constraintNoticeRef.current = null
-    if (history === notice.history && history.layoutRevision > notice.revision) notifications?.dropActions(constraintNoticeKey)
-    else notifications?.dismissByKey(constraintNoticeKey, { silent: true })
+    notifications?.dismissByKey(constraintNoticeKey, { silent: true })
   }, [model, revisionTick, notifications, constraintNoticeKey])
   useEffect(() => () => {
     if (constraintNoticeRef.current) notifications?.dropActions(constraintNoticeKey)
@@ -1316,6 +1321,8 @@ export default function PackageDesignerTab({
     getActiveCanvasHandle()?.revealNodes(ids)
   }, [getActiveCanvasHandle])
 
+  /** The arrow key that is down selected the first item, so holding it does not move that. */
+  const pressSelectedRef = useRef(false)
   const handleSelectBeside = useCallback((step: 1 | -1) => {
     const id = getActiveCanvasHandle()?.nodeBeside(step)
     if (id) selectAdded([id])
@@ -2844,10 +2851,12 @@ export default function PackageDesignerTab({
       zoomIn: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomIn(),
       zoomOut: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomOut(),
       resetZoom: () => controllerActionsRef.current.getActiveCanvasHandle()?.resetZoom(),
-      nudgeSelection: (dx, dy) => {
+      nudgeSelection: (dx, dy, repeat) => {
         const { selectedNodes: nodes, selectedConstraints: constraints, handleCommitDrag: move, handleSelectBeside: select } = controllerActionsRef.current
-        if (nodes.size > 0 || constraints.size > 0) move(dx, dy)
-        else select(1)
+        if (repeat && pressSelectedRef.current) return
+        pressSelectedRef.current = nodes.size === 0 && constraints.size === 0
+        if (pressSelectedRef.current) select(1)
+        else move(dx, dy)
       },
       selectBeside: step => controllerActionsRef.current.handleSelectBeside(step),
       runPackage: () => { void controllerActionsRef.current.handleStartExecution('package') },
@@ -3261,7 +3270,7 @@ export default function PackageDesignerTab({
           size={16}
         />
       </span>
-      <strong className="ssis-sel-title" aria-live="polite" title={`${selectedSingleExec.objectName} (${toolboxItemForKind(selectedSingleExec.kind).label})`}>{selectedSingleExec.objectName}</strong>
+      <strong className="ssis-sel-title" title={`${selectedSingleExec.objectName} (${toolboxItemForKind(selectedSingleExec.kind).label})`}>{selectedSingleExec.objectName}</strong>
       <span className="ssis-sel-kind" {...overflowText}>{toolboxItemForKind(selectedSingleExec.kind).label}</span>
       {selectedSingleExec.kind === 'ScriptTask' ? <>
         <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptTask(selectedSingleExec.id) }}>

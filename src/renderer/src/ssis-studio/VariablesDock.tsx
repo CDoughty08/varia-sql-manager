@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
-import { expressionOverrides } from '../../../shared/ssis-studio/expression-overrides'
 import { expressionVariableRefs } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisVariableTypes,
@@ -17,6 +16,7 @@ import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
+import { useVariablePreviews } from './variables/variable-previews'
 import {
   VariablesSessionStore,
   type EditableVariableRow
@@ -68,15 +68,10 @@ export default function VariablesDock({
   onClose
 }: VariablesDockProps) {
   const workbench = useOptionalWorkbench()
-  const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
-  const activePackageRef = useRef(packageId)
-  activePackageRef.current = packageId
   const loadVariablesRef = useRef(loadVariables)
   loadVariablesRef.current = loadVariables
   const saveVariablesRef = useRef(saveVariables)
   saveVariablesRef.current = saveVariables
-  const evaluateExpressionRef = useRef(evaluateExpression)
-  evaluateExpressionRef.current = evaluateExpression
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
 
@@ -107,10 +102,8 @@ export default function VariablesDock({
     }
   }, [isDurable])
 
-  // Clear pending per-row expression eval tokens when switching packages.
-  useEffect(() => {
-    evalSeqByRowRef.current.clear()
-  }, [packageId])
+  // Evaluated in memory, with the edits as they are: nothing is saved for it.
+  const settlePreviews = useVariablePreviews({ store: activeStore, projectId, packageId, evaluate: evaluateExpression })
 
   const refresh = useCallback(async (force = false) => {
     await activeStore.load(projectId, packageId, packageName, {
@@ -185,7 +178,11 @@ export default function VariablesDock({
     return now?.snapshot ? expressionVariableRefs(now.snapshot, { scopeId }, now.rows) : []
   }
 
-  const openFxForRow = async (row: EditableVariableRow) => {
+  const openFxForRow = async ({ localKey }: EditableVariableRow) => {
+    // The other variables are listed with their previews, which can still be those of before the last edit.
+    await settlePreviews()
+    const row = activeStore.get(packageId)?.rows.find(item => item.localKey === localKey)
+    if (!row) return
     const result = await openExpressionEditor({
       projectId: projectId ?? '',
       packageId,
@@ -204,37 +201,11 @@ export default function VariablesDock({
       expression: result.expression,
       evaluateAsExpression: trimmed.length > 0,
       evaluatedPreview: fallbackPreview,
-      evaluationError: null
+      evaluatedNull: false,
+      evaluationError: null,
+      previewBasis: null
     })
-
-    // Live-evaluate preview in memory without persisting unrelated uncommitted variable edits to disk.
-    const evalFn = evaluateExpressionRef.current
-    if (trimmed.length > 0 && evalFn) {
-      const requestedPkg = packageId
-      const evalSeq = (evalSeqByRowRef.current.get(row.localKey) ?? 0) + 1
-      evalSeqByRowRef.current.set(row.localKey, evalSeq)
-      const overrides = expressionOverrides({ expression: result.expression, variables: variablesFor(row.scopeId), savedPackage: true })
-      try {
-        const evalRes = await evalFn({
-          ...(projectId ? { projectId } : {}),
-          packageId,
-          scopeId: row.scopeId,
-          expression: result.expression,
-          ...(Object.keys(overrides).length > 0 ? { overrides } : {})
-        })
-        if (activePackageRef.current !== requestedPkg || evalSeqByRowRef.current.get(row.localKey) !== evalSeq) return
-        const firstErr = evalRes.diagnostics.find(d => d.severity === 'error')?.message ?? null
-        activeStore.updateRow(requestedPkg, row.localKey, {
-          ...(evalRes.valid ? { evaluatedPreview: evalRes.isNull ? 'NULL' : (evalRes.resultValue ?? '') } : {}),
-          evaluationError: evalRes.valid ? null : (firstErr ?? 'Expression evaluation failed.')
-        }, false)
-      } catch (err) {
-        if (activePackageRef.current !== requestedPkg || evalSeqByRowRef.current.get(row.localKey) !== evalSeq) return
-        activeStore.updateRow(requestedPkg, row.localKey, {
-          evaluationError: err instanceof Error ? err.message : 'Expression evaluation failed.'
-        }, false)
-      }
-    }
+    await settlePreviews()
   }
 
   const filteredUserRows = useMemo(() => {

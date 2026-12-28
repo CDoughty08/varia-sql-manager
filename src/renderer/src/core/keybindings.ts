@@ -253,7 +253,7 @@ export class KeybindingService implements Disposable {
       const args = workspace === context.activeWorkspace
         ? baseArgs
         : { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: workspace } }
-      void this.options.commands.execute(rule.command, args, 'keybinding')
+      void this.options.commands.execute(rule.command, event.repeat ? { ...args, repeat: true } : args, 'keybinding')
     } catch (error) { onUnexpectedError(error) }
   }
   /** Takes the browser's Select All, where it would highlight the whole page, unless a rule or a handler took its key. */

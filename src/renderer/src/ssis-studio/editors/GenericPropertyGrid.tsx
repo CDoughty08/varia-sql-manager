@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState, type MouseEvent } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
+import { parseForLoopConfig } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
 import {
@@ -16,6 +17,7 @@ import {
   type SsisPropertyDescriptor
 } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
+import { missingLoopCondition } from './FieldProblem'
 import { unlistedSettingsNote } from './editor-router'
 import type { SsisNameProblem } from './ObjectNameField'
 import SsisPropertyGrid from '../properties/SsisPropertyGrid'
@@ -102,9 +104,14 @@ function GenericExecutableGrid({
   // The draft as it is once an Expression Editor closes, not as it was when that opened.
   const draftRef = useRef(draft)
   draftRef.current = draft
+  const [asked, setAsked] = useState<{ readonly id: string; readonly text: string }>()
+  const apply = () => {
+    if (draftRef.current.kind === 'ForLoop' && !parseForLoopConfig(draftRef.current.attributes).evalExpression.trim()) setAsked({ id: 'forLoop:evalExpression', text: missingLoopCondition })
+    else onApply(draftRef.current)
+  }
   const { checkValue, applyButton } = useApplyGuard((descriptorId, nextValue) => descriptorId === 'exec:objectName'
     ? nameProblem?.(nextValue ?? '') ?? null
-    : executablePropertyProblem(draftRef.current, descriptorId, nextValue), () => onApply(draftRef.current))
+    : executablePropertyProblem(draftRef.current, descriptorId, nextValue), apply)
 
   const handleEditExpression = async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
     const exprName = (descriptor.expressionName ?? descriptor.label).trim()
@@ -159,6 +166,7 @@ function GenericExecutableGrid({
     <SsisPropertyGrid
       descriptors={descriptors}
       targetKey={executable.id}
+      asked={asked}
       ariaLabel={`${draft.objectName || executable.objectName} properties`}
       variant="modal"
       onChange={handleChange}

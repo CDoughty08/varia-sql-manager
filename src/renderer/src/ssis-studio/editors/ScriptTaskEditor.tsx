@@ -148,7 +148,8 @@ export default function ScriptTaskEditor({
   const refsDirtyRef = useRef(false)
   const aliveRef = useRef(true)
 
-  const targetId = executable.refId || executable.dtsId || executable.id
+  // Its RefId changes with a name that is not saved yet, and the script is looked up in the saved package.
+  const targetId = executable.dtsId || executable.refId || executable.id
 
   const taskSharedScripts = useMemo(
     () => sharedScripts.filter(s => s.kind === 'scriptTask'),

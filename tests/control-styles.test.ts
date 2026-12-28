@@ -443,8 +443,14 @@ describe('shared control styles', () => {
 
   it('draws the ring on a focused SSIS canvas, whose menu mark does not replace it', () => {
     const ring = '.ssis-canvas-surface:focus-visible', order = base.map(({ selector }) => selector)
-    expect([value(ring, 'outline'), value(ring, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-2px'])
+    expect([value(ring, 'outline'), value(ring, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-6px'])
     expect(order.indexOf(ring)).toBeGreaterThan(order.indexOf('.ssis-canvas-surface[data-menu-target]'))
+  })
+
+  it('keeps room for the mark of a mapped variable whether it is marked or not, so that no column moves', () => {
+    const room = allRules.filter(({ selector, declarations }) => selector.includes('.ssis-ed-var-field') && declarations.some(({ property }) => property.startsWith('padding')))
+    expect(room.map(({ selector }) => selector)).toEqual(['.ssis-ed-table .ssis-ed-var-field > .ui-field'])
+    expect(value('.ssis-ed-table .ssis-ed-var-field > .ui-field', 'padding-right')).toBe('26px')
   })
 
   it('draws a Query History entry\'s ring once, around its whole card', () => {

@@ -29,6 +29,7 @@ export default function SsisPropertyGrid({
   readOnly = false,
   onChange: applyValue,
   checkValue,
+  asked,
   onEditExpression,
   onAddCustom,
   onRemoveCustom,
@@ -52,6 +53,20 @@ export default function SsisPropertyGrid({
   const problem = refused && refused.kept === refusedDescriptor?.value ? refused : null
   const setProblem = (next: { readonly id: string; readonly text: string } | null) => setRefused(next && { ...next, kept: descriptors.find(item => item.id === next.id)?.value })
   const problemId = useId()
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [shownRequest, setShownRequest] = useState(asked)
+  if (asked !== shownRequest) {
+    setShownRequest(asked)
+    if (asked) {
+      setProblem(asked)
+      setQuery('')
+      setFilterMode('all')
+      setCollapsedCategories(new Set())
+    }
+  }
+  useEffect(() => {
+    if (asked) rootRef.current?.querySelector<HTMLElement>(`[data-descriptor-id="${CSS.escape(asked.id)}"] .ssis-props-val :is(input, select, textarea)`)?.focus()
+  }, [asked])
 
   const prevTargetKeyRef = useRef(targetKey)
   const onFocusDescriptorRef = useRef(onFocusDescriptor)
@@ -299,7 +314,7 @@ export default function SsisPropertyGrid({
     </div>
   }
 
-  return <div className={`ssis-props-root is-${variant}${longNames ? ' has-long-names' : ''}`} aria-label={ariaLabel}>
+  return <div ref={rootRef} className={`ssis-props-root is-${variant}${longNames ? ' has-long-names' : ''}`} aria-label={ariaLabel}>
     <div className="ssis-props-toolbar">
       <div className="ssis-props-sort-group" role="group" aria-label="Sort properties">
         <button
@@ -418,7 +433,7 @@ export default function SsisPropertyGrid({
       {descShown && <div className="ssis-props-desc-body">
         {problem && <p id={problemId} className="ssis-props-desc-warn is-error" role="alert">
           <Icon name="error" />
-          <span>{problemLabel ? `${problemLabel}: ${problem.text}` : problem.text}</span>
+          <span>{problemLabel && !problem.text.startsWith(`${problemLabel} `) ? `${problemLabel}: ${problem.text}` : problem.text}</span>
         </p>}
         {focusedDescriptor ? <>
           <p className="ssis-props-desc-text">{focusedDescriptor.description}</p>

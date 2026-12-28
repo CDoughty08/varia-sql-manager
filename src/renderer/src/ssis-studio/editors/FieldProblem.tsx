@@ -9,6 +9,8 @@ export default function FieldProblem({ id, text }: { readonly id: string; readon
   </span>
 }
 
+export const missingLoopCondition = 'Enter the condition that keeps the loop running.'
+
 export interface RequiredExpression<T extends HTMLElement> {
   readonly problem: string | null
   readonly fieldRef: RefObject<T | null>

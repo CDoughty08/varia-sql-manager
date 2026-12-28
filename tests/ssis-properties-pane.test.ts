@@ -10,6 +10,7 @@ import {
   ControlFlowHistory,
   type PackageDesignerModel
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { createDataFlowLivePropertySource } from '../src/renderer/src/ssis-studio/canvas/dataflow-properties'
 import {
   createPackageLivePropertySource,
   shouldPublishPackagePropertySelection
@@ -252,6 +253,14 @@ describe('SSIS Properties Store & Live Package Source', () => {
     expect(nameProblem('Bad/name: [x]')).toMatch(/^Name cannot contain/)
     expect(nameProblem(' ')).toBe('Name cannot be empty.')
     for (const name of [own, ` ${own} `, own.toUpperCase(), 'Free']) expect(nameProblem(name)).toBeNull()
+    // The tasks of an event handler are a scope of their own.
+    const inHandler = ['Log', 'Mail'].map(name => ({ ...history.current.executables[1]!, id: name, dtsId: name, refId: `${history.current.eventHandlers[0]!.refId}\\${name}`, objectName: name }))
+    history.pushLogical({ ...history.current, eventHandlers: history.current.eventHandlers.map(handler => ({ ...handler, executables: inHandler })) })
+    const handlerProblem = (name: string) => source.valueProblem!({ ...execTarget, executableId: 'Log' }, 'exec:objectName', name)
+    expect(handlerProblem('mail')).toBe('An item named "mail" already exists in this scope.')
+    for (const name of ['Log', own, sibling]) expect(handlerProblem(name)).toBeNull()
+    expect(nameProblem('Mail')).toBeNull()
+    history.undo()
 
     // An expression stands where its item does, by the RefId the backend knows scopes by.
     expect([{ kind: 'executable', packageId: 'pkg-1', executableId: 'exec-1', executableName: '' } as const, pcTarget, ehTarget, pkgTarget].map(item => source.expressionScopeId!(item)))
@@ -315,7 +324,40 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
   })
 })
 
+function mountPane(store: SsisPropertiesStore) {
+  const snapshot = initialSsisStudioSnapshot()
+  const workbench = {
+    ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+    panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
+    menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
+  }
+  return mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+}
+
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
+  it('says why a component of a Data Flow does not take a name, once, and goes back to the one it has', () => {
+    const component = (id: string) => ({ id, refId: `Package\\Load\\${id}`, name: id, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort', inputs: [], outputs: [], columns: [] }) as const
+    const model = { components: [component('Sort'), component('Other')], paths: [], layout: { nodes: {}, annotations: [] } }
+    const commitLogical = vi.fn()
+    const { source } = createDataFlowLivePropertySource({
+      packageId: 'pkg-1', packageName: 'LoadSales', taskId: 'task-1', getModel: () => model, getAttachedViewerPathIds: () => new Set(), isDirty: () => false, commitLogical, toggleLiveDataViewer: vi.fn(), save: vi.fn(), openComponentEditor: vi.fn()
+    })
+    const store = new SsisPropertiesStore()
+    store.registerLiveSource(source)
+    store.open({ kind: 'dfComponent', packageId: 'pkg-1', taskId: 'task-1', componentId: 'Sort', componentName: 'Sort' })
+    const { host } = mountPane(store)
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!
+    for (const [name, message] of [['Other', 'Name: An item named "Other" already exists in this scope.'], ['', 'Name cannot be empty.']] as const) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, name)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+      expect([field.value, host.querySelector('[role="alert"]')?.textContent]).toEqual(['Sort', message])
+    }
+    expect(commitLogical).not.toHaveBeenCalled()
+  })
+
   it('says why a name is refused only until the item is renamed elsewhere', () => {
     const grid = (value: string) => createElement(SsisPropertyGrid, {
       descriptors: [{ id: 'exec:objectName', xmlKey: 'DTS:ObjectName', label: 'Name', category: 'General', type: 'string', value, description: '' }], targetKey: 't1', onChange: vi.fn(), checkValue: () => 'Taken.'
@@ -347,13 +389,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
       isDirty: () => false, objects: () => [], apply, expressionScopeId: () => 'Package\\Set', valueProblem: () => 'Too long.'
     } as unknown as SsisLivePropertySource)
     store.select(target as Parameters<typeof store.select>[0])
-    const snapshot = initialSsisStudioSnapshot()
-    const workbench = {
-      ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
-      panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
-      menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
-    }
-    const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+    const { host } = mountPane(store)
     for (const name of ['Expression', 'Description']) {
       await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label')?.endsWith(` for ${name}`))!.click(); await Promise.resolve() })
     }

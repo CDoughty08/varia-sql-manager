@@ -102,12 +102,12 @@ export function expressionOverrides({ expression, variables = [], savedPackage, 
     const token = formatVariableToken(variable.scope, variable.name)
     if (seen.has(overrideKey(token))) continue
     const dataType = normalizeSsisOverrideType(variable.dataType)
-    const value = variable.valuePreview ?? (isColumn ? defaultColumnSampleValue(dataType) : undefined)
-    if (value === undefined && !dataType) continue
+    const value = variable.isNull ? undefined : variable.valuePreview ?? (isColumn ? defaultColumnSampleValue(dataType) : undefined)
+    if (value === undefined && !variable.isNull && !dataType) continue
     // One too long value would have the whole request refused.
     if (token.length > ssisExpressionLimits.maxOverrideKeyChars || (value?.length ?? 0) > ssisExpressionLimits.maxOverrideValueChars) continue
     seen.add(overrideKey(token))
-    const entry = { ...(value !== undefined ? { value } : {}), isNull: false, ...(dataType ? { dataType } : {}) }
+    const entry = { ...(value !== undefined ? { value } : {}), isNull: variable.isNull ?? false, ...(dataType ? { dataType } : {}) }
     ;(isVariableReferencedInExpression(exprLower, variable.scope, variable.name) ? named : others).push([token, entry])
   }
   return Object.fromEntries([...entries, ...named, ...others].slice(0, ssisExpressionLimits.maxOverrides))

@@ -19,9 +19,9 @@ import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
-import FieldProblem, { useRequiredExpression } from './FieldProblem'
+import FieldProblem, { missingLoopCondition, useRequiredExpression } from './FieldProblem'
 import type { SsisScriptVariableOption } from './SsisEditorModal'
-import VariableNameField, { VariableNameList } from './VariableNameField'
+import VariableNameField, { useMappedVariables, VariableNameList } from './VariableNameField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 
 export interface LoopEditorProps {
@@ -49,7 +49,7 @@ export function ForLoopEditor({
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
   const [loop, setLoop] = useState<ForLoopConfig>(() => parseForLoopConfig(executable.attributes))
-  const condition = useRequiredExpression<HTMLInputElement>(loop.evalExpression, true, 'Enter the condition that keeps the loop running.')
+  const condition = useRequiredExpression<HTMLInputElement>(loop.evalExpression, true, missingLoopCondition)
 
   const openLoopFx = async (field: keyof ForLoopConfig, label: string) => {
     const res = await openExpressionEditor({
@@ -196,6 +196,7 @@ export function ForEachLoopEditor({
   const [tab, setTab] = useState<'collection' | 'mappings' | 'expressions'>('collection')
   const [objectName, setObjectName] = useState(executable.objectName)
   const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('collection'))
+  const mappedVariables = useMappedVariables(() => setTab('mappings'))
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
@@ -282,6 +283,7 @@ export function ForEachLoopEditor({
       variableName: '',
       valueIndex: nextIdx
     }
+    mappedVariables.add(row.id)
     setConfig(prev => ({ ...prev, variableMappings: [...prev.variableMappings, row] }))
     setIndexDrafts(prev => ({ ...prev, [row.id]: String(nextIdx) }))
   }
@@ -310,7 +312,7 @@ export function ForEachLoopEditor({
   }
 
   const handleSave = () => {
-    if (nameCheck.refuse()) return
+    if (nameCheck.refuse() || (!xmlReadOnly && mappedVariables.refuse(config.variableMappings))) return
     const forEachXml = parseResult.ok ? serializeForEachLoopConfig(config) : parseResult.rawXml
     onApply({
       ...executable,
@@ -579,6 +581,7 @@ export function ForEachLoopEditor({
               </tr> : config.variableMappings.map(row => <tr key={row.id}>
                 <td>
                   <VariableNameField
+                    {...mappedVariables.fieldOf(row.id)}
                     label="Mapped variable"
                     listId={variableListId}
                     options={availableVariables}

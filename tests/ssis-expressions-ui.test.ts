@@ -413,6 +413,97 @@ describe('Unsaved variables in an expression', () => {
     expect(evaluate.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']?.value).toBe('999')
   })
 
+  describe('that other expressions name', () => {
+    const [count, path] = varsSnapshot.variables, scopeId = 'Package\\Seq'
+    const expression = (id: string, name: string, text: string, evaluatedPreview: string) => ({ ...path!, id, dtsId: `{${id}}`, name, expression: text, evaluatedPreview })
+    const snapshot = { ...varsSnapshot, variables: [
+      count!, expression('v4', 'Outer', '@[User::Inner] + "!"', 'old!'), expression('v5', 'Inner', '"old"', 'old'), expression('v6', 'Alone', '"alone"', 'alone'), expression('v7', 'Ring', '@[User::Ring]', 'ring')
+    ] } as SsisPackageVariablesSnapshot
+
+    /** The grid with an unsaved expression in Inner, which the backend can only know as an override. */
+    async function openGrid() {
+      vi.useFakeTimers()
+      const evaluateExpression = vi.fn(async (input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => {
+        const value = (name: string) => input.overrides?.[`@[User::${name}]`]?.value ?? 'saved'
+        return input.expression.includes('Inner') ? evaluated(`${value('Inner')}!`) : input.expression.includes('StagingRowCount') ? evaluated(`inner ${value('StagingRowCount')}`) : evaluated('other')
+      })
+      const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: false, expression: '' }))
+      exprHook.mockResolvedValueOnce({ accepted: true, expression: '"inner " + @StagingRowCount' })
+      cleanups.push(registerExpressionEditorHook(exprHook))
+      const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', loadVariables: async () => snapshot, saveVariables: async () => snapshot, evaluateExpression }))
+      const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      await settle()
+      expect(evaluateExpression).not.toHaveBeenCalled()
+      const openEditor = async (name: string) => {
+        await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="Edit expression for User::${name}"]`)!.click(); await vi.advanceTimersByTimeAsync(0) })
+        return exprHook.mock.lastCall![0].variables!
+      }
+      await openEditor('Inner')
+      await settle()
+      evaluateExpression.mockClear()
+      return {
+        evaluateExpression, settle, openEditor,
+        type: (value: string) => act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for StagingRowCount"]')!, value) }),
+        preview: (name: string) => host.querySelector(`tr[data-var-name="User::${name}"] .ssis-eval-preview-text`)?.textContent
+      }
+    }
+
+    it('are calculated again after each edit, those they are calculated from first', async () => {
+      const { evaluateExpression, type, preview, settle } = await openGrid()
+      expect([preview('Inner'), preview('Outer'), preview('Alone')]).toEqual(['inner saved', 'inner saved!', 'alone'])
+      type('7')
+      await settle()
+      expect([preview('Inner'), preview('Outer'), preview('Alone')]).toEqual(['inner 7', 'inner 7!', 'alone'])
+      expect(evaluateExpression).toHaveBeenCalledTimes(2)
+      expect(evaluateExpression.mock.lastCall![0]).toMatchObject({ scopeId, overrides: { '@[User::Inner]': { value: 'inner 7', isNull: false } } })
+      type('8')
+      await settle()
+      expect([preview('Inner'), preview('Outer')]).toEqual(['inner 8', 'inner 8!'])
+      expect(evaluateExpression).toHaveBeenCalledTimes(4)
+      await settle()
+      expect(evaluateExpression).toHaveBeenCalledTimes(4)
+    })
+
+    it('are listed with their current values in an editor that opens right after an edit', async () => {
+      const { type, openEditor } = await openGrid()
+      type('9')
+      expect((await openEditor('Alone')).find(variable => variable.name === 'Inner')).toMatchObject({ valuePreview: 'inner 9', unsaved: true })
+    })
+
+    it('are taken from the latest edit, also when it comes while they are calculated', async () => {
+      const answers: (() => void)[] = []
+      const { evaluateExpression, type, preview, settle } = await openGrid()
+      evaluateExpression.mockImplementation(input => new Promise(resolve => { answers.push(() => resolve(evaluated(`${input.overrides?.[input.expression.includes('Inner') ? '@[User::Inner]' : '@[User::StagingRowCount]']?.value}`))) }))
+      type('1')
+      await settle()
+      expect(answers).toHaveLength(1)
+      type('2')
+      await settle()
+      for (let next = 0; next < answers.length; next++) await act(async () => { answers[next]!(); await vi.advanceTimersByTimeAsync(0) })
+      expect([preview('Inner'), preview('Outer')]).toEqual(['2', '2'])
+    })
+
+    it('are sent as NULL, not as that word, when their expression gives NULL', async () => {
+      const { type, openEditor, evaluateExpression, preview, settle } = await openGrid()
+      evaluateExpression.mockImplementation(async input => input.expression.includes('StagingRowCount') ? { ...evaluated(''), resultValue: null, isNull: true } : evaluated('done'))
+      type('7')
+      await settle()
+      expect(preview('Inner')).toBe('NULL')
+      expect(evaluateExpression.mock.lastCall![0].overrides!['@[User::Inner]']).toEqual({ isNull: true, dataType: 'DT_WSTR' })
+      const inner = (await openEditor('Alone')).find(variable => variable.name === 'Inner')!
+      expect(expressionOverrides({ expression: '@Inner', variables: [inner], savedPackage: true })).toEqual({ '@[User::Inner]': { isNull: true, dataType: 'DT_WSTR' } })
+    })
+
+    it('are tried once for each edit when they cannot be calculated', async () => {
+      const { type, evaluateExpression, settle } = await openGrid()
+      evaluateExpression.mockRejectedValue(new Error('No backend.'))
+      type('7')
+      await settle()
+      await settle()
+      expect(evaluateExpression).toHaveBeenCalledTimes(2)
+    })
+  })
+
   it('marks what the saved package has otherwise, and leaves its expressions to the backend', () => {
     const [count, path] = varsSnapshot.variables
     const unsaved = (variables: Parameters<typeof expressionVariableRefs>[2]) => expressionVariableRefs(varsSnapshot, { scopeId: 'Package\\Seq' }, variables).filter(variable => variable.unsaved).map(variable => variable.name)

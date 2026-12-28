@@ -729,6 +729,7 @@ export default function ControlFlowCanvasView({
     return { world, container: findContainerAtPoint(scene, world.x, world.y) }
   }
   const handleMinimapNavigate = useCallback((nextCam: Camera) => { engineRef.current?.setCamera(nextCam, true) }, [])
+  const selectedName = selectedNodes.size === 1 ? scene.nodeById.get([...selectedNodes][0]!)?.executable.objectName : undefined
 
   return <div
     className={`ssis-canvas-shell${dropActive ? ' is-drop-active' : ''}`}
@@ -821,6 +822,8 @@ export default function ControlFlowCanvasView({
         lastPointerRef.current = { x: event.clientX, y: event.clientY }
       }}
     />
+    {/* Read out, since the focus stays on the canvas. Always there, because a region that comes with its text is not announced. */}
+    <span className="visually-hidden" role="status" data-ssis-selected-name="">{selectedName}</span>
 
     {active && !failed && topHud && <div className="ssis-canvas-hud-top">
       {topHud}

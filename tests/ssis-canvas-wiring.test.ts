@@ -94,7 +94,7 @@ const schemaPlan = {
 }
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
-async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore; readonly view?: object } = {}) {
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore; readonly view?: object; readonly variables?: object } = {}) {
   let width = 1000
   const height = 700, resized = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
@@ -129,7 +129,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   const workbench = {
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
     connections: constant([]), settings: constant({ values: {} }), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
-    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage, packages: more.sessions },
+    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage, packages: more.sessions, variables: { get: () => more.variables } },
     ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
   } as unknown as Workbench
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -343,6 +343,38 @@ describe('a container of the Control Flow', () => {
     expect(notifications.dropActions).toHaveBeenCalledWith(key)
     await act(async () => { actions[0].run() })
     expect(parentOf('a')).toBeNull()
+    // The message is wrong once the removal itself is undone.
+    const canvas = getSsisCanvasController(packageId)!
+    expect(notifications.dismissByKey).toHaveBeenCalledTimes(1)
+    await act(async () => { canvas.undo() })
+    expect(notifications.dismissByKey).toHaveBeenCalledTimes(1)
+    await act(async () => { canvas.undo() })
+    expect(count()).toBe(2)
+    expect(notifications.dismissByKey).toHaveBeenCalledTimes(2)
+    expect(notifications.dismissByKey).toHaveBeenLastCalledWith(key, { silent: true })
+  })
+
+  it('names what a constraint with only an expression waits for in the selection bar', async () => {
+    const byExpression = { ...graph, precedenceConstraints: [{ ...graph.precedenceConstraints[0]!, evalOp: 'Expression', expression: '@[User::Go]' }, graph.precedenceConstraints[1]!] } as SsisPackageGraphDto
+    const { host, engine } = await mountDesigner('Control Flow', byExpression, 3)
+    const pill = async (id: string) => { await act(async () => { engine.options.onSelectConstraint(id) }); return host.querySelector('.ssis-canvas-hud-top .ssis-pill')?.textContent }
+    expect([await pill('One'), await pill('Two')]).toEqual(['Expression', 'Success'])
+  })
+
+  it.each([
+    ['an Execute SQL Task', 'b', 'Parameter Mapping', 'Add Parameter', 'Parameter variable name'],
+    ['a Foreach Loop', 'each', 'Variable Mappings', 'Add Mapping', 'Mapped variable']
+  ])('offers the variables of the package in %s, unsaved ones included', async (_name, id, tab, add, label) => {
+    const each = { ...task('each', 'Each', 'ForEachLoop'), creationName: 'STOCK:FOREACHLOOP', isContainer: true }
+    const variable = (name: string) => ({ namespace: 'User', name, dataType: 8, dataTypeName: 'String', readOnly: false })
+    const getPackageVariables = vi.fn(async () => ({ variables: [variable('Saved')], systemVariables: [], packageParameters: [], projectParameters: [] }))
+    const { engine, press } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, each] }, 3, { studio: { getPackageVariables }, variables: { dirty: true, rows: [variable('Saved'), variable('Unsaved')] } })
+    await act(async () => { engine.options.onDoubleClickNode(id) })
+    await vi.waitFor(() => expect(document.querySelector('.ssis-editor-modal [role="tab"]')).toBeTruthy())
+    await press(tab)
+    await press(add)
+    const field = document.querySelector<HTMLInputElement>(`.ssis-editor-modal input[aria-label="${label}"]`)!
+    await vi.waitFor(() => expect([...document.getElementById(field.getAttribute('list')!)!.querySelectorAll('option')].map(option => option.value)).toEqual(['User::Saved', 'User::Unsaved']))
   })
 
   it.each(['application/x-varia-ssis-kind', 'application/x-varia-ssis-ext-task', 'application/x-varia-ssis-shared-script', 'application/x-varia-ssis-blueprint'])('is marked while something of the kind %s is dragged over it', async mime => {
@@ -409,10 +441,12 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     const shared = ['Audit', 'Clean'].map(name => ({ name, kind, sourcePath: `shared-scripts/${name}`, tier: 'tierA', usageSummary: 'Not used', usages: [] }))
     const project = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_linked" VSTAMajorVersion="17" VSTAMinorVersion="0" Language="CSharp" EntryPoint="Run" /></DTS:ObjectData>'
     /** A task or component without a script project, which only linking gives it. */
-    async function openEditor(linkFails = false) {
-      const disk = { linked: '' }
-      const scriptTask = () => ({ ...task('a', 'Child', 'ScriptTask'), ...(disk.linked ? { objectDataXml: project } : {}) })
-      const scriptComponent = () => ({ ...component('a', 'ScriptComponent'), properties: disk.linked ? [{ name: 'VSTAProjectName', value: 'SC_linked', dataType: 'System.String' }] : [] })
+    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '') {
+      const disk = { linked: linkedBefore, name: controlFlow ? 'Child' : 'a' }
+      // The id of a task stays. That of a component is the RefId it was saved with.
+      const refId = () => controlFlow ? `Package\\${disk.name}` : `${flowRef}\\${disk.name}`, savedId = () => controlFlow || disk.name === 'a' ? 'a' : refId()
+      const scriptTask = () => ({ ...task('a', disk.name, 'ScriptTask'), ...(disk.linked ? { objectDataXml: project } : {}) })
+      const scriptComponent = () => ({ ...component('a', 'ScriptComponent'), id: savedId(), refId: refId(), name: disk.name, properties: disk.linked ? [{ name: 'VSTAProjectName', value: 'SC_linked', dataType: 'System.String' }] : [] })
       const linkSharedScript = vi.fn(async ({ sharedSourcePath }: { sharedSourcePath: string }) => {
         if (linkFails) throw new Error('The shared script is gone.')
         disk.linked = sharedSourcePath
@@ -420,20 +454,32 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       })
       const ensureScriptExternalized = vi.fn(async () => ({ sourcePath: disk.linked, created: false, extracted: false, strippedSourceBinary: false }))
       const openScript = vi.fn(async () => {})
-      vi.stubGlobal('varia', { ssisStudio: { inspectScriptTarget: async () => ({ ok: true, value: {
+      vi.stubGlobal('varia', { ssisStudio: { inspectScriptTarget: async ({ targetId }: { targetId: string }) => ![savedId(), refId()].includes(targetId) ? { ok: false, error: 'No such script.' } : (await answer, { ok: true, value: {
         kind, targetId: 'a', displayName: 'a', vstaProjectName: '', language: 'CSharp', entryPoint: 'Main', sourcePath: disk.linked, externalized: !!disk.linked, hasBinary: false, isLinked: !!disk.linked, tier: 'tierA',
         readOnlyVariables: [], readWriteVariables: [], packages: [], sharedLibraries: [], initialized: true
       } }) } })
       const graph = () => controlFlow ? { ...nightly, executables: [scriptTask(), nightly.executables[1]!] } : nightly
       const designerView = await mountDesigner(designer, graph() as SsisPackageGraphDto, 2, { snapshot: { sharedScripts: shared }, studio: {
         loadPackageGraph: async () => graph(), loadDataFlow: async () => ({ ...flow, components: [scriptComponent(), flow.components[1]!] }), linkSharedScript, ensureScriptExternalized, openScript,
-        savePackageGraph: async () => ({ ...graph(), fileSha256: 'b'.repeat(64) }), saveDataFlow: async () => ({ dataFlow: { ...flow, components: [scriptComponent(), flow.components[1]!] } })
+        savePackageGraph: async ({ executables }: { executables: readonly { readonly objectName: string }[] }) => { disk.name = executables[0]!.objectName; return { ...graph(), fileSha256: 'b'.repeat(64) } },
+        saveDataFlow: async ({ components }: { components: readonly { readonly name: string }[] }) => { disk.name = components[0]!.name; return { dataFlow: { ...flow, components: [scriptComponent(), flow.components[1]!] } } }
       } })
       const { engine } = designerView
-      await act(async () => { if (engine.options.dataFlow) engine.options.dataFlow.onDoubleClickComponent('a'); else engine.options.onDoubleClickNode('a') })
       const editor = () => document.querySelector<HTMLElement>('.ssis-editor-modal')
-      await vi.waitFor(() => expect(editor()?.querySelector('[role="tab"]')).toBeTruthy())
-      await act(async () => {})
+      const open = async () => {
+        await act(async () => { if (engine.options.dataFlow) engine.options.dataFlow.onDoubleClickComponent(engine.items[0]!.id); else engine.options.onDoubleClickNode('a') })
+        await vi.waitFor(() => expect(editor()?.querySelector('[role="tab"]')).toBeTruthy())
+        await act(async () => {})
+      }
+      await open()
+      const rename = (name: string) => act(async () => {
+        const field = editor()!.querySelector<HTMLInputElement>(`input[aria-label="Script ${controlFlow ? 'Task' : 'Component'} Name"]`)!
+        field.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, name)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+        field.blur()
+      })
+      const source = () => controlFlow ? [...editor()!.querySelectorAll<HTMLElement>('[role="radio"]')].find(card => card.getAttribute('aria-checked') === 'true')?.textContent : editor()!.querySelector<HTMLSelectElement>('select[aria-label="Script Source"]')!.value
       const choose = async (sourcePath: string) => {
         if (controlFlow) await act(async () => { [...editor()!.querySelectorAll<HTMLElement>('[role="radio"]')].find(card => card.textContent?.includes('Link Shared Script'))!.click() })
         const list = editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to link' : 'Script Source'}"]`)!
@@ -441,10 +487,10 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       }
       const footer = (name: string) => act(async () => { [...editor()!.querySelectorAll<HTMLElement>('.ssis-ed-footer button')].find(button => button.textContent === name)!.click() })
       const applied = () => {
-        const item = engine.items.find(placed => placed.id === 'a') as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }
+        const item = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }
         return item.executable?.objectDataXml ?? item.component?.properties?.find(property => property.name === 'VSTAProjectName')?.value
       }
-      return { ...designerView, editor, choose, footer, applied, linkSharedScript, openScript }
+      return { ...designerView, editor, open, rename, source, choose, footer, applied, linkSharedScript, openScript, ensureScriptExternalized }
     }
 
     it('is linked by Apply, and what the link wrote stays', async () => {
@@ -462,12 +508,56 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     })
 
     it('is linked before its code opens', async () => {
-      const { editor, choose, footer, linkSharedScript, openScript } = await openEditor()
+      const { editor, choose, footer, linkSharedScript, openScript, ensureScriptExternalized } = await openEditor()
       await choose('shared-scripts/Clean')
       await footer('Apply & Edit Script…')
       await vi.waitFor(() => expect(editor()).toBeNull())
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
       expect(openScript).toHaveBeenCalledWith(expect.objectContaining({ sourcePath: 'shared-scripts/Clean' }), expect.anything())
+      // A shared script has its own tier and references.
+      const [asked] = ensureScriptExternalized.mock.lastCall as unknown as [Record<string, unknown>]
+      expect(asked.targetId).toBeTruthy()
+      for (const own of ['tier', 'initialPackages', 'initialSharedLibraries']) expect(asked[own], own).toBeUndefined()
+    })
+
+    it('is still the current one after it was linked and renamed by one Apply, before the name is saved', async () => {
+      const { editor, open, rename, source, choose, footer, linkSharedScript } = await openEditor()
+      await choose('shared-scripts/Clean')
+      await rename('Renamed')
+      await footer('Apply')
+      await vi.waitFor(() => expect(editor()).toBeNull())
+      expect(linkSharedScript).toHaveBeenCalledTimes(1)
+      await open()
+      await vi.waitFor(() => expect(source()).toContain(controlFlow ? 'Link Shared Script' : 'shared-scripts/Clean'))
+      expect(editor()!.textContent).not.toContain('Not linked yet.')
+    })
+
+    it('leaves the name check on once linking has saved an earlier name', async () => {
+      const { editor, open, rename, choose, footer, press } = await openEditor()
+      await rename('Renamed')
+      await footer('Apply')
+      await vi.waitFor(() => expect(editor()).toBeNull())
+      await open()
+      await choose('shared-scripts/Clean')
+      await press(controlFlow ? 'Link Shared Script' : 'Link')
+      await vi.waitFor(() => expect(editor()!.textContent).toContain('Linked to shared-scripts/Clean.'))
+      await vi.waitFor(() => expect(editor()!.textContent).not.toContain('Not linked yet.'))
+      const taken = controlFlow ? 'Prepare' : 'b'
+      await rename(taken)
+      expect(editor()!.querySelector('[role="alert"]')?.textContent).toContain(`An item named "${taken}" already exists in this scope.`)
+      await rename('Renamed')
+      expect(editor()!.querySelector('[role="alert"]')).toBeNull()
+    })
+
+    it.each([['the saved script is its own', ''], ['another one is linked', 'shared-scripts/Audit']])('stays chosen when the answer that %s comes after the choice', async (_case, linkedBefore) => {
+      let answer!: () => void
+      const { editor, source, choose } = await openEditor(false, new Promise<void>(resolve => { answer = resolve }), linkedBefore)
+      await choose('shared-scripts/Clean')
+      await act(async () => { answer(); await Promise.resolve() })
+      await act(async () => {})
+      expect(source()).toContain(controlFlow ? 'Link Shared Script' : 'shared-scripts/Clean')
+      expect(editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to link' : 'Script Source'}"]`)!.value).toBe('shared-scripts/Clean')
+      expect(editor()!.textContent).toContain('Not linked yet.')
     })
 
     it('keeps the editor open when it cannot be linked', async () => {
@@ -570,15 +660,25 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     const { engine, host, at } = await mountDesigner(designer)
     const start = [at('a'), at('b')], canvas = getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
     const step = async (move: () => void) => { await act(async () => { move() }); return [...engine.selected] }
+    // Read out, since the focus stays on the canvas. A status that comes with its text is not, so it is there before.
+    const spoken = engine.options.dataFlow ? host.querySelector('.ssis-df-canvas-wrap [data-ssis-selected-name]')! : host.querySelector('[data-ssis-canvas] [data-ssis-selected-name]')!
+    expect([spoken.getAttribute('role'), spoken.textContent]).toEqual(['status', ''])
     expect(await step(() => canvas.nudgeSelection!(0, 8))).toEqual(['a'])
     expect([at('a'), at('b')]).toEqual(start)
+    expect(spoken.textContent).toBe(engine.options.dataFlow ? 'a' : 'Child')
+    // The same press goes on: it moves nothing. The next one does.
+    await step(() => canvas.nudgeSelection!(0, 8, true))
+    expect([at('a'), at('b')]).toEqual(start)
+    await step(() => canvas.nudgeSelection!(8, 0))
+    await step(() => canvas.nudgeSelection!(8, 0, true))
+    expect(at('a')).toEqual({ x: start[0]!.x + 16, y: start[0]!.y })
     // The second one is below the canvas, which shows 240 px, or cut off by its edge.
     const cameras = engine.cameras.length
     expect(await step(() => canvas.selectBeside!(1))).toEqual(['b'])
     expect(engine.cameras.length).toBeGreaterThan(cameras)
     expect(host.querySelector('.ssis-sel-title')?.textContent).toBe(engine.options.dataFlow ? 'b' : 'Prepare')
-    // Read out, since the focus stays on the canvas.
-    expect(host.querySelector('.ssis-sel-title')?.getAttribute('aria-live')).toBe('polite')
+    expect(spoken.isConnected).toBe(true)
+    expect(spoken.textContent).toBe(engine.options.dataFlow ? 'b' : 'Prepare')
     // Nothing follows the last one.
     expect(await step(() => canvas.selectBeside!(1))).toEqual(['b'])
     expect(await step(() => canvas.selectBeside!(-1))).toEqual(['a'])

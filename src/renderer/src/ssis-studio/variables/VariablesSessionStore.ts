@@ -28,7 +28,14 @@ export interface EditableVariableRow {
   readonly expression: string
   readonly evaluatedPreview: string | null
   readonly evaluationError: string | null
+  /** The expression gives NULL. */
+  readonly evaluatedNull?: boolean
+  /** What the preview was calculated from: absent for the one the package came with, null when it has to be calculated. */
+  readonly previewBasis?: string | null
 }
+
+/** Whether the variable gets its value from an expression. */
+export const isExpressionRow = (row: Pick<EditableVariableRow, 'evaluateAsExpression' | 'expression'>): boolean => row.evaluateAsExpression && row.expression.trim().length > 0
 
 export function toEditableVariableRow(v: SsisPackageVariableView, index: number): EditableVariableRow {
   return {
@@ -50,7 +57,9 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number)
     evaluateAsExpression: v.evaluateAsExpression,
     expression: v.expression,
     evaluatedPreview: v.evaluatedPreview,
-    evaluationError: v.evaluationError
+    evaluationError: v.evaluationError,
+    // The snapshot has the word alone.
+    ...(v.evaluateAsExpression && v.evaluatedPreview === 'NULL' ? { evaluatedNull: true } : {})
   }
 }
 

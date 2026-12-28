@@ -110,7 +110,7 @@ import type {
 import { useDesignerWidth } from './useDesignerWidth'
 import { minimapToggleProps, useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
-import { componentNameProblem } from './name-problem'
+import { componentNameProblem, currentComponent } from './name-problem'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
 import { toolboxFits, toolboxHasRoom, toolboxToggleProps } from './package-designer-session-types'
@@ -1551,9 +1551,13 @@ export default function DataFlowView({
     if (id) selectAdded([id])
   }, [selectedComponents, selectAdded])
 
-  const handleNudge = useCallback((dx: number, dy: number) => {
-    if (selectedComponents.size > 0 || selectedPaths.size > 0) handleCommitDrag(dx, dy)
-    else handleSelectBeside(1)
+  /** The arrow key that is down selected the first component, so holding it does not move that. */
+  const pressSelectedRef = useRef(false)
+  const handleNudge = useCallback((dx: number, dy: number, repeat?: boolean) => {
+    if (repeat && pressSelectedRef.current) return
+    pressSelectedRef.current = selectedComponents.size === 0 && selectedPaths.size === 0
+    if (pressSelectedRef.current) handleSelectBeside(1)
+    else handleCommitDrag(dx, dy)
   }, [selectedComponents, selectedPaths, handleCommitDrag, handleSelectBeside])
 
   const handleAutoLayout = useCallback(() => {
@@ -1621,7 +1625,7 @@ export default function DataFlowView({
       component: comp,
       upstreamColumns: upstream,
       forceGeneric,
-      nameProblem: name => componentNameProblem(historyRef.current?.current.components ?? [], comp.id, name),
+      nameProblem: name => componentNameProblem(historyRef.current?.current.components ?? [], comp, name),
       onApply: updated => {
         commitMutation('logical', cur => replaceDataFlowComponent(cur, updated))
       }
@@ -1739,9 +1743,8 @@ export default function DataFlowView({
       const dfOk = await saveLogicalDataFlow()
       if (!dfOk) throw new Error('Could not save Data Flow changes before linking shared script.')
     }
-    const canonicalComp = historyRef.current?.current.components.find(
-      c => c.id === comp.id || (comp.refId && c.refId === comp.refId) || c.name === comp.name
-    ) ?? comp
+    const components = historyRef.current?.current.components ?? []
+    const canonicalComp = currentComponent(components, comp) ?? components.find(c => c.name === comp.name) ?? comp
     const targetId = canonicalComp.refId || canonicalComp.id
     await ssisStudio.linkSharedScript({
       ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
@@ -1768,7 +1771,7 @@ export default function DataFlowView({
     setDiagnostics(loaded.diagnostics)
     setRevisionTick(t => t + 1)
     setRefreshNotice({ kind: 'ok', text: `Linked "${canonicalComp.name}" to shared script ${sharedSourcePath}.` })
-    return loaded.components.find(c => c.id === canonicalComp.id || c.refId === canonicalComp.refId) ?? canonicalComp
+    return currentComponent(loaded.components, canonicalComp) ?? canonicalComp
   }, [ofOpenTask, saveLogicalDataFlow, ssisStudio, packageGraph.projectId, packageGraph.packageId, readAuthoritativeSidecar])
 
   const handleOpenPromoteScriptComp = useCallback((targetCompId?: string) => {
@@ -2418,7 +2421,7 @@ export default function DataFlowView({
       zoomIn: () => engineRef.current?.zoom(1.2),
       zoomOut: () => engineRef.current?.zoom(1 / 1.2),
       resetZoom: () => engineRef.current?.resetZoom(),
-      nudgeSelection: (dx, dy) => controllerActionsRef.current.handleNudge(dx, dy),
+      nudgeSelection: (dx, dy, repeat) => controllerActionsRef.current.handleNudge(dx, dy, repeat),
       selectBeside: step => controllerActionsRef.current.handleSelectBeside(step),
       runPackage: () => controllerActionsRef.current.onRunPackage?.(),
       stopExecution: () => controllerActionsRef.current.onStopExecution?.(),
@@ -3441,6 +3444,8 @@ export default function DataFlowView({
               lastPointerRef.current = { x: event.clientX, y: event.clientY }
             }}
           />
+          {/* Read out, since the focus stays on the canvas. Always there, because a region that comes with its text is not announced. */}
+          <span className="visually-hidden" role="status" data-ssis-selected-name="">{selectedSingleComp?.name}</span>
 
           {active && !loading && !loadError && !failed && (selectedSingleComp || selectedSinglePath || selectedComponents.size > 1 || !!activeTrace) && <div className="ssis-canvas-hud-top">
             {(selectedSingleComp || selectedSinglePath || selectedComponents.size > 1) && <div
@@ -3457,7 +3462,7 @@ export default function DataFlowView({
                     size={16}
                   />
                 </span>
-                <strong className="ssis-sel-title" aria-live="polite" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
+                <strong className="ssis-sel-title" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
                 <span className="ssis-sel-kind" {...overflowText}>{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
                 {selectedSingleComp.kind === 'ScriptComponent' ? <>
                   <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>

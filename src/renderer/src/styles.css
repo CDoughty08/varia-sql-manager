@@ -8656,7 +8656,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-canvas-shell.is-drop-active { box-shadow: inset 0 0 0 2px var(--varia-focusBorder); }
 .ssis-canvas-surface { position: absolute; inset: 0; outline: none; overflow: hidden; }
 .ssis-canvas-surface[data-menu-target] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-.ssis-canvas-surface:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+/* Further in than elsewhere: the splitters beside a canvas lie over its edges. */
+.ssis-canvas-surface:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -6px; }
 .ssis-canvas-surface > canvas { display: block; }
 .ssis-canvas-fallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); z-index: 10; text-align: center; padding: var(--varia-space-5); }
 .ssis-canvas-fallback.is-error { color: var(--varia-errorForeground); }
@@ -9557,9 +9558,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-expr-cell > .ui-field { flex: 1; min-width: 0; }
 .ssis-ed-expr-cell > .ssis-ed-fx-btn,
 .ssis-ed-row-actions > .ssis-ed-fx-btn { height: 30px; width: 30px; padding: 0; }
-/* Room for the mark stays at the end, where the list's arrow shows under the pointer. */
+/* Room for the mark, always, because the columns are as wide as what is in them. */
 .ssis-ed-var-field { position: relative; min-width: 150px; }
-.ssis-ed-table .ssis-ed-var-field[data-problem] > .ui-field { padding-right: 26px; }
+.ssis-ed-table .ssis-ed-var-field > .ui-field { padding-right: 26px; }
 .ssis-ed-table .ssis-ed-var-field[data-problem] > .ui-field:not(:focus-visible) { --ui-field-border: var(--varia-warningForeground); }
 .ssis-ed-var-field > [data-icon] { position: absolute; right: var(--varia-space-2); top: 50%; transform: translateY(-50%); color: var(--varia-warningForeground); pointer-events: none; }
 .ssis-ed-table .ssis-ed-col-name { min-width: 118px; }
