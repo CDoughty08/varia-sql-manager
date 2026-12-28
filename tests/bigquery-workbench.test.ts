@@ -198,4 +198,49 @@ describe('BigQuery connections in the workbench', () => {
       expect(value.documents.active).toMatchObject({ name: 'opened.sql', connectionId: id(62), database: '' })
     } finally { value.dispose() }
   })
+
+  it('resolves New Query from Object Explorer or the sole live connection when no query is open, across SQL Server and BigQuery (UI-019)', async () => {
+    const value = workbenchFixture()
+    value.api.push(readyBackend())
+    const reportError = vi.spyOn(value.commands, 'reportError')
+    try {
+      await value.commands.execute('file.closeAll', undefined, 'palette')
+      expect(value.documents.active).toBeUndefined()
+
+      // Only BigQuery connected, empty editor area, tree not focused: New Query opens GoogleSQL with no default dataset, and sp_who is refused.
+      value.connections.add({ id: id(63), generation: 1, server: 'varia-alpha', database: '', serverVersion: 'BigQuery', providerId: 'bigquery' } as never, { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } as never)
+      await value.commands.execute('query.newSpWho', undefined, 'palette')
+      expect(value.documents.getSnapshot().documents).toHaveLength(0)
+      expect(reportError).toHaveBeenCalledExactlyOnceWith('This is a SQL Server command. Select a SQL Server connection first.')
+
+      await value.commands.execute('file.new', undefined, 'toolbar')
+      expect(value.documents.active).toMatchObject({ connectionId: id(63), database: '', provider: 'bigquery' })
+      await value.commands.execute('file.closeAll', undefined, 'palette')
+
+      // Add a live SQL Server connection and disconnect BigQuery; select the disconnected BigQuery node in Object Explorer.
+      value.connections.add({ id: id(64), generation: 1, server: 'sql-live', database: 'Sales', serverVersion: '17.0' }, { server: 'sql-live', database: 'Sales', authentication: 'sql', username: 'sa', trustServerCertificate: true })
+      value.connections.disconnected(id(63))
+      const bqRow = value.explorer.getSnapshot().rows.ids.find(rowId => value.explorer.node(rowId)?.connectionId === id(63))
+      expect(bqRow).toBeDefined()
+      // A second target that is still connecting does not count as live, so the sole live SQL Server is still used.
+      const pending = value.connections.beginConnect({ server: 'sql-connecting', database: 'Temp', authentication: 'sql', username: 'sa', trustServerCertificate: true }, 1)
+      expect(pending).toBeDefined()
+      value.explorer.select(bqRow!)
+      expect(value.explorer.queryTarget()).toBeUndefined()
+
+      // Nothing usable is selected and exactly one live connection exists: New Query uses that live SQL Server.
+      await value.commands.execute('file.new', undefined, 'toolbar')
+      expect(value.documents.active).toMatchObject({ connectionId: id(64), database: 'Sales' })
+      await value.commands.execute('file.closeAll', undefined, 'palette')
+      value.connections.cancelAttempt(pending!)
+
+      // Two live connections and a disconnected node selected: New Query opens disconnected rather than guessing.
+      value.connections.add({ id: id(65), generation: 1, server: 'sql-other', database: 'Ops', serverVersion: '17.0' }, { server: 'sql-other', database: 'Ops', authentication: 'sql', username: 'sa', trustServerCertificate: true })
+      value.explorer.select(bqRow!)
+      await value.commands.execute('file.new', undefined, 'toolbar')
+      expect(value.documents.getSnapshot().documents).toHaveLength(1)
+      expect(value.documents.active).toMatchObject({ database: 'master' })
+      expect(value.documents.active?.connectionId).toBeUndefined()
+    } finally { value.dispose() }
+  })
 })

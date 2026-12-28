@@ -91,6 +91,7 @@
 - **BigQuery execution plan that ignored high contrast:** The graph stayed dark with a Windows contrast theme on. The plan now shows its stages as a list while such a theme is on, and the graph again when you turn it off.
 - **Query hints that ignored high contrast:** The labels and buttons in the query text kept their dark or light fill with a Windows contrast theme on. They now use the contrast theme's colors.
 - **No lines between panes in high contrast:** With a Windows contrast theme on, Object Explorer, the editor and the results ran into each other, and a splitter did not show that it was hovered or had the focus. There is now a thin line between them, and the splitter you point at or move with the keyboard is highlighted.
+- **New query opening disconnected when no query is open:** Creating a new query from the empty editor area, the Standard toolbar or Ctrl+N (⌘N on macOS) with no open query (or from a non-query tab without a live connection) now connects to the server and database selected in Object Explorer, or to the only connected server. An intentionally disconnected active query still passes its disconnected state to new queries.
 
 ## [0.13.2] - 2026-12-26
 
