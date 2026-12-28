@@ -165,7 +165,7 @@ export default function StateChipPopover({
     const vw = view.innerWidth || 1024
     const vh = view.innerHeight || 700
     const tr = trigger.getBoundingClientRect()
-    const page = anchorRef.current ? documentOf(trigger)?.getBoundingClientRect() : undefined
+    const frame = anchorRef.current ? documentOf(trigger)?.getBoundingClientRect() : undefined, page = frame?.width ? frame : undefined
     // Before it is measured: a question no wider than its document (`.ssis-stop-popover`).
     if (page) popover.style.setProperty('--document-room', `${Math.floor(page.width - 2 * VIEWPORT_MARGIN)}px`)
     const pr = popover.getBoundingClientRect()
