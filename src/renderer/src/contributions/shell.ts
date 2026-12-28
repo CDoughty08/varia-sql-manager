@@ -5,6 +5,7 @@ import { popoutLimits } from '../../../shared/popouts'
 import { isSsisPaneId, type SsisPaneId } from '../../../shared/ssis-studio/layouts'
 import { focusWindowOf, isElement, pendingFocusedWindow } from '../core/focus'
 import { promptHolds } from '../editor/actions'
+import { focusOpened } from '../core/focus-opened'
 import { modalOpen } from '../core/modal'
 import { mainDocument, windows } from '../core/windows'
 import type { CommandArgs, Disposable } from '../core/types'
@@ -173,17 +174,17 @@ export const passiveMainChannelCommands: ReadonlySet<CommandId> = new Set<Comman
 /**
  * Subscribes to main's file-open and command channels for the workbench's full lifetime (outside React) so a render
  * fault never drops `rendererReady` or `window.close`. Once `isFaulted()` is true, only recovery/exit commands run
- * and incoming dropped/CLI files are released rather than mutating the hidden workbench.
+ * and incoming dropped/CLI files are released rather than mutating the hidden workbench. A file that opens takes the keyboard.
  */
 export function bindMainChannel(
   api: Pick<VariaApi, 'onFilesOpened' | 'onCommand'>,
-  { commands, files, onMenuCommand }: { readonly commands: Pick<Workbench['commands'], 'execute'>; readonly files: Pick<Workbench['files'], 'adopt' | 'release'>; readonly onMenuCommand?: (id: CommandId) => void },
+  { commands, files, documents, onMenuCommand }: { readonly commands: Pick<Workbench['commands'], 'execute' | 'effectiveWorkspace'>; readonly files: Pick<Workbench['files'], 'adopt' | 'release'>; readonly documents: Pick<Workbench['documents'], 'focusActive'>; readonly onMenuCommand?: (id: CommandId) => void },
   isFaulted: () => boolean
 ): Disposable {
   // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes first.
   const stopFilesOpened = api.onFilesOpened(opened => {
     if (isFaulted()) { void files.release(opened.files).catch(() => {}); return }
-    void files.adopt(opened)
+    void files.adopt(opened).then(adopted => { if (adopted && !isFaulted()) focusOpened(documents, () => commands.effectiveWorkspace() === 'ssis') })
   })
   const stopCommands = api.onCommand(id => {
     if (!isCommandId(id)) return

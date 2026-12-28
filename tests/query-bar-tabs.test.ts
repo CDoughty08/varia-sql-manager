@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { useServiceSelector, WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import QueryBar from '../src/renderer/src/QueryBar'
+import StandardToolbar from '../src/renderer/src/ShellToolbar'
 import { keepFocusOnChrome } from '../src/renderer/src/core/keep-focus'
 import { windows } from '../src/renderer/src/core/windows'
 import QuerySplit from '../src/renderer/src/results/QuerySplit'
@@ -892,6 +893,23 @@ describe('QueryElapsed isolation and adaptive cadence', () => {
       expect(nowSpy).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
+    }
+  })
+})
+
+describe('Standard toolbar', () => {
+  // With the focus left in Object Explorer, New Query would open on its server instead of the active query's; with it left
+  // on a tab, Backspace after Save would close that query.
+  it('takes the focus of a press on any of its buttons', async () => {
+    const { documents, mount } = fixture()
+    documents.create('q.sql', 'SELECT 1', 'master')
+    const { host } = await mount(createElement(StandardToolbar))
+    const buttons = [...host.querySelectorAll('button')]
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['New query', 'Open', 'Save']))
+    for (const button of buttons) for (const type of ['pointerdown', 'mousedown']) {
+      const press = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 })
+      button.dispatchEvent(press)
+      expect(press.defaultPrevented, `${button.getAttribute('aria-label')} ${type}`).toBe(false)
     }
   })
 })
