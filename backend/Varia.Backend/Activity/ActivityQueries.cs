@@ -49,6 +49,19 @@ internal sealed class LruMap<TKey, TValue>(int capacity, IEqualityComparer<TKey>
     }
 }
 
+/// <summary>Compares handles by content.</summary>
+internal sealed class HandleComparer : IEqualityComparer<byte[]>
+{
+    public static readonly HandleComparer Instance = new();
+    public bool Equals(byte[]? left, byte[]? right) => left is null ? right is null : right is not null && left.AsSpan().SequenceEqual(right);
+    public int GetHashCode(byte[] handle)
+    {
+        var hash = new HashCode();
+        hash.AddBytes(handle);
+        return hash.ToHashCode();
+    }
+}
+
 /// <summary>A statement of a cached plan: its sql_handle, offsets and plan_handle. The handles are the arrays the stats row
 /// read, compared by content, so a key costs no text.</summary>
 internal readonly struct StatementKey(byte[] sql, int start, int end, byte[]? plan) : IEquatable<StatementKey>
@@ -212,7 +225,8 @@ internal sealed record QueryText(string? Statement, string? Database);
 /// that ran in the last <see cref="FirstLookback"/> ranked by their plans' totals, with blank rates and per-execution values
 /// from those totals. Later samples show the groups that ran in the window, ranked by its CPU. Texts come from a cache filled
 /// for the shown rows, textBatch per text statement and textBatchesPerTick statements per sample, most expensive first; a row
-/// whose text has not arrived says <see cref="Loading"/>, and one whose text the login may not read stays blank. Pure apart
+/// whose text has not arrived says <see cref="Loading"/>, and one whose text the login may not read stays blank. The texts also
+/// say which groups are Varia's own (<see cref="OwnSql"/>), which show only when the filter asks for them. Pure apart
 /// from those baselines and the cache, so the offline checks feed it rows. Nothing is logged.</summary>
 internal sealed class ActivityQueryRows(ActivityCatalog catalog)
 {
@@ -226,6 +240,8 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
     private readonly ActivityRowWriter writer = new(catalog.Table("recentQueries"));
     private readonly QueryDeltas deltas = new((int)catalog.Limit("queryDeltaKeys"));
     private readonly LruMap<StatementKey, QueryText> texts = new((int)catalog.Limit("textCache"));
+    /// <summary>Whether a text is one of Varia's own (OwnSql), by its sql_handle: every statement and plan of it shares the handle.</summary>
+    private readonly LruMap<byte[], bool> own = new((int)catalog.Limit("textCache"), HandleComparer.Instance);
     /// <summary>The rows the last <see cref="Rows"/> built whose text had not arrived: the filter box does not match the
     /// placeholder. A new set each sample, so a predicate built from one never sees another's rows.</summary>
     private HashSet<LiveRow> loading = new(ReferenceEqualityComparer.Instance);
@@ -242,7 +258,9 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
     {
         deltas.Clear();
         previous = null;
-        if (texts) this.texts.Clear();
+        if (!texts) return;
+        this.texts.Clear();
+        own.Clear();
     }
 
     /// <summary>The stats statement's @since for a sample whose clock statement read <paramref name="now"/> (the server's local
@@ -261,8 +279,9 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
     }
 
     /// <summary>Builds a sample from the stats statement's rows. <paramref name="at"/> is the sample's time on the probe's clock
-    /// and <paramref name="now"/> the server's local time its clock read.</summary>
-    public QuerySample Apply(ActivityResult stats, long at, DateTime? now, bool spills, LiveSortArgs[]? sort = null)
+    /// and <paramref name="now"/> the server's local time its clock read. Without <paramref name="showVaria"/> the groups known to be
+    /// Varia's own are left out, before the rows are cut to shownHashes, so they take no other query's place.</summary>
+    public QuerySample Apply(ActivityResult stats, long at, DateTime? now, bool spills, LiveSortArgs[]? sort = null, bool showVaria = true)
     {
         long? window = previous is { } before && at > before.At ? at - before.At : null;
         var cachedAfter = window is not null ? previous!.Value.Local : null;
@@ -292,21 +311,36 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
             ? groups.Values.ToList()
             : groups.Values.Where(group => group.Window[QueryStatement.Executions] > 0).ToList();
         previous = (at, now ?? previous?.Local);
-        return Rank(eligible, window, spills, truncated, sort);
+        return Rank(eligible, window, spills, truncated, sort, showVaria);
     }
 
-    /// <summary>Re-ranks a previously built sample by a new sort/rank metric in memory before slicing to <c>shownHashes</c>.</summary>
-    public QuerySample Rerank(QuerySample sample, LiveSortArgs[]? sort) =>
-        Rank(sample.All ?? sample.Shown, sample.WindowMs, sample.Spills, sample.StatsTruncated, sort);
+    /// <summary>Re-ranks a previously built sample in memory before slicing to <c>shownHashes</c>: by a new sort/rank metric, with or
+    /// without Varia's own, or with what its texts have since told.</summary>
+    public QuerySample Rerank(QuerySample sample, LiveSortArgs[]? sort, bool showVaria = true) =>
+        Rank(sample.All ?? sample.Shown, sample.WindowMs, sample.Spills, sample.StatsTruncated, sort, showVaria);
 
-    private QuerySample Rank(IReadOnlyList<QueryGroup> eligible, long? window, bool spills, bool statsTruncated, LiveSortArgs[]? sort)
+    /// <summary>Whether a group is Varia's own: a text of it is known, and no known one is anybody else's.</summary>
+    private bool IsOwn(QueryGroup group)
     {
+        var found = false;
+        foreach (var statement in group.Statements)
+            if (own.TryGet(statement.Key.Sql, out var varia))
+            {
+                if (!varia) return false;
+                found = true;
+            }
+        return found;
+    }
+
+    private QuerySample Rank(IReadOnlyList<QueryGroup> eligible, long? window, bool spills, bool statsTruncated, LiveSortArgs[]? sort, bool showVaria)
+    {
+        var listed = showVaria ? eligible : eligible.Where(group => !IsOwn(group)).ToList();
         var key = sort?.FirstOrDefault(item => item.Table is null or 0);
         var column = key?.Column;
         var usesChosenColumn = column is "cpuRate" or "avgCpuMs" or "averageDurationMs" or "logicalReadsRate" or "physicalReadsRate"
             or "logicalWritesRate" or "executionsPerMinute" or "rowsPerExecution" or "avgGrantKb" or "spills" or "maxDurationMs" or "lastExecution";
         var orderDescending = !usesChosenColumn || (key?.Descending ?? true);
-        var facts = column == "maxDurationMs" ? deltas.Facts(eligible.Select(group => group.Hash).ToHashSet()) : null;
+        var facts = column == "maxDurationMs" ? deltas.Facts(listed.Select(group => group.Hash).ToHashSet()) : null;
         double Metric(QueryGroup group)
         {
             var basis = window is null ? group.Totals : group.Window;
@@ -327,7 +361,7 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
                 _ => basis[QueryStatement.Worker]
             };
         }
-        IOrderedEnumerable<QueryGroup> candidates = orderDescending ? eligible.OrderByDescending(Metric) : eligible.OrderBy(Metric);
+        IOrderedEnumerable<QueryGroup> candidates = orderDescending ? listed.OrderByDescending(Metric) : listed.OrderBy(Metric);
         var ranked = candidates.ThenByDescending(group => group.Shown.LastRun ?? DateTime.MinValue).ThenBy(group => group.Hash).ToList();
         var shownCap = (int)catalog.Limit("shownHashes");
         var more = Math.Max(ranked.Count - shownCap, statsTruncated ? 1 : 0);
@@ -355,8 +389,8 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
     }
 
     /// <summary>The shown rows' statements whose text is not cached, most expensive first, in text statements of textBatch slots,
-    /// at most textBatchesPerTick of them.</summary>
-    public List<QueryTextRequest[]> TextBatches(QuerySample sample)
+    /// at most <paramref name="most"/> of them (textBatchesPerTick when null).</summary>
+    public List<QueryTextRequest[]> TextBatches(QuerySample sample, int? most = null)
     {
         var size = (int)Math.Min(catalog.Limit("textBatch"), ActivitySql.TextSlots);
         var wanted = new List<QueryStatement>();
@@ -370,12 +404,15 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
             var next = !texts.Contains(shown.Key) ? shown : group.Statements.FirstOrDefault(statement => !texts.Contains(statement.Key));
             if (next is not null && keys.Add(next.Key)) wanted.Add(next);
         }
-        return [.. wanted.Take(size * (int)catalog.Limit("textBatchesPerTick")).Chunk(size).Select(chunk => chunk.Select((statement, slot) => new QueryTextRequest(slot, statement)).ToArray())];
+        return [.. wanted.Take(size * (most ?? (int)catalog.Limit("textBatchesPerTick"))).Chunk(size).Select(chunk => chunk.Select((statement, slot) => new QueryTextRequest(slot, statement)).ToArray())];
     }
 
-    /// <summary>The text statement's parameter values for a batch: each slot's handles and offsets, unused slots NULL.</summary>
+    /// <summary>The text statement's parameter values for a batch: each slot's handles and offsets, unused slots NULL, and how
+    /// Varia's own texts start.</summary>
     public static Func<ActivityParameter, object> TextValues(QueryTextRequest[] batch) => parameter =>
     {
+        if (parameter.Name == "@own") return OwnSql.BatchPattern;
+        if (parameter.Name == "@ownCall") return OwnSql.CallPattern;
         var slot = int.Parse(parameter.Name.AsSpan(2), CultureInfo.InvariantCulture);
         if (slot >= batch.Length) return DBNull.Value;
         var key = batch[slot].Statement.Key;
@@ -397,6 +434,7 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
         foreach (var request in batch)
         {
             var row = found.GetValueOrDefault(request.Slot);
+            if (row is not null && result.Int(row, "own") is { } varia) own.Set(request.Statement.Key.Sql, varia == 1);
             texts.Set(request.Statement.Key, row is null ? new(null, null)
                 : new(ActivityRowWriter.OneLine(result.Text(row, "statement_text"), catalog.Limit("statementChars")),
                     result.Text(row, "database_name") ?? (result.Int(row, "dbid") is { } dbid ? dbid.ToString(CultureInfo.InvariantCulture) : null)));

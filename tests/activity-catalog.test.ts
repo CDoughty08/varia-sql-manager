@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   activityBands, activityCapabilities, activityCatalogJson, activityEditions, activityIntervalDefaults, activityIntervalsSeconds, activityLimits, activityLiveUnits, activityLoadGuard, activityPanes, activityPoolSuffix, activityProbes,
   activitySource, activityTables, benignWaits, blockerLabels, defaultPanes, paneSpecs, probeIntervalMs, probeSeries, probeSpecs, rankChips, rowTones, seriesSpecs, tableSpecs,
-  tileSpecs, variaSessionKinds, viewChips, viewChipTitles, waitCategories, waitCategoryIds, waitExceptions, waitToggles
+  tileSpecs, variaSessionKinds, viewChips, viewChipTitles, waitCategories, waitCategoryIds, waitExceptions, queryToggles, waitToggles
 } from '../src/shared/activity/catalog'
 import { copyKeys, documentCommands, renderActivityMonitorDocs } from '../src/shared/activity/docs'
 import { commandDescriptor, commandIds, type CommandId } from '../src/shared/commands/catalog'
@@ -170,6 +170,9 @@ describe('activity monitor catalogue', () => {
     expect([ok({ table: 'waitTypes', hideBenign: false }), ok({ table: 'waitCategories', hideBenign: true }), ok({ table: 'sessions', hideBenign: true }), ok({ table: 'files', hideBenign: false })])
       .toEqual([true, true, false, false])
     expect(waitToggles.hideBenign).toMatchObject({ tables: ['waitCategories', 'waitTypes'], default: true })
+    // Varia's own: Sessions and Recent Expensive Queries only, each with its own switch, off by default.
+    expect([ok({ table: 'recentQueries', showVaria: true }), ok({ table: 'files', showVaria: true }), ok({ table: 'recentQueries', showSystem: true })]).toEqual([true, false, false])
+    expect(queryToggles.showVaria.default).toBe(false)
     // Data File I/O's chip and latency thresholds: its table only, a known chip, thresholds within the settings' bounds.
     expect([ok({ table: 'files', fileView: 'overThreshold', latencyWarningMs: 1, latencyErrorMs: activityLimits.fileLatencyMs }), ok({ table: 'files', fileView: 'log' }),
       ok({ table: 'files', fileView: 'big' }), ok({ table: 'sessions', fileView: 'log' }), ok({ table: 'waitTypes', latencyWarningMs: 20 }), ok({ table: 'files', latencyWarningMs: 0 }),

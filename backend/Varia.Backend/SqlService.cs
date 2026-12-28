@@ -1756,7 +1756,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         await using var command = connection.CreateCommand();
         // The caller's token carries the deadline; a CommandTimeout expiring with it could desynchronise the connection.
         command.CommandTimeout = 0;
-        command.CommandText = "SELECT name, CONVERT(bit, CASE WHEN database_id <= 4 THEN 1 ELSE 0 END), CONVERT(bit, CASE WHEN source_database_id IS NOT NULL THEN 1 ELSE 0 END) FROM sys.databases WHERE HAS_DBACCESS(name) = 1 ORDER BY name;";
+        command.CommandText = OwnSql.Marker + "SELECT name, CONVERT(bit, CASE WHEN database_id <= 4 THEN 1 ELSE 0 END), CONVERT(bit, CASE WHEN source_database_id IS NOT NULL THEN 1 ELSE 0 END) FROM sys.databases WHERE HAS_DBACCESS(name) = 1 ORDER BY name;";
         await using var reader = await command.ExecuteReaderAsync(token);
         var result = new List<DatabaseInfo>();
         while (await reader.ReadAsync(token)) result.Add(new(reader.GetString(0), reader.GetBoolean(1), reader.GetBoolean(2)));
@@ -1767,7 +1767,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>tables.columns' statement, run in the object's database through sp_executesql: the table's or view's id by
     /// schema and name (sys.all_objects, not OBJECT_ID, so no name is parsed), then its columns.</summary>
-    internal const string ColumnsSql = "DECLARE @id int = (SELECT o.object_id FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
+    internal const string ColumnsSql = OwnSql.Marker + "DECLARE @id int = (SELECT o.object_id FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
         + "WHERE s.name = @schema AND o.name = @name AND o.type IN ('U', 'V'));\n"
         + "SELECT CONVERT(bit, CASE WHEN @id IS NULL THEN 0 ELSE 1 END);\n"
         + "SELECT TOP (4097) c.name, TYPE_NAME(c.user_type_id) FROM sys.all_columns AS c WHERE c.object_id = @id"

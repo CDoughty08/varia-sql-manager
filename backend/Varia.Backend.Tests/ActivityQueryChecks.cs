@@ -28,6 +28,7 @@ internal static class ActivityQueryChecks
         Reader(check);
         Timeout(check);
         RankAndRecompute(check);
+        VariasOwn(check);
     }
 
     private static ActivityStatement Statement(string id, ActivityRender? render = null) =>
@@ -431,6 +432,99 @@ internal static class ActivityQueryChecks
 
     /// <summary>M2 + H11: RecentQueries ranks by the selected sort metric before slicing to shownHashes (200),
     /// and ActivityReader re-ranks cached query groups in memory with zero SQL (including while paused).</summary>
+    /// <summary>Varia's own statements: every background read carries the marker the text statement looks for, their groups are left out
+    /// before the rows are cut, the freed places' texts are read within the sample's bound, and the switch reads nothing.</summary>
+    private static void VariasOwn(Action<bool, string> check)
+    {
+        (string Name, string Text)[] marked =
+        [
+            ("Activity Monitor", ActivitySql.Prologue), ("live", LiveSql.UncommittedPrologue), ("live committed", LiveSql.CommittedPrologue), ("Object Explorer", CatalogSql.Prologue),
+            ("search index", Search.ObjectSearchSql.Prologue), ("deadlocks", DeadlockSql.Prologue), ("Query Store", QueryStore.QueryStoreSql.Prologue),
+            ("SSIS profile", Ssis.SsisSql.ProfilePrologue), ("SSIS", Ssis.SsisSql.ReadPrologue(true)), ("SSIS dirty", Ssis.SsisSql.ReadPrologue(false)), ("columns", SqlService.ColumnsSql)
+        ];
+        using var called = new SqlCommand();
+        Search.ObjectSearchService.InDatabase(called, "Sales", perDatabase: false, "SELECT 1;");
+        var unmarked = marked.Where(entry => !entry.Text.StartsWith(OwnSql.Marker, StringComparison.Ordinal)).Select(entry => entry.Name).ToList();
+        check(unmarked.Count == 0 && called.CommandText.StartsWith(OwnSql.Marker, StringComparison.Ordinal) && (string)called.Parameters["@stmt"].Value == OwnSql.Marker + "SELECT 1;"
+            && !ActivitySql.KillPrologue.Contains(OwnSql.Marker, StringComparison.Ordinal) && !Actions.ActionSql.Prologue.Contains(OwnSql.Marker, StringComparison.Ordinal),
+            "every background read starts with Varia's marker, and so does what it runs in another database; what the user asks to run does not: " + string.Join(", ", unmarked));
+        var text = Statement("text");
+        var values = text.Parameters.ToDictionary(parameter => parameter.Name, ActivityQueryRows.TextValues([]));
+        // What a text looks like comes from sys.dm_exec_sql_text: at most 4000 characters are searched, so the declarations must fit.
+        var declarations = string.Join(",", text.Parameters.Select(parameter => parameter.Name + " " + (parameter.Type == System.Data.SqlDbType.Int ? "int" : parameter.Type + "(" + parameter.Size + ")")));
+        check((string)values["@own"] == "/* Varia SQL Manager */ %" && (string)values["@ownCall"] == "(@%)/* Varia SQL Manager */ %" && declarations.Length + OwnSql.Marker.Length + 2 < 4_000,
+            "the text statement looks for the marker at a text's start or after its parameters, which its own text has within the length it searches: " + declarations.Length);
+
+        var stats = Statement("stats");
+        var cap = (int)Catalog.Limit("shownHashes");
+        Dictionary<string, object?> Answer(QueryTextRequest request, int? varia) => new() { ["slot"] = request.Slot, ["statement_text"] = "SELECT 1", ["database_name"] = "master", ["own"] = varia };
+        // The first ten hashes are Varia's own and use the most CPU; cap + 5 other queries wait below them.
+        var ran = Enumerable.Range(1, cap + 15).Select(id => Row(id, id, 10, cpuEach: 1_000_000 - id)).ToList();
+        static int Hash(QueryTextRequest request) => (int)System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((uint)(request.Statement.Hash >> 32));
+        var rows = new ActivityQueryRows(Catalog);
+        var sample = rows.Apply(Result(stats, ran), 0, Noon, spills: true, showVaria: false);
+        check(sample.Shown.Count == cap && sample.Shown[0].Hash == rows.TextBatches(sample)[0][0].Statement.Hash && sample.More == 15, "a query whose text is not read yet is nobody's own: it shows");
+        foreach (var batch in rows.TextBatches(sample)) rows.AddTexts(batch, Result(text, batch.Select(request => Answer(request, Hash(request) <= 10 ? 1 : 0))));
+        var hidden = rows.Rerank(sample, null, showVaria: false);
+        var all = rows.Rerank(hidden, null, showVaria: true);
+        check(hidden.Shown.Count == cap && hidden.More == 5 && !hidden.Shown.Any(group => sample.Shown.Take(10).Contains(group)) && all.Shown.Count == cap && all.More == 15 && all.Shown[0] == sample.Shown[0],
+            $"Varia's own are left out before the rows are cut, so they take no other query's place, and come back with the switch: {hidden.Shown.Count} shown, {hidden.More} more");
+        // One statement of somebody else's makes the group theirs; a text SQL Server no longer has says nothing.
+        var mixed = new ActivityQueryRows(Catalog);
+        var pair = mixed.Apply(Result(stats, [Row(1, 1, 5), Row(2, 1, 5, plan: 2, lastRun: Noon.AddSeconds(-5)), Row(3, 3, 5), Row(4, 4, 5)]), 0, Noon, spills: true);
+        QueryTextRequest Request(int slot, int id) => new(slot, pair.All!.SelectMany(group => group.Statements).Single(statement => statement.Key.Sql[0] == id));
+        var asked = new[] { Request(0, 1), Request(1, 3), Request(2, 4) };
+        mixed.AddTexts(asked, Result(text, [Answer(asked[0], 1), Answer(asked[1], 1), Answer(asked[2], null)]));
+        var before = mixed.Rerank(pair, null, showVaria: false).Shown.Count;
+        var theirs = new[] { Request(0, 2) };
+        mixed.AddTexts(theirs, Result(text, [Answer(theirs[0], 0)]));
+        check(before == 1 && mixed.Rerank(pair, null, showVaria: false).Shown.Count == 2, "a query somebody else runs too is not Varia's own, and one whose text is gone still shows");
+
+        // Through the reader: the places Varia's own leave are filled and their texts read in the same sample, and turning the switch
+        // on shows the rows again with no SQL.
+        var statements = new List<string>();
+        var data = ran.Skip(10).Take(cap - 5);
+        var (ticks, local) = (10_000L, Noon);
+        var reader = new ActivityReader(new ActivitySourceChecks.NoHost(), "c")
+        {
+            TestRun = (statement, given) =>
+            {
+                statements.Add(statement.Id);
+                IEnumerable<Dictionary<string, object?>> answer = statement.Id switch
+                {
+                    "capabilities" => [new() { ["spid"] = 99, ["server_state"] = 1, ["alter_any_connection"] = 0, ["view_any_definition"] = 0, ["spills"] = 1 }],
+                    "clock" => [new() { ["ms_ticks"] = ticks, ["sqlserver_start_time_ms_ticks"] = 1L, ["server_local_time"] = local }],
+                    "stats" => data,
+                    "text" => Enumerable.Range(0, ActivitySql.TextSlots).Where(slot => given[$"@h{slot}"] is byte[])
+                        .Select(slot => new Dictionary<string, object?> { ["slot"] = slot, ["statement_text"] = "SELECT 1", ["database_name"] = "master", ["own"] = BitConverter.ToInt32((byte[])given[$"@h{slot}"]) <= 10 ? 1 : 0 }),
+                    _ => []
+                };
+                return Task.FromResult(Result(statement, answer));
+            }
+        };
+        var spec = LiveCatalog.Current.Probes[ActivityReader.QueriesProbe];
+        reader.Unavailable(spec, new ServerProfile(17, "17.0.1000.0", 3, "app_user", false, true, false));
+        using var connection = new SqlConnection();
+        reader.SessionAsync(connection, "", "VIEW SERVER PERFORMANCE STATE", CancellationToken.None).GetAwaiter().GetResult();
+        LiveDue Due() => new(new LiveProbeState(spec, 30_000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), TakenAt: ticks);
+        reader.ReadAsync(connection, "", Due(), null, CancellationToken.None).GetAwaiter().GetResult();
+        (ticks, local) = (40_000, Noon.AddSeconds(30));
+        data = Enumerable.Range(1, cap + 15).Select(id => Row(id, id, 20, lastRun: local, cpuEach: 1_000_000 - id));
+        statements.Clear();
+        // Queries new to this sample count one run, so they rank last: five places for Varia's ten, five at a time, then for others'.
+        var read = reader.ReadAsync(connection, "", Due(), null, CancellationToken.None).GetAwaiter().GetResult().Tables.Single();
+        var sent = string.Join(",", statements);
+        statements.Clear();
+        reader.Apply(ActivityReader.Check(new(Filters: [new("recentQueries", ShowVaria: true)]), Catalog));
+        var shown = reader.Recompute(Due())!.Tables.Single();
+        reader.Apply(ActivityReader.Check(new(Filters: [new("recentQueries")]), Catalog));
+        var again = reader.Recompute(Due())!.Tables.Single();
+        var textAt = spec.Tables[0].Columns.FindIndex(column => column.Id == "query");
+        check(read is { More: 5 } && read.Rows.Count == cap && sent == "clock,stats,text,text,text" && read.Rows.All(row => row.Cells[textAt].Text == "SELECT 1")
+            && shown is { More: 15 } && again is { More: 5 } && statements.Count == 0,
+            $"the reader leaves Varia's own out unless the filter shows them, and the switch rebuilds the last sample with no SQL: {read.More}, {shown.More}, {again.More} more after {sent}");
+    }
+
     private static void RankAndRecompute(Action<bool, string> check)
     {
         var stats = Statement("stats");

@@ -4,8 +4,9 @@ namespace Varia.Backend.Activity;
 // Members are nullable for the wire: JSON can send null for any of them, and Compile refuses it as zod does.
 internal sealed record ActivityColumnFilterDto(string? Column, List<string?>? Values = null, bool? Blanks = null, bool? NonBlanks = null, bool? Exclude = null);
 
-/// <summary>The monitor's filter for one table (the live layer's `args.activity`): Sessions' view chip and toggles, the
-/// filter box, the column value filters, Resource Waits' Hide benign waits, and Data File I/O's chip and latency thresholds.</summary>
+/// <summary>The monitor's filter for one table (the live layer's `args.activity`): Sessions' view chip and toggles, Recent Expensive
+/// Queries' Varia's own, the filter box, the column value filters, Resource Waits' Hide benign waits, and Data File I/O's chip and
+/// latency thresholds.</summary>
 internal sealed record ActivityFilterDto(string? Table, string? View = null, bool? ShowSystem = null, bool? ShowVaria = null, string? Text = null, List<ActivityColumnFilterDto?>? ColumnFilters = null,
     bool? HideBenign = null, string? FileView = null, int? LatencyWarningMs = null, int? LatencyErrorMs = null);
 
@@ -25,7 +26,6 @@ internal sealed class ActivityFilter
     private const int MaxColumnId = 64;
     private readonly string? view;
     private readonly bool showSystem;
-    private readonly bool showVaria;
     private readonly string? text;
     private readonly bool hideBenign;
     private readonly string? fileView;
@@ -40,13 +40,15 @@ internal sealed class ActivityFilter
         Table = table;
         this.view = view;
         this.showSystem = showSystem;
-        this.showVaria = showVaria;
+        ShowVaria = showVaria;
         this.text = text;
         this.textColumns = textColumns;
         this.columns = columns;
     }
 
     public string Table { get; }
+    /// <summary>Whether Varia's own sessions or queries show: Sessions' rows test it here, and Recent Expensive Queries ranks without them.</summary>
+    public bool ShowVaria { get; }
     /// <summary>Data File I/O's latency thresholds in ms: the filter's, else the catalogue's defaults.</summary>
     public int LatencyWarningMs { get; private init; }
     public int LatencyErrorMs { get; private init; }
@@ -57,7 +59,8 @@ internal sealed class ActivityFilter
     {
         if (dto.Table is null || !catalog.Tables.TryGetValue(dto.Table, out var table)) throw Invalid("Unknown Activity Monitor table.");
         var sessions = dto.Table == "sessions";
-        if (!sessions && (dto.View is not null || dto.ShowSystem is not null || dto.ShowVaria is not null)) throw Invalid("Only Sessions takes a view or session toggles.");
+        if (!sessions && (dto.View is not null || dto.ShowSystem is not null)) throw Invalid("Only Sessions takes a view or system sessions.");
+        if (!sessions && dto.Table != "recentQueries" && dto.ShowVaria is not null) throw Invalid("Only Sessions and Recent Expensive Queries take Varia's own.");
         if (dto.View is not null && !catalog.Views.Contains(dto.View)) throw Invalid("Unknown Activity Monitor view.");
         var waits = catalog.HideBenignTables.Contains(dto.Table);
         if (!waits && dto.HideBenign is not null) throw Invalid("Only Resource Waits takes Hide benign waits.");
@@ -124,7 +127,7 @@ internal sealed class ActivityFilter
                 _ => true
             };
         if (view is null) return true;
-        if (facts.System && !showSystem || facts.VariaPool && !showVaria) return false;
+        if (facts.System && !showSystem || facts.VariaPool && !ShowVaria) return false;
         return view switch
         {
             "active" => facts.Active,

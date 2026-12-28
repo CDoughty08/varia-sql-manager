@@ -41,6 +41,7 @@
 - **Agent pages looking connected after a disconnect:** Job Properties, Schedules, alerts, operators, proxies and credentials kept their last state. They now show Disconnected, which opens a message with Reconnect. New schedule and Duplicate are off until the server is back.
 - **No way to choose a package after changing a job step to SSIS package:** The step kept its old text, and the package fields came only once you had deleted it. A Choose a package… button now clears the text and opens the fields. Undo in the message puts the text back.
 - **The first letter typed in a shared schedule moved the field:** The notice about the other jobs now shows as soon as you select the schedule, in the Schedules page and in Job Properties, and becomes the warning in the same place when you change something. The columns of the schedule list no longer move either.
+- **Recent Expensive Queries filled up with Varia's own queries:** In Activity Monitor, the queries Varia runs by itself to monitor and browse the server are left out of Recent Expensive Queries, and the places go to other queries. The status line says so, and Show, Varia's own lists them again. Queries that an older version of Varia ran still show until SQL Server drops them from its plan cache.
 
 ## [0.13.2] - 2026-12-26
 

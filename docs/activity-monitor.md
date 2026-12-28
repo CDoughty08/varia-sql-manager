@@ -477,6 +477,14 @@ text and database come from a cache of 2,000 texts, read for the shown rows that
 4 statements per sample, most expensive first; until its text arrives a row says "Loading text…", which the
 filter box does not match. A text SQL Server no longer has, or one the login may not read, stays blank.
 
+Varia's own queries are left out unless **Varia's own** is on. The server's query statistics do not name the program, so
+the SQL Varia runs by itself (this monitor and the other live views, Object Explorer, search and IntelliSense, Query Store,
+deadlocks and the SSIS Catalog) starts with the comment `/* Varia SQL Manager */`, which the text statement looks for. A query
+is Varia's own when a text of it has the comment and no text read of it lacks it. They are left out before the list is cut to
+its rows, and the switch acts on the last sample at once. Some still show: a query until its text is read, the statements
+inside a system procedure that Varia calls, what an older version of Varia ran, and what you asked for, such as a script or
+an object action. SQL in your query tabs always shows.
+
 ### TempDB Files (`tempdbSpace`)
 
 Probe `activity.memory`; key `fileId`; at most 256 rows. Default order: Total (MB) descending.
@@ -543,6 +551,7 @@ Toggles: System sessions (`activityMonitor.showSystemSessions`, off by default),
 case-insensitively against Login, Database, Application, Agent Job, Host Name, Command, Wait Type, Status.
 Header funnels (or Alt+Down in a cell) list each value with its count, and (Blanks), with the results grid's action list, for Login, Database, Application, Host Name, Wait Type, Command, Status.
 Several values in one column match any of them; filters on several columns must all match.
+Recent Expensive Queries has Varia's own too (off by default).
 Resource Waits has Hide benign waits (on by default), which leaves out benign wait types and the Idle category.
 
 | Data File I/O view | Id | Shows |
