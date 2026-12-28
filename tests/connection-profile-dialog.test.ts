@@ -1744,6 +1744,7 @@ describe('closing with a new, unsaved connection', () => {
 })
 
 describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
+  const mouse = (target: Element, type: string, detail: number) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })) })
   it('keeps the end of a server\'s own name, and of a BigQuery project, in the lists and leads the second line with its domain', async () => {
     const own = (value: number, server: string, displayName = ''): ConnectionProfile => ({ ...profile('', value, 'inherit'), options: { ...connectionDefaults('win32'), server, displayName, authentication: 'sql', username: 'reader' } })
     const view = await mount(undefined, { profiles: [own(20, 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local'), own(21, 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local', 'Reporting'), own(22, 'sql-07')],
@@ -1790,7 +1791,6 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
   describe('unsaved edits and the list of saved connections', () => {
     const server = (view: Awaited<ReturnType<typeof mount>>) => view.host.querySelector<HTMLInputElement>('#connect-server')!.value
     const row = (view: Awaited<ReturnType<typeof mount>>, name: string) => [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.querySelector('strong')?.textContent === name)!
-    const mouse = (target: Element, type: string, detail: number) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })) })
     /** main's library with removals, as `saveConnectionProfile` adds without an id. */
     const removable = (view: Awaited<ReturnType<typeof mount>>, start: ConnectionProfile[], bigQuery: BigQueryConnectionProfile[] = []) => {
       let profiles = start, projects = bigQuery, added = 90
@@ -1805,7 +1805,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
           return answer()
         }
         const input = value as ConnectionProfileInput
-        profiles = [...profiles, { id: id(70 + profiles.length), options: input.options, favorite: !!input.favorite, registered: !!input.registered, autoReconnect: input.autoReconnect }]
+        profiles = [...profiles, { id: id(added++), options: input.options, favorite: !!input.favorite, registered: !!input.registered, autoReconnect: input.autoReconnect }]
         return answer()
       })
     }
@@ -1993,11 +1993,18 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
       expect(view.button('Load databases').disabled).toBe(false)
       expect([prompt(), view.closed.mock.calls.length]).toEqual([null, 0])
     }
+    // A double-click on Load databases starts one sign-in: its second press lands on Stop, which it does not mean.
+    vi.mocked(view.api.cancelConnectionRequests).mockClear()
+    await mouse(view.button('Load databases'), 'click', 1)
+    await mouse(view.button('Stop loading databases'), 'click', 2)
+    expect([calls.mock.calls.length, vi.mocked(view.api.cancelConnectionRequests).mock.calls.length]).toEqual([3, 0])
+    await mouse(view.button('Stop loading databases'), 'click', 1)
+    expect(view.api.cancelConnectionRequests).toHaveBeenCalledTimes(1)
     // Other sign-ins still load the list on focus.
     await pick(view, '#connect-auth', 'windows')
     await act(async () => { database.blur() })
     await act(async () => database.focus())
-    expect(calls).toHaveBeenCalledTimes(3)
+    expect(calls).toHaveBeenCalledTimes(4)
   })
 
   it('asks before an incoming Reconnect request drops unsaved edits, ignores requests while locked, and clears typed passwords on connection string paste', async () => {

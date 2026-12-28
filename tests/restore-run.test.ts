@@ -391,6 +391,26 @@ describe('Restore Database\'s questions on the page', () => {
     await act(async () => { cleanups.pop()!() })
     expect([question(), state().run, sent()]).toEqual([null, undefined, []])
   })
+  it('waits while the other workspace covers the document, and takes no focus there', async () => {
+    const fixture = await opened(), { restore, id, state, sent } = fixture, page = mount(fixture)
+    page.className = 'workspace-layer'
+    const cover = (hidden: boolean) => act(async () => { if (hidden) page.dataset.workspaceHidden = 'true'; else delete page.dataset.workspaceHidden; await settled() })
+    act(() => restore.updateDraft(id, { closeConnections: true }))
+    // The user leaves while the server is read, so the question comes up in a hidden document.
+    await cover(true)
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    cleanups.push(() => elsewhere.remove())
+    elsewhere.focus()
+    await act(async () => { await restore.run(id); await settled() })
+    expect([question(), state().run?.phase, document.activeElement]).toEqual([null, 'confirm', elsewhere])
+    await cover(false)
+    expect([state().run?.phase, question()?.contains(document.activeElement), document.activeElement?.textContent]).toEqual(['confirm', true, 'Cancel'])
+    // Leaving once it is up answers it, as a press elsewhere does.
+    await cover(true)
+    expect([question(), state().run, sent()]).toEqual([null, undefined, []])
+    await cover(false)
+    expect(question()).toBeNull()
+  })
   it('stays up under React\'s development double run, as npm run dev draws it', async () => {
     const fixture = await opened(), { restore, id, state, api } = fixture
     mount(fixture, true)

@@ -932,6 +932,16 @@ try {
   await newDatabase().getByRole('button', { name: 'Dismiss', exact: true }).click()
   await expect(newDatabase().getByText('SQL Server canceled that statement')).toHaveCount(0)
   await expect(newVerb('OK')).toBeEnabled()
+  // Nor does the form move in half a window, where the verbs stand under the title.
+  await newDatabase().evaluate(frame => { frame.style.maxWidth = '420px' })
+  await expect.poll(formTop, 'the verbs have a row of their own').toBeGreaterThan(formAt)
+  const narrowAt = await formTop()
+  await newVerb('OK').click()
+  await expect(newVerb('Stop')).toBeVisible()
+  expect(await formTop(), 'the form stays in place in a narrow pane').toBe(narrowAt)
+  await newVerb('Stop').click()
+  await expect(newVerb('OK')).toBeEnabled()
+  expect(await formTop(), 'the form stays in place in a narrow pane once stopped').toBe(narrowAt)
   await newVerb('Cancel').click()
   await expect(newDatabase()).toHaveCount(0)
   // A second New Database is numbered; Ctrl+S is its OK, and Escape cancels the first.

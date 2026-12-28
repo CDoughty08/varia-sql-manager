@@ -1,41 +1,76 @@
 // The Options search box: which pages and rows match, and where in a label, without the DOM.
 import type { Platform } from '../../../shared/commands/keybindings'
-import { FORMAT_RULES, FORMAT_RULE_UI_BY_KEY, FORMAT_SECTION_META } from '../../../shared/formatting'
-import { pagePath, settingDefs, settingPages, settingsLimits, visibleSettings, type SettingDef, type SettingPage } from '../../../shared/settings/catalog'
+import { BUILT_IN_FORMAT_PROFILES, FORMAT_RULES, FORMAT_RULE_UI_BY_KEY, FORMAT_SECTION_META } from '../../../shared/formatting'
+import { pagePath, settingDef, settingDefs, settingPages, settingsLimits, visibleSettings, type SettingDef, type SettingPage } from '../../../shared/settings/catalog'
 
 /** Search text as matched: trimmed, runs of whitespace as one space, case-folded, at most `searchChars`. */
 export const normalizeQuery = (text: string): string => text.slice(0, settingsLimits.searchChars).trim().replace(/\s+/g, ' ').toLowerCase()
 const has = (text: string, query: string) => text.replace(/\s+/g, ' ').toLowerCase().includes(query)
 /** Rows a page shows that are not settings, and the words they answer to. */
-const providerTerms: Readonly<Record<string, readonly string[]>> = { theme: ['Color theme', 'View › Theme', 'dark', 'light', 'Dark theme palette', 'Light theme palette', 'Create Custom Theme', 'Open Themes Folder'] }
-/** The Shortcuts page's own words: SSMS names it Keyboard, and it has mouse gestures too. */
-export const shortcutsSearchTerms: readonly string[] = ['Keyboard and mouse shortcuts', 'keyboard', 'keys', 'keybinding', 'shortcut', 'mapping', 'mouse', 'gesture', 'chord', 'hotkey', 'keymap']
+const providerTerms: Readonly<Record<string, readonly string[]>> = { theme: ['Appearance and Theme', 'Color theme', 'Color theme mode', 'View › Theme', 'dark', 'light', 'Calm graphite', 'Crisp neutral', 'Follow System', 'Matches OS', 'Dark theme palette', 'Light theme palette', 'Create Custom Theme', 'Open Themes Folder'] }
+/** The Shortcuts page's own words: SSMS names it Keyboard, and it has mouse gestures too. Its commands and gestures have a search of their own there. */
+export const shortcutsSearchTerms: readonly string[] = ['Keyboard and mouse shortcuts', 'keyboard', 'keys', 'keybinding', 'shortcut', 'mapping', 'mouse', 'gesture', 'chord', 'hotkey', 'keymap',
+  'Mapping scheme', 'Import…', 'Export…', 'Reset All…', 'Search shortcuts', 'Record Keys', 'Modified', 'Conflicts', 'Unbound', 'Show other platforms']
 /** What a page shows besides its settings: the label a result names it by, and the other words on it that find it. */
 export interface PageContent {
   readonly label: string
   readonly words?: readonly string[]
 }
+const tabStyles = settingDef('textEditor.editorTab.activeTabEmphasis')
+/** The styles a page shows as cards, by the names it gives them. */
+const tabStyleNames = tabStyles.type === 'enum' ? tabStyles.values.map(choice => choice.label) : []
 const pageContents: Readonly<Record<string, readonly PageContent[]>> = {
+  'environment.fontsAndColors': [
+    { label: 'Show settings for: Text Editor' },
+    { label: 'Editor font size preview', words: ['Live Query Editor Preview'] }
+  ],
   'environment.network': [
     { label: 'Proxy sign-in', words: ['Proxy user name', 'Proxy password', 'User name', 'Password', 'Save sign-in', 'Remove sign-in', 'Basic', 'NTLM', 'Negotiate'] }
   ],
   'environment.queryHistory': [
     { label: 'Clear History', words: ['Stored history', 'delete history', 'remove recorded queries'] }
   ],
+  'textEditor.editorTabAndStatusBar': [
+    { label: 'Live Preview', words: ['Editor Tab Emphasis Studio', 'Multi-Environment Tab Strip', 'Split Editor Groups', 'Title Contrast'] },
+    { label: 'Active tab emphasis style', words: [...tabStyleNames, 'Reset Style Defaults'] },
+    // The heading and three of its rows are named after the chosen style.
+    { label: 'Customize the active tab', words: [...tabStyleNames.map(name => `Customize ${name}`), 'Theme Accent', 'Connection Color', 'Bottom indicator bar thickness', 'Left accent bar width', 'Top focus bar thickness',
+      'Active side hairline opacity', 'Pill outline ring opacity', 'Inactive top connection stripe', 'Inactive bottom connection stripe'] },
+    { label: 'Query Tab Icons & Split Groups' }
+  ],
+  'textEditor.monacoAdvanced': [
+    { label: 'Live Preview', words: ['Monaco Advanced live preview', 'Live Editor Preview'] }
+  ],
   'textEditor.sqlFormatting': [
-    { label: 'Formatting profiles', words: ['Built-in Profiles', 'Custom Profiles', 'New profile', 'Duplicate profile', 'Rename profile', 'Delete profile', 'Import profile', 'Export profile', 'Detect Style', 'Extends'] },
+    { label: 'Formatting profiles', words: ['Built-in Profiles', 'Custom Profiles', 'New profile', 'Duplicate profile', 'Rename profile', 'Delete profile', 'Import profile', 'Export profile', 'Detect Style', 'Extends', ...BUILT_IN_FORMAT_PROFILES.map(profile => profile.name)] },
     { label: 'Folder Trust', words: ['.varia-format.json', 'Trust Folder', 'trusted folders', 'Revoke'] },
     { label: 'Rule classes in this profile', words: ['Layout', 'Casing', 'Normalize', 'Rewrite'] },
+    { label: 'Rule filters', words: ['Rule tier', 'Essentials', 'Show All', 'Filter rules by dialect', 'Filter rules by style class', 'Search formatting rules'] },
     { label: 'Scoped formatting defaults', words: ['Global default', 'T-SQL default', 'BigQuery default', 'Connection default', 'Built-in fallback'] },
-    { label: 'Live Preview', words: ['Formatting Report', 'Apply to query'] },
+    { label: 'Live Preview', words: ['Formatting Report', 'Apply to query', 'Preview SQL source', 'T-SQL Sample', 'BigQuery Sample', 'Current Editor SQL', 'Paste Custom SQL'] },
     ...FORMAT_RULES.map(rule => ({ label: FORMAT_RULE_UI_BY_KEY[rule.key].label, words: [FORMAT_SECTION_META[rule.section].label, ...rule.key === 'commaPos' ? ['Leading comma', 'Trailing comma'] : []] }))
   ],
   'textEditor.queryHints.general': [
-    { label: 'Visibility presets', words: ['Visibility preset', 'Preset target', 'Include customized settings', 'Use preset', 'Undo preset'] }
+    { label: 'Visibility presets', words: ['Visibility preset', 'Preset target', 'Include customized settings', 'Use preset', 'Undo preset', 'Preset preview',
+      'Quiet', 'Review imports', 'Explore schema', 'Review execution', 'All available', 'Per-hint settings', 'SQL Server overrides', 'BigQuery overrides'] }
+  ],
+  'textEditor.queryHints.inline': [
+    { label: 'Hint to show', words: ['Reset hint'] }
+  ],
+  'textEditor.queryHints.statement': [
+    { label: 'Hint to show', words: ['Reset hint'] }
+  ],
+  'textEditor.queryHints.trace': [
+    { label: 'Reset hint' }
+  ],
+  'textEditor.queryHints.appearance': [
+    { label: 'Label defaults' },
+    { label: 'Customize a hint', words: ['Hint to customize', 'Reset appearance', 'Dark preview', 'Light preview', 'Low contrast'] },
+    { label: 'Layout and visibility' }
   ],
   'integrationServices.remoteHost': [
     { label: 'Host Status & Activation', words: ['Host Status & Activation (Opt-In)', 'Enable Remote Execution Host on this Windows machine', 'Varia.SsisRemoteHost.exe path'] },
-    { label: 'Host run mode', words: ['User-Session Auto-Start', 'Windows Service (Unattended)', 'Service Log On As account (DOMAIN\\user or gMSA)'] },
+    { label: 'Host run mode', words: ['User-Session Auto-Start', 'Personal Dev Box', 'Windows Service (Unattended)', 'Shared Runner', 'Service Log On As account (DOMAIN\\user or gMSA)'] },
     { label: 'Network Binding & Policy Containment', words: ['Bind address', 'TLS 1.3 Port', 'Max concurrent runs', 'Max run duration (sec)', 'Allow LAN interface binding (non-loopback)', 'Save Policy', 'Refresh Status'] },
     { label: 'Allow Remote WinForms streaming', words: ['Allow Remote WinForms streaming (User-Session / RDS only)'] },
     { label: 'Allow Execute Process tasks' },

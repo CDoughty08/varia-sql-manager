@@ -33,7 +33,8 @@ export interface StateChipPopoverProps {
   /**
    * The control the popover belongs to when that is not a chip of its own (a header's Stop Operation, whose question this
    * is): no trigger is drawn, Tab stays among the popover's own controls, and the popover closes when the control goes out
-   * of sight. Called as the popover opens.
+   * of sight. One opened while the other workspace covers the control (Restore's question, asked after a read) waits until
+   * that workspace is left. Called as the popover opens.
    */
   readonly anchor?: () => HTMLElement | null
   /** Draws the trigger as a button instead of a chip, with its neighbouring buttons' metrics; 'verb' is a header's borderless one. */
@@ -67,6 +68,9 @@ const TRIGGER_GAP = 6
 const focusableIn = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"]):not([data-popover-edge])'
 /** Tab walks through the parts of these (day, year, hour) before it leaves them. */
 const partedInput = 'input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"])'
+
+/** Whether the other workspace covers this one, which stays mounted under it. */
+const coveredLayer = (layer: Element | null | undefined) => layer?.getAttribute('data-workspace-hidden') === 'true'
 
 /**
  * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
@@ -122,11 +126,20 @@ export default function StateChipPopover({
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
   const anchored = anchor !== undefined
+  const [covered, setCovered] = useState(false)
   // Before the effects below, which read the trigger.
   useLayoutEffect(() => {
     if (!anchored || !open) return
-    setTriggerNode(anchorRef.current?.() ?? null)
-    return () => setTriggerNode(null)
+    const place = () => {
+      const node = anchorRef.current?.() ?? null, layer = node?.closest('.workspace-layer')
+      setTriggerNode(node)
+      setCovered(coveredLayer(layer))
+      return layer
+    }
+    const layer = place()
+    const switched = layer && typeof MutationObserver === 'function' ? new MutationObserver(place) : undefined
+    if (layer) switched?.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
+    return () => { switched?.disconnect(); setTriggerNode(null); setCovered(false) }
   }, [anchored, open, setTriggerNode])
 
   const close = useCallback((restoreFocus: boolean, pressed?: boolean) => {
@@ -174,7 +187,7 @@ export default function StateChipPopover({
   }, [align, placement, popoverId])
 
   const target = portalTarget === null ? null : (portalTarget ?? portalRoot)
-  const effectiveOpen = open && !triggerDisabled
+  const effectiveOpen = open && !triggerDisabled && !covered
   const canRenderPopover = effectiveOpen && (portalTarget === null || target !== null)
   useToastClearance(popoverRef, canRenderPopover && placement === 'above')
   const wasPopoverOpenRef = useRef(false)
@@ -294,7 +307,7 @@ export default function StateChipPopover({
       // The popover is outside the workspace of its trigger, which keeps its place while the other workspace covers it.
       const layer = trigger?.closest('.workspace-layer')
       if (layer && typeof MutationObserver === 'function') {
-        const switched = new MutationObserver(() => { if (layer.getAttribute('data-workspace-hidden') === 'true') close(false) })
+        const switched = new MutationObserver(() => { if (coveredLayer(layer)) close(false) })
         switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
         disposers.push(() => switched.disconnect())
       }

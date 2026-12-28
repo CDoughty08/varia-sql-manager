@@ -1512,6 +1512,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`; Restore's two questions as well), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.
+    One asked while the other workspace covers its document (after a read) is drawn, and takes the focus, once the user is back.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
     Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and
     offers Refresh for every failure but a missing catalog.

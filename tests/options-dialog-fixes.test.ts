@@ -607,12 +607,14 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
   const searchFor = (text: string) => act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, text) })
 
   it('finds every heading and field of the sections a page adds to its settings, and opens the page from the result', async () => {
-    for (const page of ['environment.network', 'environment.queryHistory', 'textEditor.queryHints.general', 'integrationServices.remoteHost', 'environment.general']) {
+    for (const page of ['environment.network', 'environment.queryHistory', 'textEditor.queryHints.general', 'integrationServices.remoteHost', 'environment.general', 'environment.shortcuts', 'environment.fontsAndColors',
+      'textEditor.editorTabAndStatusBar', 'textEditor.monacoAdvanced', 'textEditor.queryHints.inline', 'textEditor.queryHints.trace', 'textEditor.queryHints.appearance']) {
       await mountOptions(page)
       // The settings' own rows are found by their labels, each on one page.
-      const shown = ['.options-category', '.options-label', '.ssis-rhost-field > span', '.options-hint-pickers label'].flatMap(name => [...host.querySelectorAll('.options-page ' + name)])
+      const shown = ['.options-category', '.options-label', '.ssis-rhost-field > span', '.options-hint-pickers label', '.options-hint-selector > label', '.options-hint-selector > button', '.options-hint-reset', '.options-theme-card strong', '.tab-studio-preview-card strong', '.tab-studio-sec-actions button', '.tab-style-card-title',
+        '.options-monaco-preview-toggle', '.shortcuts-toolbar > button', '.shortcuts-toolbar .chip > span:first-of-type', '.shortcuts-toolbar > label', '.shortcuts-scheme :is(button, label)'].flatMap(name => [...host.querySelectorAll('.options-page ' + name)])
         .filter(item => !item.closest('.options-form-row')?.querySelector('[data-setting]'))
-        .map(item => (item.firstChild?.nodeType === 3 ? item.firstChild.textContent! : item.textContent!).replace(/ \($/, '').trim())
+        .map(item => (item.firstChild?.nodeType === 3 ? item.firstChild.textContent! : item.textContent!).replace(/ \($|:$/, '').trim())
       expect(shown.length, page).toBeGreaterThan(0)
       for (const text of shown) expect(searchPages(text, 'win32')!.pages, `${page}: ${text}`).toContain(page)
       act(() => root.unmount())

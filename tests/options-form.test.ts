@@ -91,6 +91,11 @@ describe('Options search', () => {
     expect(only('proxy password')).toMatchObject({ page: { id: 'environment.network' }, contents: ['Proxy sign-in'], opensPage: true })
     expect(only('pairing')).toMatchObject({ page: { id: 'integrationServices.remoteHost' }, contents: ['Live Pairing Code & Host Fingerprint', 'Paired Clients'], count: 2 })
     expect(searchPages('create custom theme', 'win32')!.pages).toEqual(['environment.general'])
+    // What the theme cards, the Shortcuts toolbar, the tab styles, the previews and the hint sections are called there.
+    for (const [text, page] of [['follow system', 'environment.general'], ['mapping scheme', 'environment.shortcuts'], ['record keys', 'environment.shortcuts'], ['conflicts', 'environment.shortcuts'], ['unbound', 'environment.shortcuts'],
+      ['bottom bar', 'textEditor.editorTabAndStatusBar'], ['classic bold', 'textEditor.editorTabAndStatusBar'], ['theme accent', 'textEditor.editorTabAndStatusBar'], ['left accent bar width', 'textEditor.editorTabAndStatusBar'],
+      ['customize a hint', 'textEditor.queryHints.appearance'], ['label defaults', 'textEditor.queryHints.appearance'], ['hint to customize', 'textEditor.queryHints.appearance']]) expect(searchPages(text, 'win32')!.pages, text).toContain(page)
+    expect(searchPages('live preview', 'win32')!.pages).toEqual(['textEditor.editorTabAndStatusBar', 'textEditor.monacoAdvanced', 'textEditor.sqlFormatting'])
     // Found by its name or its description alone, a page with no settings still has something to open.
     for (const text of ['remote execution host', 'mTLS']) expect(searchAllOptions(text, 'win32')!.pages.find(item => item.page.id === 'integrationServices.remoteHost'), text).toMatchObject({ settings: [], opensPage: true })
     // Off Windows that page has only a note, which its name still finds.

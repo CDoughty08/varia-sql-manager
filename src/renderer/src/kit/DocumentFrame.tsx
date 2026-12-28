@@ -125,7 +125,9 @@ export function VerbButton({ verb, className }: { readonly verb: Omit<HeaderVerb
   const held = verb.disabled && focused
   const words = verb.short === undefined ? verb.label : <>{verb.short}<span className="visually-hidden">{verb.label.slice(verb.short.length)}</span></>
   return <button type="button" className={className} data-command={verb.command} data-reserve={verb.reserve} title={verb.title} aria-pressed={verb.pressed}
-    disabled={verb.disabled && !held} aria-disabled={held || undefined} onClick={() => { if (!verb.disabled) verb.run() }}
+    disabled={verb.disabled && !held} aria-disabled={held || undefined}
+    // A verb that replaces the one just pressed (New Database's OK, then Stop) can appear under the pointer: the second press of a double-click is not for it.
+    onClick={event => { if (!verb.disabled && !(verb.emphasis === 'danger' && event.detail > 1)) verb.run() }}
     onFocus={() => setFocused(true)}
     onBlur={event => { if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) setFocused(false) /* else its window lost the focus */ }}>
     {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}

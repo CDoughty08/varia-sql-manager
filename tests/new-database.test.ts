@@ -375,6 +375,25 @@ describe('New Database as a document', () => {
     expect(state()).toMatchObject({ phase: 'ready', error: { code: 'CANCELLED', message: newDatabaseMessages.stopped } })
     expectStopped(renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(NewDatabase, { documentId: id }) })), newDatabaseMessages.stopped)
   })
+  it('does not take the second press of a double-click on OK for Stop, which can stand in its place', async () => {
+    const fixture = opened(), { newDatabase, id, state, api } = fixture
+    await settled()
+    newDatabase.setName(id, 'Sales')
+    const answer = deferred<ApiResult<ActionExecuteResult>>()
+    api.executeObjectAction.mockReturnValueOnce(answer.promise)
+    const page = mount(fixture)
+    act(() => { void newDatabase.create(id) })
+    const stop = vi.fn()
+    ;(fixture.commands as { execute: unknown }).execute = stop
+    const press = (detail: number) => act(() => { page.querySelector('[data-command="newDatabase.stop"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })) })
+    press(2)
+    expect([stop.mock.calls.length, state().phase]).toEqual([0, 'creating'])
+    // One press, and Enter or Space on it (no press at all), stop the run.
+    press(1)
+    press(0)
+    expect(stop.mock.calls.map(([command]) => command)).toEqual(['newDatabase.stop', 'newDatabase.stop'])
+    await act(async () => { answer.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }); await settled() })
+  })
   it('gives the File Type and Filegroup of an added file the classes that keep their words whole', async () => {
     const fixture = opened(), { newDatabase, id } = fixture
     await settled()
