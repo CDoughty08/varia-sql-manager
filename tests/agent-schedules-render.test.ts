@@ -349,7 +349,7 @@ describe('The Schedules grid', () => {
     expect(above()).toEqual(before)
 
     // The switch went through and its read did not: the header keeps saying so once the notification is dismissed, and until a read lands.
-    const pill = () => host.querySelector('.document-heading > .status-pill')?.textContent
+    const pill = () => host.querySelector('.document-heading .status-pill:not(.document-progress *)')?.textContent
     expect(pill()).toBe('1 schedule')
     fixture.api.describeObject.mockImplementation(async () => ({ ok: false, code: 'SQL_ERROR', error: 'The read timed out.' }) as never)
     await act(async () => { await fixture.schedules.setEnabled(id, 3, true) })

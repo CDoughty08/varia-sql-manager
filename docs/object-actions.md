@@ -460,7 +460,8 @@ Long actions: Restore Database…, Restore Files and Filegroups…, Start SQL Se
 Database Properties opens as a document tab, one per database and connection (Properties on a database whose
 document is open brings that tab forward). Its header names the server and the database, shows the database's
 state in SMO's words ("Normal", "Restoring, Standby", "Normal, Read-Only"), and offers Refresh, Discard Changes and
-Apply (`Apply · n` with pending edits); Stop replaces them while the changes run. Its sections are SSMS's pages. General shows a Database Space
+Apply (`Apply · n` with pending edits); Stop replaces them while the changes run, with the keyboard focus if it was on one of them,
+and the focus goes back to Apply afterwards. Its sections are SSMS's pages. General shows a Database Space
 `RatioBar` (and a Memory-Optimized Objects `RatioBar` when allocated memory is reported) plus click-to-copy `FactGrid`
 groups for backups, name, status, owner, created, size, space available, number of users, memory-optimized memory
 and collation. Files and Filegroups list the database's files and filegroups read-only in this version, as natural-height
@@ -474,6 +475,15 @@ a number field, and what Varia does not change as text. A row's whole descriptio
 sections while the pointer or focus is in the row (cleared cleanly when switching sections), and as the label's tooltip; why a row is grayed and what is wrong
 with a value show under it, and a section with a problem is marked in the list. Changed values are bold and say
 "Changed" (part of the control's description for screen readers), and the tab shows unsaved changes.
+
+While the server is disconnected, or the SQL backend is gone, a **Disconnected** chip stands in place of the database's state. It says
+how to go on and offers **Reconnect**, Refresh and Apply give the reason in their tooltips, and the tab has the unplugged icon. The
+fields stay editable and the changes are kept, so Apply works again once the server is back. Table Properties, New Database and
+Restore Database do the same (`properties/Disconnected.tsx`).
+
+What a page reads or runs is said beside its title in the header (`agent/DocumentState.tsx`), never in a line above the page, which would
+push the page down and up again. New Database also says there, in a **No permission** chip, that the login may not create a database;
+its script can still be made.
 
 Apply (also File › Save, Ctrl+S, and the close prompt's Save, which bring the document forward with its Stop) is
 SSMS's OK that keeps the document open: it runs only the values that changed, reloads the Databases listing, and
@@ -590,10 +600,11 @@ A table's Properties opens Table Properties as a unified inspector document tab 
 (SQL Server's own and the special kinds included, as in SSMS), from Object Explorer or by promoting a table's Peek Card
 (`Open as Tab`, `Ctrl+Enter`, or `Ctrl+click`, which opens or focuses Table Properties on the matching canonical tab
 rather than opening a second competing Peek tab). Its header shows breadcrumbs (`server › database › Tables`), a
-`SQL Server` tag, semantic status pills (`System-versioned`, `Partitioned`, `Memory-optimized`, `Ledger`, `Change tracking`,
-`Read-only`), a Hero KPI strip (Rows, Total Space with an inline Data vs. Index bar, Columns and Indexes & Keys counts once
-loaded, and Partitions), a collapsible/resizable right **Vitals** rail with flat Data vs. Index storage breakdown, and
+`SQL Server` tag, semantic status pills (`System-versioned`, `Partitioned`, `Memory-optimized`, `Ledger`, `Change tracking`),
+a **Read-only** chip whose popover gives the reason, a Hero KPI strip (Rows, Total Space with an inline Data vs. Index bar, Partitions, and the Columns and
+Indexes & Keys counts, a dash until one of those tabs is opened), a collapsible/resizable right **Vitals** rail with flat Data vs. Index storage breakdown, and
 `Refresh`, `Discard Changes`, and `Apply` (`Apply · n` with pending edits) header verbs.
+While the table is read, all of these are there with placeholders, so nothing moves when it arrives.
 
 Its canonical tabs appear in unified order, with read-only catalog tabs lazy-loaded only on tab activation so opening
 Table Properties adds zero extra SQL round-trips:

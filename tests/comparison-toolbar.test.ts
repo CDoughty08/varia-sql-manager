@@ -17,6 +17,7 @@ import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { CompareService, compareSources, fallbackText, type CompareInfo } from '../src/renderer/src/results/CompareService'
 import { DerivedJobs } from '../src/renderer/src/results/derived-jobs'
 import { ResultsService, setKey } from '../src/renderer/src/results/ResultsService'
+import { stylesheetRules } from './fixtures/css-rules'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
 import { manualTimers } from './fixtures/workbench'
 
@@ -68,6 +69,16 @@ async function fixture() {
 }
 
 describe('a comparison\'s toolbar', () => {
+  it('keeps the room of the bold words of what is pressed, so pressing Exact text or a kind moves nothing after it', async () => {
+    const view = await fixture()
+    const kept = (control: string) => [...view.toolbar().querySelectorAll(`[data-control="${control}"] .tab-label`)].map(label => label.getAttribute('data-label'))
+    expect(kept('exact')).toEqual(['Exact text'])
+    for (const kind of ['added', 'removed', 'changed']) expect(kept(`chip-${kind}`), kind).toEqual([expect.stringMatching(/^[\d,]+$/), kind])
+    const rules = stylesheetRules()
+    for (const selector of ['.rg-compare-exact[aria-pressed="true"]', '.rg-compare-chip[aria-pressed="true"]', '.tab-label::after']) {
+      expect(rules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).findLast(item => item.property === 'font-weight')?.value, selector).toBe('600')
+    }
+  })
   it('links its sides, swaps them, and changes the layout and Exact text in place', async () => {
     const view = await fixture()
     expect(view.toolbar().textContent).toContain('Differences')
@@ -270,6 +281,30 @@ describe('a comparison\'s toolbar', () => {
     expect(dialog()).toBeNull()
   })
 
+  it('keeps what Automatic matched by on Match while a change of the rows, layout or text runs, so no control moves', async () => {
+    const view = await fixture()
+    const { left, right, layout, exact } = view.compare.infoOf(view.slot().entry)!, base = { left, right, layout, exact, match: { columns: [] } }
+    const pending = vi.spyOn(view.compare, 'pendingChange')
+    const match = () => view.toolbar().querySelector('[data-control="match"]')!.textContent
+    const during = (change: NonNullable<ReturnType<typeof view.compare.pendingChange>>) => { pending.mockReturnValue(change); view.draw(); return match() }
+    expect(match()).toBe('Automatic: Id')
+    expect(during({ ...base, context: 0 })).toBe('Automatic: Id')
+    expect(during({ ...base, exact: true, asked: { mode: 'auto' } })).toBe('Automatic: Id')
+    // Other sides or another matching: what Automatic will find is not known yet.
+    expect(during({ ...base, left: right, right: left })).toBe('Automatic')
+    expect(during({ ...base, asked: { mode: 'position' } })).toBe('Row position')
+    // The count that gains "(hidden)" is after every other control, and keeps that room while it is not there.
+    pending.mockReturnValue(undefined)
+    view.draw({ context: -1 })
+    const count = view.toolbar().querySelector<HTMLElement>('.rg-compare-count')!
+    expect(count.previousElementSibling!.getAttribute('aria-label')).toBe('Differences')
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', ' (hidden)'])
+    view.draw({ context: 0 })
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged (hidden)', undefined])
+    // The pressed choice is bold, and each keeps the room for it.
+    for (const name of ['All rows', 'Changes only', 'One row', 'Two rows']) expect(view.button(name)!.querySelector<HTMLElement>('.tab-label')!.dataset.label).toBe(name)
+  })
+
   it('names key columns on Match without reading out the key mark it draws', async () => {
     const view = await fixture()
     view.draw({ asked: { mode: 'columns', columns: [0, 1] }, match: { mode: 'columns', columns: ['Id', 'Name'] } })
@@ -437,6 +472,17 @@ describe('a comparison\'s toolbar', () => {
     view.results.registerGrid('t1', entry.key, { selectAll: () => {}, repaint: () => {}, fitColumn: () => {}, diff: { active: () => undefined, handle: () => entry.handle, land: () => {}, tone: () => undefined, toneWhenRead: async () => undefined } })
     await act(async () => { await view.compare.navigate('t1', entry.key, 'next') })
     expect(nav.textContent).toBe('Change 2 of 2')
+    // Its longest text keeps its room, through a chip (which shows no text until a move) too, so nothing beside it moves or folds.
+    const place = () => { const label = nav.querySelector<HTMLElement>('.rg-compare-position')!; return [label.textContent, label.dataset.room] }
+    expect(place()).toEqual(['Change 2 of 2', 'Change 2 of 2 shown'])
+    const { handle } = view.results.getSnapshot().t1.sets[0]
+    const sorted = vi.spyOn(view.results, 'sortOf').mockReturnValue({ view: handle, applied: [{ column: 0, op: 'isNull' }], filters: [] } as never)
+    view.draw()
+    expect(place()).toEqual(['', 'Change 2 of 2 shown'])
+    sorted.mockRestore()
+    view.draw()
+    const room = stylesheetRules().filter(rule => rule.selector === '.rg-compare-position::after' && !rule.at.length).flatMap(rule => rule.declarations)
+    expect(['content', 'visibility'].map(property => room.find(item => item.property === property)?.value)).toEqual(["attr(data-room) / ''", 'hidden'])
     // No change: both are unavailable and say why; the controls stay in the toolbar.
     view.draw({ units: 0 })
     expect(view.button('Next difference')!.getAttribute('aria-disabled')).toBe('true')

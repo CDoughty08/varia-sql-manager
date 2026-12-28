@@ -595,6 +595,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         stepGridState.topRow = 0
         stepGridState.virtualTop = 0
         stepGridState.scrollLeft = 0
+        delete stepGridState.pushed
         delete stepGridState.selection
         delete stepGridState.keys
         delete stepGridState.keysIn

@@ -40,6 +40,26 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     expect(copied.row('SELECT rows')[0]).toBe('3')
     expect(Number(copied.row('Bytes received')[0].replaceAll(',', ''))).toBeGreaterThan(0)
   } else expect(copied.row('Bytes sent')).toContain('Unavailable')
+  if (!live) {
+    // At the output's default height only the grid scrolls: the notes line below it is in view.
+    const height = (await outputPane(page).boundingBox()).height
+    const title = 'Measurement scope, comparison rules and unavailable timings'
+    const notes = outputPane(page).getByRole('button', { name: title, exact: true }), scope = page.getByRole('dialog', { name: title, exact: true })
+    // And in the shorter pane a small window leaves.
+    for (const size of [262, 196]) {
+      await sizeOutput(page, size)
+      await expect(notes).toBeInViewport({ ratio: 1 })
+      // Opened, all of the notes show over the report: the line pressed stays, so a second press there closes them.
+      const at = await notes.boundingBox(), press = () => page.mouse.click(at.x + 20, at.y + at.height / 2)
+      await press()
+      await expect(scope.getByText(/^Microsoft\.Data\.SqlClient measurements for this query connection only/)).toBeInViewport({ ratio: 1 })
+      await expect(scope.getByText(/^Server CPU, pure server execution time/)).toBeInViewport({ ratio: 1 })
+      expect((await notes.boundingBox()).y).toBe(at.y)
+      await press()
+      await expect(scope).toHaveCount(0)
+    }
+    await sizeOutput(page, height)
+  }
   // Query Output's menu without sorting (the report keeps its order), and Save Results As for this page.
   await gridCell(table, 1, 1).click({ button: 'right' })
   const menu = page.getByRole('menu', { name: 'Query output', exact: true })

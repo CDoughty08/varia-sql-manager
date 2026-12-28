@@ -17,6 +17,12 @@ interface Props {
   readonly kept?: string
   /** False while the document's server is not connected (useDocumentLive): the header says so, with Reconnect. */
   readonly live?: boolean
+  /** Why nothing in the document can change, known once it is read: a chip, as a line above the page would push the page down. */
+  readonly readOnly?: string
+  /** The longest words the object's own state (`children`) usually says, where a read brings it: it has their room from the start. */
+  readonly room?: string
+  /** Whether that state is still to come; by default while there are no `children`. */
+  readonly awaited?: boolean
   readonly children?: ReactNode
 }
 export const disconnectedText = 'The server was disconnected. This is what was last read from it, and your changes stay here.'
@@ -45,14 +51,20 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
  * A document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
  * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
+ * A state that comes with the read has its `room` from the start, and the read's progress stands there until it does.
  */
-export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live = true, children }: Props) {
+export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live = true, readOnly, room, children, awaited = !children }: Props) {
+  const doing = <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
+  const inRoom = room !== undefined && awaited && !kept && live && !unread
   return <>
     {kept ? live ? <NoticeChip {...keptChip} text={kept} /> : <ReconnectChip {...keptChip} text={kept} />
       : !live ? <DisconnectedChip text={disconnectedText} />
       : unread ? <StatusPill tone="warning" label={unreadLabel} title={`${unreadLabel}: this could not be read again after the last save, so it may not show what the server has now.`} />
+      : room !== undefined ? <span className="document-state-room" data-room={room}>{children}{inRoom && doing}</span>
       : children}
-    <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
+    {/* The reasons that are also errors of their own begin with the word the chip already says. */}
+    {readOnly && <NoticeChip label="Read-only" about="Read-only" text={readOnly.replace(/^Read-only\. /, '')} icon="lock" />}
+    {!inRoom && doing}
     <span className="visually-hidden" role="status">{progress ?? (live || kept ? '' : disconnectedText)}</span>
   </>
 }
@@ -66,15 +78,15 @@ interface NoticeAction {
   readonly run: () => void
 }
 /** What a document waits for, as a chip in its header whose popover says it in full: nothing below the header moves. It goes by itself once that
- *  has come, and the focus it had goes to its document. */
-export function NoticeChip({ label, about, text, action }: { readonly label: string; readonly about: string; readonly text: string; readonly action?: NoticeAction }) {
+ *  has come, and the focus it had goes to its document, or where `onFocusLost` places it. */
+export function NoticeChip({ label, about, text, icon = 'warning', action, onFocusLost }: { readonly label: string; readonly about: string; readonly text: string; readonly icon?: IconId; readonly action?: NoticeAction; readonly onFocusLost?: () => void }) {
   const documents = useOptionalWorkbench()?.documents
   const [open, setOpen] = useState(false)
   return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={text}
-    popoverAriaLabel={about} autoFocusOnKeyboard onFocusLost={() => documents?.focusAfterRead(documents.getSnapshot().activeId)}
-    triggerContent={<><Icon name="warning" /><span>{label}</span></>}>
+    popoverAriaLabel={about} autoFocusOnKeyboard onFocusLost={onFocusLost ?? (() => documents?.focusAfterRead(documents.getSnapshot().activeId))}
+    triggerContent={<><Icon name={icon} /><span>{label}</span></>}>
     {dismiss => <>
-      <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{text}</p></div>
+      <div className="agent-suspend-pop-head"><Icon name={icon} className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{text}</p></div>
       {action && <div className="agent-suspend-pop-actions"><button type="button" disabled={action.disabled} title={action.title} onClick={() => { dismiss(); action.run() }}>
         {action.icon && <Icon name={action.icon} />}{action.label}
       </button></div>}

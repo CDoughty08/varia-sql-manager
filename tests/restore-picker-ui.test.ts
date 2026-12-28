@@ -71,6 +71,7 @@ describe('Restore output pickers (H3) & ServerFilePicker UI (M6, P13a)', () => {
     const wb = {
       restore: fixture.restore,
       documents: fixture.documents,
+      connections: fixture.connections,
       commands: fixture.commands,
       context: fixture.context,
       keybindings: fixture.keybindings,

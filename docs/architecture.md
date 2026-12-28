@@ -1498,6 +1498,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; pressed, the stack stays put until the click; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+    A sort, filter, highlight, comparison, Pivot update or Combined rebuild that failed is an error toast (`ResultsService.fail`), unless
+    the Compare popover it was asked from still shows it. It replaces only a toast of the same work on the same result (for a
+    comparison, the same two results). The results toolbar's 8 s notice (`ResultsService.notify`) says only what was done or
+    canceled, or a limit reached.
     A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
@@ -1517,6 +1521,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.
     One asked while the other workspace covers its document (after a read) is drawn, and takes the focus, once the user is back.
     It stays over its own document beside another one, and leaves the focus to a menu that closes it.
+    A document header never grows with its state (`agent/DocumentState.tsx`): a state that a read brings gets its usual width
+    from the start (`room`), and at any width the heading of a document that says its state stays on one line.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
     Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and
     offers Refresh for every failure but a missing catalog.

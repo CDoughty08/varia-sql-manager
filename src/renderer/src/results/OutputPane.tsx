@@ -13,7 +13,7 @@ import { waitingQueryOf } from '../core/focus'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useGridSetting } from './useGridSetting'
 import { gridLimits as g } from '../grid/constants'
-import ResultsStack, { scrollbarSize, stackRoom } from '../grid/ResultsStack'
+import ResultsStack, { scrollbarSize, stackRoom, useComparisonNotices } from '../grid/ResultsStack'
 import ResultsTabs, { selectedEntry, tabsLeast, tabsNeed } from '../grid/ResultsTabs'
 import { minGridHeight } from '../grid/stack'
 import ResultPlans from '../plans/ResultPlans'
@@ -36,7 +36,7 @@ import { usePulse } from './usePulse'
 import type { EndedRun, OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
-import { formatCount, formatDuration, formatElapsed, messagesSummary, multiRowsText, plural, runSummary, endedAt } from './status'
+import { formatCount, formatDuration, formatElapsed, isRunError, messagesSummary, multiRowsText, plural, runSummary, endedAt } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
 interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
@@ -50,6 +50,7 @@ export function jobText(job: ResultJob): { readonly what: string; readonly done:
 }
 
 type SummaryRoom = readonly [outcome: string, rows: string]
+const noSets: TabResults['sets'] = []
 const usualRoom: SummaryRoom = ['Completed with errors', ' · 999,999 rows']
 const roomOf = (outcome: string, facts: readonly string[]): SummaryRoom => [outcome, facts.map(fact => ' · ' + fact).join('')]
 /** How a run's summary starts, on several servers or on one: the outcome, and the facts up to its rows. */
@@ -573,7 +574,7 @@ function OutputPane(props: Props) {
   const layoutFocus = useLayoutFocus(tabs, () => tabId ? results.focusedEntry(tabId)?.key : undefined)
   const plans = plansOf(tab)
   const planCount = estimated ? estimated.result?.plans.length ?? 0 : plans.length
-  const errors = !!tab?.messages.some(entry => entry.kind === 'error')
+  const errors = !!tab?.messages.some(isRunError)
   // Closed results keep the tab, without a count of sets that are gone. The count is of the query's own results (groups):
   // a Pivot or a comparison is a view of them, not one more, so with only comparisons left the badge hides.
   const sets = tab && tab.status !== 'closed' ? tab.groups.length : 0, messages = tab?.messages.length ?? 0
@@ -599,13 +600,14 @@ function OutputPane(props: Props) {
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
   const showStrip = !!tab && hasSets && messages > 0 && (stripSummary!.readable || tab.strip)
   const [summaryOpen, setSummaryOpen] = useState(false)
+  const comparisonNotices = useComparisonNotices(tab?.sets ?? noSets)
   let need = 0, least = 0
   if (tab && showStrip) {
-    const { grids, collapsed } = results.viewState(tabId)
+    const { grids, collapsed } = results.viewState(tabId), sized = { ...tab, comparisonNotices }
     // In place of closed results is a notice, which keeps the room of a grid.
     if (!shown) least = minGridHeight(scrollbarSize())
-    else if (tabs) { need = tabsNeed(tab, grids); least = tabsLeast(tab) }
-    else ({ need, least } = stackRoom(tab, collapsed, grids, summaryOpen))
+    else if (tabs) { need = tabsNeed(sized, grids); least = tabsLeast(sized) }
+    else ({ need, least } = stackRoom(sized, collapsed, grids, summaryOpen))
   }
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen
   // The results tools share the views' row until the pane needs a second row to keep the controls available.

@@ -1603,7 +1603,8 @@ entry gets one added by the renderer.
 - **Print:** PRINT (message number 0) and RAISERROR severity 0 – 10 (number 50000 or a user message above it). Shown like
   info; opens the Messages strip, as an error does.
 - **Server:** SQL Server's other severity 0 – 10 messages (8153 "Null value is eliminated by an aggregate…", SET
-  STATISTICS IO/TIME, DBCC and sp_rename output); shown without opening the strip. 5701 ("Changed database context to
+  STATISTICS IO/TIME, DBCC and sp_rename output), and Varia's note after a stopped BigQuery job that the job may still
+  run or be billed; shown without opening the strip. 5701 ("Changed database context to
   …") and 5703 ("Changed language setting to …") are left out, as in SSMS.
 - **Info:** Varia's lines: row counts as SSMS writes them ("(1 row affected)", "({n} rows affected)", no digit
   grouping), the notes above, the batch-continued line ([Query execution](#query-execution)), and "The SQL session

@@ -294,7 +294,7 @@ describe('A job whose save could not be read back', () => {
     expect(toast().actions?.map(action => action.label)).toEqual(['Reload'])
     const reload = toast().actions![0]!
     await act(async () => { notifications.dismiss(toast().id) })
-    return { api, documents, jobDocuments, id, host, reload, answer: () => api.describeObject.mockImplementation(answer), pill: () => host.querySelector('.document-heading > .status-pill')?.textContent,
+    return { api, documents, jobDocuments, id, host, reload, answer: () => api.describeObject.mockImplementation(answer), pill: () => host.querySelector('.document-heading > .status-pill, .document-state-room > .status-pill')?.textContent,
       saveButton: () => host.querySelector<HTMLButtonElement>('.document-actions .document-verb.primary')! }
   }
   it('keeps the sign once the notification is gone, and offers no second Create for a job it created', async () => {
