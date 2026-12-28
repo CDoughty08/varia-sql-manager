@@ -32,6 +32,7 @@ import TabLabel from '../kit/TabLabel'
 import Icon from '../Icon'
 import { buildControlFlowScene } from './canvas/ControlFlowGraph'
 import { buildDataFlowScene } from './canvas/DataFlowGraph'
+import { useSsisPalette } from './canvas/canvas-colors'
 import type { CanvasOverlays } from './canvas/canvas-overlays'
 import type { SsisCanvasColors, SsisCanvasEngine, SsisCanvasOptions } from './canvas/SsisCanvasEngine'
 import BarChoice from './BarChoice'
@@ -73,38 +74,14 @@ const fallbackThemeStore = {
   getSnapshot: () => null as { readonly active: ReturnType<typeof resolveBuiltin> } | null
 }
 
+const darkTheme = resolveBuiltin('dark')
+
 function useDiffCanvasColors(): SsisCanvasColors {
   const workbench = useOptionalWorkbench()
   const themeState = useServiceSnapshot<{ readonly active: ReturnType<typeof resolveBuiltin> } | null>(
     workbench?.theme ?? fallbackThemeStore
   )
-  const active = themeState?.active ?? resolveBuiltin('dark')
-  const c = active.colors
-  const isDark = active.type === 'dark'
-  return useMemo<SsisCanvasColors>(() => ({
-    isDark,
-    canvas: c['editor.background'],
-    dots: c['charts.canvasDots'],
-    card: c['editorWidget.background'],
-    cardHeader: c['sideBar.background'],
-    containerBg: c['sideBar.background'],
-    overlay: c['menu.background'],
-    text: c.foreground,
-    textStrong: c['settings.headerForeground'],
-    muted: c.descriptionForeground,
-    border: c['panel.border'],
-    borderStrong: c['editorWidget.border'],
-    accent: c.focusBorder,
-    accentSurface: c['list.inactiveSelectionBackground'],
-    textAccent: c['list.highlightForeground'],
-    selection: c['list.activeSelectionBackground'],
-    success: c.successForeground,
-    error: c.errorForeground,
-    warning: c.warningForeground,
-    blue: c['charts.blue'],
-    purple: c['charts.purple'],
-    teal: c['charts.green']
-  }), [c, isDark])
+  return useSsisPalette(themeState?.active ?? darkTheme)
 }
 
 function buildDiffControlFlowDtos(canvas: SsisDiffControlFlowCanvasDto): {
@@ -235,6 +212,8 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const colors = useDiffCanvasColors()
+  // The system colors leave no hue to tell a constraint's outcome by.
+  const nameOutcomes = colors.faded !== undefined
   const hostRef = useRef<HTMLDivElement | null>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const engineOptionsRef = useRef<SsisCanvasOptions | null>(null)
@@ -247,8 +226,8 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
       return buildControlFlowScene([], [], { nodes: {}, annotations: [] }, 'diff:empty')
     }
     const { executables, constraints } = buildDiffControlFlowDtos(controlFlow)
-    return buildControlFlowScene(executables, constraints, { nodes: {}, annotations: [] }, 'diff:cf')
-  }, [mode, controlFlow])
+    return buildControlFlowScene(executables, constraints, { nodes: {}, annotations: [] }, 'diff:cf', undefined, nameOutcomes)
+  }, [mode, controlFlow, nameOutcomes])
 
   const dfScene = useMemo(() => {
     if (mode !== 'dataFlow' || !dataFlow) return null

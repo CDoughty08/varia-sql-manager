@@ -338,6 +338,33 @@ const varsSnapshot: SsisPackageVariablesSnapshot = {
 }
 
 describe('VariablesDock', () => {
+  it('lands on the variable a problem names, also when the filters hide it', async () => {
+    const store = new VariablesSessionStore({ loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+    cleanups.push(() => store.dispose())
+    await store.bindTarget({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad' })
+    store.revealVariable('pkg-1', 'User::StagingRowCount')
+    const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad', sessionStore: store, loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot }))
+    const named = () => host.ownerDocument.activeElement?.getAttribute('aria-label')
+    await act(async () => { await Promise.resolve() })
+    expect(named()).toBe('Variable name StagingRowCount')
+
+    act(() => { store.setFilter('pkg-1', 'archive'); store.setScopeFilter('pkg-1', 'kind:container') })
+    expect(host.querySelector('input[aria-label="Variable name StagingRowCount"]')).toBeNull()
+    // One the filters already show leaves them alone.
+    act(() => store.revealVariable('pkg-1', 'User::ArchivePath'))
+    expect([named(), store.get('pkg-1')!.filter]).toEqual(['Variable name ArchivePath', 'archive'])
+    act(() => store.revealVariable('pkg-1', 'User::StagingRowCount'))
+    expect([named(), store.get('pkg-1')!.filter, store.get('pkg-1')!.scopeFilter]).toEqual(['Variable name StagingRowCount', '', 'all'])
+
+    // The same one again, from elsewhere; what is typed next stays.
+    act(() => (document.activeElement as HTMLElement).blur())
+    act(() => store.revealVariable('pkg-1', 'User::StagingRowCount'))
+    expect(named()).toBe('Variable name StagingRowCount')
+    act(() => (document.activeElement as HTMLElement).blur())
+    act(() => { store.setFilter('pkg-1', 'archive') })
+    expect([named(), store.get('pkg-1')!.filter]).toEqual([null, 'archive'])
+  })
+
   it('filters by scope, toggles System:: vars, and invokes the PR 2A expression-hook seam on fx click', async () => {
     const loadVariables = vi.fn(async (_projectId: string | undefined, _packageId: string) => varsSnapshot)
     const saveVariables = vi.fn(async (_input: { readonly projectId?: string; readonly packageId: string; readonly variables: readonly SsisVariableSaveItem[] }) => varsSnapshot)

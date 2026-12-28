@@ -492,7 +492,6 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     return true
   }
   closeIds(ids: readonly string[], options?: { readonly force?: boolean }): Promise<boolean> { return this.closeMany(ids, options) }
-  closeOthers(keepId: string): Promise<boolean> { return this.closeMany(this.getSnapshot().documents.filter(d => d.id !== keepId && !d.pinned).map(d => d.id)) }
   closeToRight(id: string): Promise<boolean> {
     const docs = this.getSnapshot().documents, idx = docs.findIndex(d => d.id === id)
     return idx < 0 ? Promise.resolve(true) : this.closeMany(docs.slice(idx + 1).filter(d => !d.pinned).map(d => d.id))

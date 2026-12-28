@@ -441,6 +441,12 @@ describe('shared control styles', () => {
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
   })
 
+  it('draws no ring around a whole SSIS document or pane that holds the focus for want of a control', () => {
+    const ring = (selector: string) => base.filter(rule => selectorAlternatives(rule.selector).includes(selector)).flatMap(({ declarations }) => declarations).filter(({ property }) => property === 'outline').map(({ value: set }) => set)
+    for (const selector of ['.ssis-doc-panel', '.ssis-variables-dock', '.ssis-column-lineage-pane'].map(name => name + ':focus-visible')) expect(ring(selector), selector).toEqual(['none'])
+    expect(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')).toMatch(/\.ssis-properties-pane \{[^}]*\boutline: none;/)
+  })
+
   it('draws a Query History entry\'s ring once, around its whole card', () => {
     expect(value('.qh-item-select:focus-visible', 'outline')).toBe('none')
     const card = '.qh-item:has(> .qh-item-select:focus-visible)'
@@ -934,6 +940,50 @@ describe('forced colors', () => {
     expect(own).toEqual(expect.arrayContaining(['connect-swatch-btn', 'tab-studio-swatch']))
     const system = /(?:^| )(?:CanvasText|Highlight|HighlightText|ButtonText)$/
     expect(own.filter(name => !forced.some(({ selector, declarations }) => selector.includes(`.${name}:focus-visible`) && declarations.some(({ property, value }) => /^outline(?:-color)?$/.test(property) && system.test(value))))).toEqual([])
+  })
+
+  it('writes all of a selected Query History entry in the selection\'s text color', () => {
+    // Its connection, time and counts have theme colors of their own, which only the rule for what lies inside a selected item replaces.
+    const inside = forced.filter(({ selector, declarations }) => selector.includes(' :not(.connection-swatch') && declarations.some(({ property, value: set }) => property === 'color' && set.startsWith('HighlightText')))
+    expect(inside.map(({ selector }) => selector.includes('.qh-item.is-selected'))).toEqual([true])
+    const card = computed(['.qh-item', '.is-selected'], true)
+    expect([card.get('background-color'), card.get('color'), card.get('forced-color-adjust')]).toEqual(['Highlight', 'HighlightText', 'none'])
+  })
+
+  it('shows every splitter between panes: a line at rest and the selection\'s color under the pointer or with focus', () => {
+    const splitters = ['.output-sash', '.rs-splitter', '.table-designer-splitter', '.messages-job-dock-splitter', '.document-script-splitter', '.object-search-splitter', '.object-search-details-sash']
+    for (const splitter of splitters) for (const state of [':hover', ':focus-visible', ':active']) {
+      // The `background` shorthand clears the line, too.
+      const style = computed([splitter, ':not([data-inert])', state], true)
+      expect([style.get('background-color'), style.get('forced-color-adjust')], splitter + state).toEqual(['Highlight', 'none'])
+    }
+    const line = 'linear-gradient(CanvasText, CanvasText)'
+    expect(['.rs-splitter', '.table-designer-splitter'].map(splitter => computed([splitter], true).get('--splitter-line'))).toEqual(Array(2).fill(`${line} center / 100% 1px no-repeat`))
+    expect(computed(['.output-sash'], true).get('background-image')).toBe(line)
+    // The others lie on their pane's own border.
+    for (const [direction, size, position] of [['.dv-horizontal', '1px 100%', '2px 0'], ['.dv-vertical', '100% 1px', '0 2px']]) {
+      const sash = (...state: string[]) => computed(['.dv-sash', ...state], true, [['.varia-dock'], ['.dv-split-view-container', direction], ['.dv-sash-container']])
+      const style = sash()
+      // On the first pixel of the pane after it, whose own lines it then meets.
+      expect([style.get('background-image'), style.get('background-size'), style.get('background-position')], direction).toEqual([line, size, position])
+      expect([style.get('--dv-active-sash-color'), style.get('forced-color-adjust'), sash(':hover').get('background-image')], direction).toEqual(['Highlight', 'none', 'none'])
+    }
+  })
+
+  it('writes the query hints in system colors, although the editor opts out of forced colors', () => {
+    const inline = computed(['.query-hint-inline'], true, [['.monaco-editor']])
+    // Each label also has a rule of its own with its colors, made while the app runs.
+    expect([inline.get('color'), inline.get('--hint-fill')]).toEqual(['GrayText !important', 'Canvas !important'])
+    const button = (...state: string[]) => { const style = computed(['button', '.query-hint-action', ...state], true, [['.query-hint-row']]); return [style.get('color'), style.get('background-color')] }
+    expect(button()).toEqual(['ButtonText', 'ButtonFace'])
+    expect(button(':hover', ':not(:disabled)')).toEqual(['HighlightText', 'Highlight'])
+    // The marks of a traced column, whose fill would keep the theme's color.
+    const mark = (...names: string[]) => { const style = computed(names, true, [['.monaco-editor']]); return [style.get('background-color'), style.get('box-shadow')] }
+    const frame = 'inset 0 0 0 1px Highlight'
+    expect(mark('.query-hint-trace-background')).toEqual(['transparent', frame])
+    expect(mark('.query-hint-trace-background', '.query-hint-trace-origin')).toEqual(['transparent', frame])
+    expect(mark('.query-hint-trace-outline')).toEqual([undefined, frame])
+    expect(mark('.query-hint-trace-underline')).toEqual([undefined, 'inset 0 -2px Highlight'])
   })
 
   it('marks only the open one of the document and panel tabs', () => {

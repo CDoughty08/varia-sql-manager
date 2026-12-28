@@ -11,6 +11,7 @@ import type {
 import Icon from '../../Icon'
 import SearchField from '../../kit/SearchField'
 import TabLabel from '../../kit/TabLabel'
+import PaneKeyboard from '../properties/PaneKeyboard'
 
 export interface ColumnLineagePanelProps {
   readonly taskKey?: string
@@ -143,6 +144,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
     aria-label="Column Lineage Inspector"
     style={width !== undefined ? { width: `${width}px` } : undefined}
   >
+    <PaneKeyboard pane="columnLineage" />
     {/* No icons and short names: both tabs, with their counts, fit the dock at its narrowest, so choosing one never scrolls them. */}
     <div className="ssis-lineage-header">
       <div className="ssis-lineage-tabs" role="tablist" aria-label="Data Flow inspector tabs">

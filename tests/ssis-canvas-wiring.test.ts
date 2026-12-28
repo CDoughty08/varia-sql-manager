@@ -178,6 +178,33 @@ const designers = [
 const showsMiddle = (engine: FakeEngine, id: string) => { const { mid } = engine.drawn.find(line => line.id === id)!, camera = engine.cameras.at(-1)!; return mid.x + camera.x > 0 && mid.x + camera.x < 320 && mid.y + camera.y > CANVAS_TOP_INSET && mid.y + camera.y < 240 }
 const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 
+describe('a row of the Problems panel', () => {
+  it('opens the variable, the package or the event handler it is about', async () => {
+    const mail = task('m', 'Send Mail', 'SendMail')
+    const graph = { ...nightly, eventHandlers: [{ id: 'h', refId: 'Package.EventHandlers[OnWarning]', dtsId: '{h}', eventName: 'OnWarning', disabled: false, executables: [mail], precedenceConstraints: [] }] } as unknown as SsisPackageGraphDto
+    const problem = (code: string, more: object) => ({ code, severity: 'warning', source: 'linter', message: code, ...more })
+    const linterDiagnostics = [
+      problem('SSIS004', { surface: 'variables', objectName: 'User::BatchDate' }), problem('SSIS010', { surface: 'package', objectName: 'Nightly' }), problem('SSIS002', { surface: 'eventHandlers', nodeId: 'm', objectName: 'Send Mail' })
+    ]
+    const requestOpenPackageVariables = vi.fn()
+    const { host, properties } = await mountDesigner('Control Flow', graph, 2, {
+      studio: { requestOpenPackageVariables },
+      snapshot: { diagnosticsByPackage: { [packageId]: { packageId, linterDiagnostics, validationDiagnostics: [], linting: false, validating: false, lintConfigLoaded: false, lintTruncated: false, validationTruncated: false, validationStatus: 'idle' } } }
+    })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Problems"]')!.click() })
+    const press = (code: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Package diagnostics"] button')].find(row => row.textContent?.includes(code))!.click() })
+    await press('SSIS004')
+    expect(requestOpenPackageVariables.mock.calls).toEqual([[undefined, packageId, 'Nightly.dtsx', 'User::BatchDate']])
+    const open = vi.spyOn(properties, 'open')
+    await press('SSIS010')
+    expect(open).toHaveBeenCalledWith({ kind: 'package', packageId, packageName: 'Nightly' }, { focus: false })
+    await press('SSIS002')
+    expect(host.querySelector('[role="tab"][title="Event Handlers"]')?.getAttribute('aria-selected')).toBe('true')
+    // The handler that holds the task, not the one the tab starts on.
+    expect(engines.at(-1)?.items.map(item => item.id)).toEqual(['m'])
+  })
+})
+
 describe('a run of the package designer', () => {
   it('offers its properties to the Properties pane once the package is loaded, not before', async () => {
     const offered: unknown[] = [], register = SsisPropertiesStore.prototype.registerLiveSource
@@ -610,6 +637,29 @@ describe('what the designers pass on', () => {
     expect(columnLineage.binding).toMatchObject({ unread: 'failed', components: [] })
   })
 
+  it('gives the keyboard to the surface that opens, when it was in the one that closes', async () => {
+    const { host } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3)
+    const canvas = (name: string) => host.querySelector<HTMLElement>(`[aria-label="SSIS ${name} Canvas"]`)!
+    const tab = (name: string) => [...host.querySelectorAll<HTMLElement>('.ssis-sub-tab')].find(item => item.textContent!.includes(name))!
+    const open = (name: string) => act(async () => { tab(name).click() })
+    canvas('Control Flow').focus()
+    await open('Data Flow')
+    expect(document.activeElement).toBe(canvas('Data Flow'))
+    await open('Control Flow')
+    expect(document.activeElement).toBe(canvas('Control Flow'))
+    // One without a canvas has its tab.
+    await open('Event Handlers')
+    expect(document.activeElement).toBe(tab('Event Handlers'))
+    // Focus elsewhere stays: on a tab, or in another panel.
+    await open('Data Flow')
+    expect(document.activeElement).toBe(tab('Event Handlers'))
+    const other = document.body.appendChild(document.createElement('input'))
+    cleanups.push(() => other.remove())
+    other.focus()
+    await open('Control Flow')
+    expect(document.activeElement).toBe(other)
+  })
+
   it('says in the Event Handlers tab too that a small canvas has no minimap', async () => {
     const handler = { id: 'h', refId: 'Package.EventHandlers[OnError]', dtsId: '{h}', eventName: 'OnError', disabled: false, executables: [task('n', 'Notify', 'SendMail')], precedenceConstraints: [] }
     const { host, button, resize } = await mountDesigner('Control Flow', { ...nightly, eventHandlers: [handler] })
@@ -766,7 +816,7 @@ describe('what the designers pass on', () => {
   it('keeps Column Lineage once the user asks for it, by command or toggle, and follows their tab changes', () => {
     const shell = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
     expect(shell).toMatch(/if \(pane === 'columnLineage'\) lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\(pane, options\)/)
-    expect(shell).toMatch(/lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\('columnLineage', \{ raise: true \}\)/)
+    expect(shell).toMatch(/lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\('columnLineage', \{ focus: true \}\)/)
     expect(shell).toMatch(/ssisPanes\.set\(each\(showing\), each\(location\)\)\n\s*lineagePane\.layoutChanged\(\)/)
   })
 })

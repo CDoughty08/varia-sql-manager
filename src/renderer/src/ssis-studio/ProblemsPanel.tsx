@@ -37,6 +37,8 @@ export interface ProblemsPanelProps {
   readonly onRefreshLint: () => void
   readonly onValidatePackage: () => void
   readonly onClearValidation?: () => void
+  /** Whether a problem has a place to go to; without one its row has no arrow. */
+  readonly canJumpToDiagnostic: (diagnostic: SsisDiagnosticItem) => boolean
   readonly onJumpToDiagnostic: (diagnostic: SsisDiagnosticItem) => void
 }
 
@@ -70,6 +72,7 @@ export default function ProblemsPanel({
   onRefreshLint,
   onValidatePackage,
   onClearValidation,
+  canJumpToDiagnostic,
   onJumpToDiagnostic
 }: ProblemsPanelProps) {
   const filterId = useId()
@@ -215,7 +218,7 @@ export default function ProblemsPanel({
         : combined.length === 0
           ? <EmptyState icon="pass" title="No problems found" detail="The offline checks found nothing. Validate also checks the package with the SSIS runtime." />
           : <EmptyState icon="filter" title="No matching problems" detail="No problem matches the severity, source and text filters." /> : filtered.map((diag, idx) => {
-        const jumpable = !!(diag.nodeId || diag.refId || diag.parentTaskId || diag.surface === 'connections')
+        const jumpable = canJumpToDiagnostic(diag)
         const targetLabel = diag.objectName || diag.subComponent || diag.surface || packageName
         const rowKey = `${diag.source}:${diag.code}:${diag.nodeId ?? diag.refId ?? ''}:${idx}`
         const content = <>

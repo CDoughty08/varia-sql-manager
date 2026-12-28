@@ -146,7 +146,8 @@ the `chart1` to `chart5` slots) and a stacked chart's "Other" (`charts.gray`). `
 execution, say), never a series color, and `charts.succeeded` is a succeeded run in the SQL Server Agent and SSIS run
 histories. Series colors are checked at 3:1 and chart text at 4.5:1 against the editor,
 panel, widget and tile backgrounds. Under Windows High Contrast and other forced colors, charts use system colors and
-tell series apart by dashes.
+tell series apart by dashes. A graph drawn on a canvas takes the system colors from `useSystemColors`
+(`live/LiveChart.tsx`; `tests/forced-colors-drawings.test.ts` checks it), or gives way to a list.
 
 A key that is not in the registry is ignored with a warning. Near misses get a "did you mean" suggestion, and a pasted
 block of VS Code keys gets one summary warning.
@@ -307,10 +308,12 @@ bidirectional-text characters are removed from names, and the window chrome only
   inside a focused list or grid has a 1 px outline. A selected or pressed
   state drawn with a fill, border or shadow also needs a rule under forced colors, which repaint them: add its selector to
   the list at the end of `styles.css`, which gives it `Highlight` with `HighlightText`, or an outline where what is inside
-  has states or colors of its own. A color key keeps its color with `forced-color-adjust: none`.
-  `tests/control-styles.test.ts` checks the ring and finds states without such a rule. A chosen color swatch shows a check
-  mark, or a neutral ring where a mark would not stand out, so it cannot be taken for the focused one. Editors use Monaco's
-  own high-contrast themes under forced colors.
+  has states or colors of its own. A color key keeps its color with `forced-color-adjust: none`. A splitter between panes
+  shows a 1 px line there, unless it lies on its pane's border, and `Highlight` while hovered, focused or dragged: add a
+  new one to the splitter rule in `styles.css`.
+  `tests/control-styles.test.ts` checks the ring and the splitters and finds states without such a rule. A chosen color
+  swatch shows a check mark, or a neutral ring where a mark would not stand out, so it cannot be taken for the focused
+  one. Editors use Monaco's own high-contrast themes under forced colors.
 - Icons come from the registry in `src/shared/icons.ts` ([`icons.md`](../icons.md)): codicons, plus Varia's own stroke
   icons for database objects, drawn on the 16 px grid. Catalogues name icons by registry id, the renderer draws them
   only through `Icon.tsx` (or `codiconClass` where Monaco takes a class), and icons take their color from theme keys

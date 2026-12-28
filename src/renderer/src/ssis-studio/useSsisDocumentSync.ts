@@ -25,7 +25,7 @@ export interface SsisDocumentSyncOptions {
     readonly packageName?: string
     readonly packageId?: string
   }) => void
-  readonly openPackageVariables: (projectId: string | undefined, packageId: string, packageName: string) => void
+  readonly openPackageVariables: (projectId: string | undefined, packageId: string, packageName: string, variable?: string) => void
 }
 
 /**
@@ -328,6 +328,6 @@ export function useSsisDocumentSync({
   useEffect(() => {
     if (!openVariablesRequest || openVariablesRequest.seq === lastOpenVarsSeqRef.current) return
     lastOpenVarsSeqRef.current = openVariablesRequest.seq
-    openPackageVariables(openVariablesRequest.projectId, openVariablesRequest.packageId, openVariablesRequest.packageName)
+    openPackageVariables(openVariablesRequest.projectId, openVariablesRequest.packageId, openVariablesRequest.packageName, openVariablesRequest.variable)
   }, [openVariablesRequest, openPackageVariables])
 }

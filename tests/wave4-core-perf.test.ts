@@ -309,7 +309,7 @@ describe('M29: ContextKeyService subscribeKeys & useCommand diffing', () => {
     function Probe() {
       renders++
       useCommandEnabled('connection.connect')
-      const [wrap] = useCommandsToggled(['editor.toggleWordWrap'])
+      const [wrap] = useCommandsToggled([{ id: 'editor.toggleWordWrap' }])
       lastToggled = wrap
       return createElement('span', null, String(wrap))
     }

@@ -11,7 +11,7 @@ import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
 import { scoped, useKeybindingsRevision } from '../core/useCommand'
 import { useServiceSelector, useServiceSnapshot, useWorkbench, useWorkspaceScope } from '../core/WorkbenchContext'
-import { observeResize } from '../core/windows'
+import { observeResize, watchCovered } from '../core/windows'
 import { createQueryEditor } from '../editor/create-editor'
 import type { LocalGridPreset } from '../grid/LocalGrid'
 import ResultsStack from '../grid/ResultsStack'
@@ -742,7 +742,8 @@ function PeekCardView({ placement }: { readonly placement: PeekPlacement }) {
       service.close()
     }
     doc.addEventListener('pointerdown', press, true)
-    return () => doc.removeEventListener('pointerdown', press, true)
+    const covered = watchCovered(open.anchor?.element ?? anchor.current, () => service.close())
+    return () => { doc.removeEventListener('pointerdown', press, true); covered.dispose() }
   }, [open?.id, doc, service])
 
   const close = (refocus: boolean) => {

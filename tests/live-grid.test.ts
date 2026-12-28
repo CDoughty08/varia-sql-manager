@@ -230,6 +230,7 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
     revealEnd: () => { view.ends++ },
     prepare: (handle, firstRow, signal) => new Promise<void>(finish => { view.prepares.push({ handle, firstRow, signal, finish }); if (!view.hold) finish() }),
     currentSelection: () => view.selection,
+    clearSelection: () => { view.selection = undefined; view.hooks!.onSelection(undefined) },
     peekRow: (row, columns) => view.memory?.[row] && columns.map(column => view.memory![row][column] ?? null),
     lastViewport: () => view.viewport,
     dispose: () => { view.disposed = true }

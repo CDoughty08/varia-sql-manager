@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { ssisRunStatusLabels, type SsisExecutionStatus } from '../../../shared/ssis-studio/execution'
 import { workspaceIds, type WorkspaceId } from '../../../shared/workspace'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useKeybindingLabel } from '../core/useCommand'
@@ -40,6 +41,35 @@ function useHiddenRun(hidden: boolean): 'running' | 'finished' | undefined {
 const runLabels = { running: 'query running', finished: 'query finished' } as const
 
 /**
+ * The packages whose run ended unseen while the main window showed SQL Workbench, each with its result, until SSIS Studio
+ * is shown again. As with queries, one in its own window ends in sight, and one whose tab has closed left nothing to show.
+ */
+function useHiddenPackageEnds(hidden: boolean): readonly string[] {
+  const { ssisStudio, ssisDocuments, ssisEditorGroups } = useWorkbench()
+  // A run publishes with every log event; only its state matters here.
+  const states = useServiceSelector(ssisStudio, snapshot => JSON.stringify(Object.entries(snapshot.executionsByPackage).map(([id, exec]) => [id, exec.status])))
+  const statuses = useMemo(() => new Map(JSON.parse(states) as [string, SsisExecutionStatus][]), [states])
+  const before = useRef<readonly string[]>([])
+  const [ended, setEnded] = useState<readonly { readonly id: string; readonly name: string }[]>([])
+  useEffect(() => {
+    const unseen = before.current.flatMap(id => {
+      const tab = isExecutionActive({ status: statuses.get(id) ?? 'idle' }) ? undefined : ssisDocuments.getSnapshot().documents.find(item => item.kind === 'package' && item.packageId === id)
+      return tab && !ssisEditorGroups.windowOf(tab.id) ? [{ id, name: tab.name }] : []
+    })
+    before.current = [...statuses].filter(([, status]) => isExecutionActive({ status })).map(([id]) => id)
+    if (!hidden) setEnded(items => items.length ? [] : items)
+    else if (unseen.length) setEnded(items => [...items.filter(item => !unseen.some(next => next.id === item.id)), ...unseen])
+  }, [statuses, hidden, ssisDocuments, ssisEditorGroups])
+  if (!hidden) return []
+  return ended.flatMap(({ id, name }) => {
+    const status = statuses.get(id)
+    return status === 'succeeded' || status === 'failed' || status === 'cancelled' ? [`${name} ${ssisRunStatusLabels[status].toLowerCase()}`] : []
+  })
+}
+/** The newest ends, for a tooltip: a long list says how many more there are. */
+const endedLabel = (ended: readonly string[]) => [...ended.slice(-3).reverse(), ...(ended.length > 3 ? [`${ended.length - 3} more finished`] : [])].join(', ')
+
+/**
  * Title-bar segmented switcher between SQL Workbench and SSIS Studio. Switching keeps both Dockview roots mounted
  * (`visibility: hidden; pointer-events: none` + `inert`) so live SQL connections, query tabs, and results stay intact.
  */
@@ -49,6 +79,8 @@ export default function WorkspaceSwitcher() {
   const liveConnections = useServiceSnapshot(connections).filter(isLiveConnection).length
   const runningPackages = useServiceSelector(ssisStudio, snapshot => Object.values(snapshot.executionsByPackage).filter(isExecutionActive).length)
   const packagesLabel = runningPackages === 1 ? '1 package running' : `${runningPackages} packages running`
+  const ended = useHiddenPackageEnds(active !== 'ssis')
+  const packageNews = [...(runningPackages > 0 ? [packagesLabel] : []), ...(ended.length ? [endedLabel(ended)] : [])].join('; ')
   const run = useHiddenRun(active !== 'sql')
   const toggleKey = useKeybindingLabel('workspace.toggle')
   const tabRefs = useRef<Partial<Record<WorkspaceId, HTMLButtonElement | null>>>({})
@@ -93,14 +125,15 @@ export default function WorkspaceSwitcher() {
       aria-selected={active === 'ssis'}
       tabIndex={active === 'ssis' ? 0 : -1}
       className={active === 'ssis' ? 'workspace-switch-btn active' : 'workspace-switch-btn'}
-      title={withKey(`Switch to SSIS Studio (${runningPackages > 0 ? packagesLabel : 'author, script, build, and deploy SSIS solutions'})`, toggleKey)}
+      title={withKey(`Switch to SSIS Studio (${packageNews || 'author, script, build, and deploy SSIS solutions'})`, toggleKey)}
       onClick={() => workspace.switchTo('ssis')}
     >
       {/* In the icon's place, so a run never widens the title bar. */}
       {runningPackages > 0
         ? <Icon name="loading" spin label={packagesLabel} />
-        : <Icon name="ssis-package" />}
+        : ended.length ? <span className="status-dot" data-run="finished" aria-hidden="true" /> : <Icon name="ssis-package" />}
       <span className="workspace-switch-name" data-short="SSIS"><TabLabel text="SSIS Studio" /></span>
+      {runningPackages === 0 && ended.length > 0 && <span className="visually-hidden">({ended.length === 1 ? 'package' : 'packages'} finished)</span>}
     </button>
   </div>
 }

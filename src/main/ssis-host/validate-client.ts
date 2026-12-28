@@ -255,6 +255,8 @@ export class SsisHostValidateClient {
       ...(d.nodeId ? { nodeId: d.nodeId } : {}),
       ...(d.refId ? { refId: d.refId } : {}),
       ...(d.objectName ? { objectName: d.objectName } : {}),
+      ...(d.surface ? { surface: d.surface } : {}),
+      ...(d.parentTaskId ? { parentTaskId: d.parentTaskId } : {}),
       ...(d.subComponent ? { subComponent: d.subComponent } : {}),
       ...(d.errorCode !== undefined ? { errorCode: d.errorCode } : {})
     }))

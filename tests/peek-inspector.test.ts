@@ -6,6 +6,8 @@ import type { BigQueryProperties } from '../src/shared/bigquery/objects'
 import type { ApiResult } from '../src/shared/contracts'
 import type { PeekResult } from '../src/shared/explorer/peek'
 import type { ScriptingOptions } from '../src/shared/scripting/options'
+import { explorerContribution } from '../src/renderer/src/contributions/explorer'
+import { CommandService } from '../src/renderer/src/core/commands'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { BigQueryPropertiesService } from '../src/renderer/src/explorer/BigQueryPropertiesService'
@@ -19,7 +21,7 @@ import { PeekService, type OpenPeek } from '../src/renderer/src/explorer/PeekSer
 import PeekTabView from '../src/renderer/src/explorer/PeekTab'
 import { PeekTabService } from '../src/renderer/src/explorer/PeekTabService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
-import { workbenchFixture } from './fixtures/workbench'
+import { readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -341,6 +343,10 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
         ref: { type: 'object', object: { kind: 'table', database: 'Sales', schema: 'dbo', name: 'Orders' } }
       }
       const docId = peekTabs.open(tableNode)!
+      fixture.api.push(readyBackend())
+      const commands = new CommandService({ state: (ws, documentId) => fixture.context.getState(ws, documentId) })
+      Object.assign(workbench, { commands })
+      explorerContribution(workbench, fixture.api)
       const el = mount(createElement(WorkbenchProvider, { workbench, children: createElement(PeekTabView, { documentId: docId }) }))
       // The tabs whose counts come later have the room for them from the start, and keep it.
       const roomy = () => [...el.querySelectorAll<HTMLElement>('[role="tab"]')].filter(tab => tab.querySelector('.inspector-tab-count[data-room]')).map(tab => tab.dataset.inspectorTab)
@@ -364,6 +370,14 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       // Overview FactGrid rows are supported by propertiesMenu Copy without including copy button text.
       const propsPane = frame.querySelector<HTMLElement>('.peek-properties-pane')!
       expect(propertiesMenu(false).target(propsPane)?.text).toBe('Schema\tdbo\nCreated\t2024-01-02 03:04')
+      // Its Refresh works on it while a query in another group is the active document.
+      act(() => { fixture.documents.create('Test.sql', 'SELECT 1', 'master') })
+      expect(fixture.documents.getSnapshot().activeId).not.toBe(docId)
+      const refresh = vi.spyOn(peekTabs.view(docId)!, 'refresh').mockImplementation(() => {})
+      const button = frame.querySelector<HTMLButtonElement>('button[data-command="peek.refresh"]')!
+      expect(button.disabled).toBe(false)
+      await act(async () => { button.click() })
+      expect(refresh).toHaveBeenCalledTimes(1)
     } finally {
       act(() => { root?.unmount() })
       root = undefined

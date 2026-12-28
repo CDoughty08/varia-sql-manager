@@ -69,6 +69,20 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(afterRunBar.slice(runBarEnd + 2)).not.toContain('AttachDebuggerBanner')
   })
 
+  it('mounts nothing between the toolbar and the rows of a Data Viewer, and its Find box over their header only', () => {
+    const src = read('src', 'renderer', 'src', 'ssis-studio', 'DataViewerPanel.tsx')
+    const between = sliceBetween(src, '\n    </div>\n', 'className="ssis-dv-body"', 'DataViewerPanel.tsx')
+    // The one thing there is a popover, drawn at the end of the page.
+    expect(between.match(/<[A-Za-z]\w*/g)).toEqual(['<ExportQuestion', '<div'])
+    expect(sliceBetween(src, 'function ExportQuestion', '\n}\n', 'ExportQuestion')).toContain('return <StateChipPopover open anchor={anchor}')
+    const css = read('src', 'renderer', 'src', 'styles.css').replaceAll('\r\n', '\n')
+    const find = css.split('\n').find(line => line.startsWith('.ssis-dv-find-bar {')) ?? ''
+    expect(find).toContain('position: absolute; top: calc(-1 * var(--varia-space-0));')
+    // The search box alone is all of its height.
+    expect(find).not.toMatch(/padding|height|border:/)
+    expect(css).toMatch(/\n\.ssis-dv-body \{\n  position: relative;/)
+  })
+
   it('mounts no conditional flow-level banners, errors, or notices above .ssis-df-body in DataFlowView.tsx', () => {
     const dfSrc = read('src', 'renderer', 'src', 'ssis-studio', 'canvas', 'DataFlowView.tsx')
     const between = sliceBetween(dfSrc, 'className="ssis-df-bar"', 'className="ssis-df-body"', 'DataFlowView.tsx')
@@ -297,6 +311,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // The source gives way first where the table is narrow, so the last column's button or Skip stays in view.
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{[^}]*container-type: inline-size;/)
     expect(css).toMatch(/\.ssis-exec-table th\[data-column="source"\] \{ width: max\(\d+em, \d+cqw - \d+em\); \}/)
+    // What is wrong with a value takes two lines at most, and the row is that high already.
+    expect(css).toMatch(/\.ssis-exec-table td\[data-invalid\] \{[^}]*padding-block: 0;[^}]*line-height: var\(--varia-line-xs\); white-space: normal; \}/)
     // A catalog toolbar's place for a write's status is one line at any width, and what does not fit is cut, not wrapped.
     expect(css).toMatch(/\n\.ssis-env-status \{[^}]*min-width: 0; height: var\(--varia-control\);/)
     expect(css).toMatch(/\n\.ssis-env-status-text \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/)

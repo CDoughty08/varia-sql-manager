@@ -1235,10 +1235,47 @@ internal static class LiveSchedulerChecks
             live.CancelAll();
             await task;
         }
+        {
+            // A read under way when an update came, and its rows sorted again since, do not answer it: Answers stays below the
+            // Rereads the update returned, until rows that do answer it are written, from memory or by a new read.
+            var host = new ScriptedOpenHost(id);
+            using var gate = new SemaphoreSlim(0);
+            var sampler = new RecomputeRouteSampler { Gate = gate, InMemory = false };
+            using var live = new LiveService(host, LiveCatalog.Current) { TestSampler = _ => sampler };
+            using var recorder = new LiveRecorder(1);
+            var subId = Guid.NewGuid().ToString();
+            var listProbe = Varia.Backend.Agent.AgentJobsReader.ListProbe;
+            var task = live.SubscribeAsync(new LiveSubscribeArgs(subId, id, "agent.jobs", [new LiveProbeArgs(listProbe, 5_000)]), recorder.Context, HostChecks.Json);
+            int? Patch(LiveProbeArgs? probe, bool? paused = null) => live.Update(new LiveUpdateArgs(subId, "agent.jobs", Paused: paused, Probes: probe is null ? null : [probe]), HostChecks.Json).Probes[0].Rereads;
+            async Task<(int? Answers, bool? Resorted)> Tick(int at) => await recorder.WaitAsync(r => r.Ticks.Count > at) ? (recorder.Ticks[at].Samples[0].Answers, recorder.Ticks[at].Samples[0].Resorted) : (-1, null);
+            await sampler.FirstSample.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var asked = Patch(new(listProbe, View: "failed"), paused: true);
+            gate.Release();
+            var late = await Tick(0);
+            var sorted = Patch(new(listProbe, Sort: [new LiveSortArgs("name", true)]));
+            var again = await Tick(1);
+            sampler.InMemory = true;
+            var held = Patch(new(listProbe, View: "disabled"));
+            var rebuilt = await Tick(2);
+            sampler.InMemory = false;
+            var next = Patch(new(listProbe, View: "failed"));
+            gate.Release();
+            Patch(null, paused: false);
+            var read = await Tick(3);
+            check((asked, sorted, held, next) == (1, null, null, 2) && late == (null, null) && again == (null, true) && rebuilt == (1, true) && read == (2, null),
+                $"a sample says which updates its rows answer, so a read already under way and a re-sort never pass for the answer (rereads {asked}, {sorted}, {held}, {next}; answers {late}, {again}, {rebuilt}, {read})");
+            live.CancelAll();
+            await task;
+        }
     }
 
     private sealed class RecomputeRouteSampler : ILiveSampler
     {
+        /// <summary>What each sample waits for before it ends; none by default.</summary>
+        public SemaphoreSlim? Gate { get; init; }
+        /// <summary>Whether a new view, filter or sort is answered from the rows held.</summary>
+        public volatile bool InMemory = true;
+        private static readonly IReadOnlyList<LiveSnapshotSample> Tables = [new(0, new(1, 0, 1, 1, "rows", [], 0, 0, 0, 0, 0, "complete", null, false), 1)];
         public int Samples;
         public int Recomputes;
         public int Resorts;
@@ -1248,24 +1285,25 @@ internal static class LiveSchedulerChecks
         public bool Ended => false;
         public Task<LiveOpening> OpenAsync(IReadOnlyList<LiveProbeState> probes, IReadOnlyList<LiveCursor> resume, CancellationToken token) =>
             Task.FromResult(new LiveOpening(probes.Select(probe => new LiveOpenedProbe(probe.Spec.Id, probe.IntervalMs, probe.Spec.IntervalMs.Min, probe.Spec.IntervalMs.Max, probe.Paused ? "paused" : "fresh")).ToList()));
-        public Task<LiveSampleBatch> SampleAsync(IReadOnlyList<LiveDue> due, CancellationToken token)
+        public async Task<LiveSampleBatch> SampleAsync(IReadOnlyList<LiveDue> due, CancellationToken token)
         {
             Interlocked.Increment(ref Samples);
             FirstSample.TrySetResult();
-            return Task.FromResult(new LiveSampleBatch(due.Select(item => new LiveSample(item.Probe.Spec.Id, 1, item.Probe.EffectiveIntervalMs)).ToList(), []));
+            if (Gate is not null) await Gate.WaitAsync(token);
+            return new LiveSampleBatch(due.Select(item => new LiveSample(item.Probe.Spec.Id, 1, item.Probe.EffectiveIntervalMs, Tables: Tables)).ToList(), []);
         }
         public LiveSampleBatch Resort(IReadOnlyList<LiveDue> due)
         {
             Interlocked.Increment(ref Resorts);
-            return new LiveSampleBatch([], []);
+            return new LiveSampleBatch(due.Select(item => new LiveSample(item.Probe.Spec.Id, 0, item.EffectiveIntervalMs, Tables: Tables, Resorted: true)).ToList(), []);
         }
-        public bool CanRecomputeProbe(string probe) => probe == Varia.Backend.Agent.AgentJobsReader.ListProbe;
-        public bool CanRecomputeSort(string probe) => probe == Varia.Backend.Agent.AgentJobsReader.ListProbe;
+        public bool CanRecomputeProbe(string probe) => InMemory && probe == Varia.Backend.Agent.AgentJobsReader.ListProbe;
+        public bool CanRecomputeSort(string probe) => InMemory && probe == Varia.Backend.Agent.AgentJobsReader.ListProbe;
         public LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> due, bool beginTick = true)
         {
             Interlocked.Increment(ref Recomputes);
             FirstRecompute.TrySetResult();
-            return new LiveSampleBatch(due.Select(item => new LiveSample(item.Due.Probe.Spec.Id, 0, item.Due.Probe.EffectiveIntervalMs, Resorted: true)).ToList(), []);
+            return new LiveSampleBatch(due.Select(item => new LiveSample(item.Due.Probe.Spec.Id, 0, item.Due.Probe.EffectiveIntervalMs, Tables: Tables, Resorted: true)).ToList(), []);
         }
         public void Apply(object args) { }
         public uint[] Keep() => [];

@@ -24,7 +24,7 @@ export function filesContribution({ files, commands, documents, context, explore
   readonly recovery?: Pick<Workbench['recovery'], 'getSnapshot' | 'refresh' | 'openDialog' | 'flush'>
   readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup' | 'groupOf'>>
   readonly ssisStudio?: Pick<Workbench['ssisStudio'], 'canSaveActive' | 'saveActive' | 'hasDirtyDocuments' | 'saveAllDirty' | 'canCloseActive' | 'closeActiveTab'> & Partial<Pick<Workbench['ssisStudio'], 'getSnapshot'>>
-  readonly ssisDocuments?: Pick<Workbench['ssisDocuments'], 'getSnapshot' | 'get' | 'isDirty' | 'save' | 'saveAll' | 'close' | 'closeIds' | 'closeOthers' | 'closeToRight' | 'closeAll'>
+  readonly ssisDocuments?: Pick<Workbench['ssisDocuments'], 'getSnapshot' | 'get' | 'isDirty' | 'save' | 'saveAll' | 'close' | 'closeIds' | 'closeAll'>
   readonly ssisEditorGroups?: Pick<Workbench['ssisEditorGroups'], 'groupOf'>
 }, api: Pick<VariaApi, 'writeClipboardText' | 'revealSqlFile'> & Partial<Pick<VariaApi, 'clearRecentFiles'>>): Disposable {
   // The tab menu, or a key pressed on a focused tab (Delete, Ctrl+W), names its tab; otherwise the active document.
@@ -32,29 +32,14 @@ export function filesContribution({ files, commands, documents, context, explore
   const ssisTabOf = (context?: CommandArgs) => context?.tabId ?? ssisDocuments?.getSnapshot().activeId ?? ''
   const fileOf = (context?: CommandArgs) => documents.get(tabOf(context))?.file
   const inSsis = (args?: CommandArgs) => (typeof commands.effectiveWorkspace === 'function' ? commands.effectiveWorkspace(args) : (args?.state?.activeWorkspace ?? context.get().activeWorkspace)) === 'ssis'
-  const sqlTabsToRight = (keepId: string): string[] => {
-    const groupDocs = editorGroups?.groupOf?.(keepId)?.documents
-    if (groupDocs) {
-      const idx = groupDocs.indexOf(keepId)
-      return idx < 0 ? [] : groupDocs.slice(idx + 1).filter(id => !documents.get(id)?.pinned)
-    }
-    const list = documents.getSnapshot().documents
-    const idx = list.findIndex(doc => doc.id === keepId)
-    return idx < 0 ? [] : list.slice(idx + 1).filter(doc => !doc.pinned).map(doc => doc.id)
-  }
-  // Pinned tabs stay, as in Close to the Right and SSIS Studio.
-  const sqlTabsBeside = (keepId: string): string[] => documents.getSnapshot().documents.filter(document => document.id !== keepId && !document.pinned).map(document => document.id)
-  const ssisTabsToRight = (keepId: string): string[] => {
-    if (!ssisDocuments || !keepId) return []
-    const groupDocs = ssisEditorGroups?.groupOf?.(keepId)?.documents
-    if (groupDocs) {
-      const idx = groupDocs.indexOf(keepId)
-      return idx < 0 ? [] : groupDocs.slice(idx + 1).filter(id => !ssisDocuments.get(id)?.pinned)
-    }
-    const list = ssisDocuments.getSnapshot().documents
-    const idx = list.findIndex(doc => doc.id === keepId)
-    return idx < 0 ? [] : list.slice(idx + 1).filter(doc => !doc.pinned).map(doc => doc.id)
-  }
+  // Close All But This and Close to the Right act on the strip `keepId` is in: its editor group's, in its own window. Pinned tabs stay.
+  const sqlStrip = (keepId: string): readonly string[] => editorGroups?.groupOf?.(keepId)?.documents ?? documents.getSnapshot().documents.map(document => document.id)
+  const ssisStrip = (keepId: string): readonly string[] => ssisEditorGroups?.groupOf?.(keepId)?.documents ?? ssisDocuments?.getSnapshot().documents.map(document => document.id) ?? []
+  const tabsToRight = (strip: readonly string[], keepId: string) => strip.includes(keepId) ? strip.slice(strip.indexOf(keepId) + 1) : []
+  const sqlTabsToRight = (keepId: string): string[] => tabsToRight(sqlStrip(keepId), keepId).filter(id => !documents.get(id)?.pinned)
+  const sqlTabsBeside = (keepId: string): string[] => sqlStrip(keepId).filter(id => id !== keepId && !documents.get(id)?.pinned)
+  const ssisTabsToRight = (keepId: string): string[] => tabsToRight(ssisStrip(keepId), keepId).filter(id => !ssisDocuments?.get(id)?.pinned)
+  const ssisTabsBeside = (keepId: string): string[] => ssisStrip(keepId).filter(id => id !== keepId && !ssisDocuments?.get(id)?.pinned)
   const preferStudioDockSave = (args?: CommandArgs): boolean => {
     if (args?.tabId) return false
     const panelId = ssisStudio?.getSnapshot?.().activePanelId
@@ -181,14 +166,14 @@ export function filesContribution({ files, commands, documents, context, explore
         if (inSsis(args)) {
           if (!ssisDocuments || ssisDocuments.getSnapshot().busy) return false
           const keep = ssisTabOf(args)
-          return !!keep && !!ssisDocuments.get(keep) && ssisDocuments.getSnapshot().documents.some(d => d.id !== keep && !d.pinned)
+          return !!keep && !!ssisDocuments.get(keep) && ssisTabsBeside(keep).length > 0
         }
         return files.canRun() && !!documents.get(tabOf(args)) && sqlTabsBeside(tabOf(args)).length > 0
       },
       run: async args => {
         if (inSsis(args)) {
           const keep = ssisTabOf(args)
-          if (keep && ssisDocuments) await ssisDocuments.closeOthers(keep)
+          if (keep && ssisDocuments) await ssisDocuments.closeIds(ssisTabsBeside(keep))
           return
         }
         await files.closeMany(sqlTabsBeside(tabOf(args)))

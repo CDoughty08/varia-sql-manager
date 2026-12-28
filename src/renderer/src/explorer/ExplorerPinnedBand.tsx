@@ -1,4 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { watchCovered } from '../core/windows'
 import Icon from '../Icon'
 import { pinnedServerLines, type PinnedBand } from './tree-model'
 
@@ -13,7 +14,10 @@ function Overflow({ edge, overflow, lined, renderServer }: {
     if (trigger.current?.ownerDocument.activeElement === trigger.current) panel.current?.querySelector('button')?.focus()
   }, [])
   useLayoutEffect(() => {
-    if (open) focusFirst()
+    if (!open) return
+    focusFirst()
+    const covered = watchCovered(trigger.current, () => panel.current?.hidePopover())
+    return () => covered.dispose()
   }, [focusFirst, open])
   const blur = (event: FocusEvent<HTMLElement>) => {
     const next = event.relatedTarget, menu = panel.current

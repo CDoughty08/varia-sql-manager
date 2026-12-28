@@ -14,6 +14,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
+import PaneKeyboard from './properties/PaneKeyboard'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
@@ -291,7 +292,14 @@ export default function VariablesDock({
     })
   }, [filter, showSystem, snapshot])
 
-  return <section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1} {...savePane}>
+  // A jump to a variable lands on its name, once its row is there.
+  const rowsRef = useRef<HTMLTableSectionElement>(null)
+  useEffect(() => {
+    const row = activeStore.takeReveal(packageId, filteredUserRows)
+    if (row) rowsRef.current?.children[filteredUserRows.indexOf(row)]?.querySelector('input')?.focus()
+  }, [activeStore, packageId, filteredUserRows, session.reveal, loading])
+
+  return <><PaneKeyboard pane="variables" /><section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1} {...savePane}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
@@ -317,7 +325,7 @@ export default function VariablesDock({
           </select>
         </label>
 
-        <SearchField className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
+        <SearchField data-pane-focus className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
 
         <label {...overflowItem} className="ssis-sys-toggle">
           <input
@@ -381,7 +389,7 @@ export default function VariablesDock({
             <th className="ssis-col-actions">Actions</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody ref={rowsRef}>
           {readFailure ? <GridReadFailureRow failure={readFailure} loadingText="Loading variables…" colSpan={7} /> : loading && rows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">Loading variables…</td>
           </tr> : filteredUserRows.length === 0 && filteredSystemRows.length === 0 ? <tr>
@@ -514,5 +522,5 @@ export default function VariablesDock({
         </tbody>
       </table>
     </div>
-  </section>
+  </section></>
 }

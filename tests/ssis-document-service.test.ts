@@ -316,8 +316,7 @@ describe('PR 3 — SsisDocumentService', () => {
     expect(docs.active?.id).toBe(diff.id)
     unreg.dispose()
 
-    // closeOthers preserves keepId and pinned docs
-    expect(await docs.closeOthers(matrix.id)).toBe(true)
+    expect(await docs.closeIds([script!.id, params.id, diff.id, conn.id])).toBe(true)
     expect(docs.getSnapshot().documents.map(d => d.id)).toEqual([ov.id, matrix.id])
     expect(conn.kind).toBe('connections')
   })

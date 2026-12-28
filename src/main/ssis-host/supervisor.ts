@@ -19,6 +19,7 @@ import {
 } from '../../shared/ssis-host/methods'
 import { boundedRecord } from '../../shared/zod-bounds'
 import { ssisExtensionIconDataUrlSchema } from '../../shared/ssis-studio/extensions'
+import { ssisDiagnosticSurfaces } from '../../shared/ssis-studio/diagnostics'
 import { ssisExecutionLimits, ssisExecutionSpanSchema, ssisNodePerfStatSchema } from '../../shared/ssis-studio/execution'
 import { systemClock, type Clock } from '../backend/connection'
 import type { PowerMonitorLike, RestartPolicy } from '../backend/supervisor'
@@ -224,6 +225,8 @@ const validationDiagnosticSchema = z.object({
   nodeId: z.string().max(4096).optional(),
   refId: z.string().max(4096).optional(),
   objectName: z.string().max(260).optional(),
+  surface: z.enum(ssisDiagnosticSurfaces).optional(),
+  parentTaskId: z.string().max(4096).optional(),
   subComponent: z.string().max(260).optional(),
   errorCode: z.number().int().optional()
 }).strict()
