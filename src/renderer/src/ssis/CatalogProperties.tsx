@@ -153,7 +153,6 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const banner = <>
     {report && !unread && <InlineError {...report} role={report.code === 'CANCELLED' ? 'status' : 'alert'} tone={report.code === 'CANCELLED' ? 'warning' : 'error'} actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
-    {readOnly && <p className="document-status"><Icon name="lock" />{readOnly}</p>}
     {notConnected && (!unread || report) && <p className="document-status" role="status"><Icon name="lock" />{notConnected}</p>}
     {state.stale && !state.disconnected && state.error?.code !== 'CONFLICT' && <p className="document-status"><Icon name="warning" />{catalogPropertiesText.stale}</p>}
   </>
@@ -172,7 +171,7 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const body = !model && state.phase === 'loading' ? <Skeleton rows={6} label="Reading the catalog" /> : undefined
   return <FieldHints resetKey={state.frame.section}>
     <DocumentFrame id={`ssis-catalog-${state.id}`} title={name} subtitle={catalogPropertiesTitle} crumbs={[{ label: state.serverLabel }, { label: 'Integration Services Catalogs' }]}
-      state={<DocumentState progress={phaseLabel}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</DocumentState>} verbs={verbs} facts={facts} banner={banner}
+      state={<DocumentState progress={phaseLabel} readOnly={readOnly}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</DocumentState>} verbs={verbs} facts={facts} banner={banner}
       {...sections.length ? { sections, frame: state.frame, onFrame: frame => service.setFrame(state.id, frame) } : { body }}
       attributes={{ 'data-ssis-catalog': state.id }}
       {...readOnly && !model?.properties ? {} : { script: { content: scriptContent, notice: state.scriptNotice, onDeliver: destination => void service.deliver(state.id, destination) } }}

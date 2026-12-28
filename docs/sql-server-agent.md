@@ -77,8 +77,8 @@ and the document an item opens says what the login may do.
 | No role, or no msdb access | Nothing; the node says why (`PERMISSION_DENIED`, `NO_DB_ACCESS`) | Nothing |
 
 - msdb decides. A refusal is a value, and the document stays open with its edits and says what was refused.
-- An object the login can see but not change opens read-only with the reason. Only sysadmin writes alerts, operators,
-  proxies and a job's owner.
+- An object the login can see but not change opens read-only, with a **Read-only** chip in the header whose popover gives
+  the reason. Only sysadmin writes alerts, operators, proxies and a job's owner.
 - The tree's job, alert and operator verbs are not greyed by role: msdb refuses them ([Not built yet](#not-built-yet)).
 - A fact the login cannot read is unknown, never a guess: no state chip, no Database Mail warning, no elapsed time.
 
@@ -129,7 +129,7 @@ keep their place.
   problems.
 - **The focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `DocumentFrame`, `ObjectInspectorFrame` and Schedules)
   while a save or a read turns its controls off. The control has it back once it can take it, or the one drawn in its
-  place, or else the section's tab; in Schedules the selected schedule's row, so a schedule just created has it. A
+  place, or else the section's tab, and a run's Stop has it meanwhile; in Schedules the selected schedule's row, so a schedule just created has it. A
   button that opens a part in its own place passes it into that part, and back when the part closes (`useFocusNext`): a
   proxy's **New credential** and **Use an existing one**, an alert's **New operator**, an SSIS step's **Show as
   fields**. New Job's first choice passes it to the new job's Name, and attaching, removing, restoring or copying a

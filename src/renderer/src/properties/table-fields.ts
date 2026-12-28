@@ -124,7 +124,6 @@ export function tableStatusPills(model: TablePropertiesModel): readonly TableSta
   if (model.general.fileTable) pills.push({ id: 'fileTable', label: 'FileTable', tone: 'info' })
   if (model.general.external) pills.push({ id: 'external', label: 'External', tone: 'info' })
   if (model.general.graph) pills.push({ id: 'graph', label: model.general.graph === 'node' ? 'Graph node' : 'Graph edge', tone: 'info' })
-  if (model.readOnlyReason) pills.push({ id: 'readOnly', label: 'Read-only', tone: 'warning', title: model.readOnlyReason })
   return pills
 }
 

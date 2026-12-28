@@ -494,6 +494,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   const rowAt = state.row ? jobDocuments.rowNumber(state.id) : undefined, rowLinked = state.row ? jobDocuments.rowLinked(state.id) : false
   const recovery = state.phase === 'loadFailed' || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => jobDocuments.reload(state.id) }] : []
   const failure = errorInDocument(state)
+  const readOnly = model?.readOnly && (model.job ? agentJobText.readOnly(model.job.owner) : model.readOnly)
   const banner = <>
     {state.stale ? <StaleCompare state={state} service={jobDocuments} />
       : failure && <InlineError message={failure.message} code={failure.code} context={`Job ${name} on ${state.server}`} actions={recovery} />}
@@ -505,11 +506,10 @@ export default function JobDocument({ documentId }: { documentId: string }) {
         : `Copying "${state.promote.sourceJobName}" from ${state.promote.sourceServer} to ${state.server}. Review Destination Preflight before creating.`
       : createFromText.banner(state.source.base.name)}</span>
       <CopyCompare state={state} service={jobDocuments} /></div>}
-    {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.job ? agentJobText.readOnly(model.job.owner) : model.readOnly}</p>}
   </>
   const header = { title: name, subtitle: createdUnread(state) ? 'Job Properties' : state.promote ? (state.promote.mode === 'update' ? `Update from ${state.promote.sourceServer}` : `Copy from ${state.promote.sourceServer}`) : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.target.kind === 'agentJob' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
   const placeholder = state.phase === 'loading' ? <Skeleton rows={4} label="Reading the job" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the job could not be read.' : ''}</p>
-  if (starting) return <DocumentFrame id={frameId} {...header} state={<DocumentState progress={phaseLabel} />} banner={banner} attributes={{ 'data-agent-job': state.id }}>
+  if (starting) return <DocumentFrame id={frameId} {...header} state={<DocumentState progress={phaseLabel} readOnly={readOnly} />} banner={banner} attributes={{ 'data-agent-job': state.id }}>
     {/* It holds the focus of a New Job just opened, until the start panel is there to take it. */}
     {state.phase === 'choosing' ? <StartPanel state={state} service={jobDocuments} /> : <div className="agent-job-awaited" tabIndex={-1} data-agent-job-focus="">{placeholder}</div>}
   </DocumentFrame>
@@ -644,7 +644,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id={frameId}
       {...header}
       surface="full"
-      state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'job', jobDocuments.live(state.id))}><LiveState state={state} /></DocumentState>}
+      state={<DocumentState progress={phaseLabel} readOnly={readOnly} unread={unreadNotice(state)} kept={keptNotice(state, 'job', jobDocuments.live(state.id))}><LiveState state={state} /></DocumentState>}
       tools={<StartTools state={state} service={jobDocuments} />}
       verbs={verbs}
       kpis={kpis}

@@ -118,7 +118,8 @@ Either way Apply waits for a Refresh, which reads the catalog again and keeps th
 (Ctrl+S) applies too, and says why when it cannot.
 
 The properties are read-only for a login that is not ssis_admin or sysadmin (the catalog shows such a login no properties)
-and for a SQL Server login on a box server, which `configure_catalog` refuses as every catalog write does. The SSIS Server
+and for a SQL Server login on a box server, which `configure_catalog` refuses as every catalog write does; the header's
+**Read-only** chip gives the reason. The SSIS Server
 Maintenance Job in SQL Server Agent does the cleanup these settings control. The values each property takes are listed
 under Configure Catalog in the reference below.
 

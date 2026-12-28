@@ -2,15 +2,24 @@
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { agentAlertText, type AgentAlertDocumentModel } from '../src/shared/actions/agent-alert'
+import { agentJobText, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import type { AgentOperatorDocumentModel, AgentOperatorsModel } from '../src/shared/actions/agent-operator'
+import type { AgentProxyDocumentModel, CredentialDocumentModel } from '../src/shared/actions/agent-proxy'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import type { TablePropertiesModel } from '../src/shared/actions/tables'
 import type { ApiResult } from '../src/shared/contracts'
 import { displayText } from '../src/shared/explorer/refs'
+import AlertDocument from '../src/renderer/src/agent/AlertDocument'
+import CredentialDocument from '../src/renderer/src/agent/CredentialDocument'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import { focusJobDocument } from '../src/renderer/src/agent/JobDocumentService'
+import OperatorDocument from '../src/renderer/src/agent/OperatorDocument'
+import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
+import ProxyDocument from '../src/renderer/src/agent/ProxyDocument'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { greyNotes } from '../src/renderer/src/dialogs/database-properties'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import DatabaseProperties from '../src/renderer/src/properties/DatabaseProperties'
 import TableProperties from '../src/renderer/src/properties/TableProperties'
@@ -37,6 +46,28 @@ const table: TablePropertiesModel = {
   changeTracking: { databaseEnabled: true, enabled: true, trackColumnsUpdated: false, primaryKey: true },
   permissions: [], permissionsTruncated: false, securityPredicates: [], securityPredicatesTruncated: false, extendedProperties: [], extendedPropertiesTruncated: false, level: 16
 }
+const orders = { id: 12, connectionId: 'c1', ref: { type: 'object', object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' } }, kind: 'table', label: 'dbo.Orders', lost: false } as ExplorerMenuNode
+const appData = { id: 12, connectionId: 'c1', ref: { type: 'object', object: { kind: 'database', name: 'AppData' } }, kind: 'database', label: displayText('AppData'), lost: false } as ExplorerMenuNode
+const always = { start: 0, end: 235959 }, who = { login: 'sa', sysadmin: true, platform: 'windows', mail: job.mail } as const
+const dba = { id: 9, name: 'DBA', enabled: true, email: 'dba@example.test', pager: '', netSend: '', pagerDays: 127, weekday: always, saturday: always, sunday: always }
+const severity17 = { id: 7, name: 'Severity 017', enabled: true, kind: 'event', messageId: 0, severity: 17 } as const
+const notified = [{ alertId: 7, operatorId: 9, methods: 1 }], notifying = [{ id: job.job!.jobId, name: 'Nightly load', email: 'DBA', page: '', netSend: '' }]
+const alert: AgentAlertDocumentModel = {
+  ...who, operators: [{ name: 'DBA', enabled: true, email: true, pager: false, netSend: false, pagerDays: 127, weekday: always, saturday: always, sunday: always }], notifications: [{ operator: 'DBA', methods: 1 }], jobs: [], databases: ['master'],
+  alert: { ...severity17, database: '', keyword: '', condition: '', wmiNamespace: '', wmiQuery: '', jobId: '', jobName: '', delay: 60, includeIn: 1, message: '', occurrences: 3, lastOccurred: '2026-11-20T02:00:00' }
+}
+const operator: AgentOperatorDocumentModel = { ...who, operator: dba, alerts: [severity17], notifications: notified, jobs: notifying }
+const operators: AgentOperatorsModel = { ...who, operators: [dba], alerts: [severity17], notifications: notified, jobs: notifying }
+const proxy: AgentProxyDocumentModel = {
+  proxy: { id: 5, name: 'FileShareWriter', enabled: true, description: '', credential: 'FileShareWriterCred', credentialIdentity: 'CONTOSO\\svc-fswriter', subsystems: [3], principals: [{ name: 'CONTOSO\\etl', kind: 'login' }] },
+  platform: 'windows', subsystems: [{ id: 3, name: 'CmdExec' }], credentials: [{ name: 'FileShareWriterCred', identity: 'CONTOSO\\svc-fswriter' }], credentialsTruncated: false, canCreateCredential: true,
+  principalChoices: [{ name: 'CONTOSO\\etl', kind: 'login' }], references: [], referencesTruncated: false
+}
+const credential: CredentialDocumentModel = {
+  credential: { id: 9, name: 'FileShareWriterCred', identity: 'CONTOSO\\svc-fswriter', created: '2025-03-02T10:20:00', modified: '2026-11-08T16:02:11.123' },
+  platform: 'box', providers: [], usedBy: [{ proxy: 'FileShareWriter', subsystems: ['CmdExec'], steps: [{ job: 'Export', stepId: 2, step: 'Upload' }] }], usedByTruncated: false
+}
+type Fixture = ReturnType<typeof workbenchFixture>
 
 /** A page opened while its read is on its way: `answer` ends the read. */
 async function opening(component: ComponentType<{ documentId: string }>, open: (fixture: ReturnType<typeof workbenchFixture>) => string) {
@@ -104,22 +135,63 @@ describe('a page that is still being read', () => {
     expect(document.activeElement!.textContent).toContain('Blank job')
   })
   it('has a table\'s facts, Vitals and tab counts\' room from the start, and says what it reads in the header', async () => {
-    const node = { id: 12, connectionId: 'c1', ref: { type: 'object', object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' } }, kind: 'table', label: 'dbo.Orders', lost: false } as ExplorerMenuNode
-    const view = await opening(TableProperties, fixture => fixture.tableProperties.open(node))
+    const view = await opening(TableProperties, fixture => fixture.tableProperties.open(orders))
     const before = view.shape()
     // The two counted when their tabs are opened come last, and are listed before that.
     expect(before.facts.map(([label]) => label)).toEqual(['Rows', 'Total Space', 'Partitions', 'Columns', 'Indexes & Keys'])
     expect(before.facts.every(([, reserve]) => reserve)).toBe(true)
-    expect(before.tabs.filter(([, room]) => room).map(([tab]) => tab)).toEqual(['storage', 'columns', 'indexes', 'dependencies', 'permissions', 'extendedProperties'])
+    expect(before.tabs.filter(([, room]) => room).map(([tab]) => tab)).toEqual(['columns', 'indexes', 'dependencies', 'permissions', 'extendedProperties'])
     expect([before.vitals, before.banner]).toEqual([1, []])
     expect(view.texts('.document-progress')).toEqual(['Reading the table…'])
     await view.answer({ ok: true, value: { tableProperties: table, elapsedMs: 1 } })
     expect(view.shape()).toEqual(before)
     expect(view.texts('.document-progress')).toEqual([''])
   })
+  it('keeps the tabs of a partitioned table where they were: its partitions are counted in the facts and on Storage & Layout', async () => {
+    const view = await opening(TableProperties, fixture => fixture.tableProperties.open(orders))
+    const before = view.shape()
+    await view.answer({ ok: true, value: { tableProperties: { ...table, storage: { ...table.storage, partitioned: true, partitions: [{ number: 1, rows: 700 }, { number: 2, rows: 500 }] } }, elapsedMs: 1 } })
+    expect(view.shape()).toEqual(before)
+    expect(view.host.querySelector('[data-inspector-tab="storage"] .inspector-tab-count')).toBeNull()
+  })
+  it.each([
+    ['table', TableProperties, (fixture: Fixture) => fixture.tableProperties.open(orders), { tableProperties: { ...table, readOnlyReason: 'You do not have permission to change dbo.Orders.' } }, 'You do not have permission to change dbo.Orders.'],
+    ['job', JobDocument, (fixture: Fixture) => fixture.jobDocuments.openJob('c1', 'Nightly load'), { agentJobDocument: { ...job, sysadmin: false, readOnly: agentJobText.readOnly('sa') } }, 'Owned by sa: only its owner and sysadmin can change it.'],
+    ['database', DatabaseProperties, (fixture: Fixture) => fixture.properties.open(appData), { databaseProperties: databaseModel({ readOnlyReason: 'A database snapshot is read-only.' }) }, 'A database snapshot is read-only.'],
+    ['read-only database', DatabaseProperties, (fixture: Fixture) => fixture.properties.open(appData), { databaseProperties: databaseModel({}, { readOnly: 'true' }) }, greyNotes.readOnlyDatabase],
+    ['alert', AlertDocument, (fixture: Fixture) => fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' }), { agentAlertDocument: { ...alert, sysadmin: false, readOnly: agentAlertText.readOnly } }, 'SQL Server Agent\'s roles may view alerts, not change them; only sysadmin can.']
+  ] as const)('says in the header that the %s is read-only, moving nothing', async (_name, component, open, value, reason) => {
+    const view = await opening(component, open)
+    const before = view.shape()
+    await view.answer({ ok: true, value: { ...value, elapsedMs: 1 } })
+    expect(view.shape()).toEqual(before)
+    const chips = [...view.host.querySelectorAll<HTMLButtonElement>('.document-heading button')].filter(button => button.textContent === 'Read-only')
+    expect(chips).toHaveLength(1)
+    expect(view.texts('.document-heading .status-pill')).not.toContain('Read-only')
+    act(() => chips[0].click())
+    expect(document.querySelector('.state-chip-popover')!.textContent).toContain(reason)
+    expect(document.querySelector('.state-chip-popover')!.textContent).not.toContain('Read-only. ')
+  })
+  it.each([
+    ['alert', AlertDocument, (fixture: Fixture) => fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' }), { agentAlertDocument: alert }, []],
+    ['operator', OperatorDocument, (fixture: Fixture) => fixture.operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA' }), { agentOperatorDocument: operator }, ['notifications']],
+    ['operators', OperatorsDocument, (fixture: Fixture) => fixture.operatorsDocuments.open('c1', { kind: 'agent' }), { agentOperators: operators }, ['matrix', 'jobs']],
+    ['proxy', ProxyDocument, (fixture: Fixture) => fixture.proxyDocuments.openProxy('c1', 'FileShareWriter'), { agentProxyDocument: proxy }, ['principals', 'references']],
+    ['credential', CredentialDocument, (fixture: Fixture) => fixture.credentialDocuments.openCredential('c1', 'FileShareWriterCred'), { credentialDocument: credential }, ['usedBy']]
+  ] as const)('keeps the tabs, the room of their counts and Save of the %s page through its read', async (_name, component, open, value, rooms) => {
+    const view = await opening(component, open)
+    const before = view.shape()
+    expect(before.tabs.filter(([, room]) => room).map(([tab]) => tab)).toEqual(rooms)
+    expect(before.controls).toContain('Save')
+    expect(before.controls).not.toContain('Create')
+    await view.answer({ ok: true, value: { ...value, elapsedMs: 1 } })
+    expect(view.host.querySelectorAll('.inspector-kpi-wait')).toHaveLength(0)
+    // The Operators page's own tools, which only sysadmin has, come to the left of its buttons.
+    const after = view.shape()
+    expect({ ...after, controls: after.controls.filter(label => !['Add Recommended Alerts…', 'New Operator'].includes(label)) }).toEqual(before)
+  })
   it('says what Database Properties reads in the header, with no line above the page', async () => {
-    const node = { id: 12, connectionId: 'c1', ref: { type: 'object', object: { kind: 'database', name: 'AppData' } }, kind: 'database', label: displayText('AppData'), lost: false } as ExplorerMenuNode
-    const view = await opening(DatabaseProperties, fixture => fixture.properties.open(node))
+    const view = await opening(DatabaseProperties, fixture => fixture.properties.open(appData))
     expect(view.texts('.document-progress')).toEqual(['Reading the database…'])
     expect(view.host.querySelector('.document-status')).toBeNull()
     await view.answer({ ok: true, value: { databaseProperties: databaseModel(), elapsedMs: 1 } })

@@ -68,7 +68,8 @@ async function shown(page: Page) {
   const chip = () => [...container.querySelectorAll<HTMLButtonElement>('.document-heading button')].find(button => button.textContent === 'Disconnected')
   const status = () => container.querySelector('.document-heading [role="status"]')?.textContent
   const verb = (command: string) => container.querySelector<HTMLButtonElement>(`[data-command="${command}"]`)!
-  return { ...fixture, id, container, connectionId, targetId, connect, chip, status, verb }
+  const redraw = () => act(async () => { root.render(null); root.render(createElement(WorkbenchProvider, { key: 'again', workbench: fixture as unknown as Workbench, children: createElement(page.component, { documentId: id }) })) })
+  return { ...fixture, id, container, connectionId, targetId, connect, chip, status, verb, redraw }
 }
 
 describe('a page whose server goes while it is idle', () => {
@@ -82,6 +83,8 @@ describe('a page whose server goes while it is idle', () => {
 
     await act(async () => view.connections.disconnected(view.connectionId))
     expect(view.chip()?.title).toBe(page.message)
+    // Straight in the heading, whose rules keep the chips on its line and short.
+    expect(view.chip()!.parentElement!.className).toContain('document-heading')
     expect(view.status()).toBe(page.message)
     // Normal, or the table's own states, is what was read before: it does not stand beside Disconnected.
     expect(pills()).toEqual([])
@@ -108,6 +111,18 @@ describe('a page whose server goes while it is idle', () => {
     await act(async () => reconnect.click())
     expect(execute).toHaveBeenCalledWith('connection.reconnect', expect.objectContaining({ target: { kind: 'explorer', node: expect.objectContaining({ kind: 'server', lost: true, connectionId: view.connections.get(view.targetId)!.id }) } }), 'toolbar')
 
+    act(() => view.chip()!.focus())
+    const next = crypto.randomUUID()
+    await act(async () => { view.connect(next); view.targets.attachTarget(view.targetId, next, true) })
+    await act(async () => { await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body)) })
+    expect(view.container.querySelector('.document-actions')?.contains(document.activeElement)).toBe(true)
+  })
+  it('hands the focus on from the chip of a page that was drawn while it was disconnected', async () => {
+    const view = await shown(pages[0])
+    await act(async () => view.connections.disconnected(view.connectionId))
+    const drawn = view.chip()
+    await view.redraw()
+    expect(view.chip()).not.toBe(drawn)
     act(() => view.chip()!.focus())
     const next = crypto.randomUUID()
     await act(async () => { view.connect(next); view.targets.attachTarget(view.targetId, next, true) })

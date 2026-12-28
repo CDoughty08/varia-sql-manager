@@ -229,16 +229,15 @@ export default function DatabaseProperties({ documentId }: { documentId: string 
   const recovery = state.gone ? [{ label: 'Close', run: () => properties.closeGone(state.id) }]
     : reread && properties.canRefresh(state.id) ? [{ label: 'Refresh', run: () => properties.refresh(state.id) }]
     : reread && properties.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => properties.discard(state.id) }] : []
+  const readOnly = model?.readOnlyReason ?? (model?.options.readOnly === 'true' ? greyNotes.readOnlyDatabase : undefined)
   const banner = <>
     {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`Database Properties - ${state.label} on ${state.server}`}
       actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
-    {model?.readOnlyReason && <p className="document-status"><Icon name="lock" />{model.readOnlyReason}</p>}
     {model && !model.readOnlyReason && state.offline && <p className="document-status"><Icon name="lock" />{propertiesMessages.offline}</p>}
-    {model && !model.readOnlyReason && model.options.readOnly === 'true' && <p className="document-status"><Icon name="lock" />{greyNotes.readOnlyDatabase}</p>}
   </>
   return <FieldHints resetKey={state.frame.section}><DocumentFrame id={`properties-${state.id}`} title={state.label} subtitle="Database Properties" crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
-    state={<DocumentState progress={phaseLabel}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={propertiesMessages.disconnected}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</ServerState></DocumentState>} verbs={verbs} banner={banner} sections={sections} frame={state.frame}
+    state={<DocumentState progress={phaseLabel} readOnly={readOnly}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={propertiesMessages.disconnected}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</ServerState></DocumentState>} verbs={verbs} banner={banner} sections={sections} frame={state.frame}
     onFrame={frame => properties.setFrame(state.id, frame)} attributes={{ 'data-properties': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void properties.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }

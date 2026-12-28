@@ -462,10 +462,9 @@ export default function TableProperties({ documentId }: { documentId: string }) 
   const recovery = reread && tableProperties.canRefresh(state.id) ? [{ label: 'Refresh', run: () => tableProperties.refresh(state.id) }]
     : reread && tableProperties.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => tableProperties.discard(state.id) }] : []
 
-  const banner = (state.error || state.notice || model?.readOnlyReason) ? <>
+  const banner = (state.error || state.notice) ? <>
     {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`Table Properties - ${state.label} on ${state.server}`} actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
-    {model?.readOnlyReason && <p className="document-status"><Icon name="lock" />{model.readOnlyReason}</p>}
   </> : undefined
 
   const catalogReady = state.catalog?.status === 'ready' ? state.catalog.value : undefined
@@ -475,12 +474,12 @@ export default function TableProperties({ documentId }: { documentId: string }) 
   } : undefined
   const kpis = tableHeroKpis(model, catalogCounts, state.phase === 'loading')
   const badges = model ? tableStatusPills(model) : []
-  const headerState = <span className="table-inspector-badges">
+  const headerState = <>
     <StatusPill variant="tag" size="small" tone="neutral" label="SQL Server" />
     <ServerState documentId={state.id} disconnected={!connected} server={state.server} text={tablePropertiesMessages.disconnected}>
       {badges.map(badge => <StatusPill key={badge.id} size="small" tone={badge.tone} label={badge.label} title={badge.title} />)}
     </ServerState>
-  </span>
+  </>
 
   const tabProps: TabProps | undefined = model && draft ? { state, model, draft, editable, errors, service: tableProperties } : undefined
   const depsReady = state.dependencies?.status === 'ready' ? state.dependencies.value : undefined
@@ -489,7 +488,6 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     const formatted = `${count.toLocaleString()}${isTruncated ? '+' : ''}`
     return { count: formatted, countLabel: `${formatted} ${count === 1 && !isTruncated ? singular : plural}` }
   }
-  const partBadge = model?.storage.partitioned ? tabCount(model.storage.partitions.length, model.storage.partitionsTruncated, 'partition', 'partitions') : undefined
   const colsBadge = catalogCounts?.columns ? tabCount(catalogCounts.columns.count, catalogCounts.columns.truncated, 'column', 'columns') : undefined
   const idxsBadge = catalogCounts?.indexes ? tabCount(catalogCounts.indexes.count, catalogCounts.indexes.truncated, 'index or key', 'indexes and keys') : undefined
   const depsBadge = depsReady ? tabCount(depsReady.uses.length + depsReady.usedBy.length, !!(depsReady.usesTruncated || depsReady.usedByTruncated), 'dependency', 'dependencies') : undefined
@@ -508,7 +506,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     },
     {
       id: 'storage', title: 'Storage & Layout', layout: 'flow',
-      ...partBadge, countRoom: true,
+      // No count: few tables have partitions, and the facts above count them.
       content: model ? <StorageTab state={state} model={model} /> : <ModelPlaceholder state={state} />
     },
     {
@@ -548,7 +546,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
       id={`table-properties-${state.id}`}
       title={state.label}
       subtitle="Table Properties"
-      state={<DocumentState progress={phaseLabel}>{headerState}</DocumentState>}
+      state={<DocumentState progress={phaseLabel} readOnly={model?.readOnlyReason}>{headerState}</DocumentState>}
       crumbs={[
         { label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server },
         { label: displayText(state.target.database ?? '') },
