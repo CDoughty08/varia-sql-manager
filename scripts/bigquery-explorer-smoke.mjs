@@ -106,29 +106,31 @@ try {
   await properties.getByRole('tab', { name: /^Columns/ }).click()
   await expect(properties.getByRole('button', { name: 'Expand all', exact: true })).toBeVisible()
 
-  // At the smallest window the header of a table with an ordinary name is full: a failed refresh's chip fits in it whole, and
-  // neither it nor its going moves the tabs under it.
+  // At the smallest window the header of a table with an ordinary name is full, and in a wider one its path is cut short: a failed
+  // refresh's chip fits in it whole, and neither it nor its going moves the tabs under it or the name after the path.
   const size = await page.evaluate(() => [innerWidth, innerHeight])
   await chooseExplorerMenuItem(page, [...datasetPath, 'Tables', 'customer_orders_daily'], 'Properties')
   const full = documentFrame(page, 'customer_orders_daily')
   await expect(full).toContainText('customer', { timeout: 30000 })
-  await resizeContent(application, page, 1024, 700)
   const failed = full.getByRole('button', { name: 'Refresh failed', exact: true })
-  const places = await placesDuring(full.getByRole('tab', { name: 'Overview', exact: true }), async () => {
-    fake.refuse('customer_orders_daily')
-    await full.getByRole('button', { name: 'Refresh', exact: true }).click()
-    await expect(failed).toBeVisible({ timeout: 20000 })
-    expect(await failed.evaluate(chip => [...chip.querySelectorAll('span')].every(words => words.scrollWidth <= words.clientWidth))).toBe(true)
-    fake.refuse()
-    await full.getByRole('button', { name: 'Refresh', exact: true }).click()
-    await expect(failed).toHaveCount(0, { timeout: 20000 })
-  })
-  expect(places).toHaveLength(1)
+  for (const [width, watched] of [[1024, full.getByRole('tab', { name: 'Overview', exact: true })], [1200, full.getByRole('heading', { name: 'customer_orders_daily', exact: true })]]) {
+    await resizeContent(application, page, width, 700)
+    const places = await placesDuring(watched, async () => {
+      fake.refuse('customer_orders_daily')
+      await full.getByRole('button', { name: 'Refresh', exact: true }).click()
+      await expect(failed).toBeVisible({ timeout: 20000 })
+      expect(await failed.evaluate(chip => [...chip.querySelectorAll('span')].every(words => words.scrollWidth <= words.clientWidth))).toBe(true)
+      fake.refuse()
+      await full.getByRole('button', { name: 'Refresh', exact: true }).click()
+      await expect(failed).toHaveCount(0, { timeout: 20000 })
+    })
+    expect(places).toHaveLength(1)
+  }
   await resizeContent(application, page, ...size)
   expect(fake.inserted).toEqual([])
   expect(failures).toEqual([])
   expect(fake.unanswered).toEqual([])
-  console.log('BigQuery Explorer checks: a failed refresh of Properties is a chip in a full header, and its tabs stay where they are.')
+  console.log('BigQuery Explorer checks: a failed refresh of Properties is a chip in a full header, and its tabs and the name stay where they are.')
   console.log('BigQuery Explorer checks: browsing, Columns and STRUCT fields, Preview Rows, a view\'s menu, Script As and Properties.')
 
   // The connection's index saved its dataset; a second backend start on the same profile loads it before any call. With the

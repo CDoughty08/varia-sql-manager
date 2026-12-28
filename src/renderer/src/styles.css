@@ -7003,14 +7003,20 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
   .ssis-history-bar[data-warnings]::after { background: CanvasText; }
 }
 /* BigQuery Properties inspector (OP-2b): surface-specific pills, flow section headers, fill toolbars and label chips. */
-/* One line, as tall with the Refresh failed chip as without it: the chip takes its room from the longest pills first (each
-   keeps a few letters, and its tooltip) and then from the title, so the header never grows and the tabs under it stay put. */
-.bq-props-state { display: flex; flex: 0 1e5 auto; align-items: center; align-self: center; gap: var(--varia-space-2); min-height: 20px; }
-.bq-props-state > .state-chip-trigger.document-kept-chip { height: 20px; }
-.bq-props-pills { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(48px, max-content); justify-items: start; align-items: center; gap: var(--varia-space-1); }
+/* One line, as tall with the Refresh failed chip as without it, and no wider: the chip's box has no width of its own in the heading's sum
+   (its containment), so the path and the name keep theirs, and it takes its room in here, from the space left over, then the kind, then the
+   longest pills (each keeps a few letters, and its tooltip). Only a name that leaves less than all of them need at the least gives way. */
+.bq-props-state { display: flex; flex: 1 1e5 auto; align-items: center; align-self: center; gap: var(--varia-space-2); min-width: calc(var(--bq-props-pill-count) * (48px + var(--varia-space-1)) - var(--varia-space-1)); min-height: 20px; }
+.bq-props-state:has(> .bq-props-failed) { min-width: calc(var(--bq-props-pill-count) * (48px + var(--varia-space-1)) - var(--varia-space-1) + var(--varia-space-2) + 88px); }
+.bq-props-failed { display: flex; flex: 0 1 120px; min-width: 0; margin-inline-start: calc(-1 * var(--varia-space-2)); contain: inline-size; }
+/* On the line of the path and the name, whose text is larger. */
+.bq-props-state > .document-subtitle { position: relative; top: 1px; }
+/* The gap before it, inside its box so that it counts for nothing in the heading either. */
+.bq-props-failed > .state-chip-trigger.document-kept-chip { flex: 0 1 auto; min-width: 0; height: 20px; margin-inline-start: var(--varia-space-2); }
+.bq-props-pills { display: grid; flex: 0 1e5 auto; grid-auto-flow: column; grid-auto-columns: minmax(48px, max-content); justify-items: start; align-items: center; gap: var(--varia-space-1); }
 /* Where the heading wraps, the line is always its own, and the heading's width does not follow what is in it. */
 @container inspector-frame (max-width: 640px) {
-  .bq-props-state { flex: 1 0 100%; }
+  .bq-props-state { flex: 1 0 100%; min-width: 0; }
   .document-heading:has(> .bq-props-state) { flex: 1 1 0; min-width: min(100%, 260px); }
 }
 .bq-props-flow { display: flex; flex-direction: column; gap: var(--varia-space-4); }

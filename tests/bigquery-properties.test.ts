@@ -794,6 +794,9 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(page()).toEqual(before)
       expect(el.querySelector('.document-banner')).toBeNull()
       expect(announced.map(status => status.isConnected && status.textContent)).toContain('Refresh failed. Unavailable')
+      // The kind shares the chip's line, so that it can give way to the chip and the path does not have to.
+      expect([...el.querySelector('.bq-props-state')!.children].map(child => child.className)).toEqual(['document-subtitle', 'bq-props-pills', 'bq-props-failed'])
+      expect(el.querySelectorAll('.document-subtitle')).toHaveLength(1)
       const retry = async () => {
         await press('Refresh failed')
         const popover = document.querySelector('.state-chip-popover[aria-label="Refresh failed"]')!

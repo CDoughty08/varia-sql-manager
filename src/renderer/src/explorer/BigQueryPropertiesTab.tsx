@@ -646,13 +646,16 @@ export function BigQueryInspectorBody({
     : `BigQuery Properties - ${view.project}.${view.dataset}.${view.name}`
   const retry = live ? () => controller.refresh({ keepDdl: true }) : undefined
   const refreshFailed = value && view.error
+  // In a document the kind stands with the pills, so a failed refresh's chip finds its room among them and the path and the name keep theirs.
+  const full = surface === 'full'
   const state = <>
-    <span className="bq-props-state">
+    <span className="bq-props-state" style={{ '--bq-props-pill-count': pills.length + 1 } as CSSProperties}>
+      {full && <span className="document-subtitle">{subtitle}</span>}
       <span className="bq-props-pills">
         <StatusPill tone="neutral" variant="tag" size="small" label="BigQuery" />
         {pills.map(pill => <StatusPill key={pill.id} tone={pill.tone} size="small" icon={null} label={pill.label} title={pill.title} />)}
       </span>
-      {refreshFailed && <RefreshFailedChip message={refreshFailed} context={errorContext} retry={retry} />}
+      {refreshFailed && <span className="bq-props-failed"><RefreshFailedChip message={refreshFailed} context={errorContext} retry={retry} /></span>}
     </span>
     {/* There before the failure is, or a screen reader would not announce it. */}
     <span className="visually-hidden" role="status">{refreshFailed ? `Refresh failed. ${refreshFailed}` : ''}</span>
@@ -738,7 +741,7 @@ export function BigQueryInspectorBody({
   const frameProps = {
     id: idPrefix,
     title: displayText(view.name),
-    subtitle,
+    subtitle: full ? undefined : subtitle,
     crumbs,
     state,
     tools,

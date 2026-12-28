@@ -162,13 +162,22 @@ describe('shared control styles', () => {
   it('lets the actions of a BigQuery job card take another row before they leave the card', () => {
     for (const row of ['.bq-job-card-actions', '.bq-job-dest-actions']) expect([value(row, 'flex-wrap'), value(row, 'flex-shrink'), value(row, 'flex'), value(row, 'min-width')], row).toEqual(['wrap', undefined, undefined, '0'])
   })
-  it('keeps the header of BigQuery Properties at one height when a failed refresh adds its chip', () => {
+  it('keeps the header of BigQuery Properties at one height, and its path and name in place, when a failed refresh adds its chip', () => {
     const own = (selector: string, property: string, narrow = false) => allRules.filter(rule => rule.selector === selector && rule.at.length > 0 === narrow).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
-    const chip = '.bq-props-state > .state-chip-trigger.document-kept-chip'
-    // The pills and the chip share one line that is as tall without the chip, and the pills give up their words first.
+    const chip = '.bq-props-failed > .state-chip-trigger.document-kept-chip'
+    // The kind, the pills and the chip share one line that is as tall without the chip.
     expect([own('.bq-props-state', 'display'), own('.bq-props-state', 'flex-wrap'), own('.bq-props-state', 'min-height')]).toEqual(['flex', undefined, own(chip, 'height')])
     expect(compare(specificity(chip), specificity('.state-chip-trigger.document-kept-chip'))).toBeGreaterThan(0)
     expect([own('.bq-props-pills', 'grid-auto-flow'), own('.bq-props-pills', 'grid-auto-columns')]).toEqual(['column', 'minmax(48px, max-content)'])
+    // The chip adds nothing to the width the heading shares out, not even its gap, or the path would make room for it. The kind gives way
+    // before the pills and those before the chip, and the least they all need is asked of the name, not of the chip's own box.
+    expect([own('.bq-props-failed', 'contain'), own('.bq-props-failed', 'min-width'), own('.bq-props-failed', 'margin-inline-start')]).toEqual(['inline-size', '0', `calc(-1 * ${own('.bq-props-state', 'gap')})`])
+    expect([own(chip, 'margin-inline-start'), own(chip, 'min-width')]).toEqual([own('.bq-props-state', 'gap'), '0'])
+    const shrink = (selector: string) => Number(own(selector, 'flex')!.split(' ')[1])
+    const order = ['.document-subtitle', '.bq-props-pills', '.bq-props-failed'].map(shrink)
+    expect(order).toEqual([...order].sort((a, b) => b - a))
+    expect(new Set(order).size).toBe(3)
+    expect(own('.bq-props-state:has(> .bq-props-failed)', 'min-width')).toContain(`${own('.bq-props-state', 'gap')} + 88px`)
     // Where the heading wraps, that line is always its own, and the verbs go under the title or not whatever is in it.
     expect([own('.bq-props-state', 'flex', true), own('.document-heading:has(> .bq-props-state)', 'flex', true)]).toEqual(['1 0 100%', '1 1 0'])
   })
