@@ -50,6 +50,7 @@ import BlueprintInstantiateModal from '../src/renderer/src/ssis-studio/Blueprint
 import BlueprintUpdateModal from '../src/renderer/src/ssis-studio/BlueprintUpdateModal'
 import ConnectionManagerEditor from '../src/renderer/src/ssis-studio/ConnectionManagerEditor'
 import DataViewerPanel from '../src/renderer/src/ssis-studio/DataViewerPanel'
+import type { SsisDataViewerExportResult } from '../src/shared/ssis-studio/execution'
 import DeployModal from '../src/renderer/src/ssis-studio/DeployModal'
 import EnvMatrixTab from '../src/renderer/src/ssis-studio/EnvMatrixTab'
 import { makeLoadGroupKey, makeServerColumnKey } from '../src/renderer/src/ssis-studio/env-matrix-merge'
@@ -1216,7 +1217,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(updMount.host.textContent).toContain('+3 added')
   })
 
-  it('M-21: DataViewerPanel resets exportConfirmOpen and bannerNotice on viewer tab switch', async () => {
+  it('M-21: DataViewerPanel asks about an export in a popover, closes it on viewer tab switch and reports in notifications', async () => {
     const mkViewer = (id: string, name: string) => ({
       viewerId: id,
       runId: 'run-1',
@@ -1243,9 +1244,11 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
       platform: 'win32',
       settings: { subscribe: () => () => {}, getSnapshot: () => ({ values: {} }) },
       theme: { subscribe: () => () => {}, getSnapshot: () => null },
-      menus: { openForElement: vi.fn() }
+      menus: { openForElement: vi.fn() },
+      notifications: { notify: vi.fn(), dismissByKey: vi.fn() }
     }
-    const onExport = vi.fn(async () => null)
+    const onExport = vi.fn(async (): Promise<SsisDataViewerExportResult | null> => null)
+    const onControl = vi.fn(async () => {})
     const { host } = mount(createElement(WorkbenchProvider, {
       workbench: fakeWorkbench as never,
       children: createElement(DataViewerPanel, {
@@ -1255,33 +1258,66 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
         executionActive: true,
         attachedSpecs: [],
         liveViewers: { v1: mkViewer('v1', 'PathA'), v2: mkViewer('v2', 'PathB') },
-        onControl: vi.fn(async () => {}),
+        onControl,
         onExport,
         onClose: vi.fn()
       })
     }))
+    const parts = () => [...host.querySelector('.ssis-dv-panel')!.children].map(part => part.className)
+    const atRest = parts()
 
     // Open export confirm on PathA
     const exportBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Export')!
-    act(() => { exportBtn.click() })
-    expect(host.textContent).toContain('Sensitive Data Notice')
+    const notice = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+    const ask = () => act(() => { exportBtn.click() })
+    ask()
+    expect(notice()!.textContent).toContain('Sensitive Data Notice')
+    expect(document.activeElement?.textContent).toBe('Cancel')
+    // It floats: the panel has the same parts, so the rows stay where they are.
+    expect(host.contains(notice())).toBe(false)
+    expect(parts()).toEqual(atRest)
+    act(() => { (document.activeElement as HTMLElement).click() })
+    expect(notice()).toBeNull()
+    expect(document.activeElement).toBe(exportBtn)
 
     // The format is chosen in the notice, which a folded Export button (More actions) opens too.
-    const press = (role: string, name: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>(`.ssis-dv-notice ${role}`)].find(b => b.textContent?.includes(name))!.click() })
+    const press = (role: string, name: string) => act(async () => { [...notice()!.querySelectorAll<HTMLButtonElement>(role)].find(b => b.textContent?.includes(name))!.click() })
+    const { notify } = fakeWorkbench.notifications
+    ask()
     await press('[role="radio"]', 'JSON')
-    expect(host.querySelector('.ssis-dv-notice')!.textContent).toContain('Export writes plaintext JSON')
+    expect(notice()!.textContent).toContain('Export writes plaintext JSON')
     await press('button', 'Choose File')
     expect(onExport).toHaveBeenCalledWith(expect.objectContaining({ viewerId: 'v1', format: 'json' }))
-    act(() => { exportBtn.click() })
+    // Export is off while it runs, so the focus goes to the rows. A canceled file dialog reports nothing.
+    expect(document.activeElement?.getAttribute('role')).toBe('grid')
+    expect(notify).not.toHaveBeenCalled()
+
+    // How an export or a Pause ended is said in a notification.
+    onExport.mockResolvedValueOnce({ rows: 1, format: 'json', fileName: 'a.json', capped: 0 } as SsisDataViewerExportResult)
+    ask()
+    await press('button', 'Choose File')
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ severity: 'success', message: 'Exported 1 row (JSON) to a.json.' }))
+    onExport.mockRejectedValueOnce(new Error('Disk full'))
+    ask()
+    await press('button', 'Choose File')
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ severity: 'error', message: 'Could not export the rows of PathA: Disk full' }))
+    onControl.mockRejectedValueOnce(new Error('Host gone'))
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!.click() })
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ severity: 'error', message: 'Could not pause the Data Viewer on PathA: Host gone' }))
+    expect(parts()).toEqual(atRest)
+    ask()
 
     // Switch tab to PathB -> confirmation banner resets
     const tabB = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('PathB'))!
     act(() => { tabB.click() })
-    expect(host.textContent).not.toContain('Sensitive Data Notice')
+    expect(notice()).toBeNull()
 
     // Escape in the find box empties it first; only the next one closes the bar.
     act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Find in Data Viewer"]')!.click() })
     const box = () => host.querySelector<HTMLInputElement>('input[aria-label="Find in Data Viewer rows"]')
+    expect(parts()).toEqual(atRest)
+    expect(box()!.closest('.ssis-dv-find-bar')!.parentElement!.className).toBe('ssis-dv-body')
+    act(() => { box()!.focus() })
     const escape = () => act(() => { box()!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     act(() => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(box()!, 'x')
@@ -1292,6 +1328,8 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(box()!.value).toBe('')
     escape()
     expect(box()).toBeNull()
+    // The box had the focus; the rows have it next.
+    expect(document.activeElement?.getAttribute('role')).toBe('grid')
   })
 
   it('M-25, M-28, M-31: RemoteHostsModal & PluginManagerModal spin only active button, confirm Remove, mask URI, and validate integer ports', () => {

@@ -11162,41 +11162,17 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   text-overflow: ellipsis;
 }
 .ssis-dv-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); white-space: nowrap; }
-.ssis-dv-notice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: var(--varia-size-xs);
-  border-bottom: 1px solid var(--varia-editorGroup-border);
-  background: var(--varia-editorWidget-background);
-  color: var(--varia-foreground);
-}
-.ssis-dv-notice.is-warn { background: var(--varia-banner-warningBackground); }
-.ssis-dv-notice.is-err { background: var(--varia-banner-errorBackground); }
-.ssis-dv-notice.is-ok { background: var(--varia-sideBar-background); }
-.ssis-dv-notice > span:not(.codicon) { flex: 1 1 200px; min-width: 0; }
-/* The choices of an export stay together: beside the text, or below it at the end where the text would be a narrow column. */
-.ssis-dv-notice:has(> .ssis-dv-notice-actions) > span:not(.codicon) { flex-basis: min(320px, calc(100% - var(--varia-glyph-md) - 8px)); }
-.ssis-dv-notice-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
-.ssis-dv-find-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--varia-editorGroup-border);
-  background: var(--varia-sideBar-background);
-}
-.ssis-dv-find-input {
-  width: 240px;
-  max-width: 45vw;
-}
-.ssis-dv-find-count {
-  font-size: var(--varia-size-xs);
-  color: var(--varia-descriptionForeground);
-  font-variant-numeric: tabular-nums;
-  min-width: 68px;
+.state-chip-popover.ssis-dv-export-popover { width: min(440px, calc(100vw - 16px)); max-width: none; }
+.ssis-dv-export { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-2); }
+.ssis-dv-export > p { margin: 0; overflow-wrap: anywhere; }
+.ssis-dv-export-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); }
+.ssis-dv-export-actions > .segmented { margin-inline-end: auto; }
+/* One control high, from the edge of the toolbar over the grid's 22px header to the space above the first row's text, so a
+   match there stays readable; clear of the scroll bar. */
+.ssis-dv-find-bar { position: absolute; top: calc(-1 * var(--varia-space-0)); right: var(--varia-space-3); z-index: 6; width: 440px; max-width: calc(100% - var(--varia-space-5)); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.ssis-dv-find-count { flex: none; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
+@container ssis-dv (max-width: 399px) {
+  .ssis-dv-find-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .ssis-dv-body {
   position: relative;
