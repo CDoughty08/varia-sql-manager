@@ -195,6 +195,8 @@ export interface SsisExpressionOverrideInput {
   readonly value?: string
   readonly dataType?: string
   readonly isNull?: boolean
+  /** The variable is evaluated from this, with `value` as its design value, as a saved one is. */
+  readonly expression?: string
 }
 
 export interface SsisEvaluateExpressionInput {
@@ -384,7 +386,8 @@ export const ssisSavePackageVariablesSchema = z.object({
 export const ssisExpressionOverrideSchema = z.object({
   value: z.string().max(ssisExpressionLimits.maxOverrideValueChars).optional(),
   dataType: z.string().max(64).optional(),
-  isNull: z.boolean().optional()
+  isNull: z.boolean().optional(),
+  expression: z.string().min(1).max(ssisExpressionLimits.maxExpressionChars).optional()
 }).strict()
 
 export const ssisEvaluateExpressionSchema = z.object({

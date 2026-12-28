@@ -2385,7 +2385,7 @@ internal sealed record SsisStudioPackageVariablesResult(
     List<SsisStudioParamRefDto> PackageParameters,
     string? FileSha256 = null);
 
-internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false);
+internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false, string? Expression = null);
 internal sealed record SsisStudioEvaluateExpressionArgs(
     string SolutionSessionId,
     string Expression,

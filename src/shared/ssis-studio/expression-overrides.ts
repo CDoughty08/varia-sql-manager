@@ -17,7 +17,7 @@ function overrideKey(token: string): string {
   return name.includes('::') ? name : `user::${name}`
 }
 
-/** The names an expression uses: its own and those in the saved expressions of the variables it names. */
+/** The names an expression uses: its own and those in the expressions of the variables it names. */
 function usedNames(expression: string, variables: readonly SsisExpressionVariableRef[]): ReadonlySet<string> {
   const used = new Set(namesInExpression(expression))
   const waiting = variables.filter(variable => variable.expression)
@@ -110,21 +110,23 @@ export function expressionOverrides({ expression, variables = [], savedPackage, 
     if (!isColumn && savedPackage && !variable.unsaved) continue
     const token = formatVariableToken(variable.scope, variable.name)
     if (seen.has(overrideKey(token))) continue
-    const dataType = normalizeSsisOverrideType(variable.dataType)
-    const value = variable.isNull ? undefined : variable.valuePreview ?? (isColumn ? defaultColumnSampleValue(dataType) : undefined)
-    if (value === undefined && !variable.isNull && !dataType) continue
+    // The type of an Object variable has no DT_ name. That of a column is only not known, and is taken from its value.
+    const dataType = !isColumn && variable.dataType === 'DT_UNKNOWN' ? 'Object' : normalizeSsisOverrideType(variable.dataType)
+    const value = (variable.expression ? variable.designValue : variable.valuePreview) ?? (isColumn ? defaultColumnSampleValue(dataType) : undefined)
+    if (value === undefined && !dataType) continue
     seen.add(overrideKey(token))
     const isUsed = isColumn ? namesColumn(exprLower, variable.name) : namesVariable(names, variable)
     if (isUsed && !isColumn) needed.add(token)
-    const entry = { ...(value !== undefined ? { value } : {}), isNull: variable.isNull ?? false, ...(dataType ? { dataType } : {}) }
+    const entry = { ...(value !== undefined ? { value } : {}), isNull: false, ...(dataType ? { dataType } : {}), ...(variable.expression ? { expression: variable.expression } : {}) }
     ;(isUsed ? used : others).push([token, entry])
   }
-  let chars = entries.reduce((sum, [, entry]) => sum + (entry.value?.length ?? 0), 0)
+  const charsOf = ({ value, expression: own }: SsisExpressionOverrideInput) => (value?.length ?? 0) + (own?.length ?? 0)
+  let chars = entries.reduce((sum, [, entry]) => sum + charsOf(entry), 0)
   for (const [token, entry] of [...used, ...others]) {
-    const length = entry.value?.length ?? 0
+    const length = charsOf(entry)
     // One too long value would have the whole request refused.
     if (entries.length < ssisExpressionLimits.maxOverrides && token.length <= ssisExpressionLimits.maxOverrideKeyChars
-      && length <= ssisExpressionLimits.maxOverrideValueChars && chars + length <= ssisExpressionLimits.maxOverrideChars) {
+      && (entry.value?.length ?? 0) <= ssisExpressionLimits.maxOverrideValueChars && (entry.expression?.length ?? 0) <= ssisExpressionLimits.maxExpressionChars && chars + length <= ssisExpressionLimits.maxOverrideChars) {
       entries.push([token, entry])
       chars += length
     } else if (needed.has(token)) {

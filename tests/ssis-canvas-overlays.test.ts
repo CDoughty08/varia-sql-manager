@@ -70,7 +70,7 @@ describe('zoom to fit and the zoom buttons', () => {
 
 describe('zoom to fit in a low canvas', () => {
   // Two components side by side with a run's row count above them, in the strip an open output and Data Viewer leave.
-  const content = { x: 40, y: 20, width: 560, height: 104 }, bounds = { x: 0, y: -4, width: 640, height: 220 }
+  const content = { x: 48, y: 28, width: 544, height: 88 }, bounds = { x: 0, y: -4, width: 640, height: 220 }
   const width = 760, height = 126, bar = 44
 
   it('keeps the content under the selection bar while it shows, and out of the zoom buttons', () => {
@@ -78,7 +78,7 @@ describe('zoom to fit in a low canvas', () => {
     expect(shown.y).toBeGreaterThanOrEqual(bar - 1)
     expect(shown.y + shown.height).toBeLessThanOrEqual(height + 1)
     expect(meets(shown, { x: 0, y: height - nav.height, ...nav })).toBe(false)
-    expect(camera.scale).toBeGreaterThan(0.75)
+    expect(camera.scale).toBeGreaterThanOrEqual(0.75)
     // Nothing is selected: all of the height is the diagram's.
     expect(computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, nav }, content).scale).toBe(1)
   })
@@ -92,7 +92,34 @@ describe('zoom to fit in a low canvas', () => {
     const tall = { x: 0, y: 0, width: 260, height: 300 }
     const camera = computeFitCamera(tall, width, height, { top: CANVAS_TOP_INSET, bar }), shown = onScreen(tall, camera)
     expect(camera.scale).toBe(MIN_READABLE_SCALE)
-    expect(shown.y).toBe(bar)
+    expect(shown.y).toBe(bar + 8)
+  })
+
+  it('goes above the zoom buttons where it would have to be too small to lie beside them', () => {
+    const row = { x: 0, y: 0, width: 864, height: 88 }, size = { width: 414, height }
+    const fitted = (over: object) => computeFitCamera(row, size.width, size.height, { top: CANVAS_TOP_INSET, ...over }, row)
+    expect(meets(onScreen(row, fitted({ nav })), { x: 0, y: height - nav.height, ...nav })).toBe(false)
+    expect(fitted({ nav }).scale).toBe(fitted({}).scale)
+    // Under the selection bar there is no room above them either, and nothing is cut off for it.
+    expect(fitted({ nav, bar })).toEqual(fitted({ bar }))
+  })
+
+  it('keeps the borders of the content clear of the focus ring at any zoom', () => {
+    const ring = readFileSync('src/renderer/src/styles.css', 'utf8').match(/\.ssis-canvas-surface:focus-visible \{ outline: \d+px [^;]+; outline-offset: -(\d+)px; \}/)
+    const reach = Number(ring?.[1])
+    expect(reach).toBeGreaterThan(0)
+    // Three components in a row in a narrow canvas, tall content, and a canvas that is only just not low.
+    for (const [item, size] of [
+      [{ x: 40, y: 40, width: 864, height: 88 }, { width: 414, height: 174 }],
+      [{ x: 40, y: 40, width: 300, height: 400 }, { width: 414, height: 174 }],
+      [{ x: 40, y: 40, width: 864, height: 200 }, { width: 414, height: 208 }],
+      [{ x: 40, y: 40, width: 600, height: 420 }, { width: 414, height: 208 }]
+    ] as const) for (const over of [{}, { nav }, { nav, bar }]) {
+      const around = { x: item.x - 40, y: item.y - 40, width: item.width + 80, height: item.height + 80 }
+      const shown = onScreen(item, computeFitCamera(around, size.width, size.height, { top: CANVAS_TOP_INSET, ...over }, item)), name = JSON.stringify({ item, size, over })
+      if (shown.height > size.height - ('bar' in over ? bar : 0) - 16) continue
+      expect(Math.min(shown.x, shown.y, size.width - shown.x - shown.width, size.height - shown.y - shown.height), name).toBeGreaterThan(reach)
+    }
   })
 
   it('brings an item out from behind the bar', () => {

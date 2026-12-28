@@ -68,7 +68,8 @@ public sealed record SsisExpressionVariableBinding(
     bool IsColumn = false,
     string? InvalidDesignValueError = null,
     bool ReadOnly = false,
-    string? LineageId = null);
+    string? LineageId = null,
+    string? InvalidDesignValue = null);
 
 public sealed record SsisExpressionEvaluationResult(
     bool Valid,

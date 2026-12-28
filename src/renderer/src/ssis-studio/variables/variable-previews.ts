@@ -7,7 +7,7 @@ import { isExpressionRow, toEditableVariableRow, type EditableVariableRow, type 
 
 /**
  * What each expression row is calculated from: its expression and, one through another, the variables it names. Two rows of
- * one basis have one preview. A row comes after those it names, so evaluating them in this order uses no old value.
+ * one basis have one preview.
  */
 function previewBases(snapshot: SsisPackageVariablesSnapshot, rows: readonly EditableVariableRow[]): ReadonlyMap<EditableVariableRow, string> {
   const scopes = new Map<string, ReadonlyMap<string, EditableVariableRow>>()
@@ -17,19 +17,15 @@ function previewBases(snapshot: SsisPackageVariablesSnapshot, rows: readonly Edi
     return expressionReferences(row.expression, inScope)
   }
   const bases = new Map<EditableVariableRow, string>()
-  const read = (row: EditableVariableRow) => {
-    if (bases.has(row)) return
+  for (const row of rows) {
+    if (!isExpressionRow(row)) continue
     const seen = new Set([row])
     // Of the rows around it, not their previews, so a circle of variables that name each other ends.
     for (const member of seen) if (isExpressionRow(member)) for (const [, other] of named(member)) seen.add(other)
-    bases.set(row, '')
-    for (const member of seen) if (isExpressionRow(member)) read(member)
-    bases.delete(row)
     bases.set(row, JSON.stringify([...seen].map(member => [
-      member.namespace, member.name, member.ssisType, member.sensitive, ...(isExpressionRow(member) ? [member.expression.trim()] : [null, member.value])
+      member.namespace, member.name, member.ssisType, member.sensitive, member.value, isExpressionRow(member) ? member.expression.trim() : null
     ])))
   }
-  for (const row of rows) if (isExpressionRow(row)) read(row)
   return bases
 }
 
@@ -80,7 +76,7 @@ export function useVariablePreviews({ store, projectId, packageId, evaluate }: {
         ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
         ...(removed.length > 0 ? { removedVariables: removed } : {})
       }).then((result): Partial<EditableVariableRow> => result.valid
-        ? { evaluatedPreview: result.isNull ? 'NULL' : (result.resultValue ?? ''), evaluatedNull: result.isNull, evaluationError: null }
+        ? { evaluatedPreview: result.isNull ? 'NULL' : (result.resultValue ?? ''), evaluationError: null }
         : { evaluationError: result.diagnostics.find(item => item.severity === 'error')?.message ?? 'Expression evaluation failed.' },
       (error: unknown) => ({ evaluationError: error instanceof Error ? error.message : 'Expression evaluation failed.' }))
       // The grid may have changed meanwhile: another value goes into the next round.

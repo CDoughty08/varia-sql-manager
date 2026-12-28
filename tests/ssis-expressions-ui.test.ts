@@ -425,8 +425,8 @@ describe('Unsaved variables in an expression', () => {
     async function openGrid() {
       vi.useFakeTimers()
       const evaluateExpression = vi.fn(async (input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => {
-        const value = (name: string) => input.overrides?.[`@[User::${name}]`]?.value ?? 'saved'
-        return input.expression.includes('Inner') ? evaluated(`${value('Inner')}!`) : input.expression.includes('StagingRowCount') ? evaluated(`inner ${value('StagingRowCount')}`) : evaluated('other')
+        const count = input.overrides?.['@[User::StagingRowCount]']?.value ?? 'saved', inner = input.overrides?.['@[User::Inner]']?.expression
+        return input.expression.includes('Inner') ? evaluated(inner?.includes('StagingRowCount') ? `inner ${count}!` : 'saved!') : input.expression.includes('StagingRowCount') ? evaluated(`inner ${count}`) : evaluated('other')
       })
       const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: false, expression: '' }))
       exprHook.mockResolvedValueOnce({ accepted: true, expression: '"inner " + @StagingRowCount' })
@@ -449,14 +449,16 @@ describe('Unsaved variables in an expression', () => {
       }
     }
 
-    it('are calculated again after each edit, those they are calculated from first', async () => {
+    it('are calculated again after each edit', async () => {
       const { evaluateExpression, type, preview, settle } = await openGrid()
       expect([preview('Inner'), preview('Outer'), preview('Alone')]).toEqual(['inner saved', 'inner saved!', 'alone'])
       type('7')
       await settle()
       expect([preview('Inner'), preview('Outer'), preview('Alone')]).toEqual(['inner 7', 'inner 7!', 'alone'])
       expect(evaluateExpression).toHaveBeenCalledTimes(2)
-      expect(evaluateExpression.mock.lastCall![0]).toMatchObject({ scopeId, overrides: { '@[User::Inner]': { value: 'inner 7', isNull: false } } })
+      const outer = evaluateExpression.mock.calls.find(([input]) => input.expression.includes('Inner'))![0]
+      expect(outer).toMatchObject({ scopeId, overrides: { '@[User::StagingRowCount]': { value: '7' } } })
+      expect(outer.overrides!['@[User::Inner]']).toEqual({ value: '', isNull: false, dataType: 'DT_WSTR', expression: '"inner " + @StagingRowCount' })
       type('8')
       await settle()
       expect([preview('Inner'), preview('Outer')]).toEqual(['inner 8', 'inner 8!'])
@@ -474,7 +476,7 @@ describe('Unsaved variables in an expression', () => {
     it('are taken from the latest edit, also when it comes while they are calculated', async () => {
       const answers: (() => void)[] = []
       const { evaluateExpression, type, preview, settle } = await openGrid()
-      evaluateExpression.mockImplementation(input => new Promise(resolve => { answers.push(() => resolve(evaluated(`${input.overrides?.[input.expression.includes('Inner') ? '@[User::Inner]' : '@[User::StagingRowCount]']?.value}`))) }))
+      evaluateExpression.mockImplementation(input => new Promise(resolve => { answers.push(() => resolve(evaluated(`${input.overrides?.['@[User::StagingRowCount]']?.value}`))) }))
       type('1')
       await settle()
       expect(answers).toHaveLength(1)
@@ -484,15 +486,17 @@ describe('Unsaved variables in an expression', () => {
       expect([preview('Inner'), preview('Outer')]).toEqual(['2', '2'])
     })
 
-    it('are sent as NULL, not as that word, when their expression gives NULL', async () => {
-      const { type, openEditor, evaluateExpression, preview, settle } = await openGrid()
-      evaluateExpression.mockImplementation(async input => input.expression.includes('StagingRowCount') ? { ...evaluated(''), resultValue: null, isNull: true } : evaluated('done'))
-      type('7')
-      await settle()
-      expect(preview('Inner')).toBe('NULL')
-      expect(evaluateExpression.mock.lastCall![0].overrides!['@[User::Inner]']).toEqual({ isNull: true, dataType: 'DT_WSTR' })
-      const inner = (await openEditor('Alone')).find(variable => variable.name === 'Inner')!
-      expect(expressionOverrides({ expression: '@Inner', variables: [inner], savedPackage: true }).overrides).toEqual({ '@[User::Inner]': { isNull: true, dataType: 'DT_WSTR' } })
+    it('are sent with their expression, whatever it gives or whether it can be evaluated', async () => {
+      const { type, openEditor, evaluateExpression, settle } = await openGrid()
+      const failed = { code: 'EXPR_TYPE_MISMATCH', severity: 'error' as const, message: 'No.', start: 0, length: 1 }
+      for (const [value, result] of [['7', { resultValue: null, isNull: true }], ['8', { valid: false, diagnostics: [failed] }]] as const) {
+        evaluateExpression.mockImplementation(async () => ({ ...evaluated('done'), ...result }))
+        type(value)
+        await settle()
+        const inner = (await openEditor('Alone')).find(variable => variable.name === 'Inner')!
+        expect(inner.valuePreview).toBe(value === '7' ? 'NULL' : '')
+        expect(expressionOverrides({ expression: '@Inner', variables: [inner], savedPackage: true }).overrides).toEqual({ '@[User::Inner]': { value: '', isNull: false, dataType: 'DT_WSTR', expression: '"inner " + @StagingRowCount' } })
+      }
     })
 
     it('are tried once for each edit when they cannot be calculated', async () => {
@@ -570,6 +574,8 @@ describe('Unsaved variables in an expression', () => {
     expect(unsaved([{ ...count!, scopeId: 'Package\\Seq' }, path!])).toEqual([])
     expect(unsaved([count!, { ...path!, evaluatedPreview: 'other' }])).toEqual([])
     expect(unsaved([count!, { ...path!, expression: '"new"' }])).toEqual(['ArchivePath'])
+    // Its design value counts when the expression fails.
+    expect(unsaved([count!, { ...path!, value: 'other' }])).toEqual(['ArchivePath'])
     expect(unsaved([count!, { ...path!, evaluateAsExpression: false, expression: '' }])).toEqual(['ArchivePath'])
     expect(unsaved([{ ...count!, sensitive: true, value: null }, path!])).toEqual([])
   })
@@ -600,6 +606,12 @@ describe('Unsaved variables in an expression', () => {
       // A test value takes the place of the variable's own.
       expect(sent(`@${variables.at(-1)!.name}`, variables, { [`@[User::${variables.at(-1)!.name}]`]: { value: '' } }).problem).toBeUndefined()
     }
+    const object = { ...variable('Any'), dataType: 'DT_UNKNOWN' }
+    expect([object, { ...object, scope: 'Column' }].map(item => Object.values(sent('@Any + [Any]', [item]).overrides)[0]!.dataType)).toEqual(['Object', 'DT_UNKNOWN'])
+    const own = (expression: string) => ({ ...variable('Own'), expression, designValue: '5' })
+    expect(sent('@Own', [own('1 + 1')]).overrides).toEqual({ '@[User::Own]': { value: '5', isNull: false, dataType: 'DT_WSTR', expression: '1 + 1' } })
+    expect(sent('@Own', [own('1'.repeat(ssisExpressionLimits.maxExpressionChars + 1))]).problem).toBeDefined()
+    expect(sent('@Own', [own('@[User::V128]'), ...tooMany]).overrides['@[User::V128]']).toBeDefined()
     const saved = { scope: 'User', name: 'Path', dataType: 'DT_WSTR', valuePreview: '', expression: '@[User::Folder] + "x"' }
     const folder = { ...saved, name: 'Folder', expression: '@[User::V128]' }
     expect(sent('@[User::Path]', [...tooMany, saved, folder]).overrides['@[User::V128]']).toBeDefined()

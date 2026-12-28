@@ -5,12 +5,11 @@ export interface SsisExpressionVariableRef {
   readonly name: string
   readonly dataType: string
   readonly valuePreview?: string
-  /** The value is NULL; `valuePreview` is then only the word for it. */
-  readonly isNull?: true
-  /** The saved package does not have it like this, so it is evaluated with this value. */
+  /** The saved package does not have it like this, so the backend gets its value, or its expression and `designValue`. */
   readonly unsaved?: true
-  /** The expression the backend evaluates it with, itself with the unsaved values. */
+  /** The expression the backend evaluates it with, itself with the unsaved values. `valuePreview` is what it gave last. */
   readonly expression?: string
+  readonly designValue?: string
 }
 
 export interface SsisExpressionEditorRequest {

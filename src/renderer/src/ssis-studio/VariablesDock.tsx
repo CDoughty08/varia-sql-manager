@@ -201,7 +201,6 @@ export default function VariablesDock({
       expression: result.expression,
       evaluateAsExpression: trimmed.length > 0,
       evaluatedPreview: fallbackPreview,
-      evaluatedNull: false,
       evaluationError: null,
       previewBasis: null
     })

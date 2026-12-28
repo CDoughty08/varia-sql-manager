@@ -585,14 +585,13 @@ export class SsisCanvasEngine {
     return this.options.overlays?.() ?? { top: this.options.fitTopInset ?? 0 }
   }
 
-  /** The content without most of the margin of the scene's bounds, which would cost a low canvas much of its size. */
+  /** The content without the margin of the scene's bounds, which would cost a low canvas much of its size. */
   private tightBounds(): Rect {
     const { dataFlow, scene } = this.options
     const items = dataFlow
       ? [...dataFlow.scene.components, ...dataFlow.scene.paths.map(path => path.bounds), ...pathPillRoom(dataFlow.scene), ...(dataFlow.scene.annotations ?? [])]
       : [...scene.nodes, ...scene.constraints.map(constraint => constraint.bounds), ...(scene.annotations ?? [])]
-    const tight = unionRect(items)
-    return tight ? { x: tight.x - 8, y: tight.y - 8, width: tight.width + 16, height: tight.height + 16 } : this.contentBounds()
+    return unionRect(items) ?? this.contentBounds()
   }
 
   private contentBounds(): Rect {

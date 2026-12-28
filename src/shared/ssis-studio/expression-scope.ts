@@ -12,8 +12,6 @@ export interface SsisScopedVariable {
   readonly sensitive: boolean
   readonly value?: string | null
   readonly evaluatedPreview?: string | null
-  /** The expression gives NULL, which `evaluatedPreview` can only show as a word. */
-  readonly evaluatedNull?: boolean
   readonly evaluationError?: string | null
   readonly evaluateAsExpression?: boolean
   readonly expression?: string
@@ -117,13 +115,13 @@ function variablesInScope<T extends SsisScopedVariable>(variables: readonly T[],
   return new Map([...scoped].map(([key, entry]) => [key, entry.variable]))
 }
 
-/** Whether the saved package gives an expression another value for it. One that is a saved expression is evaluated anew, so its value does not count. */
+const expressionOf = ({ evaluateAsExpression, expression }: SsisScopedVariable): string => evaluateAsExpression ? expression?.trim() ?? '' : ''
+
+/** Whether the saved package has it otherwise. What a saved expression gives is evaluated anew, so its preview does not count. */
 function isUnsaved(variable: SsisScopedVariable, saved: SsisScopedVariable | undefined): boolean {
   if (variable.sensitive || !variable.name.trim()) return false
   if (!saved || saved.sensitive || saved.ssisType !== variable.ssisType) return true
-  const expressionOf = ({ evaluateAsExpression, expression }: SsisScopedVariable) => evaluateAsExpression ? expression?.trim() ?? '' : ''
-  const expression = expressionOf(variable)
-  return expression !== expressionOf(saved) || (!expression && (variable.value ?? '') !== (saved.value ?? ''))
+  return expressionOf(variable) !== expressionOf(saved) || (variable.value ?? '') !== (saved.value ?? '')
 }
 
 /** How deep each scope that an expression in this position sees is, the package first. */
@@ -159,14 +157,10 @@ export function expressionReferences<T extends SsisScopedVariable>(expression: s
   return found
 }
 
-/** The value an expression that names the variable gets: that of its own expression, or of its design value where that has none. */
-function valueOf(variable: SsisScopedVariable): Pick<SsisExpressionVariableRef, 'valuePreview' | 'isNull'> {
-  if (variable.sensitive) return { valuePreview: '[SENSITIVE]' }
-  if (variable.evaluateAsExpression && variable.expression?.trim()) {
-    if (variable.evaluationError) return { valuePreview: variable.value ?? '' }
-    if (variable.evaluatedNull) return { valuePreview: 'NULL', isNull: true }
-  }
-  return { valuePreview: variable.evaluatedPreview ?? variable.value ?? '' }
+/** The value to list: that of its own expression, or its design value where that has none. */
+function previewOf(variable: SsisScopedVariable): string {
+  if (variable.sensitive) return '[SENSITIVE]'
+  return (expressionOf(variable) && variable.evaluationError ? undefined : variable.evaluatedPreview) ?? variable.value ?? ''
 }
 
 /** The parameters, the variables of the scope and those around it, and the system variables. */
@@ -181,8 +175,9 @@ export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, p
       scope: variable.namespace,
       name: variable.name,
       dataType: variable.ssisType,
-      ...valueOf(variable),
-      ...(isUnsaved(variable, saved.get(key)) ? { unsaved: true } : variable.evaluateAsExpression && variable.expression?.trim() ? { expression: variable.expression } : {})
+      valuePreview: previewOf(variable),
+      ...(isUnsaved(variable, saved.get(key)) ? { unsaved: true } : {}),
+      ...(expressionOf(variable) ? { expression: variable.expression, designValue: variable.value ?? '' } : {})
     })),
     ...snapshot.systemVariables.map(variable => ({ scope: 'System', name: variable.name, dataType: variable.ssisType, valuePreview: variable.previewValue }))
   ]

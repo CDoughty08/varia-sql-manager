@@ -19,6 +19,7 @@ internal static class SsisExpressionChecks
         CheckBuiltInFunctions(check);
         CheckDiagnosticsAndSpans(check);
         CheckDepthLengthAndDoSBounds(check);
+        CheckUnsavedVariables(check);
         await CheckBackendHandlersAndSecretIsolationAsync(check, json);
     }
 
@@ -237,6 +238,67 @@ internal static class SsisExpressionChecks
         var bomb = SsisExpressionEngine.Evaluate("REPLICATE(\"1234567890\", 10000)");
         check(!bomb.Valid && bomb.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.StringResultTooLong),
             "REPLICATE string amplification fails safely with EXPR_STRING_TOO_LONG");
+    }
+
+    /// <summary>An unsaved variable gives an expression what it will give it once it is saved.</summary>
+    private static void CheckUnsavedVariables(Action<bool, string> check)
+    {
+        static DtsxVariable Variable(string name, int type, string value, string? expression = null) =>
+            new() { ObjectName = name, DataType = type, Value = value, EvaluateAsExpression = expression is not null, Expression = expression };
+        static string Evaluate(string expression, DtsxVariable[] saved, DtsxVariable[]? unsaved = null, string? testKey = null, string? testValue = null)
+        {
+            var package = new DtsxPackage { ObjectName = "Package" };
+            package.Variables.AddRange(saved);
+            var overrides = (unsaved ?? []).ToDictionary(v => $"@[User::{v.ObjectName}]", v =>
+            {
+                // As the renderer sends it: the type by its name alone.
+                var type = SsisDataType.FromDtsxVariableTypeCode(v.DataType);
+                return new SsisStudioExpressionOverrideDto(v.Value, type.Kind == SsisDataTypeKind.Unknown ? "Object" : type.ToSsisString().Split('(')[0], Expression: v.Expression);
+            });
+            if (testKey is not null) overrides[testKey] = new(testValue, "DT_I4");
+            var context = SsisStudioExpressionHelpers.BuildEvaluationContext(package, null, null, SsisStudioExpressionHelpers.CollectScopes(package), overrides);
+            var result = SsisExpressionEngine.Evaluate(expression, context);
+            return result.Valid ? $"{result.ResultType.ToSsisString()} {result.Value?.FormatDisplay()}" : result.Diagnostics.First(d => d.Severity == SsisExpressionDiagnosticSeverity.Error).Message;
+        }
+
+        string[] uses = ["@[User::X]", "(DT_WSTR, 40) @[User::X] + \"!\"", "\"n\" + @[User::X]", "@X + 1"];
+        var different = new List<string>();
+        void Compare(DtsxVariable x, params DtsxVariable[] others)
+        {
+            foreach (var use in uses)
+            {
+                var (saved, unsaved) = (Evaluate(use, [x, .. others]), Evaluate(use, [Variable("X", 8, "old", "\"old\""), .. others], [x]));
+                if (saved != unsaved) different.Add($"{x.DataType} '{x.Value}' {x.Expression}, {use}: saved {saved}, unsaved {unsaved}");
+            }
+        }
+        foreach (var type in new[] { 2, 3, 4, 5, 6, 7, 8, 11, 13, 14, 16, 17, 18, 19, 20, 21, 72 })
+        {
+            foreach (var value in new[] { "", "7", "abc", "12.5", "99999999999", "True", "2026-12-03 04:05:06" }) Compare(Variable("X", type, value));
+            foreach (var expression in new[] { "@[User::T] * 2", "\"abc\"", "10 / 4.0", "NULL(DT_I4)", "(DT_DBTIMESTAMP) \"2026-12-03 04:05:06\"", "@[User::Missing]" }) Compare(Variable("X", type, "abc", expression), Variable("T", 3, "500"));
+        }
+        check(different.Count == 0, "An unsaved variable evaluates like the saved one, whatever its type, value and expression" + string.Concat(different.Take(5).Select(line => "\n  " + line)));
+
+        var invalid = Evaluate("(DT_WSTR, 10) @[User::T] + \" rows\"", [Variable("T", 3, "500")], [Variable("T", 3, "abc")]);
+        check(invalid == "Variable or parameter '@[User::T]' has an invalid design value: Design value 'abc' is not valid for DT_I4."
+            && Evaluate("[Amount] + 1", [], null, "[Amount]", "abc").Contains("'abc' is not valid for DT_I4", StringComparison.Ordinal),
+            "A value that does not fit its type is an error before it is saved too, and so is a test value");
+
+        // SSIS gives a variable the type of its expression, whatever it was declared as.
+        DtsxVariable[] doubled = [Variable("T", 3, "500"), Variable("X", 8, "", "@[User::T] * 2")];
+        check(Evaluate("@[User::X] + 1", doubled) == "DT_I4 1001" && Evaluate("@[User::X] + 1", [doubled[0]], [doubled[1]]) == "DT_I4 1001"
+            && Evaluate("@[User::X] + 1", [doubled[0]], [doubled[1]], "@[User::T]", "7") == "DT_I4 15"
+            && Evaluate("@[User::X] + 1", doubled, null, "@[User::X]", "7") == "DT_I4 8",
+            "A variable has the type of its expression, which uses the test value of another one and gives way to its own");
+
+        // Each names the next one, so the first in the package is the last that can be evaluated.
+        DtsxVariable[] chain = [.. Enumerable.Range(0, 12).Select(i => Variable($"V{i}", 3, "0", $"@[User::V{i + 1}] + 1")), Variable("V12", 3, "1")];
+        DtsxVariable[] ring = [Variable("A", 3, "0", "@[User::B] + 1"), Variable("B", 3, "0", "@[User::A] + 1")];
+        check(Evaluate("@[User::V0]", chain) == "DT_I4 13" && Evaluate("@[User::V0]", [], chain) == "DT_I4 13" && Evaluate("@[User::A]", ring) == Evaluate("@[User::A]", [], ring),
+            "Expressions are evaluated after those they name, however many, and a circle of them ends");
+
+        var other = Variable("X", 3, "1", "2");
+        other.Namespace = "Other";
+        check(Evaluate("@X", [other]) == "DT_I4 2", "A variable of another namespace has the value of its expression without its namespace too");
     }
 
     private static async Task CheckBackendHandlersAndSecretIsolationAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -611,7 +673,11 @@ internal static class SsisExpressionChecks
             var tooLong = false;
             try { await LengthOf(65_537); }
             catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { tooLong = true; }
-            check(await LengthOf(65_536) == "65536" && tooLong, "A test value can be 65,536 characters long and no longer");
+            try { await EvaluateWithout("1", [], new() { ["@[User::Shadowed]"] = new("", Expression: new string('1', 4_001)) }); tooLong = false; }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { }
+            var unfit = await EvaluateWithout("@[User::Shadowed]", [], new() { ["@[User::Shadowed]"] = new("abc", DataType: "DT_I4") });
+            check(!unfit.Valid && unfit.ReferencedVariables.Single().ResolvedValue == "abc", "A value that does not fit its type is listed as it is, not as NULL");
+            check(await LengthOf(65_536) == "65536" && tooLong, "A test value can be 65,536 characters long and the expression of a variable 4,000, and no longer");
             var badRemoved = 0;
             foreach (var removed in new List<string>[] { [""], [new string('x', 261)], [.. Enumerable.Repeat("User::X", 1_025)] })
             {

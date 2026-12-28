@@ -29,6 +29,8 @@ export interface CanvasOverlays {
 /** One row of the selection bar with its margins: the room kept for it even while nothing is selected. */
 export const CANVAS_TOP_INSET = 48
 const REVEAL_MARGIN = 16
+/** Kept free around fitted content at any zoom: the focus ring of the canvas lies up to 6 px inside its edge. */
+const FIT_MARGIN = 8
 /** Below this the data flow canvas draws no path labels, and names can hardly be read. */
 export const MIN_READABLE_SCALE = 0.35
 
@@ -70,7 +72,7 @@ const topRoom = (overlays: CanvasOverlays, height: number) => isLowCanvas(height
 
 /**
  * The zoom-to-fit camera under the selection bar. Content that would run under the minimap is fitted beside it or above
- * it instead, whichever leaves it larger, and `content`, which is `bounds` without its margin, is kept out from under the
+ * it instead, whichever leaves it larger, and `content`, which is `bounds` without any margin, is kept out from under the
  * zoom buttons where that costs little size. A low canvas keeps clear of the bar only while it shows; there `content` is
  * what is fitted, and it stays readable.
  */
@@ -99,12 +101,12 @@ const LEAST_CLEAR_SHARE = 0.6
 /** `camera`, or where it has `content` under the zoom buttons, the largest and then nearest one that shows all of it. */
 function clearOfNav(camera: Camera, content: Rect, viewport: Size, overlays: CanvasOverlays): Camera {
   const { width, height } = viewport, { minimap, nav } = overlays, top = topRoom(overlays, height)
-  if (!nav || overlap(placed(content, camera), navRect(nav, height)) === 0) return camera
+  if (!nav || overlap(withMargin(placed(content, camera)), navRect(nav, height)) === 0) return camera
   let best: Camera | undefined
   const moved = (view: Camera) => Math.hypot(view.x - camera.x, view.y - camera.y)
   for (const right of [0, minimap?.width ?? 0]) for (const left of [0, nav.width]) for (const bottom of [0, nav.height, minimap?.height ?? 0]) {
     const roomX = width - left - right, roomY = height - top - bottom
-    const scale = Math.min(camera.scale, roomX / content.width, roomY / content.height)
+    const scale = Math.min(camera.scale, scaleWithin(content, roomX, roomY))
     if (scale < Math.max(0.2, camera.scale * LEAST_CLEAR_SHARE)) continue
     const next = {
       scale,
@@ -119,23 +121,30 @@ function clearOfNav(camera: Camera, content: Rect, viewport: Size, overlays: Can
   return best ?? camera
 }
 
-/** `content` comes with the little margin it needs here, so all of the room is used. */
+/** Uses all of the room but the little margin. */
 function fitLow(content: Rect, width: number, height: number, top: number, nav: Size | undefined): Camera {
-  const scaleIn = (roomX: number, roomY: number) => Math.min(1, Math.max(1, roomX) / content.width, Math.max(1, roomY) / content.height)
+  const scaleIn = (roomX: number, roomY: number) => Math.min(1, scaleWithin(content, roomX, roomY))
   const readable = Math.max(0.2, Math.min(MIN_READABLE_SCALE, scaleIn(width, height)))
-  const beside = (left: number): Camera => {
-    const roomX = width - left, roomY = height - top, scale = Math.max(readable, scaleIn(roomX, roomY))
+  const place = (left: number, bottom: number): Camera => {
+    const roomX = width - left, roomY = height - top - bottom, scale = Math.max(readable, scaleIn(roomX, roomY))
     return {
       scale,
       x: Math.round(left + (roomX - content.width * scale) / 2 - content.x * scale),
       // What is too tall starts under the selection bar instead of behind it.
-      y: Math.round(top + Math.max(0, roomY - content.height * scale) / 2 - content.y * scale)
+      y: Math.round(top + Math.max(FIT_MARGIN, (roomY - content.height * scale) / 2) - content.y * scale)
     }
   }
-  const whole = beside(0)
-  if (!nav || whole.x + content.x * whole.scale >= nav.width || whole.y + (content.y + content.height) * whole.scale <= height - nav.height) return whole
-  const clear = beside(nav.width)
-  return clear.scale >= whole.scale * LEAST_CLEAR_SHARE ? clear : whole
+  const whole = place(0, 0)
+  if (!nav) return whole
+  const shown = withMargin(placed(content, whole))
+  if (shown.x >= nav.width || shown.y + shown.height <= height - nav.height) return whole
+  const above = place(0, nav.height), beside = place(nav.width, 0)
+  // Where it has to stay readable, it may be too large for that room.
+  const clear = [
+    ...(withMargin(placed(content, above)).height <= height - top - nav.height + 0.5 ? [above] : []),
+    ...(withMargin(placed(content, beside)).width <= width - nav.width + 0.5 ? [beside] : [])
+  ].filter(({ scale }) => scale >= whole.scale * LEAST_CLEAR_SHARE)
+  return clear.reduce((best, next) => next.scale > best.scale + 0.001 ? next : best, clear[0] ?? whole)
 }
 
 /** Whether a canvas that is now `width` by `height` should zoom to fit again: nobody has panned, zoomed or changed its content since it last did. */
@@ -183,6 +192,11 @@ function shiftInto(start: number, size: number, from: number, to: number, before
 }
 
 const placed = (rect: Rect, camera: Camera): Rect => ({ x: camera.x + rect.x * camera.scale, y: camera.y + rect.y * camera.scale, width: rect.width * camera.scale, height: rect.height * camera.scale })
+
+const withMargin = ({ x, y, width, height }: Rect): Rect => ({ x: x - FIT_MARGIN, y: y - FIT_MARGIN, width: width + 2 * FIT_MARGIN, height: height + 2 * FIT_MARGIN })
+
+/** The scale at which `content` fills this room but for its margin. */
+const scaleWithin = (content: Rect, roomX: number, roomY: number) => Math.min(Math.max(1, roomX - 2 * FIT_MARGIN) / content.width, Math.max(1, roomY - 2 * FIT_MARGIN) / content.height)
 
 const navRect = (nav: Size, height: number): Rect => ({ x: 0, y: height - nav.height, ...nav })
 
