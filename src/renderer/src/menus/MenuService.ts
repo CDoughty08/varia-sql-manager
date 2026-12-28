@@ -162,6 +162,8 @@ export class MenuService implements Disposable {
   /** Where a tab's pointer menu closed without a choice returns focus: a right-click on a tab, shown or not, is not a move
    *  to it, and the next Backspace there would close it. A chosen command still finds its tab focused. */
   private dismissed?: { readonly focus: unknown }
+  /** The document of the tab the open context menu is for. */
+  private tab?: string
   /** The latest non-DOM focus token outside the menus, the menubar, and the quick input (for stateless fixtures). */
   private lastFocus: unknown
   /** The latest focused DOM element per window Document, so Main's menubar never restores focus to a popout window. */
@@ -262,6 +264,7 @@ export class MenuService implements Disposable {
     })
   }
   ownsKeyboard(): boolean { return this.controller.ownsKeyboard() }
+  menuTab(): string | undefined { return this.tab }
   /** The DOM element focus will return to when the currently open menu closes, if any. */
   restoreElement(): Element | undefined { return this.ownsKeyboard() && isElement(this.restoreTarget) ? this.restoreTarget : undefined }
   close(reason: CloseReason): void { this.controller.close(reason) }
@@ -476,6 +479,7 @@ export class MenuService implements Disposable {
     if (this.controller.view.source !== 'context') return false
     if (mark) { mark.setAttribute('data-menu-target', ''); this.marked = mark }
     this.menuFor.set(mark)
+    this.tab = target?.kind === 'documentTab' ? target.tabId : undefined
     const { id } = this.controller.view.levels[0]
     if (target) void this.options.settled?.(target)?.then(read => { if (read) this.controller.refreshContext(id, this.resolve(menu, read, surface)) }).catch(onUnexpectedError)
     return true
@@ -583,6 +587,7 @@ export class MenuService implements Disposable {
   }
   private closed(reason: CloseReason): void {
     this.tabbedIn = false
+    this.tab = undefined
     this.scrolled = undefined
     this.marked?.removeAttribute('data-menu-target')
     if (this.marked && this.menuFor.getSnapshot() === this.marked) this.menuFor.set(undefined)

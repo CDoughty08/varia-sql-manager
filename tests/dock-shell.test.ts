@@ -491,6 +491,29 @@ describe('DockShell shared outer dock', () => {
     await run(() => handle.close('search'))
     expect(document.activeElement).toBe(buttons.get('editor'))
   })
+  it.each([
+    ['gives a window its layout opened the keyboard once it is the one in use', false, 'button'],
+    ['leaves the keyboard of a window its layout opened alone after a press there', true, 'body']
+  ])('%s', async (_name, press, place) => {
+    const child = childWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const main = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const { f, handleRef } = mountSsisDockShell({ allowPopout: true, initialLayout: { ...defaultSsisLayout(1280, 800), windows: [{ id: crypto.randomUUID(), panes: ['variables', 'search'], active: 'search', bounds: { x: 100, y: 100, width: 600, height: 400 } }] } })
+    f.attachWindow.mockImplementation(((target: Window) => windows.add(target, { workspace: 'ssis', popoutKind: 'panel' })) as never)
+    await flushMicrotasks()
+    cleanups.push(() => { act(() => handleRef.current!.forceClose('variables')); act(() => handleRef.current!.forceClose('search')) })
+    child.page.querySelector('[data-testid="search"]')!.append(child.page.createElement('button'))
+    await drawFrames()
+    // Behind the main window: no press or focus is taken from there.
+    expect(child.page.activeElement).toBe(child.page.body)
+    if (press) child.fire('keydown')
+    main.mockReturnValue(false)
+    child.state.front = true
+    child.fire('focus')
+    await drawFrames()
+    expect(child.page.activeElement?.localName).toBe(place)
+    expect(child.view.focus).not.toHaveBeenCalled()
+  })
   it('keeps the keyboard in a window as the tab that had it closes or docks its panel', async () => {
     const child = childWindow()
     vi.spyOn(window, 'open').mockReturnValue(child.view)

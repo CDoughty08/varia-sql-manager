@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startFocus } from '../src/renderer/src/core/start-focus'
+import { buildPopoutRecord } from '../src/renderer/src/editor-groups/popout-window-host'
 import { windows } from '../src/renderer/src/core/windows'
 
 const cleanups: (() => void)[] = []
@@ -66,6 +67,19 @@ describe('the keyboard at the start', () => {
     two.frames()
     expect(two.focusMain).not.toHaveBeenCalled()
   })
+  it('is still due after presses in another window only', () => {
+    const { first, state, editor, draw, frames } = start({ front: false }), other = Object.assign(new EventTarget(), { requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} }) as unknown as Window
+    const added = windows.add(other, { popoutKind: 'panel' })
+    cleanups.push(() => added.dispose())
+    draw()
+    first.begin()
+    frames()
+    other.dispatchEvent(new Event('keydown'))
+    state.front = true
+    window.dispatchEvent(new Event('focus'))
+    frames()
+    expect(document.activeElement).toBe(editor)
+  })
   it('waits for the window to come forward rather than bringing it there', () => {
     const { first, state, editor, focusMain, draw, frames } = start({ front: false })
     draw()
@@ -87,6 +101,29 @@ describe('the keyboard at the start', () => {
     state.panel = true
     frames()
     expect(document.activeElement).toBe(editor)
+  })
+  it('goes to a query window restored behind the active one when the user first comes to it, not as the window opens', () => {
+    const page = document.implementation.createHTMLDocument('Query'), editor = page.body.appendChild(page.createElement('textarea'))
+    const target = Object.assign(new EventTarget(), { document: page, closed: false, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {} }) as unknown as Window
+    let front = false
+    page.hasFocus = () => front
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => !front)
+    const added = windows.add(target, { popoutKind: 'editor' }), dispose = vi.fn(), bounds = { x: 0, y: 0, width: 600, height: 400 }
+    const onFirstFocus = vi.fn(() => editor.focus()), frames = () => vi.advanceTimersByTime(500)
+    const record = buildPopoutRecord({
+      id: 'w', name: 'w', dipBounds: bounds, pendingInit: { documents: ['q'] }, suppressInitialFocus: true, onFirstFocus, onClosed: () => {},
+      opened: { target, frame: { root: page.body, setTitle: () => {}, dispose }, status: { dispose }, listeners: added } as never
+    })
+    cleanups.push(() => record.dispose())
+    const come = (there: boolean) => { front = there; if (there) target.dispatchEvent(new Event('focus')); frames() }
+    come(true)
+    expect(onFirstFocus).not.toHaveBeenCalled()
+    come(false)
+    come(true)
+    expect(page.activeElement).toBe(editor)
+    come(false)
+    come(true)
+    expect(onFirstFocus).toHaveBeenCalledTimes(1)
   })
   it('is left alone once the workbench is gone', () => {
     const { first, focusMain, draw, frames } = start()

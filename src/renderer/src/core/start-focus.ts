@@ -12,32 +12,46 @@ const startFrames = 240
 export interface StartPlace { readonly groups: Pick<EditorGroupService, 'focusMain'>; readonly panes: { getSnapshot(): Pick<ReturnType<SsisPaneService['getSnapshot']>, 'editor'> } }
 
 /**
- * The keyboard's place once the start or the restore of the last session is done: the document the main window shows, as
- * after New Query. Only while focus is nowhere and the user has pressed nothing since this was made, and only once the
- * main window is the one in use: another application, or a restored query window, never loses the front to it.
- * A closed editor panel stays closed: focusing its document would open it again.
+ * The first place of the keyboard in `view`, which nothing has had since it opened: `enter` puts it there, asked again on
+ * the next frames until its content is drawn. Only while focus is nowhere in that window and the user has pressed nothing in
+ * it since this was made (a press in another window says nothing about this one), and only once it is the one in use: another
+ * application, or another of Varia's windows, never loses the front to it. `begin` starts now, `wait` when the window next comes forward.
  */
-export function startFocus(shown: () => StartPlace): Disposable & { begin(): void } {
-  const input = windows.inputRevision
-  let cancel: (() => void) | undefined, waiting: Disposable | undefined, left = startFrames, disposed = false
+export function firstFocus(view: Window | undefined, enter: () => void): Disposable & { begin(): void; wait(): void } {
+  let cancel: (() => void) | undefined, waiting: Disposable | undefined, left = startFrames, done = false
+  const dispose = () => { done = true; cancel?.(); waiting?.dispose(); pressed.dispose() }
+  const pressed = windows.onDidInput(target => { if (target === view) dispose() })
   // Also on a page that holds it only until its content is drawn: such a page may still move, which drops the focus.
   const nowhere = (page: Document) => !page.activeElement || page.activeElement === page.body || page.activeElement.matches('[data-focus-stand-in]')
   const attempt = () => {
     cancel = undefined
-    const page = mainDocument()
-    if (disposed || !page || !windows.main || input !== windows.inputRevision || focusHeld() || !nowhere(page)) return
-    if (windows.active() !== windows.main || !page.hasFocus()) { waitForWindow(windows.main); return }
-    const { groups, panes } = shown()
-    if (panes.getSnapshot().editor && groups.focusMain() && !nowhere(page)) return
-    if (left-- > 0) cancel = nextFrame(attempt)
+    if (done || !view) return
+    const page = view === windows.main ? mainDocument() : view.closed ? undefined : view.document
+    if (!page || focusHeld() || !nowhere(page)) { dispose(); return }
+    if (windows.active() !== view || !page.hasFocus()) { waitForWindow(view); return }
+    enter()
+    if (nowhere(page) && left-- > 0) cancel = nextFrame(attempt)
+    else dispose()
   }
-  const waitForWindow = (view: Window) => {
+  const waitForWindow = (target: Window) => {
     const back = () => { waiting?.dispose(); waiting = undefined; cancel = nextFrame(attempt) }
-    view.addEventListener('focus', back)
-    waiting = { dispose: () => view.removeEventListener('focus', back) }
+    target.addEventListener('focus', back)
+    waiting = { dispose: () => target.removeEventListener('focus', back) }
   }
   return {
-    begin: () => { if (!disposed && !cancel && !waiting) cancel = nextFrame(attempt) },
-    dispose: () => { disposed = true; cancel?.(); waiting?.dispose() }
+    begin: () => { if (!done && !cancel && !waiting) cancel = nextFrame(attempt) },
+    wait: () => { if (!done && !cancel && !waiting && view) waitForWindow(view) },
+    dispose
   }
+}
+
+/**
+ * The keyboard's place once the start or the restore of the last session is done: the document the main window shows, as
+ * after New Query. A closed editor panel stays closed: focusing its document would open it again.
+ */
+export function startFocus(shown: () => StartPlace): Disposable & { begin(): void } {
+  return firstFocus(windows.main, () => {
+    const { groups, panes } = shown()
+    if (panes.getSnapshot().editor) groups.focusMain()
+  })
 }

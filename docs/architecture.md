@@ -1374,7 +1374,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `KeybindingService` (`src/renderer/src/core/keybindings.ts`) is the only key listener and routes keys to an open menu
   first; main handles no keys (`tests/keyboard-lint.test.ts`). Electron roles are commands (`role`): native menus show
   the role, custom menus and the palette run it through `varia:run-role`. Varia's two-part chords are `bridge`
-  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Monaco has two other rules:
+  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Over an open menu Monaco never sees the
+  prefix, so `KeybindingService` runs that chord itself: a tab's command on the menu's tab, any other in the editor's text
+  only; a second key that makes no chord is an ordinary one. Monaco has two other rules:
   Enter starting a new line instead of accepting a suggestion while a SQL editor's `variaSuggestKeepsWord` key is set
   (`registerSuggestEnter`, `src/renderer/src/languages/suggest-enter.ts`; the key follows the suggest widget's focused
   item, read through Monaco internals that `tests/monaco-keybindings.test.ts` pins), and Escape closing Peek's card (`registerPeekCardEscape`), while a query editor's `variaPeekCard` key is set (never in Peek's
@@ -1538,7 +1540,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
   - **The keyboard always has a place.** `startFocus` (`src/renderer/src/core/start-focus.ts`) gives it to the shown document
-    once the start or restore is done, unless its editor panel is closed. An SSIS document's panel is drawn before its content
+    once the start or restore is done, unless its editor panel is closed. A window a saved layout or session opened gets its
+    place the same way (`firstFocus`) once the user comes to it: a panel window its shown panel, a query window its query. An SSIS document's panel is drawn before its content
     and holds the focus only until something in it can (`data-focus-stand-in`, `handOnFocus` in
     `src/renderer/src/ssis-studio/document-focus.ts`), its visible canvas first. `DockShell` (`focusPane`, `focusRemaining`,
     `focusReturned`, `focusCovered`, `focusRelaid`, and `focusLeft` in a panel window) keeps the keyboard in a panel that shows as panels close, open and move and as a layout is reset or
@@ -1548,8 +1551,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     in Variables, Properties and Column Lineage as they turn to another package or the control that had it goes or is disabled,
     and is drawn again in a part of them that renders on its own; the package
     designer moves it between its own surfaces, and Next Query, Previous Query and Go to Query take it from one SSIS document to
-    the next (`EditorGroupService.focusDocument`), for a document is hidden with what had it. `startFocus` and `DockShell` yield
-    to any press since, and neither brings a window forward over the one in use: the main window's editor then gets the focus
+    the next (`EditorGroupService.focusDocument`), for a document is hidden with what had it. `DockShell` yields to any press since,
+    `firstFocus` to one in its own window, and neither brings a window forward over the one in use: the main window's editor then gets the focus
     when the user comes back.
   - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
     and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query

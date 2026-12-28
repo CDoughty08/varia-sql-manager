@@ -7,6 +7,7 @@ import type { DockSide } from '../contributions/shell'
 import { focusNowhere, focusToReturn, focusWindowOf, returnFocusTo } from '../core/focus'
 import { nextFrame } from '../core/frame'
 import { focusHeld } from '../core/modal'
+import { firstFocus } from '../core/start-focus'
 import { observeResize, windows } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { DockingGuides } from '../docking-guides'
@@ -145,6 +146,11 @@ function DockShellInner<
     undock: ids => undock(ids),
     reveal: id => reveal(id),
     onWindowClosed: active => focusReturned(active),
+    onWindowRestored: (id, target) => {
+      const first = firstFocus(target, () => { const record = popoutManager.records.find(item => item.id === id); if (record) enterPane(record.active) })
+      first.begin()
+      return first
+    },
     onRecordsChanged: records => setPopouts(records),
     onChanged: source => changed(source),
     onVisibilityChanged: () => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) },
