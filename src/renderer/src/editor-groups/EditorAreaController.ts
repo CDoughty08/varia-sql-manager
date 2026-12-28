@@ -45,6 +45,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       reconcile: defaultToMain => this.reconcile(defaultToMain),
       publish: overrideActiveId => this.publish(overrideActiveId),
       focusLater: doc => this.focusLater(doc),
+      focusShown: windowId => this.focusShown(windowId),
       withReconciling: run => {
         const prev = this.reconciling
         this.reconciling = true

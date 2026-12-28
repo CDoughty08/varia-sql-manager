@@ -60,6 +60,25 @@ describe('server disconnect coordinator', () => {
       { id: 'query-1', name: 'dirty.sql', dirty: true, running: true, job: true }, { id: 'query-2', name: 'results.sql', dirty: false, running: false, unsent: true }
     ])
   })
+  it('names the multi-server tabs that lose the server as a target beside its own queries', async () => {
+    const f = fixture()
+    const multi = (tab: string, more: Partial<DisconnectDocument> = {}): DisconnectDocument => ({ id: tab, name: `${tab}.sql`, database: '', revision: 1, dirty: false, query: true, running: false, multiMode: 'same',
+      multiTargets: [{ targetId: id(1), connectionId: f.handle.id, database: 'Sales', enabled: true, provider: 'sqlserver' }, { targetId: id(2), connectionId: id(60), database: 'Sales', enabled: true, provider: 'sqlserver' }], ...more })
+    f.host.confirm.mockResolvedValue('cancel')
+    f.state.docs = [f.state.docs[0]!, multi('idle'), multi('cross', { multiMode: 'cross', dirty: true, running: true, runningConnectionIds: [f.handle.id] }), multi('gated', { running: true, unsent: true }),
+      // Its run is on another server; and one whose targets are all elsewhere.
+      multi('other-run', { running: true, runningConnectionIds: [id(60)] }),
+      multi('elsewhere', { multiTargets: [{ targetId: id(2), connectionId: id(60), database: 'Sales', enabled: true, provider: 'sqlserver' }] })]
+    await f.coordinator.disconnect(id(1))
+    expect(f.host.confirm.mock.calls[0]![0].servers[0]).toMatchObject({ tabs: [{ id: 'query-1' }], targetOf: [
+      { id: 'idle', name: 'idle.sql', dirty: false, running: false }, { id: 'cross', name: 'cross.sql', dirty: true, running: true },
+      { id: 'gated', name: 'gated.sql', dirty: false, running: false, unsent: true }, { id: 'other-run', name: 'other-run.sql', dirty: false, running: false }
+    ] })
+    // Without one, the question says nothing about them.
+    f.state.docs = [f.state.docs[0]!]
+    await f.coordinator.disconnect(id(1))
+    expect(f.host.confirm.mock.calls[1]![0].servers[0]).not.toHaveProperty('targetOf')
+  })
   it('shows each BigQuery close note after the disconnect, naming its query, even once the tabs closed', async () => {
     const f = fixture(), sessionNote = vi.fn<NonNullable<DisconnectHost['sessionNote']>>()
     Object.assign(f.host, { sessionNote })
@@ -358,9 +377,10 @@ describe('server disconnect coordinator', () => {
     it('asks every question once for all of them, then disconnects each', async () => {
       const f = several()
       const results = await f.coordinator.disconnectMany(everyone, { folder: 'Finance', leaving: () => { f.order.push('leaving') } })
+      const targetOf = [{ id: 'both', name: 'both.sql', dirty: false, running: false }]
       expect(f.host.confirm).toHaveBeenCalledExactlyOnceWith({ folder: 'Finance', servers: [
-        { targetId: id(1), name: 'same-server', tabs: [{ id: 'one', name: 'one.sql', dirty: true, running: false }] },
-        { targetId: id(2), name: 'second-server', tabs: [{ id: 'two', name: 'two.sql', dirty: true, running: false }] }
+        { targetId: id(1), name: 'same-server', tabs: [{ id: 'one', name: 'one.sql', dirty: true, running: false }], targetOf },
+        { targetId: id(2), name: 'second-server', tabs: [{ id: 'two', name: 'two.sql', dirty: true, running: false }], targetOf }
       ] })
       expect(f.host.prepareClose).toHaveBeenCalledExactlyOnceWith(['one', 'two'])
       expect(f.host.prepareSessions).toHaveBeenCalledExactlyOnceWith(['one', 'two'])

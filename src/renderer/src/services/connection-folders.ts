@@ -1,16 +1,27 @@
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import {
-  assignConnectionToFolder, connectionFolderLimits, createConnectionFolder, deleteConnectionFolder, emptyConnectionFoldersState,
+  assignConnectionToFolder, connectionFolderLimits, connectionFolderMemberKey, createConnectionFolder, deleteConnectionFolder, emptyConnectionFoldersState,
   folderIdOfConnection, folderOfConnection, pruneConnectionFolderAssignments, renameConnectionFolder, reorderConnectionFolder,
-  reorderConnectionInFolder, setConnectionFolderCollapsed, type ConnectionFolder, type ConnectionFoldersState, type FolderMutationResult
+  removedConnectionFolder, reorderConnectionInFolder, restoreConnectionFolder, setConnectionFolderCollapsed, type ConnectionFolder,
+  type ConnectionFolderMemberKeyOptions, type ConnectionFoldersState, type FolderMutationResult, type RemovedConnectionFolder
 } from '../../../shared/connection-folders'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 
 export interface ConnectionFoldersServiceOptions {
-  readonly api?: Partial<Pick<VariaApi, 'loadConnectionFolders' | 'saveConnectionFolders'>>
+  readonly api?: Partial<Pick<VariaApi, 'loadConnectionFolders' | 'saveConnectionFolders' | 'loadConnectionLibrary'>>
   readonly onWarning?: (message: string) => void
 }
+
+/** The saved connections of a library view; one without BigQuery's part changes nothing of what is known of it. */
+export interface SavedConnectionsView {
+  readonly library: { readonly profiles: readonly SavedMember[] }
+  readonly bigQuery?: { readonly profiles: readonly SavedMember[] }
+  readonly bigQueryUnreadable?: true
+}
+interface SavedMember { readonly options: ConnectionFolderMemberKeyOptions }
+const memberKeys = (profiles: readonly SavedMember[]): ReadonlySet<string> => new Set(profiles.map(profile => connectionFolderMemberKey({ options: profile.options })))
+const sameKeys = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined) => a === b || !!a && !!b && a.size === b.size && [...a].every(key => b.has(key))
 
 /**
  * Renderer store for user-named Connection Folders shared by Connect Dialog and Object Explorer.
@@ -25,6 +36,16 @@ export class ConnectionFoldersService extends SnapshotStore<ConnectionFoldersSta
   private mutationSeq = 0
   private loaded: boolean
   private disposed = false
+  /** The member keys of each engine's saved connections, once its library was read. */
+  private savedSql?: ReadonlySet<string>
+  private savedBigQuery?: ReadonlySet<string>
+  /** Counts what `setSaved` was told, so a read that was overtaken is dropped. */
+  private savedSeq = 0
+  /** Assigned keys the library was already read for: one it does not have is not looked for again until it was open. */
+  private readonly soughtKeys = new Set<string>()
+  /** Keys that came up while the library was being read. */
+  private readonly wantedKeys = new Set<string>()
+  private seeking = false
 
   constructor(options: ConnectionFoldersServiceOptions = {}) {
     super(emptyConnectionFoldersState())
@@ -62,6 +83,51 @@ export class ConnectionFoldersService extends SnapshotStore<ConnectionFoldersSta
     return folderOfConnection(this.getSnapshot(), memberKey)
   }
 
+  /** The folder's members that are saved connections, open or not. An assignment outlives a connection deleted while it was
+   *  open, so it counts only while the library has its entry; until the library is read, every assignment does. */
+  savedMembers(folderId: string): readonly string[] {
+    const { assignments } = this.getSnapshot()
+    return Object.keys(assignments).filter(key => assignments[key] === folderId && (!this.savedSql || !this.savedBigQuery || this.isSaved(key)))
+  }
+
+  private isSaved(key: string): boolean { return !!this.savedSql?.has(key) || !!this.savedBigQuery?.has(key) }
+
+  /** What a library just read or written holds. */
+  setSaved(view: SavedConnectionsView): void {
+    if (this.disposed) return
+    this.savedSeq++
+    const sql = memberKeys(view.library.profiles), bigQuery = view.bigQuery && !view.bigQueryUnreadable ? memberKeys(view.bigQuery.profiles) : this.savedBigQuery
+    const changed = !sameKeys(sql, this.savedSql) || !sameKeys(bigQuery, this.savedBigQuery)
+    this.savedSql = sql
+    this.savedBigQuery = bigQuery
+    if (changed) this.publish(this.getSnapshot())
+  }
+
+  /** Reads the saved connections when one of these assigned keys, whose connections are not open, is not known to be among
+   *  them; one read at a time. Connecting saves an entry, so an `open` one is looked for again once it is closed. */
+  async seekSaved(closed: readonly string[], open: Iterable<string>): Promise<void> {
+    const load = this.api?.loadConnectionLibrary
+    if (this.disposed || !load) return
+    for (const key of open) this.soughtKeys.delete(key)
+    for (const key of closed) if (!this.soughtKeys.has(key) && !this.isSaved(key)) this.wantedKeys.add(key)
+    if (this.seeking) return
+    this.seeking = true
+    try {
+      while (this.wantedKeys.size && !this.disposed) {
+        for (const key of this.wantedKeys) this.soughtKeys.add(key)
+        this.wantedKeys.clear()
+        const seq = this.savedSeq
+        const loaded = await load().catch(() => undefined)
+        if (this.disposed || !loaded?.ok) continue
+        // Main says once that it set an unreadable file aside, so whoever reads first has to pass it on.
+        const warning = [loaded.value.warning, loaded.value.passwordWarning].filter(Boolean).join(' ')
+        if (warning) this.onWarning?.(warning)
+        if (seq === this.savedSeq) this.setSaved(loaded.value)
+        for (const key of this.wantedKeys) if (this.isSaved(key)) this.wantedKeys.delete(key)
+      }
+    } finally { this.seeking = false }
+  }
+
   createFolder(name: string, id?: string): FolderMutationResult<{ readonly folder: ConnectionFolder }> {
     const result = createConnectionFolder(this.getSnapshot(), name, id)
     if (result.ok) {
@@ -85,10 +151,22 @@ export class ConnectionFoldersService extends SnapshotStore<ConnectionFoldersSta
     return result
   }
 
-  deleteFolder(folderId: string): boolean {
-    const result = deleteConnectionFolder(this.getSnapshot(), folderId)
-    if (result.removed) this.commit(result.state, base => deleteConnectionFolder(base, folderId).state)
-    return result.removed
+  /** What was deleted, for `restoreFolder`; undefined when there was no such folder. */
+  deleteFolder(folderId: string): RemovedConnectionFolder | undefined {
+    const removed = removedConnectionFolder(this.getSnapshot(), folderId)
+    if (removed) this.commit(deleteConnectionFolder(this.getSnapshot(), folderId).state, base => deleteConnectionFolder(base, folderId).state)
+    return removed
+  }
+
+  restoreFolder(removed: RemovedConnectionFolder): FolderMutationResult {
+    const result = restoreConnectionFolder(this.getSnapshot(), removed)
+    if (result.ok) {
+      this.commit(result.state, base => {
+        const replayed = restoreConnectionFolder(base, removed)
+        return replayed.ok ? replayed.state : base
+      })
+    }
+    return result
   }
 
   setCollapsed(folderId: string, collapsed: boolean): void {

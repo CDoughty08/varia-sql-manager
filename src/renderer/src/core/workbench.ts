@@ -22,6 +22,7 @@ import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
 import { focusDrawnIn, keepFocusOnChrome } from './keep-focus'
+import { startFocus } from './start-focus'
 import { documentProvider, isQueryDocument, queryDisplayName } from '../documents'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { bigQueryTabTempTables, QueryService } from '../services/queries'
@@ -159,7 +160,7 @@ import { CatalogPropertiesService } from '../ssis/CatalogPropertiesService'
 import { ssisContribution } from '../contributions/ssis'
 import { DatabasePropertiesService } from '../properties/DatabasePropertiesService'
 import { TablePropertiesService } from '../properties/TablePropertiesService'
-import { NewDatabaseService } from '../new-database/NewDatabaseService'
+import { focusNewDatabaseProblem, NewDatabaseService } from '../new-database/NewDatabaseService'
 import { RestoreService } from '../restore/RestoreService'
 import { focusOperations, SsisOperationsService } from '../ssis/SsisOperationsService'
 import { SsisPlacesService } from '../ssis/SsisPlacesService'
@@ -218,7 +219,7 @@ import { ProfilePeekService } from '../results/ProfilePeekService'
 import { gesturesFor, type GestureService } from './gestures'
 import { ShortcutsService } from './ShortcutsService'
 import { MenuStatePublisher } from './menu-state'
-import { focusHeld, focusWhenDrawn, modalOpen, openModal } from './modal'
+import { focusHeld, focusWhenDrawn, focusYields, modalOpen, openModal } from './modal'
 import { nextFrame as frame } from './frame'
 import { registerMonacoWindow } from './monaco-windows'
 import { requestFrame, windows, type PopoutWindowKind, type WindowRegistry } from './windows'
@@ -553,7 +554,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     getModelOptions: () => settingsDocumentOptions(() => settings.getSnapshot().values).modelOptions(),
     canPopOutDocument: () => true,
     autoReload: () => settings.get('environment.documents.autoReload'),
-    notify: input => { notifications.notify(input) }
+    notify: input => { notifications.notify(input) },
+    dismissNotice: key => notifications.dismissByKey(key, { silent: true })
   })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
   // Group by Schema & Group Connections by Folder follow their settings.
@@ -891,7 +893,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // has drawn them.
   const ssisFocusHost = (attribute: string): SsisFocusHost => ({
     root: id => findInWindows(`[${attribute}="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
-    focusHeld, input: () => windows.inputRevision, frame
+    focusHeld, yields: focusYields, input: () => windows.inputRevision, frame
   })
   const ssisFocus = ssisFocuser({ get: id => ssisProperties.get(id), subscribe: listener => ssisProperties.subscribe(listener) }, ssisFocusHost('data-ssis-document'))
   const ssisCatalogFocus = ssisFocuser({
@@ -930,7 +932,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       const root = findInWindows(`[data-new-database="${CSS.escape(id)}"]`)
       const name = root?.querySelector<HTMLElement>('[data-new-database-focus]:not(:disabled)')
       ;(name ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"]'))?.focus()
-    })
+    }),
+    focusProblem: id => focusLater(() => focusNewDatabaseProblem(id))
   })
   // Before Restore Database, whose runs track their STATS progress in it.
   const actionProgress = new ActionProgressService(api)
@@ -1309,7 +1312,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editors: () => documents.activeEditors()
   })
   const commands = new CommandService({
-    state: ws => context.getState(ws),
+    state: (ws, documentId) => context.getState(ws, documentId),
     modalOpen,
     // Query Output commands for a query that waits behind its own prompt (safety, Run Mode or cost) go to the prompt, as its editor's do
     // (`promptHolds`): its output waits, inert, and opens nothing over the prompt.
@@ -1351,8 +1354,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisEditorGroups.activateMainWindow({ force })
   }
   const menus = new MenuService({ platform, commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
+    focusBeside: ({ id, element }) => { if (element.ownerDocument === windows.activeDocument()) { editorGroups.focusDocument(id); ssisEditorGroups.focusDocument(id) } },
+    keyActsOnTab: event => { const command = keybindings.commandFor(event); return !!command && actsOnTab(command) },
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
-    menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined, editorCaret: () => editorCaret(documents, monaco),
+    menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, opens: operations.menuOpens, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : operations.readMenuTarget(target), editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api,
     onMenubarOpen: id => { if (id !== 'window') { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } },
     onMenubarCommand: id => { if (!passiveMainChannelCommands.has(id)) activateMainForCommand(id) },
@@ -1855,7 +1860,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     'editor.traceQueryColumn', 'editor.inspectQueryTrace',
     'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace'
   ])
+  const firstFocus = startFocus(() => workspace.getSnapshot().active === 'ssis' ? { groups: ssisEditorGroups, panes: ssisPanes } : { groups: editorGroups, panes })
   const listeners = [
+    firstFocus,
     workspaceFocusListeners,
     queryHints.trackMenus(menus),
     commands.onWillExecute(({ id, source }) => {
@@ -1921,10 +1928,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     .then(opened => opened >= 0, () => false).then(restored => {
       connectionRestored()
       if (disposed) return
+      firstFocus.begin()
       void recovery.start()
       // A session that could not be restored may still reopen its tabs (previous.json): their jobs are not asked about.
       if (restored) void queries.reviewJobsWithoutTab(api, showJobsWithoutTab, () => jobHistory.liveProjects())
     })
-  else { welcome(); connectionRestored(); void recovery.start(); void queries.reviewJobsWithoutTab(api, showJobsWithoutTab, () => jobHistory.liveProjects()) }
+  else { welcome(); connectionRestored(); firstFocus.begin(); void recovery.start(); void queries.reviewJobsWithoutTab(api, showJobsWithoutTab, () => jobHistory.liveProjects()) }
   return workbench
 }

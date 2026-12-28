@@ -260,6 +260,7 @@ export function reconcileWorkspaceApply(
       searchLoading: false,
       searchError: '',
       searchResult: null,
+      searchUnloadedProjects: [],
       searchExecutedQuery: '',
       searchExecutedMode: 'search',
       pendingNavigationTarget: null,

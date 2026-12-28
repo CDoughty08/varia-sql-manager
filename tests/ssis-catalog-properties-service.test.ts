@@ -31,12 +31,13 @@ function tree(params: ExplorerChildrenParams): ExplorerChildrenResult {
   return { nodes, total: nodes.length, elapsedMs: 1 }
 }
 
-async function opened(model = catalogModel()) {
+/** Catalog Properties on SSISDB, whose read answers with `model`, or with a failure for null. */
+async function opened(model: ReturnType<typeof catalogModel> | null = catalogModel(), read: Promise<unknown> = Promise.resolve()) {
   const fixture = workbenchFixture()
   cleanups.push(() => fixture.dispose())
   fixture.api.push(readyBackend())
   fixture.api.explorerChildren.mockImplementation(async params => ({ ok: true, value: tree(params) }))
-  fixture.api.describeSsis.mockImplementation(async () => ({ ok: true, value: { model, revision: 'a'.repeat(64), elapsedMs: 1 } }))
+  fixture.api.describeSsis.mockImplementation(async () => { await read; return model ? { ok: true, value: { model, revision: 'a'.repeat(64), elapsedMs: 1 } } : { ok: false, code: 'TIMEOUT', error: 'The server did not answer in time.' } })
   fixture.connect(connectionInfo('c1'))
   const find = async (label: string) => {
     let id: number | undefined
@@ -64,6 +65,27 @@ describe('Catalog Properties document', () => {
     await commands.execute('ssis.catalogProperties', { target: { kind: 'explorer', node: explorer.menuNode(explorer.getSnapshot().selected)! } }, 'menu')
     expect(documents.getSnapshot().activeId).toBe(id)
     expect(Object.keys(ssisCatalogProperties.getSnapshot().documents)).toEqual([id])
+  })
+
+  it('has its facts line and says what it reads in the header while the catalog is read, with no line above the page', async () => {
+    let answer = () => {}
+    const fixture = await opened(catalogModel(), new Promise<void>(resolve => { answer = resolve }))
+    const shape = () => {
+      const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(CatalogProperties, { documentId: fixture.id }) }))
+      return { facts: [...html.matchAll(/<dt>([^<]*)<\/dt><dd[^>]*>([^<]*)</g)].map(([, label, value]) => [label, value]), reading: html.includes('Reading the catalog…</span></span></span>'), line: html.includes('document-status') }
+    }
+    expect(fixture.state().phase).toBe('loading')
+    expect(shape()).toEqual({ facts: [['Folders', '—'], ['Signed in with', '—'], ['Role', '—']], reading: true, line: false })
+    answer()
+    await settled()
+    expect(shape().facts.map(([label]) => label)).toEqual(['Folders', 'Signed in with', 'Role'])
+    expect(shape()).toMatchObject({ reading: false, line: false })
+  })
+  it('keeps the dashes of its facts line when the catalog could not be read, so nothing below moves', async () => {
+    const fixture = await opened(null)
+    expect(fixture.state()).toMatchObject({ phase: 'loadFailed' })
+    const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(CatalogProperties, { documentId: fixture.id }) }))
+    expect([...html.matchAll(/<dt>([^<]*)<\/dt><dd[^>]*>([^<]*)</g)].map(([, label, value]) => [label, value])).toEqual([['Folders', '—'], ['Signed in with', '—'], ['Role', '—']])
   })
 
   it('applies the changed properties with the revision it read, then reads the catalog again', async () => {

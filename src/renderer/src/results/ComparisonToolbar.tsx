@@ -5,12 +5,13 @@ import { useWorkbench } from '../core/WorkbenchContext'
 import { useGridSetting, usePanelShown } from './useGridSetting'
 import { isElement } from '../core/focus'
 import { observeResize } from '../core/windows'
+import TabLabel from '../kit/TabLabel'
 import MatchMenu from './MatchMenu'
-import { chipKinds, fallbackText, matchLabel, noticeId, type CompareInfo, type CompareSource, type ComparisonNotice, type NoticeAction } from './CompareService'
+import { chipKinds, fallbackText, matchLabel, noticeId, pendingMatch, type CompareInfo, type CompareSource, type ComparisonNotice, type NoticeAction } from './CompareService'
 import { entryName, type EntryKey, type ResultSetEntry } from './ResultsService'
 import { heldReason } from './operations'
 import { formatCount } from './status'
-import { unitsText } from '../grid/diff-navigation'
+import { positionText, unitsText } from '../grid/diff-navigation'
 import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 
@@ -24,6 +25,8 @@ const rowChoices: readonly { readonly context: number; readonly label: string; r
   { context: -1, label: 'All rows', title: 'All rows: unchanged rows stay in the comparison, uncolored' },
   { context: 0, label: 'Changes only', title: 'Changes only: only changed, added and removed rows, with a dashed rule where unchanged rows were left out' }
 ]
+/** What the count of unchanged rows adds with Changes only. */
+const hiddenWord = ' (hidden)'
 const chipSigns: Readonly<Record<Exclude<DiffKindName, 'same'>, string>> = { added: '+', removed: '−', changed: '~' }
 
 /**
@@ -92,7 +95,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   // The first control is the toolbar's Tab stop; with the old side closed or a non-link baseline, Swap is (a fold moves it to the first shown).
   const swapStop = sources?.[0]?.entry === undefined
   const unavailable = (title: string) => reason ? { 'aria-disabled': true, title: `${title}: unavailable because ${reason}` } : { title }
-  const label = matchLabel(pending ? { ...pending.asked ? { asked: pending.asked } : {}, match: { columns: pending.match.columns } } : info)
+  const label = matchLabel(pending ? pendingMatch(pending, info) : info)
   const matchButton = useRef<HTMLButtonElement>(null)
   // The match menu is drawn beside Match, or beside ⋯ when it opened there or Match has folded away.
   const anchor = useCallback(() => {
@@ -114,7 +117,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
     return <button key={kind} type="button" className={`rg-compare-chip is-${kind}`} data-control={`chip-${kind}`} data-fold-group="chips" tabIndex={-1} aria-pressed={on} aria-label={name}
       {...off || held ? { 'aria-disabled': true } : {}} title={chipTitle}
       onClick={() => { if (!off) compare.toggleKind(tabId, entry.key, kind) }}>
-      <span className="rg-compare-chip-sign" aria-hidden="true">{chipSigns[kind]}</span><span aria-hidden="true">{formatCount(count)}</span><span className="rg-compare-chip-word" aria-hidden="true"> {kind}</span>
+      <span className="rg-compare-chip-sign" aria-hidden="true">{chipSigns[kind]}</span><span aria-hidden="true"><TabLabel text={formatCount(count)} /></span><span className="rg-compare-chip-word" aria-hidden="true"><TabLabel text={kind} /></span>
     </button>
   }
   const focusGrid = () => results.focusEntry(tabId, entry.key)
@@ -123,6 +126,8 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   const position = useSyncExternalStore(compare.subscribe, () => compare.positionOf(entry, shownHandle))
   const filteredView = shownHandle !== entry.handle && (results.sortOf(tabId, entry.key)?.applied.length ?? 0) > 0
   const positionLabel = position ?? (filteredView ? '' : unitsText(info.units))
+  // The longest it gets, whose room it always has: a move, a chip or Changes only then folds and moves nothing.
+  const positionRoom = info.units === 0 ? unitsText(0) : positionText(info.units, info.units, true)
   const nextKey = useKeybindingLabel('output.compareNextDifference'), previousKey = useKeybindingLabel('output.comparePreviousDifference')
   const step = (direction: 'next' | 'previous', title: string, key: ReturnType<typeof useKeybindingLabel>) => {
     const none = info.units === 0
@@ -147,29 +152,30 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
       </button>
       <div className="results-segments rg-compare-rows" role="group" aria-label="Rows" data-fold-group="rows">
         {rowChoices.map(choice => <button key={choice.context} type="button" data-control={`rows-${choice.context}`} tabIndex={-1} aria-pressed={rows === choice.context} {...unavailable(choice.title)}
-          onClick={() => { if (rows !== choice.context) change({ context: choice.context }) }}>{choice.label}</button>)}
+          onClick={() => { if (rows !== choice.context) change({ context: choice.context }) }}><TabLabel text={choice.label} /></button>)}
       </div>
       <div className="results-segments rg-compare-layout" role="group" aria-label="Layout" data-fold-group="layout">
         {layouts.map(choice => {
           const blocked = state.fallback && choice.layout === 'entry'
           const props = blocked ? { 'aria-disabled': true, title: fallbackText } : unavailable(choice.title)
           return <button key={choice.layout} type="button" data-control={`layout-${choice.layout}`} tabIndex={-1} aria-pressed={state.layout === choice.layout} {...props}
-            onClick={() => { if (!blocked && state.layout !== choice.layout) change({ layout: choice.layout }) }}>{choice.label}</button>
+            onClick={() => { if (!blocked && state.layout !== choice.layout) change({ layout: choice.layout }) }}><TabLabel text={choice.label} /></button>
         })}
       </div>
       <button type="button" className="results-icon-toggle rg-compare-exact" data-control="exact" data-fold-group="exact" aria-pressed={state.exact} tabIndex={-1}
         {...unavailable(state.exact ? 'Exact text: on. Values that differ only by case or trailing spaces count as changed' : 'Exact text: off. Values equal by collation (case, trailing spaces) count as the same')}
-        onClick={() => change({ exact: !state.exact })}><Icon name="case-sensitive" /><span>Exact text</span></button>
+        onClick={() => change({ exact: !state.exact })}><Icon name="case-sensitive" /><TabLabel text="Exact text" /></button>
       <span className="rg-compare-chips" role="group" aria-label="Show rows">
         {chipKinds.map(chip)}
-        <span className="rg-compare-count" title={info.context === 0 ? 'Unchanged rows: left out by Changes only' : 'Unchanged rows'}>{formatCount(info.same)} unchanged{info.context === 0 && info.same > 0 ? ' (hidden)' : ''}</span>
-        {info.repeated > 0 && <span className="rg-compare-count is-repeated" title="Rows whose key repeats were paired in order (≈ in their row headers)"><span aria-hidden="true">≈ </span>{formatCount(info.repeated)} repeated</span>}
       </span>
       <span className="rg-compare-nav" role="group" aria-label="Differences">
         {step('previous', 'Previous difference', previousKey)}
         {step('next', 'Next difference', nextKey)}
-        {positionLabel && <span className="rg-compare-position">{positionLabel}</span>}
+        <span className="rg-compare-position" data-room={positionRoom}>{positionLabel}</span>
       </span>
+      {info.repeated > 0 && <span className="rg-compare-count is-repeated" title="Rows whose key repeats were paired in order (≈ in their row headers)"><span aria-hidden="true">≈ </span>{formatCount(info.repeated)} repeated</span>}
+      {/* Last before the gap, with the room of "(hidden)" kept, so going to Changes only and back moves and folds no control. */}
+      <span className="rg-compare-count" {...info.context !== 0 && info.same > 0 ? { 'data-room': hiddenWord } : {}} title={info.context === 0 ? 'Unchanged rows: left out by Changes only' : 'Unchanged rows'}>{formatCount(info.same)} unchanged{info.context === 0 && info.same > 0 ? hiddenWord : ''}</span>
       <span className="rg-compare-gap" />
       <button type="button" className="results-icon-toggle" data-control="profile" data-fold-group="profile" data-panel-toggle="profile" aria-label="Column Profile" aria-pressed={profile} tabIndex={-1} title="Column Profile of this comparison: each column's changes"
         onClick={() => { focusGrid(); void commands.execute('output.toggleColumnProfile', { tabId, outputEntry: { key: entry.key, result: entry.handle.key } }, 'toolbar') }}><Icon name="graph" /></button>
@@ -244,7 +250,7 @@ const foldAttr = (fold: number): string => comparisonFolds.slice(0, fold).join('
 
 /**
  * Folds the toolbar to its width (`comparisonFolds`, as the results toolbar does) whenever the bar changes width or its
- * content mutates, caching per-level width bounds so steady-state resizes run with zero `scrollWidth` reflows, zero child
+ * content mutates or its window's fonts arrive, caching per-level width bounds so steady-state resizes run with zero `scrollWidth` reflows, zero child
  * ResizeObserver feedback loops, and zero `aria-pressed` triggers. Keeps its one Tab stop on its first shown button.
  */
 function useComparisonFold(ref: RefObject<HTMLDivElement | null>): void {
@@ -252,7 +258,7 @@ function useComparisonFold(ref: RefObject<HTMLDivElement | null>): void {
     const element = ref.current
     if (!element) return
     const maxFold = comparisonFolds.length
-    // Cached per-level bounds invalidated only when real toolbar content mutates (never on resize or aria-pressed):
+    // Cached per-level bounds invalidated only when real toolbar content mutates or fonts load (never on resize or aria-pressed):
     // - `needed[k]`: exact minimum width when fold `k` overflowed (flex-shrink items are already at min-width).
     // - `fitsAt[k]`: tight upper bound where fold `k` fit (`min(clientWidth - gapWidth, scrollWidth)`).
     const needed: (number | undefined)[] = Array(maxFold + 1).fill(undefined)
@@ -318,19 +324,25 @@ function useComparisonFold(ref: RefObject<HTMLDivElement | null>): void {
         syncTabStop()
       }
     }
+    const remeasure = () => {
+      needed.fill(undefined)
+      fitsAt.fill(undefined)
+      fit(true)
+    }
     fit(true)
     const watched = observeResize([element], () => fit(false))
     const view = element.ownerDocument.defaultView
     const isLiveRegion = (node: Node | null) =>
       (node?.nodeType === 1 ? node as Element : node?.parentElement)?.closest('[aria-live], .visually-hidden') !== null
     const added = view ? new view.MutationObserver(records => {
-      if (!records.some(record => !isLiveRegion(record.target))) return
-      needed.fill(undefined)
-      fitsAt.fill(undefined)
-      fit(true)
+      if (records.some(record => !isLiveRegion(record.target))) remeasure()
     }) : undefined
     added?.observe(element, { childList: true, subtree: true, characterData: true })
-    return () => { added?.disconnect(); watched.dispose() }
+    // A new query window draws the toolbar before its style sheets apply: what was measured then says nothing of its width.
+    // Its icon font loads once they do.
+    const fonts = element.ownerDocument.fonts
+    fonts?.addEventListener?.('loadingdone', remeasure)
+    return () => { fonts?.removeEventListener?.('loadingdone', remeasure); added?.disconnect(); watched.dispose() }
   }, [])
 }
 

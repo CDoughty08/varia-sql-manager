@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { areClear } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { areClear, computeFitCamera } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
@@ -134,7 +134,7 @@ vi.mock('../src/renderer/src/core/windows', () => ({
   observeResize: () => ({ dispose() {} }),
   observeIntersection: () => ({ dispose() {} }),
   windowOf: (node: Node) => node.ownerDocument?.defaultView ?? window,
-  windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) }
+  windows: { all: () => [], onDidAdopt: vi.fn(() => ({ dispose() {} })) }
 }))
 
 import {
@@ -1420,6 +1420,27 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     dispose()
   })
 
+  it.each([137, 187, 199])('fits a comparison under its legend and as large as that leaves, in a canvas %d px high', async height => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperties(root, { clientWidth: { value: 520 }, clientHeight: { value: height } })
+    const at = (x: number, y: number) => ({ x, y, width: 228, height: 64 })
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha'), makeTask('t2', 'Beta')], [], { nodes: { 'Package\\Alpha': at(100, 100), 'Package\\Beta': at(300, 320) }, annotations: [] })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'pan', fitTight: true, overlays: () => ({ top: 34, bar: 34 }), onSelectNodes() {}, onSelectConstraint() {},
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    engine.zoomToFit()
+    const camera = engine.getCamera(), tops = scene.nodes.map(node => camera.y + node.y * camera.scale), ends = scene.nodes.map(node => camera.y + (node.y + node.height) * camera.scale)
+    expect(Math.min(...tops)).toBeGreaterThanOrEqual(34)
+    expect(Math.max(...ends)).toBeLessThanOrEqual(height)
+    // With the margin a designer leaves around its diagram, names would be harder to read.
+    if (height > 180) expect(camera.scale).toBeGreaterThan(computeFitCamera(scene.bounds, 520, height, { top: 34 }).scale * 1.1)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
   it('draws the Heat Map badge in the color of the outcome, on cards of every height', async () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
     perfHooks.texts.length = 0
@@ -1624,6 +1645,25 @@ describe('P1-26, P2-02, P2-04, P2-08: Interactive SchemaPropagationDrawer, Colum
       act(() => root.unmount())
       host.remove()
     }
+  })
+
+  it('says that the columns and diagnostics of a Data Flow are loading, or could not be loaded, rather than that it has none', () => {
+    const panel = (unread: 'loading' | 'failed' | undefined) => {
+      const host = document.createElement('div'), root = createRoot(host)
+      act(() => root.render(createElement(ColumnLineagePanel, { unread, components: [], tracesByLineageId: {}, diagnostics: [], activeLineageId: null, selectedComponentId: null, onSelectLineage: vi.fn(), onFocusComponent: vi.fn() })))
+      const columns = host.querySelector('.ssis-lineage-empty')!.textContent, count = [...host.querySelectorAll('.ssis-sub-tab-count')].map(item => [item.textContent, item.getAttribute('data-room'), item.getAttribute('aria-hidden')])
+      act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent!.includes('Diagnostics'))!.click())
+      const diagnostics = host.querySelector('.ssis-lineage-body')!.textContent
+      act(() => root.unmount())
+      return [columns, count, diagnostics]
+    }
+    expect(panel('loading')).toEqual(['Loading columns…', [['', 'empty', 'true']], 'Loading diagnostics…'])
+    expect(panel('failed')).toEqual(['This Data Flow could not be loaded, so its columns are not known.', [['', 'empty', 'true']], 'This Data Flow could not be loaded, so its diagnostics are not known.'])
+    expect(panel(undefined)).toEqual([expect.stringContaining('No columns in this Data Flow yet'), [['0', '', null]], expect.stringContaining('0')])
+    // The count is out of sight then, in the room it will take, so the Diagnostics tab does not move when it comes.
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\.ssis-sub-tab-count\[data-room\] \{[^}]*min-width: calc\(2ch/)
+    expect(css).toMatch(/\.ssis-sub-tab-count\[data-room="empty"\] \{ visibility: hidden; \}/)
   })
 
   it('P2-04: Toolbox & DataFlowToolbox trim whitespace queries, dismiss popover on Escape/outside-click, and honor Shift+Double-Click', () => {

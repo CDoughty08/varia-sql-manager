@@ -5,7 +5,7 @@ import { groupHistoryEntries, type QueryHistoryDialect, type QueryHistoryEntry, 
 import { typeScale } from '../../../shared/theme/metrics'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, windowOf } from '../core/windows'
-import { markWhenItFits, ownDiffEditor } from '../diff/own-diff-editor'
+import { markWhenItFits, ownDiffEditor, updateDiffLayout } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import ScrollStrip from '../kit/ScrollStrip'
@@ -185,7 +185,7 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   }, [original, modified, language, monaco])
 
   useEffect(() => {
-    diffRef.current?.updateOptions({ renderSideBySide: sideBySide })
+    if (diffRef.current) updateDiffLayout(diffRef.current, sideBySide)
   }, [sideBySide])
 
   return <div className="qh-diff-wrap">

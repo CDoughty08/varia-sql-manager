@@ -2,6 +2,7 @@
 // section props, the problem list and a path field with SSMS's "…" button.
 import type { ServerFilePurpose } from '../../../shared/actions/catalog.ts'
 import Icon from '../Icon'
+import EndInput from '../kit/EndInput'
 import PropertyField from '../kit/PropertyField'
 import type { RestoreDraft, RestoreFacts } from './model'
 import type { RestoreService, RestoreState } from './RestoreService'
@@ -28,7 +29,7 @@ export function PathField({ id, label, value, disabled, note, purpose, mustExist
 }) {
   return <PropertyField id={id} label={label} note={note}>
     <span className="property-input-action">
-      <input id={id} className="property-input" type="text" spellCheck={false} maxLength={260} value={value} title={value} disabled={disabled} onChange={event => onChange(event.target.value)} />
+      <EndInput id={id} className="property-input" type="text" spellCheck={false} maxLength={260} value={value} title={value} disabled={disabled} onChange={event => onChange(event.target.value)} />
       <button type="button" className="property-browse" aria-label={`Browse for ${label.replace(/:$/, '').toLowerCase()}`} title={`Browse for ${label.replace(/:$/, '').toLowerCase()}`} disabled={disabled}
         onClick={() => void browse(purpose, value || undefined, mustExist === undefined ? undefined : { mustExist }).then(path => { if (path) onChange(path) })}>…</button>
     </span>

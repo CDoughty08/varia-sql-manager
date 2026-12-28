@@ -640,6 +640,75 @@ describe('LiveService', () => {
     expect([handle.sampledSeq?.('debug.synthetic.table'), handle.argsState?.('debug.synthetic.table')]).toEqual([3, { seq: 3, appliedSeq: 2 }])
   })
 
+  it('says that args wait for a read only once the backend said they need one, until rows answer them', async () => {
+    makeService()
+    const probe = 'debug.synthetic.table', connection = owner({ connectionId: 'c1' })
+    const handle = service.open(spec([probe]), connection.value)
+    let fake = client.last, seq = 0, reads = 0
+    const answer = (rereads: boolean) => {
+      if (rereads) reads++
+      fake.answer = () => ({ ok: true, value: { applied: true, probes: [{ probe, intervalMs: 1000, effectiveIntervalMs: 1000, paused: true, ...rereads ? { rereads: reads } : {} }] } })
+    }
+    /** `answers`: the newest of the counted updates its rows were read for, the latest unless given. */
+    const tick = (resorted?: true, answers = reads) => deliver(fake, { type: 'live.tick', seq: ++seq, sampledAt: seq * 1000, samples: [{ probe, costMs: 1, effectiveIntervalMs: 1000, ...resorted ? { resorted } : {}, ...answers ? { answers } : {}, tables: [{ table: 0, revision: seq, descriptor: descriptor(seq) }] }] })
+    const waits = async () => { await settle(); return !!handle.getSnapshot().probes[probe].argsWait }
+    deliver(fake, opened(fake))
+    tick()
+    handle.setUserPaused(true)
+    expect(await waits()).toBe(false)
+    // Rows the backend holds answer these: neither the round trip nor the accepted update reads as a wait.
+    answer(false)
+    fake.hold = true
+    handle.setArgs({ scope: 'mine' })
+    expect(await waits()).toBe(false)
+    fake.held.shift()!()
+    expect(await waits()).toBe(false)
+    tick(true)
+    expect(await waits()).toBe(false)
+    answer(true)
+    handle.setArgs({ scope: 'all' })
+    expect(await waits()).toBe(false)
+    fake.held.shift()!()
+    expect(await waits()).toBe(true)
+    // A read under way when the update came ends after its answer, and a sort sends its rows again: neither answers it.
+    for (const resorted of [undefined, true] as const) {
+      tick(resorted, reads - 1)
+      expect([await waits(), handle.argsState?.(probe), handle.sampledSeq?.(probe)]).toEqual([true, { seq: 2, appliedSeq: 1 }, 0])
+    }
+    // Back to what the held rows answer: it waits until they come.
+    answer(false)
+    handle.setArgs({ scope: 'mine' })
+    await settle()
+    fake.held.shift()!()
+    expect(await waits()).toBe(true)
+    tick(true)
+    expect(await waits()).toBe(false)
+    // Rows sorted again while an update is on its way are no answer to it, and a sample read for it may come before the backend says so.
+    answer(true)
+    handle.setArgs({ scope: 'all' })
+    await settle()
+    tick(true, reads - 1)
+    fake.held.shift()!()
+    expect([await waits(), handle.argsState?.(probe)]).toEqual([true, { seq: 4, appliedSeq: 3 }])
+    answer(true)
+    handle.setArgs({ scope: 'mine' })
+    await settle()
+    tick()
+    fake.held.shift()!()
+    expect([await waits(), handle.argsState?.(probe), handle.sampledSeq?.(probe)]).toEqual([false, { seq: 5, appliedSeq: 5 }, 5])
+    // Args changed while disconnected go with the new subscription, which holds no rows and counts anew.
+    connection.move(undefined)
+    handle.setArgs({ scope: 'all' })
+    connection.move('c2')
+    await settle()
+    fake = client.last
+    reads = 0
+    deliver(fake, opened(fake))
+    expect(await waits()).toBe(true)
+    tick()
+    expect(await waits()).toBe(false)
+  })
+
   it('tracks probe view/filter clear patches (clear: ["view" | "filter"]) and pre-opened setProbe in argsState', async () => {
     makeService()
     const handle = service.open(spec(['debug.synthetic.table']), owner().value)

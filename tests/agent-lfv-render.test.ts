@@ -146,6 +146,71 @@ async function mountViewer(options: {
 }
 
 describe('LogFileViewer Option A', () => {
+  const read = (seq: number) => ({ type: 'live.tick' as const, seq, sampledAt: seq, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+
+  it('says that the history is loading, with the job checked, until the job a node named is read', async () => {
+    const { fixture, host, id } = await mountViewer()
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const jobs = history.tables.get(`${agentHistoryProbe}:2`)!, runs = history.tables.get(`${agentHistoryProbe}:0`)!
+    const area = () => host.querySelector('.lfv-grid')!.textContent
+    const checked = () => [...host.querySelectorAll<HTMLInputElement>('.lfv-sources ul:not([aria-label]) input')].filter(input => input.checked).map(input => input.closest('label')!.textContent)
+    history.holdArgsApplied = true
+    history.tables.delete(`${agentHistoryProbe}:2`); history.tables.delete(`${agentHistoryProbe}:0`)
+    await act(async () => { fixture.logViewer.show('c1', { jobName: 'Nightly' }); await settled() })
+    expect(area()).toBe('Loading job history…')
+    expect(checked()).toEqual(['Nightly'])
+    expect(host.querySelector('.lfv-sources')!.textContent).toContain('Reading the jobs…')
+    expect(fixture.logViewer.deleteUnavailable(id)).toBe('The jobs have not been read yet.')
+    // The jobs are read, and the sample that named the job answered for the view before it: it says nothing of its runs.
+    history.tables.set(`${agentHistoryProbe}:2`, jobs); history.tables.set(`${agentHistoryProbe}:0`, tableOf(0, []))
+    await act(async () => { history.deliver(read(2)); await settled() })
+    expect(fixture.logViewer.get(id)).toEqual(expect.objectContaining({ checked: [nightly] }))
+    expect(fixture.logViewer.get(id)).not.toHaveProperty('pendingJob')
+    expect(fixture.logViewer.deleteUnavailable(id)).not.toBe('The jobs have not been read yet.')
+    expect(area()).toContain('Loading job history…')
+    expect(area()).not.toContain('No runs')
+    expect(checked()).toEqual(['Nightly'])
+    expect(host.querySelector('.lfv-sources')!.textContent).not.toContain('Reading the jobs…')
+    history.holdArgsApplied = false
+    await act(async () => { history.deliver(read(3)); history.set({}); await settled() })
+    expect(area()).toContain('No runs')
+    expect(area()).not.toContain('Loading')
+    history.tables.set(`${agentHistoryProbe}:0`, runs)
+    await act(async () => { history.deliver(read(4)); history.set({}); await settled() })
+    expect(area()).not.toMatch(/No runs|Loading/)
+  })
+
+  it('keeps Refresh and Delete History… while a query of another engine is active beside it, and neither without its server', async () => {
+    const { fixture, host } = await mountViewer()
+    const off = () => ['Refresh', 'Delete History…'].map(label => [...host.querySelectorAll<HTMLButtonElement>('.document-header button')].find(button => button.textContent === label)!.disabled)
+    expect(off()).toEqual([false, false])
+    await act(async () => { fixture.documents.newQuery('', undefined, null, undefined, false, 'bigquery'); await settled() })
+    expect(fixture.context.get().activeDocumentProvider).toBe('bigquery')
+    expect(off()).toEqual([false, false])
+    await act(async () => { fixture.connections.markLostBefore(2); await settled() })
+    expect(off()).toEqual([true, true])
+  })
+
+  it('stops saying that the history is loading once its view has ended, and keeps what is checked while it waits', async () => {
+    const { fixture, host, id } = await mountViewer()
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const jobs = history.tables.get(`${agentHistoryProbe}:2`)!
+    history.tables.delete(`${agentHistoryProbe}:2`)
+    await act(async () => { fixture.logViewer.show('c1', { jobName: 'Nightly' }); await settled() })
+    await act(async () => { history.set({ status: 'lost' }); await settled() })
+    expect(host.querySelector('.lfv-grid')!.textContent).toContain('History not read')
+    expect(host.querySelector('.lfv-grid')!.textContent).not.toContain('Loading')
+    // Unchecked before the jobs are read, the job is not checked again when they are.
+    expect(fixture.logViewer.allChecked(id)).toBe('mixed')
+    await act(async () => { history.set({ status: 'live' }); fixture.logViewer.toggleSourceCategory(id, 'jobs'); await settled() })
+    expect(fixture.logViewer.deleteUnavailable(id)).toContain('Check one or more jobs')
+    expect(fixture.logViewer.get(id)).toEqual(expect.objectContaining({ checked: [] }))
+    expect(fixture.logViewer.get(id)).not.toHaveProperty('pendingJob')
+    history.tables.set(`${agentHistoryProbe}:2`, jobs)
+    await act(async () => { history.set({ status: 'live' }); history.deliver(read(2)); await settled() })
+    expect(fixture.logViewer.get(id)?.checked).toEqual([])
+  })
+
   it.each([
     ['moves the focus to the runs once the jobs are read', false],
     ['leaves the focus alone once the user has pressed something', true]

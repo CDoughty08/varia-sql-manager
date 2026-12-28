@@ -41,7 +41,8 @@ import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
-import { NoticeChip } from './DocumentState'
+import { agentDocumentArgs } from './document-args'
+import { DisconnectedChip, disconnectedListText, NoticeChip, useDocumentLive } from './DocumentState'
 import { activeFilters, listProblems, type ExpandedJob, type JobActivityService } from './JobActivityService'
 import JobBulkForm from './JobBulkForms'
 import { bulkIcon, foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
@@ -365,6 +366,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const state = documents[documentId]
   const handle = service.handle(documentId)
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
+  const connected = useDocumentLive(service, documentId)
   // The list's row menu (AG-10, agent.jobs.context through MenuService): the job verbs on the jobs selected there. A column's
   // header keeps the grid's own menu.
   const menuTarget = useMenuTarget<HTMLDivElement>((_list, from) => onGridHeader(from) ? undefined : ({ kind: 'jobActivity', tabId: documentId }))
@@ -423,10 +425,11 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
     clear: () => service.clearColumnFilters(documentId),
     maxValues: agentJobFilterLimits.values
   }
-  const verbs = [{ command: 'agent.refreshJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
+  const verbs = [{ command: 'agent.refreshJobs' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsJobActivity'), label: 'Refresh' }]
   const pillProbe = live.probes[agentJobsProbe] ? agentJobsProbe : agentServiceProbe
   // While Agent cannot run jobs its chip stands in place of the interval: the list's rows are msdb's last reading.
-  const pill = end?.denied ? <span className="live-pill" data-state="paused"><Icon name="lock" /><span>No access</span></span>
+  const pill = !connected ? <DisconnectedChip text={disconnectedListText} />
+    : end?.denied ? <span className="live-pill" data-state="paused"><Icon name="lock" /><span>No access</span></span>
     : banner ? undefined : <LivePill {...probePillStatus(live, pillProbe, listSpec.intervalMs.default)} />
   const enableMenuItems: JobMenuItem[] = [
     {
@@ -492,7 +495,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
         run: () => void workbench.commands.execute('explorer.startAgent', start.args, 'toolbar')
       } : undefined} />}
       {failureChip && <NoticeChip label="Jobs not read" about="Jobs" text={failureChip.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
-      <span className="visually-hidden" role="status">{[banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
+      <span className="visually-hidden" role="status">{[connected ? undefined : disconnectedListText, banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
     </>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-agent-jobs': documentId }}>
     <div className="agent-jobs" ref={body} {...heldFocus}>

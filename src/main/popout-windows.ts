@@ -86,6 +86,7 @@ export interface PopoutWindow<W = unknown> {
   isVisible?(): boolean
   getBounds?(): Bounds
   getContentBounds?(): Bounds
+  setContentSize?(width: number, height: number): void
   /** Shows (restores) the window without activating it. */
   showInactive(): void
   /** Restores a minimized window; macOS and some Linux window managers do it only this way, which may activate it. */
@@ -133,6 +134,9 @@ export const restoreFocusMs = 2000
 /** How long after 'closed' Electron may still be tearing a window down (`settled`). */
 const teardownMs = 500
 
+/** A popout `open` allowed: when, and where the page asked for it. */
+interface PendingPopout { readonly at: number; readonly name: string; readonly bounds: Bounds }
+
 type TrackedWindowKind = 'panel' | 'editor' | 'dialog'
 
 interface TrackedWindow<W> {
@@ -149,9 +153,9 @@ interface TrackedWindow<W> {
 export class PopoutWindows<W extends PopoutWindow<W>> {
   private readonly windows = new Map<number, TrackedWindow<W>>()
   /** When each allowed panel popout that Electron has not created yet was allowed: they count against the panel limit. */
-  private panelPending: number[] = []
+  private panelPending: PendingPopout[] = []
   /** When each allowed OS query popout that Electron has not created yet was allowed: they count against the editor limit. */
-  private editorPending: number[] = []
+  private editorPending: PendingPopout[] = []
   /** Dialog windows allowed and not yet adopted, counted against the dialog limit. */
   private dialogPending: { readonly at: number; readonly kind: DialogWindowKind }[] = []
   /** Native modal dialogs currently parented on a tracked popout (by window id), guarding it from closing underneath them. */
@@ -190,7 +194,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     const dialog = dialogRequest(details)
     if (dialog) return this.openDialog(dialog.kind, dialog.bounds, base)
     const editorRequested = editorPopoutRequest(details)
-    if (editorRequested) return this.openEditorPopout(editorRequested, base)
+    if (editorRequested) return this.openEditorPopout(details.frameName, editorRequested, base)
     const requested = popoutRequest(details)
     if (!requested) return { action: 'deny' }
     // The page measures in CSS pixels, which its zoom scales; windows are placed in screen DIPs.
@@ -198,9 +202,9 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     if (!bounds) return { action: 'deny' }
     // An allowed window Electron failed to create never arrives: it stops counting after a while.
     const now = this.now()
-    this.panelPending = this.panelPending.filter(at => now - at < pendingMs)
+    this.panelPending = this.panelPending.filter(({ at }) => now - at < pendingMs)
     if (this.popoutCount() + this.panelPending.length >= popoutLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), popoutLimits)) return { action: 'deny' }
-    this.panelPending.push(now)
+    this.panelPending.push({ at: now, name: details.frameName, bounds })
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: popoutLimits.minWidth, minHeight: popoutLimits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       autoHideMenuBar: false, title: 'Varia SQL Manager',
@@ -210,13 +214,13 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   }
   private popoutCount(): number { return [...this.windows.values()].filter(item => item.kind === 'panel' && !item.window.isDestroyed()).length }
   private editorCount(): number { return [...this.windows.values()].filter(item => item.kind === 'editor' && !item.window.isDestroyed()).length }
-  private openEditorPopout(requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
+  private openEditorPopout(name: string, requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
     const bounds = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), editorPopoutLimits)
     if (!bounds) return { action: 'deny' }
     const now = this.now()
-    this.editorPending = this.editorPending.filter(at => now - at < pendingMs)
+    this.editorPending = this.editorPending.filter(({ at }) => now - at < pendingMs)
     if (this.editorCount() + this.editorPending.length >= editorPopoutLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), editorPopoutLimits)) return { action: 'deny' }
-    this.editorPending.push(now)
+    this.editorPending.push({ at: now, name, bounds })
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: editorPopoutLimits.minWidth, minHeight: editorPopoutLimits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       autoHideMenuBar: false, title: 'Varia SQL Manager',
@@ -255,13 +259,14 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     const dialog = name === undefined ? undefined : dialogWindowKind(name)
     const isEditor = !dialog && name !== undefined && editorPopoutWindowName.test(name)
     const kind: TrackedWindowKind = dialog ? 'dialog' : isEditor ? 'editor' : 'panel'
+    let asked: Bounds | undefined
     if (dialog) {
       const index = this.dialogPending.findIndex(item => item.kind === dialog)
       if (index >= 0) this.dialogPending.splice(index, 1)
-    } else if (isEditor) {
-      this.editorPending.shift()
     } else {
-      this.panelPending.shift()
+      const pending = isEditor ? this.editorPending : this.panelPending, index = pending.findIndex(item => item.name === name)
+      asked = pending[index]?.bounds
+      pending.splice(Math.max(0, index), 1)
     }
     const id = window.id
     const seq = nextActivationSequence()
@@ -308,7 +313,18 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect'] as const) contents.on(event, navigation => navigation.preventDefault())
     contents.on('input-event', (_event, input) => activation.note(input.type))
     // The application menu stays hidden, as on the main window; it still serves Electron's role keys there.
-    if (this.options.platform !== 'darwin') { window.setAutoHideMenuBar(false); window.setMenuBarVisibility(false) }
+    if (this.options.platform !== 'darwin') {
+      // Hiding the bar gives its height to the page at the next layout: a window restored at the size it was closed with would
+      // grow each time. The size asked for is what counts: at 125 % the window has grown a few pixels by now. A dialog window has no bar.
+      window.setAutoHideMenuBar(false)
+      window.setMenuBarVisibility(false)
+      if (asked) {
+        window.setContentSize?.(asked.width, asked.height)
+        // A fractional display scale rounds that up by a pixel or two. More is a window that has not been laid out yet (Linux).
+        const got = window.getContentBounds?.() ?? asked, wide = got.width - asked.width, high = got.height - asked.height
+        if ((wide || high) && Math.max(Math.abs(wide), Math.abs(high)) <= 3) window.setContentSize?.(asked.width - wide, asked.height - high)
+      }
+    }
     contents.setZoomLevel(this.options.zoomLevel())
     // Chromium's own zoom (Ctrl+wheel, a pinch) changes one window: every window takes it, so they stay alike.
     contents.on('zoom-changed', () => setImmediate(() => {

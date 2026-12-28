@@ -7,6 +7,7 @@ import Icon from './Icon'
 import { isQueryDocument, isTextDocument, type QueryTab } from './documents'
 import type { EditorStatusService } from './services/editor-status'
 import { useCommandEnabled, useKeybindingLabel } from './core/useCommand'
+import ReservedLabel from './kit/ReservedLabel'
 import IntelliSensePopover from './languages/IntelliSensePopover'
 import { withKey } from './query-context'
 import QuerySizeWarning from './QuerySizeWarning'
@@ -56,9 +57,9 @@ export function sqlStatusChip(language: SqlStatusItem | undefined, issues: SqlSt
 }
 
 /**
- * The IDE status bar's editor segments, as Visual Studio shows them: Ln, Col and Ch of the caret, INS or OVR, the line
- * ending, the file's encoding (what a new query will be saved in), the condensed SQL language/analysis status chip
- * (which opens the unified IntelliSense status popover), and Read-only. Shown while a document is open. `tab` is the
+ * The IDE status bar's editor segments: the condensed SQL language/analysis status chip (which opens the unified
+ * IntelliSense status popover), then as Visual Studio shows them Ln, Col and Ch of the caret, INS or OVR, the line ending,
+ * the file's encoding (what a new query will be saved in), and Read-only. Shown while a document is open. `tab` is the
  * window's own document, where that need not be the active one.
  */
 export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab; readonly status?: EditorStatusService } = {}) {
@@ -109,17 +110,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const isBigQuery = !!bigQueryLanguage || (!!bigQueryIssues && !isCrossFile)
   const sqlSetting = isBigQuery ? 'textEditor.googleSql.dryRunDiagnostics' : 'textEditor.sql.errorChecking'
   return <span className="editor-status">
-    <span className="editor-status-group editor-status-caret">
-      <button type="button" className="editor-status-position editor-status-action" disabled={!canGoToLine} title={withKey('Go to line', goToLineKey)} aria-label={`Line ${caret.line}, column ${caret.column}, character ${caret.character}`}
-        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('edit.goToLine', undefined, 'toolbar') }}><span>Ln {caret.line}</span><span>Col {caret.column}</span><span className="editor-status-character">Ch {caret.character}</span></button>
-      <button type="button" className="editor-status-mode editor-status-action" disabled={!canToggleMode} aria-pressed={mode === 'overtype'} aria-label={mode === 'insert' ? 'Switch to overtype mode' : 'Switch to insert mode'} title={mode === 'insert' ? 'Insert mode (Insert switches to overtype). Click to switch to overtype.' : 'Overtype mode (Insert switches to insert). Click to switch to insert.'}
-        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('editor.toggleOvertype', undefined, 'toolbar'); documents.focusActive() }}>{mode === 'insert' ? 'INS' : 'OVR'}</button>
-    </span>
-    <span className="editor-status-group editor-status-file">
-      <span className="editor-status-eol" title="Line endings">{lineEndingLabel(caret.eol)}</span>
-      <span className="editor-status-encoding" title="Encoding">{encoding}</span>
-      {file?.readOnly && <span className="editor-status-readonly" title="The file is read-only: Save asks before overwriting it."><Icon name="lock" />Read-only</span>}
-    </span>
+    {/* The bar ends at the right, so what changes its words comes first: it grows into the empty room before it. */}
     {isQueryDocument(active) && <QuerySizeWarning tabId={active.id} status={status} />}
     {sqlChip && isQueryDocument(active) && <span className="editor-status-group editor-status-sql-group">
       <button ref={sqlTriggerRef} type="button" className="editor-status-sql editor-status-action" data-tone={sqlChip.tone}
@@ -139,5 +130,16 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
       {language && <span className="visually-hidden" role="status" aria-live="polite" aria-label="SQL IntelliSense" title={language.detail}>{language.label}</span>}
       {issues && <span className="visually-hidden" role="status" aria-live="polite" aria-label="SQL query issues" title={issues.detail}>{issues.label}</span>}
     </span>}
+    <span className="editor-status-group editor-status-caret">
+      <button type="button" className="editor-status-position editor-status-action" disabled={!canGoToLine} title={withKey('Go to line', goToLineKey)} aria-label={`Line ${caret.line}, column ${caret.column}, character ${caret.character}`}
+        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('edit.goToLine', undefined, 'toolbar') }}><span><ReservedLabel text={`Ln ${caret.line}`} options={['Ln 999']} /></span><span><ReservedLabel text={`Col ${caret.column}`} options={['Col 999']} /></span><span className="editor-status-character"><ReservedLabel text={`Ch ${caret.character}`} options={['Ch 999']} /></span></button>
+      <button type="button" className="editor-status-mode editor-status-action" disabled={!canToggleMode} aria-pressed={mode === 'overtype'} aria-label={mode === 'insert' ? 'Switch to overtype mode' : 'Switch to insert mode'} title={mode === 'insert' ? 'Insert mode (Insert switches to overtype). Click to switch to overtype.' : 'Overtype mode (Insert switches to insert). Click to switch to insert.'}
+        onClick={() => { if (tab && tab.id !== activeId) documents.activate(tab.id); void commands.execute('editor.toggleOvertype', undefined, 'toolbar'); documents.focusActive() }}>{mode === 'insert' ? 'INS' : 'OVR'}</button>
+    </span>
+    <span className="editor-status-group editor-status-file">
+      <span className="editor-status-eol" title="Line endings">{lineEndingLabel(caret.eol)}</span>
+      <span className="editor-status-encoding" title="Encoding">{encoding}</span>
+      {file?.readOnly && <span className="editor-status-readonly" title="The file is read-only: Save asks before overwriting it."><Icon name="lock" />Read-only</span>}
+    </span>
   </span>
 }

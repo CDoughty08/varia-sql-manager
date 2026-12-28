@@ -30,10 +30,10 @@ export function useCommandsEnabled(items: readonly { readonly id: CommandId; rea
 }
 
 /** Whether each command's `toggled` condition holds, for buttons that show it (`aria-pressed`), in their order. */
-export function useCommandsToggled(ids: readonly CommandId[], args?: CommandArgs): readonly boolean[] {
+export function useCommandsToggled(items: readonly { readonly id: CommandId; readonly args?: CommandArgs }[]): readonly boolean[] {
   const { commands } = useWorkbench(), workspace = useWorkspaceScope()
-  const snapshot = () => ids.map(id => commands.isToggled(id, scoped(args, workspace)) ? '1' : '0').join('')
-  const mask = useSyncExternalStore(useEnablementChanges(args !== undefined), snapshot, snapshot)
+  const snapshot = () => items.map(item => commands.isToggled(item.id, scoped(item.args, workspace)) ? '1' : '0').join('')
+  const mask = useSyncExternalStore(useEnablementChanges(items.some(item => item.args !== undefined)), snapshot, snapshot)
   return useMemo(() => Array.from(mask, flag => flag === '1'), [mask])
 }
 

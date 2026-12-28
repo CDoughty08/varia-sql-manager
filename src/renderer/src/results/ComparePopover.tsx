@@ -6,7 +6,7 @@ import { SnapshotStore } from '../core/store'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
-import { observeResize, windows } from '../core/windows'
+import { observeResize, watchCovered, windows } from '../core/windows'
 import { trapFocus } from '../trap-focus'
 import type { UnpairedColumn } from './compare-pairing'
 import { isCrossEnginePair, maxPinnedBaselines, type CompareAnchor, type ComparePicker, type CompareSide, type PinBaselinePicker } from './CompareService'
@@ -146,7 +146,8 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
   useEffect(() => {
     if (!host) return
     const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) compare.closePinPicker(picker) })
-    return () => adoption.dispose()
+    const covered = watchCovered(home.current, () => compare.closePinPicker(picker))
+    return () => { adoption.dispose(); covered.dispose() }
   }, [compare, host, picker])
 
   const leave = (event: FocusEvent<HTMLFormElement>) => {
@@ -185,10 +186,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     if (compare.getSnapshot().pinPicker !== picker || !home.current?.isConnected || home.current.ownerDocument.body !== host) {
       if (!('error' in outcome)) return
       const message = `Could not pin baseline “${trimmed}”. ${outcome.error}`
-      // A notice in hidden Results can expire unseen, and the tab may already show another run.
-      const source = workbench.results.currentEntry(tabId, picker.entryKey)
-      if (source && source.handle === entry?.handle && workbench.output.onScreen(tabId, 'results')) workbench.results.notify(tabId, message)
-      else workbench.notifications.notify({ severity: 'error', message })
+      workbench.notifications.notify({ severity: 'error', message, whole: true })
       return
     }
     if ('error' in outcome) {
@@ -362,7 +360,8 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
   useEffect(() => {
     if (!host) return
     const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) compare.close(tabId) })
-    return () => adoption.dispose()
+    const covered = watchCovered(home.current, () => compare.close(tabId))
+    return () => { adoption.dispose(); covered.dispose() }
   }, [compare, tabId, host])
 
   // A press outside closes it, leaving the focus where the press put it, as does the window losing the focus; the

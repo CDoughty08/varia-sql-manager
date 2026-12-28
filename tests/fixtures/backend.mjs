@@ -1955,18 +1955,21 @@ function activityResourcesSample(live, probe, first) {
   const signal = fakeWaitCategories.reduce((sum, row) => sum + Number(row.signalRate), 0)
   return { tables, metrics: liveProbes['activity.resources'].series.map(series => first ? null : series.id === 'wait.signal' ? signal : rates[series.id] ?? 0) }
 }
-// Recent Expensive Queries on the fake server: three query groups, keyed by query hash. A first sample has no window, so its
+// Recent Expensive Queries on the fake server: three query groups and one of Varia's own, keyed by query hash. A first sample has no window, so its
 // rate cells are blank and its rows go by total CPU (as ActivityQueryRows); later samples carry the rates. The probe's
 // sort for the table (a rank chip, a header's sort button) orders them, numbers as numbers, the query hash breaking ties.
 const fakeQueries = [
   { query: 'SELECT c.CustomerId, SUM(o.Total) FROM dbo.Customers AS c JOIN dbo.Orders AS o ON o.CustomerId = c.CustomerId GROUP BY c.CustomerId', executionsPerMinute: '4.0', cpuRate: '96.5', avgCpuMs: '723.8', physicalReadsRate: '12.0', logicalReadsRate: '48210.0', logicalWritesRate: '0.0', averageDurationMs: '1910.2', maxDurationMs: '2402.0', rowsPerExecution: '1520.0', avgGrantKb: '4096.0', spills: '0', planCount: '1', database: 'SalesDb', lastExecution: '2026-11-09 08:02:40.000', cachedSince: '2026-11-09 06:00:00.000', queryHash: '0x1A2B3C4D5E6F7081', totalCpu: 9 },
   { query: 'UPDATE dbo.Invoices SET Paid = 1 WHERE InvoiceId = @id', executionsPerMinute: '310.0', cpuRate: '12.4', avgCpuMs: '2.4', physicalReadsRate: '0.5', logicalReadsRate: '1550.0', logicalWritesRate: '25.8', averageDurationMs: '3.1', maxDurationMs: '40.0', rowsPerExecution: '1.0', avgGrantKb: '0.0', spills: '0', planCount: '2', database: 'BillingDb', lastExecution: '2026-11-09 08:02:44.000', cachedSince: '2026-11-08 22:15:00.000', queryHash: '0x2B3C4D5E6F708192', totalCpu: 3 },
-  { query: 'SELECT TOP (50) p.ProductId, p.Name FROM dbo.Products AS p ORDER BY p.Name', executionsPerMinute: '18.0', cpuRate: '1.2', avgCpuMs: '4.0', physicalReadsRate: '88.0', logicalReadsRate: '320.0', logicalWritesRate: '0.0', averageDurationMs: '96.0', maxDurationMs: '310.0', rowsPerExecution: '50.0', avgGrantKb: '1024.0', spills: '0', planCount: '1', database: 'CatalogDb', lastExecution: '2026-11-09 08:02:41.000', cachedSince: '2026-11-09 07:30:00.000', queryHash: '0x3C4D5E6F708192A3', totalCpu: 1 }
+  { query: 'SELECT TOP (50) p.ProductId, p.Name FROM dbo.Products AS p ORDER BY p.Name', executionsPerMinute: '18.0', cpuRate: '1.2', avgCpuMs: '4.0', physicalReadsRate: '88.0', logicalReadsRate: '320.0', logicalWritesRate: '0.0', averageDurationMs: '96.0', maxDurationMs: '310.0', rowsPerExecution: '50.0', avgGrantKb: '1024.0', spills: '0', planCount: '1', database: 'CatalogDb', lastExecution: '2026-11-09 08:02:41.000', cachedSince: '2026-11-09 07:30:00.000', queryHash: '0x3C4D5E6F708192A3', totalCpu: 1 },
+  // Varia's own, which its marker tells the backend: left out unless the filter shows them (Show, Varia's own).
+  { query: 'SELECT s.session_id, s.login_name, s.status FROM sys.dm_exec_sessions AS s', own: true, executionsPerMinute: '30.0', cpuRate: '41.0', avgCpuMs: '82.0', physicalReadsRate: '0.0', logicalReadsRate: '2.0', logicalWritesRate: '0.0', averageDurationMs: '84.0', maxDurationMs: '120.0', rowsPerExecution: '66.0', avgGrantKb: '1024.0', spills: '0', planCount: '1', database: 'master', lastExecution: '2026-11-09 08:02:44.000', cachedSince: '2026-11-09 08:00:00.000', queryHash: '0x4D5E6F708192A3B4', totalCpu: 5 }
 ]
 const queryRates = ['executionsPerMinute', 'cpuRate', 'physicalReadsRate', 'logicalReadsRate', 'logicalWritesRate']
 function activityQueriesSample(live, probe, revision = revisionOf(probe)) {
   const first = probe.samples === 1
-  const rows = fakeQueries.map(row => first ? { ...row, ...Object.fromEntries(queryRates.map(column => [column, null])) } : row)
+  const showVaria = live.args?.filters?.find(item => item.table === 'recentQueries')?.showVaria
+  const rows = fakeQueries.filter(row => showVaria || !row.own).map(row => first ? { ...row, ...Object.fromEntries(queryRates.map(column => [column, null])) } : row)
   const sort = (probe.sort ?? []).filter(key => key.table === undefined || key.table === 0)
   const value = (row, column) => { const cell = row[column]; return cell === null || cell === undefined ? -Infinity : /^-?[\d.]+$/.test(cell) ? Number(cell) : cell }
   if (sort.length) rows.sort((a, b) => { for (const key of sort) { const left = value(a, key.column), right = value(b, key.column); if (left !== right) return (left < right ? -1 : 1) * (key.descending ? -1 : 1) } return a.queryHash < b.queryHash ? -1 : 1 })
@@ -2015,6 +2018,7 @@ function resortSample(live, probe) {
   const revision = revisionOf(probe) + 1
   const tables = probe.probe === 'activity.sessions' ? activitySessionsSample(live, probe, revision).tables
     : probe.probe === 'activity.queries' ? activityQueriesSample(live, probe, revision).tables
+      : probe.probe === ssisOperationsProbe ? ssisSample(live, probe, revision, true).tables
       : live.source === 'debug.synthetic' && probe.probe === 'debug.synthetic.table' ? [liveTable(live, probe, probe.samples, revision)] : undefined
   if (!tables) return undefined
   probe.resorts = (probe.resorts ?? 0) + 1
@@ -2066,6 +2070,7 @@ function wakeLive(live) {
     probe.dueAt += (missed + 1) * period
     probe.last = now
     probe.resumed = false
+    probe.answers = probe.rereads
     const n = ++probe.samples
     if (live.source === 'explorer') samples.push({ ...sample, ...explorerSample(live, probe) })
     else if (live.source === 'bigquery.jobs') samples.push({ ...sample, ...hintJobSample(live, probe) })
@@ -2078,7 +2083,7 @@ function wakeLive(live) {
     else if (live.source === 'activity') samples.push(sample)
     else if (probe.probe === 'debug.synthetic.metrics') samples.push({ ...sample, metrics: [n, 50 + 50 * Math.sin(n / 4), sample.elapsedMs === undefined || sample.gap === 'resumed' ? null : (50 + 50 * Math.sin(n / 4)) * 1000 / Math.max(1, sample.elapsedMs)] })
     else if (probe.probe === ssisOperationsProbe && live.missing) errors.push({ probe: probe.probe, ...live.missing, retryInMs: 0, terminal: true })
-    else if (probe.probe === ssisOperationsProbe) samples.push({ ...sample, ...ssisSample(live, probe, n) })
+    else if (probe.probe === ssisOperationsProbe) samples.push({ ...sample, ...ssisSample(live, probe, revisionOf(probe)) })
     else if (live.source === 'agent.jobs') samples.push({ ...sample, ...agentJobsSample(live, probe) })
     else if (live.source === 'agent.history') samples.push({ ...sample, ...agentHistorySample(live, probe) })
     else if (live.source === 'agent.errorLog') samples.push({ ...sample, ...agentErrorLogSample(live, probe) })
@@ -2092,7 +2097,7 @@ function wakeLive(live) {
   }
   if (samples.length === 0 && errors.length === 0) return wakeLive(live)
   live.sampledAt = Math.max(live.sampledAt + 1, Date.now())
-  sendLive(live, { type: 'live.tick', seq: ++live.seq, sampledAt: live.sampledAt, samples, ...(errors.length ? { errors } : {}) })
+  sendLive(live, { type: 'live.tick', seq: ++live.seq, sampledAt: live.sampledAt, samples: samples.map(sample => ({ ...sample, ...live.probes.get(sample.probe).answers ? { answers: live.probes.get(sample.probe).answers } : {} })), ...(errors.length ? { errors } : {}) })
   live.ticks++
   if (live.args.endAfterTicks && live.ticks >= live.args.endAfterTicks) { lives.delete(live.id); return live.end('sourceEnded') }
   if (live.missing) { lives.delete(live.id); return live.end('failed', live.missing) }
@@ -2144,14 +2149,21 @@ function ssisPasses(args, operation) {
   return (!args.kinds || args.kinds.includes(ssisKindOf(operation.type))) && (!args.statuses || args.statuses.includes(operation.status))
     && name(args.folder, operation.folder) && name(args.project, operation.project) && name(args.package, operation.package) && (args.caller === undefined || operation.caller === args.caller)
 }
-/** One sample: stops on their way end Canceled, every fourth sample starts a new execution, then the window as a snapshot, the tiles and the newest id. */
-function ssisSample(live, probe, n) {
+/** Whether the rows read under `fetched` hold every row `next` asks for, as SsisOperationsFilter.Covers. */
+function ssisCovers(fetched, next) {
+  return (next.windowHours ?? 0) <= (fetched.windowHours ?? 0) && (!fetched.kinds || !!next.kinds?.every(kind => fetched.kinds.includes(kind)))
+    && (!fetched.statuses || !!next.statuses?.every(status => fetched.statuses.includes(status) || openStatuses.includes(status)))
+    && ['folder', 'project', 'package', 'caller', 'prefix'].every(name => fetched[name] === next[name])
+}
+/** One sample: stops on their way end Canceled, every fourth sample starts a new execution, then the window as a snapshot, the tiles and the newest id.
+ *  `held`: the rows of the last sample again, under narrower filters or in a new sort, which reads nothing. */
+function ssisSample(live, probe, n, held = false) {
   const catalog = ssisCatalogOf(live.connectionId)
-  catalog.samples++
-  for (const operation of catalog.operations) if (operation.status === 8 && operation.stopSample < catalog.samples) { operation.status = 3; operation.end = operation.start }
+  if (!held) { catalog.samples++; probe.fetched = probe.shown = live.args }
+  if (!held) for (const operation of catalog.operations) if (operation.status === 8 && operation.stopSample < catalog.samples) { operation.status = 3; operation.end = operation.start }
   // ssis-quiet in the control directory stops the arrivals, so a test can click a row that stays put.
-  if (catalog.samples % 4 === 0 && !(controlDirectory && existsSync(join(controlDirectory, 'ssis-quiet')))) catalog.operations.push({ id: catalog.next++, type: 200, status: 2, folder: 'Finance', project: 'Loads', package: 'Hourly.dtsx', object: 'Loads', start: operationTime(new Date()), end: null, caller: 'CORP\\etl', stoppedBy: null })
-  const rows = catalog.operations.filter(operation => ssisPasses(live.args, operation)).sort((a, b) => b.id - a.id).slice(0, live.args.limit ?? 1000)
+  if (!held && catalog.samples % 4 === 0 && !(controlDirectory && existsSync(join(controlDirectory, 'ssis-quiet')))) catalog.operations.push({ id: catalog.next++, type: 200, status: 2, folder: 'Finance', project: 'Loads', package: 'Hourly.dtsx', object: 'Loads', start: operationTime(new Date()), end: null, caller: 'CORP\\etl', stoppedBy: null })
+  const rows = catalog.operations.filter(operation => ssisPasses(probe.shown, operation)).sort((a, b) => b.id - a.id).slice(0, probe.shown.limit ?? 1000)
   const tone = status => operationStatuses.find(item => item.code === status)?.tone ?? null
   const text = operation => [String(operation.id), ssisLabel(operationTypes, operation.type), ssisLabel(operationStatuses, operation.status), operation.folder, operation.project, operation.package,
     operation.object, operation.start, operation.end, operation.end ? '0:01:00.000' : '0:00:30.000', operation.caller, operation.stoppedBy, 'SQL01', 'SQL01', tone(operation.status)]
@@ -2220,11 +2232,23 @@ function liveUpdate(id, params) {
   }
   for (const track of params.track ?? []) live.probes.get(track.probe)?.tracks.set(track.table, track)
   if (params.args) live.args = live.source === 'bigquery.jobs' || live.source === 'ssis.operations' || live.source === 'agent.jobs' || live.source === 'agent.history' || live.source === 'agent.errorLog' || live.source === 'server.errorLog' || live.source === 'agent.overview' ? { ...params.args } : { ...live.args, ...params.args }
-  // New args read again at once, as the backend's Reread of every probe does.
-  if (params.args) for (const probe of live.probes.values()) if (!probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
+  const rereads = new Set()
+  const reread = probe => { rereads.add(probe.probe); probe.rereads = (probe.rereads ?? 0) + 1 }
+  // New args read again at once, as the backend's Reread of every probe does; Operations narrows the rows it holds instead, also while paused.
+  if (params.args) for (const probe of live.probes.values()) {
+    if (probe.probe === ssisOperationsProbe && probe.fetched && ssisCovers(probe.fetched, live.args)) {
+      probe.resort = true
+      probe.shown = live.args
+      probe.answers = probe.rereads
+    } else {
+      probe.resort = false
+      reread(probe)
+      if (!probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
+    }
+  }
   if (params.paused !== undefined) { if (live.paused && !params.paused) for (const probe of live.probes.values()) resume(probe); live.paused = params.paused }
   if (params.refresh) for (const probe of live.probes.values()) if (!probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
-  respond(id, { applied: true, probes: [...live.probes.values()].map(probe => ({ probe: probe.probe, intervalMs: probe.intervalMs, effectiveIntervalMs: probe.intervalMs, paused: live.paused || !!probe.paused })) })
+  respond(id, { applied: true, probes: [...live.probes.values()].map(probe => ({ probe: probe.probe, intervalMs: probe.intervalMs, effectiveIntervalMs: probe.intervalMs, paused: live.paused || !!probe.paused, ...rereads.has(probe.probe) ? { rereads: probe.rereads } : {} })) })
   wakeLive(live)
 }
 

@@ -11,7 +11,7 @@ import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targe
 import { ResultError, type ResultHandle, type RowWindow, type WindowOptions, type WindowShape } from '../src/renderer/src/results/ResultClient'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 import type { CellCapLimits } from '../src/renderer/src/results/status'
-import { FLAG_TRUNCATED } from '../src/renderer/src/results/worker-protocol'
+import { FLAG_CAPPED, FLAG_NULL, FLAG_TRUNCATED } from '../src/renderer/src/results/worker-protocol'
 
 // GridView itself over a stand-in result, in a scroller that reports a size (happy-dom lays nothing out): the seams
 // between what it draws and the result's rows and columns. Each is the identity in a table; these checks hold them in
@@ -50,7 +50,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; columnSelection?: boolean; growColumns?: boolean; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; columnSelection?: boolean; growColumns?: boolean; onWide?: ConstructorParameters<typeof GridView>[0]['onWide']; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -62,7 +62,7 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn(), onFilter = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, columnSelection: o.columnSelection, growColumns: o.growColumns, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, columnSelection: o.columnSelection, growColumns: o.growColumns, onWide: o.onWide, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
     onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter
   })
   /** The reads answered and the frame after them painted. */
@@ -72,6 +72,24 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const cellAt = (row: number, col: number) => root.querySelector<HTMLElement>(`[role="row"][aria-rowindex="${row + 2}"] > [role="gridcell"][aria-colindex="${col + 2}"]`)
   return { ...made, root, scroller, state, view, frame, key, shown, cellAt, onSelection, onFirstCell, onOpenValue, onSort, onFilter }
 }
+
+describe('a row read from memory', () => {
+  it("gives the cells of the rows it has read at once, and nothing for a row it has not", async () => {
+    const grid = mount({ rows: 1000, columns: 5 })
+    expect(grid.view.peekRow(1, [0])).toBeUndefined()
+    await grid.frame()
+    const reads = grid.reads.length
+    expect(grid.view.peekRow(1, [4, 0])).toEqual(['1:4', '1:0'])
+    const shape = grid.reads[0]!, window = grid.handle.peekWindow(shape.first, shape.count, shape.o)!
+    window.flags[1 * 5 + 2] = FLAG_NULL
+    window.flags[1 * 5 + 3] = FLAG_CAPPED
+    expect(grid.view.peekRow(1, [2])).toEqual([null])
+    // A cell that came cut, and a row far below that no tile holds.
+    expect([grid.view.peekRow(1, [0, 3]), grid.view.peekRow(900, [0])]).toEqual([undefined, undefined])
+    expect(grid.reads).toHaveLength(reads)
+    grid.view.dispose()
+  })
+})
 
 describe('a grid whose rows are what commands act on', () => {
   it('selects nothing until a row is picked, and the first arrow picks the first row in view', async () => {
@@ -94,6 +112,22 @@ describe('a grid whose rows are what commands act on', () => {
     expect(grid.view.currentSelection()).toBeUndefined()
     expect(grid.onSelection).toHaveBeenLastCalledWith(undefined)
     grid.view.dispose(); plain.view.dispose()
+  })
+
+  it('shows no current cell after its owner cleared the selection, until a key or a press selects', async () => {
+    const grid = mount({ rows: 5, columns: 3 })
+    await grid.frame()
+    grid.key('ArrowDown')
+    grid.view.clearSelection()
+    expect(grid.onSelection).toHaveBeenLastCalledWith(undefined)
+    await grid.frame()
+    expect([grid.view.currentSelection(), grid.root.querySelector('[role="gridcell"][aria-selected="true"]')]).toEqual([undefined, null])
+    // Also with other rows, and none in between: the first cell stays for the user to choose.
+    for (const rows of [0, 4]) { const next = source(rows, 3); grid.view.swap(next.handle, descriptor(next.handle), row => row); await grid.frame() }
+    expect(grid.view.currentSelection()).toBeUndefined()
+    grid.key('ArrowDown')
+    expect(grid.view.currentSelection()?.active).toEqual({ row: 0, column: 0 })
+    grid.view.dispose()
   })
 
   it("picks no row from a column's header, Ctrl+Space or a menu on the corner when columnSelection is false, where another grid selects the column or everything", async () => {
@@ -239,6 +273,102 @@ describe('a grid whose rows are what commands act on', () => {
     const narrow = await drawn()
     expect(narrow[2]).toBe(narrow[0])
     grid.view.dispose(); root.remove()
+  })
+
+  it('goes back to the last rows when a view that had to move up for being taller is shorter again, unless it was used meanwhile', async () => {
+    // A scroller that keeps its offset within its content, and says it moved, as Chromium does.
+    const scrolling = (size: { height: number }) => {
+      const root = document.createElement('div'), scroller = document.createElement('div')
+      let held = 0
+      const most = () => Math.max(0, (parseFloat(scroller.querySelector<HTMLElement>('.rg-spacer')?.style.height ?? '') || 0) - size.height)
+      const settle = (to: number) => { const next = Math.min(Math.max(0, to), most()); if (next !== held) { held = next; scroller.dispatchEvent(new Event('scroll')) } }
+      Object.defineProperties(scroller, { clientWidth: { value: 900 }, offsetWidth: { value: 900 }, clientHeight: { get: () => size.height }, scrollTop: { get: () => held, set: settle } })
+      return { root, scroller, resize: (to: number) => { size.height = to; settle(held) } }
+    }
+    const whole = (row: number, grid: { state: GridViewState }, height: number) => { const top = row * gridLimits.rowHeight - grid.state.virtualTop; return top >= 0 && top + gridLimits.rowHeight <= height - gridLimits.headerHeight }
+    const rows = 5_000, last = rows - 1
+    const first = scrolling({ height: 208 }), grid = mount({ rows, columns: 3, on: first })
+    await grid.frame()
+    grid.key('End', { ctrlKey: true })
+    await grid.frame()
+    const end = grid.state.virtualTop
+    expect(whole(last, grid, 208)).toBe(true)
+    // Taller, then the size it had: while it stays mounted (the output moved to the right and back).
+    first.resize(675)
+    await grid.frame()
+    expect(grid.state.virtualTop).toBeLessThan(end)
+    // A little shorter as the Messages section opens there, with the browser bringing the focused last row back into view.
+    first.resize(647)
+    first.scroller.scrollTop = Number.MAX_SAFE_INTEGER
+    await grid.frame()
+    first.resize(208)
+    await grid.frame()
+    expect(grid.state.virtualTop).toBe(end)
+    grid.view.dispose(); first.root.remove()
+    // Mounted again, taller for its first frame, before the Messages section under it opens.
+    const second = scrolling({ height: 280 }), again = mount({ rows, columns: 3, on: second, state: grid.state })
+    await again.frame()
+    expect(again.state.virtualTop).toBe(end - 72)
+    second.resize(208)
+    await again.frame()
+    expect(again.state.virtualTop).toBe(end)
+    expect(whole(last, again, 208)).toBe(true)
+    // Scrolled while it was taller, it stays where it was scrolled to.
+    second.resize(280)
+    await again.frame()
+    second.scroller.scrollTop = 5_000
+    await again.frame()
+    second.resize(208)
+    await again.frame()
+    expect(again.state.virtualTop).toBe(5_000)
+    // Another row chosen while it was taller stays in view.
+    again.key('End', { ctrlKey: true })
+    await again.frame()
+    second.resize(675)
+    await again.frame()
+    const top = again.state.virtualTop, row = Math.ceil(top / gridLimits.rowHeight)
+    again.state.selection = cells([row, 0])
+    await again.frame()
+    second.resize(208)
+    await again.frame()
+    expect(again.state.virtualTop).toBe(top)
+    again.view.dispose(); second.root.remove()
+  })
+
+  it('scrolls the stack around it to the row a key moves to, and to the header with the first row', async () => {
+    // The stack shows 100 px of a grid that is 300 px tall, so none of its own rows need it to scroll.
+    const stack = document.createElement('div'), root = document.createElement('div'), scroller = document.createElement('div')
+    stack.style.overflowY = 'auto'
+    document.body.append(stack)
+    for (const [name, value] of [['clientHeight', 100], ['scrollHeight', 300]] as const) Object.defineProperty(stack, name, { value })
+    for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
+    const box = (top: number, height: number) => new DOMRect(0, top, 900, height)
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === stack) return box(0, 100)
+      const row = this.closest('[aria-rowindex]')
+      return row && root.contains(row) ? box(gridLimits.headerHeight + (Number(row.getAttribute('aria-rowindex')) - 2) * gridLimits.rowHeight - stack.scrollTop, gridLimits.rowHeight) : box(-stack.scrollTop, 300)
+    })
+    const grid = mount({ rows: 12, columns: 3, on: { root, scroller } })
+    stack.append(root)
+    const settle = async () => { await grid.frame(); await grid.frame() }
+    try {
+      await settle()
+      const down = async (times: number) => { for (let at = 0; at < times; at++) { grid.key('ArrowDown'); await settle() } }
+      await down(2)
+      expect(stack.scrollTop).toBe(0)
+      // The fourth row ends at 102 px, the sixth at 142.
+      await down(1)
+      expect(stack.scrollTop).toBe(2)
+      await down(2)
+      expect(stack.scrollTop).toBe(42)
+      grid.key('Home', { ctrlKey: true })
+      await settle()
+      expect(stack.scrollTop).toBe(0)
+      // An ancestor that only clips is not scrolled.
+      stack.style.overflowY = 'hidden'
+      await down(6)
+      expect(stack.scrollTop).toBe(0)
+    } finally { rects.mockRestore(); grid.view.dispose(); stack.remove() }
   })
 
   it('keeps the picked row in view while a form takes the lower rows, and goes back to where the list was once it closes', async () => {
@@ -688,6 +818,30 @@ describe('a mounted grid under another output view', () => {
     expect(grid.state.transposed?.scrollLeft ?? 0).toBe(0)
   })
 
+  it('opens a table sorted while transposed at its first rows, though a taller pane had moved it up from its last ones', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let height = 208
+    Object.defineProperties(scroller, { clientHeight: { get: () => height }, clientWidth: { value: 900 }, offsetWidth: { value: 900 } })
+    const table = mount({ rows: 1_000, columns: 3, on: { root, scroller } })
+    await table.frame()
+    table.key('End', { ctrlKey: true })
+    await table.frame()
+    height = 675
+    await table.frame()
+    expect(table.state.pushed).toBeDefined()
+    table.view.dispose(); root.remove()
+    const turned = mount({ rows: 1_000, columns: 3, transposed: true, state: table.state })
+    await turned.frame()
+    const next = source(1_000, 3).handle
+    turned.view.swap(next, descriptor(next), row => row, { top: 0 })
+    await turned.frame()
+    turned.view.dispose(); turned.root.remove()
+    const again = mount({ rows: 1_000, columns: 3, state: table.state })
+    await again.frame()
+    expect(again.state.virtualTop).toBe(0)
+    again.view.dispose(); again.root.remove()
+  })
+
   it('drops unfinished reads when the viewport loses its size and resumes at the next nonzero size', async () => {
     const root = document.createElement('div'), scroller = document.createElement('div')
     let height = 300
@@ -742,6 +896,25 @@ describe('the first measure', () => {
       await vi.waitFor(() => expect((grid.state.transposed ?? grid.state).sized).toBe(true))
       expect(grid.handle.measure).toHaveBeenCalledTimes(2)
     } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('says whether its columns are too wide for it once they are sized, and that they are not until then', async () => {
+    const onWide = vi.fn(), widths = [500, 500, 500]
+    const grid = mount({ rows: 5, columns: 3, unsized: true, widths, onWide })
+    expect(onWide.mock.calls).toEqual([[true, false]])
+    await vi.waitFor(async () => { await grid.frame(); expect(onWide).toHaveBeenLastCalledWith(false, true) })
+    expect(onWide).toHaveBeenCalledTimes(2)
+    grid.view.dispose()
+    // A measure that is refused leaves the widths as they are, which is then the answer.
+    onWide.mockClear()
+    const refused = mount({ rows: 5, columns: 3, unsized: true, widths, onWide, before: handle => { vi.mocked(handle.measure).mockRejectedValue(new Error('Gone.')) } })
+    await vi.waitFor(async () => { await refused.frame(); expect(onWide).toHaveBeenLastCalledWith(true, true) })
+    refused.view.dispose()
+    // So are those of a grid without rows, which nothing sizes.
+    onWide.mockClear()
+    const empty = mount({ rows: 0, columns: 3, unsized: true, widths, onWide })
+    expect(onWide.mock.calls).toEqual([[true, true]])
+    empty.view.dispose()
   })
 
   it('ignores a late successful measurement from a previous revision', async () => {

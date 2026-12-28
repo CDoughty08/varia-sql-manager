@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
 import { targetServerName, type ConnectionTarget } from '../../../shared/connection-targets'
 import { environmentPreset, environmentTag } from '../../../shared/environments'
+import { ssisDocumentKinds } from '../../../shared/ssis/catalog'
 import { connectionPresets } from '../../../shared/theme/connection-colors'
 import { isElement } from '../core/focus'
 import { nextFrame } from '../core/frame'
@@ -9,11 +10,14 @@ import { focusWhenDrawn } from '../core/modal'
 import { observeResize, windowOf } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
-import { documentInfo, documentProvider, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
+import { documentInfo, documentProvider, isQueryDocument, isTextDocument, marksLostServer, type QueryTab } from '../documents'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { useQueryPromptWaiting, useUnsentRunWaiting } from '../query-prompts'
+import { useCanceling } from '../results/use-canceling'
+import { checkingRun } from '../results/query-status'
+import { useRunLook } from '../results/use-running-look'
 import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
 import { queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
@@ -43,11 +47,13 @@ export function tabTooltip(tab: QueryTab): string {
   return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
 }
 
-const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore', 'agentOverview', 'agentJobActivity', 'agentLogViewer', 'agentSchedules', 'agentOperators', 'ssisOperations', 'bigQueryJobs']
-/** The tab name of a server's own page (monitoring, Agent, Operations, Job History) as its page and what the page is on ("Query Store", " - AppData · server"); undefined for any other name. */
+const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore', 'agentOverview', 'agentJobActivity', 'agentLogViewer', 'agentSchedules', 'agentOperators', 'ssisOperations', 'bigQueryJobs',
+  'tableDesigner', 'databaseProperties', 'tableProperties', 'restoreDatabase', 'objectDiff', 'agentJob', 'agentJobDiff', 'agentAlert', 'agentOperator', 'agentProxy', 'credential', 'ssisCatalogProperties', ...ssisDocumentKinds]
+/** The tab name of a server's or an object's own page (monitoring, Agent, properties, a designer, a comparison) as its page and what the page is on
+ *  ("Query Store", " - AppData · server"; "Diff:", " dbo.Orders"); undefined for any other name. */
 export function tabNameParts(tab: Pick<QueryTab, 'kind' | 'name'>): readonly [page: string, on: string] | undefined {
-  const at = pageFirstKinds.includes(tab.kind) ? tab.name.indexOf(' - ') : -1
-  return at > 0 ? [tab.name.slice(0, at), tab.name.slice(at)] : undefined
+  const page = pageFirstKinds.includes(tab.kind) ? /^[^·]+?(?= - |(?<=:) )/.exec(tab.name)?.[0] : undefined
+  return page === undefined ? undefined : [page, tab.name.slice(page.length)]
 }
 function TabName({ tab }: { readonly tab: QueryTab }) {
   const parts = tabNameParts(tab)
@@ -96,8 +102,9 @@ function useTabConnection(workbench: Workbench, tab: QueryTab | undefined) {
  *  and is marked here too, for a tab not in view (`asking`). Until it is sent, the checks around the prompt are not execution either. */
 function useTabRun(workbench: Workbench, id: string) {
   const running = useServiceSelector(workbench.queries, snapshot => !!snapshot[id]?.running)
-  const prompt = useQueryPromptWaiting(id), unsent = useUnsentRunWaiting(id)
-  return { executing: running && !unsent, asking: !!prompt, state: prompt ?? unsent ?? (running ? 'Executing' : undefined) }
+  const canceling = useCanceling(id)
+  const prompt = useQueryPromptWaiting(id), unsent = useUnsentRunWaiting(id), look = useRunLook(id)
+  return { executing: running && !unsent, asking: !!prompt || look.waiting !== undefined && look.waiting !== checkingRun, state: prompt ?? look.waiting ?? (look.running ? canceling ? 'Canceling' : 'Executing' : undefined) }
 }
 
 /** The language that tints a query tab's icon; undefined for any other document. */
@@ -170,6 +177,8 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   }, [containerApi, description, tooltip])
   const name = tab?.name
   const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.displayName || presentation.server : undefined
+  // On the only line such a tab has, so its name stays where it is.
+  const lostPage = tab && marksLostServer(tab) && presentation.disconnected
   const sidText = tab && isQueryDocument(tab) ? String(spid ?? '') : undefined
   useLayoutEffect(() => {
     const host = element.current, boxes = [...host?.querySelectorAll<HTMLElement>('.tab-sid') ?? []]
@@ -228,6 +237,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       <div className="tab-content">
         <div className="tab-title">{renaming ? <TabRenameBox tabId={id} name={tab.name} service={workbench.tabRename} /> : <>
           <TabName tab={tab} />{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{runState && asking ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={runState} /> : runState && <Icon name="loading" spin className="tab-running" label={runState} />}
+          {lostPage && <span className="tab-disconnected" title={presentation.label} aria-hidden="true"><Icon name="debug-disconnect" /></span>}
         </>}</div>
         {metadata && <div className="tab-metadata">
           {isMulti && multiSummary ? <>

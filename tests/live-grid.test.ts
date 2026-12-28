@@ -216,6 +216,8 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
   const setStatus = (next: LiveStatus) => { status = next; for (const listener of [...statusListeners]) listener() }
   const view = {
     swaps: [] as { handle: ResultHandle; mapRow: RowMap; muted?: readonly number[]; top?: number }[], ends: 0, disposed: false,
+    /** The rows whose cells are in memory (peekRow); none unless the test gives them. */
+    memory: undefined as (string | null)[][] | undefined,
     // As GridView restores a kept state's selection, silently.
     selection: own.selection, rows: 0, viewport: undefined as GridViewport | undefined, hooks: undefined as LiveGridHooks | undefined, created: undefined as LiveTable | undefined,
     /** Each prepare's first row and signal; it finishes at once unless the test holds it. */
@@ -234,6 +236,8 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
     revealEnd: () => { view.ends++ },
     prepare: (handle, firstRow, signal) => new Promise<void>(finish => { view.prepares.push({ handle, firstRow, signal, finish }); if (!view.hold) finish() }),
     currentSelection: () => view.selection,
+    clearSelection: () => { view.selection = undefined; view.hooks!.onSelection(undefined) },
+    peekRow: (row, columns) => view.memory?.[row] && columns.map(column => view.memory![row][column] ?? null),
     lastViewport: () => view.viewport,
     dispose: () => { view.disposed = true }
   }
@@ -701,6 +705,27 @@ describe('LiveGrid', () => {
     await settle()
     expect(grid.getSnapshot().activeKey).toBe('11')
     expect(await grid.activeRow(['id'])).toBeUndefined()
+  })
+
+  it('says what the row just made active holds from the rows in memory, before any read answers', async () => {
+    const { grid, view, emit, frame } = harness()
+    expect(grid.peekActiveRow(['name'])).toBeUndefined()
+    emit(table({ ids: ['10', '11', '12'] }))
+    frame({ selection: selection({ active: cell(0, 1) }), viewport: { firstRow: 0, lastRow: 2, rows: 3, atEnd: true } })
+    await settle()
+    // Not in memory yet: nothing is said.
+    expect(grid.peekActiveRow(['name'])).toBeUndefined()
+    view.memory = [['10', 'ten'], ['11', null], ['12', 'twelve']]
+    frame({ selection: selection({ active: cell(1, 1) }) })
+    expect(grid.peekActiveRow(['name', 'id'])).toEqual({ name: null, id: '11' })
+    expect(grid.peekActiveRow(['nope'])).toBeUndefined()
+    await settle()
+    // As activeRow: a revision that placed no rows yet has another row at that index, which nobody chose.
+    emit(table({ ids: ['10', '12'] }))
+    await settle()
+    view.memory = [['10', 'ten'], ['12', 'twelve']]
+    expect(grid.getSnapshot().activeKey).toBe('11')
+    expect(grid.peekActiveRow(['name'])).toBeUndefined()
   })
 
   it('answers a row action whose read a new revision overtook, with the row the user chose', async () => {

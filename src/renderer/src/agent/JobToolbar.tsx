@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { agentBulkCommands } from '../../../shared/agent/jobs'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { IconId } from '../../../shared/icons'
-import { observeResize } from '../core/windows'
+import { observeResize, watchCovered } from '../core/windows'
 import Icon from '../Icon'
 
 declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | undefined
@@ -144,12 +144,14 @@ export function JobToolbarMenu({ label, icon, verb, disabled, title, items }: {
     view.addEventListener('resize', place)
     own.addEventListener('scroll', place, true)
     view.addEventListener('blur', onBlur)
+    const covered = watchCovered(button, () => close(false))
     return () => {
       own.removeEventListener('pointerdown', onOutside, true)
       watcher?.destroy()
       view.removeEventListener('resize', place)
       own.removeEventListener('scroll', place, true)
       view.removeEventListener('blur', onBlur)
+      covered.dispose()
     }
   }, [open])
 

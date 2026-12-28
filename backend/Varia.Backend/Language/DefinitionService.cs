@@ -114,7 +114,7 @@ internal sealed class DefinitionService(IExplorerHost host)
         {
             command.CommandText = CatalogSql.Prologue + DefinitionSql.Wrapper;
             Add(command, "@db", 128, database);
-            Add(command, "@stmt", -1, DefinitionSql.Lookup);
+            Add(command, "@stmt", -1, OwnSql.Mark(DefinitionSql.Lookup));
             Add(command, "@decl", -1, DefinitionSql.Declarations);
         }
         Add(command, "@schema", 128, name.Schema);

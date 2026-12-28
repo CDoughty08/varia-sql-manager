@@ -6,7 +6,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 // whole view while its tab is hidden.
 import {
   activityLiveProbes, activityPanes, chartWindowsMinutes, defaultChartWindowMinutes, defaultPanes, paneProbes, probeIntervalMs, tileSpecs,
-  activityIntervalsSeconds, activityIntervalDefaults, activityLimits, fileLatencyDefaults, fileViews, probeSpecs, sessionToggles, viewChips, waitToggles, type ActivityPane, type ActivityProbe, type ActivityTable,
+  activityIntervalsSeconds, activityIntervalDefaults, activityLimits, fileLatencyDefaults, fileViews, probeSpecs, queryToggles, sessionToggles, viewChips, waitToggles, type ActivityPane, type ActivityProbe, type ActivityTable,
   type ChartWindowMinutes, type FileView, type ViewChip
 } from '../../../shared/activity/catalog'
 import type { ActivityBufferPoolSnapshotResult, ActivityColumnFilter, ActivityDetailsResult, SessionPlanMode } from '../../../shared/activity/schema'
@@ -59,6 +59,8 @@ export interface MonitorState {
   readonly processes: ProcessesFilter
   /** Resource Waits: by category or by type, and Hide benign waits (both tables), sent as the source's args. */
   readonly waits: WaitsFilter
+  /** Recent Expensive Queries: whether Varia's own queries show, sent as the source's args. */
+  readonly queries: QueriesFilter
   /** Data File I/O: its view, and the latency thresholds (the activityMonitor.fileLatency* settings) that tone rows. */
   readonly files: FilesFilter
   /** TempDB & Memory pane sub-view: live TempDB files, live TempDB sessions, live top 30 memory clerks, or manual one-shot buffer pool snapshot. */
@@ -112,6 +114,8 @@ export interface BufferPoolPanel {
 export const defaultTempDbMemoryView: TempDbMemoryView = 'tempdbSpace'
 export const defaultBufferPoolPanel: BufferPoolPanel = { status: 'idle', generation: 0 }
 export const defaultWaitsFilter: WaitsFilter = { table: 'waitCategories', hideBenign: waitToggles.hideBenign.default }
+export interface QueriesFilter { readonly showVaria: boolean }
+export const defaultQueriesFilter: QueriesFilter = { showVaria: queryToggles.showVaria.default }
 export const defaultFilesFilter: FilesFilter = { view: 'all', warningMs: fileLatencyDefaults.warning, errorMs: fileLatencyDefaults.error }
 export interface ProcessesFilter {
   readonly view: ViewChip
@@ -150,13 +154,14 @@ export function latencyMs(value: unknown, fallback: number): number {
   const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
   return Number.isFinite(number) ? Math.min(activityLimits.fileLatencyMs, Math.max(1, Math.round(number))) : fallback
 }
-/** The monitor's live args: Sessions' filter, Hide benign waits for both of Resource Waits' tables, and Data File I/O's
- *  view and thresholds. Blocking and Active Expensive Queries keep the catalogue's defaults. */
-export const monitorArgs = (state: Pick<MonitorState, 'processes' | 'waits' | 'files'>): ActivityArgs => ({
+/** The monitor's live args: Sessions' filter, Hide benign waits for both of Resource Waits' tables, Varia's own in
+ *  Recent Expensive Queries, and Data File I/O's view and thresholds. Blocking and Active Expensive Queries keep the catalogue's defaults. */
+export const monitorArgs = (state: Pick<MonitorState, 'processes' | 'waits' | 'queries' | 'files'>): ActivityArgs => ({
   filters: [
     processesActivityFilter(state.processes),
     { table: 'waitCategories', hideBenign: state.waits.hideBenign },
     { table: 'waitTypes', hideBenign: state.waits.hideBenign },
+    { table: 'recentQueries', showVaria: state.queries.showVaria },
     { table: 'files', fileView: state.files.view, latencyWarningMs: state.files.warningMs, latencyErrorMs: state.files.errorMs }
   ]
 })
@@ -221,7 +226,7 @@ export function initialMonitor(id: string, server: string, values: SettingsValue
     intervalSeconds: (activityIntervalsSeconds as readonly number[]).includes(interval) ? interval : activityIntervalDefaults.refreshIntervalSeconds,
     queriesIntervalSeconds: Number.isInteger(queries) && queries >= bounds.min && queries <= bounds.max ? queries : bounds.default,
     windowMinutes: (chartWindowsMinutes as readonly number[]).includes(window) ? window as ChartWindowMinutes : defaultChartWindowMinutes,
-    processes: defaultProcessesFilter, waits: defaultWaitsFilter,
+    processes: defaultProcessesFilter, waits: defaultWaitsFilter, queries: defaultQueriesFilter,
     files: { view: 'all', warningMs: latencyMs(values['activityMonitor.fileLatencyWarningMs'], fileLatencyDefaults.warning), errorMs: latencyMs(values['activityMonitor.fileLatencyErrorMs'], fileLatencyDefaults.error) },
     tempdbMemory: defaultTempDbMemoryView, bufferPool: defaultBufferPoolPanel,
     paused: false, splitRatio: splitLimits.default, expanded: tileSpecs.flatMap((tile, index) => tile.defaultExpanded ? [index] : []), generation: 0
@@ -306,6 +311,11 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const table = change.table === 'waitCategories' || change.table === 'waitTypes' ? change.table : state.waits.table
     this.filter(state, { ...state, waits: { table, hideBenign: change.hideBenign ?? state.waits.hideBenign } })
   }
+  /** Recent Expensive Queries' Varia's own: the backend rebuilds the last sample at once, with no SQL. */
+  setQueriesFilter(id: string, change: Partial<QueriesFilter>): void {
+    const state = this.get(id)
+    if (state) this.filter(state, { ...state, queries: { ...state.queries, ...change } })
+  }
   /** Data File I/O's view, and its thresholds as the settings change them. */
   setFilesFilter(id: string, change: Partial<FilesFilter>): void {
     const state = this.get(id)
@@ -322,7 +332,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   /** Keeps a filter change, and sends the args only when what the backend reads changed: the filter box's draft text and
    *  Resource Waits' table change the view alone. */
   private filter(state: MonitorState, next: MonitorState): void {
-    if (JSON.stringify([next.processes, next.waits, next.files]) === JSON.stringify([state.processes, state.waits, state.files])) return
+    if (JSON.stringify([next.processes, next.waits, next.queries, next.files]) === JSON.stringify([state.processes, state.waits, state.queries, state.files])) return
     const before = JSON.stringify(monitorArgs(state)), after = monitorArgs(next)
     this.put(next)
     if (before !== JSON.stringify(after)) this.handles.get(state.id)?.setArgs(after)
