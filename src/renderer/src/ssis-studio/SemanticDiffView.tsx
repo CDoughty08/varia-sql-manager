@@ -32,6 +32,7 @@ import TabLabel from '../kit/TabLabel'
 import Icon from '../Icon'
 import { buildControlFlowScene } from './canvas/ControlFlowGraph'
 import { buildDataFlowScene } from './canvas/DataFlowGraph'
+import type { CanvasOverlays } from './canvas/canvas-overlays'
 import type { SsisCanvasColors, SsisCanvasEngine, SsisCanvasOptions } from './canvas/SsisCanvasEngine'
 import BarChoice from './BarChoice'
 import MonacoDiffField from './MonacoDiffField'
@@ -223,6 +224,13 @@ function defaultCanvasSurfaceFor(res: SsisSemanticDiffResultDto | null | undefin
   return 'controlFlow'
 }
 
+/** The legend and the zoom buttons always stand over the top of the diagram, so that much is never free, however low the canvas is. */
+function diffCanvasOverlays(canvas: HTMLElement): CanvasOverlays {
+  const bar = canvas.closest('.ssis-diff-canvas-wrap')?.querySelector<HTMLElement>('.ssis-diff-canvas-toolbar')
+  const top = bar ? bar.offsetTop + bar.offsetHeight : 0
+  return { top, bar: top }
+}
+
 function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selectedNodeId, onSelectNode }: DiffCanvasPreviewProps) {
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
@@ -336,6 +344,8 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
         selectedConstraints: cur.emptySet,
         diffOverlays: cur.overlays,
         interactionMode: 'pan',
+        fitTight: true,
+        overlays: () => diffCanvasOverlays(container),
         platform: cur.platform,
         onSelectNodes: ids => {
           const first = [...ids][0]
@@ -1594,7 +1604,7 @@ export default function SemanticDiffView({
               defaultSize={230}
               minSize={140}
               maxSize={520}
-              minOtherSize={300}
+              minOtherSize={230}
               maxShare={0.55}
             >
               <div className="ssis-diff-surface-tabs" role="tablist" aria-label="Compared design surfaces">

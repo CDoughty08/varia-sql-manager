@@ -80,7 +80,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
   it('mounts no failure or outcome between the toolbar and the grid of Variables, Project.params and Env Matrix, and no failure above the results of Find in Solution', () => {
     for (const [file, start] of [['VariablesDock.tsx', '<ToolbarOverflow />'], ['ProjectParamsTab.tsx', '<ToolbarOverflow />'], ['EnvMatrixTab.tsx', '<ToolbarOverflow />']] as const) {
       const src = read('src', 'renderer', 'src', 'ssis-studio', file)
-      expect(sliceBetween(src, start, '<div className="ssis-grid-scroll">', file)).not.toMatch(/ssis-inline-banner|InlineError|role="alert"|role="status"/)
+      expect(sliceBetween(src, start, '<div className="ssis-grid-scroll">', file)).not.toMatch(/ssis-inline-banner|InlineError|GridReadFailureRow|role="alert"|role="status"/)
       expect(src).toContain('useSsisDocumentToasts({')
     }
     const search = sliceBetween(read('src', 'renderer', 'src', 'ssis-studio', 'SsisSearchDock.tsx'), '</form>', 'className="ssis-search-results"', 'SsisSearchDock.tsx')

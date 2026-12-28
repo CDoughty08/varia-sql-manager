@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -205,6 +206,35 @@ describe('a grid document of SSIS Studio', () => {
     expect(toasts()).toEqual([])
   })
 
+  it.each([
+    ['variables', 'Loading variables…', 'Variable name BatchDate', (read: () => Promise<unknown>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: read as never, saveVariables: async () => variables })],
+    ['parameters', 'Loading Project.params…', 'Parameter name BatchName', (read: () => Promise<unknown>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: read as never, saveParams: async () => batchParams, setSecret: async () => true })]
+  ])('keeps the focus on Retry while the %s are read again, and hands it to the first field once they are there', async (name, loadingText, field, element) => {
+    const reads: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = []
+    const { host, button, press } = await mount(element(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }) })))
+    const failed = async () => { reads.at(-1)!.reject(new Error('The file is in use.')); await settle() }
+    await failed()
+    const retry = button('Retry')
+    retry.focus()
+    await press('Retry')
+    expect([reads.length, document.activeElement === retry, retry.getAttribute('aria-disabled'), host.querySelector('.ssis-grid-rereading')!.textContent]).toEqual([2, true, 'true', loadingText])
+    await press('Retry')
+    expect(reads).toHaveLength(2)
+    await failed()
+    expect([document.activeElement === retry, retry.getAttribute('aria-disabled'), host.querySelector('.ssis-grid-rereading')!.textContent]).toEqual([true, null, ''])
+
+    await press('Retry')
+    reads.at(-1)!.resolve(name === 'variables' ? variables : batchParams)
+    await settle()
+    expect([document.activeElement?.getAttribute('aria-label'), host.querySelector('.inline-error')]).toEqual([field, null])
+  })
+
+  it('keeps the reason within what can be seen of a grid wider than its pane', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\.ssis-grid-scroll \{ container: ssis-grid \/ inline-size;/)
+    expect(css).toMatch(/\.ssis-grid-empty\.is-error > \.inline-error \{[^}]*position: sticky; left: 0; width: 100cqw;/)
+  })
+
   it('neither adds to nor saves parameters that were never read', async () => {
     const saveParams = vi.fn(async () => batchParams), registerDirtyDocument = vi.fn(() => ({ dispose() {} }))
     const store = new ProjectParamsSessionStore({ loadParams: async () => { throw new Error('The file is in use.') }, saveParams, setSecret: async () => true, registerDirtyDocument, markDocumentClean() {} })
@@ -288,10 +318,15 @@ describe('a grid document of SSIS Studio', () => {
 
     await press('Retry')
     // Being read is not being empty.
-    expect([onLoadMatrix.mock.calls.length, host.querySelector('tbody')!.textContent]).toEqual([2, 'Loading SSISDB Environment Matrix…'])
+    expect([onLoadMatrix.mock.calls.length, said(), host.querySelector('.ssis-grid-rereading')!.textContent]).toEqual([2, 'SQL-DEV: No answer.', 'Loading SSISDB Environment Matrix…'])
     await act(async () => { fail() })
     expect(said()).toBe('SQL-DEV: No answer.')
     expect(Object.keys(store.get('p')!.queuedMap)).toHaveLength(1)
+
+    host.querySelectorAll('button').forEach(each => { if (each.textContent === 'Retry') each.focus() })
+    onLoadMatrix.mockResolvedValueOnce(matrix as never)
+    await press('Retry')
+    expect([said(), document.activeElement?.closest('tbody') !== null, document.activeElement?.tagName]).toEqual([undefined, true, 'INPUT'])
   })
 
   it('puts a failed Find in Solution in the place of its results, not above them', async () => {

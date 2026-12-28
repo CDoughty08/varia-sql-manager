@@ -7,10 +7,10 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import InlineError from '../kit/InlineError'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import SearchField from '../kit/SearchField'
+import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import { useRefusedNameFocus } from './use-refused-name'
 import {
@@ -188,6 +188,7 @@ export default function ProjectParamsTab({
   } = session
   // Nothing could be read: the grid itself says why. Retry there reads the file, so a failed save is never shown that way.
   const readFailed = error !== '' && !loaded && rows.length === 0
+  const readFailure = useGridReadFailure(sectionRef, { id: projectId, failure: readFailed ? error : '', reading: loading && rows.length === 0, retry: () => { void refresh(true) } })
   useSsisDocumentToasts({
     id: `params:${projectId}`,
     error: readFailed ? '' : error,
@@ -383,10 +384,8 @@ export default function ProjectParamsTab({
           </tr>
         </thead>
         <tbody>
-          {loading && rows.length === 0 ? <tr>
+          {readFailure ? <GridReadFailureRow failure={readFailure} loadingText="Loading Project.params…" colSpan={8} /> : loading && rows.length === 0 ? <tr>
             <td colSpan={8} className="ssis-grid-empty">Loading Project.params…</td>
-          </tr> : readFailed ? <tr>
-            <td colSpan={8} className="ssis-grid-empty is-error"><InlineError message={error} actions={[{ label: 'Retry', run: () => { void refresh(true) } }]} /></td>
           </tr> : filteredRows.length === 0 ? <tr>
             <td colSpan={8} className="ssis-grid-empty">
               {rows.length === 0

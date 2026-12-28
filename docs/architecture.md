@@ -1511,7 +1511,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
     Its grid documents (Variables, `Project.params`, Env Matrix) say failures and outcomes through `useSsisDocumentToasts`; a
     failure goes with the next edit. When nothing could be read it is an `InlineError` in the grid instead. Its Retry reads
-    again, so a failed save is never shown there: reading would drop the edits.
+    again, so a failed save is never shown there: reading would drop the edits. `GridReadFailure` keeps the message and the
+    focus on Retry while it reads, and then hands the focus to the grid.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
     its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
   - A dialog asks about unsaved changes in its footer (`DialogFooter`'s `confirm`), never in a banner above the form. Discard comes

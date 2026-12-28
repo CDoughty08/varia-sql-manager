@@ -1036,6 +1036,9 @@ export function findAncestorContainerIds(list: readonly SsisExecutableDto[], tar
   return []
 }
 
+/** Room for the badge on the middle of a constraint, whether or not it has one. */
+export const constraintBadgeRoom = ({ mid }: PlacedConstraint): Rect => ({ x: mid.x - 20, y: mid.y - 9, width: 40, height: 18 })
+
 /** The shown nodes that stand for a task or constraint: itself, a constraint's two ends, or the innermost shown container around it. */
 export function shownNodesFor(scene: ControlFlowScene, executables: readonly SsisExecutableDto[], id: string): readonly string[] {
   const constraint = scene.constraintById.get(id)

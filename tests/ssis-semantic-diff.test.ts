@@ -798,7 +798,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
         ]
       } as never
     }))
-    expect(host.querySelector<HTMLElement>('.ssis-diff-canvas-section')!.style.height).toBe('148px')
+    expect(host.querySelector<HTMLElement>('.ssis-diff-canvas-section')!.style.height).toBe('218px')
     height.mockRestore()
 
     const counts = [...host.querySelectorAll('.ssis-diff-count')]

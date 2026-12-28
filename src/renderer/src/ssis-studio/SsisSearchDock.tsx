@@ -52,6 +52,8 @@ export interface SsisSearchDockProps {
     readonly symbolKind?: SsisSymbolKind
   }) => void
   readonly onRunSearch: (options?: { readonly forceRefresh?: boolean; readonly query?: string }) => void
+  /** SSIS Studio is loading or saving something, so no project can be loaded now. */
+  readonly busy?: boolean
   readonly onLoadSkippedProjects?: () => void
   readonly onNavigate: (match: SsisSolutionSearchMatch) => void
   readonly onFindReferencesForSymbol: (symbolName: string, symbolKind?: SsisSymbolKind) => void
@@ -205,6 +207,7 @@ export default function SsisSearchDock({
   focusToken,
   onOptionsChange,
   onRunSearch,
+  busy = false,
   onLoadSkippedProjects,
   onNavigate,
   onFindReferencesForSymbol,
@@ -565,7 +568,7 @@ export default function SsisSearchDock({
         data-control-variant="secondary"
         aria-label={`Load ${unloadedNames}`}
         title={`Load ${unloadedNames} and search again`}
-        disabled={loading}
+        disabled={loading || busy}
         onClick={() => {
           // The button goes away with the new result, so the focus moves to the search first.
           inputRef.current?.focus()

@@ -20,18 +20,21 @@ import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/c
 import { PackageDesignerSessionStore, type PackageDesignerStoreHost } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import { minimapVisibilityStore } from '../src/renderer/src/ssis-studio/canvas/minimap-visibility'
 import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
+import { CANVAS_TOP_INSET } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean }
+interface Line { readonly id: string; readonly mid: { readonly x: number; readonly y: number } }
+interface FakeEngine { readonly options: SsisCanvasOptions; drawn: readonly Line[]; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean }
 const engines = vi.hoisted((): FakeEngine[] => [])
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     items: readonly Placed[]
     selected: ReadonlySet<string> = new Set()
     lines: ReadonlySet<string> = new Set()
+    drawn: readonly Line[] = []
     readonly cameras: Camera[] = []
     runReveals = 0
     revealPending = false
@@ -49,8 +52,8 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     cancelRunReveal() { this.revealPending = false }
     zoomToFit() {}
     setRunActive(active: boolean) { this.runActive = active }
-    update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected; this.lines = lines }
-    updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.components; this.selected = selected; this.lines = lines }
+    update(scene: { nodes: readonly Placed[]; constraints: readonly Line[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.nodes; this.drawn = scene.constraints; this.selected = selected; this.lines = lines }
+    updateDataFlow(scene: { components: readonly Placed[]; paths: readonly Line[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.components; this.drawn = scene.paths; this.selected = selected; this.lines = lines }
     hitTestClient() { return { kind: 'canvas' } }
     hitTestDataFlowClient() { return { kind: 'canvas' } }
     setColors() {}
@@ -171,6 +174,8 @@ const designers = [
   { designer: 'Control Flow', toolbox: 'SSIS Toolbox', minimap: 'Toggle Minimap', kind: '[data-ssis-toolbox-kind="ScriptTask"]' },
   { designer: 'Data Flow', toolbox: 'Data Flow Toolbox', minimap: 'Toggle Data Flow Minimap', kind: '[data-ssis-df-toolbox-kind="Sort"]' }
 ] as const
+/** Whether the middle of a line, where its label is, was brought into the fake engine's viewport. */
+const showsMiddle = (engine: FakeEngine, id: string) => { const { mid } = engine.drawn.find(line => line.id === id)!, camera = engine.cameras.at(-1)!; return mid.x + camera.x > 0 && mid.x + camera.x < 320 && mid.y + camera.y > CANVAS_TOP_INSET && mid.y + camera.y < 240 }
 const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 
 describe('a run of the package designer', () => {
@@ -637,6 +642,8 @@ describe('what the designers pass on', () => {
     expect(properties.target).toMatchObject({ kind: 'executable', executableId: 'b' })
     pick(constraint('outer'))
     expect(selection()).toEqual([[], ['outer']])
+    // Its two ends are too far apart to show both, so it is the line that is shown, not one of them.
+    expect(showsMiddle(engine, 'outer')).toBe(true)
     // What a collapsed container hides stays hidden; the container is what comes into view.
     pick(executable('c'))
     expect(selection()).toEqual([['c'], []])
@@ -672,6 +679,7 @@ describe('what the designers pass on', () => {
     expect(engine.cameras).toHaveLength(1)
     pick({ kind: 'dfPath', ...inFlow, pathId: 'p', pathName: 'Rows' })
     expect(selection()).toEqual([[], ['p']])
+    expect(showsMiddle(engine, 'p')).toBe(true)
     // The empty Data Flow stands for its task.
     pick({ kind: 'executable', packageId, executableId: flowId, executableName: 'Load' })
     expect(selection()).toEqual([[], []])

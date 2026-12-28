@@ -14,9 +14,9 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
-import InlineError from '../kit/InlineError'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
+import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import { useRefusedNameFocus } from './use-refused-name'
 import {
@@ -164,6 +164,7 @@ export default function VariablesDock({
 
   // Nothing could be read: the grid itself says why. Retry there reads the file, so a failed save is never shown that way.
   const readFailed = error !== '' && !loaded && rows.length === 0
+  const readFailure = useGridReadFailure(sectionRef, { id: packageId, failure: readFailed ? error : '', reading: loading && rows.length === 0, retry: () => { void refresh(true) } })
   useSsisDocumentToasts({ id: `variables:${packageId}`, error: readFailed ? '' : error, clearError: () => activeStore.setError(packageId, '') })
   const nameProblems = useMemo(() => variableNameProblems(rows), [rows])
   useRefusedNameFocus(sectionRef, session)
@@ -379,10 +380,8 @@ export default function VariablesDock({
           </tr>
         </thead>
         <tbody>
-          {loading && rows.length === 0 ? <tr>
+          {readFailure ? <GridReadFailureRow failure={readFailure} loadingText="Loading variables…" colSpan={7} /> : loading && rows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">Loading variables…</td>
-          </tr> : readFailed ? <tr>
-            <td colSpan={7} className="ssis-grid-empty is-error"><InlineError message={error} actions={[{ label: 'Retry', run: () => { void refresh(true) } }]} /></td>
           </tr> : filteredUserRows.length === 0 && filteredSystemRows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">
               {rows.length === 0 ? 'No user variables in this package yet. Click Add Variable to create one.' : 'No variables match the current scope or filter.'}

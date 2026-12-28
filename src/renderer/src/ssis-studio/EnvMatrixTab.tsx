@@ -19,12 +19,12 @@ import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
 import { isBackdropPress } from '../kit/backdrop'
 import ModalPortal from '../kit/ModalPortal'
-import InlineError from '../kit/InlineError'
 import NoticesChip from '../kit/NoticesChip'
 import SearchField from '../kit/SearchField'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { trapFocus } from '../trap-focus'
 import TrustBanner from './TrustBanner'
+import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import {
@@ -476,6 +476,7 @@ export default function EnvMatrixTab({
   const [applyModalOpen, setApplyModalOpen] = useState(false)
   // SECURITY: Write-only sensitive drafts stay strictly transient in React local state and never enter EnvMatrixSessionStore.
   const [sensitiveDrafts, setSensitiveDrafts] = useState<Readonly<Record<string, string>>>({})
+  const sectionRef = useRef<HTMLElement | null>(null)
   const pickerSeqRef = useRef(0)
   const mountedRef = useRef(true)
   const prevProjectIdRef = useRef(projectId)
@@ -1366,9 +1367,13 @@ export default function EnvMatrixTab({
   // With no rows to keep in place, the grid itself says what went wrong.
   const noRows = !mergedMatrix || mergedMatrix.rows.length === 0
   const failedInGrid = error !== '' && noRows && sqlConnections.length > 0
+  const readFailure = useGridReadFailure(sectionRef, {
+    id: projectId, failure: failedInGrid ? error : '', reading: loading && noRows,
+    ...(columnSpecs.length > 0 ? { retry: () => { void loadColumns(columnSpecs, includePackageParams, { preserveQueued: true }) } } : {})
+  })
   useSsisDocumentToasts({ id: `env-matrix:${projectId}`, error: failedInGrid ? '' : error, clearError: () => setError(''), notice, clearNotice: () => setNotice('') })
 
-  return <section className="ssis-env-matrix-tab" aria-label={`Environment Matrix — ${projectName}`}>
+  return <section ref={sectionRef} className="ssis-env-matrix-tab" aria-label={`Environment Matrix — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Environment Matrix toolbar">
       <button
         type="button"
@@ -1641,12 +1646,8 @@ export default function EnvMatrixTab({
           </tr>
         </thead>
         <tbody>
-          {loading && noRows ? <tr>
+          {readFailure ? <GridReadFailureRow failure={readFailure} loadingText="Loading SSISDB Environment Matrix…" colSpan={4 + (mergedMatrix?.columns.length ?? 0)} /> : loading && noRows ? <tr>
             <td colSpan={4 + (mergedMatrix?.columns.length ?? 0)} className="ssis-grid-empty">Loading SSISDB Environment Matrix…</td>
-          </tr> : failedInGrid ? <tr>
-            <td colSpan={4 + (mergedMatrix?.columns.length ?? 0)} className="ssis-grid-empty is-error">
-              <InlineError message={error} actions={columnSpecs.length > 0 ? [{ label: 'Retry', run: () => { void loadColumns(columnSpecs, includePackageParams, { preserveQueued: true }) } }] : []} />
-            </td>
           </tr> : filteredRows.length === 0 ? <tr>
             <td colSpan={4 + (mergedMatrix?.columns.length ?? 0)} className="ssis-grid-empty">
               {columnSpecs.length === 0

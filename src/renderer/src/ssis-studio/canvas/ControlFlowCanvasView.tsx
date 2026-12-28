@@ -20,6 +20,7 @@ import {
   CONTAINER_HEADER_HEIGHT,
   CONTAINER_TITLE_LEFT,
   buildControlFlowScene,
+  constraintBadgeRoom,
   findContainerAtPoint,
   findSiblingExecutableNames,
   shownNodesFor,
@@ -27,7 +28,7 @@ import {
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
-import { CANVAS_TOP_INSET, computeRevealItemsCamera, measureCanvasOverlays, type CanvasCamera } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
@@ -199,7 +200,7 @@ export default function ControlFlowCanvasView({
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const pendingPanNodeIdRef = useRef<string | null>(null)
-  const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly from: ControlFlowScene } | null>(null)
+  const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly constraintId?: string; readonly from: ControlFlowScene } | null>(null)
   const pendingZoomToFitRef = useRef(false)
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingViewportRef = useRef<{
@@ -491,7 +492,9 @@ export default function ControlFlowCanvasView({
     const placed = pending.ids.flatMap(id => current.nodeById.get(id) ?? [])
     if (placed.length < pending.ids.length && current === pending.from) return
     pendingRevealRef.current = null
-    const next = computeRevealItemsCamera(placed, eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current))
+    const line = pending.constraintId ? current.constraintById.get(pending.constraintId) : undefined
+    const now = [eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current)] as const
+    const next = line ? computeRevealLineCamera(placed, line.samples, constraintBadgeRoom(line), ...now) : computeRevealItemsCamera(placed, ...now)
     if (next) eng.setCamera(next, true)
   }, [])
 
@@ -657,9 +660,9 @@ export default function ControlFlowCanvasView({
 
   useEffect(() => {
     if (!canvasHandleRef) return
-    const revealNodes = (nodeIds: readonly string[]) => {
+    const revealNodes = (nodeIds: readonly string[], constraintId?: string) => {
       const current = latestRef.current.scene
-      pendingRevealRef.current = { ids: nodeIds, from: current }
+      pendingRevealRef.current = { ids: nodeIds, constraintId, from: current }
       applyPendingReveal(current)
     }
     canvasHandleRef.current = {
@@ -705,8 +708,8 @@ export default function ControlFlowCanvasView({
         }, true)
         return true
       },
-      revealNodes,
-      revealItem: id => revealNodes(shownNodesFor(latestRef.current.scene, latestRef.current.executables, id)),
+      revealNodes: nodeIds => revealNodes(nodeIds),
+      revealItem: id => revealNodes(shownNodesFor(latestRef.current.scene, latestRef.current.executables, id), id),
       revealNextRunningTask: () => engineRef.current?.revealNextRunningTask(),
       cancelRunReveal: () => engineRef.current?.cancelRunReveal()
     }

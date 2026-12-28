@@ -8962,7 +8962,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-empty-state strong { display: block; color: var(--varia-settings-headerForeground); font-size: var(--varia-size-md); margin-bottom: 4px; }
 .ssis-empty-state p { margin: 0; font-size: var(--varia-size-sm); }
 
-.ssis-grid-scroll { flex: 1; min-height: 0; overflow: auto; }
+.ssis-grid-scroll { container: ssis-grid / inline-size; flex: 1; min-height: 0; overflow: auto; }
 .ssis-studio-grid { width: 100%; border-collapse: collapse; font-size: var(--varia-size-sm); }
 .ssis-studio-grid.ssis-params-grid { table-layout: fixed; min-width: 1120px; }
 .ssis-studio-grid.ssis-vars-grid { table-layout: fixed; min-width: 820px; }
@@ -8988,7 +8988,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-col-var-preview { width: 13%; }
 .ssis-grid-empty { text-align: center; padding: var(--varia-space-5) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 
-.ssis-grid-empty.is-error { text-align: left; white-space: normal; }
+/* As wide as what can be seen of a grid wider than its pane, and it stays there when the grid scrolls sideways. */
+.ssis-studio-grid .ssis-grid-empty.is-error { padding-inline: 0; text-align: left; white-space: normal; }
+.ssis-grid-empty.is-error > .inline-error { box-sizing: border-box; position: sticky; left: 0; width: 100cqw; }
+.ssis-grid-rereading { margin: 0; min-height: var(--varia-line-sm); color: var(--varia-descriptionForeground); }
 
 .ssis-param-name-cell, .ssis-secret-cell, .ssis-secret-editor { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; min-width: 0; }
 /* What the value is, not the value itself: in the font of the interface, and cut before it pushes the buttons out of the cell. */

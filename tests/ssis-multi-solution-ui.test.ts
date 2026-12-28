@@ -810,4 +810,54 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     await act(async () => { await service.runSolutionSearch() })
     expect(service.getSnapshot().searchUnloadedProjects).toEqual([{ id: 'p1', name: 'SalesEtl' }])
   })
+
+  it('loads the projects a search left out once, and still says which one failed after the others have loaded', async () => {
+    const states: Record<string, 'loaded' | 'unloaded'> = { p1: 'unloaded', p2: 'unloaded' }
+    const snapshot = (): SsisWorkspaceSnapshot => {
+      const [sales, payroll] = [makeSolution('s1', { name: 'Sales.sln', projectId: 'p1', projectName: 'SalesEtl', packageId: 'k1' }), makeSolution('s1', { name: 'Sales.sln', projectId: 'p2', projectName: 'Payroll', packageId: 'k2' })]
+      return { ...sales, projects: [{ ...sales.projects[0]!, state: states.p1! }, { ...payroll.projects[0]!, state: states.p2! }] }
+    }
+    const searchSolution = vi.fn(async () => ({ ok: true as const, value: { matches: [], totalMatches: 0, truncated: false, timedOut: false, filesIndexed: 0, filesTruncated: false, fromCache: false, lockedProjectsSkipped: [], elapsedMs: 1 } }))
+    let answer!: () => void
+    const loadProject = vi.fn((id: string) => new Promise(resolve => {
+      answer = () => {
+        if (id === 'p1') return resolve({ ok: false, error: 'The project file is not valid XML.' })
+        states[id] = 'loaded'
+        resolve({ ok: true, value: snapshot() })
+      }
+    }))
+    const service = new SsisStudioService({
+      platform: 'win32',
+      ssisStudio: {
+        getWorkspace: vi.fn(async () => ({ ok: true as const, value: snapshot() })),
+        listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
+        listVault: vi.fn(async () => ({ ok: true as const, value: { available: true, entries: [] } })),
+        listExecutions: vi.fn(async () => ({ ok: true as const, value: [] })),
+        onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {},
+        searchSolution, findAllReferences: searchSolution, loadProject
+      }
+    } as never)
+    cleanups.push(() => service.dispose())
+    await vi.waitFor(() => expect(service.getSnapshot().workspace.projects).toHaveLength(2))
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: service, menus: { menuFor: { subscribe: () => () => {}, getSnapshot: () => null } }, menuTargets: { register: () => () => {} } } as unknown as Workbench, children: createElement(SsisSearchPane, { onRequestClose: () => {} }) })) })
+    await act(async () => { await service.runSolutionSearch({ query: 'select' }) })
+
+    const load = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Load "]')!
+    await act(async () => { load().click() })
+    expect([load().disabled, service.getSnapshot().searchLoading]).toEqual([true, true])
+    // A search of the user's own that ends meanwhile does not offer it again.
+    await act(async () => { await service.runSolutionSearch({ query: 'insert' }) })
+    expect([load().disabled, service.getSnapshot().searchLoading]).toEqual([true, false])
+    await act(async () => { answer() })
+    await vi.waitFor(() => expect(loadProject).toHaveBeenCalledTimes(2))
+    await act(async () => { answer() })
+    await act(async () => { await vi.waitFor(() => expect(searchSolution).toHaveBeenCalledTimes(3)) })
+    expect(loadProject.mock.calls).toEqual([['p1'], ['p2']])
+    expect(service.getSnapshot().error).toBe('SalesEtl could not be loaded: The project file is not valid XML.')
+    expect([host.textContent!.includes('Skipped 1 unloaded project: SalesEtl'), load().disabled]).toEqual([true, false])
+  })
 })

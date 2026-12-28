@@ -298,12 +298,19 @@ export class SsisSearchAndLibrariesController {
     }
   }
 
-  /** Loads the projects the shown search left out because they were unloaded, and searches again. */
-  async loadSkippedProjects(loadProject: (projectId: string) => Promise<void>): Promise<void> {
+  /** Loads the projects the shown search left out because they were unloaded, and searches again. One that fails does not stop the others. */
+  async loadSkippedProjects(readProject: (projectId: string) => Promise<void>): Promise<void> {
     const skipped = new Set(this.host.getSnapshot().searchUnloadedProjects.map(p => p.id))
-    for (const project of unloadedProjectsInScope(activeWorkspacesFromSnapshot(this.host.getSnapshot()))) {
-      if (skipped.has(project.id)) await loadProject(project.id)
-    }
+    this.host.patch({ searchLoading: true })
+    await this.host.runBusy(async () => {
+      const failures: string[] = []
+      for (const project of unloadedProjectsInScope(activeWorkspacesFromSnapshot(this.host.getSnapshot()))) {
+        if (!skipped.has(project.id)) continue
+        try { await readProject(project.id) }
+        catch (error) { failures.push(`${project.name} could not be loaded: ${error instanceof Error ? error.message : 'The SSIS Studio operation failed.'}`) }
+      }
+      if (failures.length > 0) throw new Error(failures.join(' '))
+    })
     await this.runSolutionSearch()
   }
 
