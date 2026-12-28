@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **SSIS pages that could not be read said Failed:** An SSIS execution preview or tab, package runs page, comparison, properties page, or Execute Package tab whose initial read times out or fails now shows a warning **Not loaded** pill instead of a red **Failed** pill, keeping red **Failed** for runs that actually failed.
 
 ## [0.13.2] - 2026-12-26
 

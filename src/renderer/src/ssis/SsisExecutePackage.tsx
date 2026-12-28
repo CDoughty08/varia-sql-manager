@@ -15,6 +15,7 @@ import type { FrameState } from '../kit/document-frame'
 import DocumentFrame, { type Crumb, type Fact, type Verb } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import InlineError, { type ErrorAction } from '../kit/InlineError'
+import { StaleBadge } from '../kit/LivePill'
 import PropertyField from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
@@ -652,7 +653,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     : state.loading ? <StatusPill tone="running" label={model ? 'Refreshing' : 'Loading'} />
     : state.gone ? <StatusPill tone="critical" label={state.error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : 'Not found'} title={state.error?.message} />
     : state.disconnected ? <StatusPill tone="warning" label="Disconnected" />
-    : state.error ? <StatusPill tone="critical" label="Failed" title={state.error.message} />
+    : state.error ? model && state.loadedAt !== undefined ? <StaleBadge updatedAt={state.loadedAt} stale={{ since: state.loadedAt }} /> : <StatusPill tone="warning" label="Not loaded" title={state.error.message} />
     : state.draft.useEnvironment && !reference ? <StatusPill tone="warning" label="Choose or clear Environment" />
     : needed.length > 0 ? <NeededValuesChip needed={needed} open={neededOpen} onOpenChange={setNeededOpen} focusLost={chipFocusLost}
       onChoose={item => { setNeededOpen(false); service.setActiveTab(documentId, item.tab); setReveal(item) }} />

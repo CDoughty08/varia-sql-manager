@@ -428,7 +428,7 @@ function NavBar({ documentId, state, run, compare }: {
 
 const goneLabel = (error: SsisPlaceError | undefined) => error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : error?.code === 'NOT_SUPPORTED' ? 'Not supported' : 'Not found'
 /**
- * A page read's state in the header: reading, gone, failed, out of date, or what it shows (`shown`). `problem` is why, for a
+ * A page read's state in the header: reading, gone, not loaded, out of date, or what it shows (`shown`). `problem` is why, for a
  * page that still shows what it read before: there it opens from the state, so the page under it does not move.
  */
 function readState(documentId: string, read: SsisRunState | SsisPackageState | SsisCompareState | undefined, connected: boolean, problem: ReactNode, shown?: ReactNode): ReactNode {
@@ -437,7 +437,7 @@ function readState(documentId: string, read: SsisRunState | SsisPackageState | S
   if (!read || (read.loading && !read.model)) return <StatusPill tone="running" label="Loading" />
   if (read.loading) return <StatusPill tone="running" label="Refreshing" />
   const [tone, label] = read.gone ? ['critical', goneLabel(read.error)] as const : !connected ? ['warning', 'Disconnected'] as const
-    : read.error ? read.model && read.loadedAt !== undefined ? ['warning', staleLabel(read.loadedAt, read.loadedAt)] as const : ['critical', 'Failed'] as const : []
+    : read.error ? read.model && read.loadedAt !== undefined ? ['warning', staleLabel(read.loadedAt, read.loadedAt)] as const : ['warning', 'Not loaded'] as const : []
   if (!tone) return shown
   return read.model ? <ProblemChip documentId={documentId} tone={tone} label={label}>{problem}</ProblemChip>
     : <StatusPill tone={tone} label={label} title={read.gone || connected ? read.error?.message : undefined} />
