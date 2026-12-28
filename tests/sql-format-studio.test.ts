@@ -1252,6 +1252,21 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await type('')
       expect(feedback()).toBe('Max line width takes a whole number from 40 to 240. It stays at 120.')
 
+      // A failure is said as one, on the same line; the next thing done takes it away.
+      const importButton = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Import…') as HTMLButtonElement
+      const refused = 'This file is not a Varia formatting profile. Nothing was changed.'
+      ;(window as unknown as { varia: { formattingProfiles: { importProfile: { mockResolvedValueOnce(value: unknown): void } } } }).varia.formattingProfiles.importProfile.mockResolvedValueOnce({ ok: false, error: refused })
+      await act(async () => { importButton.click() })
+      const line = host.querySelector('.sql-fmt-feedback-text')!
+      expect(line.getAttribute('data-tone')).toBe('error')
+      expect(line.querySelector('[role="alert"]')?.textContent).toBe(refused)
+      expect(line.querySelector('[role="alert"] [data-icon="error"]')).not.toBeNull()
+      expect(line.querySelector('[role="status"]')?.textContent).toBe('')
+      await type('110')
+      expect(line.getAttribute('data-tone')).toBeNull()
+      expect(line.querySelector('[role="alert"]')).toBeNull()
+      expect(line.querySelector('[role="status"]')?.textContent).toMatch(/^Saved profile/)
+
       // 6. The rule classes belong to the profile card as switches, apart from the filters.
       const classes = [...host.querySelectorAll<HTMLInputElement>('[aria-label="Formatting profile bar"] [role="switch"]')]
       expect(classes.map(item => item.labels![0].textContent)).toEqual(['Layout [L]', 'Casing [C]', 'Normalize [N]', 'Rewrite [R]'])

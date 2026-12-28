@@ -15775,6 +15775,8 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .sql-fmt-feedback-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sql-fmt-promote-btn { flex: none; height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
 .sql-fmt-confirm-text { font-size: var(--varia-size-xs); color: var(--varia-foreground); flex-basis: 100%; overflow-wrap: anywhere; }
+.sql-fmt-feedback-text[data-tone="error"] { color: var(--varia-errorForeground); }
+.sql-fmt-feedback-text [data-icon] { margin-right: var(--varia-space-1); vertical-align: text-bottom; }
 
 /* Reserve room for preview controls, custom input and SQL even when the toolbar wraps. In a taller window the panes fill what
    the title bar, description and footer leave, so scrolling to them shows both whole. */

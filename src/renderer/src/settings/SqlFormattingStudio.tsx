@@ -588,7 +588,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   }, [])
   const [hoveredRule, setHoveredRule] = useState<SqlFormatRuleKey | null>(null)
   const [focusedRule, setFocusedRule] = useState<SqlFormatRuleKey | null>(null)
-  const [statusMessage, setStatusMessage] = useState('')
+  const [status, setStatus] = useState<{ readonly message: string; readonly failed?: true }>({ message: '' })
   const [detectEvidence, setDetectEvidence] = useState<string>('')
   const trustHeadingRef = useRef<HTMLDivElement>(null)
   const [trustPopoverOpen, setTrustPopoverOpen] = useState(false)
@@ -603,8 +603,9 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
   const hasInitializedSelectionRef = useRef(false)
   const mountedRef = useRef(true)
 
+  const setStatusMessage = useCallback((message: string) => setStatus({ message }), [])
   const reportError = useCallback((message: string) => {
-    setStatusMessage(message)
+    setStatus({ message, failed: true })
     workbench?.notifications?.notify({ severity: 'error', message })
   }, [workbench])
 
@@ -1069,7 +1070,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
     if (workbench.sqlFormatting) {
       if (typeof workbench.sqlFormatting.formatDocumentDetailed === 'function') {
         const outcome = await workbench.sqlFormatting.formatDocumentDetailed(editor, activeSqlDoc, applyOpts)
-        if (mountedRef.current) setStatusMessage(outcome.message)
+        if (mountedRef.current) setStatus({ message: outcome.message, ...outcome.status === 'error' || outcome.status === 'aborted' || outcome.status === 'stale' ? { failed: true as const } : {} })
         return
       }
       const applied = await workbench.sqlFormatting.formatDocument(editor, activeSqlDoc, applyOpts)
@@ -1134,7 +1135,8 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
       .map(sec => ({ section: sec, ...FORMAT_SECTION_META[sec], rules: map.get(sec)! }))
   }, [filteredRules])
 
-  const feedback = statusMessage || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'
+  const failed = !!status.failed && !!status.message
+  const feedback = status.message || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'
 
   return (
     <div className="sql-fmt-studio" ref={studioRootRef} data-sql-fmt-studio>
@@ -1563,8 +1565,11 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
       </div>
 
       {/* Fixed-height feedback line (zero shift) */}
-      <div className="sql-fmt-feedback-strip" role="status">
-        <span className="sql-fmt-feedback-text" title={feedback}>{feedback}</span>
+      <div className="sql-fmt-feedback-strip">
+        <span className="sql-fmt-feedback-text" title={feedback} data-tone={failed ? 'error' : undefined}>
+          <span role="status">{failed ? '' : feedback}</span>
+          {failed && <span role="alert"><Icon name="error" />{feedback}</span>}
+        </span>
         {autoClonedProfile && autoClonedProfile.id === selectedProfile.id && (
           <button
             type="button"
