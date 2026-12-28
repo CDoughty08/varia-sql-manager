@@ -99,11 +99,7 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
 
     public void OnNodeState(ExecutionNodeStateUpdate update)
     {
-        var key = !string.IsNullOrWhiteSpace(update.ExecutableId)
-            ? update.ExecutableId!.Trim()
-            : !string.IsNullOrWhiteSpace(update.RefId)
-                ? update.RefId!.Trim()
-                : (update.Name ?? string.Empty).Trim();
+        var key = update.Key;
         if (string.IsNullOrEmpty(key)) return;
 
         lock (_gate)
@@ -141,7 +137,10 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
                 DurationMs: update.DurationMs,
                 StartedAtMs: effectiveStart,
                 EndedAtMs: effectiveEnd,
-                HostOrigin: string.IsNullOrWhiteSpace(update.HostOrigin) ? null : Clip(update.HostOrigin!, 160));
+                HostOrigin: string.IsNullOrWhiteSpace(update.HostOrigin) ? null : Clip(update.HostOrigin!, 160),
+                NodeId: update.NodeId is null ? null : Clip(update.NodeId, 4096),
+                ParentNodeId: update.ParentNodeId is null ? null : Clip(update.ParentNodeId, 4096),
+                Kind: update.Kind);
         }
     }
 
@@ -255,6 +254,9 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
                     if (st.StartedAtMs.HasValue) entry["startedAtMs"] = st.StartedAtMs.Value;
                     if (st.EndedAtMs.HasValue) entry["endedAtMs"] = st.EndedAtMs.Value;
                     if (!string.IsNullOrEmpty(st.HostOrigin)) entry["hostOrigin"] = st.HostOrigin;
+                    if (!string.IsNullOrEmpty(st.NodeId)) entry["nodeId"] = st.NodeId;
+                    if (!string.IsNullOrEmpty(st.ParentNodeId)) entry["parentNodeId"] = st.ParentNodeId;
+                    if (!string.IsNullOrEmpty(st.Kind)) entry["kind"] = st.Kind;
                     list.Add(entry);
                 }
                 _emit(new Dictionary<string, object?>(StringComparer.Ordinal)

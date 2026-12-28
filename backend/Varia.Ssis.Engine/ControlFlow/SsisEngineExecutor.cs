@@ -153,20 +153,22 @@ public sealed class SsisEngineExecutor
             secrets.Add(effectiveOptions.PackagePassword);
         }
 
-        var telemetry = new SsisExecutionTelemetryCollector(effectiveOptions.TelemetrySink, secrets);
+        var telemetry = new SsisExecutionTelemetryCollector(
+            effectiveOptions.TelemetrySink,
+            secrets,
+            effectiveOptions.CallingTaskNodeId,
+            string.IsNullOrWhiteSpace(package.DtsId) ? package.ObjectName : package.DtsId);
         var connections = new SsisEngineConnectionManager(package.ConnectionManagers, effectiveOptions.ProjectConnections);
         var instanceGuid = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
         var runners = BuildTaskRunners(effectiveOptions);
 
         await using var state = new SsisExecutionRuntimeState(package, effectiveOptions, telemetry, connections, instanceGuid);
 
-        // Every package has the path "Package", so a child package goes by its own id in the run it reports into.
-        var isChildPackage = effectiveOptions.TelemetrySink is SsisExecutionTelemetryCollector && !string.IsNullOrWhiteSpace(package.DtsId);
-        var pkgNodeId = isChildPackage ? package.DtsId!.Trim() : ResolveNodeId(package.DtsId, package.RefId, package.ObjectName);
+        var pkgNodeId = ResolveNodeId(package.DtsId, package.RefId, package.ObjectName);
         var hybridActive = effectiveOptions.HybridRemoteProxy is not null;
         var localOrigin = hybridActive ? HybridTaskProxyExecutor.LocalHostOrigin : null;
         var startedAtMs = telemetry.ElapsedMs;
-        telemetry.RecordNodeState(package.DtsId, package.RefId, package.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: localOrigin);
+        telemetry.RecordNodeState(package.DtsId, package.RefId, package.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: localOrigin, nodeId: pkgNodeId, kind: "Package");
         telemetry.EmitLog(
             "information",
             package.ObjectName,
@@ -255,13 +257,15 @@ public sealed class SsisEngineExecutor
             durationMs: Math.Max(0, endedAtMs - startedAtMs),
             startedAtMs: startedAtMs,
             endedAtMs: endedAtMs,
-            hostOrigin: localOrigin);
+            hostOrigin: localOrigin,
+            nodeId: pkgNodeId,
+            kind: "Package");
         telemetry.RecordSpan(
             nodeId: pkgNodeId,
             parentNodeId: null,
             executableId: package.DtsId,
             executableName: package.ObjectName,
-            executablePath: isChildPackage ? null : package.RefId,
+            executablePath: package.RefId,
             kind: "Package",
             status: statusWire,
             startedAtMs: startedAtMs,
@@ -503,7 +507,7 @@ public sealed class SsisEngineExecutor
 
         if (exec.Disabled)
         {
-            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped");
+            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
             // In SSIS, a Disabled executable returns Success without running, satisfying downstream Success/Completion constraints.
             return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
         }
@@ -539,7 +543,7 @@ public sealed class SsisEngineExecutor
             var failPkgFallback = ReadBoolProperty(null, exec.UnknownAttributes, "FailPackageOnFailure", defaultValue: false);
             state.IncrementPackageErrors();
             state.Telemetry.EmitLog("error", exec.ObjectName, ex.Message);
-            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "failed");
+            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "failed", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
             return new ExecutableOutcome(SsisExecutionStatus.Failed, Skipped: false, Disabled: false, FailParentOnFailure: failParentFallback, FailPackageOnFailure: failPkgFallback, ErrorMessage: ex.Message);
         }
 
@@ -550,7 +554,7 @@ public sealed class SsisEngineExecutor
         if (ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disable", defaultValue: false)
             || ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disabled", defaultValue: false))
         {
-            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped");
+            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
             return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
         }
 
@@ -563,7 +567,7 @@ public sealed class SsisEngineExecutor
             : hybridProxy is not null
                 ? HybridTaskProxyExecutor.LocalHostOrigin
                 : null;
-        state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: nodeHostOrigin);
+        state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: nodeHostOrigin, nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
         // A proxied leaf's log comes back from the Windows host, with its own start and finish lines.
         if (!willProxyRemotely)
         {
@@ -768,7 +772,10 @@ public sealed class SsisEngineExecutor
             durationMs: Math.Max(0, endedAtMs - startedAtMs),
             startedAtMs: startedAtMs,
             endedAtMs: endedAtMs,
-            hostOrigin: nodeHostOrigin);
+            hostOrigin: nodeHostOrigin,
+            nodeId: nodeId,
+            parentNodeId: parentNodeId,
+            kind: kind);
         state.Telemetry.RecordSpan(
             nodeId: nodeId,
             parentNodeId: parentNodeId,

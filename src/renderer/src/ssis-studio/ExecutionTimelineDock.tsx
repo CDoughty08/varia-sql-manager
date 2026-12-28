@@ -7,6 +7,7 @@ import {
   formatPerfDuration,
   formatPerfTick,
   formatRowsPerSec,
+  ssisPerfLimits,
   type SsisPerfNodeMetricView,
   type SsisPerfSnapshot,
   type SsisPerfSpanView
@@ -181,7 +182,7 @@ export function buildTimelineRows(
     const key = m.nodeId.toLowerCase()
     const cached = hasCriticalSubtree.get(key)
     if (cached !== undefined) return cached
-    if (depth > 20) return m.isCriticalPath
+    if (depth > ssisPerfLimits.maxNesting) return m.isCriticalPath
     let keep = m.isCriticalPath
     const kids = childrenByParent.get(key)
     if (kids) {
@@ -197,7 +198,7 @@ export function buildTimelineRows(
   const visited = new Set<string>()
 
   const flatten = (list: readonly SsisPerfNodeMetricView[], parentKey: string | null, depth: number) => {
-    if (depth > 20) return
+    if (depth > ssisPerfLimits.maxNesting) return
     for (const m of list) {
       const key = m.nodeId.toLowerCase()
       if (visited.has(key)) continue

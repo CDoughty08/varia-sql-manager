@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using Varia.Ssis.Core;
 
 namespace Varia.Ssis.Engine.Telemetry;
@@ -109,6 +111,10 @@ public sealed record ExecutionEventEntry(
     long? Rows = null,
     string? HostOrigin = null);
 
+/// <summary>
+/// One executable's new status. <paramref name="NodeId"/>, <paramref name="ParentNodeId"/> and <paramref name="Kind"/> are set
+/// only for what runs inside a child package: its paths, and in a copied package its ids too, can equal the caller's.
+/// </summary>
 public sealed record ExecutionNodeStateUpdate(
     string? ExecutableId,
     string? RefId,
@@ -117,7 +123,20 @@ public sealed record ExecutionNodeStateUpdate(
     long? DurationMs = null,
     long? StartedAtMs = null,
     long? EndedAtMs = null,
-    string? HostOrigin = null);
+    string? HostOrigin = null,
+    string? NodeId = null,
+    string? ParentNodeId = null,
+    string? Kind = null)
+{
+    /// <summary>What tells this executable apart from the others of the run.</summary>
+    public string Key => KeyOf(NodeId, ExecutableId, RefId, Name);
+
+    internal static string KeyOf(string? nodeId, string? executableId, string? refId, string? name) =>
+        (!string.IsNullOrWhiteSpace(nodeId) ? nodeId
+            : !string.IsNullOrWhiteSpace(executableId) ? executableId
+            : !string.IsNullOrWhiteSpace(refId) ? refId
+            : name ?? string.Empty).Trim();
+}
 
 public sealed record PathRowCountItem(
     string? PathId,
@@ -172,6 +191,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
     private readonly Dictionary<string, int> _iterationCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _secretsToScrub = [];
     private readonly ISsisExecutionTelemetrySink? _downstream;
+    private readonly string? _childScope;
+    private readonly string? _callerNodeId;
 
     private long _nextSeq;
     private long _totalSpanCount;
@@ -183,11 +204,20 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
 
     public SsisExecutionTelemetryCollector(
         ISsisExecutionTelemetrySink? downstream = null,
-        IEnumerable<string>? secretsToScrub = null)
+        IEnumerable<string>? secretsToScrub = null,
+        string? callingTaskNodeId = null,
+        string? childPackageId = null)
     {
         _downstream = downstream;
         // A child package reports into its parent's collector, so its times count from the start of the whole run.
         _clock = (downstream as SsisExecutionTelemetryCollector)?._clock ?? Stopwatch.StartNew();
+        if (downstream is SsisExecutionTelemetryCollector caller && !string.IsNullOrWhiteSpace(callingTaskNodeId))
+        {
+            // Every call of the same package by the same task gets the same ids, so the passes of a loop add up in one row.
+            _callerNodeId = caller.RunNodeId(callingTaskNodeId);
+            var call = SHA256.HashData(Encoding.UTF8.GetBytes($"{_callerNodeId}\n{childPackageId}"));
+            _childScope = $"child-{Convert.ToHexString(call, 0, 8)}\\";
+        }
         if (secretsToScrub is not null)
         {
             foreach (var s in secretsToScrub)
@@ -196,6 +226,9 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
             }
         }
     }
+
+    /// <summary>The id in the whole run of a node of this collector's package.</summary>
+    private string RunNodeId(string nodeId) => _childScope + nodeId.Trim();
 
     public long ElapsedMs => _clock.ElapsedMilliseconds;
     public int ErrorCount { get { lock (_gate) return _errorCount; } }
@@ -271,13 +304,13 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         long? durationMs = null,
         long? startedAtMs = null,
         long? endedAtMs = null,
-        string? hostOrigin = null)
+        string? hostOrigin = null,
+        string? nodeId = null,
+        string? parentNodeId = null,
+        string? kind = null)
     {
-        var key = !string.IsNullOrWhiteSpace(executableId)
-            ? executableId!.Trim()
-            : !string.IsNullOrWhiteSpace(refId)
-                ? refId!.Trim()
-                : (name ?? string.Empty).Trim();
+        var runNodeId = _childScope is null || string.IsNullOrWhiteSpace(nodeId) ? null : RunNodeId(nodeId!);
+        var key = ExecutionNodeStateUpdate.KeyOf(runNodeId, executableId, refId, name);
 
         ExecutionNodeStateUpdate update;
         lock (_gate)
@@ -305,7 +338,10 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 DurationMs: durationMs,
                 StartedAtMs: effectiveStart,
                 EndedAtMs: effectiveEnd,
-                HostOrigin: string.IsNullOrWhiteSpace(hostOrigin) ? null : Clip(hostOrigin!, 160));
+                HostOrigin: string.IsNullOrWhiteSpace(hostOrigin) ? null : Clip(hostOrigin!, 160),
+                NodeId: runNodeId,
+                ParentNodeId: runNodeId is null ? null : parentNodeId is null ? _callerNodeId : RunNodeId(parentNodeId),
+                Kind: runNodeId is null ? null : kind);
 
             if (_nodeStates.Count < MaxNodeStates)
             {
@@ -338,6 +374,13 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         long? rowsProcessed = null,
         string? hostOrigin = null)
     {
+        if (_childScope is not null)
+        {
+            nodeId = RunNodeId(nodeId);
+            parentNodeId = parentNodeId is null ? _callerNodeId : RunNodeId(parentNodeId);
+            // The path is one in the child package. In the run it would point at the caller's executable of the same path.
+            executablePath = null;
+        }
         var safeEnd = Math.Max(startedAtMs, endedAtMs);
         var durationMs = safeEnd - startedAtMs;
         double? rowsPerSec = rowsProcessed.HasValue && durationMs > 0
@@ -546,11 +589,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
 
     void ISsisExecutionTelemetrySink.OnNodeState(ExecutionNodeStateUpdate update)
     {
-        var key = !string.IsNullOrWhiteSpace(update.ExecutableId)
-            ? update.ExecutableId!.Trim()
-            : !string.IsNullOrWhiteSpace(update.RefId)
-                ? update.RefId!.Trim()
-                : (update.Name ?? string.Empty).Trim();
+        var key = update.Key;
 
         lock (_gate)
         {

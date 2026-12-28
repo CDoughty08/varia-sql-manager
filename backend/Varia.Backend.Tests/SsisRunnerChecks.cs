@@ -1108,6 +1108,18 @@ static class SsisRunnerChecks
             check(chunkBatches.Count == 2 && chunkBatches.All(b => ((List<object?>)b["updates"]!).Count <= 512) && chunkOrderOk,
                 "UI-016 RunnerEventBatcher chunks 600 closure+running updates into <= 512 per event preserving closure-before-running order");
 
+            var childEvents = new List<Dictionary<string, object?>>();
+            using (var batcher = new RunnerEventBatcher("run-child", (payload, _, _) => childEvents.Add((Dictionary<string, object?>)payload), flushIntervalMs: 0))
+            {
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{P}", "Package", "P", "running", StartedAtMs: 0));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{P}", "Package", "P", "running", StartedAtMs: 5, NodeId: @"child-1\Package", ParentNodeId: @"Package\Call", Kind: "Package"));
+                batcher.FlushFinal();
+            }
+            var childUpdates = childEvents.SelectMany(e => (List<object?>)e["updates"]!).Cast<Dictionary<string, object?>>().ToList();
+            check(childUpdates.Count == 2 && !childUpdates[0].ContainsKey("nodeId")
+                && (string?)childUpdates[1]["nodeId"] == @"child-1\Package" && (string?)childUpdates[1]["parentNodeId"] == @"Package\Call" && (string?)childUpdates[1]["kind"] == "Package",
+                "UI-016 RunnerEventBatcher keeps a package apart from a call of itself and sends the node, parent and kind");
+
             var collector = new Varia.Ssis.Engine.Telemetry.SsisExecutionTelemetryCollector();
             collector.RecordNodeState("{A}", null, "Task A", "running", startedAtMs: 100);
             collector.RecordNodeState("{A}", null, "Task A", "succeeded", durationMs: 50, startedAtMs: 100, endedAtMs: 150);

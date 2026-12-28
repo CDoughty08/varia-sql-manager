@@ -11,6 +11,7 @@ import {
   type MutableLiveSpan
 } from './perf-tracker'
 
+type StatusKeys = { readonly executableId?: string; readonly refId?: string; readonly name?: string; readonly status: SsisNodeExecutionStatus }
 type SsisNodeStatusUpdate = Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number]
 
 function closeOpenSpans(
@@ -91,7 +92,12 @@ const bracedId = (id: string | null | undefined): string | undefined => {
 function resolveUpdateNode(
   u: SsisNodeStatusUpdate,
   resolve: (keys: readonly (string | undefined)[]) => LiveNodeMeta | undefined
-): { readonly meta?: LiveNodeMeta; readonly statusKeys: SsisNodeStatusUpdate; readonly sharedPath: boolean } {
+): { readonly meta?: LiveNodeMeta; readonly statusKeys: StatusKeys; readonly sharedPath: boolean } {
+  if (u.nodeId) {
+    // The engine says that it runs in a child package. The canvas shows the caller, so none of the caller's keys take its status.
+    const own = (key: string | undefined): string | undefined => resolve([key]) ? undefined : key
+    return { statusKeys: { status: u.status, executableId: own(u.executableId), name: own(u.name) }, sharedPath: true }
+  }
   const byId = resolve([u.executableId])
   const id = bracedId(u.executableId)
   if (byId || !id) return { meta: byId ?? resolve([u.refId, u.name]), statusKeys: u, sharedPath: false }
@@ -111,7 +117,7 @@ function resolveUpdateNode(
 
 function writeNodeStatusKeys(
   target: Record<string, SsisNodeExecutionStatus>,
-  u: { readonly executableId?: string; readonly refId?: string; readonly name?: string; readonly status: SsisNodeExecutionStatus }
+  u: StatusKeys
 ): void {
   for (const key of [u.executableId, u.refId, u.name]) {
     if (key) { target[key] = u.status; target[key.toLowerCase()] = u.status }
@@ -132,7 +138,7 @@ export function reduceNodeStatusUpdates(
       writeNodeStatusKeys(updated, statusKeys)
       continue
     }
-    const canonicalNodeId = (meta?.nodeId ?? u.executableId ?? u.refId ?? u.name ?? '').trim()
+    const canonicalNodeId = (u.nodeId ?? meta?.nodeId ?? u.executableId ?? u.refId ?? u.name ?? '').trim()
     if (!canonicalNodeId) {
       writeNodeStatusKeys(updated, statusKeys)
       continue
@@ -149,8 +155,8 @@ export function reduceNodeStatusUpdates(
     }
     const execName = meta?.executableName ?? (u.name?.trim() || canonicalNodeId)
     const reportedPath = meta?.executablePath ?? (u.refId?.trim() || null)
-    const parentNodeId = meta?.parentNodeId ?? deriveLiveParentPath(reportedPath)
-    const kind = meta?.kind ?? inferLiveKind(reportedPath, execName)
+    const parentNodeId = meta ? meta.parentNodeId ?? deriveLiveParentPath(reportedPath) : u.parentNodeId ?? (u.nodeId ? null : deriveLiveParentPath(reportedPath))
+    const kind = meta?.kind ?? u.kind ?? inferLiveKind(reportedPath, execName)
     // The snapshot finds parents and heat by path, so a path that is another executable's stays with that one.
     const execPath = sharedPath ? null : reportedPath
     const lastClosed = tracker.lastClosedSpanByNodeKey.get(nodeKey)
@@ -177,10 +183,13 @@ export function reduceNodeStatusUpdates(
           continue
         }
         // An executable of the package's own control flow never runs twice at once, so a new start means that status
-        // coalescing hid the completion: close the open span there. Two kinds of tasks can overlap: those of an event
-        // handler that parallel tasks raise, and those of a child package that parallel tasks call. Nothing tells their
-        // runs apart until one completes; its true end is then set below.
-        const closed = closeOpenSpans(stack, startedAtMs, !hasHostStart)
+        // coalescing hid the completion: close the open span there. The open package itself starts once, so its second
+        // start is a call of itself, and it keeps running. Runs that overlap otherwise are those of an event handler that
+        // parallel tasks raise and, on a Windows host, which reports a child package without node ids, those of a package
+        // that parallel tasks call and those of a copied or recursive package's containers inside the container of the same
+        // id. Nothing tells them apart until one completes; its true end is then set below.
+        const callsItself = meta?.kind === 'Package' && !meta.parentNodeId && hasHostStart && top.hostStartMs !== undefined
+        const closed = callsItself ? undefined : closeOpenSpans(stack, startedAtMs, !hasHostStart)
         if (closed) {
           tracker.lastClosedSpanByNodeKey.set(nodeKey, closed)
           if (hasHostStart && closed.endedAtMs !== null) recordHostClosedEnd(tracker, nodeKey, closed.endedAtMs)
@@ -286,7 +295,7 @@ export function reduceNodeStatusUpdates(
         writeNodeStatusKeys(updated, statusKeys)
         const popped = stack!.pop()!
         popped.status = u.status
-        if (rawStart !== undefined) {
+        if (rawStart !== undefined && rawStart !== popped.hostStartMs) {
           trimSyntheticClosedSpan(tracker, nodeKey, rawStart)
           const hostFloor = tracker.lastHostClosedEndByNodeKey.get(nodeKey)
           popped.startedAtMs = hostFloor !== undefined ? Math.max(hostFloor, rawStart) : rawStart

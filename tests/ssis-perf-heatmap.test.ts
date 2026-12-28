@@ -432,6 +432,12 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
             durationMs: 12,
             startedAtMs: 4,
             endedAtMs: 16
+          }, {
+            executableId: '{C}',
+            status: 'running',
+            nodeId: 'child-1\\Package',
+            parentNodeId: 'Package\\Call',
+            kind: 'Package'
           }]
         }, 128)
         return {
@@ -497,6 +503,7 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     const statusEv = events.find(e => e.type === 'nodeStatus')
     expect(statusEv && statusEv.type === 'nodeStatus' && statusEv.updates[0]?.startedAtMs).toBe(4)
     expect(statusEv && statusEv.type === 'nodeStatus' && statusEv.updates[0]?.endedAtMs).toBe(16)
+    expect(statusEv && statusEv.type === 'nodeStatus' && statusEv.updates[1]).toMatchObject({ nodeId: 'child-1\\Package', parentNodeId: 'Package\\Call', kind: 'Package' })
 
     const completedEv = events.find(e => e.type === 'completed')
     expect(completedEv && completedEv.type === 'completed' && completedEv.spans?.length).toBe(1)
@@ -2422,6 +2429,109 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     const end = send(20_000, { ...parent, status: 'succeeded', startedAtMs: 0, endedAtMs: 20_000, durationMs: 20_000 })
     expect(end.spans('{P}')).toEqual([[0, 20_000, 'succeeded']])
     expect(end.perf.nodeMetrics.find(m => m.nodeId === '{P}')).toMatchObject({ executionCount: 1, totalDurationMs: 20_000 })
+  })
+
+  describe('a serial loop that calls a child package', () => {
+    type Update = Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number]
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    const run = { runId: 'run-calls', packageId: 'pkg-calls' }
+    const start = () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(t0)
+      const reducer = new SsisExecutionEventReducer({ isWorkspaceEverOpened: () => false, trackLocalLongRun: () => {}, releaseLocalLongRun: () => {} })
+      const node = (dtsId: string, refId: string, objectName: string, kind: string, executables: unknown[] = []) => ({
+        id: dtsId, dtsId, refId, objectName, creationName: kind, kind, isContainer: executables.length > 0, disabled: false,
+        delayValidation: false, hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables
+      })
+      reducer.packageNodeMetaByPackage.set(run.packageId, indexPackageExecutablesMeta(
+        [node('{WORK}', 'Package\\Work', 'Work', 'ForLoop', [node('{STEP}', 'Package\\Work\\Step', 'Step', 'ExecutePackage')])] as unknown as Parameters<typeof indexPackageExecutablesMeta>[0],
+        { dtsId: '{P}', refId: 'Package', packageName: 'Caller' }
+      ))
+      let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+        { type: 'started', ...run, packageName: 'Caller.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+      ])
+      return (atMs: number, ...updates: Update[]) => {
+        vi.setSystemTime(t0 + atMs)
+        snap = reducer.reduceExecutionEventBatch(snap, [{ type: 'nodeStatus', ...run, updates }])
+        const perf = snap.perfByPackage[run.packageId]!
+        return {
+          perf,
+          statuses: snap.executionsByPackage[run.packageId]!.nodeStatuses,
+          rows: buildTimelineRows(perf, false, new Set()).map(row => `${'  '.repeat(row.depth)}${row.name} ${row.executionCount}x ${row.status}`)
+        }
+      }
+    }
+    const caller = { executableId: '{P}', refId: 'Package', name: 'Caller' }
+    const work = { executableId: '{WORK}', refId: 'Package\\Work', name: 'Work' }
+    const step = { executableId: '{STEP}', refId: 'Package\\Work\\Step', name: 'Step' }
+    const at = (update: Omit<Update, 'status'>, startedAtMs: number, endedAtMs?: number): Update => endedAtMs === undefined
+      ? { ...update, status: 'running', startedAtMs }
+      : { ...update, status: 'succeeded', startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs }
+    // A copied package: its loop and its task keep the caller's ids, paths and names.
+    const copy = { executableId: '{COPY}', refId: 'Package', name: 'Copy', nodeId: 'child-1\\Package', parentNodeId: 'Package\\Work\\Step', kind: 'Package' }
+    const copyWork = { ...work, nodeId: 'child-1\\Package\\Work', parentNodeId: copy.nodeId, kind: 'ForLoop' }
+    const copyStep = { ...step, nodeId: 'child-1\\Package\\Work\\Step', parentNodeId: copyWork.nodeId, kind: 'Task' }
+
+    it('keeps the tasks of a copied package under it, at a peak of 1x, and leaves the canvas to the caller', () => {
+      const send = start()
+      const first = send(100, at(caller, 0), at(work, 0), at(step, 0), at(copy, 0), at(copyWork, 1), at(copyStep, 2))
+      const running = ['Caller 1x running', '  Work 1x running', '    Step 1x running', '      Copy 1x running', '        Work 1x running', '          Step 1x running']
+      expect(first.rows).toEqual(running)
+      expect(first.perf.peakParallelism).toBe(1)
+
+      // The child package ends at once; its status and heat are not those of the caller's nodes with the same ids.
+      const second = send(5_000, { ...at(copyStep, 2, 4_000), status: 'failed' }, at(copyWork, 1, 4_000), at(copy, 0, 4_000))
+      expect(second.statuses).toMatchObject({ '{P}': 'running', '{WORK}': 'running', '{STEP}': 'running', Step: 'running', '{COPY}': 'succeeded' })
+      for (const key of ['{WORK}', 'package\\work', 'work']) expect(second.perf.heatMapByNodeId[key]).toMatchObject({ nodeId: '{WORK}', status: 'running' })
+      expect(second.perf.nodeMetrics.slice(0, 3).map(m => m.nodeId)).toEqual(['{P}', '{WORK}', '{STEP}'])
+
+      const third = send(9_000, at(step, 0, 4_100), at(step, 4_200), at(copy, 4_200), at(copyWork, 4_200), at(copyStep, 4_200))
+      expect(third.perf.peakParallelism).toBe(1)
+      expect(third.rows).toEqual(['Caller 1x running', '  Work 1x running', '    Step 2x running', '      Copy 2x running', '        Work 2x running', '          Step 2x running'])
+      for (const metric of third.perf.nodeMetrics) expect(metric.totalDurationMs).toBeLessThanOrEqual(9_000)
+    })
+
+    it('shows a peak of 1x while a child package has no running task', () => {
+      expect(start()(100, at(caller, 0), at(work, 0), at(step, 0), at(copy, 0)).perf.peakParallelism).toBe(1)
+    })
+
+    it('nests a child package by the parents a Windows host sends', () => {
+      const child = { executableId: '{C}', refId: 'Package', name: 'Child', parentNodeId: '{STEP}', kind: 'Package' }
+      const childWork = { executableId: '{CW}', refId: 'Package\\Work', name: 'Work', parentNodeId: '{C}', kind: 'ForLoop' }
+      const childStep = { executableId: '{CS}', refId: 'Package\\Work\\Step', name: 'Step', parentNodeId: '{CW}', kind: 'Task' }
+      const { rows, perf } = start()(100, at(caller, 0), at(work, 0), at(step, 0), at(child, 0), at(childWork, 0), at(childStep, 0))
+      expect(rows).toEqual(['Caller 1x running', '  Work 1x running', '    Step 1x running', '      Child 1x running', '        Work 1x running', '          Step 1x running'])
+      expect(perf.peakParallelism).toBe(1)
+    })
+
+    it('keeps a package running while it calls itself, without node ids', () => {
+      const send = start()
+      send(100, at(caller, 0), at(step, 10))
+      const spans = (atMs: number, ...updates: Update[]) => send(atMs, ...updates).perf.spans.filter(s => s.nodeId === '{P}').map(s => [s.startedAtMs, s.endedAtMs, s.status])
+      expect(spans(4_500, at(caller, 4_000))).toEqual([[0, 4_500, 'running'], [4_000, 4_500, 'running']])
+      expect(spans(9_000, at(caller, 4_000, 8_900))).toEqual([[0, 9_000, 'running'], [4_000, 8_900, 'succeeded']])
+      expect(spans(20_000, at(step, 10, 19_990), at(caller, 0, 20_000))).toEqual([[0, 20_000, 'succeeded'], [4_000, 8_900, 'succeeded']])
+    })
+
+    it('gives the same rows and peak from the totals after the run', () => {
+      const nodes = [
+        { ...copyStep, kind: 'Task' }, copyWork, copy,
+        { ...step, nodeId: 'Package\\Work\\Step', parentNodeId: 'Package\\Work', kind: 'Task', executablePath: step.refId },
+        { ...work, nodeId: 'Package\\Work', parentNodeId: 'Package', kind: 'ForLoop', executablePath: work.refId },
+        { ...caller, nodeId: 'Package', kind: 'Package', executablePath: 'Package' }
+      ].map(({ refId: _refId, name, ...node }) => ({ ...node, executableName: name, status: 'succeeded' as const }))
+      const perf = buildLocalPerfSnapshot({
+        ...run, packageName: 'Caller', status: 'succeeded', elapsedMs: 10, spansTruncated: false, totalSpanCount: nodes.length,
+        spans: nodes.map(node => ({ ...node, spanId: `${node.nodeId}#1`, startedAtMs: 0, endedAtMs: 10, durationMs: 10, iterationIndex: 1 })),
+        nodeStats: nodes.map(node => ({ ...node, minStartMs: 0, maxEndMs: 10, totalDurationMs: 10, executionCount: 1 }))
+      })
+      const rows = buildTimelineRows(perf, false, new Set())
+      expect(rows.map(row => [row.depth, row.name])).toEqual([[0, 'Caller'], [1, 'Work'], [2, 'Step'], [3, 'Copy'], [4, 'Work'], [5, 'Step']])
+      expect(rows.every(row => row.isCriticalPath)).toBe(true)
+      expect(perf.peakParallelism).toBe(1)
+      expect(perf.heatMapByNodeId['{WORK}']?.nodeId).toBe('{WORK}')
+      expect(perf.nodeMetrics.slice(0, 3).every(m => !m.nodeId.startsWith('child-'))).toBe(true)
+    })
   })
 
   describe('runs whose reported times overlap the last recorded end', () => {

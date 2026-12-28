@@ -18,7 +18,7 @@ namespace Varia.SsisHost.Tests;
 /// </summary>
 internal static class ExecutionPerfSpanChecks
 {
-    private sealed class FakeExecutable
+    private class FakeExecutable
     {
         public string ID { get; set; } = string.Empty;
         public string RefId { get; set; } = string.Empty;
@@ -27,11 +27,18 @@ internal static class ExecutionPerfSpanChecks
         public FakeExecutable? Parent { get; set; }
     }
 
+    /// <summary>The bridge knows a package by its type name.</summary>
+    private sealed class Package : FakeExecutable
+    {
+        public Package() => CreationName = string.Empty;
+    }
+
     public static void Run(Action<bool, string> check)
     {
         CheckSub50MsCoalescedTerminalTimestamps(check);
         CheckLoopIterationAggregation(check);
         CheckPassNeverEndsAfterTheNextStarts(check);
+        CheckChildPackageBelongsToItsCaller(check);
         CheckMaxSpansCapAndTruncation(check);
         CheckRowsPerSecAndMultiHopAccounting(check);
         CheckParentRefIdResolutionUnclosedFlushAndRetryStatus(check);
@@ -152,6 +159,40 @@ internal static class ExecutionPerfSpanChecks
             "A pass's duration is its rounded end minus its rounded start");
         check(Enumerable.Range(1, spans.Count - 1).All(i => spans[i - 1].EndedAtMs <= spans[i].StartedAtMs),
             "A pass never ends after the next pass of the same task starts");
+    }
+
+    private static void CheckChildPackageBelongsToItsCaller(Action<bool, string> check)
+    {
+        var emitted = new List<Dictionary<string, object?>>();
+        using var batcher = new ExecutionEventBatcher("run-child", (payload, _) => emitted.Add((Dictionary<string, object?>)payload), flushIntervalMs: 0);
+        var bridge = new DtsEventsBridge(batcher, () => false, runStartTicks: Stopwatch.GetTimestamp());
+        FakeExecutable Call(string id, FakeExecutable parent) =>
+            new() { ID = id, RefId = @"\Package\" + id, Name = id, CreationName = "Microsoft.ExecutePackageTask", Parent = parent };
+        void Fire(string method, FakeExecutable exec) => bridge.Invoke(method, new object?[] { exec, true });
+
+        var caller = new Package { ID = "{P}", RefId = @"\Package", Name = "Caller" };
+        var child = new Package { ID = "{C}", RefId = @"\Package", Name = "Child" };
+        var step = new FakeExecutable { ID = "{STEP}", RefId = @"\Package\Step", Name = "Step", Parent = child };
+        var first = Call("{ONE}", caller);
+        var second = Call("{TWO}", caller);
+        Fire("OnPreExecute", caller);
+        foreach (var call in new[] { first, second })
+        {
+            foreach (var exec in new[] { call, child, step }) Fire("OnPreExecute", exec);
+            foreach (var exec in new[] { step, child, call }) Fire("OnPostExecute", exec);
+        }
+        Fire("OnPostExecute", caller);
+        batcher.FlushFinal();
+
+        var spans = bridge.GetPerformanceOutcome().Spans;
+        check(spans.Where(s => s.NodeId == "{C}").Select(s => s.ParentNodeId).SequenceEqual(new[] { "{ONE}", "{TWO}" })
+            && spans.Single(s => s.NodeId == "{P}").ParentNodeId is null,
+            "A child package belongs to the Execute Package Task that runs it, and the package of the run to none");
+        var updates = emitted.Where(e => (string?)e["type"] == "execution.nodeStatus").SelectMany(e => (List<object?>)e["updates"]!)
+            .Cast<Dictionary<string, object?>>().GroupBy(u => (string)u["executableId"]!).ToDictionary(g => g.Key, g => g.Last());
+        check((string?)updates["{STEP}"]["parentNodeId"] == "{C}" && (string?)updates["{C}"]["parentNodeId"] == "{TWO}" && (string?)updates["{C}"]["kind"] == "Package"
+            && !updates["{P}"].ContainsKey("parentNodeId"),
+            "Status updates name the node that each executable runs in");
     }
 
     private static void CheckMaxSpansCapAndTruncation(Action<bool, string> check)

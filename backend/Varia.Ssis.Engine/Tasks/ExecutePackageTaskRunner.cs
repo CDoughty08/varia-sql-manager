@@ -101,6 +101,7 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
             ProjectPackages = parentOpts.ProjectPackages,
             ParameterOverrides = childParamOverrides,
             TelemetrySink = context.RuntimeState.Telemetry,
+            CallingTaskNodeId = context.NodeId,
             UtcNowProvider = parentOpts.UtcNowProvider,
             MaxConcurrentExecutablesOverride = parentOpts.MaxConcurrentExecutablesOverride,
             MaxRecursionDepth = parentOpts.MaxRecursionDepth,

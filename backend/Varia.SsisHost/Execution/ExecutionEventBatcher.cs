@@ -37,7 +37,9 @@ internal sealed class NodeStatusItem
         string status,
         long? durationMs = null,
         long? startedAtMs = null,
-        long? endedAtMs = null)
+        long? endedAtMs = null,
+        string? parentNodeId = null,
+        string? kind = null)
     {
         ExecutableId = executableId;
         RefId = refId;
@@ -46,6 +48,8 @@ internal sealed class NodeStatusItem
         DurationMs = durationMs;
         StartedAtMs = startedAtMs;
         EndedAtMs = endedAtMs;
+        ParentNodeId = parentNodeId;
+        Kind = kind;
     }
 
     public string? ExecutableId { get; }
@@ -55,6 +59,8 @@ internal sealed class NodeStatusItem
     public long? DurationMs { get; }
     public long? StartedAtMs { get; }
     public long? EndedAtMs { get; }
+    public string? ParentNodeId { get; }
+    public string? Kind { get; }
 }
 
 internal sealed class RowCountItem
@@ -228,7 +234,9 @@ internal sealed class ExecutionEventBatcher : IDisposable
         string status,
         long? durationMs = null,
         long? startedAtMs = null,
-        long? endedAtMs = null)
+        long? endedAtMs = null,
+        string? parentNodeId = null,
+        string? kind = null)
     {
         var key = !string.IsNullOrWhiteSpace(executableId)
             ? executableId!.Trim()
@@ -271,7 +279,9 @@ internal sealed class ExecutionEventBatcher : IDisposable
                 status: status,
                 durationMs: durationMs,
                 startedAtMs: effectiveStart,
-                endedAtMs: effectiveEnd);
+                endedAtMs: effectiveEnd,
+                parentNodeId: string.IsNullOrWhiteSpace(parentNodeId) ? null : parentNodeId,
+                kind: kind);
         }
     }
 
@@ -367,6 +377,8 @@ internal sealed class ExecutionEventBatcher : IDisposable
                     if (st.DurationMs.HasValue) entry["durationMs"] = st.DurationMs.Value;
                     if (st.StartedAtMs.HasValue) entry["startedAtMs"] = st.StartedAtMs.Value;
                     if (st.EndedAtMs.HasValue) entry["endedAtMs"] = st.EndedAtMs.Value;
+                    if (st.ParentNodeId is not null) entry["parentNodeId"] = st.ParentNodeId;
+                    if (st.Kind is not null) entry["kind"] = st.Kind;
                     list.Add(entry);
                 }
                 emit(new Dictionary<string, object?>(StringComparer.Ordinal)
