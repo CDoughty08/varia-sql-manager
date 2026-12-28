@@ -3,7 +3,7 @@
 // connection's dataset, jobs.insert, getQueryResults, jobs.get with the statement and destination table, tables.get,
 // tabledata.list and jobs.cancel, and the metadata lists Object Explorer and the index read on connect: empty, or with
 // `objects` a table, a view, a routine and a model in the one dataset, with their gets and the table's rows for Preview
-// Rows. A query that names TABLESAMPLE answers the first `sampleRows` rows, as BigQuery's pick would. Nothing leaves
+// Rows; `refuse(name)` answers one object's get with an error until it is called without a name. A query that names TABLESAMPLE answers the first `sampleRows` rows, as BigQuery's pick would. Nothing leaves
 // the machine and no real project is involved (docs/bigquery.md, Testing).
 import { createServer } from 'node:http'
 import { gunzipSync } from 'node:zlib'
@@ -26,6 +26,8 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
   const unanswered = []
   /** tables.get, routines.get and models.get calls of the fixture dataset's objects: the object's name. */
   const gets = []
+  /** The object whose get is refused (refuse()). */
+  let refused
   /** While set, the fixture dataset's tables.list waits for it (hold()). */
   let tablesHeld
   let next = 0
@@ -65,6 +67,8 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
     routines: { to_cents: { etag: 'smoke', routineReference: ref('routineId', 'to_cents'), routineType: 'SCALAR_FUNCTION', language: 'SQL', definitionBody: 'CAST(x * 100 AS INT64)', arguments: [{ name: 'x', dataType: { typeKind: 'FLOAT64' } }], returnType: { typeKind: 'INT64' }, ...stamps } },
     models: { churn: { etag: 'smoke', modelReference: ref('modelId', 'churn'), modelType: 'LOGISTIC_REGRESSION', ...stamps } }
   }
+  // A table like the first under a name of ordinary length, for headers with little room.
+  catalog.tables.customer_orders_daily = { ...catalog.tables.orders, id: `${project}:${dataset}.customer_orders_daily`, tableReference: ref('tableId', 'customer_orders_daily') }
   /** A list's entry: what tables.list, routines.list and models.list carry of an object. */
   const brief = (kind, entry) => kind === 'tables' ? { kind: entry.kind, id: entry.id, tableReference: entry.tableReference, type: entry.type }
     : kind === 'routines' ? { etag: entry.etag, routineReference: entry.routineReference, routineType: entry.routineType, language: entry.language }
@@ -81,7 +85,11 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
     if (method === 'GET' && match) return [200, objects && match[1] === dataset ? { [match[2]]: Object.values(catalog[match[2]]).map(entry => brief(match[2], entry)) } : { kind: 'bigquery#list' }]
     match = /^\/datasets\/([^/]+)\/(tables|routines|models)\/([^/]+)(\/data)?$/.exec(rest)
     if (method === 'GET' && match && objects && match[1] === dataset && catalog[match[2]][match[3]]) {
-      if (!match[4]) { gets.push(match[3]); return [200, catalog[match[2]][match[3]]] }
+      if (!match[4]) {
+        gets.push(match[3])
+        if (refused === match[3]) return [403, { error: { code: 403, message: 'Access Denied', errors: [{ reason: 'accessDenied', message: 'Access Denied' }] } }]
+        return [200, catalog[match[2]][match[3]]]
+      }
       if (match[3] === 'orders') {
         reads.push({ table: 'orders', start: Number(query.get('startIndex') ?? 0), max: Number(query.get('maxResults') ?? 0) })
         return [200, { kind: 'bigquery#tableDataList', totalRows: String(orders.length), rows: orders.map(([id, customer, city]) => ({ f: [{ v: id }, { v: customer }, { v: { f: [{ v: city }] } }] })) }]
@@ -157,6 +165,7 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
     endpoint: `http://127.0.0.1:${port}`, project, dataset, inserted, reads, results, unanswered, gets,
     cancelled,
     holdNextJob: () => { holdNext = true },
+    refuse: name => { refused = name },
     /** Holds the fixture dataset's tables.list until the returned function is called. */
     hold: () => { tablesHeld = Promise.withResolvers(); const held = tablesHeld; return () => { if (tablesHeld === held) tablesHeld = undefined; held.resolve() } },
     /** The result table the latest job wrote, by its statement's text (a substring). */

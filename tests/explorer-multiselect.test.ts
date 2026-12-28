@@ -457,6 +457,40 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(document.activeElement).toBe(tree())
   })
 
+  it('moves the focus its search box or multi-server bar held to the tree when the server goes, and leaves focus lost elsewhere to its owner', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness
+    const lose = (targetId: string) => { workbench.connectionTargets.completeDisconnect(workbench.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!); workbench.explorer.settle() }
+    const servers = (first: string, second: string) => {
+      const alpha = connectSql(workbench, first), beta = connectSql(workbench, second)
+      workbench.explorer.settle()
+      workbench.explorer.select(serverRowId(workbench, first))
+      workbench.explorer.toggleMultiSelect(serverRowId(workbench, second))
+      return [alpha.targetId, beta.targetId]
+    }
+    const { host, tree } = await mountExplorerPane(harness), search = () => host.querySelector<HTMLInputElement>('.object-search input')
+    // Stop goes with the run that the lost server ended, in the same turn as the pane's own parts.
+    const stop = () => { const button = document.body.appendChild(document.createElement('button')); act(() => button.focus()); return button }
+    let targets: string[] = []
+    await act(async () => { targets = servers('sql-a', 'sql-b') })
+    let button = stop()
+    await act(async () => { button.remove(); lose(targets[0]) })
+    expect(host.querySelector('.oe-multi-bar')).toBeNull()
+    expect(document.activeElement).toBe(document.body)
+    button = stop()
+    await act(async () => { button.remove(); lose(targets[1]) })
+    expect(search()).toBeNull()
+    expect(document.activeElement).toBe(document.body)
+
+    await act(async () => { targets = servers('sql-c', 'sql-d') })
+    act(() => host.querySelector<HTMLElement>('.oe-multi-bar-clear')!.focus())
+    await act(async () => lose(targets[0]))
+    expect(document.activeElement).toBe(tree())
+    act(() => search()!.focus())
+    await act(async () => lose(targets[1]))
+    expect(search()).toBeNull()
+    expect(document.activeElement).toBe(tree())
+  })
+
   it('adds Reconnect All before the other header buttons, and names both engines while there are no connections', async () => {
     const harness = createExplorerHarness('win32'), { workbench } = harness, { host } = await mountExplorerPane(harness)
     const header = () => [...host.querySelectorAll('[role="toolbar"][aria-label="Object Explorer toolbar"] button')].map(button => button.getAttribute('aria-label'))

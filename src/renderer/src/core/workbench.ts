@@ -159,7 +159,7 @@ import { CatalogPropertiesService } from '../ssis/CatalogPropertiesService'
 import { ssisContribution } from '../contributions/ssis'
 import { DatabasePropertiesService } from '../properties/DatabasePropertiesService'
 import { TablePropertiesService } from '../properties/TablePropertiesService'
-import { NewDatabaseService } from '../new-database/NewDatabaseService'
+import { focusNewDatabaseProblem, NewDatabaseService } from '../new-database/NewDatabaseService'
 import { RestoreService } from '../restore/RestoreService'
 import { focusOperations, SsisOperationsService } from '../ssis/SsisOperationsService'
 import { SsisPlacesService } from '../ssis/SsisPlacesService'
@@ -930,7 +930,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       const root = findInWindows(`[data-new-database="${CSS.escape(id)}"]`)
       const name = root?.querySelector<HTMLElement>('[data-new-database-focus]:not(:disabled)')
       ;(name ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"]'))?.focus()
-    })
+    }),
+    focusProblem: id => focusLater(() => focusNewDatabaseProblem(id))
   })
   // Before Restore Database, whose runs track their STATS progress in it.
   const actionProgress = new ActionProgressService(api)
@@ -1309,7 +1310,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editors: () => documents.activeEditors()
   })
   const commands = new CommandService({
-    state: ws => context.getState(ws),
+    state: (ws, documentId) => context.getState(ws, documentId),
     modalOpen,
     // Query Output commands for a query that waits behind its own prompt (safety, Run Mode or cost) go to the prompt, as its editor's do
     // (`promptHolds`): its output waits, inert, and opens nothing over the prompt.
@@ -1352,7 +1353,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }
   const menus = new MenuService({ platform, commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
-    menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined, editorCaret: () => editorCaret(documents, monaco),
+    menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, opens: operations.menuOpens, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : operations.readMenuTarget(target), editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api,
     onMenubarOpen: id => { if (id !== 'window') { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } },
     onMenubarCommand: id => { if (!passiveMainChannelCommands.has(id)) activateMainForCommand(id) },

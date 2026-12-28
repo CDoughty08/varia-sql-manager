@@ -49,6 +49,7 @@ vi.mock('../src/renderer/src/plans/PlanCanvas', () => ({
     colors() {}
     dispose() {}
     restoreCamera() {}
+    openingTargetChanged() {}
   }
 }))
 

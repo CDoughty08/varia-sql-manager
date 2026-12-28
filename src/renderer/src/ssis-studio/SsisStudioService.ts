@@ -393,10 +393,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     else await this.runBusy(async () => { await this.deleteBlueprint(modal.input) })
   }
   requestToggleFolder(key: string): void { const prev = this.getSnapshot().folderToggleRequest; this.patch({ folderToggleRequest: { seq: (prev?.seq ?? 0) + 1, key } }) }
-  requestOpenPackageVariables(projectId: string | undefined, packageId: string, packageName: string): void {
+  requestOpenPackageVariables(projectId: string | undefined, packageId: string, packageName: string, variable?: string): void {
     const prev = this.getSnapshot().openVariablesRequest
     this.workspace?.switchTo('ssis')
-    this.patch({ openVariablesRequest: { seq: (prev?.seq ?? 0) + 1, ...(projectId ? { projectId } : {}), packageId, packageName } })
+    this.patch({ openVariablesRequest: { seq: (prev?.seq ?? 0) + 1, ...(projectId ? { projectId } : {}), packageId, packageName, ...(variable ? { variable } : {}) } })
   }
   async cancelRequest(requestId: string): Promise<void> { if (this.api.ssisStudio) await this.api.ssisStudio.cancel([requestId]).catch(() => {}) }
 

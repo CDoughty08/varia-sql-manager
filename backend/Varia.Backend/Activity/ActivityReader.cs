@@ -245,7 +245,7 @@ internal sealed class ActivityReader : ILiveSqlReader
                 cached = lastQueries;
                 filter = filters.GetValueOrDefault("recentQueries") ?? ActivityFilter.Compile(catalog, new("recentQueries"));
             }
-            var ranked = queries.Rerank(cached.Sample, item.Sort);
+            var ranked = queries.Rerank(cached.Sample, item.Sort, filter.ShowVaria);
             var rows = queries.Rows(ranked, cached.TextsRefused);
             var cells = queries.FilterCells();
             return new(null, [new(Index(cached.Spec, "recentQueries"), rows, ranked.More, row => filter.Matches(cells(row)), Refiltered: true)], []);
@@ -395,7 +395,8 @@ internal sealed class ActivityReader : ILiveSqlReader
         var (stats, statsStop) = await Attempt(connection, prologue, spec, render, statements, statsAt,
             parameter => parameter.Name == "@since" ? since : Value(statements[statsAt], parameter), testText, errors, token).ConfigureAwait(false);
         if (stats is null) return Nothing(spec, errors);
-        var built = queries.Apply(stats, at, ServerLocal(results), capabilities.TotalSpills, item.Sort);
+        var showVaria = Filter().ShowVaria;
+        var built = queries.Apply(stats, at, ServerLocal(results), capabilities.TotalSpills, item.Sort, showVaria);
         // A text statement refused for good is reported each sample, as Attempt would, without grouping texts it will not read.
         var refused = skipped.TryGetValue(SkipKey(spec, statements[textAt], render), out var refusal);
         if (refusal is not null) errors.Add(refusal);
@@ -403,11 +404,23 @@ internal sealed class ActivityReader : ILiveSqlReader
         {
             try
             {
-                foreach (var batch in queries.TextBatches(built))
+                // The texts tell which groups are Varia's own; leaving those out moves others up, whose texts this sample still
+                // reads within the same bound.
+                var left = (int)catalog.Limit("textBatchesPerTick");
+                for (var reading = true; reading && left > 0;)
                 {
-                    var (texts, _) = await Attempt(connection, prologue, spec, render, statements, textAt, ActivityQueryRows.TextValues(batch), testText, errors, token).ConfigureAwait(false);
-                    if (texts is null) break;
-                    queries.AddTexts(batch, texts);
+                    var batches = queries.TextBatches(built, left);
+                    left -= batches.Count;
+                    foreach (var batch in batches)
+                    {
+                        var (texts, _) = await Attempt(connection, prologue, spec, render, statements, textAt, ActivityQueryRows.TextValues(batch), testText, errors, token).ConfigureAwait(false);
+                        if (texts is null) { reading = false; break; }
+                        queries.AddTexts(batch, texts);
+                    }
+                    if (showVaria || batches.Count == 0) break;
+                    var before = built.Shown.Select(group => group.Hash).ToHashSet();
+                    built = queries.Rerank(built, item.Sort, showVaria);
+                    reading = reading && built.Shown.Any(group => !before.Contains(group.Hash));
                 }
             }
             catch
@@ -423,12 +436,19 @@ internal sealed class ActivityReader : ILiveSqlReader
         lock (gate)
         {
             if (generation == startedGeneration) lastQueries = new(spec, built, refused);
-            filter = filters.GetValueOrDefault("recentQueries") ?? ActivityFilter.Compile(catalog, new("recentQueries"));
+            filter = Filter();
         }
+        // The switch moved while the sample was read.
+        if (filter.ShowVaria != showVaria) built = queries.Rerank(built, item.Sort, filter.ShowVaria);
         var rows = queries.Rows(built, refused);
         var cells = queries.FilterCells();
         // No series: the rates are per row, worked out here.
         return new(null, [new(Index(spec, "recentQueries"), rows, built.More, row => filter.Matches(cells(row)))], errors);
+
+        ActivityFilter Filter()
+        {
+            lock (gate) return filters.GetValueOrDefault("recentQueries") ?? ActivityFilter.Compile(catalog, new("recentQueries"));
+        }
 
         int Position(string id)
         {

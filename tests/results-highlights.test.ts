@@ -61,12 +61,12 @@ describe('highlights', () => {
   it('says when the rows cannot be told apart, and tries again on the next highlight (a windowed result loaded meanwhile)', async () => {
     const { results, highlights, run, shown } = fixture()
     const handle = run(1)
-    const notify = vi.spyOn(results, 'notify')
+    const fail = vi.spyOn(results, 'fail')
     vi.mocked(handle.identify).mockRejectedValueOnce(new Error('This result is windowed in BigQuery.'))
     results.setSelection('t1', keyAt(results, 't1', 0), rows(keyAt(results, 't1', 0), 2, 3))
     await highlights.highlight('t1', keyAt(results, 't1', 0), 1)
     await settle()
-    expect(notify).toHaveBeenCalledWith('t1', 'Could not find the highlighted rows: This result is windowed in BigQuery.')
+    expect(fail).toHaveBeenCalledWith('t1', keyAt(results, 't1', 0), 'findHighlights', 'Could not find the highlighted rows: This result is windowed in BigQuery.', expect.any(Error))
     await highlights.highlight('t1', keyAt(results, 't1', 0), 1)
     await settle()
     expect(handle.identify).toHaveBeenCalledTimes(2)
@@ -81,7 +81,7 @@ describe('highlights', () => {
     results.setSelection('t1', keyAt(results, 't1', 0), rows(keyAt(results, 't1', 0), 2, 3))
     await highlights.highlight('t1', keyAt(results, 't1', 0), 1)
     await settle()
-    const notify = vi.spyOn(results, 'notify')
+    const notify = vi.spyOn(results, 'fail')
     // The next run's result is windowed: it refuses identities every time.
     const open = client.open.getMockImplementation()!
     client.open.mockImplementationOnce(value => {
@@ -198,7 +198,8 @@ describe('highlights', () => {
     await highlights.highlight('t1', keyAt(results, 't1', 0), 2)
     const second = run(2, 6, 'q2')
     vi.mocked(second.findRows).mockRejectedValue(Object.assign(new Error('Tell the rows apart first.'), { code: 'IDENTITY_NOT_FOUND' }))
-    // The failure's notice publishes the results again, now and when it goes; neither searches again.
+    // Any notice publishes the results again, now and when it goes; neither searches again.
+    results.notify('t1', 'Copied 1 row.')
     for (let i = 0; i < 5; i++) { await settle(); timers.advance(60_000) }
     expect(second.findRows).toHaveBeenCalledTimes(1)
     expect(shown()).toMatchObject({ count: 1, found: 0 })
@@ -216,7 +217,7 @@ describe('highlights', () => {
     run(1)
     results.setSelection('t1', keyAt(results, 't1', 0), rows(keyAt(results, 't1', 0), 1, 1))
     await highlights.highlight('t1', keyAt(results, 't1', 0), 2)
-    const notify = vi.spyOn(results, 'notify')
+    const notify = vi.spyOn(results, 'fail')
     const second = run(2, 6, 'q2')
     vi.mocked(second.findRows).mockRejectedValue(Object.assign(new Error('The backend is busy.'), { code: 'BUSY' }))
     await settle()
@@ -230,7 +231,7 @@ describe('highlights', () => {
     }
     expect(second.findRows).toHaveBeenCalledTimes(1 + highlightLimits.retryMs.length)
     expect(notify).toHaveBeenCalledTimes(1)
-    expect(notify).toHaveBeenCalledWith('t1', 'Could not find the highlighted rows: The backend is busy.')
+    expect(notify).toHaveBeenCalledWith('t1', keyAt(results, 't1', 0), 'findHighlights', 'Could not find the highlighted rows: The backend is busy.', expect.any(Error))
     timers.advance(60_000)
     await settle()
     expect(second.findRows).toHaveBeenCalledTimes(1 + highlightLimits.retryMs.length)

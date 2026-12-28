@@ -90,6 +90,8 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
     if (!inline) trapFocus(event)
     if (event.key === 'Escape') { event.preventDefault(); if (!cancelDisabled) onCancel() }
     else if (event.key === 'Enter') {
+      // Held since the press that opened the dialog: that press never answers it.
+      if (event.repeat) { event.preventDefault(); return }
       // A button presses itself and a drop-down list opens; a ListBox (Select Database Owner's) chooses, as OK does.
       // A destructive or alert OK runs only from its own button: prevent implicit form submission from inputs/checkboxes.
       if (isElement(event.target) && (event.target.tagName === 'BUTTON' || event.target.tagName === 'SELECT')) return

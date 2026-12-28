@@ -551,6 +551,62 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     }
   })
 
+  it('says on the SSIS Studio tab how a package ended behind SQL Workbench, until SSIS Studio is shown', () => {
+    const fixture = workbenchFixture()
+    const studio = new SnapshotStore<{ readonly executionsByPackage: Readonly<Record<string, { readonly status: string }>> }>({ executionsByPackage: {} })
+    const run = (states: Readonly<Record<string, string>>) => act(() => { (studio as unknown as { publish(next: unknown): void }).publish({ executionsByPackage: Object.fromEntries(Object.entries(states).map(([id, status]) => [id, { status }])) }) })
+    const popped = new Set<string>(), open = new Set(['A', 'B', 'C', 'D'])
+    const workbench = {
+      ...fixture, ssisStudio: studio,
+      ssisDocuments: { ...fixture.ssisDocuments, getSnapshot: () => ({ documents: [...open].map(id => ({ id: `pkg:${id}`, kind: 'package', packageId: id, name: `${id}.dtsx` })) }) },
+      ssisEditorGroups: { windowOf: (id: string) => popped.has(id) ? 'window-2' : undefined }
+    } as unknown as Workbench
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const tab = () => host.querySelector<HTMLElement>('#workspace-tab-ssis')!
+    const state = () => [tab().querySelector('.status-dot')?.getAttribute('data-run'), tab().querySelector('.visually-hidden')?.textContent, /\((.*?)\)/.exec(tab().title)?.[1]]
+    const none = [undefined, undefined, 'author, script, build, and deploy SSIS solutions']
+    try {
+      act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(WorkspaceSwitcher) })) })
+      run({ A: 'running', B: 'running' })
+      run({ A: 'failed', B: 'running' })
+      expect(state()).toEqual([undefined, undefined, '1 package running; A.dtsx failed'])
+      run({ A: 'failed', B: 'succeeded' })
+      expect(state()).toEqual(['finished', '(packages finished)', 'B.dtsx succeeded, A.dtsx failed'])
+      act(() => { fixture.workspace.switchTo('ssis') })
+      expect(state()).toEqual(none)
+      // What ended in sight is not news later.
+      run({ A: 'running', B: 'succeeded' })
+      run({ A: 'cancelled', B: 'succeeded' })
+      act(() => { fixture.workspace.switchTo('sql') })
+      expect(state()).toEqual(none)
+      open.delete('A')
+      run({ A: 'running' })
+      run({ A: 'failed' })
+      expect(state()).toEqual(none)
+      open.add('A')
+      popped.add('pkg:A')
+      run({ A: 'running' })
+      run({ A: 'failed' })
+      expect(state()).toEqual(none)
+      popped.clear()
+      run({ A: 'running' })
+      run({ A: 'cancelled' })
+      expect(state()).toEqual(['finished', '(package finished)', 'A.dtsx canceled'])
+      // The solution closed: SSIS Studio has nothing of it to show.
+      run({})
+      expect(state()).toEqual(none)
+      run({ A: 'running', B: 'running', C: 'running', D: 'running' })
+      run({ A: 'succeeded', B: 'succeeded', C: 'succeeded', D: 'failed' })
+      expect(state()[2]).toBe('D.dtsx failed, C.dtsx succeeded, B.dtsx succeeded, 1 more finished')
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
   it('keeps the menus, the switcher and the live connection count in their places in both workspaces', () => {
     const fixture = workbenchFixture(), workbench = fixture as unknown as Workbench
     const host = document.createElement('div')
@@ -573,51 +629,68 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
   })
 
   it('says on the SQL Workbench tab that a query runs, or has finished, behind SSIS Studio until it is shown', () => {
-    const fixture = workbenchFixture(), queries = new SnapshotStore<Readonly<Record<string, { readonly running?: { readonly gated?: true } }>>>({})
-    const publish = (value: Readonly<Record<string, { readonly running?: { readonly gated?: true } }>>) => act(() => { (queries as unknown as { publish(next: typeof value): void }).publish(value) })
+    vi.useFakeTimers()
+    type Run = { readonly running?: { readonly startedAt: number; readonly requestedAt?: number; readonly gated?: true } }
+    const fixture = workbenchFixture(), queries = new SnapshotStore<Readonly<Record<string, Run>>>({})
+    const publish = (value: Readonly<Record<string, Run>>) => act(() => { (queries as unknown as { publish(next: typeof value): void }).publish(value) })
     const popped = new Set<string>(), open = new Set(['a', 'b'])
     const workbench = { ...fixture, queries, documents: { ...fixture.documents, get: (id: string) => open.has(id) ? { id } : undefined }, editorGroups: { windowOf: (id: string) => popped.has(id) ? 'window-2' : undefined } } as unknown as Workbench
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
     const state = () => [host.querySelector('.status-dot')?.getAttribute('data-run'), host.querySelector('#workspace-tab-sql .visually-hidden')?.textContent]
+    const sent = () => ({ startedAt: Date.now() }), pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
     const running = ['running', '(query running)'], finished = ['finished', '(query finished)'], none = [null, undefined]
     try {
       act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(WorkspaceSwitcher) })) })
-      publish({ a: { running: {} }, b: { running: {} } })
+      publish({ a: { running: sent() }, b: { running: sent() } })
       expect(state()).toEqual(none)
       act(() => { fixture.workspace.switchTo('ssis') })
+      expect(state()).toEqual(none)
+      pass(300)
       expect(state()).toEqual(running)
-      publish({ a: {}, b: { running: {} } })
+      publish({ a: {}, b: { running: sent() } })
       expect(state()).toEqual(running)
       publish({ a: {}, b: {} })
       expect(state()).toEqual(finished)
       // Seen once SQL Workbench shows, also when the user goes back; a run that ended in sight is not news.
       act(() => { fixture.workspace.switchTo('sql') })
       expect(state()).toEqual(none)
-      publish({ a: { running: {} } })
+      publish({ a: { running: sent() } })
       publish({ a: {} })
       act(() => { fixture.workspace.switchTo('ssis') })
       expect(state()).toEqual(none)
       popped.add('a')
-      publish({ a: { running: {} } })
+      publish({ a: { running: sent() } })
+      pass(300)
       expect(state()).toEqual(running)
       publish({ a: {} })
       expect(state()).toEqual(none)
       // Closed with its window before its run settled: it is in no window any more, and SQL Workbench has nothing of it to show.
-      publish({ a: { running: {} } })
+      publish({ a: { running: sent() } })
+      pass(300)
       expect(state()).toEqual(running)
       popped.delete('a')
       open.delete('a')
       publish({})
       expect(state()).toEqual(none)
       // Waiting at its own prompt, nothing has been sent: it neither runs nor, once declined or blocked, has finished.
-      publish({ b: { running: { gated: true } } })
+      publish({ b: { running: { ...sent(), gated: true } } })
       expect(state()).toEqual(none)
       publish({ b: {} })
       expect(state()).toEqual(none)
-      publish({ b: { running: { gated: true } } })
-      publish({ b: { running: {} } })
+      publish({ b: { running: { ...sent(), gated: true } } })
+      pass(5_000)
+      // Its answer sends it, and the time runs from there: over at once, it only finished.
+      publish({ b: { running: { startedAt: Date.now(), requestedAt: Date.now() - 5_000 } } })
+      pass(299)
+      expect(state()).toEqual(none)
+      publish({ b: {} })
+      expect(state()).toEqual(finished)
+      publish({ b: { running: sent() } })
+      pass(299)
+      expect(state()).toEqual(finished)
+      pass(1)
       expect(state()).toEqual(running)
       publish({ b: {} })
       expect(state()).toEqual(finished)
@@ -625,6 +698,7 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
       act(() => { root.unmount() })
       host.remove()
       fixture.dispose()
+      vi.useRealTimers()
     }
   })
 

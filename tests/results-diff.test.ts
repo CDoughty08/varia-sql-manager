@@ -123,10 +123,10 @@ describe('result diffs', () => {
     run(2, { finish: false })
     expect(compare.canCompare('t1', keyAt(results, 't1', 1))).toBe(false)
     const [first] = run(2, { queryId: 'q2' })
-    const notify = vi.spyOn(results, 'notify')
+    const fail = vi.spyOn(results, 'fail')
     vi.mocked(first.diff).mockRejectedValueOnce(new ResultError('TOO_LARGE', 'There is not enough result memory to compare these results. Close other results and try again.'))
     await compare.compare('t1', keyAt(results, 't1', 1))
-    expect(notify).toHaveBeenCalledWith('t1', 'There is not enough result memory to compare these results. Close other results and try again.')
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', keyAt(results, 't1', 1), `compare:${keyAt(results, 't1', 0)}`, 'Could not compare Result 1 with Result 2: There is not enough result memory to compare these results. Close other results and try again.', 'TOO_LARGE')
     expect(results.getSnapshot().t1.sets).toHaveLength(2)
     await compare.compare('t1', keyAt(results, 't1', 1))
     expect(compare.getSnapshot().info.size).toBe(1)
@@ -275,8 +275,8 @@ describe('result diffs', () => {
   it('says when values were compared by their stored prefix', () => {
     const info = { left: 'e1', right: 'e2', leftNumber: 1, rightNumber: 2, match: { mode: 'auto' as const, columns: ['Id'] }, layout: 'unified' as const, pairs: 1, columnChanges: [], exact: false, same: 1, changed: 0, added: 0, removed: 0, soft: 0, leftOnly: [], rightOnly: [], approximate: true, repeated: 0, possible: 0, possibleSkipped: false, nothingPaired: false, trailingHidden: 0, overview: [], units: 0, leftRows: 1, rightRows: 1 }
     // The strip says what was compared; the notice strip says the rest.
-    expect(compareText(info)).toBe('Result 1 → Result 2, rows matched by Id: 0 changed rows, 0 added rows, 0 removed rows, 1 unchanged.')
-    expect(comparisonNotices(info).map(notice => notice.kind)).toEqual(['approximate', 'empty'])
+    expect(compareText(info)).toBe('Result 1 → Result 2, no differences: rows matched by Id, 1 unchanged.')
+    expect(comparisonNotices(info).map(notice => notice.kind)).toEqual(['approximate'])
   })
 
   it('reads a diff row\'s differing cells from its tone text', () => {

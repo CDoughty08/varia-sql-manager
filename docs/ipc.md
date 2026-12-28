@@ -1603,7 +1603,8 @@ entry gets one added by the renderer.
 - **Print:** PRINT (message number 0) and RAISERROR severity 0 – 10 (number 50000 or a user message above it). Shown like
   info; opens the Messages strip, as an error does.
 - **Server:** SQL Server's other severity 0 – 10 messages (8153 "Null value is eliminated by an aggregate…", SET
-  STATISTICS IO/TIME, DBCC and sp_rename output); shown without opening the strip. 5701 ("Changed database context to
+  STATISTICS IO/TIME, DBCC and sp_rename output), and Varia's note after a stopped BigQuery job that the job may still
+  run or be billed; shown without opening the strip. 5701 ("Changed database context to
   …") and 5703 ("Changed language setting to …") are left out, as in SSMS.
 - **Info:** Varia's lines: row counts as SSMS writes them ("(1 row affected)", "({n} rows affected)", no digit
   grouping), the notes above, the batch-continued line ([Query execution](#query-execution)), and "The SQL session
@@ -2303,7 +2304,7 @@ scheduler wake that sampled something (seq 1, 2, …):
 ```ts
 { sampledAt: Unix ms (monotonic), spid?, resume?, errors?: probe error[1..8],
   samples: { probe, costMs, effectiveIntervalMs, elapsedMs? (absent for the first), gap?: baseline | reset | resumed | late,
-    skipped?, metrics?: (number | null)[], status?: { id, value: integer | str ≤ 128 }[≤ 16], resorted?: true,
+    skipped?, metrics?: (number | null)[], status?: { id, value: integer | str ≤ 128 }[≤ 16], resorted?: true, answers?: 1..,
     tables?: { table, descriptor, revision, retired?: u32[≤ 2], diff?: { added, removed, changed },
       tracked?: { seq, rows: (row | −1)[≤ 64] }, departed?: row[1..64],
       facets?: { column, values: { text ≤ 128, count }[≤ 100], more?: true }[1..7] }[≤ 4],
@@ -2320,6 +2321,9 @@ filled; a probe may report several errors in a tick; `terminal` is true only whe
 A `resorted` sample is not a sample: after an update changes a probe's sort, the next tick re-sends its snapshot tables in the
 new order (see Re-sort) with `costMs` 0 and nothing else; the renderer keeps the last sample's time, cost and error. A probe
 due in that tick is sampled instead.
+
+`answers` is the newest `rereads` (see Update answer) that the sample's rows answer, absent before the first. A read already
+under way when the update came, and older rows sorted again, stay below it, so the renderer never takes them for the answer.
 
 Main checks every frame against `liveEventSchema` (each probe once, metrics aligned with the catalogue's series, tables by
 catalogue index with the catalogue's column names in order, ≤ 8 tables a tick, departed rows and facets only where declared,
@@ -2403,8 +2407,10 @@ backend shutdown `shutdown`, `connections.disconnect` of its connection `disconn
 good (each terminal, or opened unavailable) it ends `failed` with the first probe's code (a live code such as `PERMISSION_DENIED` is accepted by `liveEndSchema`)
 and message. Every end but `sourceEnded` releases the results first; `kept` stays readable until `results.close`.
 
-**Update answer:** `{ applied: true, probes: { probe, intervalMs, effectiveIntervalMs, paused }[] }` for every probe,
-applied at once; the next wake uses them. An unknown subscription is `NOT_FOUND`, one that is ending `CANCELLED`.
+**Update answer:** `{ applied: true, probes: { probe, intervalMs, effectiveIntervalMs, paused, rereads?: 1.. }[] }` for every
+probe, applied at once; the next wake uses them. `rereads` says that the update's args, view or filter change
+what the probe reads, so only a read begun after it answers them, which a paused probe makes once it resumes. It counts the
+probe's updates of that kind, and the samples that answer this one reach it in `answers`. An unknown subscription is `NOT_FOUND`, one that is ending `CANCELLED`.
 
 **Ownership.** `ResultsPortHost` owns each table a tick carries, takes back on `retired` only the stream's own results, and
 at the end takes back all but `kept`. Closing the port cancels live streams (reason 3) and takes back their results; a

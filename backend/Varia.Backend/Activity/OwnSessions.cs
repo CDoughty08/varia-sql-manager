@@ -23,15 +23,18 @@ internal sealed class OwnSessionLedger(Func<long>? clock = null)
     private readonly Lock gate = new();
     private readonly Dictionary<string, Dictionary<int, Held>> held = new(StringComparer.Ordinal);
 
-    /// <summary>A connection of <paramref name="connectionId"/> opened under <paramref name="session"/>.</summary>
-    public void Opened(string connectionId, int session, bool pooled)
+    /// <summary>A connection of <paramref name="connectionId"/> opened under <paramref name="session"/>. True when the ledger did
+    /// not count that id as the connection id's just before.</summary>
+    public bool Opened(string connectionId, int session, bool pooled)
     {
         lock (gate)
         {
             if (!held.TryGetValue(connectionId, out var sessions)) held[connectionId] = sessions = [];
-            if (!sessions.TryGetValue(session, out var entry)) sessions[session] = entry = new();
+            var known = sessions.TryGetValue(session, out var entry) && (entry.Open > 0 || now() - entry.ClosedAt <= IdleMs);
+            if (entry is null) sessions[session] = entry = new();
             entry.Open++;
             entry.Pooled = pooled;
+            return !known;
         }
     }
 

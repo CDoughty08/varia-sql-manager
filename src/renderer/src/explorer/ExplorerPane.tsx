@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled, useCommandsEnabled, useKeybindingLabel } from '../core/useCommand'
@@ -118,10 +118,14 @@ function ExplorerMenuButton() {
  * tree while there is text, and reveal their object in it. Escape clears the text, or, when there is none, returns to the
  * tree; so does ↓ or Enter in an empty box.
  */
-function ExplorerSearch({ connectionId, inlineTools }: { readonly connectionId: string | undefined; readonly inlineTools: ReactNode }) {
+function ExplorerSearch({ connectionId, inlineTools, tookFocus }: { readonly connectionId: string | undefined; readonly inlineTools: ReactNode; readonly tookFocus: RefObject<boolean> }) {
   const { objectSearch } = useWorkbench()
   const paneFocus = useServiceSelector(objectSearch, snapshot => snapshot.paneFocus)
   const input = useRef<HTMLInputElement>(null)
+  // The box goes with the last connected server: read as it goes, while its elements are still there.
+  useLayoutEffect(() => () => {
+    if (input.current?.closest('.object-search')?.contains(input.current.ownerDocument.activeElement)) tookFocus.current = true
+  }, [tookFocus])
   useLayoutEffect(() => objectSearch.followExplorer(connectionId), [objectSearch, connectionId])
   // Search in Object Explorer asks for focus, perhaps before this pane was shown.
   useLayoutEffect(() => { if (objectSearch.takePaneFocus()) { input.current?.focus(); input.current?.select() } }, [objectSearch, paneFocus])
@@ -226,20 +230,19 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
     }
     wasEmpty.current = empty
   }, [empty])
-  // The box shows while Search in Object Explorer can run (`hasConnection`): a lost server cannot be searched. Focus it
-  // held when the last connection went moves to the tree.
-  const searchable = live > 0
+  // The box shows while Search in Object Explorer can run (`hasConnection`): a lost server cannot be searched. Focus it, or
+  // the multi-server bar, held when it went moves to the tree. Focus lost elsewhere is not the pane's to take: the server that
+  // goes can end a run in a document too, whose Stop had it.
+  const searchable = live > 0, tookFocus = useRef(false)
+  const multiBar = useCallback((bar: HTMLDivElement) => () => { if (bar.contains(bar.ownerDocument.activeElement)) tookFocus.current = true }, [])
   useLayoutEffect(() => {
-    if (!searchable && !empty && focusLost(paneDocument())) focusTree(header.current)
-  }, [searchable, empty])
-  const wasMultiBar = useRef(inMultiBar)
-  useLayoutEffect(() => {
-    if (wasMultiBar.current && !inMultiBar && !empty && focusLost(paneDocument())) focusTree(header.current)
-    wasMultiBar.current = inMultiBar
-  }, [inMultiBar, empty])
+    const took = tookFocus.current
+    tookFocus.current = false
+    if (took && !empty && focusLost(paneDocument())) focusTree(header.current)
+  }, [searchable, inMultiBar, empty])
   return <>
     <div className="explorer-header pane-header" ref={header}><span className="pane-title">Object Explorer</span><ExplorerToolbar tools={headerTools} /><ExplorerMenuButton /></div>
-    {searchable ? <ExplorerSearch connectionId={selectedServer} inlineTools={inlineToolbar} /> : <div className="explorer-tools-bar">{inlineToolbar}</div>}
+    {searchable ? <ExplorerSearch connectionId={selectedServer} inlineTools={inlineToolbar} tookFocus={tookFocus} /> : <div className="explorer-tools-bar">{inlineToolbar}</div>}
     <div className="explorer-body" ref={background}>
       {serverCount ? <ExplorerErrorBoundary onReload={() => explorer.reset()} onReloaded={() => focusTree(header.current)}>
         <FaultProbe /><ExplorerTree activeConnectionId={activeConnectionId} activeQueryId={activeQueryId} /><PeekCard /></ExplorerErrorBoundary>
@@ -247,7 +250,7 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
       {error && <p className="explorer-error" role="alert">{error}</p>}
     </div>
     <ExplorerFooter servers={serverCount} live={live}>
-      {inMultiBar && <div className="oe-multi-bar" role="region" aria-label="Multi-server selection"
+      {inMultiBar && <div ref={multiBar} className="oe-multi-bar" role="region" aria-label="Multi-server selection"
         onKeyDown={event => {
           if (event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
             event.preventDefault()

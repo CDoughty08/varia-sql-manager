@@ -53,6 +53,13 @@ internal sealed record SsisOperationsFilter(int[]? Types, bool Other, int[]? Sta
         && string.Equals(Project, next.Project, StringComparison.Ordinal)
         && string.Equals(Package, next.Package, StringComparison.Ordinal)
         && string.Equals(Caller, next.Caller, StringComparison.Ordinal);
+
+    /// <summary>Whether these are the same filters, the row limit included.</summary>
+    public bool Same(SsisOperationsFilter other)
+    {
+        static bool Codes(int[]? left, int[]? right) => left is null ? right is null : right is not null && left.SequenceEqual(right);
+        return Codes(Types, other.Types) && Codes(Statuses, other.Statuses) && this with { Types = null, Statuses = null } == other with { Types = null, Statuses = null };
+    }
 }
 
 /// <summary>Checks ssis.operations' args as main's schema does (src/shared/ssis/schema.ts ssisOperationsArgsSchema).</summary>
@@ -444,6 +451,8 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
     private SsisOperationsFilter display { get => displayValue ?? initial; set => displayValue = value; }
     private SsisOperationsFilter fetched { get => fetchedValue ?? initial; set => fetchedValue = value; }
     private bool changed = true;
+    /// <summary>The window holds a read under <see cref="fetched"/>. New filters it does not answer leave it so until a sample reads
+    /// under them (Take, which empties the window): a paused view reads none, and may come back to filters its rows answer.</summary>
     private bool canCache;
     /// <summary>The window is read anew under new filters: its next written rows name no departed row (LiveReaderTable.Refiltered).</summary>
     private bool refiltering;
@@ -454,7 +463,7 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
     internal SsisOperationsWindow Window => window;
     internal SsisOperationsWatermarks Watermarks => watermarks;
 
-    private bool CanRecomputeLocked(SsisOperationsFilter next) => canCache && !changed && fetched.Covers(next, catalog);
+    private bool CanRecomputeLocked(SsisOperationsFilter next) => canCache && window.HasData && (fetched.Same(next) || !window.Truncated && fetched.Covers(next, catalog));
 
     public async Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string scopePrologue, string permission, CancellationToken token)
     {
@@ -483,12 +492,14 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
         {
             if (CanRecomputeLocked(next))
             {
-                display = next;
+                display = fetched.Same(next) ? fetched : next;
+                // Filters still waiting to be read under are called off. What answers these instead names no departed row either.
+                refiltering |= changed;
+                changed = false;
                 return new([LiveSql.OperationsProbe], []);
             }
             pending = display = next;
             changed = true;
-            canCache = false;
             return new([], [LiveSql.OperationsProbe]);
         }
     }
@@ -532,6 +543,7 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
         lock (gate)
         {
             if (!CanRecomputeLocked(display)) return null;
+            refiltering = false;
             var rows = window.RowsFor(display, window.LastServerNow, out _);
             return new(null, [new(0, rows, Refiltered: true)], []);
         }
@@ -626,12 +638,11 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
     private (List<LiveRow> Rows, long Newest, bool Refiltered) FinishReadLocked(DateTimeOffset serverNow)
     {
         fetched = window.Filter;
-        // If a non-recomputable ApplyArgs arrived mid-flight (changed == true), do not re-enable cache or project
-        // through the new incompatible display filter; return the completed read's own rows until the queued reread runs.
-        var cacheable = !changed && window.HasData && !window.Truncated;
-        canCache = cacheable;
+        canCache = window.HasData;
+        // If a non-recomputable ApplyArgs arrived mid-flight (changed == true), do not project through the new incompatible
+        // display filter; return the completed read's own rows until the queued reread runs.
         // If the cache grew past the limit while showing a narrower in-memory filter, schedule SQL to narrow on the next tick.
-        if (!changed && !cacheable && !ReferenceEquals(display, window.Filter))
+        if (!changed && !(window.HasData && !window.Truncated) && !ReferenceEquals(display, window.Filter))
         {
             pending = display;
             changed = true;
@@ -654,7 +665,7 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
             var filter = Take();
             window.Baseline(read, serverNow, nowMs, capped: capped);
             fetched = filter;
-            canCache = window.HasData && !window.Truncated;
+            canCache = window.HasData;
         }
     }
 

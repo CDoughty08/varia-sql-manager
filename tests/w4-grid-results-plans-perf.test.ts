@@ -325,10 +325,10 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     cleanups.push(() => view.dispose())
 
     // M17: widening offsetWidth/clientWidth without ResizeObserver immediately refreshes outerWidth and onWide in render().
-    expect(onWide).toHaveBeenLastCalledWith(true)
+    expect(onWide).toHaveBeenLastCalledWith(true, true)
     clientW = 800; offsetW = 800
     ;(view as unknown as { render(): void }).render()
-    expect(onWide).toHaveBeenLastCalledWith(false)
+    expect(onWide).toHaveBeenLastCalledWith(false, true)
 
     // M13a: active drag in outerScroll mode performs all DOM reads strictly BEFORE style/scroll writes,
     // preserves prototype-getter DOMRect height (rows stay painted at scrolled offset), and clamps at outerMaxScroll.

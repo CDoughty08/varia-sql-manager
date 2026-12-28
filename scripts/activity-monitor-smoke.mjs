@@ -171,7 +171,7 @@ try {
   const subscribed = await calls('live.subscribe')
   expect(subscribed.at(-1).params).toMatchObject({
     source: 'activity',
-    args: { filters: [{ table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }] },
+    args: { filters: [{ table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'recentQueries', showVaria: false }, { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }] },
     probes: [{ probe: 'activity.overview', intervalMs: 2000 }, { probe: 'activity.sessions', intervalMs: 2000 }, { probe: 'activity.resources', intervalMs: 5000 }, { probe: 'activity.queries', intervalMs: 30000, paused: true }, { probe: 'activity.memory', intervalMs: 5000, paused: true }]
   })
   // Sessions and Resource Waits show on first open, so their probes run from the start.
@@ -308,7 +308,8 @@ try {
   // The chart window is one choice, a picker as the interval is.
   await monitor().getByLabel('Chart window', { exact: true }).selectOption({ label: 'Last 5 min' })
   await expect(monitor().getByLabel('Chart window', { exact: true })).toHaveValue('5')
-  await expect(charts().locator('canvas').first()).toHaveAttribute('aria-label', /over the last 5 minutes$/)
+  // A chart's name changes at most every 5 s, which is also the default wait.
+  await expect(charts().locator('canvas').first()).toHaveAttribute('aria-label', /over the last 5 minutes$/, { timeout: 15000 })
   // F5 in the monitor refreshes it.
   await monitor().getByRole('button', { name: 'Waiting Tasks chart', exact: true }).focus()
   await page.keyboard.press('F5')
@@ -754,7 +755,7 @@ try {
   await expect.poll(async () => (await queriesPatches()).some(probe => probe.paused === false)).toBe(true)
   const recent = monitor().getByRole('grid', { name: /^Recent Expensive Queries/ })
   await expect(recent).toBeVisible()
-  await expect(monitor().getByText('3 queries by query hash', { exact: true })).toBeVisible()
+  await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()
   // The first sample has no window: its rows go by total CPU. Query is the first column, in view at any width.
   const queryAt = row => recent.locator(gridCellSelector(row, 0))
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
@@ -777,12 +778,22 @@ try {
   await expect(rankBy.getByRole('button', { name: 'CPU', exact: true })).toHaveAttribute('aria-pressed', 'false')
   await expect.poll(async () => (await queriesPatches()).map(probe => probe.sort).filter(Boolean).at(-1)).toEqual([{ column: 'executionsPerMinute', descending: true, table: 0 }])
   await expect(queryAt(0)).toHaveText(/^UPDATE dbo\.Invoices/)
-  await expect(monitor().getByText('3 queries by query hash', { exact: true })).toBeVisible()
+  await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()
   expect((await calls('live.update')).slice(rankUpdates).some(call => call.params.refresh)).toBe(false)
+  // Varia's own queries are left out until the Show chip lists them, in their place in the order; no chip or row area moves.
+  const ownQueries = monitor().getByRole('tabpanel', { name: 'Recent Expensive Queries', exact: true }).getByRole('button', { name: "Varia's own", exact: true })
+  const gridTop = (await recent.boundingBox()).y
+  await ownQueries.click()
+  await expect(ownQueries).toHaveAttribute('aria-pressed', 'true')
+  await expect(monitor().getByText('4 queries by query hash', { exact: true })).toBeVisible()
+  await expect(queryAt(1)).toHaveText(/^SELECT s\.session_id/)
+  expect((await recent.boundingBox()).y).toBe(gridTop)
+  await ownQueries.click()
+  await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()
   // Leaving the pane pauses the probe again: the plan cache is read only for a pane someone can see.
   await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
   await expect.poll(async () => (await queriesPatches()).at(-1)?.paused).toBe(true)
-  console.log('Recent queries passed: the probe runs only while the pane shows, rows arrive by CPU, a rank chip reorders the rows at once.')
+  console.log('Recent queries passed: the probe runs only while the pane shows, rows arrive by CPU, a rank chip reorders the rows at once, and Varia\'s own show only when asked for.')
 
   step = 'tempdb, plan peek and buffer pool'
   // View Cached Plan from the Sessions context menu opens a .sqlplan tab with connection and database context.

@@ -618,6 +618,14 @@ describe('SqlFormatTrustStore & hardened .varia-format.json loader', () => {
 
       await expect(store.importProfileFromFile(sandbox.dir)).rejects.toThrow(/regular file|symlink/i)
 
+      // Whatever is wrong with the content, the message says what the file is not, never a parser's words or a rule's.
+      const wrong = join(sandbox.dir, 'wrong.json')
+      for (const content of ['SELECT 1;', '', '{"name":"package"}', JSON.stringify({ ...maximalProfile, overrides: { noSuchRule: true } }), Buffer.from([0xff, 0xfe, 0x00]), 'x'.repeat(70 * 1024), '['.repeat(200) + ']'.repeat(200)]) {
+        await writeFile(wrong, content)
+        await expect(store.importProfileFromFile(wrong)).rejects.toThrow(/^This file is not a Varia formatting profile\. Nothing was changed\.$/)
+      }
+      await expect(store.importProfileFromFile(join(sandbox.dir, 'gone.json'))).rejects.toThrow(/^This file could not be read\. Nothing was changed\.$/)
+
       const linkPath = join(sandbox.dir, 'link-profile.json')
       let createdLink = false
       try {
