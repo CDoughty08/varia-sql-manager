@@ -3365,13 +3365,16 @@ try {
   await expect(searchMode('Both')).toHaveAttribute('aria-pressed', 'true')
   const bothBox = resultsToolbar(page).getByRole('textbox', { name: 'Search cells and columns', exact: true })
   await bothBox.fill('c')
-  await expect(searchCount).toHaveText(/^1 of \d+$/)
+  // The active cell is in "clipped", the second matching header: the search starts there.
+  await expect(searchCount).toHaveText(/^2 of \d+$/)
   await expect(marked(gridPart.searchColumn)).toHaveCount(2)
   await expect(marked(gridPart.searchMatch)).not.toHaveCount(0)
   await expect(marked(gridPart.searchDimmedHeader)).toHaveCount(4)
   await expect(marked(gridPart.searchColumn).filter({ hasText: /^bytes\b/ })).toHaveCount(0)
   await expect(marked(gridPart.searchDimmedHeader).filter({ hasText: /^bytes\b/ })).toHaveCount(0)
-  // Step past the two matching headers onto the first matching cell.
+  // Back to the first matching header, then past both onto the first matching cell.
+  await bothBox.press('Shift+Enter')
+  await expect(searchCount).toHaveText(/^1 of \d+$/)
   await bothBox.press('Enter')
   await expect(searchCount).toHaveText(/^2 of \d+$/)
   await bothBox.press('Enter')

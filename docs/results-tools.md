@@ -166,7 +166,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
   A new search starts in the result you are looking at, from its active cell on, then from its top. It moves to another
-  result only when that one has no match. In **Both**, that result's matching headers come first.
+  result only when that one has no match. In **Columns** and **Both**, it starts at the first matching
+  header at or after the active cell's column.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
   and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does). Totals of 10,000 or more are shortened ("1 of 103K", the whole number in the tooltip), a text of up to eight letters shows whole before its count, and while a new text is searched the last count stays, dimmed.
 - When several grids are loading, they take turns reading rows. Visible rows take priority over reading
