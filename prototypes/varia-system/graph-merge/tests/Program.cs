@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Varia.Proofs.GraphMerge.Tests;
 
-// cases, checks, pairs and random are the commands of proof.json. random takes the number of graphs, and pairs all prints every pair. table, git <number>, timing and files <base> <yours> <theirs> are for a person.
+// cases, checks, pairs, random and keep-going are the commands of proof.json. random and keep-going take the number of graphs and the first seed, and pairs all prints every pair. table, git <number>, timing and files <base> <yours> <theirs> are for a person.
 var cases = new Cases();
 switch (args.FirstOrDefault())
 {
@@ -9,11 +9,12 @@ switch (args.FirstOrDefault())
     case "checks": CheckTests.Run(cases); break;
     case "pairs": PairTests.Run(cases, args.Length > 1); break;
     case "random": RandomTests.Run(cases, args.Length > 1 ? int.Parse(args[1]) : 6000, args.Length > 2 ? int.Parse(args[2]) : 0); RandomTests.OnTheSample(cases, 200); break;
+    case "keep-going": RandomTests.Run(cases, args.Length > 1 ? int.Parse(args[1]) : 3000, args.Length > 2 ? int.Parse(args[2]) : 0, true); break;
     case "table": TwelveCases.Table(); return 0;
     case "git": RandomTests.BesideGit(int.Parse(args[1])); return 0;
     case "timing": Timing.Run(); return 0;
     case "files": return Timing.Files(args[1..]);
-    default: Console.Error.WriteLine("Say what to run: cases, checks, pairs, random, table, git <number>, timing or files <base> <yours> <theirs>"); return 2;
+    default: Console.Error.WriteLine("Say what to run: cases, checks, pairs, random, keep-going, table, git <number>, timing or files <base> <yours> <theirs>"); return 2;
 }
 return cases.Write();
 

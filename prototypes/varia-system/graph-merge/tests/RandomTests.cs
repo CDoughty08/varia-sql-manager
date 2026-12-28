@@ -11,26 +11,27 @@ static class RandomTests
     /// <summary>Longer runs found faults of the merge with these. They are tried each time.</summary>
     static readonly int[] Found = [11441, 25577, 200008861, 200026221, 300000711, 300012995];
 
-    public static void Run(Cases cases, int count, int first)
+    /// <summary>With isKeeping, some containers keep going after a failure, and each side can change that too.</summary>
+    public static void Run(Cases cases, int count, int first, bool isKeeping = false)
     {
-        cases.Run("random edits on both sides", () =>
+        cases.Run(isKeeping ? "random edits with Keep going" : "random edits on both sides", () =>
         {
             int files = 0, asked = 0, more = 0;
             string? failed = null;
             var lowest = int.MaxValue;
-            Parallel.ForEach(Enumerable.Range(first, count).Union(Found), seed =>
+            Parallel.ForEach(Enumerable.Range(first, count).Union(isKeeping ? [] : Found), seed =>
             {
                 try { One(seed); }
                 // The same seed is reported every time, whichever thread was first.
                 catch (Exception error) { lock (cases) if (seed < lowest) (lowest, failed) = (seed, error.Message); }
             });
             Check.That(failed == null, failed!);
-            Console.WriteLine($"Random edits: {files} files, {asked} with questions, {more} of these only because of what the two versions mean together");
+            Console.WriteLine($"Random edits{(isKeeping ? " with Keep going" : "")}: {files} files, {asked} with questions, {more} of these only because of what the two versions mean together");
             Check.That(files > count / 4 && asked > count / 20 && more > count / 50, "Too few files or questions to say anything");
 
             void One(int seed)
             {
-                var (origin, yours, theirs, what) = Make(seed);
+                var (origin, yours, theirs, what) = Make(seed, null, isKeeping);
                 string Say(string text) => $"Graph {seed}, {what}: {text}\n--- base\n{origin}\n--- yours\n{yours}\n--- theirs\n{theirs}";
                 MergeResult result;
                 try { result = Merger.Merge(origin, yours, theirs); } catch (Exception error) { throw new CheckFailed(Say(error.ToString())); }
@@ -120,16 +121,20 @@ static class RandomTests
 
     static readonly string[] Names = ["a", "b", "c", "d", "e-f", "eF"], Variables = ["low", "e-f"];
 
-    static (string Origin, string Yours, string Theirs, string What) Make(int seed, string? sample = null)
+    static (string Origin, string Yours, string Theirs, string What) Make(int seed, string? sample = null, bool isKeeping = false)
     {
         var random = new Random(seed);
         // Every second graph is tiny, so that the two sides meet more often, and every fifth one has mostly Data Flows that read Stages.
         var maker = new Maker(random, seed % 2 == 0, seed % 5 == 0);
         var origin = sample ?? maker.Graph();
+        // This has its own random numbers, so that the graphs without it stay as they are.
+        var other = new Random(~seed);
+        if (isKeeping) origin = KeepGoing(KeepGoing(origin, other), other);
         var what = new List<string>();
         string Side(string mark)
         {
-            var text = origin;
+            var text = isKeeping && other.Next(2) == 0 ? KeepGoing(origin, other) : origin;
+            if (text != origin) what.Add($"{mark}: Keep going");
             for (var i = random.Next(1, 4); i > 0; i--)
             {
                 var (now, done) = Edit(text, origin, random, mark, maker);
@@ -152,6 +157,17 @@ static class RandomTests
             return text;
         }
         return (origin, Side("y"), Side("t"), string.Join(", ", what));
+    }
+
+    /// <summary>A container that did not keep going does now, or the other way round.</summary>
+    static string KeepGoing(string text, Random random)
+    {
+        var lines = text.Split('\n').ToList();
+        var boxes = Enumerable.Range(0, lines.Count).Where(i => lines[i].EndsWith('{') && lines[i].TrimStart().Split(' ')[0] is "graph" or "sequence" or "for-each").ToList();
+        var at = boxes[random.Next(boxes.Count)];
+        if (lines[at + 1].EndsWith(" keep-going #true", StringComparison.Ordinal)) lines.RemoveAt(at + 1);
+        else lines.Insert(at + 1, $"{lines[at][..(lines[at].Length - lines[at].TrimStart().Length)]}  keep-going #true");
+        return string.Join('\n', lines);
     }
 
     static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop", "closing", "brace", "write", "condition of a container", "indentation", "transaction", "read a value", "read a Stage", "column"];

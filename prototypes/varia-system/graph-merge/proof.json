@@ -8,7 +8,8 @@
         { "name": "cases", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "cases"], "writesCases": true },
         { "name": "checks", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "checks"], "writesCases": true },
         { "name": "pairs", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "pairs"], "writesCases": true },
-        { "name": "random edits", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "random"], "writesCases": true }
+        { "name": "random edits", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "random"], "writesCases": true },
+        { "name": "random edits with Keep going", "run": ["dotnet", "run", "--configuration", "Release", "--project", "tests", "--", "keep-going"], "writesCases": true }
       ]
     }
   ]

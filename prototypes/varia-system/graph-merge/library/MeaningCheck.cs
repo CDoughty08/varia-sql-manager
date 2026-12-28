@@ -34,11 +34,12 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         SourceTable[] known = [new(yours, sides[0]), new(theirs, sides[1])];
         CompareSources(values, before, known);
         if (questions.Count == 0) CompareAround();
+        if (questions.Count == 0) CompareLevels();
         if (questions.Count == 0) CompareWaiting(now, was, sides);
         if (questions.Count > 0) return questions;
         RunTable runs = new(merged), first = new(origin);
         RunTable[] others = [new(yours), new(theirs)];
-        CompareRuns(now, sides, runs, first, others);
+        CompareRuns(now, was, sides, runs, first, others);
         if (questions.Count == 0) CompareValues(now, values, before, known, runs, first, others);
         return questions;
     }
@@ -100,7 +101,10 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         var after = now?.Entries.SelectMany(entry => entry.Readings).ToList() ?? [];
         var at = Enumerable.Range(0, names.Count).FirstOrDefault(i => i >= after.Count || meant!.From!.Means(names[i]) != merged.Means(after[i]), -1);
         if (at < 0) { questions.Add(new(one.Key + part, Upper(about), Has(one.Mine), Has(one.Other), "The merged file would have something else there")); return; }
-        questions.Add(new(one.Key + part, Upper(about), Means(one.Mine), Means(one.Other), $"In the merged file, {(at < after.Count ? $"{NameOf(after[at])} would mean {merged.Say(after[at].Meaning)}" : Lost())}"));
+        questions.Add(new(one.Key + part, Upper(about), Means(one.Mine), Means(one.Other), $"In the merged file, {(at < after.Count ? $"{NameOf(after[at])} would mean {Now(names[at].Meaning, after[at].Meaning)}" : Lost())}"));
+
+        // The step can be the same one, and only its output is gone.
+        string Now(GraphMeaning? was, GraphMeaning? is_) => was != null && was == is_ && !merged.Say(is_).StartsWith("the output", StringComparison.Ordinal) ? $"an output that {merged.Say(is_)} does not have" : merged.Say(is_);
 
         // The wire is not there under what it waits for. So this says what its name leads to now.
         string Lost()
@@ -189,7 +193,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
 
     /// <summary>
     /// The order of steps means nothing, but that of cases does, and that of columns may. If each side adds one at the same place, nobody
-    /// has said which one comes first. For settings that are known by a name, such as bind, that does not matter.
+    /// has said which one comes first. For some settings, such as bind, that does not matter.
     /// </summary>
     void CompareOrder()
     {
@@ -200,7 +204,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 for (var j = i + 1; j < all.Count; j++)
                 {
                     bool? was = Before(origin), mine = Before(yours), other = Before(theirs);
-                    if (mine == null && other == null && (Version.IsKnownByName(all[i].Word) || all[(i + 1)..j].Exists(between => yours.ByKey.ContainsKey(between.Key) && theirs.ByKey.ContainsKey(between.Key)))) continue;
+                    if (mine == null && other == null && (Version.HasNoOrder(all[i]) || all[(i + 1)..j].Exists(between => yours.ByKey.ContainsKey(between.Key) && theirs.ByKey.ContainsKey(between.Key)))) continue;
                     if ((mine == null || other == null ? mine ?? other : mine == other ? mine : was == mine ? other : was == other ? mine : null) == true) continue;
                     var names = new[] { Merger.Name(all[i]), Merger.Name(all[j]) }.Order(StringComparer.Ordinal).ToArray();
                     questions.Add(new($"order {group.Key.Key} {group.Key.Word}", $"The order of {names[0]} and {names[1]} in {Merger.Owner(all[i])}", Has(mine), Has(other)));
@@ -370,13 +374,44 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     }
 
     /// <summary>
+    /// A transaction, a time limit, a connection or a catch can be there twice for one step: around it, and around that or in the step
+    /// itself. If each side takes away another one because the other one was enough, the step has none.
+    /// </summary>
+    void CompareLevels()
+    {
+        // Keep going is none of these, because it does not reach into a container in the container.
+        static IEnumerable<string> Around(Element step)
+        {
+            for (var at = step.Parent; at != null; at = at.Parent)
+            {
+                if (at.Kind != ElementKind.Item) continue;
+                foreach (var setting in Merger.HowItRuns(at)) if (setting.Word != "keep-going") yield return setting.Word;
+                if (Merger.HasCatch(at)) yield return "catch";
+            }
+        }
+        static HashSet<string> All(Element step) => [.. Around(step), .. step.Children.Where(child => child.Kind == ElementKind.Statement).Select(child => child.Word)];
+        var lost = new HashSet<(string Step, string Word)>();
+        foreach (var step in merged.Root.All.Where(element => element is { Kind: ElementKind.Item, Item.IsRoot: false }))
+        {
+            if (!yours.ByKey.TryGetValue(step.Key, out var mine) || !theirs.ByKey.TryGetValue(step.Key, out var other)) continue;
+            foreach (var word in Around(mine).Concat(Around(other)).Distinct().Where(word => All(mine).Contains(word) && All(other).Contains(word) && !All(step).Contains(word)))
+            {
+                lost.Add((step.Key, word));
+                var isInside = false;
+                for (var at = step.Parent; at != null; at = at.Parent) isInside |= lost.Contains((at.Key, word));
+                if (!isInside) questions.Add(new($"level {step.Key} {word}", $"The {word} for {Merger.Name(step)}", "have one", "have one", "In the merged file, there is none any more, neither in it nor around it"));
+            }
+        }
+    }
+
+    /// <summary>
     /// A wire also says when a step runs at all. log runs after a failure, and alarm after log. If one side lets log run always, and the
     /// other side relied on it, alarm would run each time. So this plays the graphs through, once without a failure and once with each step
     /// failing. The merged file may not run a step where nobody let it run, and without a failure it may not leave one out either. After a
-    /// failure, it may not leave out a step that someone let run behind the one that failed. Other steps need not start then, and one that
-    /// only waits for more than before is no question.
+    /// failure, it may not leave out a step that someone let run behind the one that failed, or one that both let run for sure, such as by
+    /// Keep going. Other steps need not start then, and one that only waits for more than before is no question.
     /// </summary>
-    void CompareRuns(WaitTable behind, WaitTable[] sides, RunTable now, RunTable was, RunTable[] others)
+    void CompareRuns(WaitTable behind, WaitTable before, WaitTable[] sides, RunTable now, RunTable was, RunTable[] others)
     {
         var (mine, other) = (others[0], others[1]);
         var ids = now.Numbers.Keys.Order(StringComparer.Ordinal).ToList();
@@ -387,12 +422,23 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
             bool IsBehind(string id, End[] all, RunTable table, WaitTable waits) => Failing(table, fails, behind) is { } from && RunTable.Runs(all[table.Numbers[from]]) && table.Numbers.TryGetValue(id, out var number) && RunTable.Runs(all[number]) && waits.Items[from] is var one && waits.Items[id] is var step && !one.Contains(step) && !step.Contains(one) && waits.Between(one, step) != Waiting.No;
             End[] runs = Run(now, fails, behind), a = Run(was, fails, behind), b = Run(mine, fails, behind), c = Run(other, fails, behind);
             var lost = new Dictionary<string, (bool? Mine, bool? Other)>();
+            // Who does not have what fails has nothing to say.
+            Surely? How(string id, End[] all, RunTable table, WaitTable waits) =>
+                fails == null || !table.Numbers.TryGetValue(id, out var number) || Failing(table, fails, behind) is not { } from ? null : !RunTable.Runs(all[number]) ? Surely.No : table.IsSure(waits.Items[id], waits.Items[from], waits) switch { true => Surely.Yes, false => Surely.IfBegun, _ => null };
             foreach (var id in ids.Where(id => id != fails))
             {
                 bool? In(End[] all, RunTable table) => table.Numbers.TryGetValue(id, out var number) ? RunTable.Runs(all[number]) : null;
                 bool? my = In(b, mine), its = In(c, other);
                 var isNow = RunTable.Runs(runs[now.Numbers[id]]);
-                if (Expected(In(a, was), my, its) is { } expected && expected != isNow && (isNow || fails == null || IsBehind(id, b, mine, sides[0]) || IsBehind(id, c, other, sides[1]))) lost[id] = (my, its);
+                var expected = Expected(In(a, was), my, its);
+                if (expected != null && expected != isNow && (isNow || fails == null || IsBehind(id, b, mine, sides[0]) || IsBehind(id, c, other, sides[1]))) lost[id] = (my, its);
+                else if (expected == true && How(id, runs, now, behind) is { } sure and not Surely.Yes)
+                {
+                    Surely? first = How(id, a, was, before), mySure = How(id, b, mine, sides[0]), itsSure = How(id, c, other, sides[1]);
+                    // A new step in a container that keeps going no longer is a question about the container. For the whole graph it is none.
+                    if (sure == Surely.IfBegun && (mySure == null || itsSure == null)) continue;
+                    if ((mySure == null || itsSure == null ? mySure ?? itsSure : mySure == first ? itsSure : itsSure == first || mySure < itsSure ? mySure : itsSure) == Surely.Yes) lost[id] = (my, its);
+                }
             }
             // What stands behind such a step, or in it, is no question of its own.
             foreach (var (id, (my, its)) in lost)
@@ -401,11 +447,14 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 if (behind.WiresOf(item).Append(item.Parent!).Any(one => one.Id is { } from && lost.ContainsKey(from)) && lost.Keys.Any(one => !behind.WiresOf(behind.Items[one]).Append(behind.Items[one].Parent!).Any(before => before.Id is { } from && lost.ContainsKey(from)))) continue;
                 if (!asked.Add(id)) continue;
                 string step = Called(item), when = When(fails, behind);
-                string Say(bool? run) => run == null ? "do not have this" : run == true ? $"let it run {when}" : $"do not let it run {when}";
-                questions.Add(new("runs #" + id, $"When {step} runs", Say(my), Say(its), $"In the merged file, {step} {(RunTable.Runs(runs[now.Numbers[id]]) ? "runs" : "does not run")} {when}"));
+                string Say(bool? run, Surely? how) => run switch { null => "do not have this", false => $"do not let it run {when}", _ => how == Surely.IfBegun ? $"let it run {when} {Only(item)}" : $"let it run {when}" };
+                var isRun = RunTable.Runs(runs[now.Numbers[id]]);
+                questions.Add(new("runs #" + id, $"When {step} runs", Say(my, How(id, b, mine, sides[0])), Say(its, How(id, c, other, sides[1])), $"In the merged file, {step} {(isRun ? "runs" : "does not run")} {when}{(isRun && How(id, runs, now, behind) == Surely.IfBegun ? " " + Only(item) : "")}"));
             }
         }
     }
+
+    static string Only(GraphItem step) => step.IsLoop ? "only for the items that have begun by then" : "only if it has begun by then";
 
     /// <summary>Where a file does not have the step that fails, what the merged file has around it fails there. Without such a thing, nothing does.</summary>
     static string? Failing(RunTable table, string? fails, WaitTable merged)

@@ -14,11 +14,11 @@ nine of the twelve, is right in two, and gives a wrong file without a word in on
 person, and this merge writes the right file for them. It also does so for the case where Git is wrong. In the other four a person really has to
 choose, and the question names the step and not the lines.
 
-**What this is proven for.** First, the twelve cases. Beyond them, every pair of [23 kinds of edits](#pairs-of-edits), one by each side, at every
-place of six small graphs, and random edits on more graphs. In none of these does the file lose, without a question, something that one side
-changed, as far as the oracle compares it. It is not proven for what no such edit does, for more edits at once than the random ones make, or for
-the pairs under [Not tried](#not-tried). Each of the seven reviews so far found something that this merge or its tests had missed, so there can be
-more. The offer to run the tests after a clean merge is needed for that.
+**What this is proven for.** First, the twelve cases. Beyond them, every pair of [34 kinds of edits](#pairs-of-edits), one by each side, at every
+place of nine small graphs and on a tenth one, and random edits on more graphs. In none of these does the file lose, without a question, something
+that one side changed, as far as the oracle compares it. It is not proven for what no such edit does, for more edits at once than the random ones
+make, or for the pairs under [Not tried](#not-tried). Each of the eight reviews so far found something that this merge or its tests had missed, so
+there can be more. The offer to run the tests after a clean merge is needed for that.
 
 | Two people change | Git | This merge |
 | --- | --- | --- |
@@ -72,8 +72,14 @@ turns each of these into a question:
   lets it wait for the success of `log` too, and the other side lets `log` run only after the success of `load`. Then no `alarm` would
   come. The same goes for a new `alarm` behind a container that gets a `catch`, and for a cleanup with `on=any` behind a step that the
   failure blocks now
+- A step that was sure to run after a failure and is not any more. Without *Keep going*, no new step begins after a failure except behind it.
+  One side takes *Keep going* away because `b` waits for `a` with `on=any`, and the other side takes that wire away because of *Keep going*.
+  The same goes for the other items of a loop after one has failed
+- A step that has no transaction, time limit, connection or `catch` any more, neither its own nor from a container around it, although it has
+  one on both sides. It had two, on two levels, and each side took away another one
 - A step that is not in the transaction, loop, condition or lane that one side made around it, because the other side had put it
   somewhere else, and the other way round. What stands around each step is compared piece by piece
+- An output that is not there. One side takes `output big` out of a Split, and the other side adds a step that reads `split.big`
 - A value that comes from another place now, although its name still stands for the same step or variable. A step that is in a new loop
   has a value for each item. A variable holds what the last step before put into it with `into`, so the check compares which steps can
   fill it before the reader, whether for their success or their end, and in which order
@@ -81,18 +87,21 @@ turns each of these into a question:
   takes its error, so that `report` runs all the same. For each value, the check looks what its reader finds in each of the runs above. For a
   variable, that is which step filled it last
 - A step or setting that `/-` switched off, if one side switches it on and the other changes something in it. The file would have it twice
-- Another order of cases, or of settings with one word such as `column`, than either side wrote. Also two new ones, one from each side, at the
-  same place, because nobody has said which comes first. `bind` and others that are known by a name have no order
+- Another order of cases, or of settings with one word, than either side wrote. Also two new ones, one from each side, at the same place, because
+  nobody has said which comes first. This counts for every word, such as `column`, or `output` in a Split, which can give a row to the first one
+  that fits. Only the words in a [short list](library/Version.cs) (`HasNoOrder`) have no order: `bind`, `set`, `map`, `param`, `header`, `in`,
+  `parameter`, `var` and `input`, which have names, `undoes` and `restart-if-changed`, which are sets, and the outputs of the file itself
 - A comment that would be lost
 
 ### When it asks although the lines do not touch
 
 - One side changes what a step runs (`tool=`, `call=`), and the other side a setting of it. The same goes for `format csv` and
   what is in its block
-- Both take the same setting away, and one or both put another one there: `table` for `query` here, `procedure` there
+- Both take the same setting away, and one or both put another one there: `table` for `query` here, `procedure` there. Also in a block of
+  a step, such as `left` and `right` of a comparison
 - One side wraps two steps, and the other adds one between them. It goes inside without a question only if the new container is a
   plain `sequence`. In a loop, or a sequence with a setting such as `one-transaction`, its author would get something else than he saw
-- One side changes how a container runs (its list or condition, a transaction, a retry, a `catch`), or puts it into a loop or a lane, or
+- One side changes how a container runs (its list or condition, its cases, a transaction, a retry, a `catch`), or puts it into a loop or a lane, or
   takes it out of one, and the other side puts a step into it. A `finally` only adds steps behind the others, so it does not count. What
   the graph itself says for all its steps does not count either
 - One side makes a loop or a transaction of a container, or gives it a `catch`, and the other side takes a step out of it. If the
@@ -100,7 +109,7 @@ turns each of these into a question:
 - One side takes a wire away, and the other side adds a step behind it that would have waited over that wire
 - One side takes a wire away, and the other side adds another way for the same wait, also if he did not think of the first one. The file
   cannot say what he had in mind
-- Each side gives a step a source, `query`, `table` or `procedure`, where it had none
+- Each side gives a step, or a block in it, a source, `query`, `table` or `procedure`, where it had none
 - One side deletes a step, container or setting, and the other changed or added something in it, took something out of it, or changed the
   order in it. A wire that went because the step that it came from was deleted does not count, and neither does a step or a loose comment
   that both took away
@@ -116,58 +125,61 @@ dot or underscore, the merge names the file and the problem, and stops.
 These decide the answer. They are counts, so they do not depend on the machine:
 
 - 12 cases, each in four forms of the file (LF, CRLF, both with a byte order mark), each also with the sides swapped, and each in Git
-- 231 single cases for the questions above, for indentation, line ends, and for files that cannot be read
-- 28,710 pairs of edits, [all pairs of 23 kinds](#pairs-of-edits). 21,544 gave a file and 7,166 gave questions. No file was wrong
-- 180,000 small graphs with random edits on both sides. 155,891 gave a file and 24,109 gave questions, 8,748 of these only because the
-  third part found that the two versions do not fit together. No file was wrong. The workflow runs the first 6,000
+- 255 single cases for the questions above, for indentation, line ends, and for files that cannot be read
+- 42,792 pairs of edits, [all pairs of 34 kinds](#pairs-of-edits). 32,160 gave a file and 10,632 gave questions. No file was wrong
+- 53,012 small graphs with random edits on both sides. 45,109 gave a file and 7,903 gave questions, 2,649 of these only because the
+  third part found that the two versions do not fit together. No file was wrong. In 23,000 of them, containers keep going or stop doing so. The
+  workflow runs 9,000
 - 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 176 files and 24 with questions
 - Beside Git, 1,918 random pairs in which both sides changed the graph. The same oracle judged both:
 
 | | This merge: right file | This merge: asks | This merge: wrong file |
 | --- | --- | --- | --- |
-| Git: right file | 1,126 | 21 | 0 |
+| Git: right file | 1,125 | 21 | 0 |
 | Git: asks | 364 | 288 | 0 |
-| Git: wrong file | 10 | 109 | 0 |
+| Git: wrong file | 10 | 110 | 0 |
 
 *Wrong* means that the oracle found a lost or doubled id, a broken wire that neither side had, a name with another meaning, a value from another
 place or one that is not there, a step that waits for less or still waits as above, a circle, a step that runs where nobody let it run or is left
-out as above, one that is not in the loop, transaction or lane that a side made around it, or an order of columns that nobody chose. With the
+out or not sure to run as above, one that is not in the loop, transaction or lane that a side made around it or has lost both of two, two
+sources in one step or block, or an order that nobody chose. With the
 sides swapped, the bytes and the questions were always the same.
 
-So Git gave a wrong file without a word in 119 of 1,918, about 6 in 100. In 21 this merge asks although
+So Git gave a wrong file without a word in 120 of 1,918, about 6 in 100. In 21 this merge asks although
 the file of Git is right. The random edits are not like the work of people, so the shares say nothing about real files.
 
 An oracle in the tests judges the random files. It reads the text by itself, line by line, and has its own rules for names, wires and notes. It
 shares no code with the merge or the reader. It says if a file is right, but not if a question was needed. For that there are only the single
 cases and the comparison with Git. The long runs found faults in both. Where the merged file was right, the oracle or the way of making the edits
-was corrected. Where it was not, the merge was. The 180,000 are six blocks of 30,000, with seeds from 0 and from 200, 300, 400, 500 and 600
-million. The first five did not pass at once. They showed three faults in the new checks, and two kinds of versions that no person would leave, a
-circle and a second `catch`, which the edits no longer make. All five were then run again. The sixth block was new and passed at once. The six
-graphs that showed the three faults are now tried on every run, so the counts above have them more than once, 180,030 merges in all. The random
-graphs now have Stages that other Data Flows read, so they are not the ones of earlier versions. The oracle finds only what it compares: most of
+was corrected. Where it was not, the merge was. The graphs of this version are 6,000 with seeds from 0 and 24,000 with seeds from 910
+million, and with *Keep going* 3,000 from 0 and 20,000 from 920 million. The version before passed 180,000 without *Keep going*, and six of
+these that had shown faults are tried on every run, so the counts above have 12 merges more. The oracle finds only what it compares: most of
 the list above was added when a review had found a fault there. The edits do not write the same `var` line twice into one block, because the
 oracle cannot tell the two apart. A single case has that.
 
 ### Pairs of edits
 
-This shows which combinations were tried. Six graphs of 4 to 7 steps and containers have together a chain, containers, a loop, a `catch` and a
-`finally`, a transaction, variables, and Stages, one of them read inside a loop. At every place where it is possible, one side does one of these
-and the other side one of these:
+This shows which combinations were tried. Nine small graphs have together a chain, containers, a loop, a `catch` and a `finally`, transactions
+on two levels, a time limit, variables, Stages, one of them read inside a loop, *Keep going*, a switch, a comparison with blocks, and a Split. At
+every place where it is possible, one side does one of these and the other side one of these:
 
 - cut a wire, add a wire, change its condition, put a step between two, add one behind another
 - wrap in a `sequence` or a loop, unwrap, move, delete
 - add a `catch` or a `finally`, make a loop, an `if` or a transaction of a container
 - read a value, a variable or a Stage, fill a variable, take a setting away
+- let a container keep going, or no longer. Take a `catch` away. Add a case, or take one away
+- take another source, give a block one, add a column, add an output, take one away, or read one
 - rename, change a tool, change a note
 
-These are 575 edits, and each of the 276 pairs of kinds occurs. The version before this one, judged by the same oracle, gave 790 wrong files here
-and asked 6,552 times. Two things differ from a merge of each fact by itself and are still no question. In 1,399 files, a step waits for one more
-than either side let it, and in 468 a step is left out after a failure that it had nothing to do with. Both are explained under [Not
+A tenth graph has a bit of everything. There, only the pairs of kinds are tried that no other graph has together. These are 985 edits, and each of
+the 595 pairs of kinds occurs. The version before this one, judged by the same oracle, gave 206 wrong files here and asked 10,411 times. Two things
+differ from a merge of each fact by itself and are still no question. In 1,985 files, a step waits for one more than either side let it, and in
+496 a step is left out after a failure that it had nothing to do with. Both are explained under [Not
 tried](#not-tried). They need one side to add, wrap or move something, or to add a `catch`, a `finally` or a new reader of a Stage, or to change a
 condition. For the exact pairs, run `pairs all`.
 
-What the new checks cost: on the 6,000 random graphs that the version before was measured on, 938 have questions instead of 915, and of the 2,053
-pairs beside Git, 475 instead of 461. In 18 instead of 10 of these the file of Git counted as right for the oracle of that time.
+What the new checks cost: of the first 6,000 random graphs, 823 have questions instead of 816, and of the 1,918 pairs beside Git, 419 instead of
+418. In 21 of these the file of Git was right, as before.
 
 To see whether the tests notice a fault, faults were put in by hand, one at a time, whenever a part was new: 22 into the first version, 20
 into waiting, containers, sources and closing lines, 21 into where a value comes from, names of containers, indentation and changed
@@ -178,10 +190,12 @@ after a case was added for each, and the random graphs of the workflow notice th
 after a failure, and into the rule that one failure of several is enough. The written cases notice all 7, one only after a case was added.
 The next 8 went into waits that a side took away, with the same result. The last 24 went into Stages, values that are not there, steps in
 an `if`, and the order of new cases. The written cases notice 21, some only after a case was added, and the random graphs notice the other three.
+Then 25 more went into sources in a block, the order of outputs, *Keep going*, outputs that are gone, new cases, and settings on two levels. The
+written cases notice 20, four only after a case was added, and the pairs notice the other five.
 
-Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 49 ms in the middle, and
-the longest of 200 took 440 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 3.5 s for
-1,000 and 16.1 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
+Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 53 ms in the middle, and
+the longest of 200 took 468 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 4.0 s for
+1,000 and 14.6 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
 
 ## Machine and versions
 
@@ -206,7 +220,8 @@ seed>` for more graphs, `pairs all` for every pair of kinds of edits with its nu
   - Two settings of one step that only fit together, such as a new `@name` in a `query` and the `bind` for it that the other side
     removes. The merge does not read SQL
   - A variable that is changed in another way than with `into`, such as in C#
-  - A step with `into` that comes into a loop in which steps may not change outer variables. Only the compiler will know that rule
+  - A step with `into` in a container in which steps may not change outer variables, such as a loop that gets *Keep going*. Only the compiler
+    will know that rule
   - A step that waits for more than before, because each side added a wire, to this step or to one before it. It can then also be skipped more
     often when a step fails that it had nothing to do with. If a side took that wait away, it asks. `c` is a new cleanup behind `b` with `on=any`,
     and the other side puts `b` behind `a`. If `a` fails, `b` is blocked, and `c` too. Neither side let `c` run behind `a`. Without *Keep going*,
@@ -216,11 +231,16 @@ seed>` for more graphs, `pairs all` for every pair of kinds of edits with its nu
     without another failure. It takes every `if` and `case` as run, except for whether a step behind it still waits for what is in it, and every
     loop as having an item. One side makes a loop of a container, and the other adds a step behind it: if the list is empty, that step runs and
     nothing before it did
-  - Settings that exclude each other, other than the three sources. The merge has no list of the settings of each tool
+  - Two steps that do the same. Two steps empty the same table, or two cleanup steps have `undoes load`, and each side deletes another one because
+    the other one was enough. The merge knows this only for waits, runs, values and what containers do. And if both add a step that sends the
+    same mail, both are there
+  - Settings that exclude each other, other than the three sources, such as *one transaction* and *Keep going*. The merge has no list of the
+    settings of each tool
   - A container and a step in it that only fit together. One side makes a `sequence` one transaction, and the other side changes a wire in it
     to `on=failure`, which the design refuses there, or gives a step in it another connection, so that it is not in the transaction. Only the
     compiler will know these rules
-  - What a changed step, variable or loop hands out. `from=price.rejected` stays, also if `price` now calls something without that output.
+  - What a changed step, variable or loop hands out. `from=price.rejected` stays, also if `price` now calls a file without that output. Only
+    an `output` line in the step itself is compared.
     `from=n` stays if the `value=` or the type of `var n` changes. If one side changes `for-each shop in=shops` to `in=offices`, a new value
     `from=shop.TillCount` in a step that is in the loop already comes without a question. Only a new step in the loop asks
   - `error` in a `catch`. One side adds `value="error.Message"` to a step in it, and the other side moves that step out of the `catch`, or into

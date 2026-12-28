@@ -244,7 +244,16 @@ public sealed partial class Version
     }
 
     /// <summary>What a name means, also where the reader of S0-05 sees only one of two things.</summary>
-    public string Means(GraphReading name) => Canonical(name.Meaning) + (name.Use == null ? AlsoMeant(name, name.Entry.Value.Text) : StepBehind(name.Meaning));
+    public string Means(GraphReading name) => Canonical(name.Meaning) + (OutputOf(name.Meaning) == null ? "" : " by its output") + (name.Use == null ? AlsoMeant(name, name.Entry.Value.Text) : StepBehind(name.Meaning));
+
+    /// <summary>The output line of the step that split.large stands for, if it has one. Else that is only a field, which the merge knows nothing about.</summary>
+    string? OutputOf(GraphMeaning? meaning)
+    {
+        if (meaning is not { Place: "", IsItem: false, Rest.Length: > 0 }) return null;
+        var name = meaning.Rest[1..].Split('.')[0];
+        var outputs = Graph.Items.FirstOrDefault(item => item.Id == meaning.Id)?.Settings.Where(node => node.Name == "output").Select(node => node.Arguments.FirstOrDefault()?.Value.Text).OfType<string>();
+        return outputs?.FirstOrDefault(output => GraphFile.CodeName(output) == GraphFile.CodeName(name));
+    }
 
     /// <summary>
     /// In outer.x, a variable x inside outer hides a step x there from the reader of S0-05, which then takes x for a field of outer. So
@@ -323,6 +332,7 @@ public sealed partial class Version
     public string Say(GraphMeaning? meaning)
     {
         if (meaning == null) return "nothing in this file";
+        if (OutputOf(meaning) is { } output) return $"the output {output} of {Say(meaning with { Rest = "" })}";
         var item = Graph.Items.FirstOrDefault(item => item.Id == meaning.Id);
         if (meaning.Place.EndsWith("/rows", StringComparison.Ordinal)) return "the rows of its own statement";
         if (meaning.Place.Length > 0) return $"the {meaning.Place[(meaning.Place.LastIndexOf('/') + 1)..]} of {item?.Label}";
@@ -395,6 +405,19 @@ public sealed partial class Version
     /// <summary>Statements that a step can have several of. For any other word, two of them in one of the files say so.</summary>
     static readonly HashSet<string> Repeated = ["after", "in", "bind", "set", "map", "column", "param", "parameter", "var", "input", "output", "header"];
     public static bool CanRepeat(string word) => Repeated.Contains(word);
-    /// <summary>Several of these are told apart by their names, or are a set, so their order means nothing.</summary>
-    public static bool IsKnownByName(string word) => word is not "column" && Repeated.Contains(word) || word is "undoes" or "restart-if-changed";
+    /// <summary>
+    /// Whether two settings with this word can stand in any order. It counts for every word that is not here, such as column, case, or output:
+    /// a Split can give a row to the first output that fits.
+    /// </summary>
+    public static bool HasNoOrder(Element setting) => setting.Word switch
+    {
+        // Each gives one thing its value, and that has a name.
+        "bind" or "set" or "map" or "param" or "header" => true,
+        // Others find these by their names, also the outputs of the whole file.
+        "parameter" or "var" or "input" or "in" => true,
+        "output" => setting.Parent!.Item?.IsRoot == true,
+        // These are a set of steps.
+        "undoes" or "restart-if-changed" => true,
+        _ => false
+    };
 }

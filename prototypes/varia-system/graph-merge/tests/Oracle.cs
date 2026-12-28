@@ -21,12 +21,12 @@ sealed class Page
         public string Word => Words[0];
         public string? Property(string key) => Words.FirstOrDefault(word => word.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..].Trim('"');
         public string? Id => Property("id");
-        public bool IsLane => Word is "catch" or "finally";
+        public bool IsLane => Word is "catch" or "finally" or "case";
         public bool IsItem => Id != null;
         public bool Holds => IsLane || IsItem && Word is not ("step" or "stage");
-        public string? Name => Word is "if" or "while" or "catch" or "finally" ? null : Words[1];
-        /// <summary>The id, and for a lane that of its container with the word of the lane.</summary>
-        public string Label => Id ?? Parent!.Label + "/" + Word;
+        public string? Name => IsLane || Word is "if" or "while" or "switch" ? null : Words[1];
+        /// <summary>The id, and for a lane that of its container with the words of the lane.</summary>
+        public string Label => Id ?? Parent!.Label + "/" + string.Join(' ', Words);
         public Block Owner => IsItem || IsLane ? this : Parent!.Owner;
         public IEnumerable<Block> All => Inside.SelectMany(inner => inner.All).Prepend(this);
         public IEnumerable<Block> Up { get { for (var at = this; at != null; at = at.Parent) yield return at; } }
@@ -86,7 +86,7 @@ sealed class Page
         var uses = new List<Use>();
         if (block.Word == "undoes") foreach (var path in block.Words[1..^1]) Add(path, "naming");
         else if (block.Word == "into") Add(block.Words[1], "into");
-        else if (block.Word is "if" or "while") Code(block.Words[1].Trim('"'));
+        else if (block.Word is "if" or "while" or "switch") Code(block.Words[1].Trim('"'));
         else if (block.Word == "for-each") Code(block.Property("in")!);
         else if (block.Word == "map") Add(block.Property("from")!, "map");
         else if (block.Property("from") is { } from) Add(from, "from");
@@ -116,7 +116,7 @@ sealed class Page
                 if (kind is "code" or "from" or "map" && item.Word == "for-each" && item.Contains(start)) return $"{item.Id} item {string.Join('.', parts[at..])}";
                 if (at == parts.Length || !item.Holds || item.Inside.Find(one => one.IsItem && Is(one.Name, parts[at])) is not { } next)
                     // A step without a field behind it is no value, so in a map it is a column.
-                    return kind == "map" && at == parts.Length ? "" : $"{item.Id} step {string.Join('.', parts[at..])}";
+                    return kind == "map" && at == parts.Length ? "" : $"{item.Id} step {string.Join('.', parts[at..])}{(at < parts.Length && item.Inside.Exists(one => one.Word == "output" && Is(one.Words[1], parts[at])) ? " by an output" : "")}";
                 item = next;
             }
         }
@@ -174,7 +174,7 @@ sealed class Page
             count = begins.Count;
             foreach (var (from, to, how) in Links) if (ends.Contains(from) && (!onlySuccess || how is "stage" or "rows" or "on=success")) Add(to);
             // A lane runs after the steps beside it, also after a failure. A finally comes after the catch.
-            if (!onlySuccess) foreach (var lane in Root.All.Where(block => block.IsLane && !begins.Contains(block) && block.Parent!.Inside.Any(one => one != block && (one.IsItem || one.IsLane) && ends.Contains(one) && (block.Word == "finally" || one.Word != "finally"))).ToList()) Add(lane);
+            if (!onlySuccess) foreach (var lane in Root.All.Where(block => block.Word is "catch" or "finally" && !begins.Contains(block) && block.Parent!.Inside.Any(one => one != block && (one.IsItem || one.IsLane) && ends.Contains(one) && (block.Word == "finally" || one.Word != "finally"))).ToList()) Add(lane);
         }
         return behind[(target, onlySuccess)] = begins;
 
@@ -232,8 +232,28 @@ sealed class Page
         }
     }
 
+    /// <summary>Whether the whole graph fails if this one does.</summary>
+    public bool IsFailed(string fails) => End(Root, fails, []) == "failed";
+
     /// <summary>It is the one that fails, or something in it failed. What fails in a lane comes later.</summary>
-    bool IsBroken(Block block, string? fails, HashSet<Block> open) => fails != null && block.Id == fails || block.Inside.Any(one => one.IsItem && End(one, fails, open) == "failed");
+    bool IsBroken(Block block, string? fails, HashSet<Block> open) => fails != null && block.Id == fails || block.Inside.SelectMany(one => one.Word == "case" ? one.Inside : [one]).Any(one => one.IsItem && End(one, fails, open) == "failed");
+
+    /// <summary>
+    /// Whether a step that runs if this one fails does so for certain. In a container that does not keep going, a step begins after a failure
+    /// only behind it. Null if that cannot be said, because one of them holds the other or the first one does not run. A loop around it goes
+    /// on with its other items if it keeps going, or if nothing that stands directly in it failed.
+    /// </summary>
+    public bool? IsCertain(string id, string fails)
+    {
+        Block step = Items[id], from = Items[fails];
+        if (from.Contains(step) || !Runs(fails, fails)) return null;
+        bool Failed(Block block) => End(block, fails, []) == "failed";
+        static bool KeepsGoing(Block box) => (box.IsLane ? box.Parent! : box).Inside.Exists(one => one.Word == "keep-going" && !one.Words.Contains("#false"));
+        if (step.Contains(from)) return Repeats(step) && step.Word != "while" ? KeepsGoing(step) || !step.Inside.Any(one => one.IsItem && Failed(one)) : null;
+        var box = from.Up.First(at => at.Contains(step));
+        Block one = from.Up.Last(at => at != box && box.Contains(at)), other = step.Up.Last(at => at != box && box.Contains(at));
+        return one.IsLane || other.IsLane || box.Word == "dataflow" || KeepsGoing(box) || !Failed(one) || !Links.Exists(link => link.To == other) || Behind(one, false).Contains(step) || Behind(other, false).Contains(from);
+    }
 
     /// <summary>All values that a line reads, also the rows of a wire.</summary>
     public IEnumerable<Use> Reads => Values.Values.SelectMany(uses => uses).Where(use => use.Kind != "into").Concat(Wires.Where(wire => wire.How == "rows").Select(wire => new Use(wire.To + " rows", wire.Block, wire.Block.Property("from")!, "rows", wire.From)));
@@ -332,7 +352,7 @@ static class Oracle
                 if (!Follows(was?.Word, mine?.Word, other?.Word, now.Word)) faults.Add($"{tag} is a {now.Word}");
                 if (!Follows(was?.Property("tool"), mine?.Property("tool"), other?.Property("tool"), now.Property("tool"))) faults.Add($"{tag} runs {now.Property("tool")}");
                 // Behind the brace stands what the one wrote who changed it, or the name that it has now.
-                var label = now.Word is "step" or "stage" or "catch" or "finally" ? "" : "// " + (now.Name ?? now.Word);
+                var label = now.Word is "step" or "stage" or "catch" or "finally" or "case" ? "" : "// " + (now.Name ?? now.Word);
                 static string? End(Page.Block? block) => block == null ? null : block.Closing == "// " + (block.Name ?? block.Word) ? "its name" : block.Closing;
                 if (now.Closing != label && !Follows(was?.Closing, mine?.Closing, other?.Closing, now.Closing) && !Follows(End(was), End(mine), End(other), now.Closing)) faults.Add($"{tag} ends with {now.Closing}");
                 if (now.Closing == label && was != null && was.ClosingLine == mine?.ClosingLine && was.ClosingLine == other?.ClosingLine && now.Closing != was.Closing) faults.Add($"{tag} ends with {now.Closing}, which nobody wrote");
@@ -346,6 +366,10 @@ static class Oracle
                     var differs = Around(put).ToHashSet();
                     differs.SymmetricExceptWith(Around(now));
                     if (differs.Except(known).Any()) faults.Add($"{tag} was put into {string.Join(", ", Around(put))} and is in {string.Join(", ", Around(now))}");
+                    // Another case in a switch changes when the others run, and the else.
+                    static string? Lane(Page.Block? block, string id) => block?.Up.FirstOrDefault(at => at.Parent?.Id == id)?.Line;
+                    static string Cases(Page page, string id) => string.Join(' ', page.Items[id].Inside.Where(one => one.Word == "case").Select(one => one.Line));
+                    foreach (var box in now.Up.Where(at => at.Word == "switch" && put.Up.Any(one => one.Id == at.Id) && Lane(put, at.Id!) != Lane(was, at.Id!))) if (Cases(page, box.Id!) != Cases(merged, box.Id!)) faults.Add($"{tag} was put into {box.Id} with other cases");
                 }
             }
             else if (now.Owner.Label != (mine ?? other)!.Owner.Label) faults.Add($"{tag} went to {now.Owner.Label}");
@@ -482,7 +506,7 @@ static class Oracle
             {
                 int? Waits(Page page) => page.Items.TryGetValue(after.Id!, out var one) && page.Items.TryGetValue(before.Id!, out var first) && !one.Contains(first) && !first.Contains(one) ? Level(page, one, first) : null;
                 // An if around the first one can leave it out, and then the other one runs all the same.
-                static int Level(Page page, Page.Block one, Page.Block first) => page.Waits(one, first.Id!) is var wait && wait == 2 && !first.Parent!.Up.Any(at => at.Word == "if" && !at.Contains(one)) ? 3 : wait;
+                static int Level(Page page, Page.Block one, Page.Block first) => page.Waits(one, first.Id!) is var wait && wait == 2 && !first.Parent!.Up.Any(at => at.Word is "if" or "switch" && !at.Contains(one)) ? 3 : wait;
                 int now = Level(merged, after, before);
                 int? was = Waits(origin), mine = Waits(yours), other = Waits(theirs);
                 var least = mine is { } my && other is { } its ? my == was ? its : its == was ? my : Math.Min(my, its) : mine ?? other ?? 0;
@@ -503,6 +527,14 @@ static class Oracle
                 bool? was = Runs(origin), mine = Runs(yours), other = Runs(theirs);
                 if (mine == null && other == null) continue;
                 var right = mine == null || other == null ? (mine ?? other)!.Value : mine == was ? other.Value : other == was ? mine.Value : mine.Value && other.Value;
+                // It runs, but only if it has begun before the other one fails, although both sides let it run for certain. If only one side
+                // has it, that is no fault as long as it can run.
+                int? Certain(Page page) => fails == null || !page.Items.ContainsKey(step.Id!) || Failing(page, fails) is not { } from ? null : page.Runs(step.Id!, from) ? page.IsCertain(step.Id!, from) is { } sure ? sure ? 2 : 1 : null : 0;
+                if (right && Certain(merged) < 2)
+                {
+                    int? before = Certain(origin), my = Certain(yours), its = Certain(theirs);
+                    if ((my == null || its == null ? now ? 0 : my ?? its : my == before ? its : its == before ? my : Math.Min(my.Value, its.Value)) == 2) { faults.Add($"{step.Id} is no longer sure to run if {fails} fails"); continue; }
+                }
                 bool RunsBehind(Page page, bool? runs) => runs == true && Failing(page, fails) is { } from && page.Runs(from, from) && !page.Items[from].Contains(page.Items[step.Id!]) && !page.Items[step.Id!].Contains(page.Items[from]) && page.Waits(page.Items[step.Id!], from) > 0;
                 if (!now && fails != null && !RunsBehind(yours, mine) && !RunsBehind(theirs, other))
                 {
@@ -527,19 +559,41 @@ static class Oracle
             }
         }
 
+        // A step can have a transaction, a time limit or a catch from any container around it. If both sides have one, there is still one.
+        foreach (var step in merged.Items.Values.Where(item => item != merged.Root && yours.Items.ContainsKey(item.Id!) && theirs.Items.ContainsKey(item.Id!)))
+            foreach (var word in new[] { "one-transaction", "time-limit", "catch" })
+            {
+                bool Has(Page page) => page.Items[step.Id!] is var one && one.Up.Any(at => at.Inside.Exists(line => line.Word == word && (at != one || word != "catch")));
+                if (Has(yours) && Has(theirs) && !Has(merged)) faults.Add($"{step.Id} has no {word} any more");
+            }
+
+        // The graph may not fail with a step if a catch takes the error on both sides.
+        foreach (var fails in failures.OfType<string>())
+        {
+            bool? Ends(Page page) => Failing(page, fails) is { } from && page.Runs(from, from) ? page.IsFailed(from) : null;
+            if (Ends(merged) == true && Ends(yours) == false && Ends(theirs) == false) faults.Add($"the graph fails if {fails} fails");
+        }
+
+        // A step, or a block such as left in a comparison, reads from one source.
+        foreach (var (tag, block) in merged.Tagged)
+        {
+            int Sources(Page page) => page.Tagged.GetValueOrDefault(tag)?.Inside.Count(one => one.Word is "query" or "table" or "procedure") ?? 0;
+            if (Sources(merged) > Math.Max(1, Math.Max(Sources(yours), Sources(theirs)))) faults.Add($"{tag} has {Sources(merged)} sources");
+        }
+
         // Two settings with one word keep the order that they have, or get the one that a side gave them. The same goes for steps that
         // no side moved.
         foreach (var block in merged.Root.All)
         {
-            var inside = block.Inside.Select(TagOf).OfType<string>().Where(tag => merged.Tagged[tag] is { IsLane: false, Word: not "in" }).ToList();
+            var inside = block.Inside.Select(TagOf).OfType<string>().Where(tag => merged.Tagged[tag] is { Word: not ("in" or "catch" or "finally") }).ToList();
             for (var i = 0; i < inside.Count; i++)
                 for (var j = i + 1; j < inside.Count; j++)
                 {
                     bool? Before(Page page) => page.Tagged.TryGetValue(inside[i], out var one) && page.Tagged.TryGetValue(inside[j], out var next) && one.Parent!.Label == block.Label && next.Parent!.Label == block.Label && one.Word == merged.Tagged[inside[i]].Word && next.Word == merged.Tagged[inside[j]].Word ? one.Number < next.Number : null;
                     bool? was = Before(origin), mine = Before(yours), other = Before(theirs);
                     var isOneWord = merged.Tagged[inside[i]].Word == merged.Tagged[inside[j]].Word && !merged.Tagged[inside[i]].IsItem;
-                    // Each side added one at the same place, so nobody has said which column comes first.
-                    if (isOneWord && merged.Tagged[inside[i]].Word == "column" && mine == null && other == null && !inside[(i + 1)..j].Exists(tag => yours.Tagged.ContainsKey(tag) && theirs.Tagged.ContainsKey(tag))) faults.Add($"{inside[i]} and {inside[j]} have an order that nobody chose");
+                    // Each side added one at the same place, so nobody has said which one comes first. These have names, or are a set.
+                    if (isOneWord && merged.Tagged[inside[i]].Word is not ("bind" or "map" or "var" or "undoes" or "into") && mine == null && other == null && !inside[(i + 1)..j].Exists(tag => merged.Tagged[tag].Word == merged.Tagged[inside[i]].Word && yours.Tagged.ContainsKey(tag) && theirs.Tagged.ContainsKey(tag))) faults.Add($"{inside[i]} and {inside[j]} have an order that nobody chose");
                     if (isOneWord ? (mine == null || other == null ? mine ?? other ?? true : mine == other || other == was ? mine : other) == false : was == false && mine == false && other == false) faults.Add($"{inside[i]} and {inside[j]} changed places");
                 }
         }

@@ -4,7 +4,7 @@ namespace Varia.Proofs.GraphMerge.Tests;
 
 /// <summary>
 /// Every pair of kinds of edits, at every place of a few small graphs that together have all that a graph can have here: chains, wires for a
-/// failure, containers, loops, lanes, variables and Stages. One edit is yours and the other one theirs. So it is known and not
+/// failure, containers, loops, lanes, variables, Stages, Keep going, cases, and settings in a block or with an order. One edit is yours and the other one theirs. So it is known and not
 /// guessed which combinations the merge was tried on. The oracle judges each file.
 /// </summary>
 static class PairTests
@@ -165,8 +165,145 @@ static class PairTests
               after c on=success
               bind v4 from=n
             }
+            """)),
+        ("containers that keep going", Graph("""
+            sequence p id=p1 {
+              keep-going #true
+              step a tool=t0 id=a1 {
+                bind v1 "1"
+              }
+              step x tool=t0 id=x1 {
+                bind v2 "1"
+              }
+              step b tool=t0 id=b1 {
+                after x on=success
+                after a on=any
+              }
+            } // p
+            for-each l in="list" id=l1 {
+              after p on=any
+              keep-going #true
+              sequence q id=q1 {
+                step c tool=t0 id=c1 {
+                  bind v3 "1"
+                }
+                catch {
+                  step m tool=t0 id=m1 {
+                    bind v4 "1"
+                  }
+                }
+              } // q
+            } // l
+            """)),
+        ("a comparison and a Split", Graph("""
+            step k tool=t0 id=k1 {
+              left v1 {
+                table v2
+              }
+              right v3 {
+                note v4
+              }
+              format v5 {
+                column v6
+                column v7
+              }
+            }
+            dataflow f id=f1 {
+              after k on=success
+              step s tool=t0 id=s1 {
+                output big v8
+                output small v9
+              }
+              step w tool=t0 id=w1 {
+                in rows from=s.big
+              }
+            } // f
+            """)),
+        ("a switch, and settings on two levels", Graph("""
+            step a tool=t0 id=a1 {
+              bind v1 "1"
+            }
+            sequence p id=p1 {
+              after a on=success
+              one-transaction v4
+              time-limit v5
+              switch "x" id=i1 {
+                case "one" {
+                  sequence r id=r1 {
+                    one-transaction v6
+                    step b tool=t0 id=b1 {
+                      bind v2 "1"
+                    }
+                    catch {
+                    }
+                  } // r
+                }
+                case "two" {
+                  step c tool=t0 id=c1 {
+                    bind v3 "1"
+                    time-limit v7
+                  }
+                }
+              } // switch
+              catch {
+              }
+            } // p
+            step d tool=t0 id=d1 {
+              after p on=success
+            }
+            """)),
+        (Rest, Graph("""
+            var n value=0
+            sequence p id=p1 {
+              keep-going #true
+              step a tool=t0 id=a1 {
+                into n tag=v1
+              }
+              step k tool=t0 id=k1 {
+                after a on=success
+                left v2 {
+                  table v3
+                }
+                right v4 {
+                  note v5
+                }
+                format v6 {
+                  column v7
+                }
+              }
+              catch {
+              }
+            } // p
+            switch "x" id=i1 {
+              case "one" {
+                step b tool=t0 id=b1 {
+                  bind v8 "1"
+                }
+              }
+            } // switch
+            dataflow f id=f1 {
+              after p on=success
+              step s tool=t0 id=s1 {
+                output big v9
+                output small v10
+              }
+              step w tool=t0 id=w1 {
+                in rows from=s.big
+              }
+              stage j id=j1 {
+                in rows from=s.big
+              }
+            } // f
+            dataflow o id=o1 {
+              step y tool=t0 id=y1 {
+                in rows from=f.j.rows
+              }
+            } // o
             """))
     ];
+
+    /// <summary>It has a bit of everything, so only the pairs of kinds that no graph before it has together are tried here.</summary>
+    const string Rest = "all the rest";
 
     public static void Run(Cases cases, bool isLong) => cases.Run("every pair of kinds of edits", () =>
     {
@@ -181,18 +318,20 @@ static class PairTests
             // A page remembers what it has worked out, so each thread keeps its own ones.
             using var pages = new ThreadLocal<Dictionary<string, Page>>(() => []);
             Page Read(string text) => pages.Value!.TryGetValue(text, out var page) ? page : pages.Value[text] = new(text);
+            var tried = name == Rest ? table.Keys.ToHashSet() : [];
             // Both do the same edits, so half of the pairs are all of them, and the merge is tried both ways round.
             Parallel.For(0, yours.Count, i =>
             {
                 for (var j = i; j < theirs.Count; j++)
                 {
                     var (a, b) = (yours[i], theirs[j]);
+                    var key = string.CompareOrdinal(a.Kind, b.Kind) <= 0 ? (a.Kind, b.Kind) : (b.Kind, a.Kind);
+                    if (tried.Contains(key)) continue;
                     string Say(string text) => $"{name}. You {a.What}. They {b.What}.\n{text}\n--- yours\n{a.Text}\n--- theirs\n{b.Text}";
                     MergeResult result = Merger.Merge(origin, a.Text, b.Text), swapped = Merger.Merge(origin, b.Text, a.Text);
                     List<string> faults = [], quiet = [];
                     if (result.Text != swapped.Text || !result.Questions.Select(question => question.Swapped).SequenceEqual(swapped.Questions)) faults.Add("The other way round it is another result");
                     else if (result.Text != null) faults = Oracle.Faults(Read(origin), Read(a.Text), Read(b.Text), new(result.Text), quiet);
-                    var key = string.CompareOrdinal(a.Kind, b.Kind) <= 0 ? (a.Kind, b.Kind) : (b.Kind, a.Kind);
                     lock (table)
                     {
                         var (files, asked, waits, skipped) = table.GetValueOrDefault(key);
@@ -243,7 +382,34 @@ static class PairTests
         {
             var (line, at) = (lines[i], i);
             if (line.TrimStart().StartsWith("after ", StringComparison.Ordinal)) foreach (var how in new[] { "success", "failure", "any" }) Line("change a condition", at, $"{line[..line.IndexOf("on=", StringComparison.Ordinal)]}on={how}");
-            if (line.TrimStart().Split(' ')[0] is "bind" or "into" or "one-transaction") Line("take a setting away", at, null);
+            if (line.TrimStart().Split(' ')[0] is "bind" or "into" or "one-transaction" or "time-limit" or "table" or "column") Line("take a setting away", at, null);
+            var (margin, word) = (line[..(line.Length - line.TrimStart().Length)], line.TrimStart().Split(' ')[0]);
+            // Each side takes another source, so that both together would be two.
+            if (word == "table") Line("take another source", at, $"{margin}{(side == 1 ? "query" : "procedure")} {tag}");
+            if (word is "left" or "right" && lines[at + 1].Contains("note", StringComparison.Ordinal)) Line("add a source", at, $"{line}\n{margin}  {(side == 1 ? "query" : "procedure")} {tag}");
+            if (word is "column" or "output")
+                foreach (var added in new[] { $"{margin}{word} {(word == "output" ? $"o{side} " : "")}{tag}" })
+                {
+                    Line($"add an {word}".Replace("an column", "a column"), at, $"{added}\n{line}");
+                    Line($"add an {word}".Replace("an column", "a column"), at, $"{line}\n{added}");
+                }
+            if (word == "output" && line.TrimStart().Split(' ')[1] is var output)
+            {
+                if (!origin.Contains($"from=s.{output}\n", StringComparison.Ordinal)) Line("take an output away", at, null);
+                var end = Array.FindIndex(lines, at, one => one.TrimStart().StartsWith("} // ", StringComparison.Ordinal));
+                Line("read an output", end, $"    step y{side} tool=t0 id=s{side}y {{\n      in rows from=s.{output}\n    }}\n{lines[end]}");
+            }
+            if (word == "case")
+            {
+                var end = Array.IndexOf(lines, margin + "}", at);
+                var added = $"{margin}case \"new {side}\" {{\n{margin}  step e{side} tool=t0 id=s{side}e {{\n{margin}    bind {tag} \"1\"\n{margin}  }}\n{margin}}}";
+                Line("add a case", at, $"{added}\n{line}");
+                Line("add a case", end, $"{lines[end]}\n{added}");
+                Do("take a case away", $"take the case in line {at + 1} away", null, _ => string.Join('\n', lines.Where((_, i) => i < at || i > end)));
+            }
+            if (word == "catch" && lines[at + 1] == margin + "}") Do("take a catch away", $"take the catch in line {at + 1} away", null, _ => string.Join('\n', lines.Where((_, i) => i < at || i > at + 1)));
+            if (word == "keep-going") Line("take Keep going away", at, null);
+            if (word is "graph" or "sequence" or "for-each" && !lines.Skip(at + 1).TakeWhile(one => one != margin + "}" && !one.StartsWith(margin + "} ", StringComparison.Ordinal)).Any(one => one.StartsWith(margin + "  keep-going", StringComparison.Ordinal))) Line("let a container keep going", at, $"{line}\n{margin}  keep-going #true");
             if (line.Contains("tool=t0", StringComparison.Ordinal)) Line("change a tool", at, line.Replace("t0", $"t{side}"));
             if (line.TrimStart().StartsWith("sequence ", StringComparison.Ordinal))
             {
@@ -251,7 +417,7 @@ static class PairTests
                 var end = Array.IndexOf(lines, $"{space}}} // {line.Split("sequence ")[1].Split(' ')[0]}");
                 Line("make a loop of a container", at, line.Replace("sequence", "for-each").Replace(" id=", " in=\"list\" id="));
                 Line("make an if of a container", at, $"{space}if \"list\"{id}", end, $"{space}}} // if");
-                if (!lines[at + 1].Contains("one-transaction", StringComparison.Ordinal)) Line("make a transaction of a container", at, $"{line}\n{space}  one-transaction {tag}");
+                if (!lines.Skip(at).Take(end - at).Any(one => one.StartsWith($"{space}  one-transaction", StringComparison.Ordinal))) Line("make a transaction of a container", at, $"{line}\n{space}  one-transaction {tag}");
             }
         }
         foreach (var item in items)
@@ -261,7 +427,7 @@ static class PairTests
             Do("delete", $"delete {name}", editor => editor.Delete(item.Id!));
             Do("rename", $"rename {name}", editor => editor.Rename(item.Id!, $"z{side}"));
             Do("change a note", $"write a note on {name}", editor => editor.SetNote(new GraphAddress(item.Id!), $"note {side}"));
-            foreach (var box in before.Items.Where(box => box.HoldsItems && box != beside)) Do("move", $"move {name} into {box.Word} {box.Name}", editor => editor.Move(item.Id!, new GraphSpot(box.Id!)));
+            foreach (var box in before.Items.Where(box => box.HoldsItems && box != beside && box.Word != "switch")) Do("move", $"move {name} into {box.Word} {box.Name}", editor => editor.Move(item.Id!, new GraphSpot(box.Id!)));
             if (item.IsContainer && item.Word != "dataflow") Do("unwrap", $"unwrap {name}", editor => editor.Unwrap(item.Id!));
             if (item.IsContainer) foreach (var lane in new[] { "catch", "finally" }.Where(lane => !item.Items.Exists(one => one.Word == lane))) Lane(item, lane);
             if (item.Word == "step") foreach (var read in Readable(item)) Set("read a value", item, $"bind {tag} from={read}");

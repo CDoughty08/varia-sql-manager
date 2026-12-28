@@ -5,6 +5,9 @@ namespace Varia.Proofs.GraphMerge;
 /// <summary>What became of a step. Never is for what is in a circle, or in something that did not begin.</summary>
 enum End : byte { Never, Good, Failed, NotChosen, Blocked }
 
+/// <summary>Whether a step runs after a certain failure. IfBegun is for one that has nothing to do with it, where the container does not keep going.</summary>
+enum Surely { No, IfBegun, Yes }
+
 /// <summary>
 /// Which steps of one version run if nothing fails, and which run if one certain step fails. It plays the graph through by the rules of
 /// the design: every wire into a step must hold, but one failure is enough for all its failure wires. What was not chosen, such as a
@@ -104,6 +107,30 @@ sealed class RunTable
             }
             return !isChosen || asksForFailure && !hasFailure ? End.NotChosen : isBlocked ? End.Blocked : End.Good;
         }
+    }
+
+    /// <summary>
+    /// A step can run after a failure and still not be sure to. Without Keep going, no new step begins then, except behind the one that
+    /// failed. So another one that waits for something runs only if it had begun by then. This says if a step that runs when from fails is
+    /// sure to. For a loop around from, it says if the other items still run. Null if from does not run or one holds the other.
+    /// </summary>
+    public bool? IsSure(GraphItem step, GraphItem from, WaitTable waits)
+    {
+        var ends = Play(numbers[from]);
+        if (!Runs(ends[numbers[from]]) || from.Contains(step)) return null;
+        if (step.Contains(from)) return !step.IsLoop ? null : KeepsGoing(step) || !step.Items.Exists(item => !item.IsLane && ends[numbers[item]] == End.Failed);
+        GraphItem failed = from, other = step;
+        while (!failed.Parent!.Contains(step)) failed = failed.Parent;
+        while (other.Parent != failed.Parent) other = other.Parent!;
+        if (ends[numbers[failed]] != End.Failed || KeepsGoing(failed.Parent)) return true;
+        // What waits for nothing begins with the container. And in a loop, a Data Flow alone can wait for a Stage, and not the whole loop.
+        return !waits.WiresOf(other).Any() || waits.Between(failed, step) != Waiting.No || waits.Between(other, from) != Waiting.No;
+    }
+
+    static bool KeepsGoing(GraphItem box)
+    {
+        while (box.IsLane) box = box.Parent!;
+        return box.Settings.Find(node => node.Name == "keep-going") is { } setting && setting.Arguments.FirstOrDefault()?.Value.Text is not ("#false" or "false");
     }
 
     public static bool Runs(End end) => end is End.Good or End.Failed;

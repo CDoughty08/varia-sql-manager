@@ -425,9 +425,62 @@ static class CheckTests
         string Cases(params string[] codes) => Graph(["switch \"n\" id=w1 {", .. codes.SelectMany(code => new[] { $"  case \"{code}\" {{", "  }" }), "} // switch"]);
         Asks("each side adds a case at the same place", Cases("n > 100", "n > 10"), Cases("n > 100", "n > 50"), "order #w1 case", "You do not have both. They do not have both", Cases("n > 100"));
         File("each side adds a case, one in front of the old one and one behind", Cases("n > 200", "n > 100"), Cases("n > 100", "n > 50"), Cases("n > 200", "n > 100", "n > 50"), Cases("n > 100"));
+        string Else(string added, string step) => Graph([.. new[] { "switch \"n\" id=w1 {", "  case \"n > 100\" {", "  }", added, "  else {", step, "  }", "} // switch" }.Where(one => one.Length > 0)]);
+        Asks("a new case, and a new step in the else", Else("  case \"n > 10\" {\n    }", ""), Else("", "    step a id=a1"), "#w1 runs", "What is in switch. You changed how it runs: switch \"n\" id=w1, with case \"n > 100\", case \"n > 10\". They put step a into it", Else("", ""));
         string Csv(params string[] names) => Graph(["step a id=a1 {", "  format csv {", .. names.Select(name => $"    column {name}"), "  }", "}"]);
         Asks("each side adds a column at the same place", Csv("x", "y"), Csv("x", "z"), "order #a1|format column", "The order of column y and column z", Csv("x"));
         cases.Run("each side adds a bind at the same place", () => Check.That(Merger.Merge(Graph("step a id=a1 {", "  bind x 1", "}"), Graph("step a id=a1 {", "  bind x 1", "  bind y 1", "}"), Graph("step a id=a1 {", "  bind x 1", "  bind z 1", "}")).Text != null, "It asked"));
+
+        string Split(params string[] names) => Graph(["dataflow f id=f1 {", "  step split id=s1 {", .. names.Select(name => $"    output {name} value=\"row.x > 1\""), "  }", "} // f"]);
+        Asks("each side adds an output of a Split at the same place", Split("huge", "large"), Split("abroad", "large"), "order #s1 output", "The order of output abroad and output huge in step split", Split("large"));
+        File("each side adds an output of a Split, one in front of the old one and one behind", Split("huge", "large"), Split("large", "abroad"), Split("huge", "large", "abroad"), Split("large"));
+        cases.Run("each side adds an output of the graph itself", () => Check.That(Merger.Merge(Graph("output x"), Graph("output x", "output y"), Graph("output x", "output z")).Text != null, "It asked"));
+
+        // --- Two sources in a block ---
+
+        string Compared(string source) => Graph(["step a id=a1 {", "  left {", .. source.Length == 0 ? Array.Empty<string>() : [$"    {source}"], "    connection x", "  }", "}"]);
+        Asks("both take the same source out of a block, and put another one there", Compared("query \"SELECT 1\""), Compared("procedure \"dbo.X\""), "#a1|left instead of table", "The settings of left of step a. You put query \"SELECT 1\" in the place of table. They put procedure \"dbo.X\" in the place of table", Compared("table \"dbo.Sales\""));
+        Asks("each side gives a block its first source", Compared("query \"SELECT 1\""), Compared("table \"dbo.X\""), "#a1|left source", "What left of step a reads. You gave it query \"SELECT 1\". They gave it table \"dbo.X\"", Compared(""));
+        string InCatch(string source) => Graph("sequence p id=p1 {", "  catch {", $"    {source}", "    connection x", "  }", "} // p");
+        Asks("the same in a lane", InCatch("query 1"), InCatch("procedure 1"), "#p1/catch instead of table", "The settings of catch of sequence p", InCatch("table 1"));
+
+        // --- Keep going ---
+
+        string Keeps(string keep, params string[] wires) => Graph([.. new[] { "sequence p id=p1 {", keep, "  step a id=a1", "  step x id=x1", "  step b id=b1 {", "    after x on=success" }.Where(one => one.Length > 0), .. wires.Select(wire => $"    after {wire}"), "  }", "} // p"]);
+        const string Keep = "  keep-going #true";
+        Asks("one side takes Keep going away, and the other side the wire that does the same", Keeps("", "a on=any"), Keeps(Keep), "runs #b1", "When step b runs. You let it run if step a fails. They let it run if step a fails. In the merged file, step b runs if step a fails only if it has begun by then", Keeps(Keep, "a on=any"));
+        Asks("the same, and Keep going is only switched to false", Keeps("  keep-going #false", "a on=any"), Keeps(Keep), "runs #b1", "only if it has begun by then", Keeps(Keep, "a on=any"));
+        File("a wire taken away where nothing keeps going", Keeps("", "a on=any").Replace("step x id", "step x tool=t id"), Keeps(""), Keeps("").Replace("step x id", "step x tool=t id"), Keeps("", "a on=any"));
+        File("Keep going taken away, and nothing else that did the same", Keeps("").Replace("step x id", "step x tool=t id"), Keeps(Keep), Keeps("").Replace("step x id", "step x tool=t id"), Keeps(Keep));
+        string Rare(bool isRare, bool hasNew) => Graph([.. new[] { "step a id=a1", "step b id=b1 {", isRare ? "  after a on=failure" : "", "}", hasNew ? "step n id=n1 {\n    after a on=success\n  }" : "" }.Where(one => one.Length > 0)]);
+        File("a step that runs only after a failure now, and a new step that can fail too", Rare(true, false), Rare(false, true), Rare(true, true), Rare(false, false));
+        string InLane(string keep, params string[] wires) => Keeps(keep, wires).Replace("    step a id=a1\n", "    finally {\n    step a id=a1\n", StringComparison.Ordinal).Replace("  } // p", "  }\n  } // p", StringComparison.Ordinal);
+        Asks("the same in a lane of the container", InLane("", "a on=any"), InLane(Keep), "runs #b1", "only if it has begun by then", InLane(Keep, "a on=any"));
+        string Nested(string outer, string inner) => Graph([.. new[] { "sequence p id=p1 {", outer, "  sequence q id=q1 {", inner, "    step a id=a1", "  } // q", "} // p" }.Where(one => one.Length > 0)]);
+        File("Keep going in a container and in the one around it, and each side takes away one", Nested("", "  " + Keep), Nested(Keep, ""), Nested("", ""), Nested(Keep, "  " + Keep));
+        string Whole(string keep, params string[] last) => Graph([.. new[] { keep, "step a id=a1", "step x id=x1" }.Where(one => one.Length > 0), .. last]);
+        string[] behindX = ["step n id=n1 {", "  after x on=success", "}"];
+        File("Keep going taken away from the whole graph, and a new step", Whole(""), Whole("keep-going #true", behindX), Whole("", behindX), Whole("keep-going #true"));
+        Asks("a new step that ran for sure, and a wire that blocks it now", Graph("keep-going #true", "step a id=a1", "step b id=b1 {", "  after a on=success", "}"), Graph("keep-going #true", "step a id=a1", "step b id=b1", "step n id=n1 {", "  after b on=success", "}"), "runs #n1", "In the merged file, step n does not run if step a fails", Graph("keep-going #true", "step a id=a1", "step b id=b1"));
+        string Items(string keep, bool hasCatch) => Graph([.. new[] { "for-each l in=x id=l1 {", keep, "  sequence q id=q1 {", "    step a id=a1", hasCatch ? "    catch {\n        step m id=m1\n      }" : "", "  } // q", "} // l" }.Where(one => one.Length > 0)]);
+        Asks("a loop goes on after a failed item because it keeps going, or because of a catch, and each side takes away one", Items("", true), Items(Keep, false), "runs #l1", "In the merged file, for-each l runs if step a fails only for the items that have begun by then", Items(Keep, true));
+
+        // --- The same thing on two levels ---
+
+        string Levels(string outer, string inner, string own = "") => Graph([.. new[] { "sequence p id=p1 {", outer, "  sequence q id=q1 {", inner, "    step a id=a1 {", own, "    }", "  } // q", "} // p" }.Where(one => one.Length > 0)]);
+        const string Outer1 = "  one-transaction warehouse", Inner1 = "    one-transaction warehouse", Outer2 = "  catch {\n    }", Inner2 = "    catch {\n      }", Outer3 = "  time-limit \"1h\"", Own3 = "      time-limit \"1h\"";
+        Asks("a transaction in another one, and each side takes away one", Levels("", Inner1), Levels(Outer1, ""), "level #q1 one-transaction", "The one-transaction for sequence q. You have one. They have one. In the merged file, there is none any more", Levels(Outer1, Inner1));
+        Asks("a time limit of a step and one around it, and each side takes away one", Levels("", "", Own3), Levels(Outer3, "", ""), "level #a1 time-limit", "The time-limit for step a", Levels(Outer3, "", Own3));
+        Asks("a catch in another one, and each side takes away one", Levels("", Inner2), Levels(Outer2, ""), "level #a1 catch", "The catch for step a", Levels(Outer2, Inner2));
+        File("only one of two transactions taken away", Levels("", Inner1), Levels(Outer1, Inner1).Replace("step a id", "step a tool=t id"), Levels("", Inner1).Replace("step a id", "step a tool=t id"), Levels(Outer1, Inner1));
+
+        // --- An output that is not there ---
+
+        string Hands(bool has, params string[] last) => Graph([.. new[] { "step s id=s1 {", "  output small", has ? "  output big" : "", "}" }.Where(one => one.Length > 0), .. last]);
+        string[] uses = ["step t id=t1 {", "  after s on=success", "  bind v from=s.big.x", "}"];
+        Asks("an output taken away, and read by a new step", Hands(false), Hands(true, uses), "#t1|bind = Text v", "They mean the output big of the step s (s1) by s.big.x. In the merged file, s.big.x would mean an output that the step s (s1) does not have", Hands(true));
+        Asks("the same output read in C#", Hands(false), Hands(true, uses[0], uses[1], "  bind v value=\"s.big + 1\"", "}"), "#t1|bind = Text v", "would mean an output that the step s (s1) does not have", Hands(true));
+        File("an output taken away that a step reads all the same", Hands(false, uses), Hands(true, uses).Replace("step t id", "step t tool=x id"), Hands(false, uses).Replace("step t id", "step t tool=x id"), Hands(true, uses));
 
         // --- A container without a name ---
 
