@@ -233,7 +233,8 @@ export interface GridViewOptions {
   readonly pickedRows?: boolean
   /**
    * Whether a whole column can be selected from its header or with Ctrl+Space (true by default). False in a job monitor,
-   * where selecting a column would pick every row for bulk commands (only Select All and the corner do that).
+   * where selecting a column would pick every row for bulk commands (only Select All and the corner do that). With
+   * `pickedRows` and column selection, commands act on the active row alone (pickedSelection's and pressSelection's `oneRow`).
    */
   readonly columnSelection?: boolean
   /** The rows change while the grid is open (a live table): a column the user has not sized grows when rows come with wider
@@ -637,6 +638,9 @@ export class GridView {
       }
     } catch (error) { this.o.onError(error); return true }
   }
+
+  /** `pickedRows` whose commands act on the active row alone. */
+  private get oneRow(): boolean { return !!this.o.pickedRows && this.o.columnSelection !== false }
 
   /** Select All (Ctrl+A and the command): an open-ended block that grows as rows stream in. */
   selectAll(): void {
@@ -1078,7 +1082,7 @@ export class GridView {
     const selection = this.sourceSelection()
     if (selection) {
       const nextRows = handle.getSnapshot().rowsAvailable
-      const moved = (from: GridSelection | undefined, columns: number) => this.o.pickedRows ? pickedSelection(from, mapRow, before, nextRows, columns, this.o.columnSelection === false) : remapSelection(from, mapRow, nextRows, columns)
+      const moved = (from: GridSelection | undefined, columns: number) => this.o.pickedRows ? pickedSelection(from, mapRow, before, nextRows, columns, this.oneRow) : remapSelection(from, mapRow, nextRows, columns)
       if (!this.rotated && !this.columnView.isDefault && state.drawnSelection?.entry === this.o.entry) {
         const remappedDrawn = moved(state.drawnSelection, this.columnView.visibleCount)
         state.drawnSelection = remappedDrawn
@@ -1686,7 +1690,7 @@ export class GridView {
     // Where the rows are what commands act on, an empty grid has no rows to select and a menu asked for on the corner picks none.
     if (this.o.pickedRows && (this.drawnRows() <= 0 || (hit.kind === 'corner' && press !== 'primary'))) return
     const add = press === 'primary' && this.gestures.matches('grid.addToSelection', event), shift = this.gestures.matches('grid.extendSelection', event)
-    this.select(pressSelection(this.selection(), hit, { entry: this.o.entry, shift, right: press === 'secondary', add, rows: this.drawnRows(), columns: this.drawnColumns() }))
+    this.select(pressSelection(this.selection(), hit, { entry: this.o.entry, shift, right: press === 'secondary', add, oneRow: this.oneRow, rows: this.drawnRows(), columns: this.drawnColumns() }))
     if (press !== 'primary' || hit.kind === 'corner') return
     this.drag = { pointerId: event.pointerId, x0: point.x, y0: point.y, x: point.x, y: point.y, dragging: false, hit, modifiers: shift || add }
     try { this.root.setPointerCapture(event.pointerId) } catch { /* A synthetic pointer has nothing to capture. */ }

@@ -59,6 +59,9 @@ export function sessionColumns(table: SessionTable): string[] {
   return rowColumns.filter(id => tableSpecs[table].columns.some(column => column.id === id)).map(id => liveColumnId(table, id))
 }
 
+/** The columns that tell a table's session from a later one with its id: SQL Server reuses ids (LiveGridPane's `identity`). */
+export const sessionIdentity = (table: SessionTable): string[] => [liveColumnId(table, 'loginTime')]
+
 const integer = (text: string | null | undefined): number | undefined => {
   if (text == null || !/^-?\d+$/.test(text.trim())) return undefined
   const value = Number(text)

@@ -1,6 +1,6 @@
 import { gridLimits as g } from './constants'
 import { topRowOf } from './scroll'
-import { blockRange, type Cell, type GridSelection, type SelectionBlock } from './selection'
+import { blockRange, picksRows, type Cell, type GridSelection, type SelectionBlock } from './selection'
 
 // A live grid (LiveGrid) swaps the result it shows for each new revision of its table, and the user keeps their place on
 // the same rows: the selection stays index-based (selection.ts), and only a swap moves it, through where each old row
@@ -71,13 +71,14 @@ export function remapSelection(selection: GridSelection | undefined, mapRow: Row
 /**
  * The selection over the new revision in a grid whose rows are what commands act on (GridView's `pickedRows`): exactly the
  * rows picked before that are still there, wherever they went. A row that left leaves the selection, and none that came in
- * between joins it, so a block may come out as several. Whole columns (`columns`), and everything (`all`) when
- * `materializeAll` is false (single-row action grids such as Activity Monitor), stay open while the active row survives and
- * drop when it leaves rather than materializing cell or row selections on other rows; with `materializeAll` true (bulk job
- * monitors), `all` stays whole only while the grid holds the same rows and narrows to the surviving picked rows otherwise.
- * `before` is the old revision's row count. Undefined when no picked row is left.
+ * between joins it, so a block may come out as several; whole columns and everything stay whole only while the grid holds
+ * the same rows. `before` is the old revision's row count. Undefined when no picked row is left.
+ *
+ * With `oneRow` (Activity Monitor's session panes) commands act on the active row alone. Once it has left, no other picked row
+ * may take its place, so the picked cells and rows go with it. Whole columns and everything pick no row for a command: they stay
+ * whole whatever leaves, and only their active cell moves on (survivingRow).
  */
-export function pickedSelection(selection: GridSelection | undefined, mapRow: RowMap, before: number, rows: number, columns: number, materializeAll = true): GridSelection | undefined {
+export function pickedSelection(selection: GridSelection | undefined, mapRow: RowMap, before: number, rows: number, columns: number, oneRow = false): GridSelection | undefined {
   if (!selection || rows <= 0 || columns <= 0) return undefined
   const column = (cell: Cell) => Math.max(0, Math.min(cell.column, columns - 1))
   const place = (row: number) => { const at = mapRow(row); return at < rows ? at : -1 }
@@ -90,14 +91,14 @@ export function pickedSelection(selection: GridSelection | undefined, mapRow: Ro
     return same
   }
   const active = place(selection.active.row), blocks: SelectionBlock[] = []
+  // The active row was picked unless the last block is a whole column or everything (selection.ts, picksActiveRow).
+  const last = selection.blocks.at(-1), lost = oneRow && active < 0 && !!last && picksRows(last)
+  const shown = oneRow && active < 0 ? survivingRow(selection.active.row, mapRow, rows) : active
   for (const block of selection.blocks) {
-    if (block.kind === 'columns' || (block.kind === 'all' && !materializeAll)) {
-      if (active >= 0) blocks.push({ kind: block.kind, anchor: { row: active, column: column(block.anchor) }, focus: { row: active, column: column(block.focus) } })
-      continue
-    }
-    const open = block.kind === 'all'
-    if (open && sameRows()) {
-      const row = Math.max(0, active)
+    const open = block.kind === 'columns' || block.kind === 'all'
+    if (lost && !open) continue
+    if (open && (oneRow || sameRows())) {
+      const row = Math.max(0, shown)
       blocks.push({ kind: block.kind, anchor: { row, column: column(block.anchor) }, focus: { row, column: column(block.focus) } })
       continue
     }
@@ -114,9 +115,9 @@ export function pickedSelection(selection: GridSelection | undefined, mapRow: Ro
       from = at
     }
   }
-  const last = blocks.at(-1)
-  if (!last) return undefined
-  return { entry: selection.entry, blocks, active: active >= 0 ? { row: active, column: column(selection.active) } : last.focus }
+  const end = blocks.at(-1)
+  if (!end) return undefined
+  return { entry: selection.entry, blocks, active: shown >= 0 ? { row: shown, column: column(selection.active) } : end.focus }
 }
 
 /**

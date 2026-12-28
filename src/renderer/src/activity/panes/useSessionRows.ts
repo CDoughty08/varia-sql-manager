@@ -6,23 +6,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { onUnexpectedError } from '../../core/errors'
 import { useWorkbench } from '../../core/WorkbenchContext'
+import { picksActiveRow } from '../../grid/selection'
 import type { LiveGrid, LiveGridSnapshot } from '../../live/LiveGrid'
 import type { LiveRowAction, LiveRowActions } from '../../menus/targets'
 import { isVariaPool, jobUnavailable, sessionColumns, sessionFromRow, type SessionRef, type SessionTable } from '../session-actions'
 
-const hasPickedSession = (snapshot: LiveGridSnapshot | undefined): boolean => {
-  const selection = snapshot?.selection
-  if (!selection) return false
-  if (snapshot.table && snapshot.table.descriptor.rowsAvailable <= 0) return false
-  const blocks = selection.blocks
-  if (!blocks) return true
-  const last = blocks.at(-1)
-  if (!last || (last.kind !== 'cells' && last.kind !== 'rows')) return false
-  const row = selection.active.row
-  return blocks.some(block => (block.kind === 'cells' || block.kind === 'rows')
-    && row >= Math.min(block.anchor.row, block.focus.row)
-    && row <= Math.max(block.anchor.row, block.focus.row))
-}
+const hasPickedSession = (snapshot: LiveGridSnapshot): boolean =>
+  !!snapshot.selection && !(snapshot.table && snapshot.table.descriptor.rowsAvailable <= 0) && picksActiveRow(snapshot.selection)
 
 export interface SessionRows {
   /** For LiveGridPane: its LiveGrid, once built. */

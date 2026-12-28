@@ -16,6 +16,7 @@ import { formatCount, plural } from '../../results/status'
 import type { MonitorFacts, MonitorState, ProcessesFilter } from '../ActivityMonitorService'
 import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingStatus, type PaneWaiting } from './PaneState'
 import PlanTools from './PlanTools'
+import { sessionIdentity } from '../session-actions'
 import { useSessionRows } from './useSessionRows'
 
 const probe = 'activity.sessions'
@@ -91,7 +92,7 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
       </ChipGroup>
     </PaneTools>
     <PaneState problem={problem} hasRows={!!table} waiting={waiting}>
-      <LiveGridPane pickedRows live={handle} probe={probe} table={0} label="Sessions" toneLabel={processesToneLabel} state={activity.gridState(state.id, 'processes')} filters={filters} onFind={find}
+      <LiveGridPane pickedRows identity={sessionIdentity('sessions')} live={handle} probe={probe} table={0} label="Sessions" toneLabel={processesToneLabel} state={activity.gridState(state.id, 'processes')} filters={filters} onFind={find}
         onGrid={sessionRows.onGrid} rows={sessionRows.rows} onOpenLink={sessionRows.onOpenLink} />
     </PaneState>
     {/* Not a live region: the count changes with every sample on a busy server, and re-announcing it would be noise. */}

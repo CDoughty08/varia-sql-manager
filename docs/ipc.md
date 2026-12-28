@@ -2628,10 +2628,12 @@ and the "n new rows" button.
   selected key stays pinned until a revision places it. A view at the very top stays at the top. Departed rows are muted for
   their one revision. A disposed grid sends an empty list.
 - **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors and Activity Monitor's
-  session panes). No first cell is selected on its own, and a menu asked for on the corner picks none (`columnSelection: false`
-  separately turns off whole-column selection from headers and Ctrl+Space in the job monitors, where Select All narrows to the
-  surviving picked rows when the list changes; Activity Monitor keeps column selection and drops whole-column and Select All
-  selections when the active row leaves instead of materializing row picks). A
+  session panes). No first cell is selected on its own, and a menu asked for on the corner picks none. In the job monitors
+  commands act on every picked row: `columnSelection: false` turns off whole-column selection from headers and Ctrl+Space, and
+  Select All narrows to the surviving rows when the list changes. In the session panes commands act on the active row alone: when
+  it leaves, the picked cells and rows go with it, a right press makes the row under it the active one, and whole columns and
+  Select All stay whole but pick no row (`picksActiveRow`). `identity` names columns read with the keys (the session's login
+  time); a row whose texts there changed has left, as a reused session id is another session. A
   revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
   there: one that left, muted or not, leaves the selection instead of passing it to a neighbor. A refused read is tried again, and a
   revision gone before its keys were read is skipped, so neither unpicks a row; a newer revision waits for the one being read. A

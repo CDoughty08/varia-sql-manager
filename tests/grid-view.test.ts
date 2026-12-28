@@ -160,6 +160,17 @@ describe('a grid whose rows are what commands act on', () => {
     grid.view.dispose(); plain.view.dispose()
   })
 
+  it.each([[false, [['rows', 1, 5]]], [true, [['all', 1, 1]]]] as const)('swaps Select All with columnSelection %s: narrowed to its rows for bulk commands, else whole', async (columnSelection, blocks) => {
+    const grid = mount({ rows: 5, columns: 3, pickedRows: true, columnSelection })
+    await grid.frame()
+    grid.view.selectAll()
+    // A new row comes in first; it was not picked.
+    const next = source(6, 3)
+    grid.view.swap(next.handle, descriptor(next.handle), row => row + 1)
+    expect(grid.view.currentSelection()?.blocks.map(block => [block.kind, block.anchor.row, block.focus.row])).toEqual(blocks)
+    grid.view.dispose()
+  })
+
   it('allows column selection from headers and Ctrl+Space when pickedRows is on and columnSelection is not disabled', async () => {
     const grid = mount({ rows: 5, columns: 3, pickedRows: true })
     await grid.frame()

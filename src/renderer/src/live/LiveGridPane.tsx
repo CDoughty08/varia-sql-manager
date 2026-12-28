@@ -69,6 +69,8 @@ export interface LiveGridPaneProps {
   readonly pickedRows?: boolean
   /** Whether a whole column can be selected from its header or with Ctrl+Space (true by default; false in Job Activity Monitor). Read when the grid is built. */
   readonly columnSelection?: boolean
+  /** With `pickedRows`, the columns that tell a row from a later one with its key (LiveGridOptions). Read when the grid is built. */
+  readonly identity?: readonly string[]
   /** The column (its index in the probe's table) that takes the room the others leave: a log's message. Read when the grid is built. */
   readonly fillColumn?: number
   /** Find in Results (Ctrl+F) in this grid: the owner's own filter box, since a live view has no Find. */
@@ -98,7 +100,7 @@ const indexesOf = (ids: readonly string[], columns: readonly { readonly id: stri
  * the source's args, and the grid says so when its rows are gone. This adds the "n new rows" button. Until the view's
  * first sample the grid area is empty.
  */
-function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, pickedRows = false, columnSelection = true, fillColumn, widest, startMost, onFind, stopped, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
+function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, pickedRows = false, columnSelection = true, identity, fillColumn, widest, startMost, onFind, stopped, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
   const { commands, settings } = useWorkbench()
   const columns = liveProbes[probe]?.tables?.[table]?.columns ?? []
   const [grid, setGrid] = useState<LiveGrid>()
@@ -112,7 +114,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
   const mount = (create: (spec: GridSpec) => GridView) => {
     const own: LiveGridState = state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
     const created: LiveGrid = new LiveGrid({
-      live, probe, table, state: own, api: window.varia, pickedRows, columnSelection,
+      live, probe, table, state: own, api: window.varia, pickedRows, columnSelection, ...identity ? { identity } : {},
       createView: (first, hooks) => create({
         handle: first.handle, descriptor: first.descriptor, state: own,
         // No SQL type hints: a live catalogue's columns name a type without its length, so a header would invent one

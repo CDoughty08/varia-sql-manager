@@ -117,6 +117,17 @@ export function selectedColumns(selection: GridSelection | undefined, columns: n
   return covered
 }
 
+/** Whether a block picks rows for commands: cells or whole rows, not a whole column or everything. */
+export const picksRows = (block: SelectionBlock): boolean => block.kind === 'cells' || block.kind === 'rows'
+/**
+ * Whether the active row is one the user picked: the last block is cells or rows, and one such block holds the active row. A
+ * whole column or Select All has an active cell too, but on a row nobody chose.
+ */
+export function picksActiveRow(selection: GridSelection): boolean {
+  const last = selection.blocks.at(-1), { row } = selection.active
+  return !!last && picksRows(last) && selection.blocks.some(block => picksRows(block) && row >= Math.min(block.anchor.row, block.focus.row) && row <= Math.max(block.anchor.row, block.focus.row))
+}
+
 /** Whether `hit` is already selected by some block: the cell, or the whole row, column, or grid. */
 function covers(selection: GridSelection, hit: GridHit, rows: number, columns: number): boolean {
   return resolveBlocks(selection, rows, columns).some(range => {
@@ -141,11 +152,17 @@ export function pressButton(event: { readonly button: number; readonly ctrlKey: 
 /**
  * The selection after a press on `hit`, as in SSMS: a left press selects as `select` does (Shift extends, `add` adds a
  * block); a right press on something already selected keeps the selection (its menu acts on it), and elsewhere selects
- * like a plain left press.
+ * like a plain left press. With `oneRow` the menu's commands act on the active row, so a right press on a cell or a row's
+ * number makes that row the active one: within the picked cells and rows it moves the active cell, and on a row only a whole
+ * column or everything covers it picks what was pressed.
  */
-export function pressSelection(current: GridSelection | undefined, hit: GridHit, options: { readonly entry: string; readonly shift: boolean; readonly right: boolean; readonly add?: boolean; readonly rows: number; readonly columns: number }): GridSelection {
+export function pressSelection(current: GridSelection | undefined, hit: GridHit, options: { readonly entry: string; readonly shift: boolean; readonly right: boolean; readonly add?: boolean; readonly oneRow?: boolean; readonly rows: number; readonly columns: number }): GridSelection {
   const valid = validFor(current, options.entry)
-  if (options.right && valid && covers(valid, hit, options.rows, options.columns)) return valid
+  if (options.right && valid && covers(valid, hit, options.rows, options.columns)) {
+    if (!options.oneRow || !('row' in hit)) return valid
+    const picked = valid.blocks.filter(picksRows)
+    if (picksRows(valid.blocks.at(-1)!) && covers({ ...valid, blocks: picked }, hit, options.rows, options.columns)) return { ...valid, active: { row: hit.row, column: 'column' in hit ? hit.column : valid.active.column } }
+  }
   return select(current, hit, { entry: options.entry, extend: options.shift && !options.right, add: !!options.add && !options.right })
 }
 /** Dragging over `hit` moves the last block's far corner there, keeping what it selects (cells, rows, or columns). */

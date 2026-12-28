@@ -2,7 +2,8 @@
 // Activity Monitor session panes (Sessions, Blocking, Active Expensive Queries): filtering out or losing the selected
 // session clears the selection instead of jumping to a neighbour, clearing the filter never picks a wrong session,
 // sorting/reordering keeps the same session selected, remounting over a newer revision drops a gone session,
-// and column selection (Ctrl+Space and header press) still works without targeting unpicked rows for session actions.
+// a reused session id is another session, a range whose active row leaves names no other session, a right-click picks its row,
+// and column selection (Ctrl+Space and header press) still works, stays whole and never targets unpicked rows.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -108,7 +109,18 @@ async function setup(pane: 'processes' | 'blocking' | 'activeQueries') {
   }
   const cellCenterY = (row: number) => 22 + row * 20 + 10
   const paletteEnabled = () => (['viewLivePlan', 'viewCachedPlan', 'sessionDetails', 'killProcess'] as const).map(id => fixture.commands.isEnabled(`activity.${id}`))
-  return { fixture, documentId, host, deliver, tool, lastView, lastOptions, sizeScroller, press, headerCenterX, cellCenterY, paletteEnabled }
+  /** Shows a pane neither half shows, so this one unmounts, runs `meanwhile`, and comes back to a newly built grid. */
+  const away = async (meanwhile: () => void) => {
+    const mounted = views.length
+    await act(async () => { fixture.activity.setPane(documentId, 'primary', 'recentQueries'); await settled() })
+    expect(host.querySelector(`[role="grid"][aria-label^="${lastOptions().label}"]`)).toBeNull()
+    await act(async () => { meanwhile(); await settled() })
+    await act(async () => { fixture.activity.setPane(documentId, 'primary', pane); await settled() })
+    expect(views.length).toBeGreaterThan(mounted)
+    sizeScroller()
+    await act(async () => { await settled() })
+  }
+  return { away, fixture, documentId, host, deliver, tool, lastView, lastOptions, sizeScroller, press, headerCenterX, cellCenterY, paletteEnabled }
 }
 
 describe('Activity Monitor session selection (UI-010)', () => {
@@ -140,7 +152,7 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
 
     // Select All stays 'all' when a new session arrives (never materializing into picked 'rows' that enable session actions),
-    // and clears when its active row leaves or across remount.
+    // and also when its active row leaves, also while the pane is away.
     await act(async () => { fx.lastView().selectAll(); await settled() })
     expect(fx.lastView().currentSelection()?.blocks).toMatchObject([{ kind: 'all' }])
     expect(fx.tool('Live Plan').disabled).toBe(true)
@@ -150,19 +162,12 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
     await act(async () => { fx.deliver(liveTable(0, [all[2]])); await settled() })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect(fx.lastView().currentSelection()).toMatchObject({ active: { row: 0 }, blocks: [{ kind: 'all' }] })
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
     await act(async () => { fx.deliver(liveTable(0, all)); await settled() })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
-    // Select All across a pane remount where row 0 left also clears selection instead of materializing surviving rows.
-    await act(async () => { fx.lastView().selectAll(); await settled() })
-    await act(async () => { fx.fixture.activity.setPane(fx.documentId, 'primary', 'waits'); await settled() })
-    await act(async () => { fx.deliver(liveTable(0, [all[1], all[2]])); await settled() })
-    await act(async () => { fx.fixture.activity.setPane(fx.documentId, 'primary', 'processes'); await settled() })
-    fx.sizeScroller()
-    await act(async () => { await settled() })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
+    await fx.away(() => fx.deliver(liveTable(0, [all[1], all[2]])))
+    expect(fx.lastView().currentSelection()?.blocks).toMatchObject([{ kind: 'all' }])
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
     await act(async () => { fx.deliver(liveTable(0, all)); await settled() })
@@ -186,33 +191,30 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
 
-    // Multi-block starting with a column header then Ctrl+clicking row 2 targets row 2, and filtering row 2 out clears everything.
+    // Multi-block starting with a column header then Ctrl+clicking row 2 targets row 2, and filtering row 2 out leaves the column alone.
     await act(async () => { fx.press(fx.headerCenterX(1), 6); await settled() })
     await act(async () => { fx.press(fx.headerCenterX(0), fx.cellCenterY(2), 0, { ctrlKey: true }); await settled() })
     expect(fx.lastView().currentSelection()?.active.row).toBe(2)
     expect(fx.tool('Live Plan').disabled).toBe(false)
     expect(fx.paletteEnabled()).toEqual([true, true, true, true])
     await act(async () => { fx.deliver(liveTable(0, [all[0], all[1]])); await settled() })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect(fx.lastView().currentSelection()?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 1 }, focus: { column: 1 } }])
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
     await act(async () => { fx.deliver(liveTable(0, all)); await settled() })
 
-    // Filtering out the active row after a header click clears selection rather than fabricating a cell selection on a surviving session.
+    // A header press makes row 0 active, a row nobody picked: the column stays selected when that row leaves.
     await act(async () => { fx.press(fx.headerCenterX(2), 6); await settled() })
     expect(fx.lastView().currentSelection()?.active.row).toBe(0)
     await act(async () => { fx.deliver(liveTable(0, [all[2]])); await settled() })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect(fx.lastView().currentSelection()?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 2 }, focus: { column: 2 } }])
+    expect(fx.tool('Live Plan').disabled).toBe(true)
+    expect(fx.paletteEnabled()).toEqual([false, false, false, false])
     await act(async () => { fx.deliver(liveTable(0, all)); await settled() })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect(fx.lastView().currentSelection()?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 2 }, focus: { column: 2 } }])
 
     // Pick session 66 (row 2): plan buttons and palette commands enable.
-    await act(async () => {
-      fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
-      fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
-      fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
-      await settled()
-    })
+    await act(async () => { fx.press(fx.headerCenterX(0), fx.cellCenterY(2)); await settled() })
     expect(fx.lastView().currentSelection()?.active.row).toBe(2)
     expect(fx.tool('Live Plan').disabled).toBe(false)
     expect(fx.tool('Cached Plan').disabled).toBe(false)
@@ -224,7 +226,7 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.tool('Live Plan').disabled).toBe(false)
     expect(fx.paletteEnabled()).toEqual([true, true, true, true])
 
-    // Ctrl+Space from a picked cell selects the whole column; filtering out its active session clears selection instead of landing on another row.
+    // Ctrl+Space from a picked cell selects the whole column; filtering out its active session keeps the column and picks no other row.
     await act(async () => {
       expect(fx.lastView().key(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true }))).toBe(true)
       await settled()
@@ -233,17 +235,13 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
     await act(async () => { fx.deliver(liveTable(0, [all[0], all[1]])); await settled() })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect(fx.lastView().currentSelection()?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 0 }, focus: { column: 0 } }])
+    expect(fx.tool('Live Plan').disabled).toBe(true)
+    expect(fx.paletteEnabled()).toEqual([false, false, false, false])
     await act(async () => { fx.deliver(liveTable(0, all)); await settled() })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
 
     // Pick session 66 (row 2), then filter excludes it (only 57 and 61 remain): selection clears instead of jumping to 57 or 61.
-    await act(async () => {
-      fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
-      fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
-      fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
-      await settled()
-    })
+    await act(async () => { fx.press(fx.headerCenterX(0), fx.cellCenterY(2)); await settled() })
     expect(fx.lastView().currentSelection()?.active.row).toBe(2)
     await act(async () => { fx.deliver(liveTable(0, [all[0], all[1]])); await settled() })
     expect(fx.lastView().currentSelection()).toBeUndefined()
@@ -269,7 +267,7 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
 
-    // Remounting / switching panes away and back after the picked session leaves drops selection instead of landing on another row.
+    // A pick follows its session while the pane is away, and is dropped when the session leaves meanwhile.
     await act(async () => { fx.deliver(liveTable(0, all)); await settled() })
     await act(async () => {
       fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
@@ -277,9 +275,10 @@ describe('Activity Monitor session selection (UI-010)', () => {
       await settled()
     })
     expect(fx.lastView().currentSelection()?.active.row).toBe(1)
-    await act(async () => { fx.fixture.activity.setPane(fx.documentId, 'primary', 'waits'); await settled() })
-    await act(async () => { fx.deliver(liveTable(0, [all[0], all[2]])); await settled() })
-    await act(async () => { fx.fixture.activity.setPane(fx.documentId, 'primary', 'processes'); await settled() })
+    await fx.away(() => fx.deliver(liveTable(0, [all[2], all[0], all[1]])))
+    expect(fx.lastView().currentSelection()?.active.row).toBe(2)
+    expect(fx.paletteEnabled()).toEqual([true, true, true, true])
+    await fx.away(() => fx.deliver(liveTable(0, [all[0], all[2]])))
     expect(fx.lastView().currentSelection()).toBeUndefined()
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
@@ -294,6 +293,97 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.tool('Live Plan').disabled).toBe(true)
     expect(fx.tool('Cached Plan').disabled).toBe(true)
     expect(fx.paletteEnabled()).toEqual([false, false, false, false])
+  })
+
+  const three = [sessionRow('57', 'app_orders', 'SalesDb'), sessionRow('61', 'svc_reporting', 'SalesDb'), sessionRow('66', 'app_billing', 'BillingDb')]
+  const sessions = async () => {
+    const fx = await setup('processes')
+    await act(async () => { fx.deliver(liveTable(0, three)); await settled() })
+    fx.sizeScroller()
+    await act(async () => { await settled() })
+    const click = (row: number, button = 0, init: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => act(async () => { fx.press(fx.headerCenterX(0), fx.cellCenterY(row), button, init); await settled() })
+    const deliver = (...rows: Record<string, string>[]) => act(async () => { fx.deliver(liveTable(0, rows)); await settled() })
+    return { ...fx, click, show: deliver }
+  }
+  const off = [false, false, false, false], on = [true, true, true, true]
+
+  it.each([['a Shift range', { shiftKey: true }], ['a Ctrl+click pair', { ctrlKey: true }]] as const)('names no other session when the active row of %s leaves', async (_name, held) => {
+    const fx = await sessions()
+    await fx.click(0)
+    await fx.click(2, 0, held)
+    expect(fx.lastView().currentSelection()?.active.row).toBe(2)
+    expect(fx.paletteEnabled()).toEqual(on)
+    // Another picked row leaving changes nothing for the active one.
+    await fx.show(three[1], three[2])
+    expect(fx.lastView().currentSelection()?.active.row).toBe(1)
+    expect(fx.paletteEnabled()).toEqual(on)
+    await fx.show(...three)
+    await fx.click(0)
+    await fx.click(2, 0, held)
+    await fx.show(three[0], three[1])
+    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect([fx.tool('Live Plan').disabled, fx.tool('Cached Plan').disabled]).toEqual([true, true])
+    expect(fx.paletteEnabled()).toEqual(off)
+    await fx.show(...three)
+    expect(fx.paletteEnabled()).toEqual(off)
+  })
+
+  it('acts on the row a right-click is on, whatever was selected', async () => {
+    const fx = await sessions(), kill = vi.spyOn(fx.fixture.activity, 'askKill').mockImplementation(() => undefined as never)
+    const killed = async () => {
+      expect(fx.paletteEnabled()).toEqual(on)
+      await act(async () => { void fx.fixture.commands.execute('activity.killProcess', undefined, 'palette'); await settled() })
+      return kill.mock.lastCall?.[1].sessionId
+    }
+    await act(async () => { fx.lastView().selectAll(); await settled() })
+    await fx.click(1, 2)
+    expect(fx.lastView().currentSelection()?.blocks).toMatchObject([{ kind: 'cells', anchor: { row: 1 }, focus: { row: 1 } }])
+    expect(await killed()).toBe(61)
+    await act(async () => { fx.press(fx.headerCenterX(0), 6); await settled() })
+    await fx.click(2, 2)
+    expect(await killed()).toBe(66)
+    // Within a picked range the range stays for Copy, and the row under the pointer becomes the active one.
+    await fx.click(0)
+    await fx.click(2, 0, { shiftKey: true })
+    await fx.click(1, 2)
+    expect(fx.lastView().currentSelection()).toMatchObject({ active: { row: 1 }, blocks: [{ kind: 'cells', anchor: { row: 0 }, focus: { row: 2 } }] })
+    expect(await killed()).toBe(61)
+  })
+
+  it('takes a reused session id for another session, also while the pane is away', async () => {
+    const fx = await sessions(), reused = { ...three[1], login: 'other_login', loginTime: '2026-11-09 09:30:00.000' }
+    await fx.click(1)
+    await fx.away(() => fx.deliver(liveTable(0, [three[1], three[0], three[2]])))
+    expect(fx.lastView().currentSelection()?.active.row).toBe(0)
+    expect(fx.paletteEnabled()).toEqual(on)
+    // The session's own changes keep it picked.
+    await fx.show(three[0], { ...three[1], status: 'sleeping' }, three[2])
+    expect(fx.paletteEnabled()).toEqual(on)
+    await fx.show(three[0], reused, three[2])
+    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect(fx.paletteEnabled()).toEqual(off)
+    await fx.click(1)
+    await fx.away(() => fx.deliver(liveTable(0, three)))
+    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect(fx.paletteEnabled()).toEqual(off)
+  })
+
+  it.each([
+    ['blocking', 1, blockingRow('57', 'app_orders'), 'chainLoginTime'],
+    ['activeQueries', 2, activeRow('57', '0', 'SalesDb'), 'activeLoginTime']
+  ] as const)('takes a reused session id in %s for another session', async (pane, index, row, column) => {
+    const fx = await setup(pane)
+    const show = (next: Record<string, string>) => act(async () => { fx.deliver(liveTable(index, [next])); await settled() })
+    await show(row)
+    fx.sizeScroller()
+    await act(async () => { await settled() })
+    await act(async () => { fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' })); await settled() })
+    expect(fx.paletteEnabled()).toEqual(on)
+    // The session's next request is still the session picked.
+    if (pane === 'activeQueries') { await show({ ...row, activeStartTime: '2026-11-09 09:00:00.000' }); expect(fx.paletteEnabled()).toEqual(on) }
+    await show({ ...row, [column]: '2026-11-09 09:30:00.000' })
+    expect(fx.lastView().currentSelection()).toBeUndefined()
+    expect(fx.paletteEnabled()).toEqual(off)
   })
 
   it('clears Blocking selection when the selected session leaves the chain, never jumps to a neighbour, and keeps column selection', async () => {
