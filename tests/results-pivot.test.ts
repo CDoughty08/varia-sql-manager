@@ -1203,15 +1203,16 @@ describe('an out-of-date Pivot and Update', () => {
     expect(seen).not.toContain(`idle ${old.entry.descriptor.resultId} stale`)
   })
 
-  it('keeps the old Pivot when Update fails, is cancelled or is refused, and says why in the toolbar and the builder', async () => {
+  it('keeps the old Pivot when Update fails, is cancelled or is refused, and says a failure in a notification, a cancel in the toolbar, and both in the builder', async () => {
     const { client, results, pivot, run } = fixture()
     const [first] = run(2)
     const one = keyAt(results, 't1', 0)
     pivot.open('t1', one)
     await pivot.run('t1')
     const kept = results.getSnapshot().t1.groups[0].pivot!
-    // The builder is closed: Update's sentences still reach the toolbar.
+    // The builder is closed: what Update says is shown outside it too.
     pivot.close('t1')
+    const fail = vi.spyOn(results, 'fail')
     await show(results, first, one, view(first, 1, [{ op: 'in', column: 0, rows: [1], nulls: false }]))
     const shown = results.sortOf('t1', one)!.view as ResultView & { pivot: ReturnType<typeof vi.fn> }
     // Refused by memory: the old Pivot is never freed to make room.
@@ -1219,13 +1220,14 @@ describe('an out-of-date Pivot and Update', () => {
     await pivot.update('t1', kept.key)
     const tooLarge = 'There is not enough result memory to pivot these rows. Close other results and try again, or close Pivot of Result 1 and build it again.'
     expect(results.getSnapshot().t1.groups[0].pivot).toBe(kept)
-    expect(results.getSnapshot().t1.jobNotice).toBe(tooLarge)
+    expect(fail).toHaveBeenLastCalledWith('t1', one, 'Could not update Pivot of Result 1: ' + tooLarge, 'TOO_LARGE')
+    expect(results.getSnapshot().t1.jobNotice).toBe('')
     expect(pivot.getSnapshot().tabs.t1.error).toBe(tooLarge)
     expect(client.released()).toEqual([])
     // Refused because the query's budget stopped: the backend's sentence.
     shown.pivot.mockRejectedValueOnce(new ResultError('BUDGET_STOPPED', "This query's results filled its result memory, so it can store nothing more. Run the query again returning fewer rows."))
     await pivot.update('t1', kept.key)
-    expect(results.getSnapshot().t1.jobNotice).toBe("This query's results filled its result memory, so it can store nothing more. Run the query again returning fewer rows.")
+    expect(fail).toHaveBeenLastCalledWith('t1', one, "Could not update Pivot of Result 1: This query's results filled its result memory, so it can store nothing more. Run the query again returning fewer rows.", 'BUDGET_STOPPED')
     // Cancelled from the caption by the group's number, while the builder follows another group: the builder's own Cancel
     // stops nothing of this group's, the caption's does, and the late answer is released.
     const building = deferred<Awaited<ReturnType<FakeHandle['pivot']>>>()
@@ -1737,15 +1739,15 @@ describe("a Pivot following its Table's filters", () => {
 
   it('keeps the old Pivot and its mark when a rebuild fails, is refused or cancelled, and does not ask again for the same filters', async () => {
     const f = await following()
-    const kept = f.group().pivot!
+    const kept = f.group().pivot!, fail = vi.spyOn(f.results, 'fail')
     const filtered = view(f.first, 1, [{ op: 'in', column: 0, rows: [2], nulls: false }])
     filtered.pivot.mockRejectedValueOnce(new ResultError('TOO_LARGE', 'There is not enough result memory to pivot these rows. Close other results and try again.'))
     await f.show(filtered)
     expect(filtered.pivot).toHaveBeenCalledOnce()
     expect(f.group().pivot).toBe(kept)
     expect(f.stale()).toBe(true)
-    // The toolbar says why: nobody asked for this build, and the builder may be closed or on another group.
-    expect(f.results.getSnapshot().t1.jobNotice).toBe('There is not enough result memory to pivot these rows. Close other results and try again, or close Pivot of Result 1 and build it again.')
+    // A notification says why: nobody asked for this build, and the builder may be closed or on another group.
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', f.group().table.key, 'Could not update Pivot of Result 1: There is not enough result memory to pivot these rows. Close other results and try again, or close Pivot of Result 1 and build it again.', 'TOO_LARGE')
     // Publishes that change nothing it reads (a sort over the same filters, hiding and showing it) ask nothing more.
     const sorted = view(f.first, 2, filtered.filters)
     await f.show(sorted, 1)
@@ -2103,7 +2105,7 @@ describe("a Pivot following its Table's filters", () => {
     expect(f.results.getSnapshot().t1.view).toBe('results')
   })
 
-  it("keeps a failed Build Pivot's reason when an automatic rebuild then fails too, which only the toolbar says", async () => {
+  it("keeps a failed Build Pivot's reason when an automatic rebuild then fails too, which only a notification says", async () => {
     const f = await following()
     const f1 = view(f.first, 1, [{ op: 'in', column: 0, rows: [2], nulls: false }])
     f.results.setCollapsed('t1', new Set([f.group().pivot!.key]))
@@ -2116,12 +2118,13 @@ describe("a Pivot following its Table's filters", () => {
     // Expanded over F2, the Pivot follows from its recipe and fails: the builder keeps the draft's reason.
     const f2 = view(f.first, 2, [{ op: 'in', column: 0, rows: [3], nulls: false }])
     f2.pivot.mockRejectedValueOnce(new Error('The automatic rebuild failed.'))
+    const fail = vi.spyOn(f.results, 'fail')
     await f.show(f2)
     f.results.setCollapsed('t1', new Set())
     await wait()
     expect(f2.pivot).toHaveBeenCalledWith({ rows: [0], values: [{ aggregate: 'count' }] }, expect.anything())
     expect(f.pivot.getSnapshot().tabs.t1.error).toBe('The draft could not be pivoted.')
-    expect(f.results.getSnapshot().t1.jobNotice).toBe('The automatic rebuild failed.')
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', f.group().table.key, 'Could not update Pivot of Result 1: The automatic rebuild failed.', undefined)
     expect(f.stale()).toBe(true)
   })
 

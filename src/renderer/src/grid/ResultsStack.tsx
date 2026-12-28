@@ -458,7 +458,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const weights = useMemo(() => weightsOf(sets, entryWeights), [sets, entryWeights])
   const collapsed = useMemo(() => collapsedPlaces(sets, collapsedEntries), [sets, collapsedEntries])
   // The grid F6 focuses: the one that last had the focus, else the first.
-  const focused = focusedEntry !== undefined && sets.some(entry => entry.key === focusedEntry) ? focusedEntry : (tab.focused && sets.some(entry => entry.key === tab.focused) ? tab.focused : sets[0]?.key)
+  const used = [focusedEntry, tab.focused].find(key => key !== undefined && sets.some(entry => entry.key === key)), focused = used ?? sets[0]?.key
   const extraMin = useMemo(() => multi ? sets.map(entry => entryNoticesHeight(tab, entry)) : undefined, [multi, sets, tab])
   const layout = useMemo(() => stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} }), [paneHeight, count, weights, minHeight, content, collapsed, extraMin, multi])
   const floors = useMemo(() => setFloors(count, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {} }), [count, minHeight, content, collapsed, extraMin])
@@ -489,6 +489,14 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   }, [])
   /** The stack's height when it was last scrolled to a place of its own (`view.stackScrollTop`). */
   const placedAt = useRef(0)
+  /** While a taller stack has moved away from that place, which is kept for when it is shorter again: the row in use then. */
+  const kept = useRef<{ readonly row: number | undefined } | undefined>(undefined)
+  const rowInUse = useCallback(() => view.focused === undefined ? undefined : view.grids.get(view.focused)?.selection?.active.row, [view])
+  const placeHere = useCallback((element: HTMLElement) => {
+    view.stackScrollTop = element.scrollTop
+    placedAt.current = element.clientHeight
+    kept.current = undefined
+  }, [view])
   const drag = useRef<{ index: number; pointerId: number; startY: number; heights: readonly number[]; floors: readonly number[]; frame?: () => void; y: number } | undefined>(undefined)
   const setWeights = (next: number[] | undefined) => {
     const byEntry = next && new Map(sets.map((entry, place): [EntryKey, number] => [entry.key, next[place]]))
@@ -517,9 +525,11 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   useLayoutEffect(() => {
     const element = stackRef.current
     if (!visible) return
+    // A row chosen while the stack was taller stays where it is seen, as another grid used then does (`focus`).
+    if (element && paneHeight > 0 && kept.current && kept.current.row !== rowInUse()) placeHere(element)
     if (element && paneHeight > 0 && Math.abs(element.scrollTop - view.stackScrollTop) >= 1) element.scrollTop = view.stackScrollTop
     syncScrollRange(view.stackScrollTop)
-  }, [visible, paneHeight, view, syncScrollRange])
+  }, [visible, paneHeight, view, syncScrollRange, rowInUse, placeHere])
   // At most 2 grids mount a frame, so scrolling a stack of 1,000 never builds 12 grids at once. The first ones mount
   // before the pane paints, so the first rows are not a frame later.
   useLayoutEffect(() => {
@@ -594,10 +604,10 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const focus = useCallback((key: EntryKey) => {
     // Another grid used while the stack is taller stays where it is seen, rather than the place kept from before.
     const element = stackRef.current
-    if (element && view.focused !== undefined && view.focused !== key) { view.stackScrollTop = element.scrollTop; placedAt.current = element.clientHeight }
+    if (element && view.focused !== undefined && view.focused !== key) placeHere(element)
     results.focusEntry(tabId, key)
     setFocused(key)
-  }, [results, tabId, view])
+  }, [results, tabId, view, placeHere])
   const captionless = !!tab.bare && count === 1 && !collapsed.has(0) && !tab.sorts.get(sets[0].key)?.filters.length
   const hadCaption = useRef(!captionless), captionFocus = useRef(false)
   const trackFocus = (event: FocusEvent<HTMLDivElement>) => { captionFocus.current = !!(event.target as Element).closest?.('.rs-caption') }
@@ -639,7 +649,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   // A new search starts in the grid on screen, which the stack may have scrolled to without it being used.
   const inView = useRef<() => EntryKey | undefined>(() => undefined)
   inView.current = () => {
-    const index = gridInView(layout, scrollTopRef.current, paneHeight, sets.findIndex(entry => entry.key === focused), collapsed)
+    const index = gridInView(layout, scrollTopRef.current, paneHeight, used === undefined ? -1 : sets.findIndex(entry => entry.key === used), collapsed)
     return index === undefined ? undefined : sets[index]?.key
   }
   useEffect(() => {
@@ -804,14 +814,12 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   }
 
   const stackEl = <div ref={stackRef} className="rs-stack" onFocus={trackFocus} onBlur={trackBlur} onScroll={event => {
-    const { scrollTop: nextTop, clientHeight: height } = event.currentTarget
+    const element = event.currentTarget, { scrollTop: nextTop, clientHeight: height } = element
     // A stack near its end that got taller (the output moved to the right, or drawn before its Messages section opens) is
     // moved up by the browser: the place it had is kept for when it is shorter again.
     const pushed = height > placedAt.current && nextTop < view.stackScrollTop && nextTop >= Math.max(0, layoutRef.current.total - height) - 1
-    if (!pushed) {
-      view.stackScrollTop = nextTop
-      placedAt.current = height
-    }
+    if (pushed) kept.current ??= { row: rowInUse() }
+    else placeHere(element)
     syncScrollRange(nextTop)
   }}>
     <div className="rs-content" style={{ height: layout.total }}>{items}</div>

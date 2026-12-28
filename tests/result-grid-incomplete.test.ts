@@ -60,6 +60,35 @@ describe('an incomplete result\'s grid', () => {
     expect(text).toContain('Canceled. These are the rows read before that.')
     expect(text).not.toContain('See Messages')
   })
+  it('says how each server of a multi-server run stopped, from that server\'s part of it alone', async () => {
+    const f = workbenchFixture()
+    mounted.add(f.dispose)
+    const tab = f.documents.create('SQLQuery1.sql', 'SELECT 1', 'master')
+    const targets = ['east', 'west', 'north'].map(targetKey => ({ targetKey, connectionId: targetKey, provider: 'sqlserver' as const, label: targetKey }))
+    f.results.begin(tab.id, 'q', undefined, { multi: { mode: 'fireAndForget', targets } })
+    const sets = targets.map(({ targetKey }, index) => descriptor(index + 1, { index, targetKey, rowsRead: 3, rowsStored: 3, rowsAvailable: 3, state: 'complete', incomplete: true }))
+    const outcome = (place: number, status: 'cancelled' | 'failed') => ({ ...targets[place], status, batchesCompleted: 0, batchesTotal: 1, rowsAffected: 0, elapsedMs: 1, resultSetIds: [place + 1] })
+    await f.results.finish(tab.id, 'q', { multiSummary: {
+      status: 'cancelled', mode: 'fireAndForget', targets: [outcome(0, 'cancelled'), outcome(1, 'failed'), outcome(2, 'cancelled')], resultSets: sets, discardedResultSets: 0,
+      messages: [
+        { text: 'The query was canceled.', kind: 'error', targetKey: 'east' }, { text: 'Msg 8134\nDivide by zero error encountered.', kind: 'error', targetKey: 'west' },
+        { text: 'Msg 50000\nNo.', kind: 'error', targetKey: 'north' }, { text: 'The query was canceled.', kind: 'error', targetKey: 'north' }
+      ],
+      messagesTruncated: false, elapsedMs: 1, budget: { usedBytes: 1, globalBytes: 1024, queryBytes: 1024, generation: 1, seq: 1 }, completedAt: '2026-12-01T00:00:00.0000000+00:00'
+    } })
+    const lines: (string | undefined)[] = []
+    for (const target of targets) {
+      const entry = f.results.getSnapshot()[tab.id].sets.find(set => set.descriptor.targetKey === target.targetKey)!
+      const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+      mounted.add(() => act(() => root.unmount()))
+      await act(async () => root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(ResultGrid, { tabId: tab.id, entry, count: 3, focused: false, onFocus: () => {} }) })))
+      lines.push(container.querySelector('.rg-strip')?.textContent ?? undefined)
+    }
+    expect(lines).toEqual([
+      expect.stringContaining('Canceled. These are the rows read before that.'), expect.stringContaining('An error stopped this result before its last row.'),
+      expect.stringContaining('An error or the cancel stopped this result before its last row.')
+    ])
+  })
 })
 
 describe('the strip of a BigQuery result', () => {

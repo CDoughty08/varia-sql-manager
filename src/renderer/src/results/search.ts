@@ -128,6 +128,9 @@ export const announceDelayMs = 500
 const searchFailed = 'The results could not be searched.'
 /** A search from an active cell reads its matches from this many rows above it, so the rows on screen above are marked too. */
 const rowsAboveStart = 200
+/** Whether an answer's run of matches ends above `row` with more of them to come. */
+const endsBefore = (found: ResultsSearchResult, row: number) =>
+  found.matchRows.length > 0 && found.matchRows[found.matchRows.length - 1]! < row && found.first + found.matchRows.length < found.total
 type SearchedResults = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'focusedEntry' | 'viewState'>
 
 export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, TabSearch>>> implements Disposable {
@@ -423,8 +426,14 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
         const unchanged = same(target)
         if (unchanged) { add(unchanged); continue }
         try {
-          const from = start?.cell && target.key === start.order[0] ? Math.max(0, start.cell.row - rowsAboveStart) : 0
-          const found = await target.handle.search(tab.text, from, { maxMatches: this.maxMatches, signal: abort.signal })
+          const row = target.key === start?.order[0] ? start.cell?.row : undefined
+          let from = Math.max(0, (row ?? 0) - rowsAboveStart)
+          let found = await target.handle.search(tab.text, from, { maxMatches: this.maxMatches, signal: abort.signal })
+          // Many matches to a row can fill the answer before the active cell: read again from closer to it, then from its row.
+          for (let again = 0; again < 2 && !abort.signal.aborted && row !== undefined && from < row && endsBefore(found, row); again++) {
+            from = again === 0 ? row - Math.floor((found.matchRows[found.matchRows.length - 1]! - from) / 2) : row
+            found = await target.handle.search(tab.text, from, { maxMatches: this.maxMatches, signal: abort.signal })
+          }
           if (abort.signal.aborted) return
           const run = this.gridRun(target, found)
           // This grid's matches shift the place of an active match in a grid after it.

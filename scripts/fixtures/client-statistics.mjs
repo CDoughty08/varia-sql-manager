@@ -43,8 +43,11 @@ export async function checkClientStatistics(page, expect, run, live, app) {
   if (!live) {
     // At the output's default height only the grid scrolls: the notes line below it is in view.
     const height = (await outputPane(page).boundingBox()).height
-    await sizeOutput(page, 262)
-    await expect(outputPane(page).getByText('Measurement scope, comparison rules and unavailable timings', { exact: true })).toBeInViewport({ ratio: 1 })
+    // And in the shorter pane a small window leaves.
+    for (const size of [262, 196]) {
+      await sizeOutput(page, size)
+      await expect(outputPane(page).getByText('Measurement scope, comparison rules and unavailable timings', { exact: true })).toBeInViewport({ ratio: 1 })
+    }
     await sizeOutput(page, height)
   }
   // Query Output's menu without sorting (the report keeps its order), and Save Results As for this page.

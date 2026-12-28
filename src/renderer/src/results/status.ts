@@ -130,16 +130,28 @@ export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusK
 
 /** The backend's line in Messages for a run the user canceled (`CancelledSentence`). It is red there, as in SSMS. */
 export const cancelledSentence = 'The script was canceled. Remaining batches were not executed.'
+/** Every such line: the one above, then those of a multi-server run, said once for each server or once for them all
+ *  (MultiQueryCoordinator.cs). */
+export const cancelSentences: ReadonlySet<string> = new Set([
+  cancelledSentence, 'The query was canceled.', 'The query was canceled during pre-flight.', 'The transaction commit was canceled during preparation; all targets were rolled back.',
+  'The transaction commit was canceled before it was sent.'
+])
+const isCancel = (entry: MessageEntry): boolean => entry.kind === 'error' && cancelSentences.has(entry.text)
 /** An error to count and point out: not the user's own cancel, which the run's status says. */
-export const isRunError = (entry: MessageEntry): boolean => entry.kind === 'error' && entry.text !== cancelledSentence
+export const isRunError = (entry: MessageEntry): boolean => entry.kind === 'error' && !cancelSentences.has(entry.text)
 
 /** Why a result stopped before its last row, from how its run (or its server's part of one) ended. A run that also raised
- *  errors names both, since any of them may have stopped this result. */
+ *  errors names both, since either may have stopped this result. */
 export function incompleteText(status: StatusKind | MultiQueryTargetPhase, messages: readonly MessageEntry[]): string {
   const errors = messages.filter(isRunError).length
-  if (status === 'cancelled' && errors === 0) return 'Canceled. These are the rows read before that.'
+  if (status === 'cancelled') {
+    if (errors === 0) return 'Canceled. These are the rows read before that.'
+    // A BigQuery job canceled from elsewhere says so in an error of its own.
+    if (errors === 1 && !messages.some(isCancel)) return 'The query was canceled. These are the rows read before that. See Messages.'
+    return 'An error or the cancel stopped this result before its last row. See Messages.'
+  }
   // The timeout's own line in Messages is one of the errors.
-  if (status === 'timedOut' && errors <= 1) return 'The query timed out. These are the rows read before that. See Messages.'
+  if (status === 'timedOut') return errors <= 1 ? 'The query timed out. These are the rows read before that. See Messages.' : 'An error or the timeout stopped this result before its last row. See Messages.'
   if (status === 'failed' || status === 'completedWithErrors') return 'An error stopped this result before its last row. See Messages.'
   if (status === 'detached' || status === 'superseded') return 'Varia stopped following the query. These are the rows read before that. See Messages.'
   return 'This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.'
@@ -154,7 +166,7 @@ export function incompleteText(status: StatusKind | MultiQueryTargetPhase, messa
 export function messagesSummary(messages: readonly MessageEntry[]): { readonly count: number; readonly errors: number; readonly errorText: string; readonly label: string; readonly firstError?: string; readonly readable: boolean } {
   let errors = 0, firstError: string | undefined, readable = false
   for (const entry of messages) {
-    if (entry.text === cancelledSentence) continue
+    if (isCancel(entry)) continue
     if (entry.kind !== 'info') readable = true
     if (entry.kind !== 'error') continue
     errors++

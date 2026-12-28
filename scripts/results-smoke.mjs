@@ -3627,6 +3627,17 @@ try {
     await expect(diff.getByRole('rowheader')).toHaveCount(checked === 'true' ? 4 : 5)
     expect(await comparisonControls(diffTools)).toEqual(controlPlaces)
   }
+  // Nor does pressing Exact text or a kind, whose words turn bold.
+  for (const name of ['Exact text', /^1 removed/]) {
+    const pressed = diffTools.getByRole('button', { name, exact: true })
+    if (!await pressed.isVisible()) continue
+    for (const state of ['true', 'false']) {
+      await pressed.click()
+      await expect(pressed).toHaveAttribute('aria-pressed', state)
+      await expect.poll(() => comparisonControls(diffTools)).toEqual(controlPlaces)
+    }
+  }
+  await expect(diff.getByRole('rowheader')).toHaveCount(5)
   // Exact text and Layout are the first controls ComparisonToolbar folds into ⋯ on a narrow pane (Linux 1024x768 has wider fonts).
   const oneRowButton = diffTools.getByRole('button', { name: 'One row', exact: true })
   const exactButton = diffTools.getByRole('button', { name: 'Exact text', exact: true })

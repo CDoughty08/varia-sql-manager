@@ -131,6 +131,11 @@ describe('results toolbar in a narrow pane', () => {
     expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
     expect(Number(value('.rt-strip', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
     expect(value('.rt-inline-right', 'flex')).toBe('0 1 auto')
+    // A selected comparison's tab stays whole beside its filters (ResultsTabs sets its room), with some left for them and the
+    // overflow button. There the facts give way before the filters' words, all at once.
+    expect(value('.rt-strip', 'min-width')).toBe('max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - 140px))')
+    expect(value('.rt-inline-right .rs-filters', 'flex')).toBe('0 1 auto')
+    expect(Number(value('.rt-inline-right > .result-about > .rt-facts', 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
     // A name and a filter's words can end in an ellipsis, so they give way before the facts, which are whole or not there.
     for (const selector of ['.rs-caption-toggle[data-named]', '.rs-filters']) expect(Number(value(selector, 'flex')?.split(' ')[1]), selector).toBeGreaterThanOrEqual(1e6)
     expect(['.rs-caption-facts', '.rt-facts'].map(selector => value(selector, 'flex'))).toEqual(['1 1 auto', '1 1 auto'])

@@ -72,9 +72,11 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   // Search in results, as far as the stack reads it: where the active match is, and whether a grid has shown it yet.
   const listeners = new Set<() => void>()
   let search: Record<string, Partial<TabSearch>> = {}
+  /** What each stack on screen tells a new search to start in. */
+  const shown = new Set<() => string | undefined>()
   const resultsSearch = {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }, getSnapshot: () => search,
-    pendingReveal: (_tabId: string, key: string) => search.t1?.revealEntry === key, trackShown: () => ({ dispose() {} })
+    pendingReveal: (_tabId: string, key: string) => search.t1?.revealEntry === key, trackShown: (_tabId: string, key: () => string | undefined) => { shown.add(key); return { dispose: () => { shown.delete(key) } } }
   }
   const reveal = (key: string) => act(() => { search = { t1: { reveal: (search.t1?.reveal ?? 0) + 1, revealEntry: key, marks: new Map() } }; for (const listener of [...listeners]) listener() })
   const commands = { execute: vi.fn(async () => true) }
@@ -86,8 +88,8 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   const host = container
   /** Draws the stack over the results as published now, and lets it mount its grids (two a frame). Without `closable` the
    *  run is drawn bare, as Peek's is: no close buttons. */
-  const draw = (closable = true, revealFocused = false) => {
-    act(() => { root!.render(createElement(WorkbenchProvider, { workbench, children: createElement('div', { className: 'output-panel' }, createElement('button', { role: 'tab', 'data-output-tab': 'results' }), createElement(ResultsStack, { tabId: 't1', tab: closable ? results.getSnapshot().t1 : { ...results.getSnapshot().t1, bare: true }, revealFocused })) })) })
+  const draw = (closable = true, revealFocused = false, visible = true) => {
+    act(() => { root!.render(createElement(WorkbenchProvider, { workbench, children: createElement('div', { className: 'output-panel' }, createElement('button', { role: 'tab', 'data-output-tab': 'results' }), createElement(ResultsStack, { tabId: 't1', tab: closable ? results.getSnapshot().t1 : { ...results.getSnapshot().t1, bare: true }, revealFocused, visible })) })) })
     for (let frame = 0; frame < 4; frame++) act(() => { vi.advanceTimersByTime(50) })
   }
   const all = <T extends Element = HTMLElement>(selector: string) => [...host.querySelectorAll<T>(selector)]
@@ -102,7 +104,9 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   /** The caption's Collapse button of the entry drawn at a place. */
   const toggle = (place: number) => act(() => { all<HTMLButtonElement>('.rs-caption-toggle')[place].click() })
   const key = (name: string, place: number) => act(() => { all('.rs-splitter')[place].dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true })) })
-  return { results, client, keys, commands, pivot, draw, reveal, names, grids, grid, focused, collapsed, heights, splitters, toggle, key, all }
+  /** The grid a new search starts in, where a stack is on screen to say so. */
+  const searchStart = () => { expect(shown.size).toBeLessThanOrEqual(1); return [...shown][0]?.() }
+  return { results, client, keys, commands, pivot, draw, reveal, searchStart, tracked: () => shown.size, names, grids, grid, focused, collapsed, heights, splitters, toggle, key, all }
 }
 
 describe('the stacked results', () => {
@@ -354,7 +358,7 @@ describe('the stacked results', () => {
     }
   })
 
-  it('go back to where they were scrolled when a pane that got taller, which moves them up, is shorter again, unless another grid was used', () => {
+  it('go back to where they were scrolled when a pane that got taller, which moves them up, is shorter again, unless another grid or another row was used', () => {
     // An offset kept within the content, with a scroll event when it moves, as Chromium's.
     const offsets = new Map<HTMLElement, number>(), before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop')
     const total = (element: HTMLElement) => parseFloat(element.querySelector<HTMLElement>('.rs-content')?.style.height ?? '') || 0
@@ -368,9 +372,10 @@ describe('the stacked results', () => {
     vi.stubGlobal('ResizeObserver', class { constructor(private readonly notify: () => void) {} observe() { observers.add(this.notify) } unobserve() {} disconnect() { observers.delete(this.notify) } })
     try {
       paneHeight = 200
-      const { all, draw, grid, keys } = fixture()
+      const { all, draw, grid, keys, results } = fixture()
       draw()
       const stack = all('.rs-stack')[0]
+      const choose = (key: string, row: number) => { results.gridState('t1', key).selection = { entry: key, blocks: [], active: { row, column: 0 } } }
       const resize = (to: number) => {
         act(() => { paneHeight = to; stack.scrollTop = stack.scrollTop; for (const notify of [...observers]) notify() })
         // The grids now in view mount, two a frame.
@@ -384,6 +389,16 @@ describe('the stacked results', () => {
       resize(200)
       expect(stack.scrollTop).toBe(end)
       act(() => { grid(keys[3])!.click() })
+      choose(keys[3], 4)
+      resize(2000)
+      resize(200)
+      expect(stack.scrollTop).toBe(end)
+      // Another row of the same grid, chosen while the stack was taller, stays where it was seen.
+      resize(2000)
+      choose(keys[3], 5)
+      resize(200)
+      expect(stack.scrollTop).toBe(0)
+      act(() => { stack.scrollTop = Number.MAX_SAFE_INTEGER })
       resize(2000)
       act(() => { grid(keys[0])!.click() })
       resize(200)
@@ -393,6 +408,32 @@ describe('the stacked results', () => {
       if (before) Object.defineProperty(HTMLElement.prototype, 'scrollTop', before)
       else delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop
     }
+  })
+
+  it('start a new search in the grid they are scrolled to, and say nothing once hidden or gone', () => {
+    const { draw, keys, all, grid, searchStart, tracked } = fixture()
+    paneHeight = 400
+    draw()
+    const stack = all('.rs-stack')[0], tops = () => all('.rs-item').map(item => parseFloat(item.style.top))
+    let top = 0
+    Object.defineProperty(stack, 'scrollTop', { configurable: true, get: () => top, set: value => { top = value } })
+    const scroll = (to: number) => { act(() => { top = to; stack.dispatchEvent(new Event('scroll')) }); for (let frame = 0; frame < 4; frame++) act(() => { vi.advanceTimersByTime(50) }) }
+    expect(searchStart()).toBe(keys[0])
+    // Scrolled to Result 3 without using it, then with only the end of Result 1, which was used, still in view.
+    scroll(tops()[2])
+    expect(searchStart()).toBe(keys[2])
+    scroll(0)
+    act(() => { grid(keys[0])!.click() })
+    expect(searchStart()).toBe(keys[0])
+    scroll(tops()[1] - 20)
+    expect(searchStart()).toBe(keys[1])
+    draw(true, false, false)
+    expect(tracked()).toBe(0)
+    draw()
+    expect(tracked()).toBe(1)
+    act(() => { root?.unmount() })
+    root = undefined
+    expect(tracked()).toBe(0)
   })
 
   it('scroll to and open the view Next Result or Go to Result N selects, taking the focus along from a grid only', () => {

@@ -117,6 +117,23 @@ describe('results as tabs', () => {
     expect(revealLeft(0, 50, 100, 80)).toBe(100)
   })
 
+  it('ask the strip for the room of a selected comparison\'s tab with its Close button, and for none while another tab is selected', () => {
+    const { results, three, diff, draw, all } = fixture()
+    draw()
+    const strip = all('.rt-strip')[0], row = strip.parentElement!
+    all('.rt-tab').forEach((tab, place) => {
+      Object.defineProperty(tab, 'offsetLeft', { configurable: true, get: () => place * 100 })
+      Object.defineProperty(tab, 'offsetWidth', { configurable: true, get: () => 100 + place })
+    })
+    act(() => { results.focusEntry('t1', diff) })
+    draw()
+    // The last tab: 103 px and the fade over the tabs before it.
+    expect(row.style.getPropertyValue('--rt-selected-room')).toBe('119px')
+    act(() => { results.focusEntry('t1', three) })
+    draw()
+    expect(row.style.getPropertyValue('--rt-selected-room')).toBe('')
+  })
+
   it('keep the selected tab in view when more tabs are drawn than the strip fits', () => {
     const { results, three, draw, all } = fixture()
     draw()

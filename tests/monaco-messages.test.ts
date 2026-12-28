@@ -1108,6 +1108,21 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(warningFacts.find(el => el.textContent?.includes('14 script tables'))?.hasAttribute('data-tone')).toBe(false)
   })
 
+  it('counts each server\'s errors in the server filter without the user\'s own cancel', () => {
+    const { f, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('multi.sql', 'SELECT 1', 'master')
+    const targets = ['east', 'west'].map(targetKey => ({ targetKey, connectionId: targetKey, provider: 'sqlserver' as const, label: targetKey }))
+    f.results.begin(doc.id, 'q-cancel', undefined, { multi: { mode: 'fireAndForget', targets } })
+    const messages: MessageEntry[] = [
+      { text: 'The query was canceled.', kind: 'error', targetKey: 'east' }, { text: 'Msg 50000\nNo.', kind: 'error', targetKey: 'west' }, { text: 'The query was canceled.', kind: 'error', targetKey: 'west' }
+    ]
+    const host = document.body.appendChild(document.createElement('div')), root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(MessagesView, { tabId: doc.id, tab: { ...f.results.getSnapshot()[doc.id], status: 'cancelled', messages } }) })) })
+    const pills = [...host.querySelectorAll('.messages-filter-pill')].map(pill => [pill.getAttribute('aria-label') ?? pill.textContent, pill.hasAttribute('data-has-error')])
+    expect(pills).toEqual([['All', false], ['east', false], ['west, 1 error', true]])
+  })
+
   it('supports multi-server BigQuery runs with 7 targets: dock summary, filter updates, keyboard splitter resize, and compact strip toggle', () => {
     const { f, fake, workbench } = setupMonacoWorkbench()
     const doc = f.documents.create('multi-bq.sql', 'SELECT 1', 'revenue_prod')

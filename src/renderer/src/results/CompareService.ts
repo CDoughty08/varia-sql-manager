@@ -227,6 +227,8 @@ export const layoutFor = (wanted: DiffLayout, pairs: number): { readonly layout:
 export const fallbackText = 'Too many columns to show one row per entry, so two rows are shown.'
 const sameOptions = (a: CompareOptions, b: CompareOptions): boolean => a.exact === b.exact && a.layout === b.layout && a.context === b.context && JSON.stringify(a.match ?? null) === JSON.stringify(b.match ?? null)
 
+/** What a failure said away from the popover starts with, as its reason alone does not say what failed. */
+const compareFailed = 'Could not compare the results: '
 /** The refusal of a comparison a run has no room for (plan: Concurrency and limits, the 1,000 rule). */
 export const compareFullText = `This query's results already hold ${formatCount(resultLimits.sets)} results, comparisons and pivots included, the most a run keeps. Close some results to compare these.`
 
@@ -262,7 +264,7 @@ interface Running {
   cancelled?: boolean
 }
 
-type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'notify' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls' | 'columnLayout' | 'setBaselineChecker' | 'refreshComparing'>>
+type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'fail' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls' | 'columnLayout' | 'setBaselineChecker' | 'refreshComparing'>>
 type BaselineApi = Pick<VariaApi, 'pinBaseline' | 'unpinBaseline' | 'renameBaseline'>
 type BaselineClient = Pick<ResultClient, 'open' | 'onGeneration'> & Partial<Pick<ResultClient, 'forget'>>
 /** A move between a comparison's differences: its entry and details, its mounted grid, the handle the grid shows, and the
@@ -969,7 +971,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
    *  the comparison takes the focus. Closed meanwhile (Escape, Close, a press or key elsewhere) or moved to another pair,
    *  the comparison is only added, and the focus stays where the user put it; with the focus in another dialog (the
    *  palette) the popover stays, offering Show It, for that dialog to give the focus back to. A failure is said in the
-   *  popover while it shows that pair, else in the toolbar. Returns the entry focused. */
+   *  popover while it shows that pair, else in a notification. Returns the entry focused. */
   async run(tabId: string, o: { readonly holdsFocus?: () => boolean; readonly context?: number } = {}): Promise<EntryKey | undefined> {
     const picker = this.getSnapshot().pickers[tabId], sides = this.sidesOf(tabId)
     if (!picker || !sides) return undefined
@@ -985,14 +987,14 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       : await this.comparePair(tabId, oldId, newId, { exact: picker.exact, quiet: true, remember: true, ...context })
     const same = this.shows(tabId, picker.queryId, oldId, newId, picker.exact)
     if (outcome && 'error' in outcome) {
-      // A failure is said where it was asked for: in the picker while it still shows that pair, else in the toolbar; a
+      // A failure is said where it was asked for: in the picker while it still shows that pair, else in a notification; a
       // refusal of All rows offers Show changes only there, or in the results area's actionable notice.
       const rows = outcome.code === 'DIFF_ROWS_TOO_LARGE'
       if (same) this.update(tabId, rows ? { error: rowsRefusedText, refusedRows: true } : { error: outcome.error })
       // A change of the pair's comparison is refused on that comparison, whose notice asks it again with Changes only.
       else if (rows && shown) this.refuse(shown.key, { exact: picker.exact, ...context })
       else if (rows && outcome.options) this.setActionable(tabId, picker.queryId, oldId, newId, outcome.options)
-      else this.results.notify(tabId, outcome.error)
+      else this.results.fail(tabId, newId, compareFailed + outcome.error, outcome.code)
       return undefined
     }
     if (outcome === undefined || !same || (o.holdsFocus && !o.holdsFocus())) return undefined
@@ -1027,7 +1029,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     return !!picker && (queryId === undefined || picker.queryId === queryId) && sides?.oldSide.id === old && sides.newSide.id === neu && picker.exact === exact
   }
 
-  /** Compare with Previous Result: a grid's set against its previous Table; a failure is said in the toolbar, or in the
+  /** Compare with Previous Result: a grid's set against its previous Table; a failure is said in a notification, or in the
    *  popover while it shows that pair. Cross-engine pairs default to exact text when `exact` is omitted. */
   async compare(tabId: string, key: EntryKey, o: { exact?: boolean } = {}): Promise<void> {
     const from = this.previousOf(tabId, key)
@@ -1044,7 +1046,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   /**
    * Compares two Tables of a run, `old` (−) with `neu` (+), and adds their diff as a comparison. Returns the comparison's
    * entry key; undefined when nothing was started (not two comparable Tables sharing a column, the same comparison already
-   * running) or it was given up; or, with `quiet`, the sentence of a failure instead of saying it in the toolbar.
+   * running) or it was given up; or, with `quiet`, the sentence of a failure instead of saying it in a notification.
    */
   async comparePair(tabId: string, old: EntryKey, neu: EntryKey, o: CompareOptions & { quiet?: boolean; remember?: boolean }): Promise<{ readonly key: EntryKey } | CompareFailure | undefined> {
     const tab = this.results.getSnapshot()[tabId]
@@ -1086,14 +1088,14 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const running = items?.get(id)
     if (running && sameOptions(running.options, options)) return undefined
     running?.abort.abort()
-    // Said in the popover while it shows this pair (it offers this comparison's Cancel), else in the toolbar; a refusal of
+    // Said in the popover while it shows this pair (it offers this comparison's Cancel), else in a notification; a refusal of
     // All rows offers Show changes only there, or in the results area's actionable notice.
     const fail = (text: string, code?: string): CompareFailure | undefined => {
       if (o.quiet) return { error: text, ...code ? { code } : {}, options }
       const rows = code === 'DIFF_ROWS_TOO_LARGE'
       if (this.shows(tabId, tab.queryId, old, neu, o.exact)) this.update(tabId, rows ? { error: rowsRefusedText, refusedRows: true } : { error: text })
       else if (rows) this.setActionable(tabId, tab.queryId, old, neu, options)
-      else this.results.notify(tabId, text)
+      else this.results.fail(tabId, neu, compareFailed + text, code)
       return undefined
     }
     // A run keeps at most resultLimits.sets results, derived ones included: one that would pass it, counting those in

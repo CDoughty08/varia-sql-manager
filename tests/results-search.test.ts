@@ -156,6 +156,30 @@ describe('ResultsSearchService', () => {
     expect(search().marks.get('e1')).toMatchObject({ current: { row: 0, column: 0 } })
   })
 
+  it('starts at the active cell of a wide result, where the matches above it alone fill the first answer', async () => {
+    const { service, searches, set, show, settle, answerAll, search, at } = fixture({ maxMatches: 100 })
+    // Ten matches in every row: 100 of them end 10 rows down from where the search starts reading.
+    const matches: [number, number][] = Array.from({ length: 4_000 }, (_, i) => [Math.floor(i / 10), i % 10])
+    show([set(0, Array.from({ length: 10 }, (_, i) => `c${i}`), matches, 400)])
+    at.cells.set('e1', { row: 300, column: 4 })
+    service.setText('t1', 'x', true)
+    const asked: number[] = []
+    while (searches.length) { asked.push(searches[0].fromRow); searches.shift()!.resolve(); await settle() }
+    // Closer, with rows above it marked too: half the ten rows an answer holds.
+    expect(asked).toEqual([100, 296])
+    expect(search().marks.get('e1')).toMatchObject({ current: { row: 300, column: 4 } })
+    expect(search()).toMatchObject({ current: 3_004, total: 4_000 })
+    // Rows above that match far less than those just before the cell: read from its own row then.
+    const uneven: [number, number][] = [...Array.from({ length: 10 }, (_, i): [number, number] => [100 + i * 15, 0]), ...Array.from({ length: 1_000 }, (_, i): [number, number] => [250 + Math.floor(i / 10), i % 10])]
+    const other = fixture({ maxMatches: 20 })
+    other.show([other.set(0, Array.from({ length: 10 }, (_, i) => `c${i}`), uneven, 400)])
+    other.at.cells.set('e1', { row: 300, column: 0 })
+    other.service.setText('t1', 'x', true)
+    await other.answerAll()
+    expect(other.search().marks.get('e1')).toMatchObject({ current: { row: 300, column: 0 } })
+    await answerAll()
+  })
+
   it('starts column names, and both, in the result on screen too, and again when the results change before its match is found', async () => {
     const { service, searches, set, show, answerAll, search, at } = fixture()
     const sets = [set(0, ['name', 'note'], [[0, 1]]), set(1, ['id', 'name', 'none'], [[3, 0]])]

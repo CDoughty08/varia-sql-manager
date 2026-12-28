@@ -1737,6 +1737,22 @@ describe('results service sorting', () => {
     expect(tab().announcement).toMatch(/^Query executed successfully\..* The result is now windowed in BigQuery: rows are read as you scroll\. Its sort and filters were removed\.$/)
     service.dispose()
   })
+  it('says a filter of too many values in an error notification, and keeps the rows as they were', () => {
+    const { service, client, flush, tab, failed } = fixture()
+    service.begin('t1', 'q1')
+    client.emit('q1', { type: 'resultSet.closed', descriptor: descriptor(1, { index: 0, rowsStored: 100_000, rowsAvailable: 100_000, rowsRead: 100_000 }) })
+    flush()
+    const handle = client.handle(1)!, key = keyAt(service, 't1', 0)
+    handle.snapshot = { ...handle.snapshot, rowsAvailable: 100_000, rowsRead: 100_000, rowsStored: 100_000, state: 'complete' }
+    // The funnel never names this many rows itself; the check holds for whatever asks.
+    const rows = Array.from({ length: limits.views.maxFilterValues + 1 }, (_, row) => row) as unknown as [number, number]
+    expect(service.applyColumnFilter('t1', key, 1, { kind: 'between', rows })).toBe(false)
+    flush()
+    expect(failed.text).toBe(`Could not filter the results: a filter holds at most ${limits.views.maxFilterValues.toLocaleString('en-US')} values.`)
+    expect(tab().jobNotice).toBe('')
+    expect(handle.sort).not.toHaveBeenCalled()
+    expect(service.sortOf('t1', key)).toBeUndefined()
+  })
   it('forgets the view a grid showed and closes its filter snapshots when its result switches, so a copy names no view of the old revision', async () => {
     const { service, client, flush, api } = fixture()
     service.begin('t1', 'q1')

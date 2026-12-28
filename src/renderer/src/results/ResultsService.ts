@@ -3398,9 +3398,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.schedule(tabId)
   }
   /** Work the user asked for over a result failed: an error notification, which keeps the whole reason until it is dismissed.
-   *  The toolbar's notice (`notify`) is for plain facts: it is short, stands beside how the run went, and leaves by itself. */
+   *  `error` is what failed, or its code. The toolbar's notice (`notify`) is for plain facts: it is short, stands beside how the run went, and leaves by itself. */
   fail(tabId: string, entry: EntryKey, text: string, error?: unknown): void {
-    const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
+    const code = typeof error === 'string' ? error : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
     this.events.emit({ type: 'results.failed', tabId, entry, text, ...code ? { code } : {} })
   }
   private clearJobNotice(tabId: string): void {
@@ -3449,7 +3449,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   /**
    * Sends a grid's sort to the backend (each key with the text mode now chosen), replacing the view it has once the new one
    * is built; a newer sort of the same grid cancels this one. No keys closes the view. A failure keeps the last view and
-   * says why in the toolbar.
+   * says why in a notification.
    */
   private applySort(tabId: string, run: Run, index: EntryKey, keys: readonly ViewSortKey[]): void {
     this.applyView(tabId, run, index, keys, run.sorts.get(index)?.filters ?? [], 'sort')

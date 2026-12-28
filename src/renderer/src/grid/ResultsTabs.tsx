@@ -28,10 +28,15 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   const overflowWidth = overflow ? overflow.offsetWidth : 0
   const tabs = [...strip.querySelectorAll<HTMLElement>('.rt-tab')]
   const boxes = tabs.map(tab => ({ el: tab, left: tab.offsetLeft, width: tab.offsetWidth }))
+  const selected = boxes.find(item => item.el.hasAttribute('data-selected'))
+  // The room a comparison's tab asks the strip for (styles.css), clear of the fade on each side that has more tabs.
+  const fades = (selected !== boxes[0] ? stripFade : 0) + (selected !== boxes[boxes.length - 1] ? stripFade : 0)
+  const room = selected?.el.hasAttribute('data-comparison') ? `${selected.width + fades}px` : ''
   const contentEnd = boxes.reduce((max, box) => Math.max(max, box.left + box.width), 0)
   const effectiveTotal = Math.max(totalWidth, contentEnd)
   // Break the +1 overflow hysteresis trap: when `.rt-overflow` is visible and the pane widens enough that every tab
   // fits within the strip plus the space `.rt-overflow` itself occupies, dismiss the overflow button cleanly.
+  if (row.style.getPropertyValue('--rt-selected-room') !== room) row.style.setProperty('--rt-selected-room', room)
   if (overflowWidth > 0 && count > 0 && boxes.length === count && effectiveTotal <= viewWidth + overflowWidth) {
     if (scrollLeft !== 0) strip.scrollLeft = 0
     row.toggleAttribute('data-clip-start', false)
@@ -40,9 +45,8 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   }
   let targetScroll = scrollLeft
   if (reveal) {
-    const target = boxes.find(item => item.el.hasAttribute('data-selected'))
-    if (target) {
-      const start = Math.max(0, target.left - stripFade), end = Math.min(totalWidth, target.left + target.width + stripFade)
+    if (selected) {
+      const start = Math.max(0, selected.left - stripFade), end = Math.min(totalWidth, selected.left + selected.width + stripFade)
       targetScroll = Math.max(0, Math.min(revealLeft(scrollLeft, viewWidth, start, end - start), totalWidth - viewWidth))
     }
   }
@@ -535,7 +539,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
           const spoken = spokenTopItem(item)
           const phase = item.targetPhase ? targetPhaseInfo(item.targetPhase) : undefined
           const needsAriaLabel = !!(item.number || item.short || item.targetKey || (item.combined && (item.statementCount ?? 0) > 1))
-          return <div key={stableKey} className="rt-tab" data-tab-entry={item.key} data-selected={on || undefined} data-named={item.named || undefined}
+          return <div key={stableKey} className="rt-tab" data-tab-entry={item.key} data-selected={on || undefined} data-named={item.named || undefined} data-comparison={!!item.comparison || undefined}
             data-summary={item.summary || undefined} data-combined={item.combined || undefined} data-target-key={item.targetKey}>
             <button type="button" role="tab" id={tabIdOf(item.key, 'result')} aria-selected={on} tabIndex={on ? 0 : -1} title={tip || undefined} {...needsAriaLabel ? { 'aria-label': spoken } : {}}
               aria-setsize={items.length} aria-posinset={first + place + 1} {...on ? { 'aria-controls': id + 'panel' } : {}} onClick={() => selectTopItem(item)}>

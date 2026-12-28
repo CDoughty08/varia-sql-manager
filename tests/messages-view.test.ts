@@ -8,7 +8,7 @@ import type { MessageEntry } from '../src/shared/contracts'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import MessagesView, { jobLinkConnection, messageTail } from '../src/renderer/src/results/MessagesView'
-import { cancelledSentence, completionSentence, endedAt, formatCount, formatDuration, formatElapsed, incompleteText, messagesSummary, runSummary, timeOfDay } from '../src/renderer/src/results/status'
+import { cancelledSentence, cancelSentences, completionSentence, endedAt, formatCount, formatDuration, formatElapsed, incompleteText, isRunError, messagesSummary, runSummary, timeOfDay } from '../src/renderer/src/results/status'
 import { summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -109,16 +109,36 @@ describe('Messages and the status line', () => {
     expect(messagesSummary([info('(1 row affected)'), cancel]).readable).toBe(false)
     expect(messagesSummary([failed, cancel])).toMatchObject({ errors: 1, errorText: '1 error', firstError: 'No.' })
   })
+  it('count no server\'s cancel of a multi-server run either, in the words the backend uses for it', () => {
+    const source = (name: string) => readFileSync(join(import.meta.dirname, '../backend/Varia.Backend/MultiQuery', name), 'utf8')
+    const coordinator = source('MultiQueryCoordinator.cs')
+    const sentences = [...coordinator.matchAll(/const string \w*(?:Cancelled|NotSent)Sentence = "([^"]+)";/g)].map(match => match[1])
+    expect(new Set([cancelledSentence, ...sentences])).toEqual(cancelSentences)
+    // Every other cancel says it is Varia shutting down, which nobody asked the run for.
+    for (const text of [coordinator, source('SqlServerMultiRunner.cs'), source('BigQueryMultiRunner.cs')]) {
+      for (const [, literal] of text.matchAll(/"CANCELLED",\s*"([^"]+)"/g)) expect(literal).toContain('shutdown')
+    }
+    for (const text of cancelSentences) {
+      const cancel = { text, kind: 'error', targetKey: 'east' } as const
+      expect(isRunError(cancel), text).toBe(false)
+      expect(messagesSummary([cancel]), text).toMatchObject({ count: 1, errors: 0, readable: false })
+      expect(incompleteText('cancelled', [cancel]), text).toBe('Canceled. These are the rows read before that.')
+    }
+    // Only an error's own text is a cancel, not a script's print of the same words.
+    expect(messagesSummary([{ text: 'The query was canceled.', kind: 'print' }]).readable).toBe(true)
+  })
   it('say how a result that stopped early was stopped, naming both causes when either may have', () => {
     const cancel = { text: cancelledSentence, kind: 'error' } as const, failed = { text: 'Msg 50000', kind: 'error' } as const, timeout = { text: 'The script exceeded its execution timeout.', kind: 'error' } as const
-    const either = 'This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.'
     expect(incompleteText('cancelled', [cancel])).toBe('Canceled. These are the rows read before that.')
-    expect(incompleteText('cancelled', [failed, cancel])).toBe(either)
+    expect(incompleteText('cancelled', [failed, cancel])).toBe('An error or the cancel stopped this result before its last row. See Messages.')
+    // A BigQuery job canceled from elsewhere says so in an error of its own.
+    expect(incompleteText('cancelled', [failed])).toBe('The query was canceled. These are the rows read before that. See Messages.')
     expect(incompleteText('timedOut', [timeout])).toBe('The query timed out. These are the rows read before that. See Messages.')
-    expect(incompleteText('timedOut', [failed, timeout])).toBe(either)
+    expect(incompleteText('timedOut', [failed, timeout])).toBe('An error or the timeout stopped this result before its last row. See Messages.')
     for (const status of ['failed', 'completedWithErrors'] as const) expect(incompleteText(status, [failed])).toBe('An error stopped this result before its last row. See Messages.')
+    for (const status of ['detached', 'superseded'] as const) expect(incompleteText(status, [])).toBe('Varia stopped following the query. These are the rows read before that. See Messages.')
     // Still running: how it ends is not known yet.
-    expect(incompleteText('running', [])).toBe(either)
+    expect(incompleteText('running', [])).toBe('This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.')
   })
 })
 

@@ -117,7 +117,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
     return <button key={kind} type="button" className={`rg-compare-chip is-${kind}`} data-control={`chip-${kind}`} data-fold-group="chips" tabIndex={-1} aria-pressed={on} aria-label={name}
       {...off || held ? { 'aria-disabled': true } : {}} title={chipTitle}
       onClick={() => { if (!off) compare.toggleKind(tabId, entry.key, kind) }}>
-      <span className="rg-compare-chip-sign" aria-hidden="true">{chipSigns[kind]}</span><span aria-hidden="true">{formatCount(count)}</span><span className="rg-compare-chip-word" aria-hidden="true"> {kind}</span>
+      <span className="rg-compare-chip-sign" aria-hidden="true">{chipSigns[kind]}</span><span aria-hidden="true"><TabLabel text={formatCount(count)} /></span><span className="rg-compare-chip-word" aria-hidden="true"><TabLabel text={kind} /></span>
     </button>
   }
   const focusGrid = () => results.focusEntry(tabId, entry.key)
@@ -162,7 +162,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
       </div>
       <button type="button" className="results-icon-toggle rg-compare-exact" data-control="exact" data-fold-group="exact" aria-pressed={state.exact} tabIndex={-1}
         {...unavailable(state.exact ? 'Exact text: on. Values that differ only by case or trailing spaces count as changed' : 'Exact text: off. Values equal by collation (case, trailing spaces) count as the same')}
-        onClick={() => change({ exact: !state.exact })}><Icon name="case-sensitive" /><span>Exact text</span></button>
+        onClick={() => change({ exact: !state.exact })}><Icon name="case-sensitive" /><TabLabel text="Exact text" /></button>
       <span className="rg-compare-chips" role="group" aria-label="Show rows">
         {chipKinds.map(chip)}
       </span>

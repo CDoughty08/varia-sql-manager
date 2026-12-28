@@ -2276,8 +2276,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-root { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .rt-results { position: relative; display: flex; flex: none; align-items: flex-end; gap: 2px; height: 28px; box-sizing: border-box; padding: 3px 4px 0; overflow: hidden; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 /* The tabs scroll and have their picker, so they give way before the selected result's facts, down to about one
-   tab. The weights are a million apart, so the facts never lose the fraction of a pixel that would end them in an ellipsis. */
-.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: min(40%, var(--varia-resultTab)); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+   tab. The weights are a million apart, so the facts never lose the fraction of a pixel that would end them in an ellipsis.
+   A selected comparison's tab, which has no widest, stays whole with its Close button (--rt-selected-room: its width) while
+   its filters and the overflow button have theirs. */
+.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - 140px)); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rt-strip::-webkit-scrollbar { display: none; }
 .rt-results[data-clip-start] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-end] .rt-strip { mask-image: linear-gradient(to left, transparent, CanvasText var(--varia-space-4)); }
@@ -2298,8 +2300,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Against Save, so a fact left out leaves its room beside the tabs and not between the count and Save. */
 .rt-inline-right .rt-facts { flex: 0 1 auto; justify-content: flex-end; }
 .rt-inline-right > .result-about { justify-content: flex-end; }
-/* As wide as what it holds, so a comparison's filters ask for their whole width; the tabs give way to them. */
-.rt-inline-right .rs-filters { --rs-rows-room: 0px; flex-grow: 0; width: auto; }
+/* As wide as what it holds, so a comparison's filters ask for their whole width; the other tabs give way to them, then the
+   facts, one whole fact at a time, and last the filters' own words. */
+.rt-inline-right .rs-filters { --rs-rows-room: 0px; flex: 0 1 auto; width: auto; }
+.rt-inline-right > .result-about > .rt-facts { flex-shrink: 1e6; }
 .rt-overflow:hover { background: var(--varia-toolbar-hoverBackground); }
 .rt-overflow[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); transition: none; }
 .rt-overflow:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -3106,8 +3110,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* The report fills the pane: tools and status above, the grid (LocalGrid, page) in what is left, the notes under it. */
 .client-statistics { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; padding: var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-/* The header and three rows: a default output pane then holds the tools and the notes too, and only the grid scrolls. */
-.client-statistics > .local-grid { flex: 1; min-height: 84px; }
+/* The header and a row over the scroll bar: a short output pane still holds the tools and the notes too, and only the grid
+   scrolls. That short, the grid leaves out its summary line (GridShell). */
+.client-statistics > .local-grid { flex: 1; min-height: 52px; }
 .client-statistics > details { flex: none; }
 .client-statistics-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-3); }
 .client-statistics-tools label { display: flex; align-items: center; gap: var(--varia-space-2); }

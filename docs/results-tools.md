@@ -166,7 +166,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
   A new search starts in the result you are looking at, from its active cell on, then from its top. It moves to another
-  result only when that one has no match. In **Columns** and **Both**, it starts at the first matching
+  result only when that one has no match. Of stacked results, that is the one you used last while at least half of it
+  shows, else the first that shows whole. In **Columns** and **Both**, it starts at the first matching
   header at or after the active cell's column.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
   and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does). Totals of 10,000 or more are shortened ("1 of 103K", the whole number in the tooltip), a text of up to eight letters shows whole before its count, and while a new text is searched the last count stays, dimmed.
@@ -351,7 +352,7 @@ Sorting, or re-applying the same values, does not mark it.
 
 **Update** (also **Pivot › Update Pivot** in the menu on a cell, and in the palette) rebuilds from the Pivot's own
 build settings (not unbuilt builder edits) over the result as now filtered, replacing it as Build Pivot does; **Cancel**
-shows on the caption meanwhile, and a failure leaves the old Pivot with the reason in the toolbar. It waits for the query
+shows on the caption meanwhile, and a failure leaves the old Pivot and says why in a notification. It waits for the query
 and the result's sort or filter, and is not offered once the backend has stopped.
 
 **Automatic rebuild**, when the result stores at most 500,000 rows (stored, not filtered) and the last build took under
@@ -394,8 +395,7 @@ with " (exact text)" after them when Exact text is on.
   When one of them, or Compare with Previous Result, can't run, it says why.
   Opening **Compare Results** from the Command Palette while naming a baseline replaces the naming dialog.
   An unfinished name is discarded. A pin you already submitted can still finish in the background.
-  If the pin fails after you close or replace the dialog, Results shows the baseline name and reason.
-  If the original results are hidden, closed, or replaced, the error appears in a notification.
+  If the pin fails after you close or replace the dialog, a notification shows the baseline name and reason.
 - First pick: your last choice on that result in this tab (partner and direction), else the nearest earlier result in the
   tab (which **Compare with Previous Result** compares at once), else the first matching pinned baseline or other-tab
   result. Exact text keeps your last explicit choice in the tab; otherwise cross-engine pairs (SQL Server paired with
@@ -559,6 +559,8 @@ fold in [narrow panes](#narrow-and-short-panes).
   because rows mix column types.
 - A comparison's tab reads old → new ("Result 1 → Result 3") beside the comparison icon, each side shortened in the
   middle past 16 characters ("Open ord…sult 1) → Open ord…sult 3)"); its tooltip and accessible name are its full name.
+- In a narrow pane the selected comparison keeps its whole tab with its close button, and its filters are beside the tabs.
+  Its row and column counts leave first, then the filters' words are cut short.
 - Only the visible grid is mounted. Each grid keeps its scroll position, column widths, selection, orientation,
   sort and filters. If you leave at the bottom or right edge, switching back at the same size keeps that edge in view.
   When a taller pane moves a grid up from its last rows, such as with the output on the right, the grid goes back to them
@@ -766,6 +768,8 @@ The **Messages** tab holds the run's log. A query that returns results also show
 | Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
 
 A result that a cancel, a timeout or an error stopped early says which under its grid. The rows read before that stay.
+When the run also raised an error before the cancel or the timeout, the line names both, since either may have stopped it.
+In a multi-server run each server's result says how that server's part ended.
 
 A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their
 messages follow the same rules as those of a run with results. A successful run with no results but an actual plan opens
