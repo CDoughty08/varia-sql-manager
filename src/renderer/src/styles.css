@@ -3336,7 +3336,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
 .status-bar.query-popout-footer > .editor-status { margin-right: 0; }
-.editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); }
+.editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .editor-status-group + .editor-status-group::before { content: ''; width: 1px; height: 12px; background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 /* The file group sets gap: 0 for its dot separators, so its group separator keeps its own space. */
 .editor-status-group.editor-status-file::before { margin-right: var(--varia-space-2); }
@@ -3353,7 +3353,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .editor-status-group:last-child .editor-status-size-warning { margin-right: 0; }
 .status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child .editor-status-size-warning) { margin-right: var(--varia-space-1); }
 /* Short of room, the SQL chip's words give way before the caret's place and the file's facts after it. */
-.editor-status-group { flex-shrink: 0; }
 .editor-status-sql-group { flex-shrink: 1; min-width: calc(var(--varia-glyph-sm) + var(--varia-space-2)); }
 .editor-status-sql { min-width: 0; }
 .editor-status-sql > [data-icon] { flex-shrink: 0; }
