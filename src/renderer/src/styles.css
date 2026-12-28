@@ -8989,6 +8989,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-grid-empty { text-align: center; padding: var(--varia-space-5) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 
 .ssis-param-name-cell, .ssis-secret-cell, .ssis-secret-editor { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; min-width: 0; }
+/* What the value is, not the value itself: in the font of the interface, and cut before it pushes the buttons out of the cell. */
+.ssis-secret-cell > .ssis-pill { min-width: 0; font-family: var(--varia-font-ui); }
+.ssis-secret-cell > .ssis-pill > span:not(.codicon) { overflow: hidden; text-overflow: ellipsis; }
 .ssis-scope-cell, .ssis-toggle-cell { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; min-width: 0; }
 .ssis-ns-prefix { color: var(--varia-descriptionForeground); font-weight: 600; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); flex: none; }
 .ssis-grid-input { height: 22px; padding: 0 6px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); width: 100%; min-width: 0; flex: 1 1 0; box-sizing: border-box; }

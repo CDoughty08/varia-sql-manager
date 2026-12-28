@@ -565,6 +565,7 @@ export default function SsisSearchDock({
       {onLoadSkippedProjects && <button
         type="button"
         className="ui-button"
+        data-control-variant="secondary"
         aria-label={`Load ${unloadedNames}`}
         title={`Load ${unloadedNames} and search again`}
         disabled={loading}
