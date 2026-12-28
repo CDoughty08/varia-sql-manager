@@ -15,7 +15,7 @@ import BigQueryJobCard, { jobLinkConnection } from './BigQueryJobCard'
 import { findErrorSpanAtLine, MessagesDocumentBuilder, visibleErrorSpansWithLine, type IndexedMessage, type MessageLineSpan, type MessagesDocumentView } from './messages-document'
 import type { MessagesViewState, MessagePosition } from './messages-view-state'
 import { registerMessagesEditor } from './messages-editor-registry'
-import { endedStatus, formatCount, plural } from './status'
+import { endedStatus, formatCount, isRunError, plural } from './status'
 
 export { jobLinkConnection }
 
@@ -284,7 +284,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     const counts = new Map<string, number>()
     if (!multi) return counts
     for (const entry of tab.messages) {
-      if (entry.kind !== 'error') continue
+      if (!isRunError(entry)) continue
       const key = entry.targetKey ?? coordinatorFilter
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }

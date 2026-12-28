@@ -12,6 +12,7 @@ import ResultGrid from '../src/renderer/src/grid/ResultGrid'
 import { outputTarget } from '../src/renderer/src/menus/targets'
 import DataViewerGrid from '../src/renderer/src/ssis-studio/DataViewerGrid'
 import type { ResultSetEntry } from '../src/renderer/src/results/ResultsService'
+import { cancelledSentence } from '../src/renderer/src/results/status'
 import { deferred } from './fixtures/documents'
 import { descriptor, summaryOf } from './fixtures/results'
 import { connectionInfo, connectionOptions, queryOutput, workbenchFixture } from './fixtures/workbench'
@@ -26,7 +27,7 @@ afterEach(() => {
 })
 
 describe('an incomplete result\'s grid', () => {
-  it('says it is incomplete unless its host notes why', async () => {
+  const mount = async (value: Partial<QueryResult>) => {
     const f = workbenchFixture()
     mounted.add(f.dispose)
     f.connections.add(connectionInfo('server-a'), connectionOptions)
@@ -37,17 +38,27 @@ describe('an incomplete result\'s grid', () => {
     const queryId = f.queries.getSnapshot()[tab.id].running!.queryId
     const set = descriptor(1, { index: 0, rowsRead: 3, rowsStored: 3, rowsAvailable: 3, state: 'complete', incomplete: true })
     f.resultClient.emit(queryId, { type: 'resultSet.opened', descriptor: set })
-    await act(async () => { run.resolve({ ok: true, value: { ...queryOutput, status: 'failed', resultSets: [set] } }); await executed })
+    await act(async () => { run.resolve({ ok: true, value: { ...queryOutput, ...value, resultSets: [set] } }); await executed })
     const entry = f.results.getSnapshot()[tab.id].sets[0]
-    const strip = async (incompleteNoted: boolean) => {
+    return async (incompleteNoted = false) => {
       const container = document.body.appendChild(document.createElement('div'))
       const root = createRoot(container)
       mounted.add(() => act(() => root.unmount()))
       await act(async () => root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(ResultGrid, { tabId: tab.id, entry, count: 1, focused: false, incompleteNoted, onFocus: () => {} }) })))
       return container.textContent ?? ''
     }
-    expect(await strip(false)).toContain('This result is incomplete')
-    expect(await strip(true)).not.toContain('This result is incomplete')
+  }
+  it('says how it stopped unless its host notes why', async () => {
+    const strip = await mount({ status: 'failed' })
+    const text = 'An error stopped this result before its last row. See Messages.'
+    expect(await strip()).toContain(text)
+    expect(await strip(true)).not.toContain(text)
+  })
+  it('says a canceled run\'s rows are those read before the cancel, with nothing to look up in Messages', async () => {
+    const strip = await mount({ status: 'cancelled', messages: [{ text: 'half way', kind: 'print' }, { text: cancelledSentence, kind: 'error' }] })
+    const text = await strip()
+    expect(text).toContain('Canceled. These are the rows read before that.')
+    expect(text).not.toContain('See Messages')
   })
 })
 

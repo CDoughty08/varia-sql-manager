@@ -18,7 +18,7 @@ import type { DocumentService, TextDocument } from '../services/documents'
 import type { DistinctList, ResultClient, ResultHandle, ResultView } from './ResultClient'
 import type { ResultKey } from './worker-protocol'
 import { sortKindOf } from '../../../shared/results/sort-kind'
-import { completionSentence, formatCount, plural, truncationLimitFor, type CellCapLimits } from './status'
+import { completionSentence, formatCount, isRunError, plural, truncationLimitFor, type CellCapLimits } from './status'
 import { columnFilterKind, conditionFilter, conditionKind, sameFilterFamily, type ColumnCondition } from './column-filter'
 import { retainedPlanLimits, type RetainedPlansService, type SnapshotSource } from '../plans/RetainedPlansService'
 import { orderPlanEntries } from '../plans/sources'
@@ -3099,11 +3099,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.settled.set(key, { rows, strip: descriptor.incomplete || descriptor.truncated !== undefined })
   }
 
-  /** An error, PRINT or RAISERROR output opens the strip, unless the user opened or closed it in this run. SQL Server's other
+  /** An error (not the user's own cancel), PRINT or RAISERROR output opens the strip, unless the user opened or closed it in this run. SQL Server's other
    *  messages (warnings, SET STATISTICS output) show in it without opening it. */
   private openStripFor(run: Run, entries: readonly MessageEntry[]): void {
     if (run.strip || run.stripManual) return
-    if (entries.some(entry => entry.kind === 'error' || entry.kind === 'print')) run.strip = true
+    if (entries.some(entry => isRunError(entry) || entry.kind === 'print')) run.strip = true
   }
 
   private totalRows(run: Run): number {

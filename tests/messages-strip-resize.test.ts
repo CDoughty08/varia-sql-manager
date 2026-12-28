@@ -13,6 +13,7 @@ import { minGridHeight } from '../src/renderer/src/grid/stack'
 import { tabsLeast, tabsNeed } from '../src/renderer/src/grid/ResultsTabs'
 import OutputPane, { stripRoom } from '../src/renderer/src/results/OutputPane'
 import { setKey } from '../src/renderer/src/results/ResultsService'
+import { cancelledSentence } from '../src/renderer/src/results/status'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -339,5 +340,24 @@ describe('the Messages strip divider', () => {
     relayout()
     expect(pane.sash()).toBeNull()
     expect(document.activeElement).toBe(pane.toggle())
+  })
+
+  it('points out no error for a cancel the user asked for, though Messages keeps its line', () => {
+    const f = fixture(), id = f.query('a.sql')
+    const cancelled = (queryId: string, messages: MessageEntry[]) => act(() => {
+      f.results.begin(id, queryId)
+      f.results.finish(id, queryId, { summary: summaryOf([descriptor(1)], { status: 'cancelled', messages: [...messages, { text: cancelledSentence, kind: 'error' }] }) })
+    })
+    cancelled('first', [{ text: '(5 rows affected)', kind: 'info' }])
+    const pane = f.mount(id), tab = () => pane.host.querySelector('[data-output-tab="messages"]')!
+    // Nothing to read beyond row counts: the grid keeps the strip's room.
+    expect(pane.strip()).toBeNull()
+    expect(tab().getAttribute('aria-label')).toBe('Messages, 2 messages')
+    expect(tab().querySelector('.error-count')).toBeNull()
+    expect(f.output.get(id).error).toBe(false)
+    cancelled('second', [{ text: 'Msg 50000, Level 16, State 1, Line 1\nNo.', kind: 'error' }])
+    expect(pane.toggle().getAttribute('aria-label')).toBe('Messages, 2 messages, 1 error')
+    expect(tab().getAttribute('aria-label')).toBe('Messages, contains errors')
+    expect(f.output.get(id).error).toBe(true)
   })
 })

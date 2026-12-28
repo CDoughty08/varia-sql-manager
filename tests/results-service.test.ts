@@ -6,7 +6,7 @@ import { EventBus } from '../src/renderer/src/core/events'
 import type { PinnedSnapshot } from '../src/renderer/src/results/CellPreviews'
 import { cellPreviewRequests } from '../src/renderer/src/results/cell-preview'
 import { entryName, expiredRefusal, filterLabel, filteredColumns, fitsFreeMemory, kindLabel, ResultsService, resultLimits, transposedView, type ResultSetEntry } from '../src/renderer/src/results/ResultsService'
-import { truncationLimitFor } from '../src/renderer/src/results/status'
+import { cancelledSentence, truncationLimitFor } from '../src/renderer/src/results/status'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import { overlappingSelectionMessage, select, selectAll } from '../src/renderer/src/grid/selection'
 import { openEnd } from '../src/renderer/src/grid/constants'
@@ -221,6 +221,10 @@ describe('results service', () => {
     service.begin('t1', 'q3')
     service.finish('t1', 'q3', { error: 'The SQL backend stopped while this script was running. It was not re-run.', code: 'BACKEND_LOST' })
     expect(tab().strip).toBe(true)
+    // The user's own cancel is no error to show.
+    service.begin('t1', 'q2b')
+    service.finish('t1', 'q2b', { summary: summaryOf([descriptor(3)], { status: 'cancelled', messages: [{ text: cancelledSentence, kind: 'error' }] }) })
+    expect(tab().strip).toBe(false)
     // Opened by the user, it starts open in the next run; another tab keeps its own.
     service.begin('t1', 'q4')
     service.setStrip('t1', true)

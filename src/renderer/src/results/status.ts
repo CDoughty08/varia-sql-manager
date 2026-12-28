@@ -1,5 +1,5 @@
 // The output pane's sentences: the status line, the live region at completion, and byte and row counts.
-import type { MessageEntry, QueryStatus, ResultColumn } from '../../../shared/contracts'
+import type { MessageEntry, MultiQueryTargetPhase, QueryStatus, ResultColumn } from '../../../shared/contracts'
 import { processedFact } from '../../../shared/bigquery/cost'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 
@@ -128,14 +128,33 @@ export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusK
   return { tone, icon, outcome: o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
 }
 
+/** The backend's line in Messages for a run the user canceled (`CancelledSentence`). It is red there, as in SSMS. */
+export const cancelledSentence = 'The script was canceled. Remaining batches were not executed.'
+/** An error to count and point out: not the user's own cancel, which the run's status says. */
+export const isRunError = (entry: MessageEntry): boolean => entry.kind === 'error' && entry.text !== cancelledSentence
+
+/** Why a result stopped before its last row, from how its run (or its server's part of one) ended. A run that also raised
+ *  errors names both, since any of them may have stopped this result. */
+export function incompleteText(status: StatusKind | MultiQueryTargetPhase, messages: readonly MessageEntry[]): string {
+  const errors = messages.filter(isRunError).length
+  if (status === 'cancelled' && errors === 0) return 'Canceled. These are the rows read before that.'
+  // The timeout's own line in Messages is one of the errors.
+  if (status === 'timedOut' && errors <= 1) return 'The query timed out. These are the rows read before that. See Messages.'
+  if (status === 'failed' || status === 'completedWithErrors') return 'An error stopped this result before its last row. See Messages.'
+  if (status === 'detached' || status === 'superseded') return 'Varia stopped following the query. These are the rows read before that. See Messages.'
+  return 'This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.'
+}
+
 /**
  * The Messages strip's line: "Messages · 2 · no errors", or "· 1 error", with its spoken name ("Messages, 2 messages, no
  * errors", as the Messages view's tab names its count), the first error's message (its second line, after SSMS's "Msg …"
- * line) for a closed strip, and whether there is anything but Varia's own row counts and notes to read (`readable`).
+ * line) for a closed strip, and whether there is anything but Varia's own row counts and notes, and the user's own cancel,
+ * to read (`readable`).
  */
 export function messagesSummary(messages: readonly MessageEntry[]): { readonly count: number; readonly errors: number; readonly errorText: string; readonly label: string; readonly firstError?: string; readonly readable: boolean } {
   let errors = 0, firstError: string | undefined, readable = false
   for (const entry of messages) {
+    if (entry.text === cancelledSentence) continue
     if (entry.kind !== 'info') readable = true
     if (entry.kind !== 'error') continue
     errors++

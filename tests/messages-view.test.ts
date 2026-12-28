@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { MessageEntry } from '../src/shared/contracts'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import MessagesView, { jobLinkConnection, messageTail } from '../src/renderer/src/results/MessagesView'
-import { completionSentence, endedAt, formatCount, formatDuration, formatElapsed, messagesSummary, runSummary, timeOfDay } from '../src/renderer/src/results/status'
+import { cancelledSentence, completionSentence, endedAt, formatCount, formatDuration, formatElapsed, incompleteText, messagesSummary, runSummary, timeOfDay } from '../src/renderer/src/results/status'
 import { summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -98,7 +100,25 @@ describe('Messages and the status line', () => {
     // The first error's message without SSMS's "Msg …" line; one Varia wrote (lost, cancelled) whole.
     expect(messagesSummary([info('a'), { text: 'Msg 8134, Level 16, State 1, Line 3\nDivide by zero error encountered.', kind: 'error' }, { text: 'Msg 2', kind: 'error' }]))
       .toMatchObject({ errorText: '2 errors', label: 'Messages, 3 messages, 2 errors', firstError: 'Divide by zero error encountered.', readable: true })
-    expect(messagesSummary([{ text: 'The query was canceled.', kind: 'error' }])).toMatchObject({ errorText: '1 error', label: 'Messages, 1 message, 1 error', firstError: 'The query was canceled.' })
+    expect(messagesSummary([{ text: 'The SQL backend restarted.', kind: 'error' }])).toMatchObject({ errorText: '1 error', label: 'Messages, 1 message, 1 error', firstError: 'The SQL backend restarted.' })
+  })
+  it('count the errors of a canceled run without the cancel itself, in the words the backend uses', () => {
+    expect(readFileSync(join(import.meta.dirname, '../backend/Varia.Backend/SqlService.cs'), 'utf8')).toContain(`CancelledSentence = "${cancelledSentence}";`)
+    const cancel = { text: cancelledSentence, kind: 'error' } as const, failed = { text: 'Msg 50000, Level 16, State 1, Line 1\nNo.', kind: 'error' } as const
+    expect(messagesSummary([{ text: 'printed', kind: 'print' }, cancel])).toEqual({ count: 2, errors: 0, errorText: 'no errors', label: 'Messages, 2 messages, no errors', readable: true })
+    expect(messagesSummary([info('(1 row affected)'), cancel]).readable).toBe(false)
+    expect(messagesSummary([failed, cancel])).toMatchObject({ errors: 1, errorText: '1 error', firstError: 'No.' })
+  })
+  it('say how a result that stopped early was stopped, naming both causes when either may have', () => {
+    const cancel = { text: cancelledSentence, kind: 'error' } as const, failed = { text: 'Msg 50000', kind: 'error' } as const, timeout = { text: 'The script exceeded its execution timeout.', kind: 'error' } as const
+    const either = 'This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.'
+    expect(incompleteText('cancelled', [cancel])).toBe('Canceled. These are the rows read before that.')
+    expect(incompleteText('cancelled', [failed, cancel])).toBe(either)
+    expect(incompleteText('timedOut', [timeout])).toBe('The query timed out. These are the rows read before that. See Messages.')
+    expect(incompleteText('timedOut', [failed, timeout])).toBe(either)
+    for (const status of ['failed', 'completedWithErrors'] as const) expect(incompleteText(status, [failed])).toBe('An error stopped this result before its last row. See Messages.')
+    // Still running: how it ends is not known yet.
+    expect(incompleteText('running', [])).toBe(either)
   })
 })
 

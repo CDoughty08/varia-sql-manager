@@ -4133,7 +4133,7 @@ try {
   await queryBarButton(page, 'Cancel').click()
   await expect(status()).toContainText(/^Canceled · /)
   await outputTab(/^Results/).click()
-  await expect(strip()).toContainText('This result is incomplete')
+  await expect(strip()).toContainText('Canceled. These are the rows read before that.')
   // A grid holds only its rows: the strip (a status, here with no Retry) is outside the table structure.
   await expect(grid().locator('[role="status"], button')).toHaveCount(0)
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))

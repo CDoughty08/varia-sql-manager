@@ -760,8 +760,11 @@ The **Messages** tab holds the run's log. A query that returns results also show
 | Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it, with the first error's heading and text in view. In a shorter pane it stays one line, with the first error in it if there is one. |
 | Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
 
+| Returns results and is canceled by you | In the **Messages** tab, in red. The cancel does not count as an error, and does not show or open the strip. |
 A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their
 messages follow the same rules as those of a run with results. A successful run with no results but an actual plan opens
+A result that a cancel, a timeout or an error stopped early says which under its grid. The rows read before that stay.
+
 **Execution plan**.
 
 Click the strip's line to open or close it. Closing it lasts for this run. Opening it also applies to later runs, even

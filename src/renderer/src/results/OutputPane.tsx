@@ -36,7 +36,7 @@ import { usePulse } from './usePulse'
 import type { EndedRun, OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
-import { formatCount, formatDuration, formatElapsed, messagesSummary, multiRowsText, plural, runSummary, endedAt } from './status'
+import { formatCount, formatDuration, formatElapsed, isRunError, messagesSummary, multiRowsText, plural, runSummary, endedAt } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
 interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
@@ -573,7 +573,7 @@ function OutputPane(props: Props) {
   const layoutFocus = useLayoutFocus(tabs, () => tabId ? results.focusedEntry(tabId)?.key : undefined)
   const plans = plansOf(tab)
   const planCount = estimated ? estimated.result?.plans.length ?? 0 : plans.length
-  const errors = !!tab?.messages.some(entry => entry.kind === 'error')
+  const errors = !!tab?.messages.some(isRunError)
   // Closed results keep the tab, without a count of sets that are gone. The count is of the query's own results (groups):
   // a Pivot or a comparison is a view of them, not one more, so with only comparisons left the badge hides.
   const sets = tab && tab.status !== 'closed' ? tab.groups.length : 0, messages = tab?.messages.length ?? 0
