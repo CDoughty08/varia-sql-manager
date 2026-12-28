@@ -157,8 +157,8 @@ These decide the answer. They are counts, so they do not depend on the machine:
 *Wrong* means that the oracle found a lost or doubled id, a broken wire that neither side had, a name with another meaning, a value from another
 place or one that is not there, a step that waits for less or still waits as above, a circle, a step that runs where nobody let it run or is left
 out or not sure to run as above, one that is not in the loop, transaction or lane that a side made around it, one that had two of a kind of which
-each side changed another one or that a side took away, a value that still comes from
-where a side took it away, two sources in one step or block, or an order that nobody chose. With the sides swapped, the bytes and the questions were always the same.
+each side changed another one or that a side took away, a value that still comes from where a side took it away, two sources in one step or block,
+or an order that nobody chose. With the sides swapped, the bytes and the questions were always the same.
 
 So Git gave a wrong file without a word in 121 of 1,918, about 6 in 100. In 27 this merge asks although
 the file of Git is right. The random edits are not like the work of people, so the shares say nothing about real files.
