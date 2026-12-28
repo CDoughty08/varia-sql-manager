@@ -3624,7 +3624,7 @@ try {
     await expect(resultsToolsMenu(page)).toHaveCount(0)
     expect(await comparisonControls(diffTools)).toEqual(controlPlaces)
     await rm(join(control, 'hold', 'results.diff'))
-    await expect(diff.getByRole('rowheader')).toHaveCount(checked === 'true' ? 3 : 5)
+    await expect(diff.getByRole('rowheader')).toHaveCount(checked === 'true' ? 4 : 5)
     expect(await comparisonControls(diffTools)).toEqual(controlPlaces)
   }
   // Exact text and Layout are the first controls ComparisonToolbar folds into ⋯ on a narrow pane (Linux 1024x768 has wider fonts).
