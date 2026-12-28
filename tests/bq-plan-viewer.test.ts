@@ -438,6 +438,40 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(liveRegion.textContent).toContain('Selected stage S00: Input')
   })
 
+  it('lists the stages while forced colors are on, and keeps the stage and the keyboard focus as the list and the graph take turns', async () => {
+    const listeners = new Set<() => void>()
+    let forced = true
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return query === '(forced-colors: active)' && forced },
+      addEventListener: (_: string, listener: () => void) => { listeners.add(listener) }, removeEventListener: (_: string, listener: () => void) => { listeners.delete(listener) }
+    }))
+    cleanups.push(() => { vi.unstubAllGlobals() })
+    const force = async (on: boolean) => { forced = on; await act(async () => { for (const listener of [...listeners]) listener() }); await flush() }
+    const { host } = await mount(createElement(BigQueryPlanViewer, {
+      connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'bq_job_1', location: 'US', api: { bigQueryJobPlan: vi.fn(async () => ({ ok: true as const, value: samplePlan })) }
+    }))
+    await flush()
+    const graph = () => host.querySelector<HTMLElement>('.bq-plan-canvas-host')
+    const cards = () => [...host.querySelectorAll<HTMLElement>('[role="listbox"][aria-label="Query plan stages"] [role="option"]')]
+    expect([graph(), cards().length]).toEqual([null, sampleStages.length])
+    await act(async () => { cards()[1].focus(); cards()[1].click() })
+
+    await force(false)
+    expect(cards()).toEqual([])
+    expect(document.activeElement).toBe(graph())
+    await force(true)
+    expect(graph()).toBeNull()
+    expect(cards()[1].getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(cards()[1])
+
+    // Focus that is elsewhere stays there.
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    cleanups.push(() => { elsewhere.remove() })
+    elsewhere.focus()
+    await force(false)
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
   it('caches completed BigQuery plans across unmount/remount so switching panes does not refetch', async () => {
     const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
     const first = await mount(
