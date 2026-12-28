@@ -578,6 +578,18 @@ describe('what the designers pass on', () => {
     expect(engine.cameras).toEqual([{ x: 0, y: 0, scale: 1 }])
   })
 
+  it('tells Column Lineage that the Data Flow opened is still loading, and that one could not be loaded', async () => {
+    const other = task('{55555555-5555-4555-8555-555555555555}', 'Empty', 'DataFlow')
+    let fail = (_error: Error) => {}
+    const studio = { loadDataFlow: async ({ taskId }: { taskId: string }) => taskId === other.id ? new Promise((_, reject) => { fail = reject }) : flow }
+    const { columnLineage, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio, view: { dataFlowTasks: [loadTask, other] } })
+    expect(columnLineage.binding?.unread).toBeUndefined()
+    changeView({ activeTaskId: other.id })
+    await vi.waitFor(async () => { await act(async () => {}); expect(columnLineage.binding).toMatchObject({ unread: 'loading', components: [] }) })
+    await act(async () => { fail(new Error('The package file is gone.')) })
+    expect(columnLineage.binding).toMatchObject({ unread: 'failed', components: [] })
+  })
+
   it('says in the Event Handlers tab too that a small canvas has no minimap', async () => {
     const handler = { id: 'h', refId: 'Package.EventHandlers[OnError]', dtsId: '{h}', eventName: 'OnError', disabled: false, executables: [task('n', 'Notify', 'SendMail')], precedenceConstraints: [] }
     const { host, button, resize } = await mountDesigner('Control Flow', { ...nightly, eventHandlers: [handler] })
