@@ -489,9 +489,10 @@ describe('Unsaved variables in an expression', () => {
       expect(evaluate).toHaveBeenCalledTimes(1)
     })
 
-    it('are listed by an open editor from the values it opened with, or as a save left them', async () => {
-      const { type, openEditor, evaluateExpression, exprHook, settle, save } = await openGrid()
-      evaluateExpression.mockImplementation(() => new Promise(() => {}))
+    it('are listed by an open editor from the values it opened with, or as a save left those it still waits for', async () => {
+      const { type, openEditor, evaluateExpression, exprHook, settle, save, preview } = await openGrid()
+      const held: (() => void)[] = []
+      evaluateExpression.mockImplementation(() => new Promise(resolve => { held.push(() => resolve(evaluated('late'))) }))
       type('1')
       await openEditor('Alone')
       const shown = vi.fn((_previews: ReadonlyMap<string, string>) => {})
@@ -501,6 +502,31 @@ describe('Unsaved variables in an expression', () => {
       expect([...shown.mock.lastCall![0]]).toEqual([])
       await save()
       expect([...shown.mock.lastCall![0]]).toEqual([['User::Outer', 'old!'], ['User::Inner', 'old']])
+      evaluateExpression.mockImplementation(async () => evaluated('later'))
+      held.forEach(answer => answer())
+      exprHook.mockResolvedValueOnce({ accepted: true, expression: '"inner " + @StagingRowCount' })
+      await openEditor('Inner')
+      await settle()
+      expect(preview('Inner')).toBe('later')
+      expect([...shown.mock.lastCall![0]]).toEqual([['User::Outer', 'old!'], ['User::Inner', 'old']])
+    })
+
+    it('stay listed in an open editor when the grid is edited again and saved', async () => {
+      const { type, openEditor, exprHook, settle, save, preview } = await openGrid()
+      type('1')
+      await openEditor('Alone')
+      const shown = vi.fn((_previews: ReadonlyMap<string, string>) => {})
+      cleanups.push(exprHook.mock.lastCall![0].followPreviews!(shown))
+      await settle()
+      const opened = new Map([['User::Outer', 'inner 1!'], ['User::Inner', 'inner 1']])
+      expect(shown.mock.lastCall![0]).toEqual(opened)
+      type('2')
+      await settle()
+      expect(preview('Inner')).toBe('inner 2')
+      expect(shown.mock.lastCall![0]).toEqual(opened)
+      await save()
+      expect(preview('Inner')).toBe('old')
+      expect(shown.mock.lastCall![0]).toEqual(opened)
     })
 
     it('are shown together when there are many, without another round for each', async () => {

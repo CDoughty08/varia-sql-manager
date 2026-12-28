@@ -78,17 +78,20 @@ export function gridExpressionScope(store: VariablesSessionStore, packageId: str
     removedVariables: removedVariables(snapshot, position, rows),
     ...(listed.length ? {
       followPreviews: show => {
+        const shown = new Map<string, string>()
         const report = () => {
           const now = store.get(packageId)
-          if (!now?.snapshot) return
-          const inScope = now.snapshot === snapshot ? undefined : variablesOfScope(now.snapshot, position, now.rows)
+          // One that is shown stays: the editor keeps to the values it opened with, whatever is edited or saved later.
+          if (!now?.snapshot || shown.size === listed.length) return
+          // A save brings the previews of what it saved, and rows of its own.
+          const saved = now.snapshot === snapshot ? undefined : variablesOfScope(now.snapshot, position, now.snapshot.variables)
           const byKey = new Map(now.rows.map(row => [row.localKey, row]))
-          show(new Map(listed.flatMap(({ localKey, namespace, name }): [string, string][] => {
-            const token = `${namespace}::${name}`
-            // A save brings the previews of what it saved, and rows of its own.
-            const row = inScope ? inScope.get(token.toLowerCase()) : byKey.get(localKey)
-            return row && (inScope || row.previewBasis === waiting.get(localKey)) ? [[token, previewOf(row)]] : []
-          })))
+          for (const { localKey, namespace, name } of listed) {
+            const token = `${namespace}::${name}`, row = byKey.get(localKey)
+            const variable = saved ? saved.get(token.toLowerCase()) : row?.previewBasis === waiting.get(localKey) ? row : undefined
+            if (variable && !shown.has(token)) shown.set(token, previewOf(variable))
+          }
+          show(new Map(shown))
         }
         const stop = store.subscribe(packageId, report)
         report()
