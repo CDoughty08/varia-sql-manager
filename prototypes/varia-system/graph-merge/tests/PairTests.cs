@@ -4,7 +4,7 @@ namespace Varia.Proofs.GraphMerge.Tests;
 
 /// <summary>
 /// Every pair of kinds of edits, at every place of a few small graphs that together have all that a graph can have here: chains, wires for a
-/// failure, containers, loops, lanes, variables, Stages, Keep going, cases, and settings in a block or with an order. One edit is yours and the other one theirs. So it is known and not
+/// failure, containers, loops, lanes, variables, Stages, Keep going, cases, cleanup steps, and settings in a block or with an order. One edit is yours and the other one theirs. So it is known and not
 /// guessed which combinations the merge was tried on. The oracle judges each file.
 /// </summary>
 static class PairTests
@@ -385,6 +385,40 @@ static class PairTests
               }
             } // f
             """)),
+        ("cleanup steps that undo a container and a step", Graph("""
+            step s tool=t0 id=s1 {
+              bind v1 "1"
+            }
+            sequence p id=p1 {
+              after s on=success
+              retry v2
+              step a tool=t0 id=a1 {
+                bind v3 "1"
+              }
+              step b tool=t0 id=b1 {
+                after a on=success
+              }
+            } // p
+            step c tool=t0 id=c1 {
+              after p on=any
+              undoes p tag=v4
+            }
+            sequence q id=q1 {
+              after p on=success
+              step d tool=t0 id=d1 {
+                bind v5 "1"
+              }
+              step e tool=t0 id=e1 {
+                after d on=success
+              }
+              finally {
+                step u tool=t0 id=u1 {
+                  undoes d tag=v6
+                  restart-if-changed e tag=v7
+                }
+              }
+            } // q
+            """)),
         (Rest, Graph("""
             var n value=0
             sequence p id=p1 {
@@ -408,6 +442,10 @@ static class PairTests
               catch {
               }
             } // p
+            step c tool=t0 id=c1 {
+              after p on=any
+              undoes p tag=v13
+            }
             switch "x" id=i1 {
               case "one" {
                 sequence r id=r1 {
@@ -523,7 +561,7 @@ static class PairTests
         {
             var (line, at) = (lines[i], i);
             if (line.TrimStart().StartsWith("after ", StringComparison.Ordinal)) foreach (var how in new[] { "success", "failure", "any" }) Line("change a condition", at, $"{line[..line.IndexOf("on=", StringComparison.Ordinal)]}on={how}");
-            if (line.TrimStart().Split(' ')[0] is "bind" or "into" or "one-transaction" or "keep-one-connection" or "time-limit" or "table" or "column") Line("take a setting away", at, null);
+            if (line.TrimStart().Split(' ')[0] is "bind" or "into" or "undoes" or "one-transaction" or "keep-one-connection" or "time-limit" or "table" or "column") Line("take a setting away", at, null);
             var (margin, word) = (line[..(line.Length - line.TrimStart().Length)], line.TrimStart().Split(' ')[0]);
             // Each side takes another source, so that both together would be two.
             if (word == "table") Line("take another source", at, $"{margin}{(side == 1 ? "query" : "procedure")} {tag}");
@@ -611,6 +649,16 @@ static class PairTests
                 foreach (var with in beside.Items.Where(other => other == item || !other.IsLane && before.Uses.Any(use => use.IsOrderWire && use.Owner == other && use.Target?.Item == item)))
                     Do(word == "sequence" ? "wrap" : "wrap in a loop", $"wrap {(with == item ? "" : with.Name + " and ")}{name} in a {word}", editor => editor.Wrap(with == item ? [item.Id!] : [item.Id!, with.Id!], new NewItem(word, $"w{side}", [], [])), text => text.Replace($"for-each w{side} id", $"for-each w{side} in=\"list\" id"));
         }
+        // A cleanup step names a container or only a step of it, or begins to undo something that it waits for.
+        foreach (var use in page.Values.Values.SelectMany(uses => uses).Where(use => use.Kind == "naming" && use.Means.Split(' ') is [_, "step", ..]))
+        {
+            var target = before.Item(use.Means.Split(' ')[0]);
+            foreach (var path in target.Items.Where(item => !item.IsLane && item.Name != null).Select(item => $"{use.Path}.{item.Name}").Concat(target.Parent is { IsRoot: false, Name: { } around } ? [around] : []))
+                if (page.Means(use.Block, path, use.Kind).Length > 0) Line("undo more or less", use.Block.Number, lines[use.Block.Number].Replace($" {use.Path} ", $" {path} "));
+        }
+        foreach (var item in items.Where(item => item.Word == "step" && item.Parent!.Word != "dataflow" && !item.Settings.Exists(node => node.Name == "undoes")))
+            foreach (var first in item.Parent!.Items.Where(first => first.Name != null && first != item && page.Waits(page.Items[item.Id!], first.Id!) > 0))
+                foreach (var path in first.Items.Where(inner => !inner.IsLane && inner.Name != null).Select(inner => $"{first.Name}.{inner.Name}").Prepend(first.Name!)) Set("undo something", item, $"undoes {path} tag={tag}");
         // What a graph or a container hands out, from each step in it and from a variable.
         foreach (var box in before.Items.Where(box => box.IsRoot || box.Word is "sequence" or "for-each"))
         {

@@ -42,6 +42,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         RunTable[] others = [new(yours), new(theirs)];
         CompareRuns(now, was, sides, runs, first, others);
         if (questions.Count == 0) CompareValues(now, values, before, known, runs, first, others);
+        if (questions.Count == 0) ComparePairs(new(merged), new(origin), new(yours), new(theirs));
         return questions;
     }
 
@@ -602,6 +603,61 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
             string Say(Value? one, string? finds) => one == null ? "do not have this there" : finds == null ? $"do not let {Called(value.Reading.Owner)} {(value.IsAtEnd ? "end well" : "run")} then" : finds == SourceTable.There ? "let it give the value of that step" : $"have it so that {Told(finds)}";
             string Told(string finds) => IsNone(finds) ? "that step has not succeeded, so there is no value" : finds == "by " ? "no step has filled it" : $"it has the value of {string.Join(" and ", finds[3..].Split(", ").Select(id => items.Items.TryGetValue(id[1..], out var step) ? Called(step) : id))}";
         }
+    }
+
+    /// <summary>
+    /// A step can be right by itself and no longer belong to another one. One side puts save into a transaction with load, and the other side
+    /// takes load out of it. Or undoes p.load stands for all of p, until the other side adds a step to p. No line and no container shows that
+    /// something is lost. So what each two steps have to do with each other is merged here, and a container only stands for the steps in it.
+    /// </summary>
+    void ComparePairs(PairTable now, PairTable was, PairTable mine, PairTable other)
+    {
+        var found = new List<(Bond Bond, bool IsThere, string One, string Two, bool? Mine, bool? Other)>();
+        foreach (var bond in new[] { mine, other }.SelectMany(side => side.Together.Values).DistinctBy(bond => bond.Key))
+        {
+            // One of them is still there, and the other one is not. If both went, they went together.
+            if (now.Together.GetValueOrDefault(bond.Key) is not { } left) continue;
+            var gone = new[] { mine, other }.SelectMany(side => side.Together.GetValueOrDefault(bond.Key)?.Steps ?? []).Distinct().Where(step => now.Steps.ContainsKey(step) && !left.Steps.Contains(step)).ToList();
+            foreach (var one in gone) foreach (var two in left.Steps)
+            {
+                bool? my = mine.Has(bond, one, two), its = other.Has(bond, one, two);
+                if (Expected(was.Has(bond, one, two), my, its) == true && now.Has(bond, one, two) == false) found.Add((left, false, one, two, my, its));
+            }
+        }
+        // Each side can also take another one of two steps out of a transaction, and both put theirs into the same other one.
+        foreach (var bond in now.Together.Values.Where(bond => bond.IsShared))
+            foreach (var one in bond.Steps.Where(step => was.Together.GetValueOrDefault(bond.Key)?.Steps.Contains(step) != true)) foreach (var two in bond.Steps.Where(step => step != one))
+            {
+                bool? my = mine.Has(bond, one, two), its = other.Has(bond, one, two);
+                if (was.Has(bond, one, two) == true && (my == false || its == false)) found.Add((bond, true, one, two, my, its));
+            }
+        // All that one container does with the same steps is one question, and so are all steps for which the two sides did the same.
+        foreach (var same in found.GroupBy(one => (one.Bond.Holder, one.IsThere, one.Mine, one.Other)))
+        {
+            var steps = same.SelectMany(one => new[] { one.One, one.Two }).Distinct().Order(StringComparer.Ordinal).ToList();
+            var bond = same.First().Bond;
+            var how = string.Join(" and ", same.Select(one => one.Bond.Said).Where(said => said.Length > 0).Distinct().Order(StringComparer.Ordinal));
+            questions.Add(new($"together {bond.Holder.Key} {string.Join(' ', steps)}", $"That {Names(steps)} are together in {(bond.Holder.Kind == ElementKind.Lane ? $"{Merger.Quote(bond.Holder)} of {Merger.Owner(bond.Holder)}" : Merger.Name(bond.Holder))}{(how.Length == 0 ? "" : " with " + how)}",
+                Say(same.Key.Mine), Say(same.Key.Other), $"In the merged file, they would {(same.Key.IsThere ? "" : "not ")}be together there"));
+
+            static string Say(bool? are) => are switch { null => "do not have all of them", true => "have them together", _ => "do not have them together" };
+        }
+
+        foreach (var bond in new[] { mine, other, now }.SelectMany(side => side.Undone.Values).DistinctBy(bond => bond.Key).Where(bond => merged.ByKey.ContainsKey(bond.Holder.Key)))
+        {
+            var all = new[] { mine, other, now }.SelectMany(side => side.Undone.GetValueOrDefault(bond.Key)?.Steps ?? []).Distinct().Where(now.Steps.ContainsKey).Select(step => (Step: step, IsThere: now.Undoes(bond, step) == true, Mine: mine.Undoes(bond, step), Other: other.Undoes(bond, step)));
+            // Where each side has only one of the two, nobody has said that the one undoes the other.
+            foreach (var same in all.Where(one => (Expected(was.Undoes(bond, one.Step), one.Mine, one.Other) ?? false) != one.IsThere).GroupBy(one => (one.IsThere, one.Mine, one.Other)))
+            {
+                var steps = same.Select(one => one.Step).Order(StringComparer.Ordinal).ToList();
+                var (name, does) = (Merger.Name(merged.ByKey[bond.Holder.Key]), bond.Kind == "undoes" ? "undo" : "restart for");
+                questions.Add(new($"{bond.Kind} {bond.Holder.Key} {string.Join(' ', steps)}", $"That {name} {does.Replace("undo", "undoes").Replace("restart", "restarts")} {Names(steps)}", Say(same.Key.Mine), Say(same.Key.Other), $"In the merged file, {name} would {(same.Key.IsThere ? "" : "not ")}{does} {Names(steps)}"));
+
+                string Say(bool? is_) => is_ switch { null => "do not have both", true => $"let it {does} {Names(steps)}", _ => $"do not let it {does} {Names(steps)}" };
+            }
+        }
+
+        string Names(List<string> steps) => string.Join(" and ", steps.Select(step => Merger.Name(now.Steps[step])));
     }
 
     /// <summary>What a merge of one yes or no gives. If a side does not have the thing, the other one says it, and null is for neither.</summary>

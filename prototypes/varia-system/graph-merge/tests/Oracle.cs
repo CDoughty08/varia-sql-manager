@@ -84,7 +84,7 @@ sealed class Page
         var tag = block.IsItem || block.IsLane ? block.Label : block.Words.FirstOrDefault(word => word.Length > 1 && word[0] == 'v' && word[1..].All(char.IsAsciiDigit)) ?? block.Property("tag") ?? $"{block.Owner.Label} {block.Word} {(block.Words.Length > 1 ? block.Words[1] : "")}";
         if (block != Root) Tagged[tag] = block;
         var uses = new List<Use>();
-        if (block.Word == "undoes") foreach (var path in block.Words[1..^1]) Add(path, "naming");
+        if (block.Word is "undoes" or "restart-if-changed") foreach (var path in block.Words[1..^1]) Add(path, "naming");
         else if (block.Word == "into") Add(block.Words[1], "into");
         else if (block.Word is "if" or "while" or "switch") Code(block.Words[1].Trim('"'));
         else if (block.Word == "for-each") Code(block.Property("in")!);
@@ -260,6 +260,37 @@ sealed class Page
     /// <summary>All values that a line reads, also the rows of a wire.</summary>
     public List<Use> Reads => reads ??= [.. Values.Values.SelectMany(uses => uses).Where(use => use.Kind != "into").Concat(Wires.Where(wire => wire.How == "rows").Select(wire => new Use(wire.To + " rows", wire.Block, wire.Block.Property("from")!, "rows", wire.From)))];
     List<Use>? reads;
+
+    /// <summary>
+    /// What two steps have in common because one container holds both: where, what it is, and if another container around both would do as
+    /// well. For a step and itself, that is everything that a container does with it.
+    /// </summary>
+    public List<(string Where, string What, bool IsAny)> Shares(string one, string two)
+    {
+        List<(string, string, bool)> all = [];
+        foreach (var box in Items[one].Up.Where(at => at.IsItem && at.Id != one && at != Root && at.Contains(Items[two])))
+        {
+            // In two lanes of a switch, only one of them runs.
+            string? Lane(string id) => Items[id].Up.TakeWhile(at => at != box).LastOrDefault(at => at.IsLane && at.Parent == box)?.Label;
+            if (box.Word is "if" or "switch" && Lane(one) == Lane(two)) all.Add((Lane(one) ?? box.Id!, "condition", false));
+            if (Repeats(box)) all.Add((box.Id!, "turn", false));
+            foreach (var word in new[] { "retry", "time-limit", "catch" }) if (box.Inside.Exists(line => line.Word == word)) all.Add((box.Id!, word, false));
+            if (box.Inside.Exists(line => line.Word == "one-transaction")) all.Add((box.Id!, "transaction", true));
+            if (KeepsConnection(box)) all.Add((box.Id!, "connection", true));
+        }
+        return all;
+    }
+
+    static bool KeepsConnection(Block box) => box.Inside.Exists(line => line.Word is "one-transaction" or "keep-one-connection");
+
+    /// <summary>By step and word, every step that it undoes or restarts for. A retry repeats a transaction or a kept connection as a whole.</summary>
+    public HashSet<string> Named => named ??= [.. Values.Values.SelectMany(uses => uses).Where(use => use.Kind == "naming" && use.Means.Split(' ') is [_, "step", ..]).SelectMany(use =>
+    {
+        var target = Items[use.Means.Split(' ')[0]];
+        if (use.Block.Word == "undoes") target = target.Up.LastOrDefault(at => at.IsItem && at != Root && KeepsConnection(at)) ?? target;
+        return target.All.Where(one => one.IsItem && !one.Holds && !use.Block.Owner.Contains(one)).Select(one => $"{use.Block.Owner.Id} {use.Block.Word} {one.Id}");
+    })];
+    HashSet<string>? named;
 
     static bool Repeats(Block block) => block.Word is "for-each" or "while";
 
@@ -624,6 +655,32 @@ static class Oracle
                 if (word is "loop" or "retry") foreach (var twice in put.Where(level => !other.ContainsKey(level.Key) && also.Exists(one => one.Value == level.Value && !mine.ContainsKey(one.Key)))) faults.Add($"{step.Id} is in {twice.Value} twice, once from each side");
             }
 
+        // What two steps have in common. A side that put them together, or took them apart, meant both of them.
+        bool? Three(bool? was, bool? mine, bool? other) => mine == null || other == null ? mine ?? other : mine == was ? other : other == was ? mine : mine == other ? mine : null;
+        var steps = merged.Items.Values.Where(item => !item.Holds).Select(item => item.Id!).ToList();
+        foreach (var one in steps) foreach (var two in steps.Where(two => string.CompareOrdinal(one, two) < 0))
+        {
+            bool HasBoth(Page page) => page.Items.ContainsKey(one) && page.Items.ContainsKey(two);
+            List<(string Where, string What, bool IsAny)> In(Page page) => HasBoth(page) ? page.Shares(one, two) : [];
+            var (was, mine, other, now) = (In(origin), In(yours), In(theirs), In(merged));
+            foreach (var thing in mine.Union(other).Union(now))
+            {
+                bool Is(List<(string Where, string What, bool IsAny)> all) => thing.IsAny ? all.Exists(own => own.What == thing.What) : all.Contains(thing);
+                bool? before = HasBoth(origin) ? Is(was) : null, my = HasBoth(yours) ? Is(mine) : null, its = HasBoth(theirs) ? Is(other) : null;
+                // If neither is in it now, they went together, or it is gone, which is compared above.
+                if (Three(before, my, its) == true && !Is(now) && merged.Shares(one, one).Contains(thing) != merged.Shares(two, two).Contains(thing)) faults.Add($"{one} and {two} no longer share the {thing.What} of {thing.Where}");
+                if (thing.IsAny && before == true && (my == false || its == false) && Is(now)) faults.Add($"{one} and {two} still share a {thing.What}");
+            }
+        }
+
+        // What a step undoes or restarts for. A container there means every step in it.
+        foreach (var fact in new[] { yours, theirs, merged }.SelectMany(page => page.Named).Distinct())
+        {
+            var words = fact.Split(' ');
+            bool? Has(Page page) => page.Items.ContainsKey(words[0]) && page.Items.ContainsKey(words[2]) ? page.Named.Contains(fact) : null;
+            if (Has(merged) is { } now && now != (Three(Has(origin), Has(yours), Has(theirs)) ?? false)) faults.Add($"It is {(now ? "" : "not ")}so that {fact}");
+        }
+
         // The graph may not fail with a step if a catch takes the error on both sides.
         foreach (var fails in failures.OfType<string>())
         {
@@ -650,7 +707,7 @@ static class Oracle
                     bool? was = Before(origin), mine = Before(yours), other = Before(theirs);
                     var isOneWord = merged.Tagged[inside[i]].Word == merged.Tagged[inside[j]].Word && !merged.Tagged[inside[i]].IsItem;
                     // Each side added one at the same place, so nobody has said which one comes first. These have names, or are a set.
-                    if (isOneWord && merged.Tagged[inside[i]].Word is not ("bind" or "map" or "var" or "undoes" or "into" or "result") && !(merged.Tagged[inside[i]].Word == "output" && block == merged.Root) && mine == null && other == null && !inside[(i + 1)..j].Exists(tag => merged.Tagged[tag].Word == merged.Tagged[inside[i]].Word && yours.Tagged.ContainsKey(tag) && theirs.Tagged.ContainsKey(tag))) faults.Add($"{inside[i]} and {inside[j]} have an order that nobody chose");
+                    if (isOneWord && merged.Tagged[inside[i]].Word is not ("bind" or "map" or "var" or "undoes" or "restart-if-changed" or "into" or "result") && !(merged.Tagged[inside[i]].Word == "output" && block == merged.Root) && mine == null && other == null && !inside[(i + 1)..j].Exists(tag => merged.Tagged[tag].Word == merged.Tagged[inside[i]].Word && yours.Tagged.ContainsKey(tag) && theirs.Tagged.ContainsKey(tag))) faults.Add($"{inside[i]} and {inside[j]} have an order that nobody chose");
                     if (isOneWord ? (mine == null || other == null ? mine ?? other ?? true : mine == other || other == was ? mine : other) == false : was == false && mine == false && other == false) faults.Add($"{inside[i]} and {inside[j]} changed places");
                 }
         }
