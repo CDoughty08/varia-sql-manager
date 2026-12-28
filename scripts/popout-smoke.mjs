@@ -272,6 +272,12 @@ try {
   await expect(explorerTree(page)).toBeFocused()
   await expect.poll(windowCount).toBe(1)
   await expect.poll(explorerWidth).toBeCloseTo(dockedWidth, 0)
+  // Closed with its X, the window leaves the keyboard with the query, which has had it since the panel left.
+  const closing = await popsOut(() => movePane(page, 'explorer', 'window'))
+  await expect(explorerTree(closing)).toBeFocused()
+  await closing.close()
+  await expect(pane(page, 'explorer')).toBeVisible()
+  await expect(editorTextbox(page)).toBeFocused()
   console.log('Popout checks: closing a popout docks its panel back and takes its palette and context menu along, and Move Back docks the panel too.')
 
   // 5b. OS query popout window: Move into New Window from the query tab menu, security boundary, Monaco 0.58.0 editing

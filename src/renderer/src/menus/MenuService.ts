@@ -585,7 +585,8 @@ export class MenuService implements Disposable {
     const dismissed = this.dismissed
     this.dismissed = undefined
     if (reason === 'replace') { if (dismissed) this.restoreTarget = dismissed.focus; this.replacing = true; return }
-    if (reason !== 'activate' && reason !== 'focus') this.options.focus.restore(dismissed ? dismissed.focus : this.restoreTarget)
+    // A shortcut pressed over a tab's menu is for that tab, as an item chosen in it is: its command finds the tab focused.
+    if (reason !== 'activate' && reason !== 'focus') this.options.focus.restore(dismissed && reason !== 'shortcut' ? dismissed.focus : this.restoreTarget)
   }
   dispose(): void {
     for (const detach of [...this.detachers]) detach()

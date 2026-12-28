@@ -4,6 +4,7 @@ import type { WorkspaceId } from '../../../shared/workspace'
 import { nextFrame } from '../core/frame'
 import type { Disposable } from '../core/types'
 import type { PopoutWindowKind } from '../core/windows'
+import { keptSize } from '../popouts/kept-size'
 import { preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
 import { EditorStatusService } from '../services/editor-status'
 import { clampPopoutCoordinate, clampPopoutSize } from './layout-bounds'
@@ -73,8 +74,8 @@ export function measureWindowBounds(record: EditorPopoutRecord): EditorPopoutBou
   return {
     x: clampPopoutCoordinate(rawX),
     y: clampPopoutCoordinate(rawY),
-    width: clampPopoutSize(view.innerWidth * scale, editorPopoutLimits.minWidth),
-    height: clampPopoutSize(view.innerHeight * scale, editorPopoutLimits.minHeight)
+    width: keptSize(clampPopoutSize(view.innerWidth * scale, editorPopoutLimits.minWidth), record.asked.width),
+    height: keptSize(clampPopoutSize(view.innerHeight * scale, editorPopoutLimits.minHeight), record.asked.height)
   }
 }
 
@@ -186,6 +187,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     root: frame.root,
     status,
     bounds: options.dipBounds,
+    asked: options.dipBounds,
     pendingInit: options.pendingInit,
     ...(suppressInitialFocus ? { suppressInitialFocus: true, refocusMainOnInitialFocus: false } : {}),
     title: frame.setTitle,

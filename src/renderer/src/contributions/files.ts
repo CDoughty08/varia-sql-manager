@@ -109,7 +109,7 @@ export function filesContribution({ files, commands, documents, context, explore
       if (created) documents.focusActive()
       return
     }
-    const target = context.get().activePanel === 'explorer' ? explorer.queryTarget() : startingTarget()
+    const target = (context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined) ?? startingTarget()
     if (refused(sqlServer, target?.connectionId ?? documents.active?.connectionId)) return
     if (!(target ? files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql) : files.newFile(undefined, undefined, sql))) return
     // Focus stays in the tree, or on the tab last clicked, otherwise; SSMS puts it in the new query window. At once, so the

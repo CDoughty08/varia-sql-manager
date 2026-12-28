@@ -13,7 +13,9 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
 import { dialogTitle } from '../src/shared/actions/catalog'
 import { agentJobTabName } from '../src/shared/actions/agent-job'
-import { agentProxyTabName } from '../src/shared/actions/agent-proxy'
+import { agentAlertTabName } from '../src/shared/actions/agent-alert'
+import { agentOperatorTabName } from '../src/shared/actions/agent-operator'
+import { agentProxyTabName, credentialTabName } from '../src/shared/actions/agent-proxy'
 import { catalogPropertiesTabName } from '../src/shared/ssis/catalog-properties'
 import { ssisDocumentName } from '../src/shared/ssis/catalog'
 import { agentOperatorsTabName } from '../src/shared/actions/agent-operator'
@@ -207,6 +209,9 @@ describe('tabs', () => {
     expect(tabNameParts({ kind: 'tableProperties', name: dialogTitle('tableProperties', 'dbo.Orders') })).toEqual(['Table Properties', ' - dbo.Orders'])
     expect(tabNameParts({ kind: 'restoreDatabase', name: 'Restore Files and Filegroups - AppData' })).toEqual(['Restore Files and Filegroups', ' - AppData'])
     expect(tabNameParts({ kind: 'agentJob', name: agentJobTabName('Nightly - load') })).toEqual(['Job Properties', ' - Nightly - load'])
+    expect(tabNameParts({ kind: 'agentAlert', name: agentAlertTabName('Disk full') })).toEqual(['Alert Properties', ' - Disk full'])
+    expect(tabNameParts({ kind: 'agentOperator', name: agentOperatorTabName('On call') })).toEqual(['Operator Properties', ' - On call'])
+    expect(tabNameParts({ kind: 'credential', name: credentialTabName('Loader') })).toEqual(['Credential Properties', ' - Loader'])
     expect(tabNameParts({ kind: 'agentProxy', name: agentProxyTabName('Loader') })).toEqual(['Proxy Account Properties', ' - Loader'])
     expect(tabNameParts({ kind: 'ssisPackage', name: ssisDocumentName('ssisPackage', 'Daily.dtsx') })).toEqual(['Package Properties', ' - Daily.dtsx'])
     expect(tabNameParts({ kind: 'ssisCatalogProperties', name: catalogPropertiesTabName('SSISDB') })).toEqual(['Catalog Properties', ' - SSISDB'])

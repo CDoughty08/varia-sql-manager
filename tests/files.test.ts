@@ -209,6 +209,10 @@ describe('file commands', () => {
     expect((await open())[0]).toBeUndefined()
     connections.live.mockReturnValue([b])
     expect(await open()).toEqual(['server-b', 'sales'])
+    // The same with the keyboard in the tree, on a row without a usable server.
+    explorer.panel = 'explorer'
+    expect(await open()).toEqual(['server-b', 'sales'])
+    explorer.panel = ''
     // One the user removed from Object Explorer is not offered.
     connections.live.mockReturnValue([{ ...b, inExplorer: false }])
     expect((await open())[0]).toBeUndefined()
@@ -216,6 +220,28 @@ describe('file commands', () => {
     connections.live.mockReturnValue([b])
     await commands.run('file.new')
     expect(documents.active?.connectionId).toBeUndefined()
+  })
+  it('starts the + of an empty group and SSMS\'s procedure shortcuts there too, but no T-SQL on a BigQuery connection', async () => {
+    const { documents, commands, explorer, connections, groups } = fixture(), closeAll = async () => { for (const tab of [...documents.getSnapshot().documents]) await documents.close(tab.id) }
+    await closeAll()
+    groups.groups = [{ id: 'empty', documents: [] }]
+    explorer.target = { connectionId: 'server-b', database: 'AppData' }
+    await commands.run('file.new', { editorGroup: 'empty' })
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
+    await closeAll()
+    await commands.run('query.newSpHelp')
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
+    await closeAll()
+    Object.assign(connections, { get: (id: string) => id === 'warehouse' ? { ...connectionInfo('warehouse'), options: { ...connectionOptions, provider: 'bigquery' } } : undefined })
+    explorer.target = { connectionId: 'warehouse' }
+    for (const args of [undefined, { editorGroup: 'empty' }]) {
+      commands.clearError()
+      await commands.run('query.newSpHelp', args)
+      expect(commands.getSnapshot().error).toContain('This is a SQL Server command.')
+    }
+    expect(documents.getSnapshot().documents).toEqual([])
+    await commands.run('file.new')
+    expect(documents.active?.connectionId).toBe('warehouse')
   })
   it('captures the open-dialog target and opens multiple clean documents', async () => {
     const { documents, api, commands } = fixture()

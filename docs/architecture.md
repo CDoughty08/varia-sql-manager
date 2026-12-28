@@ -1508,7 +1508,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger (`watchCovered`,
-    `src/renderer/src/core/windows.ts`; every menu, popover and card drawn in the page's `body` uses it, or it would stay over that workspace). A popover whose trigger is in a
+    `src/renderer/src/core/windows.ts`; every menu, popover and card a workspace draws in the page's `body` uses it, or it would stay over the other one; those the status bar opens go with its segments, or serve both). A popover whose trigger is in a
     query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`; Restore's two questions as well), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
@@ -1538,9 +1538,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
   - **The keyboard always has a place.** `startFocus` (`src/renderer/src/core/start-focus.ts`) gives it to the shown document
-    once the start or restore is done; `DockShell` (`focusPane`, `focusRemaining`) keeps it in a panel that shows as panels
-    close, open and move, trying again for a few frames because a panel is drawn, or moves, after the call. Both yield to
-    any press since, and neither brings a window forward over the one in use.
+    once the start or restore is done, unless its editor panel is closed; `DockShell` (`focusPane`, `focusRemaining`,
+    `focusReturned`) keeps it in a panel that shows as panels close, open and move, trying again for a few frames because a
+    panel is drawn, or moves, after the call. Both yield to any press since, and neither brings a window forward over the
+    one in use: the main window's editor then gets the focus when the user comes back.
   - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
     and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query
     Bar's buttons. Such a press sends no `mousedown` and moves no focus by itself, so what closes at an outside press listens

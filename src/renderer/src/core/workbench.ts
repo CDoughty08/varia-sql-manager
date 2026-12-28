@@ -1857,7 +1857,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     'editor.traceQueryColumn', 'editor.inspectQueryTrace',
     'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace'
   ])
-  const firstFocus = startFocus(() => workspace.getSnapshot().active === 'ssis' ? ssisEditorGroups : editorGroups)
+  const firstFocus = startFocus(() => workspace.getSnapshot().active === 'ssis' ? { groups: ssisEditorGroups, panes: ssisPanes } : { groups: editorGroups, panes })
   const listeners = [
     firstFocus,
     workspaceFocusListeners,

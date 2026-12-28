@@ -465,6 +465,52 @@ describe('context menus', () => {
     menus.close('escape')
     expect(doc.activeElement).toBe(one.button)
   })
+  it('leaves a shortcut pressed over a tab\'s menu to that tab', () => {
+    const { menus, one, doc, event } = setup(), fake = fakeWindow()
+    menus.attach(fake.window)
+    fake.fire('pointerdown', { target: one.button.dom })
+    doc.activeElement = one.button
+    menus.openFromEvent(event(one.button))
+    expect(menus.handleKeyDown(key('w', { ctrl: true }))).toBe('passthrough')
+    expect([menus.ownsKeyboard(), doc.activeElement]).toEqual([false, one.button])
+  })
+  it('gives focus back past a tab\'s menu when the menubar replaces it', () => {
+    const { menus, one, line, doc, event } = setup(), fake = fakeWindow()
+    menus.attach(fake.window)
+    fake.fire('pointerdown', { target: one.button.dom })
+    doc.activeElement = one.button
+    menus.openFromEvent(event(one.button))
+    menus.controller.menubarPointerDown('file', { x: 10, y: 10 })
+    expect(menus.controller.view.source).toBe('menubar')
+    menus.close('escape')
+    expect(doc.activeElement).toBe(line)
+  })
+  it('gives focus back in the window of the tab, when the press there came before its focus', () => {
+    const { fixture, line, doc, targets } = setup(), front = fakeWindow(), back = fakeWindow()
+    const popout = fakeDocument(), editor = new FakeElement(popout, 'span'), button = new FakeElement(popout, 'button')
+    const tab = new FakeElement(popout, 'div', { className: 'query-tab' }).append(button)
+    targets.register(tab.dom, () => ({ kind: 'documentTab', tabId: fixture.documents.getSnapshot().activeId, popout: true }))
+    Object.assign(front.window, { document: Object.assign(doc, front.window.document) })
+    Object.assign(back.window, { document: Object.assign(popout, back.window.document) })
+    let used = popout
+    vi.stubGlobal('HTMLElement', FakeElement)
+    cleanups.push(() => { vi.unstubAllGlobals() })
+    const restored: unknown[] = [], menus = new MenuService({ platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme, modalOpen: () => false, targets,
+      focus: { capture: () => used.activeElement ?? undefined, restore: target => { restored.push(target) } } })
+    cleanups.push(() => menus.dispose())
+    for (const { window: view } of [front, back]) menus.attach(view)
+    popout.activeElement = editor
+    back.fire('focusin', { target: { closest: () => null } })
+    used = doc
+    expect(doc.activeElement).toBe(line)
+    // The other window is still the one in use as the press arrives.
+    back.fire('pointerdown', { target: button.dom })
+    used = popout
+    popout.activeElement = button
+    menus.openFromEvent({ target: button as unknown as EventTarget, clientX: 1, clientY: 1, preventDefault() {} })
+    menus.close('escape')
+    expect([restored.length, restored[0] === editor]).toEqual([1, true])
+  })
   it('runs a chosen command with the target as its arguments, after focus is back', async () => {
     const { menus, fixture, one, order, event, first } = setup()
     menus.openFromEvent(event(one.button))

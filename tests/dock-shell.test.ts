@@ -11,6 +11,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import DockShell, { type WorkspaceShellHandle } from '../src/renderer/src/dock/DockShell'
 import { nextFrame } from '../src/renderer/src/core/frame'
+import { windows } from '../src/renderer/src/core/windows'
 import { paneDrag, paneDragType } from '../src/renderer/src/popouts/drag'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
 import { useDataFlowLineagePane, type DataFlowLineagePane } from '../src/renderer/src/ssis-studio/properties/useDataFlowLineagePane'
@@ -121,6 +122,34 @@ function mountSsisDockShell(options?: {
     root.render(options?.strict ? createElement(StrictMode, null, shell) : shell)
   })
   return { f, host, handleRef, loadLayouts, saveLayouts, unmount }
+}
+
+/** Gives each of `panes` a button to hold the keyboard. */
+function paneButtons(host: HTMLElement, panes: Partial<Record<SsisPaneId, string>>) {
+  return new Map(Object.entries(panes).map(([id, pane]) => {
+    const button = document.createElement('button')
+    host.querySelector(`[data-testid="${pane}"]`)!.append(button)
+    return [id as SsisPaneId, button]
+  }))
+}
+const drawFrames = async () => {
+  await flushMicrotasks()
+  for (let frame = 0; frame < 6; frame++) await act(() => new Promise<void>(done => { nextFrame(done) }))
+}
+/** A child window of the page; `fire` runs what listens for an event on it. */
+function childWindow() {
+  const page = document.implementation.createHTMLDocument('Popout'), listeners = new Map<string, Set<(event: Event) => void>>()
+  const state = { closed: false, front: false }
+  const view = {
+    document: page, get closed() { return state.closed }, innerWidth: 600, innerHeight: 400, screenX: 100, screenY: 100,
+    addEventListener: (type: string, listener: (event: Event) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)) },
+    removeEventListener: (type: string, listener: (event: Event) => void) => { listeners.get(type)?.delete(listener) },
+    requestAnimationFrame: (callback: FrameRequestCallback) => window.requestAnimationFrame(callback), cancelAnimationFrame: (handle: number) => window.cancelAnimationFrame(handle),
+    close: () => { state.closed = true }, focus: vi.fn()
+  } as unknown as Window
+  Object.defineProperty(page, 'defaultView', { value: view, configurable: true })
+  page.hasFocus = () => state.front
+  return { view, page, state, fire: (type: string) => { for (const listener of [...listeners.get(type) ?? []]) listener(new Event(type)) } }
 }
 
 /** Nothing is laid out here: each docked group is where the sizes in the dock put it now, and all else is the whole dock. */
@@ -359,6 +388,79 @@ describe('DockShell shared outer dock', () => {
     await vi.waitFor(() => { expect(empty()).toBeTruthy(); expect(document.activeElement).toBe(empty()) })
     // Its button opens the panel and enters it.
     expect(await run(() => empty()!.click())).toBe(focusables.get('solutionExplorer'))
+  })
+  it('does not take the user out of another window as a panel closes from there, and has a place for them on the way back', async () => {
+    const { f, handleRef, host } = mountSsisDockShell()
+    await flushMicrotasks()
+    act(() => handleRef.current!.reveal('properties'))
+    const handle = handleRef.current!, buttons = paneButtons(host, { editor: 'ed', properties: 'props' }), other = childWindow(), focusMain = vi.spyOn(f.ssisEditorGroups, 'focusMain')
+    const registered = windows.add(other.view, { workspace: 'ssis', popoutKind: 'editor' })
+    cleanups.push(() => registered.dispose())
+    const mainFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    other.state.front = true
+    other.fire('pointerdown')
+    buttons.get('properties')!.focus()
+    act(() => handle.close('properties'))
+    // As Chromium does with the focus of an element that is no longer drawn.
+    buttons.get('properties')!.blur()
+    await drawFrames()
+    expect(handle.location('properties')).toBe('closed')
+    expect(focusMain).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(document.body)
+    // Back in the main window without a press.
+    other.state.front = false
+    mainFocus.mockReturnValue(true)
+    window.dispatchEvent(new Event('focus'))
+    await drawFrames()
+    expect(focusMain).toHaveBeenCalled()
+    expect(document.activeElement).toBe(buttons.get('editor'))
+  })
+  it('keeps the keyboard in a panel that docks elsewhere, is tabbed with another or opens over the empty workspace', async () => {
+    const { handleRef, host } = mountSsisDockShell()
+    await flushMicrotasks()
+    const handle = handleRef.current!, buttons = paneButtons(host, { solutionExplorer: 'se', editor: 'ed', variables: 'vars' })
+    const run = async (step: () => void) => { act(step); await drawFrames(); return document.activeElement }
+    buttons.get('solutionExplorer')!.focus()
+    // Chromium takes the focus from an element that is moved in the page.
+    const move = (step: () => void) => run(() => { step(); buttons.get('solutionExplorer')!.blur() })
+    expect(await move(() => handle.dockAt('solutionExplorer', 'right'))).toBe(buttons.get('solutionExplorer'))
+    expect(await move(() => handle.tabWith('solutionExplorer', 'editor'))).toBe(buttons.get('solutionExplorer'))
+    // Raised only, it takes no focus from a panel that has it.
+    expect(await run(() => handle.reveal('variables', { raise: true }))).toBe(buttons.get('solutionExplorer'))
+    for (const id of ssisPaneIds) await run(() => handle.close(id))
+    expect(document.activeElement).toBe(host.querySelector('.dock-empty button'))
+    expect(await run(() => handle.reveal('variables', { raise: true }))).toBe(buttons.get('variables'))
+    // One with nothing to press, as Column Lineage has without a Data Flow, takes it as a whole.
+    await run(() => handle.close('variables'))
+    const lineage = document.createElement('section')
+    lineage.tabIndex = -1
+    act(() => handle.reveal('columnLineage', { raise: true }))
+    host.querySelector('[data-testid="lineage"]')!.append(lineage)
+    await drawFrames()
+    expect(document.activeElement).toBe(lineage)
+  })
+  it('keeps the keyboard in a window whose panel closes beside another, and in the main window once a window is gone', async () => {
+    const child = childWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const { handleRef, host } = mountSsisDockShell({ allowPopout: true, initialLayout: { ...defaultSsisLayout(1280, 800), windows: [{ id: crypto.randomUUID(), panes: ['variables', 'search'], active: 'variables', bounds: { x: 100, y: 100, width: 600, height: 400 } }] } })
+    await flushMicrotasks()
+    const handle = handleRef.current!, search = child.page.createElement('button')
+    const buttons = paneButtons(host, { editor: 'ed' })
+    child.page.querySelector('[data-testid="search"]')!.append(search)
+    const run = async (step: () => void) => { act(step); await drawFrames() }
+    await run(() => handle.close('variables'))
+    expect(child.page.activeElement).toBe(search)
+    // Its X: the panel docks again.
+    await run(() => { child.state.closed = true; child.fire('pagehide') })
+    expect(handle.location('search')).toBe('grid')
+    expect(document.activeElement).toBe(search)
+    // Its panel's Close, the last one there.
+    child.state.closed = false
+    await run(() => handle.moveToWindow('search'))
+    expect(child.page.activeElement).toBe(search)
+    buttons.get('editor')!.blur()
+    await run(() => handle.close('search'))
+    expect(document.activeElement).toBe(buttons.get('editor'))
   })
   it('leaves focus where the user put it while a panel is still being drawn', async () => {
     const { handleRef, host } = mountSsisDockShell()

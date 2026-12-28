@@ -267,11 +267,14 @@ try {
     await movePane(page, 'explorer', side)
     if (side === 'bottom') await expect.poll(explorerWidth).toBeGreaterThan(resizedWidth * 2)
     else await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+    // Its menu had the keyboard: the panel keeps it where it goes.
+    await expect(pane('explorer').locator(':focus')).toHaveCount(1)
   }
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   // So does one that was tabbed with the editor, or that had the whole window to itself once the editor closed.
   await movePane(page, 'explorer', 'tab:editor')
   await expect(pane('editor')).toBeHidden()
+  await expect(pane('explorer').locator(':focus')).toHaveCount(1)
   await movePane(page, 'explorer', 'left')
   await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
   await closePaneButton(page, 'editor').click()

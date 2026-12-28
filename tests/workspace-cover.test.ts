@@ -5,6 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { watchCovered } from '../src/renderer/src/core/windows'
+import { JobToolbarMenu } from '../src/renderer/src/agent/JobToolbar'
 import RunBar from '../src/renderer/src/ssis-studio/RunBar'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -55,13 +56,32 @@ describe('what a workspace opens in the page\'s body', () => {
     expect(document.querySelector('[role="menu"][aria-label="Execution targets"]')).toBeNull()
   })
 
-  it('watches for it wherever a menu or popover drawn there closes on a press outside', () => {
+  it('closes a header\'s menu of verbs with it', async () => {
+    const root = createRoot(workspaceLayer().appendChild(document.createElement('div')))
+    cleanups.push(() => { act(() => root.unmount()) })
+    act(() => root.render(createElement(JobToolbarMenu, { label: 'More', items: [{ id: 'one', label: 'One', onSelect: () => {} }] })))
+    const button = document.querySelector<HTMLElement>('.workspace-layer button')!
+    act(() => button.click())
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    await act(async () => { document.querySelector<HTMLElement>('.workspace-layer')!.dataset.workspaceHidden = 'true'; await settle() })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('is watched for wherever something is drawn there that is no modal dialog', () => {
     const root = 'src/renderer/src'
     const drawn = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.tsx')).filter(file => {
       const source = readFileSync(join(root, file), 'utf8')
-      return source.includes('createPortal(') && source.includes("addEventListener('pointerdown'") && !source.includes('watchCovered(')
+      return source.includes('createPortal(') && !source.includes('watchCovered(') && !/ aria-modal=(?!"false")|<ModalPortal|className="modal-backdrop/.test(source)
     }).map(file => file.replaceAll('\\', '/')).sort()
-    // Tab stacks go with their editor area; the last two open from the status bar, which shows them for their workspace only, or for both.
-    expect(drawn).toEqual(['editor-groups/TabShelves.tsx', 'languages/IntelliSensePopover.tsx', 'results/MemoryIndicator.tsx'])
+    expect(drawn).toEqual([
+      // Drawn inside the workspace, which covers them with it.
+      ...['dock/DockShell.tsx', 'editor-groups/TabShelves.tsx', 'editor-groups/WorkbenchEditorArea.tsx', 'live/LiveChart.tsx', 'results/MessagesView.tsx'],
+      // Shared by both workspaces: toasts, menus and the quick input (a key closes them first), a server dragged by the pointer, the hosts of modal dialogs and dialog windows.
+      ...['App.tsx', 'editor-groups/ServerDropLayer.tsx', 'kit/ModalPortal.tsx', 'menus/MenuLayer.tsx', 'popouts/DialogWindow.tsx', 'quickinput/QuickInput.tsx'],
+      // The status bar's, which it shows for their workspace only, or for both.
+      ...['languages/IntelliSensePopover.tsx', 'results/MemoryIndicator.tsx'],
+      // `PlanViewer` watches for its card.
+      'plans/PlanHoverCard.tsx'
+    ].sort())
   })
 })

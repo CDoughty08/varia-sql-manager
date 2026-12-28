@@ -130,7 +130,8 @@ by adding a kind to `dialogWindowKinds` and wrapping their dialog in `DialogWind
 
 The [SQL workspace layout](editor-groups.md#workspace-layouts) keeps Object Explorer's window ID, panel and
 bounds. Main scales the saved CSS pixels by the zoom to place the window on the display, and sets the page's size
-again once it has hidden the menu bar, whose height the page would otherwise gain at every restore. Each panel appears
+again once it has hidden the menu bar, whose height the page would otherwise gain at every restore. Until the user resizes it, a
+window is saved at the size it was opened at, not at what display scaling rounds that to (`keptSize`). Each panel appears
 at most once across the dock and windows. On restore, a window whose bounds no longer land on a display (the monitor is gone) is denied by main and its
 panels dock back. A moved or resized window is saved within a second. The close flow's last write keeps the windows:
 popouts the close itself takes (a quit closes every window, in any order) change nothing, unless the close is cancelled,

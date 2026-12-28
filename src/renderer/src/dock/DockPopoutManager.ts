@@ -4,6 +4,7 @@ import { popoutLimits } from '../../../shared/popouts'
 import type { WorkspaceId } from '../../../shared/workspace'
 import type { Disposable } from '../core/types'
 import { windows, type PopoutWindowKind } from '../core/windows'
+import { keptSize } from '../popouts/kept-size'
 import { placeHost } from '../popouts/place'
 import { PopoutMoves } from '../popouts/moves'
 import { preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
@@ -222,8 +223,8 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
     return {
       x: clampCoordinate(view.screenX),
       y: clampCoordinate(view.screenY),
-      width: clampSize(view.innerWidth, popoutLimits.minWidth),
-      height: clampSize(view.innerHeight, popoutLimits.minHeight)
+      width: keptSize(clampSize(view.innerWidth, popoutLimits.minWidth), record.bounds.width),
+      height: keptSize(clampSize(view.innerHeight, popoutLimits.minHeight), record.bounds.height)
     }
   }
 

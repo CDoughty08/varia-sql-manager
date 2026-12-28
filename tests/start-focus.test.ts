@@ -8,11 +8,11 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 're
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); vi.useRealTimers(); vi.restoreAllMocks(); document.body.replaceChildren() })
 
 /** A start whose query is drawn once `draw` is called; `front` says whether the window is the one in use. */
-function start({ front = true } = {}) {
-  const state = { front }, editor = document.createElement('textarea')
+function start({ front = true, panel = true } = {}) {
+  const state = { front, panel }, editor = document.createElement('textarea')
   vi.spyOn(document, 'hasFocus').mockImplementation(() => state.front)
   const focusMain = vi.fn(() => { if (!editor.isConnected) return false; editor.focus(); return true })
-  const first = startFocus(() => ({ focusMain }))
+  const first = startFocus(() => ({ groups: { focusMain }, panes: { getSnapshot: () => ({ editor: state.panel }) } }))
   cleanups.push(() => first.dispose())
   return { state, editor, focusMain, first, draw: () => { document.body.append(editor) }, frames: () => vi.advanceTimersByTime(500) }
 }
@@ -58,6 +58,17 @@ describe('the keyboard at the start', () => {
     expect(focusMain).not.toHaveBeenCalled()
     state.front = true
     window.dispatchEvent(new Event('focus'))
+    frames()
+    expect(document.activeElement).toBe(editor)
+  })
+  it('does not open an editor panel the user had closed', () => {
+    const { first, state, editor, focusMain, draw, frames } = start({ panel: false })
+    draw()
+    first.begin()
+    frames()
+    expect(focusMain).not.toHaveBeenCalled()
+    // Not laid out yet is no different from closed: it is asked again.
+    state.panel = true
     frames()
     expect(document.activeElement).toBe(editor)
   })
