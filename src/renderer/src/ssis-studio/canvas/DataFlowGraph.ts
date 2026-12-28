@@ -918,11 +918,19 @@ export function settleDroppedComponents(before: DataFlowModelState, after: DataF
   if (dropped.length === 0) return after
   const others = now.components.filter(comp => !droppedIds.has(comp.id)).map(comp => was.componentById.get(comp.id) ?? comp)
   const offset = nearestFreeOffset(dropped.map(card => card.rect), others, CARD_SPACING)
-  let changed = offset.x !== 0 || offset.y !== 0
-  if (changed) for (const { comp, rect } of dropped) save(comp, rect.x + offset.x, rect.y + offset.y)
-  // An automatic layout makes room for a new component, and separating compact cards starts from their saved positions.
-  // Either would still move a component, so one that would move is saved where it stood. That can change what separates the
-  // others, so look again until all of them stay.
+  if (offset.x === 0 && offset.y === 0) return holdComponentsInPlace(after, others)
+  for (const { comp, rect } of dropped) save(comp, rect.x + offset.x, rect.y + offset.y)
+  return holdComponentsInPlace({ ...after, layout: { ...after.layout, nodes } }, others)
+}
+
+/**
+ * Keeps components where they stood. An automatic layout follows the paths and makes room for a new component, and separating
+ * compact cards starts from their saved positions, so a change can move components it is not about. One that would move is
+ * saved where it stood.
+ */
+function holdComponentsInPlace(after: DataFlowModelState, others: readonly PlacedDataFlowComponent[]): DataFlowModelState {
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
+  // Holding one can change what separates the others, so look again until all of them stay.
   const held = new Set<string>()
   for (let round = 0; round < 12; round++) {
     const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
@@ -931,13 +939,17 @@ export function settleDroppedComponents(before: DataFlowModelState, after: DataF
       return comp && !held.has(stood.id) && (comp.x !== stood.x || comp.y !== stood.y)
     })
     if (strayed.length === 0) break
-    changed = true
     for (const stood of strayed) {
       held.add(stood.id)
-      save(stood, stood.x, stood.y)
+      nodes[stood.refId || stood.id] = { x: Math.round(stood.x), y: Math.round(stood.y), width: stood.width, height: stood.height }
     }
   }
-  return changed ? { ...after, layout: { ...after.layout, nodes } } : after
+  return held.size > 0 ? { ...after, layout: { ...after.layout, nodes } } : after
+}
+
+/** Drawing or deleting a path leaves every component where it was drawn. */
+function keepComponentsWhereDrawn(before: DataFlowModelState, after: DataFlowModelState): DataFlowModelState {
+  return holdComponentsInPlace(after, buildDataFlowScene(before.components, before.paths, before.layout).components)
 }
 
 export function autoLayoutDataFlowOnly(
@@ -1506,11 +1518,11 @@ export function addDataFlowPath(
 
   return {
     created,
-    state: {
+    state: keepComponentsWhereDrawn(state, {
       ...state,
       components: nextComponents,
       paths: [...state.paths, created]
-    }
+    })
   }
 }
 
@@ -1559,13 +1571,13 @@ export function deleteDataFlowSelection(
   const nextDiagnostics = state.diagnostics
     ? state.diagnostics.filter(d => !d.componentId || !componentIds.has(d.componentId))
     : undefined
-  return {
+  return keepComponentsWhereDrawn(state, {
     components: nextComponents,
     paths: nextPaths,
     layout: { ...state.layout, nodes: nextNodes },
     ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {}),
     ...(nextDiagnostics !== undefined ? { diagnostics: nextDiagnostics } : {})
-  }
+  })
 }
 
 export function renameDataFlowComponent(

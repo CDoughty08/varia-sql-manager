@@ -1399,6 +1399,15 @@ function holdNodesInPlace(
   return { state: changed ? { ...after, layout: { ...after.layout, nodes } } : after, scene: next }
 }
 
+/**
+ * The automatic layout follows the constraints, so drawing or deleting one would lay out every node without a saved position
+ * again. Those nodes stay where `before` drew them.
+ */
+function keepNodesWhereDrawn(before: GraphScopeState, after: GraphScopeState, rootScopeKey: string): GraphScopeState {
+  const was = buildControlFlowScene(before.executables, before.precedenceConstraints, before.layout, rootScopeKey)
+  return holdNodesInPlace(was, after, was.nodes, rootScopeKey).state
+}
+
 /** The top left corner that nodes in a container are not moved out past. */
 function innerCorner(scene: ControlFlowScene, containerId: string | null): Point | undefined {
   const container = containerId ? scene.nodeById.get(containerId) : undefined
@@ -2138,7 +2147,8 @@ export function toggleExecutablesDisabled(
 export function deleteGraphSelection(
   state: GraphScopeState,
   selectedNodeIds: ReadonlySet<string>,
-  selectedConstraintIds: ReadonlySet<string>
+  selectedConstraintIds: ReadonlySet<string>,
+  rootScopeKey = 'Package'
 ): GraphScopeState {
   if (selectedNodeIds.size === 0 && selectedConstraintIds.size === 0) return state
 
@@ -2181,11 +2191,11 @@ export function deleteGraphSelection(
     if (!removedIds.has(key) && !removedRefs.has(key)) nextLayoutNodes[key] = geom
   }
 
-  return {
+  return keepNodesWhereDrawn(state, {
     executables: filterExecs(state.executables),
     precedenceConstraints: filterConstraints(state.precedenceConstraints),
     layout: { ...state.layout, nodes: nextLayoutNodes }
-  }
+  }, rootScopeKey)
 }
 
 /**
@@ -2236,7 +2246,7 @@ export function addPrecedenceConstraint(
   if (rootAttempt) {
     return {
       created,
-      state: { ...state, precedenceConstraints: rootAttempt }
+      state: created ? keepNodesWhereDrawn(state, { ...state, precedenceConstraints: rootAttempt }, rootScopeRefId) : state
     }
   }
 
@@ -2253,7 +2263,7 @@ export function addPrecedenceConstraint(
   const nextExecutables = updateContainers(state.executables)
   return {
     created,
-    state: created ? { ...state, executables: nextExecutables } : state
+    state: created ? keepNodesWhereDrawn(state, { ...state, executables: nextExecutables }, rootScopeRefId) : state
   }
 }
 

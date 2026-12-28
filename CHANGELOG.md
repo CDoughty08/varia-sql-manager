@@ -74,6 +74,7 @@
 - **Dragging a task into a container removed its precedence constraint without a word:** A constraint cannot cross a container border, so moving a task into or out of a container removes its constraints to the tasks it leaves behind. A message now says how many were removed, with an Undo button.
 - **A task dragged from the Toolbox did not show which container takes it:** The container under the pointer now turns green, as it does when you move a task that is already on the canvas. Shared scripts and blueprints do the same.
 - **A name that is taken or not allowed was dropped without a message:** The editors of tasks, containers and Data Flow components now stay open and say under the name what is wrong with it. Properties shows the same message and goes back to the earlier name.
+- **Connecting two tasks rearranged the diagram:** In a package without a saved layout, a new precedence constraint moved the tasks and resized their container. It now only adds the line, and deleting a task or a constraint leaves the others where they are. Paths and components of a Data Flow do the same.
 
 ## [0.13.2] - 2026-12-26
 

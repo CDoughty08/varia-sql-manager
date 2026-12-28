@@ -1462,7 +1462,7 @@ export default function PackageDesignerTab({
     }
     if (nodesToDelete.size === 0 && constraintsToDelete.size === 0) return
     setRenamingNodeId(null)
-    commitScopeMutation('logical', scope => deleteGraphSelection(scope, nodesToDelete, constraintsToDelete))
+    commitScopeMutation('logical', (scope, scopeKey) => deleteGraphSelection(scope, nodesToDelete, constraintsToDelete, scopeKey))
     setSelectedNodes(prev => {
       const next = new Set(prev)
       for (const id of nodesToDelete) next.delete(id)
