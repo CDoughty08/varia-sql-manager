@@ -2203,6 +2203,8 @@ try {
   await expect(restoredLoadSalesTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
   await expect(page.getByRole('contentinfo', { name: 'Status bar' })).toContainText('Finance Prod', { timeout: 10_000 })
   await expect(restoredLoadSalesTab.getByRole('button', { name: /Unpin LoadSales\.dtsx/ })).toBeVisible({ timeout: 10_000 })
+  // The package shown has the keyboard, on its canvas and not on the panel it loaded in: nothing was clicked.
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')), { timeout: 20_000 }).toMatch(/^SSIS (Control|Data) Flow Canvas$/)
   // Distinct root colors survived Hot Exit v5 restore.
   const restoredAccentA = await restoredLoadSalesTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
   const restoredAccentB = await restoredRefreshOpsTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())

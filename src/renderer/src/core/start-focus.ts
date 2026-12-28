@@ -20,7 +20,8 @@ export interface StartPlace { readonly groups: Pick<EditorGroupService, 'focusMa
 export function startFocus(shown: () => StartPlace): Disposable & { begin(): void } {
   const input = windows.inputRevision
   let cancel: (() => void) | undefined, waiting: Disposable | undefined, left = startFrames, disposed = false
-  const nowhere = (page: Document) => !page.activeElement || page.activeElement === page.body
+  // Also on a page that holds it only until its content is drawn: such a page may still move, which drops the focus.
+  const nowhere = (page: Document) => !page.activeElement || page.activeElement === page.body || page.activeElement.matches('[data-focus-stand-in]')
   const attempt = () => {
     cancel = undefined
     const page = mainDocument()

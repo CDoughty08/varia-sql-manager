@@ -137,6 +137,44 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     expect(document.activeElement?.textContent).toBe('Solution Overview')
   })
 
+  it('holds the focus on a package only until something in it can take it', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    fx.workspace.switchTo('ssis')
+    const graphs: ((failure: Error) => void)[] = []
+    vi.spyOn(fx.ssisStudio, 'loadPackageGraph').mockImplementation(() => new Promise((_, reject) => { graphs.push(reject) }))
+    const doc = fx.ssisDocuments.openPackage({ id: 'pkg-1', name: 'Load.dtsx' })
+    const wb = { ...fx, theme: { getSnapshot: () => fx.theme.state, subscribe: () => () => {}, accent: (color?: string) => color } } as unknown as Workbench
+    const adapter = createSsisTabAdapter(wb), { host, root } = mountHost()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(SsisShellActionsContext.Provider, { value: stubShellActions() }, createElement(WorkbenchEditorArea, { adapter }))
+      }))
+    })
+    const panel = host.querySelector<HTMLElement>('[data-ssis-doc-panel]')!, retry = () => [...panel.querySelectorAll('button')].find(button => button.textContent === 'Retry')!
+    const fail = () => act(async () => { graphs.at(-1)!(new Error('Not read.')); await Promise.resolve() })
+    expect(panel.textContent).toContain('Loading Load.dtsx')
+    adapter.focusDocument(doc.id)
+    expect(document.activeElement).toBe(panel)
+    await fail()
+    await vi.waitFor(() => expect(document.activeElement).toBe(retry()))
+
+    // Nor does it take the focus from where the user has put it meanwhile.
+    await act(async () => { retry().click() })
+    adapter.focusDocument(doc.id)
+    expect(document.activeElement).toBe(panel)
+    const other = document.body.appendChild(document.createElement('input'))
+    other.focus()
+    await fail()
+    expect(retry()).toBeTruthy()
+    expect(document.activeElement).toBe(other)
+    // A press on the blank part of what is drawn leaves it there.
+    panel.focus()
+    await act(async () => { panel.append(document.createElement('span')) })
+    expect(document.activeElement).toBe(panel)
+  })
+
   it('closes an offline SemanticDiffView via file.close even when no SSIS solution is open', async () => {
     const fx = workbenchFixture({ platform: 'win32' })
     cleanups.push(fx.dispose)
@@ -464,6 +502,11 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     const emptyFocusSpy = vi.spyOn(emptyPanel, 'focus')
     adapter.focusDocument(ssisDoc1.id)
     expect(emptyFocusSpy).toHaveBeenCalledTimes(1)
+
+    // A package drawn there takes it on its canvas, though the designer's bar comes first; never on a canvas that is hidden.
+    emptyPanel.innerHTML = '<button class="ssis-sub-tab"></button><div hidden><div class="ssis-canvas-surface" tabindex="0"></div></div><div class="ssis-canvas-surface" tabindex="0" id="shown-canvas"></div>'
+    adapter.focusDocument(ssisDoc1.id)
+    expect(document.activeElement?.id).toBe('shown-canvas')
 
     // focusDocument finds panels hosted in an SSIS popout window, raises that window, and focuses its panel.
     const popoutPanel = document.createElement('div')

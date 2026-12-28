@@ -1538,8 +1538,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
   - **The keyboard always has a place.** `startFocus` (`src/renderer/src/core/start-focus.ts`) gives it to the shown document
-    once the start or restore is done, unless its editor panel is closed; `DockShell` (`focusPane`, `focusRemaining`,
-    `focusReturned`, `focusRelaid`) keeps it in a panel that shows as panels close, open and move and as a layout is reset or
+    once the start or restore is done, unless its editor panel is closed. An SSIS document's panel is drawn before its content
+    and holds the focus only until something in it can (`data-focus-stand-in`, `handOnFocus` in
+    `src/renderer/src/ssis-studio/document-focus.ts`), its visible canvas first. `DockShell` (`focusPane`, `focusRemaining`,
+    `focusReturned`, `focusRelaid`) keeps the keyboard in a panel that shows as panels close, open and move and as a layout is reset or
     loaded, trying again for a few frames because a panel is drawn, or moves, after the call. A pane Varia brings up by itself
     (Column Lineage with a Data Flow) is revealed with `raiseInactive`, never `raise` or `focus`, which are for what the user
     asked for; the package designer moves the keyboard between its own surfaces. Both yield to any press since, and neither brings a window forward over the

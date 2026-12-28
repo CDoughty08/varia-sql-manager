@@ -15,7 +15,7 @@ import { ssisRunIsOver } from '../../../../shared/ssis-studio/execution'
 import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
-import { focusFirst, focusNowhere } from '../../core/focus'
+import { focusNowhere } from '../../core/focus'
 import { observeResize } from '../../core/windows'
 import ModalPortal from '../../kit/ModalPortal'
 import ReservedLabel from '../../kit/ReservedLabel'
@@ -94,6 +94,7 @@ import { minimapToggleProps } from './useMinimapFits'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
+import { focusContent } from '../document-focus'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import ConnectionManagersTray from '../ConnectionManagersTray'
 import DataViewerPanel from '../DataViewerPanel'
@@ -3139,8 +3140,7 @@ export default function PackageDesignerTab({
     shownSubTabRef.current = subTab
     const area = designerRootRef.current, focused = area?.ownerDocument.activeElement
     if (!active || !area || !focusNowhere(focused, area) && !(focused && area.contains(focused) && focused.closest('[hidden]'))) return
-    const canvases = [...area.querySelectorAll<HTMLElement>('.ssis-canvas-surface')].filter(canvas => !canvas.closest('[hidden]'))
-    focusFirst([...canvases, area.querySelector<HTMLElement>('.ssis-sub-tab.is-active')])
+    focusContent(area)
   }, [active, subTab])
 
   const bottomDockSpecs = useMemo(() => ([

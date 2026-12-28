@@ -33,6 +33,22 @@ describe('the keyboard at the start', () => {
     frames()
     expect(focusMain).toHaveBeenCalledTimes(calls)
   })
+  it('goes on from a page that is there before its content, also when the page moves meanwhile', () => {
+    const { first, editor, focusMain, frames } = start(), page = document.createElement('div')
+    page.tabIndex = -1
+    page.dataset.focusStandIn = ''
+    document.body.append(page)
+    focusMain.mockImplementation(() => { (editor.isConnected ? editor : page).focus(); return true })
+    first.begin()
+    frames()
+    expect(document.activeElement).toBe(page)
+    page.blur()
+    frames()
+    expect(document.activeElement).toBe(page)
+    page.append(editor)
+    frames()
+    expect(document.activeElement).toBe(editor)
+  })
   it('stays where the user has put it, or after any press since the app started', () => {
     const field = document.createElement('input'), one = start()
     document.body.append(field)
