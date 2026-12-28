@@ -649,7 +649,7 @@ internal static class SsisStudioExpressionHelpers
         {
             if (rowId(rows[i]) is not { } id || string.IsNullOrWhiteSpace(id)) continue;
             var free = byId[id].Where(s => !taken.Contains(s)).ToList();
-            var hit = free.Find(s => rowNames.Any(name => storedName(s).Equals(name(rows[i]), StringComparison.OrdinalIgnoreCase))) ?? free.FirstOrDefault();
+            var hit = free.FirstOrDefault(s => rowNames.Any(name => storedName(s).Equals(name(rows[i]), StringComparison.OrdinalIgnoreCase))) ?? free.FirstOrDefault();
             if (hit is not null && taken.Add(hit)) matches[i] = hit;
         }
 
