@@ -40,11 +40,15 @@ describe('an incomplete result\'s grid', () => {
     f.resultClient.emit(queryId, { type: 'resultSet.opened', descriptor: set })
     await act(async () => { run.resolve({ ok: true, value: { ...queryOutput, ...value, resultSets: [set] } }); await executed })
     const entry = f.results.getSnapshot()[tab.id].sets[0]
-    return async (incompleteNoted = false) => {
+    return async (incompleteNoted = false, later?: string) => {
       const container = document.body.appendChild(document.createElement('div'))
       const root = createRoot(container)
       mounted.add(() => act(() => root.unmount()))
       await act(async () => root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(ResultGrid, { tabId: tab.id, entry, count: 1, focused: false, incompleteNoted, onFocus: () => {} }) })))
+      if (later) {
+        await act(async () => { f.results.addMessage(tab.id, later, 'error') })
+        expect(f.results.getSnapshot()[tab.id].messages.at(-1)!.text).toBe(later)
+      }
       return container.textContent ?? ''
     }
   }
@@ -59,6 +63,13 @@ describe('an incomplete result\'s grid', () => {
     const text = await strip()
     expect(text).toContain('Canceled. These are the rows read before that.')
     expect(text).not.toContain('See Messages')
+  })
+  it('keeps saying so when an error is noted after the run ended, which stopped nothing', async () => {
+    const later = 'Could not load the result into memory: Not enough memory.'
+    const canceled = await mount({ status: 'cancelled', messages: [{ text: cancelledSentence, kind: 'error' }] })
+    expect(await canceled(false, later)).toContain('Canceled. These are the rows read before that.')
+    const timedOut = await mount({ status: 'timedOut', messages: [{ text: 'Execution timeout expired.', kind: 'error' }] })
+    expect(await timedOut(false, later)).toContain('The query timed out. These are the rows read before that.')
   })
   it('says how each server of a multi-server run stopped, from that server\'s part of it alone', async () => {
     const f = workbenchFixture()

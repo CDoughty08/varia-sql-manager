@@ -18,7 +18,8 @@ export { groupView, selectedEntry, topItems, type TopItem } from './result-picke
 
 /** The width of the fade at a strip edge that hides tabs: .rt-strip's mask in styles.css, --varia-space-4. */
 const stripFade = 16
-/** Measures strip geometry in one read pass before writing scrollLeft and `data-clip-*` edge attributes. */
+/** Measures strip geometry in one read pass before writing the selected comparison's room (`--rt-selected-room`), scrollLeft
+ *  and the `data-clip-*` edge attributes. */
 function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean, overflowButton?: HTMLElement | null): number {
   const row = strip?.parentElement
   if (!strip || !row) return 0
@@ -34,9 +35,10 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   const room = selected?.el.hasAttribute('data-comparison') ? `${selected.width + fades}px` : ''
   const contentEnd = boxes.reduce((max, box) => Math.max(max, box.left + box.width), 0)
   const effectiveTotal = Math.max(totalWidth, contentEnd)
+  // Write phase, after all reads. The room comes first: the strip needs it on the early return below too.
+  if (row.style.getPropertyValue('--rt-selected-room') !== room) row.style.setProperty('--rt-selected-room', room)
   // Break the +1 overflow hysteresis trap: when `.rt-overflow` is visible and the pane widens enough that every tab
   // fits within the strip plus the space `.rt-overflow` itself occupies, dismiss the overflow button cleanly.
-  if (row.style.getPropertyValue('--rt-selected-room') !== room) row.style.setProperty('--rt-selected-room', room)
   if (overflowWidth > 0 && count > 0 && boxes.length === count && effectiveTotal <= viewWidth + overflowWidth) {
     if (scrollLeft !== 0) strip.scrollLeft = 0
     row.toggleAttribute('data-clip-start', false)
@@ -57,7 +59,6 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   }
   const clipStart = targetScroll > 0
   const clipEnd = targetScroll + viewWidth < totalWidth - 1
-  // Write phase: mutate scrollLeft and data-clip-* attributes after all reads.
   if (reveal && targetScroll !== scrollLeft) strip.scrollLeft = targetScroll
   row.toggleAttribute('data-clip-start', clipStart)
   row.toggleAttribute('data-clip-end', clipEnd)

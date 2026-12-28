@@ -11,7 +11,7 @@ import { chipKinds, fallbackText, matchLabel, noticeId, pendingMatch, type Compa
 import { entryName, type EntryKey, type ResultSetEntry } from './ResultsService'
 import { heldReason } from './operations'
 import { formatCount } from './status'
-import { unitsText } from '../grid/diff-navigation'
+import { positionText, unitsText } from '../grid/diff-navigation'
 import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 
@@ -126,6 +126,8 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   const position = useSyncExternalStore(compare.subscribe, () => compare.positionOf(entry, shownHandle))
   const filteredView = shownHandle !== entry.handle && (results.sortOf(tabId, entry.key)?.applied.length ?? 0) > 0
   const positionLabel = position ?? (filteredView ? '' : unitsText(info.units))
+  // The longest it gets, whose room it always has: a move, a chip or Changes only then folds and moves nothing.
+  const positionRoom = info.units === 0 ? unitsText(0) : positionText(info.units, info.units, true)
   const nextKey = useKeybindingLabel('output.compareNextDifference'), previousKey = useKeybindingLabel('output.comparePreviousDifference')
   const step = (direction: 'next' | 'previous', title: string, key: ReturnType<typeof useKeybindingLabel>) => {
     const none = info.units === 0
@@ -169,7 +171,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
       <span className="rg-compare-nav" role="group" aria-label="Differences">
         {step('previous', 'Previous difference', previousKey)}
         {step('next', 'Next difference', nextKey)}
-        {positionLabel && <span className="rg-compare-position">{positionLabel}</span>}
+        <span className="rg-compare-position" data-room={positionRoom}>{positionLabel}</span>
       </span>
       {info.repeated > 0 && <span className="rg-compare-count is-repeated" title="Rows whose key repeats were paired in order (≈ in their row headers)"><span aria-hidden="true">≈ </span>{formatCount(info.repeated)} repeated</span>}
       {/* Last before the gap, with the room of "(hidden)" kept, so going to Changes only and back moves and folds no control. */}

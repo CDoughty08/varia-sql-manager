@@ -472,6 +472,17 @@ describe('a comparison\'s toolbar', () => {
     view.results.registerGrid('t1', entry.key, { selectAll: () => {}, repaint: () => {}, fitColumn: () => {}, diff: { active: () => undefined, handle: () => entry.handle, land: () => {}, tone: () => undefined, toneWhenRead: async () => undefined } })
     await act(async () => { await view.compare.navigate('t1', entry.key, 'next') })
     expect(nav.textContent).toBe('Change 2 of 2')
+    // Its longest text keeps its room, through a chip (which shows no text until a move) too, so nothing beside it moves or folds.
+    const place = () => { const label = nav.querySelector<HTMLElement>('.rg-compare-position')!; return [label.textContent, label.dataset.room] }
+    expect(place()).toEqual(['Change 2 of 2', 'Change 2 of 2 shown'])
+    const { handle } = view.results.getSnapshot().t1.sets[0]
+    const sorted = vi.spyOn(view.results, 'sortOf').mockReturnValue({ view: handle, applied: [{ column: 0, op: 'isNull' }], filters: [] } as never)
+    view.draw()
+    expect(place()).toEqual(['', 'Change 2 of 2 shown'])
+    sorted.mockRestore()
+    view.draw()
+    const room = stylesheetRules().filter(rule => rule.selector === '.rg-compare-position::after' && !rule.at.length).flatMap(rule => rule.declarations)
+    expect(['content', 'visibility'].map(property => room.find(item => item.property === property)?.value)).toEqual(["attr(data-room) / ''", 'hidden'])
     // No change: both are unavailable and say why; the controls stay in the toolbar.
     view.draw({ units: 0 })
     expect(view.button('Next difference')!.getAttribute('aria-disabled')).toBe('true')

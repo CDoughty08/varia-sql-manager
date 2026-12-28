@@ -346,6 +346,8 @@ export interface TabResults {
   readonly messages: readonly MessageEntry[]; readonly messagesTruncated: boolean; readonly rowsRead: number
   /** How many of `messages`, first, are Varia's own notices (a new session) rather than SQL Server's. */
   readonly notices: number
+  /** How many of `messages`, last, are lines written outside the run (`addMessage`, a load's): none says how the run went. */
+  readonly notes: number
   readonly completedBatches: number; readonly totalBatches: number; readonly summary?: QueryResult; readonly error?: string
   readonly view: OutputViewName; readonly manualView: boolean; readonly jobs: readonly ResultJob[]; readonly announcement: string
   /** Whether the Messages strip under the results is open: it opens itself when an error, PRINT or RAISERROR output arrives,
@@ -3984,7 +3986,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return {
       ...this.shapeOf(run), ...validFocused ? { focused } : {}, ...run.bare ? { bare: true as const } : {}, ...run.preview ? { preview: true as const } : {},
       queryId: run.queryId, startedAt: run.startedAt, status: run.status, sets: run.sets, planSets: run.planSets,
-      messages: notes.length || notices.length ? run.log!.entries : messages, notices: run.notices.length,
+      messages: notes.length || notices.length ? run.log!.entries : messages, notices: run.notices.length, notes: notes.length,
       messagesTruncated: run.messagesTruncated, rowsRead: this.totalRows(run), completedBatches: run.completedBatches, totalBatches: run.totalBatches,
       ...run.summary ? { summary: run.summary } : {}, ...run.error ? { error: run.error } : {}, view: run.view, manualView: run.manualView, strip: run.strip, stripChosen: run.stripManual, settled: run.settled,
       ...run.endedAt !== undefined ? { endedAt: run.endedAt } : {}, ...run.closedFrom ? { closedFrom: run.closedFrom } : {}, jobs: run.jobs, announcement: run.announcement, announced: run.announced,

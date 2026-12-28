@@ -518,7 +518,10 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const noteStopped = snapshot.incomplete && !incompleteNoted
   const stopped = useSyncExternalStore(results.subscribe, () => {
     const tab = noteStopped ? results.getSnapshot()[tabId] : undefined, target = tab && targetOfEntry(tab, entry)
-    return tab && incompleteText(target ? target.phase : tab.status, target ? tab.messages.filter(message => message.targetKey === target.targetKey) : tab.messages)
+    if (!tab) return undefined
+    // An error noted later (a refused load, a failed sort) stopped nothing.
+    const own = tab.messages.slice(0, tab.messages.length - tab.notes)
+    return incompleteText(target ? target.phase : tab.status, target ? own.filter(message => message.targetKey === target.targetKey) : own)
   })
   const other = lost ? undefined : loadNote ?? stopped ?? truncation ?? highlightNote ?? (loadable ? windowedText : needsRoom ? sampleable ? windowedFullText : windowedNoRoomText : undefined)
   const note = cap && other ? `${cap} ${other}` : cap ?? other
