@@ -22,6 +22,7 @@ import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
 import { focusDrawnIn, keepFocusOnChrome } from './keep-focus'
+import { startFocus } from './start-focus'
 import { documentProvider, isQueryDocument, queryDisplayName } from '../documents'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { bigQueryTabTempTables, QueryService } from '../services/queries'
@@ -1856,7 +1857,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     'editor.traceQueryColumn', 'editor.inspectQueryTrace',
     'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace'
   ])
+  const firstFocus = startFocus(() => workspace.getSnapshot().active === 'ssis' ? ssisEditorGroups : editorGroups)
   const listeners = [
+    firstFocus,
     workspaceFocusListeners,
     queryHints.trackMenus(menus),
     commands.onWillExecute(({ id, source }) => {
@@ -1922,10 +1925,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     .then(opened => opened >= 0, () => false).then(restored => {
       connectionRestored()
       if (disposed) return
+      firstFocus.begin()
       void recovery.start()
       // A session that could not be restored may still reopen its tabs (previous.json): their jobs are not asked about.
       if (restored) void queries.reviewJobsWithoutTab(api, showJobsWithoutTab, () => jobHistory.liveProjects())
     })
-  else { welcome(); connectionRestored(); void recovery.start(); void queries.reviewJobsWithoutTab(api, showJobsWithoutTab, () => jobHistory.liveProjects()) }
+  else { welcome(); connectionRestored(); firstFocus.begin(); void recovery.start(); void queries.reviewJobsWithoutTab(api, showJobsWithoutTab, () => jobHistory.liveProjects()) }
   return workbench
 }

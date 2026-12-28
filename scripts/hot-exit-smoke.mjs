@@ -237,6 +237,13 @@ try {
   await resizeContent(application, page, 1024, 960)
   await expect.poll(() => tabShelfRows(editorGroups(page).nth(1))).toBe('2')
   await expect.poll(text).toContain('SELECT 2 AS month_end')
+  // The restored query has the keyboard: nothing was clicked.
+  await expect(editorTextbox(editorGroups(page).nth(1))).toBeFocused()
+  await page.keyboard.type('99')
+  await expect.poll(text).toContain('99')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Backspace')
+  await expect.poll(text).not.toContain('99')
   await expect(unsavedMark(documentTab(page, 'Month end'))).toBeVisible()
   await expect(unsavedMark(documentTab(page, 'Totals'))).toBeVisible()
   await expect(unsavedMark(documentTab(page, 'Welcome'))).toHaveCount(0)
