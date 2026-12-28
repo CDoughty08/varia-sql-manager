@@ -4466,6 +4466,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 /* A state that a read brings, or that changes its words, has the room of its usual ones all along, and of the chip that says its server
    was disconnected, so none of them moves the title. */
 .document-state-room { display: flex; flex: 0 1e5 auto; flex-direction: column; align-self: center; min-width: 30px; }
+/* A document without a state of its own keeps only the chip's room, which gives all of itself up before the title is cut. */
+.document-state-room:not([data-room], :has(> :not(.document-progress))) { min-width: 0; }
 .document-state-room::before, .document-state-room::after { height: 0; padding-inline: calc(var(--varia-space-2) + var(--varia-glyph-sm) + var(--varia-space-1)) var(--varia-space-2); overflow: hidden; overflow-wrap: anywhere; visibility: hidden; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .document-state-room::before { content: attr(data-notice) / ''; border-inline: 1px solid transparent; /* the chip's */ }
 .document-state-room::after { content: attr(data-room) / ''; }

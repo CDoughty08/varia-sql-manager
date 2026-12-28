@@ -54,6 +54,7 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
  * A state that comes with the read has its `room` from the start, and the read's progress stands there until it does. What the document
  * waits for stands in that room as well, which is never less than the Disconnected chip's: a server that goes or comes back leaves the title where it is.
+ * Only a header too tight for the whole title gives up that room while it is empty, and its title then makes way for the chip's icon.
  * Read-only follows the state. A document without one of its own says it before that room, which is empty or grows with the progress there.
  */
 export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live, readOnly, room, children, awaited = !children }: Props) {

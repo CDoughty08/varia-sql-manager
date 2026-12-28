@@ -258,7 +258,7 @@ describe('The schedule editor\'s end date', () => {
   })
 
   it('goes back to the end date the schedule was read with, unless that is over', async () => {
-    for (const [read, expected] of [[20270131, 20270131], [20261101, 20271122]] as const) {
+    for (const [read, expected] of [[20270131, 20270131], [20261122, 20261122], [20261121, 20271122]] as const) {
       const ended: number[] = []
       const host = await mount(createElement(Editor, { seen: [], ended, base: { ...fields, activeEndDate: read } }))
       expect(none(host).checked).toBe(false)

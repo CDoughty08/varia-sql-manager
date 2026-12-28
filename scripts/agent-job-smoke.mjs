@@ -628,6 +628,14 @@ try {
   await quickInputRows(page).filter({ hasText: 'Operators and Notifications…' }).first().click()
   await expect(documentTab(page, 'Operators and Notifications - server-a')).toHaveAttribute('aria-selected', 'true')
   const operators = documentFrame(page, 'Operators and notifications')
+  // This document has no state of its own: the room its header keeps for the Disconnected chip never cuts the title.
+  await expect(operators.getByRole('button', { name: 'New Operator', exact: true })).toBeVisible()
+  const operatorsSize = await page.evaluate(() => [innerWidth, innerHeight])
+  for (const width of [1100, 1060, 1024, 1000]) {
+    await resizeContent(app, page, width, 900)
+    await expect.poll(async () => (await documentHeadingProblems(operators)).filter(problem => /chevron|is cut beside/.test(problem)), { message: `the operators header at ${width} px` }).toEqual([])
+  }
+  await resizeContent(app, page, ...operatorsSize)
   await operators.getByRole('button', { name: 'Severity 017, On Call: not notified', exact: true }).click()
   await expect(operators.getByRole('button', { name: 'Severity 017, On Call: E-mail', exact: true })).toBeVisible()
   await documentVerb(operators, 'Operators and notifications', 'Save · 1 change').click()

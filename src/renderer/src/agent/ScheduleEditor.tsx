@@ -164,11 +164,11 @@ const longestSentences = (fields: AgentScheduleFields, today: number) => recurri
   ...type === freq.weekly ? { freqInterval: 127 } : type === freq.relative ? { freqRelativeInterval: 2, freqInterval: 10 } : {}
 }))
 
-/** The end date a schedule gets when it stops having none: the one it was read with, unless that is over, else a year on, so that saving it
- *  before choosing another does not end the schedule at once. */
+/** The end date a schedule gets when it stops having none: the one it was read with, unless that is over (the schedule
+ *  still runs on the end date itself), else a year on, so that saving it before choosing another does not end the schedule at once. */
 function firstEndDate(fields: AgentScheduleFields, base: AgentScheduleFields | undefined, today: number): number {
   const from = Math.max(fields.activeStartDate, today)
-  return base && base.activeEndDate !== noEndDate && base.activeEndDate > from ? base.activeEndDate : Math.min(dateOfDay(dayNumber(from) + 365), noEndDate - 1)
+  return base && base.activeEndDate !== noEndDate && base.activeEndDate >= from ? base.activeEndDate : Math.min(dateOfDay(dayNumber(from) + 365), noEndDate - 1)
 }
 
 export default function ScheduleEditor({ idPrefix, fields, base, onChange, disabled, problems, now, freeSlot, aside, platform, anchor, onLeaveName }: ScheduleEditorProps) {
