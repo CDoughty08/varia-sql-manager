@@ -489,6 +489,24 @@ describe('DockShell shared outer dock', () => {
     await run(() => handle.close('search'))
     expect(document.activeElement).toBe(buttons.get('editor'))
   })
+  it('keeps the keyboard in a window as another of its panels comes up over the one that had it, without raising the window', async () => {
+    const child = childWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const raisePopout = vi.fn(async () => {})
+    vi.stubGlobal('varia', { raisePopout })
+    cleanups.push(() => vi.unstubAllGlobals())
+    const { handleRef } = mountSsisDockShell({ allowPopout: true, initialLayout: { ...defaultSsisLayout(1280, 800), windows: [{ id: crypto.randomUUID(), panes: ['variables', 'search'], active: 'variables', bounds: { x: 100, y: 100, width: 600, height: 400 } }] } })
+    await flushMicrotasks()
+    const button = (pane: string) => child.page.querySelector(`[data-testid="${pane}"]`)!.appendChild(child.page.createElement('button'))
+    const search = button('search')
+    button('vars').focus()
+    vi.mocked(child.view.focus).mockClear()
+    act(() => handleRef.current!.reveal('search', { raiseInactive: true }))
+    await drawFrames()
+    expect(child.page.activeElement).toBe(search)
+    expect(raisePopout).toHaveBeenCalled()
+    expect(child.view.focus).not.toHaveBeenCalled()
+  })
   it('leaves focus where the user put it while a panel is still being drawn', async () => {
     const { handleRef, host } = mountSsisDockShell()
     await flushMicrotasks()
@@ -829,6 +847,35 @@ describe('DockShell shared outer dock', () => {
       expect(front()).toBe('columnLineage')
       expect(document.activeElement).not.toBe(lineage)
       expect(toFront).not.toHaveBeenCalled()
+    })
+
+    it('gives the keyboard to the document when it covers the panel that had it, or the pane that comes back does', async () => {
+      const { host, store, api, front, settle } = await mountWithLineage('properties'), toFront = vi.spyOn(window, 'focus')
+      const buttons = paneButtons(host, { editor: 'ed', properties: 'props', columnLineage: 'lineage', solutionExplorer: 'se' })
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      // Chromium takes the focus from what is no longer drawn, at the end of the frame.
+      const cover = async (pane: SsisPaneId, step: () => void) => {
+        buttons.get(pane)!.focus()
+        act(step)
+        nextFrame(() => buttons.get(pane)!.blur())
+        await drawFrames()
+        return document.activeElement
+      }
+      expect(await cover('properties', () => store.show('a'))).toBe(buttons.get('editor'))
+      expect(front()).toBe('columnLineage')
+      await settle()
+      expect(await cover('columnLineage', () => store.leave('a'))).toBe(buttons.get('editor'))
+      expect(front()).toBe('properties')
+      expect(toFront).not.toHaveBeenCalled()
+      // A panel that stays in view keeps it.
+      buttons.get('solutionExplorer')!.focus()
+      act(() => store.show('a'))
+      await drawFrames()
+      expect(document.activeElement).toBe(buttons.get('solutionExplorer'))
+      // Without the editor in view, the pane that came up has it.
+      act(() => store.leave('a'))
+      act(() => api.getPanel('editor')!.api.close())
+      expect(await cover('properties', () => store.show('a'))).toBe(buttons.get('columnLineage'))
     })
 
     it('gives its place back too after a column was chosen in the Data Flow', async () => {

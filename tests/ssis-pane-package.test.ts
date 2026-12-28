@@ -7,6 +7,7 @@ import SsisColumnLineagePane from '../src/renderer/src/ssis-studio/properties/Ss
 import SsisPropertiesPane from '../src/renderer/src/ssis-studio/properties/SsisPropertiesPane'
 import { SsisVariablesPane } from '../src/renderer/src/ssis-studio/SsisOuterPanes'
 import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
+import { ColumnLineageStore, type ColumnLineageBinding } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
 import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 import { emptySsisWorkspace, initialSsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 import { panePackagePlace } from '../src/renderer/src/ssis-studio/properties/pane-package'
@@ -59,6 +60,41 @@ it('names that package in Properties, Column Lineage and Variables, and gives wa
   // A tab that is no package, such as Overview or Project.params.
   expect(render([main('overview', ['overview', 'pkg:sales'])])).toEqual(['LoadSales.dtsx', 'PropertiesLoadSales.dtsx', false])
   expect(render([main('pkg:demo'), { id: 'g2', documents: ['pkg:sales'], active: 'pkg:sales', windowId: 'w1' }])).toEqual(['LoadSales.dtsx, in another window', 'PropertiesLoadSales.dtsx, in another window', false])
+})
+
+it('keeps the keyboard in Variables and Column Lineage as they turn to another package', () => {
+  const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+  const variables = new VariablesSessionStore({ loadVariables: () => new Promise(() => {}), saveVariables: vi.fn(), registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+  const columnLineage = new ColumnLineageStore()
+  const bind = (packageId: string) => columnLineage.bind({ ownerKey: packageId, packageId, components: [], tracesByLineageId: {}, diagnostics: [], activeLineageId: null, selectedComponentId: null, onSelectLineage: vi.fn(), onFocusComponent: vi.fn() } as unknown as ColumnLineageBinding)
+  const follow = (packageId: string) => variables.followActivePackage({ projectId: 'p', packageId, packageName: packageId })
+  const workbench = {
+    ssisStudio: { ...store({ ...initialSsisStudioSnapshot() }) }, ssisDocuments: { ...store({ documents, activeId: '', busy: false }), columnLineage, variables },
+    ssisEditorGroups: store({ groups: [], activeGroup: '' }), ssisPanes: { ...store({}), location: () => 'grid' }, panes: { location: () => 'grid' },
+    menuTargets: { register: () => {} }, menus: { menuFor: store(null), register: () => ({ dispose: () => {} }) }, notifications: { notify: vi.fn() }
+  }
+  const mount = (pane: string, content: Parameters<typeof createElement>[0], props = {}) => {
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    Object.assign(host.dataset, { pane, paneWorkspace: 'ssis' })
+    act(() => root.render(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(content, props) })))
+    return { host, end: () => { act(() => root.unmount()); host.remove() } }
+  }
+  act(() => { follow('sales'); bind('sales') })
+  const vars = mount('variables', SsisVariablesPane as never, { mounted: true, onRequestClose: vi.fn() }), lineage = mount('columnLineage', SsisColumnLineagePane)
+  try {
+    const filter = () => vars.host.querySelector<HTMLElement>('[aria-label="Filter package variables"]')!, first = filter()
+    first.focus()
+    act(() => follow('demo'))
+    expect(filter()).not.toBe(first)
+    expect(document.activeElement).toBe(filter())
+    // Its tabs go with the Data Flow, not the pane.
+    lineage.host.querySelector<HTMLElement>('[role="tab"]')!.focus()
+    act(() => columnLineage.clear('sales'))
+    expect(document.activeElement).toBe(lineage.host.querySelector('section'))
+    // Focus elsewhere is left alone.
+    act(() => { follow('sales'); bind('demo') })
+    expect(document.activeElement).toBe(lineage.host.querySelector('section'))
+  } finally { vars.end(); lineage.end() }
 })
 
 it('keeps the active popped-out package when interacting with docked SSIS follower panes, .dv-tab headers, follower-owned menus, and menubar', async () => {

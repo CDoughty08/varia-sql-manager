@@ -282,6 +282,8 @@ function DockShellInner<
   }
 
   const hasFocus = (id: TPaneId) => !!paneHosts.hosts[id]?.contains(paneHosts.hosts[id].ownerDocument.activeElement)
+  /** The docked panel that has the keyboard. */
+  const dockHolder = () => paneIds.find(id => paneHosts.hosts[id].ownerDocument === root.current?.ownerDocument && hasFocus(id))
   /** One try at focus in the pane: false while it is not drawn yet. */
   function enterPane(id: TPaneId): boolean {
     const host = paneHosts.hosts[id]
@@ -365,6 +367,14 @@ function DockShellInner<
     })
   }
 
+  /** `front` came forward without being asked to take the keyboard. When that covered the panel `held` that had it, the editor
+   *  gets it, or `front` where the editor does not show: Chromium takes it from what is no longer drawn. */
+  function focusCovered(held: TPaneId | undefined, front: TPaneId) {
+    const api = apiRef.current
+    if (!held || !api || showing(api, held)) return
+    focusRelaid(paneIds.some(id => id === 'editor' && showing(api, id)) ? undefined : front)
+  }
+
   /** After the layout dialog: back to what had focus before it, or to a panel that shows when the layout chosen there closed or covered that. */
   function focusAfterManager() {
     const target = previousFocus.current, area = root.current
@@ -377,10 +387,11 @@ function DockShellInner<
     const api = apiRef.current
     const record = popoutManager.recordOf(id)
     if (record) {
+      const covers = record.active !== id && hasFocus(record.active)
       popoutManager.selectInWindow(record.id, id as TPopoutPaneId)
       if (options?.focus || options?.raise) record.window.focus()
       else if (options?.raiseInactive) void window.varia.raisePopout(record.name).catch(() => {})
-      if (options?.focus) focusPane(id)
+      if (options?.focus || covers) focusPane(id)
       return
     }
     if (!api || !ready.current) {
@@ -392,6 +403,7 @@ function DockShellInner<
       })
       return
     }
+    const held = dockHolder()
     let panel = api.getPanel(id)
     if (!panel) {
       const previous = returnLocations.current[id]
@@ -421,6 +433,14 @@ function DockShellInner<
     if (options?.focus || options?.raise) focusWindowOf(root.current)
     if (options?.focus) focusPane(id)
     else if (options?.raise) focusReturned(id)
+    else focusCovered(held, id)
+  }
+
+  function uncover(id: TPaneId) {
+    const panel = apiRef.current?.getPanel(id), held = dockHolder()
+    if (!panel) return
+    panel.group.model.openPanel(panel, { skipSetGroupActive: true })
+    focusCovered(held, id)
   }
 
   function cancelTimer() { if (timer.current) clearTimeout(timer.current); timer.current = null }
@@ -466,7 +486,7 @@ function DockShellInner<
     const api = apiRef.current!
     const previous = snapshot()
     const width = api.width, height = api.height
-    const held = ready.current ? paneIds.find(id => paneHosts.hosts[id].ownerDocument === root.current?.ownerDocument && hasFocus(id)) : undefined
+    const held = ready.current ? dockHolder() : undefined
     restoring.current = true
     try {
       api.fromJSON(validated, { reuseExistingPanels: true })
@@ -544,6 +564,7 @@ function DockShellInner<
     manage,
     reset,
     reveal,
+    uncover,
     close,
     forceClose: performClose,
     location,

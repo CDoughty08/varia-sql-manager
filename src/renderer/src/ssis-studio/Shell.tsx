@@ -200,7 +200,7 @@ export default function SsisStudioShell({
 
   const openPackageVariables = useCallback((projectId: string | undefined, packageId: string, packageName: string) => {
     void ssisDocuments.variables.bindTarget({ ...(projectId ? { projectId } : {}), packageId, packageName }).then(ok => {
-      if (ok) outerShellRef.current?.reveal('variables', { raise: true })
+      if (ok) outerShellRef.current?.reveal('variables', { focus: true })
     })
   }, [ssisDocuments])
 
@@ -370,7 +370,7 @@ export default function SsisStudioShell({
     if (lineageRevealSeq === lastLineageRevealRef.current) return
     lastLineageRevealRef.current = lineageRevealSeq
     lineagePane.chosen()
-    outerShellRef.current?.reveal('columnLineage', { raise: true })
+    outerShellRef.current?.reveal('columnLineage', { focus: true })
   }, [lineageRevealSeq, lineagePane.chosen])
   const lastLineageCloseRef = useRef(lineageCloseSeq)
   useEffect(() => {

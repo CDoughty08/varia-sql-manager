@@ -33,8 +33,7 @@ export function useDataFlowLineagePane(shell: RefObject<WorkspaceShellHandle<Ssi
     if (shown || !covered.current) return
     const lineage = api?.getPanel('columnLineage'), peer = api?.getPanel(covered.current)
     covered.current = undefined
-    // Without making the group active: the user is working in the designer.
-    if (lineage && peer && peer.group === lineage.group && lineage.group.activePanel === lineage) lineage.group.model.openPanel(peer, { skipSetGroupActive: true })
+    if (lineage && peer && peer.group === lineage.group && lineage.group.activePanel === lineage) handle?.uncover(peer.id as SsisPaneId)
   }, [showSeq, shown, shell])
 
   const chosen = useCallback(() => { covered.current = undefined }, [])

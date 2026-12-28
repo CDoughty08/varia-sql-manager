@@ -288,7 +288,7 @@ export default function VariablesDock({
           </select>
         </label>
 
-        <SearchField className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
+        <SearchField data-pane-focus className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
 
         <label {...overflowItem} className="ssis-sys-toggle">
           <input

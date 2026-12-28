@@ -700,7 +700,7 @@ describe('what the designers pass on', () => {
   it('keeps Column Lineage once the user asks for it, by command or toggle, and follows their tab changes', () => {
     const shell = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
     expect(shell).toMatch(/if \(pane === 'columnLineage'\) lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\(pane, options\)/)
-    expect(shell).toMatch(/lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\('columnLineage', \{ raise: true \}\)/)
+    expect(shell).toMatch(/lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\('columnLineage', \{ focus: true \}\)/)
     expect(shell).toMatch(/ssisPanes\.set\(each\(showing\), each\(location\)\)\n\s*lineagePane\.layoutChanged\(\)/)
   })
 })
