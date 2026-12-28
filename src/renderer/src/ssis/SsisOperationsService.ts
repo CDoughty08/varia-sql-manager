@@ -832,7 +832,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (place) this.releaseRun(place.key)
   }
 
-  private cancelPreviewChoice(id: string): void {
+  /** The chosen row stays chosen, but the preview still to come of it does not open. */
+  cancelPreviewChoice(id: string): void {
     this.choices.set(id, (this.choices.get(id) ?? 0) + 1)
     clearTimeout(this.selectionTimers.get(id))
     this.selectionTimers.delete(id)

@@ -258,6 +258,8 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   const [unfolded, setUnfolded] = useState<'filters' | 'window' | undefined>(undefined)
   const focusWindow = useCallback(() => findInWindows(`[id="${windowFieldId(documentId)}"]`)?.focus(), [documentId])
   useLayoutEffect(() => { if (unfolded === 'window') focusWindow() }, [unfolded, focusWindow])
+  /** Whether a press on the list opens its menu, and so previews nothing behind it: a right press, or Control+click on macOS. */
+  const opensMenu = (event: MouseEvent) => event.button === 2 || (event.button === 0 && workbench.gestures.matches('grid.secondaryClick', event))
   const connected = service.connected(documentId), page = useRef<HTMLDivElement>(null)
   // The tiles and filters stop with the connection, and the popover closes with its button: focus on one goes to the list, not nowhere.
   useLayoutEffect(() => {
@@ -352,8 +354,10 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
         </div> : filters}
         <div className="ssis-operations-grid" ref={menuTarget}
           onPointerDownCapture={event => {
-            if (rowPressed(event)) service.choosePreview(documentId, event.button === 0 ? 'click' : 'context')
+            if (rowPressed(event)) service.choosePreview(documentId, event.button === 0 && !opensMenu(event) ? 'click' : 'context')
           }}
+          // After the grid has selected what the press is on, and before the menu opens.
+          onPointerDown={event => { if (opensMenu(event) && !rowPressed(event)) service.cancelPreviewChoice(documentId) }}
           onKeyDownCapture={event => {
             if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', ' '].includes(event.key)) service.choosePreview(documentId)
           }}

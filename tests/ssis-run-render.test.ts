@@ -31,8 +31,8 @@ vi.mock('../src/renderer/src/grid/GridView', async importOriginal => {
 const cleanups: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanups.splice(0)) dispose() })
 
-function setup() {
-  const f = workbenchFixture()
+function setup(options: Parameters<typeof workbenchFixture>[0] = {}) {
+  const f = workbenchFixture(options)
   f.api.push(readyBackend())
   f.connect(connectionInfo('source'))
   // Exercise the document and place subscriptions without mounting twenty message grids.
@@ -1129,6 +1129,47 @@ it('says in the preview\'s place why it shows no run: none chosen, a row that is
   await act(async () => connections.remove('source'))
   expect(said()).toContain('again to preview its executions.')
   expect(said()).not.toContain('press Space')
+})
+
+it('previews the run a press on the list chooses, wherever it is, but none behind the menu that a right press opens', async () => {
+  for (const [platform, press, previews] of [
+    ['win32', { button: 0 }, true], ['win32', { button: 2 }, false], ['win32', { button: 0, ctrlKey: true }, true],
+    ['darwin', { button: 0 }, true], ['darwin', { button: 2 }, false], ['darwin', { button: 0, ctrlKey: true }, false]
+  ] as const) for (const at of ['header', 'row'] as const) {
+    const { operations, host, mount } = setup({ platform })
+    document.body.append(host)
+    cleanups.push(() => host.remove())
+    const id = operations.open('source', 'executions')
+    await mount([id])
+    const cells = ['108', 'Create and start execution', 'Running', 'F', 'P', 'Load.dtsx', '']
+    const table = { mode: 'snapshot', descriptor: { rowsAvailable: 2, truncated: true }, handle: { getWindow: async () => ({ count: 1, text: cells }) } }
+    const grid = new class extends SnapshotStore<LiveGridSnapshot> { show(next: object) { this.publish({ newRows: 0, following: true, lost: false, table, ...next } as unknown as LiveGridSnapshot) } }({ newRows: 0, following: true, lost: false })
+    // As the user's own filter leaves the list: nothing in it is chosen.
+    operations.gridState(id).cleared = true
+    operations.attachGrid(id, grid as unknown as LiveGrid)
+    grid.show({})
+    const root = document.createElement('div')
+    root.setAttribute('role', 'grid')
+    root.append(document.createElement('div'))
+    host.querySelector('.ssis-operations-grid')!.append(root)
+    registerGridTarget(root, () => at === 'row' ? { row: 0 } : { column: 1 })
+    // The grid selects as it handles the press; the row's key is read after it.
+    root.addEventListener('pointerdown', () => { operations.gridState(id).cleared = undefined; grid.show({ selection: { active: { row: 0 } } }) })
+    Object.assign(document, { elementsFromPoint: () => [root.firstElementChild] })
+    cleanups.push(() => { delete (document as { elementsFromPoint?: unknown }).elementsFromPoint })
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        root.firstElementChild!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, ...press }))
+        if (!previews) operations.menuOpens({ kind: 'ssisOperations', tabId: id })
+        await vi.advanceTimersByTimeAsync(10)
+        grid.show({ activeKey: '108', selection: { active: { row: 0 } } })
+        await vi.advanceTimersByTimeAsync(400)
+      })
+    } finally { vi.useRealTimers() }
+    // Chosen either way, so Open and Stop Operation act on it.
+    expect([platform, press, at, operations.get(id)!.selected?.id, operations.get(id)!.preview?.executionId]).toEqual([platform, press, at, 108, previews ? 108 : undefined])
+  }
 })
 
 it('gives a run\'s page its whole header before it is read, so its arrival moves none of it', async () => {
