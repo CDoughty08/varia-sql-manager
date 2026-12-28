@@ -1722,53 +1722,18 @@ export function rekeySidecarScriptsOnComponentRename(
   return rekeySidecarLayoutsOnRename(layout, oldRefId, newRefId)
 }
 
-/** Replaces a Data Flow component after editing in a PR 3C-1 native editor (integrates with Undo/Redo & dirty state). */
-export function replaceDataFlowComponent(
-  state: DataFlowModelState,
-  updated: SsisDataFlowComponentDto
-): DataFlowModelState {
-  const existing = state.components.find(c => c.id === updated.id)
-  if (!existing) return state
-  const trimmedName = updated.name.trim()
-  const collides = !isValidSsisObjectName(trimmedName) || state.components.some(
-    c => c.id !== updated.id && c.name.toLowerCase() === trimmedName.toLowerCase()
-  )
-  // C-08: Merge the editor's updated component payload FIRST (preserving existing.name & existing.refId),
-  // then run renameDataFlowComponent so edited inputs/outputs/details/connections cascade in lockstep
-  // with paths, layout keys, and traces instead of overwriting renamed endpoints back to the old refId.
-  const mergedComp: SsisDataFlowComponentDto = {
-    ...updated,
-    name: existing.name,
-    refId: existing.refId
-  }
-  const mergedState: DataFlowModelState = {
-    ...state,
-    components: state.components.map(c => c.id === updated.id ? mergedComp : c)
-  }
-  if (!collides && existing.name !== trimmedName) {
-    return renameDataFlowComponent(mergedState, updated.id, trimmedName)
-  }
-  return mergedState
+function parentTaskRefIdFromComponentRefId(refId: string): string {
+  const sep = refId.lastIndexOf('\\')
+  return sep > 0 ? refId.slice(0, sep) : ''
 }
 
-/** This RefId, or what it becomes when it is of the Data Flow Task or in it and the task gets another. */
-export function remapTaskRefId(value: string, oldTaskRefId: string, newTaskRefId: string): string {
-  if (!value || !oldTaskRefId || !newTaskRefId || !value.toLowerCase().startsWith(oldTaskRefId.toLowerCase())) return value
-  const next = value[oldTaskRefId.length]
-  return next === undefined || next === '\\' || next === '.' ? newTaskRefId + value.slice(oldTaskRefId.length) : value
-}
-
-/**
- * H-10 / H-11: Rekeys every component, endpoint, column detail, path, layout node, trace, and diagnostic
- * in a Data Flow model when its owning Data Flow Task (or an enclosing container) is renamed or reparented.
- */
-export function rekeyDataFlowModelForTaskRename(
-  state: DataFlowModelState,
-  oldTaskRefId: string,
-  newTaskRefId: string
-): DataFlowModelState {
-  if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return state
-  const cascade = (value: string): string => remapTaskRefId(value, oldTaskRefId, newTaskRefId)
+function rekeyComponentRefId(
+  c: SsisDataFlowComponentDto,
+  oldPrefix: string,
+  newPrefix: string
+): SsisDataFlowComponentDto {
+  if (!oldPrefix || !newPrefix || oldPrefix === newPrefix) return c
+  const cascade = (value: string): string => remapTaskRefId(value, oldPrefix, newPrefix)
   // An expression names its columns as #{RefId}, other properties are a RefId.
   const cascadeProperties = <T extends { readonly properties?: readonly SsisDataFlowPropertyDto[] }>(item: T): T => item.properties
     ? { ...item, properties: item.properties.map(property => property.value ? { ...property, value: cascade(property.value.replace(/#\{([^}]*)\}/g, (_, id: string) => `#{${cascade(id)}}`)) } : property) }
@@ -1786,9 +1751,8 @@ export function rekeyDataFlowModelForTaskRename(
     ...(col.lineageId ? { lineageId: cascade(col.lineageId) } : {}),
     ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascade(col.externalMetadataColumnId) } : {})
   })
-
-  const nextComponents = state.components.map(c => ({
-    ...c,
+  return {
+    ...cascadeProperties(c),
     id: cascade(c.id),
     refId: cascade(c.refId),
     inputs: c.inputs.map(inp => ({
@@ -1834,7 +1798,71 @@ export function rekeyDataFlowModelForTaskRename(
         externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
       }))
     } : {})
-  }))
+  }
+}
+
+/** Replaces a Data Flow component after editing in a PR 3C-1 native editor (integrates with Undo/Redo & dirty state). */
+export function replaceDataFlowComponent(
+  state: DataFlowModelState,
+  updated: SsisDataFlowComponentDto
+): DataFlowModelState {
+  const existing = state.components.find(c => c.id === updated.id)
+  if (!existing) return state
+  const trimmedName = updated.name.trim()
+  const collides = !isValidSsisObjectName(trimmedName) || state.components.some(
+    c => c.id !== updated.id && c.name.toLowerCase() === trimmedName.toLowerCase()
+  )
+  // Rebase stale nested RefIds (inputs, outputs, details, connections, columns, #{RefId} expressions) when
+  // the owning Data Flow Task or the component itself was renamed externally while the editor stayed open.
+  let rebased = updated
+  if (rebased.refId && existing.refId && rebased.refId !== existing.refId) {
+    const oldParent = parentTaskRefIdFromComponentRefId(rebased.refId)
+    const newParent = parentTaskRefIdFromComponentRefId(existing.refId)
+    if (oldParent && newParent && oldParent !== newParent) {
+      rebased = rekeyComponentRefId(rebased, oldParent, newParent)
+    }
+    if (rebased.refId !== existing.refId) {
+      rebased = rekeyComponentRefId(rebased, rebased.refId, existing.refId)
+    }
+  }
+  // C-08: Merge the editor's updated component payload FIRST (preserving existing.id, existing.name & existing.refId),
+  // then run renameDataFlowComponent so edited inputs/outputs/details/connections cascade in lockstep
+  // with paths, layout keys, and traces instead of overwriting renamed endpoints back to the old refId.
+  const mergedComp: SsisDataFlowComponentDto = {
+    ...rebased,
+    id: existing.id,
+    name: existing.name,
+    refId: existing.refId
+  }
+  const mergedState: DataFlowModelState = {
+    ...state,
+    components: state.components.map(c => c.id === existing.id ? mergedComp : c)
+  }
+  if (!collides && existing.name !== trimmedName) {
+    return renameDataFlowComponent(mergedState, existing.id, trimmedName)
+  }
+  return mergedState
+}
+
+/** This RefId, or what it becomes when it is of the Data Flow Task or in it and the task gets another. */
+export function remapTaskRefId(value: string, oldTaskRefId: string, newTaskRefId: string): string {
+  if (!value || !oldTaskRefId || !newTaskRefId || !value.toLowerCase().startsWith(oldTaskRefId.toLowerCase())) return value
+  const next = value[oldTaskRefId.length]
+  return next === undefined || next === '\\' || next === '.' ? newTaskRefId + value.slice(oldTaskRefId.length) : value
+}
+
+/**
+ * H-10 / H-11: Rekeys every component, endpoint, column detail, path, layout node, trace, and diagnostic
+ * in a Data Flow model when its owning Data Flow Task (or an enclosing container) is renamed or reparented.
+ */
+export function rekeyDataFlowModelForTaskRename(
+  state: DataFlowModelState,
+  oldTaskRefId: string,
+  newTaskRefId: string
+): DataFlowModelState {
+  if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return state
+  const cascade = (value: string): string => remapTaskRefId(value, oldTaskRefId, newTaskRefId)
+  const nextComponents = state.components.map(c => rekeyComponentRefId(c, oldTaskRefId, newTaskRefId))
 
   const nextPaths = state.paths.map(p => ({
     ...p,

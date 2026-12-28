@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **SSIS editors no longer silently undo main-window edits or drop edits to deleted items:** Clean task, precedence constraint, and Data Flow component editors now reload automatically when the item changes in the main window. When the editor has unsaved changes, Apply asks whether to Overwrite, Reload, or Keep Editing; if the item was deleted, the editor stays open and says so instead of silently closing.
 
 ## [0.13.2] - 2026-12-26
 

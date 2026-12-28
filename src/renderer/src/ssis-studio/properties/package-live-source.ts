@@ -96,6 +96,34 @@ function listAllEventHandlerScopes(model: PackageDesignerModel): EventHandlerSco
   return out
 }
 
+function findExecutableByDtsId(
+  list: readonly SsisExecutableDto[],
+  dtsIdLower: string
+): SsisExecutableDto | undefined {
+  for (const exec of list) {
+    if (exec.dtsId && exec.dtsId.trim().toLowerCase() === dtsIdLower) return exec
+    if (exec.executables.length > 0) {
+      const nested = findExecutableByDtsId(exec.executables, dtsIdLower)
+      if (nested) return nested
+    }
+  }
+  return undefined
+}
+
+function findConstraintInListsByDtsId(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  dtsIdLower: string
+): SsisPrecedenceConstraintDto | undefined {
+  const direct = constraints.find(pc => pc.dtsId && pc.dtsId.trim().toLowerCase() === dtsIdLower)
+  if (direct) return direct
+  for (const exec of executables) {
+    const nested = findConstraintInListsByDtsId(exec.executables, exec.precedenceConstraints, dtsIdLower)
+    if (nested) return nested
+  }
+  return undefined
+}
+
 export function findExecutableAnywhere(
   model: PackageDesignerModel,
   executableId: string
@@ -104,6 +132,21 @@ export function findExecutableAnywhere(
   if (inRoot) return { executable: inRoot }
   for (const match of listAllEventHandlerScopes(model)) {
     const inEh = findExecutableById(match.eventHandler.executables, executableId)
+    if (inEh) return { executable: inEh, eventHandler: match }
+  }
+  return undefined
+}
+
+export function findExecutableAnywhereByDtsId(
+  model: PackageDesignerModel,
+  dtsId: string
+): { readonly executable: SsisExecutableDto; readonly eventHandler?: EventHandlerScopeMatch } | undefined {
+  const key = dtsId.trim().toLowerCase()
+  if (!key) return undefined
+  const inRoot = findExecutableByDtsId(model.executables, key)
+  if (inRoot) return { executable: inRoot }
+  for (const match of listAllEventHandlerScopes(model)) {
+    const inEh = findExecutableByDtsId(match.eventHandler.executables, key)
     if (inEh) return { executable: inEh, eventHandler: match }
   }
   return undefined
@@ -122,11 +165,27 @@ export function findConstraintAnywhere(
   return undefined
 }
 
-function updateEventHandlerScopeInModel(
+export function findConstraintAnywhereByDtsId(
+  model: PackageDesignerModel,
+  dtsId: string
+): { readonly constraint: SsisPrecedenceConstraintDto; readonly eventHandler?: EventHandlerScopeMatch } | undefined {
+  const key = dtsId.trim().toLowerCase()
+  if (!key) return undefined
+  const inRoot = findConstraintInListsByDtsId(model.executables, model.precedenceConstraints, key)
+  if (inRoot) return { constraint: inRoot }
+  for (const match of listAllEventHandlerScopes(model)) {
+    const inEh = findConstraintInListsByDtsId(match.eventHandler.executables, match.eventHandler.precedenceConstraints, key)
+    if (inEh) return { constraint: inEh, eventHandler: match }
+  }
+  return undefined
+}
+
+export function updateEventHandlerScopeInModel(
   model: PackageDesignerModel,
   match: EventHandlerScopeMatch,
   authDataFlows: SsisLayoutSidecarDto['dataFlows'],
-  transform: (scope: GraphScopeState) => GraphScopeState
+  transform: (scope: GraphScopeState) => GraphScopeState,
+  postLayoutTransform?: (layout: SsisLayoutSidecarDto) => SsisLayoutSidecarDto
 ): PackageDesignerModel | null {
   const eh = match.eventHandler
   const curLayout = model.layout.eventHandlers[match.scopeKey] ?? model.layout.eventHandlers[eh.id] ?? emptyScopeLayout
@@ -159,11 +218,12 @@ function updateEventHandlerScopeInModel(
       }
       return exec
     })
-  const nextLayout: SsisLayoutSidecarDto = {
+  const baseLayout: SsisLayoutSidecarDto = {
     ...model.layout,
     dataFlows: authDataFlows,
     eventHandlers: { ...model.layout.eventHandlers, [match.scopeKey]: nextScope.layout }
   }
+  const nextLayout = postLayoutTransform ? postLayoutTransform(baseLayout) : baseLayout
   return {
     ...model,
     executables: match.isRoot ? model.executables : updateExecs(model.executables),
@@ -172,7 +232,7 @@ function updateEventHandlerScopeInModel(
   }
 }
 
-function updateRootScopeInModel(
+export function updateRootScopeInModel(
   model: PackageDesignerModel,
   authDataFlows: SsisLayoutSidecarDto['dataFlows'],
   transform: (scope: GraphScopeState) => GraphScopeState,

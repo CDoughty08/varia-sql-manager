@@ -2325,24 +2325,52 @@ export function replaceExecutableInScope(
   }
 }
 
-/** Replaces an edited precedence constraint in the graph scope. */
+/** Replaces an edited precedence constraint in the graph scope (returning state unchanged if the constraint no longer exists). */
 export function replaceConstraintInScope(
   state: GraphScopeState,
   updated: SsisPrecedenceConstraintDto
 ): GraphScopeState {
-  const apply = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
-    list.map(pc => pc.id === updated.id ? updated : pc)
+  let matched = false
+  const apply = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] => {
+    let changed = false
+    const next = list.map(pc => {
+      if (pc.id !== updated.id) return pc
+      matched = true
+      const merged: SsisPrecedenceConstraintDto = {
+        ...updated,
+        refId: pc.refId,
+        fromRefId: pc.fromRefId,
+        toRefId: pc.toRefId
+      }
+      changed = true
+      return merged
+    })
+    return changed ? next : list
+  }
 
-  const visitExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
-    ...exec,
-    precedenceConstraints: apply(exec.precedenceConstraints),
-    executables: visitExecs(exec.executables)
-  }))
+  const visitExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => {
+    let changed = false
+    const next = list.map(exec => {
+      const nextPcs = apply(exec.precedenceConstraints)
+      const nextKids = exec.executables.length > 0 ? visitExecs(exec.executables) : exec.executables
+      if (nextPcs === exec.precedenceConstraints && nextKids === exec.executables) return exec
+      changed = true
+      return {
+        ...exec,
+        precedenceConstraints: nextPcs,
+        executables: nextKids
+      }
+    })
+    return changed ? next : list
+  }
 
+  const nextConstraints = apply(state.precedenceConstraints)
+  const nextExecutables = visitExecs(state.executables)
+  if (!matched) return state
   return {
     ...state,
-    executables: visitExecs(state.executables),
-    precedenceConstraints: apply(state.precedenceConstraints)
+    executables: nextExecutables,
+    precedenceConstraints: nextConstraints
   }
 }
 

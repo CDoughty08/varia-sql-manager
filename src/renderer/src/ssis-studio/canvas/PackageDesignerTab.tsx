@@ -122,8 +122,12 @@ import ScriptBindingInspector from '../ScriptBindingInspector'
 import {
   createPackageLivePropertySource,
   findConstraintAnywhere,
+  findConstraintAnywhereByDtsId,
   findExecutableAnywhere,
+  findExecutableAnywhereByDtsId,
   shouldPublishPackagePropertySelection,
+  updateEventHandlerScopeInModel,
+  updateRootScopeInModel,
   type PackageCanvasSelectionSnapshot
 } from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
@@ -244,6 +248,37 @@ function findConstraintById(
   }
   return undefined
 }
+
+function findExecutableLabelByRef(executables: readonly SsisExecutableDto[], refId: string): string {
+  const walk = (list: readonly SsisExecutableDto[]): string | undefined => {
+    for (const e of list) {
+      if (e.refId === refId || e.id === refId) return e.objectName
+      const nested = walk(e.executables)
+      if (nested) return nested
+    }
+    return undefined
+  }
+  return walk(executables) ?? refId
+}
+
+type OpenPackageEditorState =
+  | {
+    readonly kind: 'executable'
+    readonly sessionKey: string
+    readonly id: string
+    readonly dtsId: string
+    readonly lastKnown: SsisExecutableDto
+    readonly forceGeneric?: boolean
+  }
+  | {
+    readonly kind: 'constraint'
+    readonly sessionKey: string
+    readonly id: string
+    readonly dtsId: string
+    readonly lastKnown: SsisPrecedenceConstraintDto
+    readonly fromLabel?: string
+    readonly toLabel?: string
+  }
 
 const dataFlowTaskText = (task: SsisExecutableDto) => `${task.objectName} (${task.dataFlowComponentCount} components)`
 
@@ -547,8 +582,9 @@ export default function PackageDesignerTab({
   useEffect(() => {
     if (!active) setRenamingNodeId(null)
   }, [active])
-  // Active PR 3C-1 Calm Pro native editor / GenericPropertyGrid modal target
-  const [editorTarget, setEditorTarget] = useState<SsisEditorModalTarget | null>(null)
+  // Active PR 3C-1 Calm Pro native editor / GenericPropertyGrid modal session (resolved live from `model`)
+  const [openEditor, setOpenEditor] = useState<OpenPackageEditorState | null>(null)
+  const editorSessionSeqRef = useRef(0)
   // PR 6B: Blueprint Save & Instantiate modals + Linked Shared Script Binding Inspector drawer
   const [saveBlueprintOpen, setSaveBlueprintOpen] = useState(false)
   const [saveBlueprintIds, setSaveBlueprintIds] = useState<readonly string[]>([])
@@ -1481,10 +1517,114 @@ export default function PackageDesignerTab({
     handleUpdateConstraint(id, { logicalAnd })
   }, [selectedConstraints, handleUpdateConstraint])
 
+  const applyEditedExecutable = useCallback((updated: SsisExecutableDto): boolean => {
+    const hist = historyRef.current
+    if (!hist || !graphMeta) return false
+    const cur = hist.current
+    const found = findExecutableAnywhere(cur, updated.id)
+      ?? (updated.dtsId ? findExecutableAnywhereByDtsId(cur, updated.dtsId) : undefined)
+    if (!found) return false
+    const existing = found.executable
+    const targetUpdated = existing.id === updated.id ? updated : { ...updated, id: existing.id }
+    const authDataFlows = authoritativeLayoutRef.current?.dataFlows ?? cur.layout.dataFlows
+    let oldRefId = ''
+    let newRefId = ''
+    const applyScopeEdit = (scope: GraphScopeState): GraphScopeState => {
+      const next = replaceExecutableInScope(scope, targetUpdated)
+      if (next !== scope) {
+        const after = findExecutableById(next.executables, targetUpdated.id)
+        oldRefId = existing.refId
+        newRefId = after?.refId ?? ''
+      }
+      return next
+    }
+    const rekeyLayout = (sidecar: SsisLayoutSidecarDto) => rekeySidecarLayoutsOnRename(sidecar, oldRefId, newRefId)
+    const nextModel = found.eventHandler
+      ? updateEventHandlerScopeInModel(cur, found.eventHandler, authDataFlows, applyScopeEdit, rekeyLayout)
+      : updateRootScopeInModel(cur, authDataFlows, applyScopeEdit, rekeyLayout)
+    if (!nextModel) return true
+    authoritativeLayoutRef.current = nextModel.layout
+    if (durableSession) durableSession.authoritativeLayout = nextModel.layout
+    hist.pushLogical(nextModel)
+    if (durableStore) {
+      durableStore.syncControlFlowDirty(packageId)
+      durableStore.notify(packageId)
+    }
+    if (oldRefId && newRefId && oldRefId !== newRefId) {
+      scheduleLayoutSave(nextModel.layout, { replaceDataFlows: true })
+    }
+    setModel(nextModel)
+    setRevisionTick(t => t + 1)
+    return true
+  }, [durableSession, durableStore, graphMeta, packageId, scheduleLayoutSave])
+
+  const applyEditedConstraint = useCallback((updated: SsisPrecedenceConstraintDto): boolean => {
+    const hist = historyRef.current
+    if (!hist || !graphMeta) return false
+    const cur = hist.current
+    const found = findConstraintAnywhere(cur, updated.id)
+      ?? (updated.dtsId ? findConstraintAnywhereByDtsId(cur, updated.dtsId) : undefined)
+    if (!found) return false
+    const targetUpdated = found.constraint.id === updated.id ? updated : { ...updated, id: found.constraint.id }
+    const authDataFlows = authoritativeLayoutRef.current?.dataFlows ?? cur.layout.dataFlows
+    const nextModel = found.eventHandler
+      ? updateEventHandlerScopeInModel(cur, found.eventHandler, authDataFlows, scope => replaceConstraintInScope(scope, targetUpdated))
+      : updateRootScopeInModel(cur, authDataFlows, scope => replaceConstraintInScope(scope, targetUpdated))
+    if (!nextModel) return true
+    authoritativeLayoutRef.current = nextModel.layout
+    if (durableSession) durableSession.authoritativeLayout = nextModel.layout
+    hist.pushLogical(nextModel)
+    if (durableStore) {
+      durableStore.syncControlFlowDirty(packageId)
+      durableStore.notify(packageId)
+    }
+    setModel(nextModel)
+    setRevisionTick(t => t + 1)
+    return true
+  }, [durableSession, durableStore, graphMeta, packageId])
+
+  const editorTarget = useMemo((): SsisEditorModalTarget | null => {
+    if (!openEditor) return null
+    if (openEditor.kind === 'executable') {
+      const found = model
+        ? (findExecutableAnywhere(model, openEditor.id)
+          ?? (openEditor.dtsId ? findExecutableAnywhereByDtsId(model, openEditor.dtsId) : undefined))
+        : undefined
+      const deleted = Boolean(model && !found)
+      return {
+        kind: 'executable',
+        sessionKey: openEditor.sessionKey,
+        executable: found?.executable ?? openEditor.lastKnown,
+        forceGeneric: openEditor.forceGeneric,
+        deleted,
+        onApply: applyEditedExecutable
+      }
+    }
+    const found = model
+      ? (findConstraintAnywhere(model, openEditor.id)
+        ?? (openEditor.dtsId ? findConstraintAnywhereByDtsId(model, openEditor.dtsId) : undefined))
+      : undefined
+    const deleted = Boolean(model && !found)
+    const scopeExecs = found
+      ? (found.eventHandler ? found.eventHandler.eventHandler.executables : (model?.executables ?? []))
+      : undefined
+    return {
+      kind: 'constraint',
+      sessionKey: openEditor.sessionKey,
+      constraint: found?.constraint ?? openEditor.lastKnown,
+      fromLabel: found && scopeExecs ? findExecutableLabelByRef(scopeExecs, found.constraint.fromRefId) : openEditor.fromLabel,
+      toLabel: found && scopeExecs ? findExecutableLabelByRef(scopeExecs, found.constraint.toRefId) : openEditor.toLabel,
+      deleted,
+      onApply: applyEditedConstraint
+    }
+  }, [openEditor, model, applyEditedExecutable, applyEditedConstraint])
+
   const openExecutableEditor = useCallback((nodeId?: string, options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean }) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
-    if (!id || !activeScope) return
-    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!id) return
+    const liveModel = historyRef.current?.current ?? model
+    const exec = (activeScope ? findExecutableById(activeScope.state.executables, id) : undefined)
+      ?? (liveModel ? findExecutableAnywhere(liveModel, id)?.executable : undefined)
     if (!exec) return
 
     const route = resolveExecutableEditorRoute(exec, { forceModal: options?.forceModal })
@@ -1494,30 +1634,28 @@ export default function PackageDesignerTab({
       return
     }
 
-    setEditorTarget({
-      kind: 'executable',
-      executable: exec,
-      forceGeneric: options?.forceGeneric,
-      onApply: updated => {
-        let oldRefId = ''
-        let newRefId = ''
-        commitScopeMutation(
-          'logical',
-          scope => {
-            const before = findExecutableById(scope.executables, updated.id)
-            const next = replaceExecutableInScope(scope, updated)
-            if (next !== scope && before) {
-              const after = findExecutableById(next.executables, updated.id)
-              oldRefId = before.refId
-              newRefId = after?.refId ?? ''
-            }
-            return next
-          },
-          sidecar => rekeySidecarLayoutsOnRename(sidecar, oldRefId, newRefId)
-        )
+    const forceGeneric = Boolean(options?.forceGeneric)
+    const execDtsKey = exec.dtsId.trim().toLowerCase()
+    setOpenEditor(prev => {
+      if (
+        prev?.kind === 'executable'
+        && Boolean(prev.forceGeneric) === forceGeneric
+        && (prev.id === exec.id || (Boolean(execDtsKey) && prev.dtsId.trim().toLowerCase() === execDtsKey))
+      ) {
+        if (prev.id === exec.id && prev.dtsId === exec.dtsId) return prev
+        return { ...prev, id: exec.id, dtsId: exec.dtsId }
+      }
+      const seq = ++editorSessionSeqRef.current
+      return {
+        kind: 'executable',
+        sessionKey: `pkg-exec:${seq}`,
+        id: exec.id,
+        dtsId: exec.dtsId,
+        lastKnown: exec,
+        forceGeneric: options?.forceGeneric
       }
     })
-  }, [selectedNodes, activeScope, commitScopeMutation])
+  }, [selectedNodes, activeScope, model])
 
   // Open pending ScriptTask / executable editor triggered from ScriptEditorTab's "Task Settings…" navigation.
   useEffect(() => {
@@ -1588,8 +1726,10 @@ export default function PackageDesignerTab({
   ) => {
     const scopeNow = activeScope
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
-    if (!id || !scopeNow || !graphMeta) return
-    const exec = findExecutableById(scopeNow.state.executables, id)
+    const liveModel = historyRef.current?.current ?? model
+    if (!id || !graphMeta) return
+    const exec = (scopeNow ? findExecutableById(scopeNow.state.executables, id) : undefined)
+      ?? (liveModel ? findExecutableAnywhere(liveModel, id)?.executable : undefined)
     if (!exec || exec.kind !== 'ScriptTask') return
     setSaveError('')
     try {
@@ -1600,7 +1740,10 @@ export default function PackageDesignerTab({
         return
       }
       if (!mountedRef.current) return
-      const liveExec = findExecutableById(historyRef.current?.current.executables ?? scopeNow.state.executables, exec.id) ?? exec
+      const refreshedModel = historyRef.current?.current
+      const liveExec = (refreshedModel ? findExecutableAnywhere(refreshedModel, exec.id)?.executable : undefined)
+        ?? (scopeNow ? findExecutableById(scopeNow.state.executables, exec.id) : undefined)
+        ?? exec
       const targetId = liveExec.dtsId || liveExec.refId || liveExec.id
       const ext = await ssisStudio.ensureScriptExternalized({
         ...(projectId ? { projectId } : {}),
@@ -1630,7 +1773,7 @@ export default function PackageDesignerTab({
       if (mountedRef.current) setSaveError(msg)
       if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
     }
-  }, [activeScope, selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+  }, [activeScope, model, selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
 
   const handleLinkSharedScriptTask = useCallback(async (exec: SsisExecutableDto, sharedSourcePath: string) => {
     setSaveError('')
@@ -1668,10 +1811,19 @@ export default function PackageDesignerTab({
     if (!mountedRef.current) return false
     await reloadPackageGraph()
     if (!mountedRef.current) return false
-    const refreshedExec = findExecutableById(historyRef.current?.current.executables ?? [], exec.id)
-      ?? (exec.dtsId ? findExecutableById(historyRef.current?.current.executables ?? [], exec.dtsId) : undefined)
+    const refreshedModel = historyRef.current?.current
+    const refreshedExec = refreshedModel
+      ? (findExecutableAnywhere(refreshedModel, exec.id)?.executable
+        ?? (exec.dtsId ? findExecutableAnywhereByDtsId(refreshedModel, exec.dtsId)?.executable : undefined))
+      : undefined
     if (refreshedExec) {
-      setEditorTarget(prev => (prev && prev.kind === 'executable' ? { ...prev, executable: refreshedExec } : prev))
+      const execDtsKey = exec.dtsId.trim().toLowerCase()
+      setOpenEditor(prev => (
+        prev && prev.kind === 'executable'
+        && (prev.id === exec.id || (Boolean(execDtsKey) && prev.dtsId.trim().toLowerCase() === execDtsKey))
+          ? { ...prev, id: refreshedExec.id, dtsId: refreshedExec.dtsId, lastKnown: refreshedExec }
+          : prev
+      ))
     }
     setWinFormsNotice(`Extracted "${exec.objectName}" to Clean-Git source files.`)
     return true
@@ -1694,30 +1846,38 @@ export default function PackageDesignerTab({
 
   const openConstraintEditor = useCallback((constraintId?: string) => {
     const id = constraintId ?? (selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
-    if (!id || !activeScope) return
-    const pc = findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
+    if (!id) return
+    const liveModel = historyRef.current?.current ?? model
+    const activePc = activeScope
+      ? findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
+      : undefined
+    const foundAny = !activePc && liveModel ? findConstraintAnywhere(liveModel, id) : undefined
+    const pc = activePc ?? foundAny?.constraint
     if (!pc) return
-    const findLabel = (refId: string): string => {
-      const walk = (list: readonly SsisExecutableDto[]): string | undefined => {
-        for (const e of list) {
-          if (e.refId === refId || e.id === refId) return e.objectName
-          const nested = walk(e.executables)
-          if (nested) return nested
-        }
-        return undefined
+    const scopeExecs = activePc
+      ? (activeScope?.state.executables ?? [])
+      : (foundAny?.eventHandler ? foundAny.eventHandler.eventHandler.executables : (liveModel?.executables ?? []))
+    const pcDtsKey = pc.dtsId.trim().toLowerCase()
+    setOpenEditor(prev => {
+      if (
+        prev?.kind === 'constraint'
+        && (prev.id === pc.id || (Boolean(pcDtsKey) && prev.dtsId.trim().toLowerCase() === pcDtsKey))
+      ) {
+        if (prev.id === pc.id && prev.dtsId === pc.dtsId) return prev
+        return { ...prev, id: pc.id, dtsId: pc.dtsId }
       }
-      return walk(activeScope.state.executables) ?? refId
-    }
-    setEditorTarget({
-      kind: 'constraint',
-      constraint: pc,
-      fromLabel: findLabel(pc.fromRefId),
-      toLabel: findLabel(pc.toRefId),
-      onApply: updated => {
-        commitScopeMutation('logical', scope => replaceConstraintInScope(scope, updated))
+      const seq = ++editorSessionSeqRef.current
+      return {
+        kind: 'constraint',
+        sessionKey: `pkg-pc:${seq}`,
+        id: pc.id,
+        dtsId: pc.dtsId,
+        lastKnown: pc,
+        fromLabel: findExecutableLabelByRef(scopeExecs, pc.fromRefId),
+        toLabel: findExecutableLabelByRef(scopeExecs, pc.toRefId)
       }
     })
-  }, [selectedConstraints, activeScope, commitScopeMutation])
+  }, [selectedConstraints, activeScope, model])
 
   const handleControlFlowViewportChanged = useCallback((camera: CanvasCamera, scopeKey?: string) => {
     const hist = historyRef.current
@@ -2418,8 +2578,10 @@ export default function PackageDesignerTab({
 
   const handleOpenWinFormsEditor = useCallback(async (nodeId?: string) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
-    if (!id || !activeScope) return
-    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!id) return
+    const liveModel = historyRef.current?.current ?? model
+    const exec = (activeScope ? findExecutableById(activeScope.state.executables, id) : undefined)
+      ?? (liveModel ? findExecutableAnywhere(liveModel, id)?.executable : undefined)
     if (!exec || exec.isContainer) return
 
     setWinFormsNotice('')
@@ -2471,6 +2633,7 @@ export default function PackageDesignerTab({
   }, [
     selectedNodes,
     activeScope,
+    model,
     winFormsSupported,
     projectTrusted,
     ensureAllPackageChangesSaved,
@@ -3988,25 +4151,25 @@ export default function PackageDesignerTab({
       trusted={projectTrusted}
       availableVariables={availableScriptVariables}
       sharedScripts={sharedScripts}
-      onClose={() => setEditorTarget(null)}
+      onClose={() => setOpenEditor(null)}
       onEditScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
         ? async opts => {
             await handleEditScriptTask(editorTarget.executable.id, opts, { throwOnError: true })
           }
         : undefined}
-      onLinkSharedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+      onLinkSharedScript={!editorTarget.deleted && editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
         ? async sharedSourcePath => {
             await handleLinkSharedScriptTask(editorTarget.executable, sharedSourcePath)
           }
         : undefined}
-      onPromoteScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+      onPromoteScript={!editorTarget.deleted && editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
         ? () => {
             const targetExec = editorTarget.executable
-            setEditorTarget(null)
+            setOpenEditor(null)
             setPromoteScriptExec(targetExec)
           }
         : undefined}
-      onExtractProtectedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+      onExtractProtectedScript={!editorTarget.deleted && editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
         ? () => handleExtractProtectedScriptTask(editorTarget.executable)
         : undefined}
       onOpenInSqlWorkbench={async (conn, initialSql?: string) => {
@@ -4018,7 +4181,7 @@ export default function PackageDesignerTab({
           ...(initialSql !== undefined ? { initialSql } : {})
         })
         if (mountedRef.current && plan) {
-          setEditorTarget(null)
+          setOpenEditor(null)
         }
       }}
       onOpenWinForms={editorTarget.kind === 'executable' && !editorTarget.executable.isContainer

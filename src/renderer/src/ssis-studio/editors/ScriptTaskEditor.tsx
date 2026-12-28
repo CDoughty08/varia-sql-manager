@@ -33,8 +33,13 @@ export interface ScriptTaskEditorProps {
   readonly availableVariables?: readonly SsisScriptVariableOption[]
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly initialTier?: SsisScriptTier
-  readonly onApply: (updated: SsisExecutableDto) => void
-  readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<void> | void
+  readonly onApply: (updated: SsisExecutableDto, beforeCommit?: () => Promise<void>) => Promise<void> | void
+  readonly onApplyAndEditScript?: (
+    updated: SsisExecutableDto,
+    opts: SsisEditScriptRequest,
+    beforeCommit?: () => Promise<void>
+  ) => Promise<void> | void
+  readonly deferBeforeCommit?: boolean
   readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
   readonly onPromoteScript?: () => void
   readonly onExtractProtectedScript?: () => Promise<boolean>
@@ -88,6 +93,7 @@ export default function ScriptTaskEditor({
   initialTier = 'tierA',
   onApply,
   onApplyAndEditScript,
+  deferBeforeCommit = false,
   onLinkSharedScript,
   onPromoteScript,
   onExtractProtectedScript,
@@ -369,9 +375,14 @@ export default function ScriptTaskEditor({
     setActionBusy(true)
     setActionError('')
     try {
-      await persistExternalizedRefsIfNeeded()
-      if (!aliveRef.current) return
-      onApply(buildUpdatedExecutable())
+      const updated = buildUpdatedExecutable()
+      if (deferBeforeCommit) {
+        await onApply(updated, persistExternalizedRefsIfNeeded)
+      } else {
+        await persistExternalizedRefsIfNeeded()
+        if (!aliveRef.current) return
+        await onApply(updated)
+      }
     } catch (err) {
       if (!aliveRef.current) return
       setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
@@ -385,13 +396,19 @@ export default function ScriptTaskEditor({
     setActionBusy(true)
     setActionError('')
     try {
-      await persistExternalizedRefsIfNeeded()
       const updated = buildUpdatedExecutable()
-      await onApplyAndEditScript(updated, {
+      const opts = {
         tier,
         initialPackages: packages,
         initialSharedLibraries: sharedLibraries
-      })
+      }
+      if (deferBeforeCommit) {
+        await onApplyAndEditScript(updated, opts, persistExternalizedRefsIfNeeded)
+      } else {
+        await persistExternalizedRefsIfNeeded()
+        if (!aliveRef.current) return
+        await onApplyAndEditScript(updated, opts)
+      }
     } catch (err) {
       if (!aliveRef.current) return
       setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')

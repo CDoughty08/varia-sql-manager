@@ -50,8 +50,13 @@ export interface ScriptComponentEditorProps {
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly hasConnectedPaths?: boolean
   readonly initialTier?: SsisScriptTier
-  readonly onApply: (updated: SsisDataFlowComponentDto) => void
-  readonly onApplyAndEditScript?: (updated: SsisDataFlowComponentDto, opts: SsisEditScriptRequest) => Promise<void> | void
+  readonly onApply: (updated: SsisDataFlowComponentDto, beforeCommit?: () => Promise<void>) => Promise<void> | void
+  readonly onApplyAndEditScript?: (
+    updated: SsisDataFlowComponentDto,
+    opts: SsisEditScriptRequest,
+    beforeCommit?: () => Promise<void>
+  ) => Promise<void> | void
+  readonly deferBeforeCommit?: boolean
   readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
   readonly onPromoteScript?: () => void
   readonly onCancel: () => void
@@ -84,6 +89,7 @@ export default function ScriptComponentEditor({
   initialTier = 'tierA',
   onApply,
   onApplyAndEditScript,
+  deferBeforeCommit = false,
   onLinkSharedScript,
   onPromoteScript,
   onCancel,
@@ -494,9 +500,14 @@ export default function ScriptComponentEditor({
     setActionBusy(true)
     setActionError('')
     try {
-      await persistExternalizedRefsIfNeeded()
-      if (!aliveRef.current) return
-      onApply(buildUpdatedComponent())
+      const updated = buildUpdatedComponent()
+      if (deferBeforeCommit) {
+        await onApply(updated, persistExternalizedRefsIfNeeded)
+      } else {
+        await persistExternalizedRefsIfNeeded()
+        if (!aliveRef.current) return
+        await onApply(updated)
+      }
     } catch (err) {
       if (!aliveRef.current) return
       setActionError(err instanceof Error ? err.message : 'Could not save Script Component changes.')
@@ -510,14 +521,20 @@ export default function ScriptComponentEditor({
     setActionBusy(true)
     setActionError('')
     try {
-      await persistExternalizedRefsIfNeeded()
       const updated = buildUpdatedComponent()
-      await onApplyAndEditScript(updated, {
+      const opts = {
         tier,
         role: config.role,
         initialPackages: packages,
         initialSharedLibraries: sharedLibraries
-      })
+      }
+      if (deferBeforeCommit) {
+        await onApplyAndEditScript(updated, opts, persistExternalizedRefsIfNeeded)
+      } else {
+        await persistExternalizedRefsIfNeeded()
+        if (!aliveRef.current) return
+        await onApplyAndEditScript(updated, opts)
+      }
     } catch (err) {
       if (!aliveRef.current) return
       setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
