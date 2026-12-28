@@ -1000,7 +1000,7 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
         {
             if (!string.IsNullOrWhiteSpace(name)) state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", name);
         }
-        foreach (var param in updatedDoc.Parameters.Where(p => p.Sensitive && !string.IsNullOrEmpty(p.Value) && p.RawEncryptedValueElement is null))
+        foreach (var param in updatedDoc.Parameters.Where(p => p.Sensitive && !string.IsNullOrEmpty(p.Value) && !p.IsCiphertext))
         {
             state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", param.Name, param.Value!);
         }
