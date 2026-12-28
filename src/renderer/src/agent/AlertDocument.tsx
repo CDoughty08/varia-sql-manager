@@ -230,9 +230,10 @@ function OptionsSection({ state, model, draft, editable, problems, changed, serv
   </div>
 }
 
-/** The header's history: last occurred and how often, or that it has never fired. */
 /** The longest a fired alert usually says, for the header to keep its room. */
 const stateRoom = 'Last fired 2026-10-20 20:00:00 · 99 times'
+
+/** The header's history: last occurred and how often, or that it has never fired. */
 function History({ model }: { readonly model: AgentAlertDocumentModel }) {
   const alert = model.alert
   if (!alert) return <StatusPill tone="neutral" label="Not saved yet" />
