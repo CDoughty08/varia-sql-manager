@@ -26,9 +26,10 @@ export interface EditableParamRow {
   readonly description: string
 }
 
-export function toEditableParamRow(p: SsisProjectParamView, index: number): EditableParamRow {
+export function toEditableParamRow(p: SsisProjectParamView, index: number, all: readonly SsisProjectParamView[]): EditableParamRow {
   return {
-    localKey: p.id || `param-${index}-${p.name}`,
+    // Two parameters of a file can share an id; an edit of one must not reach the other.
+    localKey: p.id && all.findIndex(other => other.id === p.id) === index ? p.id : `param-${index}-${p.name}`,
     id: p.id,
     originalName: p.name,
     persistedSensitive: p.sensitive,
@@ -84,6 +85,8 @@ export interface ProjectParamsSession {
   error: string
   /** Counts the saves refused for a name, so that the grid can put the cursor there. */
   refusals: number
+  /** The `localKey` of the row whose name the last refused save asked for. */
+  refusedRow: string
   notice: string
   filter: string
   envPreset: string
@@ -137,6 +140,7 @@ export class ProjectParamsSessionStore implements Disposable {
       dirtyRevision: 0,
       error: '',
       refusals: 0,
+      refusedRow: '',
       notice: '',
       filter: '',
       envPreset: defaultEnvPreset,
@@ -237,9 +241,10 @@ export class ProjectParamsSessionStore implements Disposable {
     if (!session || session.disposed) return true
     // A save replaces every parameter of the file, so nothing is sent before the file has been read.
     if (!session.loaded) return false
-    const [nameProblem] = paramNameProblems(session.rows).values()
+    const [nameProblem] = paramNameProblems(session.rows)
     if (nameProblem) {
-      session.error = nameProblem
+      session.refusedRow = nameProblem[0]
+      session.error = nameProblem[1]
       // The filter would hide the name that is asked for, or its row as soon as the name is right.
       session.filter = ''
       session.refusals += 1
@@ -351,6 +356,16 @@ export class ProjectParamsSessionStore implements Disposable {
     const trimmedName = row.name.trim()
     if (!trimmedName) {
       session.error = 'Enter a parameter name before setting its secret value.'
+      this.notify(projectId)
+      return false
+    }
+    // The value is stored under the name, which until the save is still the slot of the parameter that had it.
+    const sameName = (name: string | undefined) => name?.trim().toLowerCase() === trimmedName.toLowerCase()
+    const holder = session.rows.find(other => other.localKey !== localKey && (sameName(other.name) || sameName(other.originalName) || sameName(other.stagedSecretName)))
+    if (holder) {
+      session.error = sameName(holder.name)
+        ? `Another parameter has the name ${trimmedName}. Rename one of them before setting the secret value.`
+        : `${trimmedName} still belongs to ${holder.name.trim() || 'another parameter'} until Project.params is saved. Save it first, then set the secret value.`
       this.notify(projectId)
       return false
     }

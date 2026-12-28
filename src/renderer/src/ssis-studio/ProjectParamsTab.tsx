@@ -395,7 +395,7 @@ export default function ProjectParamsTab({
           </tr> : filteredRows.map(row => {
             const envOverride = resolveEnvOverride(row)
             const isEditingSecret = editingSecretKey === row.localKey
-            return <tr key={row.localKey} data-param-name={row.name}>
+            return <tr key={row.localKey} data-row-key={row.localKey} data-param-name={row.name}>
               <td className="ssis-cell-mono">
                 <div className="ssis-param-name-cell">
                   <span className="ssis-ns-prefix">$Project::</span>

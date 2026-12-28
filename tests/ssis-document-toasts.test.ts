@@ -148,6 +148,31 @@ describe('a grid document of SSIS Studio', () => {
     expect([invalid(), (document.activeElement as HTMLInputElement).value]).toEqual([null, 'X'])
   })
 
+  it('puts the cursor in the new one of two variables with one name, not in the one the package already uses', async () => {
+    const saveVariables = vi.fn(async () => variables)
+    const { host, type, press } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables }))
+    await press('Add Variable')
+    type('Variable name Variable_1', 'BatchDate')
+    act(() => host.querySelector<HTMLElement>('input[aria-label="Filter package variables"]')!.focus())
+    await press('Save')
+    expect(saveVariables).not.toHaveBeenCalled()
+    const names = [...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Variable name"]')]
+    expect(names.map(input => [input.value, input.getAttribute('aria-invalid')])).toEqual([['BatchDate', 'true'], ['RowThreshold', null], ['BatchDate', null], ['BatchDate', 'true']])
+    expect(document.activeElement).toBe(names.at(-1))
+  })
+
+  it.each([
+    ['variable', 'Variable name', { ...variables, variables: [variables.variables[0]!, { ...variables.variables[1]!, id: '1', dtsId: '{1}' }] }, 'BatchDate', 'RowThreshold', (snapshot: unknown) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => snapshot as SsisPackageVariablesSnapshot, saveVariables: async () => snapshot as SsisPackageVariablesSnapshot })],
+    ['parameter', 'Parameter name', { ...batchParams, parameters: [batchParams.parameters[0]!, { ...batchParams.parameters[0]!, name: 'BatchSize' }] }, 'BatchName', 'BatchSize', (snapshot: unknown) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => snapshot as SsisProjectParamsSnapshot, saveParams: async () => snapshot as SsisProjectParamsSnapshot, setSecret: async () => true })]
+  ])('edits and deletes one %s of two that a file holds with one id', async (kind, label, snapshot, first, second, element) => {
+    const { host, type } = await mount(element(snapshot))
+    const names = () => [...host.querySelectorAll<HTMLInputElement>(`input[aria-label^="${label}"]`)].map(input => input.value)
+    type(`${label} ${second}`, 'Changed')
+    expect(names()).toEqual([first, 'Changed'])
+    act(() => host.querySelector<HTMLButtonElement>(`button[aria-label^="Delete ${kind}"]`)!.click())
+    expect(names()).toEqual(['Changed'])
+  })
+
   it('puts the cursor in the empty name of a parameter when a save by key is refused', async () => {
     let saveByKey!: () => Promise<boolean>
     const saveParams = vi.fn(async () => batchParams)

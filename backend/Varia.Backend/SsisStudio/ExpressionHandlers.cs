@@ -630,6 +630,55 @@ internal static class SsisStudioExpressionHelpers
             pkgParamRefs);
     }
 
+    /// <summary>
+    /// Finds what each row of a save was in the file: by id, then by the names given, in that order. Nothing stored is given to two rows,
+    /// so a new row that takes the name of one renamed in the same save stays new. Stored items that share an id are told apart by name.
+    /// </summary>
+    internal static TStored?[] MatchStored<TRow, TStored>(
+        IReadOnlyList<TRow> rows,
+        IReadOnlyList<TStored> stored,
+        Func<TRow, string?> rowId,
+        Func<TStored, string?> storedId,
+        Func<TStored, string> storedName,
+        params Func<TRow, string?>[] rowNames) where TStored : class
+    {
+        var matches = new TStored?[rows.Count];
+        var taken = new HashSet<TStored>(ReferenceEqualityComparer.Instance);
+        var byId = stored.Where(s => !string.IsNullOrWhiteSpace(storedId(s))).ToLookup(s => storedId(s)!, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rowId(rows[i]) is not { } id || string.IsNullOrWhiteSpace(id)) continue;
+            var free = byId[id].Where(s => !taken.Contains(s)).ToList();
+            var hit = free.Find(s => rowNames.Any(name => storedName(s).Equals(name(rows[i]), StringComparison.OrdinalIgnoreCase))) ?? free.FirstOrDefault();
+            if (hit is not null && taken.Add(hit)) matches[i] = hit;
+        }
+
+        var byName = new Dictionary<string, TStored>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in stored) byName.TryAdd(storedName(s), s);
+        foreach (var name in rowNames)
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (matches[i] is null && name(rows[i]) is { } key && byName.TryGetValue(key, out var hit) && taken.Add(hit)) matches[i] = hit;
+            }
+        }
+        return matches;
+    }
+
+    /// <summary>The first of these ids that is there and free, or else a new one, so that no two items are written with one id.</summary>
+    internal static string ClaimId(HashSet<string> written, string? rowId, string? storedId)
+    {
+        var id = !string.IsNullOrWhiteSpace(rowId) ? rowId : storedId;
+        if (string.IsNullOrWhiteSpace(id) || !written.Add(id))
+        {
+            id = Guid.NewGuid().ToString("B").ToUpperInvariant();
+            written.Add(id);
+        }
+        return id;
+    }
+
+    internal sealed record StoredVariable(string ScopeId, DtsxVariable Variable);
+
     internal sealed record ScopeEntry(
         string Id,
         string RefId,
@@ -760,33 +809,23 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
         }
 
         var existingDoc = SsisStudioExpressionHelpers.LoadProjectParams(state, canonicalProjectDir, needsPassword, password);
-        var existingById = existingDoc.Parameters
-            .Where(p => !string.IsNullOrWhiteSpace(p.Id))
-            .ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
-        var existingByName = existingDoc.Parameters
-            .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        var stored = SsisStudioExpressionHelpers.MatchStored(
+            args.Parameters, existingDoc.Parameters, p => p.Id, p => p.Id, p => p.Name, p => p.PreviousName, p => p.Name.Trim());
 
         var updatedDoc = new ProjectParamsDocument();
         updatedDoc.UnknownElements.AddRange(existingDoc.UnknownElements);
 
         var keptNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in args.Parameters)
+        var writtenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (index, item) in args.Parameters.Index())
         {
             var trimmedName = item.Name.Trim();
             keptNames.Add(trimmedName);
 
-            SsisProjectParameter? prev = null;
-            if (!string.IsNullOrWhiteSpace(item.Id)) existingById.TryGetValue(item.Id, out prev);
-            if (prev is null && !string.IsNullOrWhiteSpace(item.PreviousName)) existingByName.TryGetValue(item.PreviousName, out prev);
-            if (prev is null) existingByName.TryGetValue(trimmedName, out prev);
-
+            var prev = stored[index];
             var param = new SsisProjectParameter
             {
-                Id = !string.IsNullOrWhiteSpace(item.Id)
-                    ? item.Id
-                    : !string.IsNullOrWhiteSpace(prev?.Id)
-                        ? prev.Id
-                        : Guid.NewGuid().ToString("B").ToUpperInvariant(),
+                Id = SsisStudioExpressionHelpers.ClaimId(writtenIds, item.Id, prev?.Id),
                 Name = trimmedName,
                 DataType = item.DataType,
                 Sensitive = item.Sensitive,
@@ -1070,50 +1109,38 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
         var scopes = SsisStudioExpressionHelpers.CollectScopes(package);
         var scopesById = scopes.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
 
-        // Snapshot existing variables by DtsId and scoped key to preserve unknown attributes/elements,
+        // Snapshot existing variables to preserve unknown attributes/elements,
         // track old sensitive slots for scrubbing, and detect scope/namespace/name changes for RefId recomputation.
-        var existingByDtsId = new Dictionary<string, (string ScopeId, DtsxVariable Variable)>(StringComparer.OrdinalIgnoreCase);
-        var existingByScopedName = new Dictionary<string, (string ScopeId, DtsxVariable Variable)>(StringComparer.OrdinalIgnoreCase);
+        var existing = new List<SsisStudioExpressionHelpers.StoredVariable>();
         var oldSensitiveSlots = new List<(string ScopeId, string ObjectName)>();
         foreach (var scope in scopes)
         {
             foreach (var v in scope.Variables)
             {
-                if (!string.IsNullOrWhiteSpace(v.DtsId)) existingByDtsId[v.DtsId] = (scope.Id, v);
-                existingByScopedName[$"{scope.Id}\0{v.Namespace}\0{v.ObjectName}"] = (scope.Id, v);
+                existing.Add(new(scope.Id, v));
                 if (v.Sensitive) oldSensitiveSlots.Add((scope.Id, v.ObjectName));
             }
             scope.Variables.Clear();
         }
 
+        static string NamespaceOf(string? value) => string.IsNullOrWhiteSpace(value) ? "User" : value.Trim();
+        var stored = SsisStudioExpressionHelpers.MatchStored(
+            args.Variables, existing, v => v.DtsId, s => s.Variable.DtsId,
+            s => $"{s.ScopeId}\0{NamespaceOf(s.Variable.Namespace)}\0{s.Variable.ObjectName}", v => $"{v.ScopeId}\0{NamespaceOf(v.Namespace)}\0{v.Name.Trim()}");
+
         var projectKey = args.ProjectKey ?? package.DtsId;
         var keptSensitiveSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in args.Variables)
+        var writtenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (index, item) in args.Variables.Index())
         {
             if (!scopesById.TryGetValue(item.ScopeId, out var targetScope))
                 throw new RequestException("INVALID_PARAMS", $"Scope '{item.ScopeId}' does not exist in package '{package.ObjectName}'.");
 
             var trimmedName = item.Name.Trim();
-            var ns = string.IsNullOrWhiteSpace(item.Namespace) ? "User" : item.Namespace.Trim();
-
-            string? prevScopeId = null;
-            DtsxVariable? prev = null;
-            if (!string.IsNullOrWhiteSpace(item.DtsId) && existingByDtsId.TryGetValue(item.DtsId, out var byIdHit))
-            {
-                prevScopeId = byIdHit.ScopeId;
-                prev = byIdHit.Variable;
-            }
-            else if (existingByScopedName.TryGetValue($"{item.ScopeId}\0{ns}\0{trimmedName}", out var byScopedHit))
-            {
-                prevScopeId = byScopedHit.ScopeId;
-                prev = byScopedHit.Variable;
-            }
-
-            var dtsId = !string.IsNullOrWhiteSpace(item.DtsId)
-                ? item.DtsId
-                : !string.IsNullOrWhiteSpace(prev?.DtsId)
-                    ? prev.DtsId
-                    : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+            var ns = NamespaceOf(item.Namespace);
+            var prevScopeId = stored[index]?.ScopeId;
+            var prev = stored[index]?.Variable;
+            var dtsId = SsisStudioExpressionHelpers.ClaimId(writtenIds, item.DtsId, prev?.DtsId);
 
             var identityChanged = prev is null
                 || !string.Equals(prevScopeId, targetScope.Id, StringComparison.OrdinalIgnoreCase)

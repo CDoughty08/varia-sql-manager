@@ -30,9 +30,10 @@ export interface EditableVariableRow {
   readonly evaluationError: string | null
 }
 
-export function toEditableVariableRow(v: SsisPackageVariableView, index: number): EditableVariableRow {
+export function toEditableVariableRow(v: SsisPackageVariableView, index: number, all: readonly SsisPackageVariableView[]): EditableVariableRow {
   return {
-    localKey: v.id || `var-${index}-${v.scopeId}-${v.name}`,
+    // Two variables of a file can share an id; an edit of one must not reach the other.
+    localKey: v.id && all.findIndex(other => other.id === v.id) === index ? v.id : `var-${index}-${v.scopeId}-${v.name}`,
     dtsId: v.dtsId || undefined,
     scopeId: v.scopeId,
     scopeName: v.scopeName,
@@ -66,6 +67,13 @@ export function variableNameProblems(rows: readonly EditableVariableRow[]): Read
     else if (counts.get(variableKey(row))! > 1) problems.set(row.localKey, `There is more than one variable ${row.namespace}::${row.name.trim()} in the scope ${row.scopeName}. Rename or remove all but one.`)
   }
   return problems
+}
+
+/** The row a refused save asks about. Of variables with one name that is the one added last: renaming one the package already uses breaks what refers to it. */
+function refusedVariable(rows: readonly EditableVariableRow[], problems: ReadonlyMap<string, string>): EditableVariableRow | undefined {
+  const first = rows.find(row => problems.has(row.localKey))
+  if (!first || first.name.trim() === '') return first
+  return rows.filter(row => !row.dtsId && variableKey(row) === variableKey(first)).at(-1) ?? first
 }
 
 export interface VariablesTarget {
@@ -106,6 +114,8 @@ export interface VariablesPackageSession {
   error: string
   /** Counts the saves refused for a name, so that the grid can put the cursor there. */
   refusals: number
+  /** The `localKey` of the row whose name the last refused save asked for. */
+  refusedRow: string
   counter: number
   loadSeq: number
   dirtyDisposer: Disposable | null
@@ -184,6 +194,7 @@ export class VariablesSessionStore implements Disposable {
       dirtyRevision: 0,
       error: '',
       refusals: 0,
+      refusedRow: '',
       counter: 1,
       loadSeq: 0,
       dirtyDisposer: null,
@@ -368,9 +379,10 @@ export class VariablesSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return true
-    const [nameProblem] = variableNameProblems(session.rows).values()
-    if (nameProblem) {
-      session.error = nameProblem
+    const nameProblems = variableNameProblems(session.rows), refused = refusedVariable(session.rows, nameProblems)
+    if (refused) {
+      session.error = nameProblems.get(refused.localKey)!
+      session.refusedRow = refused.localKey
       // A filter would hide the name that is asked for, or its row as soon as the name is right.
       session.filter = ''
       session.scopeFilter = 'all'

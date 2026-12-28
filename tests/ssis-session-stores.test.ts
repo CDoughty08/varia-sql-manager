@@ -1331,6 +1331,20 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       await store.stageSecret('proj-1', rows[3]!.localKey, 'val-d2')
       expect(setSecretCalls).toContainEqual({ secretName: 'SecretD', value: '' })
 
+      // A value goes into the slot of the name, which a parameter renamed since the last save still has.
+      const added = store.addRow('proj-1')!
+      const staged = setSecretCalls.length
+      for (const [name, error] of [
+        ['secretd', 'secretd still belongs to SecretD_Renamed until Project.params is saved. Save it first, then set the secret value.'],
+        ['SecretD_Renamed', 'Another parameter has the name SecretD_Renamed. Rename one of them before setting the secret value.']
+      ] as const) {
+        store.updateRow('proj-1', added, { name, sensitive: true })
+        expect(await store.stageSecret('proj-1', added, 'val-new')).toBe(false)
+        expect(store.get('proj-1')!.error).toBe(error)
+      }
+      expect(setSecretCalls).toHaveLength(staged)
+      store.removeRow('proj-1', added)
+
       // 5. disposeProject while stageSecret is in flight scrubs the newly staged slot immediately on resolve
       let resolveInFlight!: (v: boolean) => void
       const blockingSetter = vi.fn(() => new Promise<boolean>(res => { resolveInFlight = res }))

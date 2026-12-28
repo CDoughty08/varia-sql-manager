@@ -387,7 +387,7 @@ export default function VariablesDock({
               {rows.length === 0 ? 'No user variables in this package yet. Click Add Variable to create one.' : 'No variables match the current scope or filter.'}
             </td>
           </tr> : <>
-            {filteredUserRows.map(row => <tr key={row.localKey} data-var-name={`${row.namespace}::${row.name}`}>
+            {filteredUserRows.map(row => <tr key={row.localKey} data-row-key={row.localKey} data-var-name={`${row.namespace}::${row.name}`}>
               <td className="ssis-cell-mono">
                 <div className="ssis-param-name-cell">
                   <span className="ssis-ns-prefix">{row.namespace}::</span>

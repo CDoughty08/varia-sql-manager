@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Xml.Linq;
 using Varia.Backend.Protocol;
 using Varia.Backend.SsisStudio;
 using Varia.Ssis.Core;
@@ -20,6 +21,7 @@ internal static class SsisExpressionChecks
         CheckDiagnosticsAndSpans(check);
         CheckDepthLengthAndDoSBounds(check);
         await CheckBackendHandlersAndSecretIsolationAsync(check, json);
+        await CheckNewRowUnderAFormerNameAsync(check, json);
     }
 
     private static void CheckPrecedenceAndShortCircuit(Action<bool, string> check)
@@ -237,6 +239,100 @@ internal static class SsisExpressionChecks
         var bomb = SsisExpressionEngine.Evaluate("REPLICATE(\"1234567890\", 10000)");
         check(!bomb.Valid && bomb.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.StringResultTooLong),
             "REPLICATE string amplification fails safely with EXPR_STRING_TOO_LONG");
+    }
+
+    /// <summary>Renames a sensitive item and adds a new one under its former name in the same save, for package variables and project parameters.</summary>
+    private static async Task CheckNewRowUnderAFormerNameAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-former-name-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            const string password = "FormerNameVault!2026", oldId = "{D2222222-2222-4222-8222-222222222222}";
+            var crypto = new SsisPasswordCryptoProvider();
+            using var dispatcher = new SsisStudioDispatcher();
+            async Task<T> Send<T>(string method, object args) => (T)await dispatcher.DispatchAsync(method, JsonSerializer.SerializeToElement(args, args.GetType(), json), json, CancellationToken.None);
+            var created = await Send<SsisStudioCreateProjectResult>("ssisStudio.createProject", new SsisStudioCreateProjectArgs(
+                RootPath: tempDir, SolutionPath: null, SolutionName: "Names", ProjectName: "Names", DeploymentModel: "Project", TargetServerVersion: "SQLServer2022", ProtectionLevel: "EncryptSensitiveWithPassword", CleanGitMode: true, Password: password));
+            var (session, key) = (created.SolutionSessionId, created.ProjectGuid);
+            var projectDir = Path.GetDirectoryName(created.ProjectPath)!;
+
+            var pkgPath = Path.Combine(projectDir, "Package.dtsx");
+            DtsxPackage ReadPackage() => DtsxSerializer.Parse(crypto.DecryptPackageXml(File.ReadAllText(pkgPath), password.AsSpan()));
+            void WriteVariables(params DtsxVariable[] variables)
+            {
+                var package = ReadPackage();
+                package.Variables.Clear();
+                package.Variables.AddRange(variables);
+                File.WriteAllText(pkgPath, crypto.EncryptPackageXml(DtsxSerializer.Write(package, DtsxSaveMode.CleanGit), password.AsSpan(), package.ProtectionLevel));
+            }
+            DtsxVariable Stored(string id, string name, string value, bool sensitive, bool marked) => new()
+            {
+                DtsId = id, RefId = $"Package.Variables[User::{name}]", ObjectName = name, Namespace = "User", DataType = 8, Value = value, Sensitive = sensitive,
+                UnknownAttributes = marked ? new Dictionary<XName, string> { [SsisNamespaces.Dts + "IncludeInDebugDump"] = "6789" } : [],
+            };
+            static bool Marked(DtsxVariable v) => v.UnknownAttributes.Any(a => a.Key.LocalName == "IncludeInDebugDump");
+            var scope = "";
+            async Task<List<DtsxVariable>> SaveVariables(params (string? Id, string Name, bool Sensitive)[] rows)
+            {
+                await Send<SsisStudioPackageVariablesResult>("ssisStudio.savePackageVariables", new SsisStudioSavePackageVariablesArgs(session, tempDir, pkgPath, created.ProjectPath, key,
+                    [.. rows.Select(r => new SsisStudioVariableWriteDto(r.Id, scope, "User", r.Name, 8, r.Sensitive ? null : "new", r.Sensitive, false, false, false, false, ""))]));
+                return ReadPackage().Variables;
+            }
+
+            WriteVariables(Stored(oldId, "Token", "old secret", sensitive: true, marked: true));
+            scope = (await Send<SsisStudioPackageVariablesResult>("ssisStudio.getPackageVariables", new SsisStudioGetPackageVariablesArgs(session, tempDir, pkgPath, created.ProjectPath, key))).Scopes.Single(s => s.Kind == "package").Id;
+            var saved = await SaveVariables((oldId, "OldToken", true), (null, "Token", true));
+            check(saved is [{ ObjectName: "OldToken", DtsId: oldId, Value: "old secret" } renamed, { ObjectName: "Token" } added] && Marked(renamed)
+                && Guid.TryParse(added.DtsId, out _) && added.DtsId != oldId && string.IsNullOrEmpty(added.Value) && !Marked(added),
+                "A new variable with the former name of one renamed in the same save gets an id of its own and neither its secret nor its attributes");
+            saved = await SaveVariables((null, "OldToken", true));
+            check(saved is [{ DtsId: oldId, Value: "old secret" }], "A variable without an id whose name no other row holds is still the stored one");
+
+            WriteVariables(Stored(oldId, "OldToken", "old secret", sensitive: true, marked: true), Stored(oldId, "Token", "plain", sensitive: false, marked: false));
+            saved = await SaveVariables((oldId, "Renamed", true), (oldId, "Token", false));
+            check(saved is [{ ObjectName: "Renamed", DtsId: oldId, Value: "old secret" } first, { ObjectName: "Token", Value: "new" } second] && Marked(first) && !Marked(second)
+                && Guid.TryParse(second.DtsId, out _) && second.DtsId != oldId,
+                "Two variables stored with one id are told apart, and a save gives the second an id of its own");
+
+            var paramsPath = Path.Combine(projectDir, "Project.params");
+            async Task<List<SsisProjectParameter>> SaveParameters(params (string? Id, string Name, string? PreviousName)[] rows)
+            {
+                await Send<SsisStudioProjectParamsResult>("ssisStudio.saveProjectParams", new SsisStudioSaveProjectParamsArgs(session, tempDir, created.ProjectPath, key, null,
+                    [.. rows.Select(r => new SsisStudioProjectParamWriteDto(r.Id, r.Name, r.PreviousName, 18, true, false, null, false, ""))]));
+                return ProjectParamsSerializer.Parse(crypto.DecryptProjectParamsXml(File.ReadAllText(paramsPath), password.AsSpan())).Parameters;
+            }
+            void WriteParameters(params SsisProjectParameter[] parameters)
+            {
+                var doc = new ProjectParamsDocument();
+                doc.Parameters.AddRange(parameters);
+                File.WriteAllText(paramsPath, crypto.EncryptProjectParamsXml(ProjectParamsSerializer.Write(doc), password.AsSpan(), SsisProtectionLevel.EncryptSensitiveWithPassword));
+            }
+            SsisProjectParameter Parameter(string name, string value) => new() { Id = oldId, Name = name, DataType = 18, Sensitive = true, Value = value, CreationName = name };
+
+            foreach (var (id, kind) in new[] { (oldId, "a parameter"), ("", "a parameter stored without an id") })
+            {
+                var stored = Parameter("ApiKey", "old secret");
+                stored.Id = id;
+                WriteParameters(stored);
+                // Reading keeps the secret in the slot of its name, as opening the tab does.
+                await Send<SsisStudioProjectParamsResult>("ssisStudio.getProjectParams", new SsisStudioGetProjectParamsArgs(session, tempDir, created.ProjectPath, key));
+                var parameters = await SaveParameters((id.Length == 0 ? null : id, "OldApiKey", "ApiKey"), (null, "ApiKey", null));
+                check(parameters is [{ Name: "OldApiKey", Value: "old secret", CreationName: "ApiKey" } kept, { Name: "ApiKey", CreationName: "" } fresh]
+                    && (id.Length == 0 || kept.Id == id) && Guid.TryParse(fresh.Id, out _) && fresh.Id != kept.Id && string.IsNullOrEmpty(fresh.Value),
+                    $"A new parameter with the former name of {kind} renamed in the same save gets an id of its own and not its secret");
+            }
+
+            dispatcher.State.RemoveSecret(session, key, "projectParam", "Project.params", "OldApiKey");
+            WriteParameters(Parameter("OldApiKey", "old secret"), Parameter("ApiKey", "new secret"));
+            var repaired = await SaveParameters((oldId, "OldApiKey", null), (oldId, "ApiKey", null));
+            check(repaired is [{ Id: oldId, Value: "old secret" }, { Value: "new secret" } other] && Guid.TryParse(other.Id, out _) && other.Id != oldId,
+                "Project.params with two parameters of one id saves, and the second gets an id of its own");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
     }
 
     private static async Task CheckBackendHandlersAndSecretIsolationAsync(Action<bool, string> check, JsonSerializerOptions json)
