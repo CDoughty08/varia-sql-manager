@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import { ssisGraphLimits, type SsisExecutableDto, type SsisPackageGraphDto, type SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
-import { buildExecutablePropertyDescriptors, type SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
+import { buildExecutablePropertyDescriptors, buildPackagePropertyDescriptors, type SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
 import {
   ControlFlowHistory,
   type PackageDesignerModel
@@ -309,6 +309,44 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
 })
 
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
+  it('keeps the keyboard as the focused property goes with the target, and at the row whose Reset goes', () => {
+    const store = new SsisPropertiesStore(), listeners = new Set<() => void>()
+    let maxConcurrentExecutables = 4, revision = 1
+    store.registerLiveSource({
+      key: liveSourceKeyForPackage('pkg-1'), packageId: 'pkg-1', packageName: 'LoadSales', revision: () => revision, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
+      describe: (target: { kind: string }) => target.kind === 'package' ? buildPackagePropertyDescriptors({ ...samplePackageProps(), maxConcurrentExecutables }) : buildExecutablePropertyDescriptors(sampleModel().executables[0]),
+      labelOf: () => 'LoadSales', supportsCustomAttributes: () => false, isDirty: () => false, objects: () => [], expressionScopeId: () => undefined, valueProblem: () => null,
+      apply: () => { maxConcurrentExecutables = -1; revision++; for (const listener of [...listeners]) listener() }
+    } as unknown as SsisLivePropertySource)
+    const select = (target: object) => act(() => { store.select(target as Parameters<typeof store.select>[0]) })
+    const onPackage = { kind: 'package', packageId: 'pkg-1', packageName: 'LoadSales' }, onTask = { kind: 'executable', packageId: 'pkg-1', executableId: 'exec-1' }
+    select(onPackage)
+    const snapshot = initialSsisStudioSnapshot()
+    const workbench = {
+      ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+      panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
+      menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
+    }
+    const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+    Object.assign(host.dataset, { pane: 'properties', paneWorkspace: 'ssis' })
+    const control = (name: string) => host.querySelector<HTMLElement>(`.ssis-props-row [aria-label="${name}"]`)
+    // Its Reset goes with the change; the row stays.
+    control('Reset MaxConcurrentExecutables')!.focus()
+    act(() => control('Reset MaxConcurrentExecutables')!.click())
+    expect(control('Reset MaxConcurrentExecutables')).toBeNull()
+    expect(document.activeElement).toBe(control('MaxConcurrentExecutables'))
+    // A task has no such row.
+    control('VersionBuild')!.focus()
+    select(onTask)
+    expect(control('VersionBuild')).toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('.ssis-properties-pane'))
+    // Focus elsewhere is left alone.
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    elsewhere.focus()
+    select(onPackage)
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
   it('edits the expression of an Expression Task as an assignment, and a property expression as a value', async () => {
     const requests: SsisExpressionEditorRequest[] = [], apply = vi.fn()
     let accepted = false

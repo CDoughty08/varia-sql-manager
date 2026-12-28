@@ -1544,9 +1544,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `focusReturned`, `focusCovered`, `focusRelaid`) keeps the keyboard in a panel that shows as panels close, open and move and as a layout is reset or
     loaded, trying again for a few frames because a panel is drawn, or moves, after the call. A pane Varia brings up by itself
     (Column Lineage with a Data Flow) is revealed with `raiseInactive`, never `raise` or `focus`, which are for what the user
-    asked for: it takes the keyboard only from a panel it covers, and then the shown document gets it. `PaneKeyboard` keeps it in
-    Variables and Column Lineage as they turn to another package; the package designer moves it between its own surfaces. `startFocus` and `DockShell` yield to any press since, and neither brings a window forward over the
-    one in use: the main window's editor then gets the focus when the user comes back.
+    asked for: it takes the keyboard only from a panel it covers, and then the shown document gets it. `PaneKeyboard` keeps it
+    in Variables, Properties and Column Lineage as they turn to another package or the control that had it goes; the package
+    designer moves it between its own surfaces, and Next Query, Previous Query and Go to Query take it from one SSIS document to
+    the next (`EditorGroupService.focusDocument`), for a document is hidden with what had it. `startFocus` and `DockShell` yield
+    to any press since, and neither brings a window forward over the one in use: the main window's editor then gets the focus
+    when the user comes back.
   - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
     and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query
     Bar's buttons. Such a press sends no `mousedown` and moves no focus by itself, so what closes at an outside press listens

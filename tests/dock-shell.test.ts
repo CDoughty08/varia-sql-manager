@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { act, createElement, StrictMode, type RefObject } from 'react'
+import { act, createElement, Fragment, StrictMode, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import type { DockviewApi } from 'dockview-react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,6 +15,7 @@ import { nextFrame } from '../src/renderer/src/core/frame'
 import { windows } from '../src/renderer/src/core/windows'
 import { paneDrag, paneDragType } from '../src/renderer/src/popouts/drag'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
+import PaneKeyboard from '../src/renderer/src/ssis-studio/properties/PaneKeyboard'
 import { useDataFlowLineagePane, type DataFlowLineagePane } from '../src/renderer/src/ssis-studio/properties/useDataFlowLineagePane'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -876,6 +878,27 @@ describe('DockShell shared outer dock', () => {
       act(() => store.leave('a'))
       act(() => api.getPanel('editor')!.api.close())
       expect(await cover('properties', () => store.show('a'))).toBe(buttons.get('columnLineage'))
+    })
+
+    it('gives the keyboard to the document too when the focused property goes with its package in the same step', async () => {
+      const { host, store, front } = await mountWithLineage('properties'), editor = paneButtons(host, { editor: 'ed' }).get('editor')!
+      let turn!: (row: boolean) => void
+      const Properties = () => {
+        const [row, setRow] = useState(true)
+        turn = setRow
+        return createElement(Fragment, null, createElement(PaneKeyboard, { pane: 'properties' }), createElement('section', { tabIndex: -1 }, row && createElement('input')))
+      }
+      const root = createRoot(host.querySelector('[data-testid="props"]')!.appendChild(document.createElement('div')))
+      cleanups.push(() => act(() => root.unmount()))
+      act(() => root.render(createElement(Properties)))
+      const section = host.querySelector<HTMLElement>('[data-testid="props"] section')!
+      section.querySelector('input')!.focus()
+      act(() => { flushSync(() => turn(false)); store.show('a') })
+      expect(front()).toBe('columnLineage')
+      // Chromium takes the focus from what is no longer drawn, at the end of the frame.
+      nextFrame(() => section.blur())
+      await drawFrames()
+      expect(document.activeElement).toBe(editor)
     })
 
     it('gives its place back too after a column was chosen in the Data Flow', async () => {

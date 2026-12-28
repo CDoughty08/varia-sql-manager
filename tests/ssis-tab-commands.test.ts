@@ -175,6 +175,39 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     expect(document.activeElement).toBe(panel)
   })
 
+  it('takes the keyboard to the next document with Ctrl+Tab and Go to Query, but not from a panel beside the documents', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    fx.workspace.switchTo('ssis')
+    vi.spyOn(fx.ssisStudio, 'loadPackageGraph').mockImplementation(() => new Promise(() => {}))
+    const [first, second] = ['pkg-1', 'pkg-2'].map(id => fx.ssisDocuments.openPackage({ id, name: `${id}.dtsx` }))
+    const wb = { ...fx, theme: { getSnapshot: () => fx.theme.state, subscribe: () => () => {}, accent: (color?: string) => color } } as unknown as Workbench
+    const { host, root } = mountHost()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(SsisShellActionsContext.Provider, { value: stubShellActions() }, createElement(WorkbenchEditorArea, { adapter: createSsisTabAdapter(wb) }))
+      }))
+    })
+    const panel = (id: string) => host.querySelector<HTMLElement>(`[data-ssis-doc-panel="${CSS.escape(id)}"]`)
+    const run = (command: 'document.next' | 'document.goToQuery2') => act(async () => { await fx.commands.execute(command, undefined, 'keybinding') })
+    panel(second.id)!.focus()
+    await run('document.next')
+    expect(fx.ssisDocuments.getSnapshot().activeId).toBe(first.id)
+    expect(document.activeElement).toBe(panel(first.id))
+    await run('document.goToQuery2')
+    expect(document.activeElement).toBe(panel(second.id))
+    // Nowhere before, it is in the document after.
+    panel(second.id)!.blur()
+    await run('document.next')
+    expect(document.activeElement).toBe(panel(first.id))
+    const property = document.body.appendChild(document.createElement('input'))
+    property.focus()
+    await run('document.next')
+    expect(fx.ssisDocuments.getSnapshot().activeId).toBe(second.id)
+    expect(document.activeElement).toBe(property)
+  })
+
   it('closes an offline SemanticDiffView via file.close even when no SSIS solution is open', async () => {
     const fx = workbenchFixture({ platform: 'win32' })
     cleanups.push(fx.dispose)

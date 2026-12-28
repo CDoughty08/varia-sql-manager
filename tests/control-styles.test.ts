@@ -441,6 +441,12 @@ describe('shared control styles', () => {
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
   })
 
+  it('draws no ring around a whole SSIS document or pane that holds the focus for want of a control', () => {
+    const ring = (selector: string) => base.filter(rule => selectorAlternatives(rule.selector).includes(selector)).flatMap(({ declarations }) => declarations).filter(({ property }) => property === 'outline').map(({ value: set }) => set)
+    for (const selector of ['.ssis-doc-panel', '.ssis-variables-dock', '.ssis-column-lineage-pane'].map(name => name + ':focus-visible')) expect(ring(selector), selector).toEqual(['none'])
+    expect(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')).toMatch(/\.ssis-properties-pane \{[^}]*\boutline: none;/)
+  })
+
   it('draws a Query History entry\'s ring once, around its whole card', () => {
     expect(value('.qh-item-select:focus-visible', 'outline')).toBe('none')
     const card = '.qh-item:has(> .qh-item-select:focus-visible)'
