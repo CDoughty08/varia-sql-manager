@@ -251,6 +251,14 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     // file.closeToRight on a in group g1 closes b and c (in g1), leaving d (in g2) untouched!
     expect(await fx.commands.execute('file.closeToRight', { tabId: a.id }, 'menu')).toBe(true)
     expect(fx.ssisDocuments.getSnapshot().documents.map(doc => doc.id)).toEqual([a.id, d.id])
+
+    // Neither has a tab beside it in its own group, so there are no others to close.
+    fx.ssisEditorGroups.update({ groups: [{ id: 'g1', documents: [a.id], active: a.id }, { id: 'g2', documents: [d.id], active: d.id }], activeGroup: 'g1' })
+    expect(fx.commands.isEnabled('file.closeOthers', { tabId: a.id })).toBe(false)
+    const e = fx.ssisDocuments.openConnections('proj-1', 'SalesEtl', 'sol-1')
+    fx.ssisEditorGroups.update({ groups: [{ id: 'g1', documents: [a.id, e.id], active: e.id }, { id: 'g2', documents: [d.id], active: d.id }], activeGroup: 'g1' })
+    expect(await fx.commands.execute('file.closeOthers', { tabId: a.id }, 'menu')).toBe(true)
+    expect(fx.ssisDocuments.getSnapshot().documents.map(doc => doc.id)).toEqual([a.id, d.id])
   })
 
   it('resolves documentTab.context with SSIS label/items (excluding SQL-only items) while preserving SQL Query tab menu', () => {
