@@ -13,7 +13,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputPosition, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
   placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -649,6 +649,13 @@ try {
   await jobCard.getByRole('button', { name: 'Hide job info' }).click()
   await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  // Beside the query the card is at its narrowest: its buttons take another row, and none leaves it.
+  await outputPosition(page).click()
+  await expect.poll(async () => (await jobCard.boundingBox())?.width ?? 0).toBeLessThan(480)
+  const pastCard = () => jobCard.evaluate(card => [...card.querySelectorAll('button')].filter(button => button.getBoundingClientRect().right > card.getBoundingClientRect().right).map(button => button.textContent || button.getAttribute('aria-label')))
+  await expect(jobCard.getByRole('button', { name: 'Inspect Properties' })).toHaveCount(1)
+  await expect.poll(pastCard).toEqual([])
+  await outputPosition(page).click()
   await resizeContent(app, page, ...initialSize)
   console.log('Output Execution plan passed: running a query renders BigQueryPlanViewer toolbar and inspector in OutputPane.')
 

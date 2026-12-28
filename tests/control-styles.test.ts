@@ -17,6 +17,13 @@ const value = (selector: string, property: string) => base.filter(rule => rule.s
 const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
+  it('keeps the label of an accent-filled button readable under the pointer', () => {
+    // The shared button hover sets its own fill and text, so a rule that changes only the fill, or that loses to it, mixes the two.
+    const generic = 'button:hover:not(:disabled)', filled = allRules.filter(({ selector, declarations }) => selector !== generic && declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'var(--varia-button-hoverBackground)'))
+    expect(filled.length).toBeGreaterThan(4)
+    expect(filled.filter(({ declarations }) => declarations.filter(({ property }) => property === 'color').at(-1)?.value !== 'var(--varia-button-foreground)').map(({ selector }) => selector)).toEqual([])
+    expect(filled.flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => compare(specificity(selector), specificity(generic)) < 0)).toEqual([])
+  })
   it('keeps the panels beside the grids still: their bars take the same room whatever they say, and a title gives way before its facts', () => {
     expect([value('.cell-preview-facts', 'height'), value('.cell-preview-facts', 'flex'), value('.cell-preview-facts', 'container')]).toEqual(['20px', '1 1 260px', 'cell-preview-facts / inline-size'])
     expect(value('.cell-preview-lang', 'width')).toBe('112px')
@@ -151,6 +158,29 @@ describe('shared control styles', () => {
     expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
     expect(compare(specificity(search), specificity(hover))).toBeGreaterThan(0)
     expect(value('.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible)', 'box-shadow')).toContain(red)
+  })
+  it('lets the actions of a BigQuery job card take another row before they leave the card', () => {
+    for (const row of ['.bq-job-card-actions', '.bq-job-dest-actions']) expect([value(row, 'flex-wrap'), value(row, 'flex-shrink'), value(row, 'flex'), value(row, 'min-width')], row).toEqual(['wrap', undefined, undefined, '0'])
+  })
+  it('keeps the header of BigQuery Properties at one height, and its path and name in place, when a failed refresh adds its chip', () => {
+    const own = (selector: string, property: string, narrow = false) => allRules.filter(rule => rule.selector === selector && rule.at.length > 0 === narrow).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    const chip = '.bq-props-failed > .state-chip-trigger.document-kept-chip'
+    // The kind, the pills and the chip share one line that is as tall without the chip.
+    expect([own('.bq-props-state', 'display'), own('.bq-props-state', 'flex-wrap'), own('.bq-props-state', 'min-height')]).toEqual(['flex', undefined, own(chip, 'height')])
+    expect(compare(specificity(chip), specificity('.state-chip-trigger.document-kept-chip'))).toBeGreaterThan(0)
+    expect(['grid-auto-flow', 'grid-template-columns', 'grid-auto-columns'].map(name => own('.bq-props-pills', name))).toEqual(['column', 'minmax(30px, max-content)', 'minmax(48px, max-content)'])
+    // The chip adds nothing to the width the heading shares out, not even its gap, or the path would make room for it. The kind gives way
+    // before the pills and those before the chip, and the least they all need is asked of the name, not of the chip's own box.
+    expect([own('.bq-props-failed', 'contain'), own('.bq-props-failed', 'min-width'), own('.bq-props-failed', 'margin-inline-start')]).toEqual(['inline-size', '0', `calc(-1 * ${own('.bq-props-state', 'gap')})`])
+    expect([own(chip, 'margin-inline-start'), own(chip, 'min-width')]).toEqual([own('.bq-props-state', 'gap'), '0'])
+    const shrink = (selector: string) => Number(own(selector, 'flex')!.split(' ')[1])
+    const order = ['.document-subtitle', '.bq-props-pills', '.bq-props-failed'].map(shrink)
+    expect(order).toEqual([...order].sort((a, b) => b - a))
+    expect(new Set(order).size).toBe(3)
+    expect(own('.bq-props-failed', 'flex')).toBe('0 1 var(--bq-props-failed-room)')
+    expect(own('.bq-props-state:has(> .bq-props-failed)', 'min-width')).toBe('calc(var(--bq-props-pills-least) + var(--bq-props-failed-room))')
+    // Where the heading wraps, that line is always its own, and the verbs go under the title or not whatever is in it.
+    expect([own('.bq-props-state', 'flex', true), own('.document-heading:has(> .bq-props-state)', 'flex', true)]).toEqual(['1 0 100%', '1 1 0'])
   })
   it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
@@ -613,9 +643,21 @@ describe('shared control styles', () => {
   it('turns a disclosure\'s chevron down while it is open, in place of the browser\'s triangle', () => {
     expect(value('.ui-summary', 'list-style')).toBe('none')
     expect(value('details[open] > .ui-summary > .ui-summary-twisty', 'transform')).toBe('rotate(90deg)')
-    // The text beside the chevron lays itself out: a folder's count at the far end, a long plan name cut with an ellipsis.
+    // The text beside the chevron lays itself out: a folder's count at the far end.
     expect([value('.connect-folder-summary > .ui-summary-text', 'display'), value('.connect-folder-summary > .ui-summary-text', 'justify-content')]).toEqual(['flex', 'space-between'])
-    expect(allRules.find(({ selector }) => selector === '.comparison-provenance .ui-summary-text')?.declarations).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
+  })
+
+  it('gives a plan comparison\'s inputs more of their row than the counts, and a narrow outline\'s operator count a line of its own', () => {
+    const own = (selector: string, property: string) => allRules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    const grown = (selector: string) => { const [grow, , basis] = own(selector, 'flex')!.split(' '); return [Number(grow), parseFloat(basis)] }
+    const [inputGrow, input] = grown('.comparison-input'), [pairGrow, pair] = grown('.comparison-pair')
+    // Beside Object Explorer in a 1440 px window the row has 1160 px: a line then has room for "Right · Actual · Mode unavailable · completed · Partial execution".
+    const free = 1160 - 2 * input - pair
+    expect(free).toBeGreaterThanOrEqual(0)
+    expect(input + free * inputGrow / (2 * inputGrow + pairGrow)).toBeGreaterThanOrEqual(345)
+    expect(own('.comparison-input > span:last-child', 'text-overflow')).toBe('ellipsis')
+    expect([own('.plan-outline-meta', 'container-type'), own('.plan-outline-meta', 'flex-wrap')]).toEqual(['inline-size', 'wrap'])
+    expect(allRules.find(({ selector, at }) => selector === '.plan-outline-meta .plan-outline-summary' && at.length)?.declarations).toContainEqual({ property: 'flex-basis', value: '100%' })
   })
 
   it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {

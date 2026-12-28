@@ -338,7 +338,8 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   bar's Dataset segment follows. The **Session chip** beside the estimate counts, in place of its icon, what the session
   holds that a fresh run would not (another project, a dataset, each temp table, an open or unknown transaction); its
   popover lists them, holds the tab's mode and offers Reset whenever a session is open, since a procedure or a stopped
-  run can set the defaults without Varia reading them. Reset after a stopped run first waits for the stopped job to
+  run can set the defaults without Varia reading them. In a short window its list of temp tables scrolls, so the mode, Reset
+  and Close stay in view. Reset after a stopped run first waits for the stopped job to
   finish, as the next Execute would.
 - **Fresh each run.** A tab in this mode sends `noSession` with each Execute and Preview Rows: the job runs with no session id and creates
   none, so its SET, temp tables, variables and transaction last for that run only, as in the BigQuery console; its dry
@@ -994,7 +995,8 @@ table, and Labels is last), so no tab moves as it arrives:
   such as remote functions) never run billed SQL automatically; instead they show an explicit **Load DDL** prompt that runs
   a free dry-run estimate of `INFORMATION_SCHEMA.TABLES` / `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts
   before reading the CREATE statement. Refresh clears the loaded statement; a reconnect, and Retry after a failed
-  read, keep it unless the object was modified since its metadata was last read.
+  read, keep it unless the object was modified since its metadata was last read. When a refresh fails, the page keeps what
+  it read before and a **Refresh failed** chip in the header has the error and Retry.
 - **Storage & Layout** (`flow`, when storage, layout or snapshot/clone metadata is present): Active vs. Long-Term logical
   storage `RatioBar` and storage/layout facts (rows, logical, active, long-term, physical, compression ratio, partitioning,
   require partition filter, clustering, base table and snapshot time).
@@ -1008,7 +1010,7 @@ table, and Labels is last), so no tab moves as it arrives:
   queries. A read that keeps no rows (a refused `bigquery.tables.getData`, row access policies, a timeout, full result memory) shows its error
   with Retry instead of an empty grid, and, since `tables.get` needs only `bigquery.tables.get`, **Show Columns** opens the
   schema from metadata on the Columns tab; a read that stopped after keeping rows shows them under a notice saying why it stopped, in place of the grid's own incomplete line.
-  When the object's metadata cannot be read at all, the inspector's banner shows that refusal at once with Retry, and
+  When the object's metadata has not been read at all, the inspector's banner shows that refusal at once with Retry, and
   Definition says only that the definition cannot be shown (its source chip reads **Metadata unavailable**).
 - **Labels** (`flow`, last, when labels are present on tables or datasets): Key-value label chips with per-label copy and
   **Copy all**.
