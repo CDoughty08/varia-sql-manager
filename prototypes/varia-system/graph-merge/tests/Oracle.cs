@@ -400,7 +400,8 @@ static class Oracle
             }
 
         // When each step runs: if nothing fails, and if one step fails. Where a file does not have that step, what
-        // is around it fails. No step may run where nobody let it, and if nothing fails, none may be left out.
+        // is around it fails. No step may run where nobody let it, and if nothing fails, none may be left out. If one
+        // fails, a step may be left out only if nobody let it run behind that one. What does not run cannot fail.
         foreach (var fails in merged.Items.Values.Where(item => item != merged.Root).Select(item => item.Id).Prepend(null))
         {
             string? Failing(Page page) { for (var at = fails == null ? null : merged.Items[fails]; at != null && at != merged.Root; at = at.Parent) if (at.IsItem && page.Items.ContainsKey(at.Id!)) return at.Id; return null; }
@@ -408,10 +409,11 @@ static class Oracle
             {
                 bool? Runs(Page page) => page.Items.ContainsKey(step.Id!) ? page.Runs(step.Id!, Failing(page)) : null;
                 bool now = merged.Runs(step.Id!, fails);
-                if (!now && fails != null) continue;
                 bool? was = Runs(origin), mine = Runs(yours), other = Runs(theirs);
                 if (mine == null && other == null) continue;
                 var right = mine == null || other == null ? (mine ?? other)!.Value : mine == was ? other.Value : other == was ? mine.Value : mine.Value && other.Value;
+                bool RunsBehind(Page page, bool? runs) => runs == true && Failing(page) is { } from && page.Runs(from, from) && !page.Items[from].Contains(page.Items[step.Id!]) && !page.Items[step.Id!].Contains(page.Items[from]) && page.Waits(page.Items[step.Id!], from) > 0;
+                if (!now && fails != null && !(merged.Runs(fails, fails) && (RunsBehind(yours, mine) || RunsBehind(theirs, other)))) continue;
                 if (now != right) faults.Add($"{step.Id} {(now ? "runs" : "does not run")} if {fails ?? "nothing"} fails");
             }
         }

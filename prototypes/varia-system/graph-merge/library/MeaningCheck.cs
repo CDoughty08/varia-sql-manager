@@ -32,7 +32,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         CompareSources(now, was, sides);
         if (questions.Count == 0) CompareAround();
         if (questions.Count == 0) CompareWaiting(now, was, sides);
-        if (questions.Count == 0) CompareRuns();
+        if (questions.Count == 0) CompareRuns(now, sides);
         return questions;
     }
 
@@ -342,22 +342,26 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     /// <summary>
     /// A wire also says when a step runs at all. log runs after a failure, and alarm after log. If one side lets log run always, and the
     /// other side relied on it, alarm would run each time. So this plays the graphs through, once without a failure and once with each step
-    /// failing. The merged file may not run a step where nobody let it run, and without a failure it may not leave one out either.
+    /// failing. The merged file may not run a step where nobody let it run, and without a failure it may not leave one out either. After a
+    /// failure, it may not leave out a step that someone let run behind the one that failed. Other steps need not start then, and one that
+    /// only waits for more than before is no question.
     /// </summary>
-    void CompareRuns()
+    void CompareRuns(WaitTable behind, WaitTable[] sides)
     {
         RunTable now = new(merged), was = new(origin), mine = new(yours), other = new(theirs);
         var ids = now.Numbers.Keys.Order(StringComparer.Ordinal).ToList();
-        var behind = new WaitTable(merged);
         var asked = new HashSet<string>();
         foreach (var fails in ids.Prepend(null))
         {
             // Where a file does not have the step that fails, what the merged file has around it fails there. Without such a thing, nothing does.
-            bool[] Run(RunTable table)
+            string? Failing(RunTable table)
             {
-                for (var at = fails == null ? null : behind.Items[fails]; at != null; at = at.Parent) if (at.Id != null && table.Numbers.TryGetValue(at.Id, out var number)) return table.Run(number);
-                return table.Run(null);
+                for (var at = fails == null ? null : behind.Items[fails]; at != null; at = at.Parent) if (at.Id != null && table.Numbers.ContainsKey(at.Id)) return at.Id;
+                return null;
             }
+            bool[] Run(RunTable table) => table.Run(Failing(table) is { } id ? table.Numbers[id] : null);
+            // Where one holds the other one, neither is behind the other. And what does not run there cannot fail there.
+            bool IsBehind(string id, bool[] all, RunTable table, WaitTable waits) => Failing(table) is { } from && all[table.Numbers[from]] && table.Numbers.TryGetValue(id, out var number) && all[number] && waits.Items[from] is var one && waits.Items[id] is var step && !one.Contains(step) && !step.Contains(one) && waits.Between(one, step) != Waiting.No;
             bool[] runs = Run(now), a = Run(was), b = Run(mine), c = Run(other);
             var lost = new Dictionary<string, (bool? Mine, bool? Other)>();
             foreach (var id in ids.Where(id => id != fails))
@@ -365,7 +369,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 bool? In(bool[] all, RunTable table) => table.Numbers.TryGetValue(id, out var number) ? all[number] : null;
                 bool? my = In(b, mine), its = In(c, other);
                 var isNow = runs[now.Numbers[id]];
-                if (Expected(In(a, was), my, its) is { } expected && expected != isNow && (isNow || fails == null)) lost[id] = (my, its);
+                if (Expected(In(a, was), my, its) is { } expected && expected != isNow && (isNow || fails == null || runs[now.Numbers[fails]] && (IsBehind(id, b, mine, sides[0]) || IsBehind(id, c, other, sides[1])))) lost[id] = (my, its);
             }
             // What stands behind such a step, or in it, is no question of its own.
             foreach (var (id, (my, its)) in lost)
