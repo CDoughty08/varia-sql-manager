@@ -40,7 +40,7 @@ import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
 import type { LongRunService } from '../services/long-runs'
 import type { WorkspaceService } from '../services/workspace'
 import type { SsisProjectEnvPreview } from './env-matrix-merge'
-import { isSsisEditorDirtyDoc } from './services/changed-files'
+import { isSsisEditorDirtyDoc, type SsisEditorKind } from './services/changed-files'
 import { SsisConnectionsAndPackagesController } from './services/connections-and-packages'
 import { SsisDiagnosticsAndDiffController } from './services/diagnostics-and-diff'
 import { SsisDirtyAndPanelsController } from './services/dirty-and-panels'
@@ -411,7 +411,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>, options?: RegisterDirtyDocumentOptions): Disposable { return this.dirtyPanelsCtrl.registerDirtyDocument(doc, onSave, options) }
   markDocumentClean(id: string): void { this.dirtyPanelsCtrl.markDocumentClean(id) }
   confirmDirtyDocument(docId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmDirtyDocument(docId) }
-  confirmPackageEditorsDirty(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageEditorsDirty(packageId) }
+  confirmPackageEditorsDirty(packageId: string, kinds?: readonly SsisEditorKind[]): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageEditorsDirty(packageId, kinds) }
   confirmPackageDirty(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageDirty(packageId) }
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }

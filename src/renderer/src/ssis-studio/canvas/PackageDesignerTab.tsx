@@ -128,9 +128,18 @@ import {
   type PackageCanvasSelectionSnapshot
 } from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
-import { isSsisEditorDirtyDoc, saveFailureText } from '../services/changed-files'
+import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
+import { useEditorHandover } from './editor-handover'
 
 export type { PackageSubTab }
+
+/** The Control Flow's editors, which share one window. */
+const controlFlowEditorKinds: readonly SsisEditorKind[] = ['exec', 'pc']
+/** What waits for the open editor's changes to be applied or dropped. */
+type PackageEditorRequest =
+  | { readonly kind: 'executable'; readonly id: string; readonly options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean } }
+  | { readonly kind: 'constraint'; readonly id: string }
+  | { readonly kind: 'promote'; readonly exec: SsisExecutableDto }
 
 export interface SsisPackageNavigationRequest {
   readonly seq: number
@@ -997,6 +1006,14 @@ export default function PackageDesignerTab({
     return ensureAllPackageChangesSaved()
   }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
 
+  /** A task as its saved package has it: applying the open editor may have renamed it. */
+  const savedExecutable = (exec: SsisExecutableDto): SsisExecutableDto => {
+    const model = historyRef.current?.current
+    if (!model) return exec
+    return [model.executables, ...model.eventHandlers.map(handler => handler.executables)]
+      .map(executables => findExecutableById(executables, exec.id)).find(found => found) ?? exec
+  }
+
   const isLogicalDirty = historyRef.current?.isLogicalDirty ?? false
   const logicalRevision = historyRef.current?.logicalRevision ?? 0
   const fallbackDirtyDisposerRef = useRef<{ readonly revision: number; readonly name: string; readonly projectId: string | undefined; dispose(): void } | null>(null)
@@ -1528,6 +1545,9 @@ export default function PackageDesignerTab({
     handleUpdateConstraint(id, { logicalAnd })
   }, [selectedConstraints, handleUpdateConstraint])
 
+  const runEditorRequestRef = useRef<(request: PackageEditorRequest) => void>(() => {})
+  const leaveEditor = useEditorHandover<PackageEditorRequest>(ssisStudio, packageId, controlFlowEditorKinds, request => runEditorRequestRef.current(request))
+
   const openExecutableEditor = useCallback((nodeId?: string, options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean }) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
@@ -1541,6 +1561,7 @@ export default function PackageDesignerTab({
       return
     }
 
+    if (!leaveEditor({ kind: 'executable', id: exec.id, options }, options?.forceGeneric ? undefined : `exec:${exec.id || exec.refId}`)) return
     setEditorTarget({
       kind: 'executable',
       executable: exec,
@@ -1564,7 +1585,7 @@ export default function PackageDesignerTab({
         )
       }
     })
-  }, [selectedNodes, activeScope, commitScopeMutation])
+  }, [selectedNodes, activeScope, commitScopeMutation, leaveEditor])
 
   // Open pending ScriptTask / executable editor triggered from ScriptEditorTab's "Task Settings…" navigation.
   useEffect(() => {
@@ -1755,6 +1776,7 @@ export default function PackageDesignerTab({
       }
       return walk(activeScope.state.executables) ?? refId
     }
+    if (!leaveEditor({ kind: 'constraint', id: pc.id }, `pc:${pc.id || pc.refId}`)) return
     setEditorTarget({
       kind: 'constraint',
       constraint: pc,
@@ -1764,7 +1786,19 @@ export default function PackageDesignerTab({
         commitScopeMutation('logical', scope => replaceConstraintInScope(scope, updated))
       }
     })
-  }, [selectedConstraints, activeScope, commitScopeMutation])
+  }, [selectedConstraints, activeScope, commitScopeMutation, leaveEditor])
+
+  // Promoting takes the editor's place, with the task as it is once the editor's changes are applied or dropped.
+  const promoteFromEditor = useCallback((exec: SsisExecutableDto) => {
+    if (!leaveEditor({ kind: 'promote', exec })) return
+    setEditorTarget(null)
+    setPromoteScriptExec(findExecutableById(activeScope?.state.executables ?? [], exec.id) ?? exec)
+  }, [activeScope, leaveEditor])
+  runEditorRequestRef.current = request => {
+    if (request.kind === 'executable') openExecutableEditor(request.id, request.options)
+    else if (request.kind === 'constraint') openConstraintEditor(request.id)
+    else promoteFromEditor(request.exec)
+  }
 
   const handleControlFlowViewportChanged = useCallback((camera: CanvasCamera, scopeKey?: string) => {
     const hist = historyRef.current
@@ -2478,12 +2512,13 @@ export default function PackageDesignerTab({
     try {
       const saved = await confirmOpenEditorsThenSavePackage()
       if (!saved || !mountedRef.current) return
+      const live = savedExecutable(exec)
       const result = await ssisStudio.openWinFormsEditor({
         packageId,
         targetKind: 'task',
-        ...(exec.dtsId ? { taskId: exec.dtsId } : {}),
-        ...(exec.refId ? { taskRefId: exec.refId } : {}),
-        taskName: exec.objectName,
+        ...(live.dtsId ? { taskId: live.dtsId } : {}),
+        ...(live.refId ? { taskRefId: live.refId } : {}),
+        taskName: live.objectName,
         targetTypeLabel: toolboxItemForKind(exec.kind).label,
         cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
       })
@@ -2525,12 +2560,13 @@ export default function PackageDesignerTab({
       // M-15 + H-12: Flush dirty Control Flow & Data Flow edits before launching remote extension reflection.
       const saved = await confirmOpenEditorsThenSavePackage()
       if (!saved || !mountedRef.current) return
+      const live = savedExecutable(exec)
       await ssisStudio.openRemoteExtensionEditor({
         packageId,
         targetKind: 'task',
-        taskId: exec.dtsId || exec.id,
-        taskRefId: exec.refId,
-        taskName: exec.objectName
+        taskId: live.dtsId || live.id,
+        taskRefId: live.refId,
+        taskName: live.objectName
       })
     } catch (error) {
       if (mountedRef.current) {
@@ -4035,11 +4071,7 @@ export default function PackageDesignerTab({
           }
         : undefined}
       onPromoteScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? () => {
-            const targetExec = editorTarget.executable
-            setEditorTarget(null)
-            setPromoteScriptExec(targetExec)
-          }
+        ? () => promoteFromEditor(editorTarget.executable)
         : undefined}
       onExtractProtectedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
         ? () => handleExtractProtectedScriptTask(editorTarget.executable)
@@ -4052,7 +4084,7 @@ export default function PackageDesignerTab({
           connectionManagerId: conn.id,
           ...(initialSql !== undefined ? { initialSql } : {})
         })
-        if (mountedRef.current && plan) {
+        if (mountedRef.current && plan && ssisEditorsWithChanges(ssisStudio.getSnapshot().dirtyDocuments, packageId, controlFlowEditorKinds).length === 0) {
           setEditorTarget(null)
         }
       }}

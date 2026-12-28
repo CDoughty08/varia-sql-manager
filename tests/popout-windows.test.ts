@@ -893,6 +893,13 @@ describe('editor popout windows', () => {
     expect(rects.findIndex(r => r.name === editorDlgName)).toBeLessThan(rects.findIndex(r => r.name === ssisPopoutName))
     expect(rects.findIndex(r => r.name === exprDlgName)).toBeLessThan(rects.findIndex(r => r.name === ssisPopoutName))
 
+    // The page holds the popout's close to ask about the editor's changes: the dialogs go back above it.
+    ssisPopout.emit('close', { preventDefault: vi.fn() })
+    expect(editorDlg.window.setParentWindow).toHaveBeenLastCalledWith(null)
+    ssisPopout.emitContents('will-prevent-unload')
+    expect(editorDlg.window.setParentWindow).toHaveBeenLastCalledWith(ssisPopout.window)
+    expect(exprDlg.window.setParentWindow).toHaveBeenLastCalledWith(ssisPopout.window)
+
     // Closing parent popout via closeByName detaches child dialogs cleanly BEFORE destroying the parent!
     expect(popouts.closeByName(ssisPopoutName)).toBe(true)
     expect(editorDlg.window.setParentWindow).toHaveBeenLastCalledWith(null)

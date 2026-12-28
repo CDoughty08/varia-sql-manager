@@ -23,6 +23,15 @@ export function isSsisEditorDirtyDoc(docId: string, packageId?: string): boolean
   return packageId !== undefined ? docId.startsWith(ssisEditorDirtyDocPrefix(packageId)) : docId.startsWith('ssis-editor:')
 }
 
+/** What an editor edits, as its dirty document ID names it: a task or container, a precedence constraint, or a Data Flow component. */
+export type SsisEditorKind = 'exec' | 'pc' | 'comp'
+
+/** The package's open editors with changes, optionally only those of some kinds. */
+export function ssisEditorsWithChanges(docs: readonly SsisDirtyDocument[] | undefined, packageId: string, kinds?: readonly SsisEditorKind[]): readonly SsisDirtyDocument[] {
+  const prefix = ssisEditorDirtyDocPrefix(packageId)
+  return (docs ?? []).filter(doc => kinds ? kinds.some(kind => doc.id.startsWith(`${prefix}${kind}:`)) : doc.id.startsWith(prefix))
+}
+
 /** Extracts the owning `packageId` from an `ssis-editor:<packageId>:<targetKey>` dirty document, or undefined. */
 export function ssisEditorPackageId(docOrId: SsisDirtyDocument | string): string | undefined {
   const docId = typeof docOrId === 'string' ? docOrId : docOrId.id

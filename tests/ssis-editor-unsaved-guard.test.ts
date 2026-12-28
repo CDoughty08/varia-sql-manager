@@ -10,6 +10,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { DocumentService } from '../src/renderer/src/services/documents'
 import { FileService } from '../src/renderer/src/services/files'
 import SsisEditorModal, { type SsisEditorModalProps } from '../src/renderer/src/ssis-studio/editors/SsisEditorModal'
+import { createSsisTabAdapter } from '../src/renderer/src/ssis-studio/SsisDocumentPanels'
 import { SsisDocumentService, ssisPackageDocId } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
@@ -853,10 +854,14 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
       setInputValue(mounted.container.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!, 'Quit Rev 2')
     })
 
+    const prepare = vi.spyOn(studio.dirtyCloseGuard, 'prepareClose')
     await act(async () => { await files.closeWindow(async () => {}) })
     expect(files.getSnapshot().error).toBe('')
     expect(closeWindow).toHaveBeenCalledTimes(1)
     expect(prompts).toEqual(['Load Staging (Execute SQL Task Editor)', 'LoadSales.dtsx'])
+    // A field still being typed in is committed before the question, not during it.
+    expect(prepare.mock.calls).toEqual([['ssis-editor:pkg-1:exec:exec-1'], ['pkg:pkg-1']])
+    expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(confirmClose.mock.invocationCallOrder[0]!)
   })
 
   it('aborts close and raises editor window when async ScriptTaskEditor Apply fails', async () => {
@@ -1195,7 +1200,7 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
       setInputValue(mounted.container.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!, 'Task A Edited')
     })
 
-    // Retarget in place from execA -> execB while dirty: execB must NEVER appear in dirtyDocuments.
+    // The designers ask before they retarget a dirty editor (ssis-canvas-wiring.test.ts); if one still did, execB must NEVER appear in dirtyDocuments.
     await mounted.rerender({
       target: { kind: 'executable', executable: execB, forceGeneric: true, onApply: onApplyB },
       projectId: 'proj-1',
@@ -1292,5 +1297,90 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
       'Load Staging (Execute SQL Task Editor)',
       'Derived Column Editor'
     ])
+  })
+
+  it('Don\'t Save closes while a Properties Grid field still has the focus, which Cancel gives back', async () => {
+    const answers: ('cancel' | 'discard')[] = ['cancel', 'discard', 'discard']
+    const blurs: (() => void)[] = []
+    const { studio, docs } = createStudioHarness({
+      workspaces: makeSolution(),
+      confirmClose: async () => { act(() => { blurs.at(-1)!() }); return { ok: true, value: answers.shift()! } }
+    })
+    docs.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    const mount = async (packageId: string) => {
+      const onClose = vi.fn()
+      const { container } = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), forceGeneric: true, onApply: vi.fn() }, projectId: 'proj-1', packageId, connections: [], onClose })
+      const field = [...container.querySelectorAll<HTMLInputElement>('input[aria-label="Name"]')].at(-1)!
+      act(() => { setInputValue(field, 'Typed') })
+      // What the native question does to the field in the window under it.
+      blurs.push(() => field.blur())
+      return { field, onClose }
+    }
+    const first = await mount('pkg-1')
+    expect(document.activeElement).toBe(first.field)
+    expect(await act(async () => docs.close(ssisPackageDocId('pkg-1')))).toBe(false)
+    expect(first.field.value).toBe('Typed')
+    expect(document.activeElement).toBe(first.field)
+    expect(await act(async () => docs.close(ssisPackageDocId('pkg-1')))).toBe(true)
+    expect(first.onClose).toHaveBeenCalledTimes(1)
+    expect(studio.getSnapshot().error).toBeFalsy()
+
+    // Alone too, as the changed files of a reload are asked about.
+    const second = await mount('pkg-2')
+    expect(await act(async () => studio.confirmDirtyDocument('ssis-editor:pkg-2:exec:exec-1'))).toBe(true)
+    expect(second.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses the close when a document already answered Don\'t Save is edited during a later question', async () => {
+    let asked = 0
+    const { studio } = createStudioHarness({
+      workspaces: makeSolution(),
+      confirmClose: async () => {
+        if (++asked === 2) studio.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 2 }, async () => true)
+        return { ok: true, value: 'discard' }
+      }
+    })
+    studio.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 }, async () => true)
+    studio.registerDirtyDocument({ id: 'df:pkg-1:t', name: 'Load', projectId: 'proj-1', revision: 1 }, async () => true)
+    expect(await studio.confirmPackageDirty('pkg-1')).toBe(false)
+    expect(asked).toBe(2)
+    expect(studio.getSnapshot().error).toContain('changed while confirming close')
+    expect(studio.getSnapshot().dirtyDocuments.map(doc => doc.id)).toEqual(['pkg:pkg-1', 'df:pkg-1:t'])
+  })
+
+  it('Cancel puts the focus in an editor shown over the main window', async () => {
+    const { studio } = createStudioHarness({ workspaces: makeSolution() })
+    const { container } = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), onApply: vi.fn() }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: vi.fn() })
+    act(() => { setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!, 'Typed') })
+    const outside = document.body.appendChild(document.createElement('button'))
+    outside.focus()
+    expect(await act(async () => studio.confirmPackageEditorsDirty('pkg-1'))).toBe(false)
+    expect(container.querySelector('.ssis-editor-modal')!.contains(document.activeElement)).toBe(true)
+  })
+
+  it('is asked about before its package\'s tab moves to another window, and applied when that window is gone', async () => {
+    const answers: ('cancel' | 'save')[] = ['cancel', 'save']
+    const { studio, docs, confirmClose } = createStudioHarness({ workspaces: makeSolution(), confirmClose: async () => ({ ok: true, value: answers.shift()! }) })
+    docs.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    const adapter = createSsisTabAdapter({ ssisDocuments: docs, ssisStudio: studio, ssisEditorGroups: {} } as unknown as Workbench)
+    const id = ssisPackageDocId('pkg-1'), onApply = vi.fn()
+    const edit = async () => {
+      const mounted = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), onApply }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: () => { void mounted.unmountModal() } })
+      act(() => { setInputValue(mounted.container.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!, 'Typed') })
+    }
+    // Unsaved changes of the package itself come along, so they are no reason to ask.
+    studio.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 }, async () => true)
+    expect(adapter.confirmMoveToWindow!([id])).toBeUndefined()
+    await edit()
+    expect(await act(async () => adapter.confirmMoveToWindow!([id]))).toBe(false)
+    expect(onApply).not.toHaveBeenCalled()
+    expect(await act(async () => adapter.confirmMoveToWindow!([id]))).toBe(true)
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(confirmClose).toHaveBeenCalledTimes(2)
+
+    await edit()
+    await act(async () => { await adapter.confirmMoveToWindow!([id], true) })
+    expect(onApply).toHaveBeenCalledTimes(2)
+    expect(confirmClose).toHaveBeenCalledTimes(2)
   })
 })

@@ -107,7 +107,7 @@ export interface PopoutWindow<W = unknown> {
     setWindowOpenHandler(handler: () => { action: 'deny' }): void
     on(event: 'will-navigate' | 'will-frame-navigate' | 'will-redirect', listener: (event: { preventDefault(): void }) => void): void
     on(event: 'input-event', listener: (event: unknown, input: { type: string }) => void): void
-    on(event: 'zoom-changed' | 'destroyed', listener: () => void): void
+    on(event: 'zoom-changed' | 'destroyed' | 'will-prevent-unload', listener: () => void): void
     setZoomLevel(level: number): void
     getZoomLevel(): number
     focus?(): void
@@ -280,16 +280,26 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     window.on('focus', () => { tracked.focusSeq = nextActivationSequence(); tracked.zSeq = tracked.focusSeq })
     window.on('restore', () => { tracked.zSeq = nextActivationSequence() })
     window.on('show', () => { tracked.zSeq = nextActivationSequence() })
+    let detached: TrackedWindow<W>[] = []
     if (kind !== 'dialog') {
       window.on('close', event => {
         if (this.options.holdClose?.() || this.hasAttachedDialog(window)) {
           event.preventDefault()
           return
         }
-        this.detachChildDialogs(id)
+        detached = this.detachChildDialogs(id)
       })
     }
     const contents = window.webContents
+    // The page holds a popout's close to ask about edits in one of its dialog windows, which stay its own meanwhile.
+    if (kind !== 'dialog') contents.on('will-prevent-unload', () => {
+      for (const item of detached) {
+        if (item.window.isDestroyed()) continue
+        item.parentId = id
+        item.window.setParentWindow?.(window)
+      }
+      detached = []
+    })
     if (dialog) {
       const parent = (parentId !== undefined ? this.windows.get(parentId)?.window : undefined) ?? this.options.parent?.()
       if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent)
@@ -376,12 +386,15 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     return bestParentId
   }
   /** Detaches any child dialog windows parented to `parentId` before that popout closes or docks back. */
-  private detachChildDialogs(parentId: number): void {
+  private detachChildDialogs(parentId: number): TrackedWindow<W>[] {
+    const detached: TrackedWindow<W>[] = []
     for (const item of this.windows.values()) {
       if (item.kind !== 'dialog' || item.parentId !== parentId) continue
       item.parentId = undefined
       if (!item.window.isDestroyed()) item.window.setParentWindow?.(null)
+      detached.push(item)
     }
+    return detached
   }
   /** The window a closing dialog hands activation to: the main window, or a newer-focused open popout or dialog it opened from. */
   private handBackTarget(closing: W): W | undefined {

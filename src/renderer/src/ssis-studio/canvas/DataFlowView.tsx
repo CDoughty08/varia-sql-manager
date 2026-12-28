@@ -124,7 +124,14 @@ import SchemaPropagationDrawer from '../SchemaPropagationDrawer'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
-import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorDirtyDocPrefix } from '../services/changed-files'
+import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
+import { useEditorHandover } from './editor-handover'
+
+const dataFlowEditorKinds: readonly SsisEditorKind[] = ['comp']
+/** What waits for the open editor's changes to be applied or dropped. */
+type ComponentEditorRequest =
+  | { readonly kind: 'component'; readonly id: string; readonly forceGeneric: boolean }
+  | { readonly kind: 'promote'; readonly comp: SsisDataFlowComponentDto }
 
 const emptyControlFlowScene: ControlFlowScene = {
   nodes: [],
@@ -248,7 +255,7 @@ export default function DataFlowView({
   const sharedScripts = useServiceSelector(ssisStudio, s => sharedScriptsForSolution(s, solutionId))
   const hasDirtyComponentEditor = useServiceSelector(
     ssisStudio,
-    s => s.dirtyDocuments?.some(doc => doc.id.startsWith(`${ssisEditorDirtyDocPrefix(packageGraph.packageId)}comp:`)) ?? false
+    s => ssisEditorsWithChanges(s.dirtyDocuments, packageGraph.packageId, dataFlowEditorKinds).length > 0
   )
   const hasDirtyAnyEditor = useServiceSelector(
     ssisStudio,
@@ -1630,13 +1637,20 @@ export default function DataFlowView({
     })
   }, [model, taskMeta, selectedPaths, ssisStudio, packageGraph.packageId])
 
+  /** The Data Flow task whose component the editor shows; the user may switch to another task meanwhile. */
+  const editorTaskIdRef = useRef<string | undefined>(undefined)
+  const runEditorRequestRef = useRef<(request: ComponentEditorRequest) => void>(() => {})
+  const leaveEditor = useEditorHandover<ComponentEditorRequest>(ssisStudio, packageGraph.packageId, dataFlowEditorKinds, request => runEditorRequestRef.current(request))
+
   const openComponentEditor = useCallback((targetCompId?: string, forceGeneric = false) => {
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
     const liveModel = historyRef.current?.current ?? model
     if (!id || !liveModel) return
     const comp = liveModel.components.find(c => c.id === id)
     if (!comp) return
+    if (!leaveEditor({ kind: 'component', id: comp.id, forceGeneric }, forceGeneric ? undefined : `comp:${comp.id || comp.refId}`)) return
     const owningTaskId = currentSessionTaskIdRef.current ?? undefined
+    editorTaskIdRef.current = owningTaskId
     const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
     setEditorTarget({
       kind: 'component',
@@ -1647,7 +1661,18 @@ export default function DataFlowView({
         commitMutation('logical', cur => replaceDataFlowComponent(cur, updated), owningTaskId ? { targetTaskId: owningTaskId } : undefined)
       }
     })
-  }, [selectedComponents, model, commitMutation])
+  }, [selectedComponents, model, commitMutation, leaveEditor])
+
+  // Promoting takes the editor's place, with the component as it is once the editor's changes are applied or dropped.
+  const promoteFromEditor = useCallback((comp: SsisDataFlowComponentDto) => {
+    if (!leaveEditor({ kind: 'promote', comp })) return
+    setEditorTarget(null)
+    setPromoteScriptComp(historyRef.current?.current.components.find(item => item.id === comp.id) ?? comp)
+  }, [leaveEditor])
+  runEditorRequestRef.current = request => {
+    if (request.kind === 'component') openComponentEditor(request.id, request.forceGeneric)
+    else promoteFromEditor(request.comp)
+  }
 
   const handleConfirmScriptComponentType = useCallback((result: SelectScriptComponentTypeResult) => {
     const pending = pendingScriptDrop
@@ -2353,16 +2378,15 @@ export default function DataFlowView({
     return options
   }, [model])
 
-  const hasAnyDirtySession = useCallback((): boolean => {
-    if (durableStore) return durableStore.isAnyDataFlowDirty(packageGraph.packageId)
-    for (const sess of taskSessionsRef.current.values()) {
-      if (sess.history.isLogicalDirty) return true
-    }
-    return false
-  }, [durableStore, packageGraph.packageId])
+  /** Saves the Data Flow on screen, and the one the open editor's changes went to when the user has switched tasks since. */
+  const saveShownDataFlowAnd = useCallback(async (editedTaskId: string | undefined): Promise<boolean> => {
+    if (editedTaskId && editedTaskId !== resolvedTaskId && !await saveTaskSession(editedTaskId)) return false
+    return saveLogicalDataFlow()
+  }, [resolvedTaskId, saveLogicalDataFlow, saveTaskSession])
 
   const saveAllDataFlowAndPackage = useCallback(async (): Promise<boolean> => {
-    const editorDocs = (ssisStudio.getSnapshot().dirtyDocuments ?? []).filter(doc => isSsisEditorDirtyDoc(doc.id, packageGraph.packageId))
+    const editorDocs = ssisEditorsWithChanges(ssisStudio.getSnapshot().dirtyDocuments, packageGraph.packageId)
+    const editedTaskId = editorDocs.some(doc => ssisEditorsWithChanges([doc], packageGraph.packageId, dataFlowEditorKinds).length > 0) ? editorTaskIdRef.current : undefined
     for (const doc of editorDocs) {
       const applied = ssisStudio.dirtyCloseGuard ? await ssisStudio.dirtyCloseGuard.saveDocument(doc.id) : true
       if (!applied || !mountedRef.current) return false
@@ -2372,18 +2396,18 @@ export default function DataFlowView({
       const ok = await onEnsurePackageSaved()
       if (!ok || !mountedRef.current) return false
     }
-    return hasAnyDirtySession() ? await flushAllDirtySessions() : await saveLogicalDataFlow()
-  }, [flushAllDirtySessions, hasAnyDirtySession, onEnsurePackageSaved, packageDirty, packageGraph.packageId, saveLogicalDataFlow, ssisStudio])
+    return saveShownDataFlowAnd(editedTaskId)
+  }, [onEnsurePackageSaved, packageDirty, packageGraph.packageId, saveShownDataFlowAnd, ssisStudio])
 
   const saveOpenComponentEditorsAndDataFlow = useCallback(async (): Promise<boolean> => {
-    const compPrefix = `${ssisEditorDirtyDocPrefix(packageGraph.packageId)}comp:`
-    const compEditorDocs = (ssisStudio.getSnapshot().dirtyDocuments ?? []).filter(doc => doc.id.startsWith(compPrefix))
+    const compEditorDocs = ssisEditorsWithChanges(ssisStudio.getSnapshot().dirtyDocuments, packageGraph.packageId, dataFlowEditorKinds)
+    const editedTaskId = compEditorDocs.length > 0 ? editorTaskIdRef.current : undefined
     for (const doc of compEditorDocs) {
       const applied = ssisStudio.dirtyCloseGuard ? await ssisStudio.dirtyCloseGuard.saveDocument(doc.id) : true
       if (!applied || !mountedRef.current) return false
     }
-    return hasAnyDirtySession() ? await flushAllDirtySessions() : await saveLogicalDataFlow()
-  }, [flushAllDirtySessions, hasAnyDirtySession, packageGraph.packageId, saveLogicalDataFlow, ssisStudio])
+    return saveShownDataFlowAnd(editedTaskId)
+  }, [packageGraph.packageId, saveShownDataFlowAnd, ssisStudio])
 
   const handleOpenProperties = useCallback((targetNodeId?: string, targetConstraintId?: string) => {
     const liveModel = resolvedTaskId && currentSessionTaskIdRef.current === resolvedTaskId
@@ -2886,7 +2910,8 @@ export default function DataFlowView({
         taskRefId: taskMeta.taskRefId,
         taskName: taskMeta.taskName,
         componentId: comp.id,
-        componentName: comp.name
+        // Applying the open editor may have renamed it.
+        componentName: historyRef.current?.current.components.find(item => item.id === comp.id)?.name ?? comp.name
       })
     } catch (error) {
       if (mountedRef.current) {
@@ -3854,11 +3879,7 @@ export default function DataFlowView({
           }
         : undefined}
       onPromoteScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
-        ? () => {
-            const targetComp = editorTarget.component
-            setEditorTarget(null)
-            setPromoteScriptComp(targetComp)
-          }
+        ? () => promoteFromEditor(editorTarget.component)
         : undefined}
       onClose={() => setEditorTarget(null)}
     />}

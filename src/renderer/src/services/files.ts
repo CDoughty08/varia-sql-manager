@@ -31,6 +31,8 @@ export interface SsisDirtyCloseGuard {
   documentRevision(id: string): number | undefined
   /** Called when the user cancels a close confirmation for a dirty SSIS document (e.g. to focus its editor window). */
   cancelClose?(id: string): void
+  /** Called before asking about a dirty SSIS document: its editor commits a field still being typed in, so that is not taken for a later edit. */
+  prepareClose?(id: string): void
 }
 export interface FileServiceOptions {
   /** Tools › Options › Environment › Documents › Reload modified files unless there are unsaved changes. */
@@ -496,8 +498,10 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       const skippedSsis = new Set<string>()
       if (ssisDirty) {
         for (;;) {
-          const doc = ssisDirty.dirtyDocuments().find(entry => !approvedSsis.has(entry.id) && !skippedSsis.has(entry.id))
-          if (!doc) break
+          const next = ssisDirty.dirtyDocuments().find(entry => !approvedSsis.has(entry.id) && !skippedSsis.has(entry.id))
+          if (!next) break
+          ssisDirty.prepareClose?.(next.id)
+          const doc = ssisDirty.dirtyDocuments().find(entry => entry.id === next.id) ?? next
           const decision = unwrap(await this.api.confirmClose(doc.name))
           if (this.disposed) return
           if (decision === 'cancel') {

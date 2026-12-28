@@ -568,6 +568,62 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(raisePopout).toHaveBeenCalledTimes(2)
   })
 
+  it('asks before a tab with edits that would be lost goes to another window, and moves it only then', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx'), makeDoc('pkg-2', 'Pkg2.dtsx')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    let holding = false, answer: ((confirmed: boolean) => void) | undefined
+    const asked = vi.fn((ids: readonly string[], gone?: boolean) => holding && ids.includes('pkg-1')
+      ? new Promise<boolean>(resolve => { answer = confirmed => { if (confirmed) holding = false; resolve(confirmed) } }) : (void gone, undefined))
+    const adapter: TabDocumentAdapter = { ...f.adapter, confirmMoveToWindow: asked }
+    const controller = new EditorAreaController(f.workbench, adapter)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(WorkbenchEditorArea, { adapter, controller }) }))
+    })
+    const children: Window[] = []
+    vi.spyOn(window, 'open').mockImplementation(() => { const child = fakeChildWindow(); children.push(child); return child })
+    const reply = async (confirmed: boolean) => { const give = answer!; answer = undefined; await act(async () => { give(confirmed) }) }
+    const popped = () => !!f.editorGroups.windowOf('pkg-1')
+
+    /** Each way between windows stays put until the answer, asks once however often it is tried, and goes on when confirmed. */
+    const waits = async (move: () => void, from: boolean) => {
+      holding = true
+      asked.mockClear()
+      await act(async () => { move(); move() })
+      expect(asked.mock.results.filter(result => result.value).length).toBe(1)
+      expect(popped()).toBe(from)
+      await reply(false)
+      expect(popped()).toBe(from)
+      await act(async () => { move() })
+      await reply(true)
+      expect(popped()).toBe(!from)
+    }
+    const popOut = () => f.editorGroups.popOut('pkg-1')
+    await waits(popOut, false)
+    await waits(() => f.editorGroups.moveToMainWindow('pkg-1'), true)
+    await waits(popOut, false)
+    await waits(() => controller.moveWindowToMain(f.editorGroups.windowOf('pkg-1')!), true)
+    await waits(popOut, false)
+    await waits(() => f.editorGroups.moveAllToMainWindow(), true)
+
+    // Closing the window itself: the close is held.
+    await waits(popOut, false)
+    const close = () => { const event = new Event('beforeunload', { cancelable: true }); children.at(-1)!.dispatchEvent(event); return event.defaultPrevented }
+    const held: boolean[] = []
+    await waits(() => { held.push(close()) }, true)
+    expect(held).toEqual([true, true, true])
+    await act(async () => { popOut() })
+    expect(close()).toBe(false)
+
+    // Gone before it could be held: the edits are applied, then its tab docks.
+    holding = true
+    asked.mockClear()
+    await act(async () => { children.at(-1)!.dispatchEvent(new Event('pagehide')); controller.pollPopouts() })
+    expect(asked.mock.calls.filter(([, gone]) => gone)).toHaveLength(1)
+    expect(popped()).toBe(true)
+    await reply(true)
+    expect(popped()).toBe(false)
+  })
+
   it('tags popped-out editor windows with workspace + "editor" kind and enforces the global 16-window cap', async () => {
     const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx'), makeDoc('pkg-2', 'Pkg2.dtsx')])
     cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })

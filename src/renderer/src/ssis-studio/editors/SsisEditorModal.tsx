@@ -97,6 +97,12 @@ export interface SsisEditorModalProps {
   readonly onExtractProtectedScript?: () => Promise<boolean>
 }
 
+const firstField = (dialog: HTMLElement): HTMLElement =>
+  dialog.querySelector<HTMLElement>('.ssis-ed-body input:not(:disabled), .ssis-ed-body select:not(:disabled), .ssis-ed-body textarea:not(:disabled)')
+  ?? dialog.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
+  ?? dialog.querySelector<HTMLElement>('button:not(:disabled)')
+  ?? dialog
+
 export default function SsisEditorModal({
   target,
   projectId,
@@ -139,7 +145,7 @@ export default function SsisEditorModal({
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   const applyHandlerRef = useRef<SsisEditorApplyHandler | null>(null)
-  const applyingFromGuardRef = useRef(false)
+  const committedFieldRef = useRef<HTMLElement | null>(null)
   const dirtyScopeKeyRef = useRef(dirtyScopeKey)
   dirtyScopeKeyRef.current = dirtyScopeKey
   const dirtyDisposerRef = useRef<{
@@ -184,33 +190,24 @@ export default function SsisEditorModal({
   }, [])
 
   const markDirty = useCallback((isDirty: boolean) => {
-    if (!isDirty || applyingFromGuardRef.current) return
-    bumpDirty()
+    if (isDirty) bumpDirty()
   }, [bumpDirty])
 
   useEffect(() => {
     if (!dialogEl) return
-    const firstInput =
-      dialogEl.querySelector<HTMLElement>('.ssis-ed-body input:not(:disabled), .ssis-ed-body select:not(:disabled), .ssis-ed-body textarea:not(:disabled)')
-      ?? dialogEl.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
-      ?? dialogEl.querySelector<HTMLElement>('button:not(:disabled)')
-    ;(firstInput ?? dialogEl).focus()
+    firstField(dialogEl).focus()
   }, [dialogEl, targetKey, showPropertyGrid])
 
   useEffect(() => {
     if (raiseSeq <= 0 || !dialogEl) return
     const doc = dialogEl.ownerDocument
     if (dialogEl.contains(doc.activeElement)) return
-    const firstInput =
-      dialogEl.querySelector<HTMLElement>('.ssis-ed-body input:not(:disabled), .ssis-ed-body select:not(:disabled), .ssis-ed-body textarea:not(:disabled)')
-      ?? dialogEl.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
-      ?? dialogEl.querySelector<HTMLElement>('button:not(:disabled)')
-    ;(firstInput ?? dialogEl).focus()
+    const committed = committedFieldRef.current
+    ;(committed?.isConnected && dialogEl.contains(committed) ? committed : firstField(dialogEl)).focus()
   }, [raiseSeq, dialogEl])
 
   // After the field's own handler. Drawing the editor again before it would put the old text back and lose the first character.
   const noteEdit = (event: FormEvent) => {
-    if (applyingFromGuardRef.current) return
     const field = event.target as HTMLInputElement | null
     if (field?.type === 'search' || field?.dataset?.ssisNonDirty === 'true') return
     bumpDirty()
@@ -285,20 +282,26 @@ export default function SsisEditorModal({
     : `${route.subtitle} (${headingTitle})`
   const dirtyDocName = rawDirtyDocName.slice(0, 240)
 
+  // Some fields hand over their text only when they lose the focus, which counts as an edit: before the question, not during it.
+  const commitFocusedField = () => {
+    const active = dialogEl?.ownerDocument.activeElement as HTMLElement | null | undefined
+    if (!active || active === dialogEl || !dialogEl?.contains(active) || typeof active.blur !== 'function') return
+    flushSync(() => { active.blur() })
+    committedFieldRef.current = active
+  }
+  const prepareForQuestion = () => {
+    // A field that refuses its text goes back to the last good one when left: that is for the user to see.
+    if (!dialogEl?.querySelector('[aria-invalid="true"]')) commitFocusedField()
+  }
+  const prepareForQuestionRef = useRef(prepareForQuestion)
+  prepareForQuestionRef.current = prepareForQuestion
+
   const applyFromCloseGuard = async (): Promise<boolean> => {
     if (dialogEl?.querySelector('[aria-invalid="true"]')) {
       setRaiseSeq(n => n + 1)
       return false
     }
-    const active = dialogEl?.ownerDocument.activeElement as HTMLElement | null | undefined
-    if (active && dialogEl?.contains(active) && typeof active.blur === 'function') {
-      applyingFromGuardRef.current = true
-      try {
-        flushSync(() => { active.blur() })
-      } finally {
-        applyingFromGuardRef.current = false
-      }
-    }
+    commitFocusedField()
     if (dialogEl?.querySelector('[aria-invalid="true"]')) {
       setRaiseSeq(n => n + 1)
       return false
@@ -347,7 +350,8 @@ export default function SsisEditorModal({
       packageId,
       revision: dirtyRevision
     }, () => applyFromCloseGuardRef.current(), {
-      onCancel: () => raiseEditorWindowRef.current()
+      onCancel: () => raiseEditorWindowRef.current(),
+      onPrepare: () => prepareForQuestionRef.current()
     })
     dirtyDisposerRef.current = {
       id: editorDocId,

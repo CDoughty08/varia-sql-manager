@@ -28,7 +28,7 @@ import type {
 } from '../../../../shared/ssis-studio/scripts'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
-import { isPackageDesignerDirtyDoc, isPackageDirtyDoc, isSsisEditorDirtyDoc, ssisEditorPackageId } from './changed-files'
+import { isPackageDesignerDirtyDoc, isPackageDirtyDoc, ssisEditorPackageId, ssisEditorsWithChanges, type SsisEditorKind } from './changed-files'
 import { unwrap, type RegisterDirtyDocumentOptions, type SsisOpenPackageRef, type SsisServiceHost } from './types'
 
 /**
@@ -54,7 +54,8 @@ export class SsisDirtyAndPanelsController {
       return saved
     },
     documentRevision: id => this.host.dirtyMap.get(id)?.doc.revision,
-    cancelClose: id => { this.host.dirtyMap.get(id)?.onCancel?.() }
+    cancelClose: id => { this.host.dirtyMap.get(id)?.onCancel?.() },
+    prepareClose: id => { this.host.dirtyMap.get(id)?.onPrepare?.() }
   }
 
   constructor(
@@ -89,7 +90,7 @@ export class SsisDirtyAndPanelsController {
   }
 
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>, options?: RegisterDirtyDocumentOptions): Disposable {
-    this.host.dirtyMap.set(doc.id, { doc, onSave, ...(options?.onCancel ? { onCancel: options.onCancel } : {}) })
+    this.host.dirtyMap.set(doc.id, { doc, onSave, ...options })
     this.host.syncDirtyList()
     return {
       dispose: () => {
@@ -112,6 +113,7 @@ export class SsisDirtyAndPanelsController {
   }
 
   async confirmDirtyDocument(docId: string): Promise<boolean> {
+    this.dirtyCloseGuard.prepareClose?.(docId)
     const entry = this.host.dirtyMap.get(docId)
     if (!entry) return true
     const { doc } = entry
@@ -150,6 +152,7 @@ export class SsisDirtyAndPanelsController {
     for (;;) {
       const nextDoc = selectDocs().find(doc => !discardedRevisions.has(doc.id) && !skippedIds.has(doc.id))
       if (!nextDoc) break
+      this.dirtyCloseGuard.prepareClose?.(nextDoc.id)
       const liveEntry = this.host.dirtyMap.get(nextDoc.id)
       const doc = liveEntry?.doc ?? nextDoc
       const decision = unwrap(await this.host.api.confirmClose(doc.name))
@@ -407,10 +410,11 @@ export class SsisDirtyAndPanelsController {
     this.host.patch({ openPackages, activePackageId, activePanelId })
   }
 
-  async confirmPackageEditorsDirty(packageId: string): Promise<boolean> {
+  /** Asks about the package's open editors with changes; `kinds` narrows it to the ones that are about to go. */
+  async confirmPackageEditorsDirty(packageId: string, kinds?: readonly SsisEditorKind[]): Promise<boolean> {
     try {
       const ok = await this.confirmDirtyBySelector(
-        () => this.host.getSnapshot().dirtyDocuments.filter(doc => isSsisEditorDirtyDoc(doc.id, packageId))
+        () => ssisEditorsWithChanges(this.host.getSnapshot().dirtyDocuments, packageId, kinds)
       )
       return ok && !this.host.isDisposed()
     } catch (error) {
