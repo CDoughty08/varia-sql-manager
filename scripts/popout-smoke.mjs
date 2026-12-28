@@ -15,6 +15,7 @@ await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'popout-profile-'))
 const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_BACKEND: 'workbench', VARIA_TEST_NODE: process.execPath }
 delete env.ELECTRON_RUN_AS_NODE
+delete env.VARIA_TEST_WINDOW_STATE
 const launchOptions = { args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 }
 const eol = process.platform === 'win32' ? '\r\n' : '\n'
 const w1 = row => shapes.W1.row(row).map(value => value ?? 'NULL')
@@ -658,25 +659,10 @@ try {
   }
   const mainZoomLevel = () => windowMetrics(page).then(m => m.zoom)
   const mainHandle = await application.browserWindow(page)
-  const primaryWorkArea = await application.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea)
-  let requestedMainPos
+  let workArea
   try {
-    requestedMainPos = await application.evaluate(({ screen }, main) => {
-      const area = screen.getPrimaryDisplay().workArea
-      if (main.isMaximized()) main.unmaximize()
-      const width = Math.min(area.width, Math.max(1024, Math.min(1280, area.width - 160)))
-      const height = Math.min(area.height, Math.max(700, Math.min(860, area.height - 80)))
-      const x = area.x + Math.min(120, Math.max(0, Math.floor((area.width - width) / 2)))
-      const y = area.y + Math.min(60, Math.max(0, Math.floor((area.height - height) / 2)))
-      main.setBounds({ x, y, width, height })
-      return { x, y }
-    }, mainHandle)
+    workArea = await application.evaluate(({ screen }, main) => screen.getDisplayMatching(main.getBounds()).workArea, mainHandle)
   } finally { await mainHandle.dispose() }
-  await expect.poll(async () => {
-    const [live, dom] = await Promise.all([windowMetrics(page), page.evaluate(() => ({ x: window.screenX, y: window.screenY }))])
-    return Math.abs(live.bounds.x - requestedMainPos.x) <= 8 && Math.abs(live.bounds.y - requestedMainPos.y) <= 8
-      && Math.abs(dom.x - live.bounds.x) <= 2 && Math.abs(dom.y - live.bounds.y) <= 2
-  }).toBe(true)
   await page.evaluate(() => {
     localStorage.removeItem('varia.dialogWindow.options')
     localStorage.removeItem('varia.dialogWindow.connect')
@@ -688,14 +674,16 @@ try {
   await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(baseDpr * 1.2, 2)
   const zoomedDpr = await page.evaluate(() => window.devicePixelRatio)
 
-  const expectOnWorkArea = bounds => {
-    expect(bounds.x).toBeGreaterThanOrEqual(primaryWorkArea.x)
-    expect(bounds.x).toBeLessThan(primaryWorkArea.x + primaryWorkArea.width)
-    expect(bounds.y).toBeGreaterThanOrEqual(primaryWorkArea.y)
-    expect(bounds.y).toBeLessThan(primaryWorkArea.y + primaryWorkArea.height)
+  // Mirror main's onDisplay() invariant: >= 120 DIPs of contentBounds overlap workArea horizontally (immune to Windows
+  // ~7-8 px DWM left borders, fractional DPI rounding, and narrow macOS centering) and outer top edge stays grabbable.
+  const expectOnWorkArea = ({ bounds, contentBounds }) => {
+    const overlap = Math.min(contentBounds.x + contentBounds.width, workArea.x + workArea.width) - Math.max(contentBounds.x, workArea.x)
+    expect(overlap).toBeGreaterThanOrEqual(120)
+    expect(bounds.y).toBeGreaterThanOrEqual(workArea.y - 1)
+    expect(bounds.y).toBeLessThan(workArea.y + workArea.height - 40)
   }
   const expectStableBounds = ([first, second, third]) => {
-    expectOnWorkArea(first.bounds)
+    expectOnWorkArea(first)
     expect(second.zoom).toBe(first.zoom)
     expect(third.zoom).toBe(first.zoom)
     // Clamped sizes on 1024x768 displays or fractional OS DPI can round by 1 DIP on the first save, then hit a fixed point.
@@ -744,7 +732,7 @@ try {
   const zoomedExplorer = await popsOut(() => movePane(page, 'explorer', 'window'))
   await expect.poll(() => windowMetrics(zoomedExplorer).then(m => m.zoom)).toBe(1)
   await expect.poll(() => zoomedExplorer.evaluate(() => window.devicePixelRatio)).toBeCloseTo(zoomedDpr, 2)
-  expectOnWorkArea((await windowMetrics(zoomedExplorer)).bounds)
+  expectOnWorkArea(await windowMetrics(zoomedExplorer))
   await dockPopoutBack(zoomedExplorer)
   await expect.poll(windowCount).toBe(1)
 
@@ -752,7 +740,7 @@ try {
   zoomedQuery.on('pageerror', error => failures.push(error.message))
   await expect.poll(() => windowMetrics(zoomedQuery).then(m => m.zoom)).toBe(1)
   await expect.poll(() => zoomedQuery.evaluate(() => window.devicePixelRatio)).toBeCloseTo(zoomedDpr, 2)
-  expectOnWorkArea((await windowMetrics(zoomedQuery)).bounds)
+  expectOnWorkArea(await windowMetrics(zoomedQuery))
   await dockQueryPopoutBack(zoomedQuery)
   await expect.poll(windowCount).toBe(1)
 
