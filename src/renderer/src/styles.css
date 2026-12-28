@@ -3346,9 +3346,21 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Beside a separator, a button's own padding reaches into the gap, so its text stands as far from the line as plain text does. */
 .editor-status-mode { margin-right: calc(-1 * var(--varia-space-1)); }
 .editor-status-size-warning, .editor-status-sql { margin: 0 calc(-1 * var(--varia-space-1)); }
-/* The last one ends inside the segment, or it would be cut there; the segment's own margin gives that room back. */
-.editor-status-group:last-child .editor-status-size-warning, .editor-status-group:last-child .editor-status-sql { margin-right: 0; }
-.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-right: var(--varia-space-1); }
+/* The first one starts inside the segment, and a warning alone there ends inside it, or they would be cut; the segment's own
+   margin gives that room back. */
+.editor-status-group:first-child .editor-status-size-warning, .editor-status-group:first-child .editor-status-sql { margin-left: 0; }
+.status-bar > .editor-status:has(> .editor-status-group:first-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-left: var(--varia-space-1); }
+.editor-status-group:last-child .editor-status-size-warning { margin-right: 0; }
+.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child .editor-status-size-warning) { margin-right: var(--varia-space-1); }
+/* Short of room, the SQL chip's words give way before the caret's place and the file's facts after it. */
+.editor-status-group { flex-shrink: 0; }
+.editor-status-sql-group { flex-shrink: 1; min-width: calc(var(--varia-glyph-sm) + var(--varia-space-2)); }
+.editor-status-sql { min-width: 0; }
+.editor-status-sql > [data-icon] { flex-shrink: 0; }
+.editor-status-sql > [data-icon] + span { overflow: hidden; text-overflow: ellipsis; }
+/* Room for three digits each, so typing moves neither them nor the chip before them. A narrow bar leaves it to the names. */
+.editor-status-position .reserved-label, .memory-indicator .reserved-label { justify-items: start; }
+@media (max-width: 860px) { .editor-status-position [data-reserve] { display: none; } }
 .editor-status-file { gap: 0; }
 .editor-status-file > :where(span) + :where(span)::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
@@ -3356,6 +3368,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (max-width: 620px) {
   .query-popout-footer .editor-status-file:not(:has(> .editor-status-readonly)), .query-popout-footer .editor-status-file > span:not(.editor-status-readonly) { display: none; }
   .query-popout-footer .editor-status-file > .editor-status-readonly::before { content: none; }
+  .query-popout-footer .editor-status:not(:has(> .editor-status-file > .editor-status-readonly)) .editor-status-mode { margin-right: 0; }
 }
 /* The main window is as narrow only zoomed in. Its status bar folds in steps, so the connection, the memory figure and the bell
    stay: the character, line endings and encoding, then the words of the size warning, then INS and the login, then the words
@@ -3363,6 +3376,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (max-width: 720px) {
   .status-bar:not(.query-popout-footer) .editor-status-character, .status-bar:not(.query-popout-footer) .editor-status-file:not(:has(> .editor-status-readonly)), .status-bar:not(.query-popout-footer) .editor-status-file > span:not(.editor-status-readonly) { display: none; }
   .status-bar:not(.query-popout-footer) .editor-status-file > .editor-status-readonly::before { content: none; }
+  .status-bar:not(.query-popout-footer) .editor-status:not(:has(> .editor-status-file > .editor-status-readonly)) .editor-status-mode { margin-right: 0; }
   .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
 }
 /* Today's BigQuery spend never gives way either, so in every narrow bar it keeps its icon alone, before the dataset would lose
@@ -3400,6 +3414,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position { display: none; }
+  /* Without INS either, its separator would stand alone. */
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-caret:not(:has(> .editor-status-mode[aria-pressed="true"])) { display: none; }
 }
 @media (max-width: 480px) {
   .query-popout-footer .query-status-server + .query-status-login, .query-popout-footer .query-status-server + .query-status-login + .status-spid-room { display: none; }
