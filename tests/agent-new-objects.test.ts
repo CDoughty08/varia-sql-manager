@@ -182,7 +182,12 @@ describe('an Agent document\'s header', () => {
     const { fixture, host } = await shown(item)
     const heading = host.querySelector<HTMLElement>('.document-heading')!, before = heading.textContent
     expect(before).not.toContain('Disconnected')
+    // The chip stands in the room it had all along, with that of the state it takes the place of, so the title stays where it is.
+    const room = () => { const { room: state, notice } = heading.querySelector<HTMLElement>(':scope > .document-state-room')!.dataset; return { state, notice } }, kept = room()
+    expect(kept.notice).toBe('Disconnected')
     await disconnect(fixture)
+    expect(room()).toEqual(kept)
+    expect(headerButton(host, 'Disconnected')!.parentElement!.className).toBe('document-state-room')
     expect(heading.querySelectorAll('.status-pill')).toHaveLength(0)
     expect(heading.querySelector('[role="status"]')?.textContent).toBe(disconnectedText)
     if (item.title === 'Schedules') expect(headerButton(host, 'New schedule')!.disabled).toBe(true)

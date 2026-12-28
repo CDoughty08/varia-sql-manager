@@ -15,7 +15,8 @@ interface Props {
   readonly unreadLabel?: string
   /** The unsaved changes are last session's, on the object as read then: what they wait for. */
   readonly kept?: string
-  /** False while the document's server is not connected (useDocumentLive): the header says so, with Reconnect. */
+  /** False while the document's server is not connected (useDocumentLive): the header says so, with Reconnect. A document that gives it has the
+   *  room of that chip all along. */
   readonly live?: boolean
   /** Why nothing in the document can change, known once it is read: a chip, as a line above the page would push the page down. */
   readonly readOnly?: string
@@ -51,23 +52,26 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
  * A document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
  * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
- * A state that comes with the read has its `room` from the start, and the read's progress stands there until it does.
+ * A state that comes with the read has its `room` from the start, and the read's progress stands there until it does. What the document
+ * waits for stands in that room as well, which is never less than the Disconnected chip's: a server that goes or comes back leaves the title where it is.
  */
-export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live = true, readOnly, room, children, awaited = !children }: Props) {
+export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live, readOnly, room, children, awaited = !children }: Props) {
   const doing = <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
-  const inRoom = room !== undefined && awaited && !kept && live && !unread
+  const notice = kept ? live !== false ? <NoticeChip {...keptChip} text={kept} /> : <ReconnectChip {...keptChip} text={kept} />
+    : live === false ? <DisconnectedChip text={disconnectedText} />
+    : unread ? <StatusPill tone="warning" label={unreadLabel} title={`${unreadLabel}: this could not be read again after the last save, so it may not show what the server has now.`} />
+    : undefined
+  const hasRoom = room !== undefined || live !== undefined
+  const inRoom = hasRoom && awaited && !notice
   return <>
-    {kept ? live ? <NoticeChip {...keptChip} text={kept} /> : <ReconnectChip {...keptChip} text={kept} />
-      : !live ? <DisconnectedChip text={disconnectedText} />
-      : unread ? <StatusPill tone="warning" label={unreadLabel} title={`${unreadLabel}: this could not be read again after the last save, so it may not show what the server has now.`} />
-      : room !== undefined ? <span className="document-state-room" data-room={room}>{children}{inRoom && doing}</span>
-      : children}
+    {hasRoom ? <span className="document-state-room" data-room={room} data-notice={live === undefined ? undefined : disconnectedLabel}>{notice ?? children}{inRoom && doing}</span> : notice ?? children}
     {/* The reasons that are also errors of their own begin with the word the chip already says. */}
     {readOnly && <NoticeChip label="Read-only" about="Read-only" text={readOnly.replace(/^Read-only\. /, '')} icon="lock" />}
     {!inRoom && doing}
-    <span className="visually-hidden" role="status">{progress ?? (live || kept ? '' : disconnectedText)}</span>
+    <span className="visually-hidden" role="status">{progress ?? (live === false && !kept ? disconnectedText : '')}</span>
   </>
 }
+const disconnectedLabel = 'Disconnected'
 const keptChip = { label: 'Kept from last session', about: 'Unsaved changes from last session' }
 
 interface NoticeAction {
@@ -95,7 +99,7 @@ export function NoticeChip({ label, about, text, icon = 'warning', action, onFoc
 }
 
 /** The mark every Agent document shows in place of its live state while its server is not connected. */
-export function DisconnectedChip({ label = 'Disconnected', text }: { readonly label?: string; readonly text: string }) {
+export function DisconnectedChip({ label = disconnectedLabel, text }: { readonly label?: string; readonly text: string }) {
   return <ReconnectChip label={label} about="Server disconnected" text={text} />
 }
 
