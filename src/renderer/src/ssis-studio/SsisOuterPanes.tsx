@@ -137,6 +137,7 @@ export function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: ()
   const searchLoading = useServiceSelector(ssisStudio, s => s.searchLoading)
   const searchError = useServiceSelector(ssisStudio, s => s.searchError)
   const searchResult = useServiceSelector(ssisStudio, s => s.searchResult)
+  const searchUnloadedProjects = useServiceSelector(ssisStudio, s => s.searchUnloadedProjects)
   const searchExecutedQuery = useServiceSelector(ssisStudio, s => s.searchExecutedQuery)
   const searchExecutedMode = useServiceSelector(ssisStudio, s => s.searchExecutedMode)
   const searchFocusToken = useServiceSelector(ssisStudio, s => s.searchFocusToken)
@@ -155,11 +156,13 @@ export function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: ()
     loading={searchLoading}
     error={searchError}
     result={searchResult}
+    unloadedProjects={searchUnloadedProjects}
     executedQuery={searchExecutedQuery}
     executedMode={searchExecutedMode}
     focusToken={searchFocusToken}
     onOptionsChange={patch => ssisStudio.setSearchOptions(patch)}
     onRunSearch={options => { void ssisStudio.runSolutionSearch(options) }}
+    onLoadSkippedProjects={() => { void ssisStudio.loadSkippedProjects() }}
     onNavigate={match => ssisStudio.navigateToSearchTarget(match.target, match)}
     onFindReferencesForSymbol={(symbol, kind) => { void ssisStudio.runFindAllReferences(symbol, kind) }}
     onClose={onRequestClose}

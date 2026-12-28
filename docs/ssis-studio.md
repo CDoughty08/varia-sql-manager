@@ -223,10 +223,10 @@ Author a Script Task or Data Flow Script Component once under `shared-scripts/<N
 
 ## Solution-Wide Impact Analysis & Find All References
 
-Search across every loaded, unlocked project in the solution without re-parsing `.dtsx` files on every keystroke:
+Search across every loaded, unlocked project in the solution without re-parsing `.dtsx` files on every keystroke. The dock names the locked and the unloaded projects a search skipped; **Load** beside the unloaded ones loads them and searches again:
 
 - **Shortcuts & Quick Search integration:** Press **Ctrl+Shift+F** (**⌘⇧F** on macOS; `ssis.findInSolution`) to open the **SSIS Solution Search** dock, or **Shift+F12** (`ssis.findAllReferences`, also available in the canvas context menu) to trace declarations and usages of a variable, parameter, connection manager, SQL table, or task. On Windows, **Ctrl+Q** (**Quick Search**, `workbench.search`) includes live SSIS solution hits alongside commands while preserving **Ctrl+Q** quit on Linux.
-- **Categories & safety:** Filter by **All**, **SQL**, **Expressions**, **Variables & Params**, **Connections**, **Scripts**, or **Components**, with case-sensitive, whole-word, and `NonBacktracking` regex search (bounded to a 250 ms timeout, 2,000 files, and 500 matches). Sensitive parameter/variable values, `<property state="encrypted">`, `<EncryptedData>`, and secret connection-string keys (`Password`, `AccountKey`, `AccessToken`, `ClientSecret`, etc.) are never indexed or returned; locked encrypted projects are skipped gracefully and listed in a status banner.
+- **Categories & safety:** Filter by **All**, **SQL**, **Expressions**, **Variables & Params**, **Connections**, **Scripts**, or **Components**, with case-sensitive, whole-word, and `NonBacktracking` regex search (bounded to a 250 ms timeout, 2,000 files, and 500 matches). Sensitive parameter/variable values, `<property state="encrypted">`, `<EncryptedData>`, and secret connection-string keys (`Password`, `AccountKey`, `AccessToken`, `ClientSecret`, etc.) are never indexed or returned; locked encrypted projects are skipped.
 
 ---
 

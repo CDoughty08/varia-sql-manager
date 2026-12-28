@@ -546,6 +546,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
   closeSearchDock() { this.searchLibCtrl.closeSearchDock() }
   setSearchOptions(patch: { readonly mode?: 'search' | 'references'; readonly query?: string; readonly categories?: readonly SsisSearchCategory[]; readonly solutionId?: string | null; readonly projectId?: string | null; readonly caseSensitive?: boolean; readonly wholeWord?: boolean; readonly useRegex?: boolean; readonly symbolKind?: SsisSymbolKind }) { this.searchLibCtrl.setSearchOptions(patch) }
+  loadSkippedProjects() { return this.searchLibCtrl.loadSkippedProjects(id => this.loadProject(id)) }
   clearSearchResults() { this.searchLibCtrl.clearSearchResults() }
   searchSolution(input: SsisSolutionSearchInput) { return this.searchLibCtrl.searchSolution(input) }
   findAllReferences(input: SsisFindReferencesInput) { return this.searchLibCtrl.findAllReferences(input) }

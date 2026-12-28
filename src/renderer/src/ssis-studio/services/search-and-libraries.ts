@@ -48,7 +48,7 @@ import type {
 } from '../../../../shared/ssis-studio/search'
 import type { ApiResult } from '../../../../shared/contracts'
 import { unwrap, type SsisServiceHost, type SsisStudioSnapshot } from './types'
-import { activeWorkspacesFromSnapshot, allProjectsOf, blueprintsForSolution, librariesAvailable, sharedScriptsForSolution, solutionKeyOf } from './workspace-collection'
+import { activeWorkspacesFromSnapshot, allProjectsOf, blueprintsForSolution, librariesAvailable, sharedScriptsForSolution, solutionKeyOf, unloadedProjectsInScope } from './workspace-collection'
 
 /** The lists that were read, by solution; a failed one is left out, so what is shown stays. */
 type LibraryLists<T> = Readonly<Record<string, readonly T[]>>
@@ -222,7 +222,7 @@ export class SsisSearchAndLibrariesController {
   }
 
   clearSearchResults(): void {
-    this.host.patch({ searchResult: null, searchExecutedQuery: '', searchError: '' })
+    this.host.patch({ searchResult: null, searchUnloadedProjects: [], searchExecutedQuery: '', searchError: '' })
   }
 
   async searchSolution(input: SsisSolutionSearchInput): Promise<SsisSolutionSearchResult> {
@@ -247,7 +247,7 @@ export class SsisSearchAndLibrariesController {
       this.host.patch({ searchQuery: options.query })
     }
     if (!queryText) {
-      this.host.patch({ searchResult: null, searchExecutedQuery: '', searchExecutedMode: cur.searchMode, searchError: '', searchLoading: false })
+      this.host.patch({ searchResult: null, searchUnloadedProjects: [], searchExecutedQuery: '', searchExecutedMode: cur.searchMode, searchError: '', searchLoading: false })
       return
     }
 
@@ -260,6 +260,7 @@ export class SsisSearchAndLibrariesController {
     try {
       const snap = this.host.getSnapshot()
       const executedMode = snap.searchMode
+      const unloaded = unloadedProjectsInScope(activeWorkspacesFromSnapshot(snap), snap.searchSolutionId, snap.searchProjectId).map(({ id, name }) => ({ id, name }))
       const result = executedMode === 'references'
         ? await this.findAllReferences({
           symbolName: queryText,
@@ -283,6 +284,7 @@ export class SsisSearchAndLibrariesController {
       if (this.host.isDisposed() || seq !== this.searchSeq) return
       this.host.patch({
         searchResult: result,
+        searchUnloadedProjects: unloaded,
         searchExecutedQuery: queryText,
         searchExecutedMode: executedMode,
         searchLoading: false,
@@ -294,6 +296,15 @@ export class SsisSearchAndLibrariesController {
     } finally {
       if (this.activeSearchRequestId === requestId) this.activeSearchRequestId = null
     }
+  }
+
+  /** Loads the projects the shown search left out because they were unloaded, and searches again. */
+  async loadSkippedProjects(loadProject: (projectId: string) => Promise<void>): Promise<void> {
+    const skipped = new Set(this.host.getSnapshot().searchUnloadedProjects.map(p => p.id))
+    for (const project of unloadedProjectsInScope(activeWorkspacesFromSnapshot(this.host.getSnapshot()))) {
+      if (skipped.has(project.id)) await loadProject(project.id)
+    }
+    await this.runSolutionSearch()
   }
 
   async runFindAllReferences(symbolName: string, symbolKind: SsisSymbolKind = 'auto'): Promise<void> {

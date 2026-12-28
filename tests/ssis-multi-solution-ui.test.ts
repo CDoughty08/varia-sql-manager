@@ -14,6 +14,7 @@ import {
   blueprintsForSolution,
   sharedScriptsForSolution
 } from '../src/renderer/src/ssis-studio/services/workspace-collection'
+import { SsisSearchPane } from '../src/renderer/src/ssis-studio/SsisOuterPanes'
 import SolutionAppearanceDialog from '../src/renderer/src/ssis-studio/SolutionAppearanceDialog'
 import { createSsisTabAdapter } from '../src/renderer/src/ssis-studio/SsisDocumentPanels'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
@@ -751,5 +752,62 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       const lines = readFileSync(file, 'utf8').split(/\r?\n/).length
       expect(lines, file).toBeLessThanOrEqual(600)
     }
+  })
+
+  it('names the projects a search left out because they were unloaded, and loads them and searches again', async () => {
+    let salesState: 'loaded' | 'unloaded' = 'unloaded'
+    const snapshot = (): SsisWorkspaceSnapshot => {
+      const [sales, payroll] = [makeSolution('s1', { name: 'Sales.sln', projectId: 'p1', projectName: 'SalesEtl', packageId: 'k1' }), makeSolution('s1', { name: 'Sales.sln', projectId: 'p2', projectName: 'Payroll', packageId: 'k2' })]
+      return { ...sales, projects: [{ ...sales.projects[0]!, state: salesState }, { ...payroll.projects[0]!, state: 'locked' }] }
+    }
+    const answer = () => ({ ok: true as const, value: { matches: [], totalMatches: 0, truncated: false, timedOut: false, filesIndexed: salesState === 'loaded' ? 6 : 0, filesTruncated: false, fromCache: false, lockedProjectsSkipped: ['Payroll'], elapsedMs: 1 } })
+    let changed!: (next: SsisWorkspaceSnapshot) => void
+    const searchSolution = vi.fn(async () => answer())
+    const loadProject = vi.fn(async (_id: string) => { salesState = 'loaded'; return { ok: true as const, value: snapshot() } })
+    const service = new SsisStudioService({
+      platform: 'win32',
+      ssisStudio: {
+        getWorkspace: vi.fn(async () => ({ ok: true as const, value: snapshot() })),
+        listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
+        listVault: vi.fn(async () => ({ ok: true as const, value: { available: true, entries: [] } })),
+        listExecutions: vi.fn(async () => ({ ok: true as const, value: [] })),
+        onWorkspaceChanged: (listener: (next: SsisWorkspaceSnapshot) => void) => { changed = listener; return () => {} },
+        onRecentChanged: () => () => {},
+        searchSolution, findAllReferences: vi.fn(async () => answer()), loadProject
+      }
+    } as never)
+    cleanups.push(() => service.dispose())
+    await vi.waitFor(() => expect(service.getSnapshot().workspace.projects).toHaveLength(2))
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: service, menus: { menuFor: { subscribe: () => () => {}, getSnapshot: () => null } }, menuTargets: { register: () => () => {} } } as unknown as Workbench, children: createElement(SsisSearchPane, { onRequestClose: () => {} }) })) })
+    await act(async () => { await service.runSolutionSearch({ query: 'select' }) })
+    expect(host.textContent).toContain('Skipped 1 locked project: Payroll.')
+    expect(host.textContent).toContain('Skipped 1 unloaded project: SalesEtl')
+    expect(host.textContent).toContain('No project was searched')
+    expect(host.textContent).not.toContain('No matches found')
+
+    const load = host.querySelector<HTMLButtonElement>('button[aria-label="Load SalesEtl"]')!
+    load.focus()
+    await act(async () => { load.click() })
+    await act(async () => { await vi.waitFor(() => expect(searchSolution).toHaveBeenCalledTimes(2)) })
+    expect(loadProject.mock.calls).toEqual([['p1']])
+    expect(host.textContent).not.toContain('unloaded project')
+    expect(host.textContent).toContain('No matches found')
+    // The button went with the message; the focus is in the search, not nowhere.
+    expect(host.contains(document.activeElement)).toBe(true)
+
+    // A project outside the chosen scope was not left out of that search.
+    salesState = 'unloaded'
+    act(() => changed(snapshot()))
+    act(() => service.setSearchOptions({ projectId: 'p2' }))
+    await act(async () => { await service.runSolutionSearch() })
+    expect(service.getSnapshot().searchUnloadedProjects).toEqual([])
+    act(() => service.setSearchOptions({ projectId: null }))
+    await act(async () => { await service.runSolutionSearch() })
+    expect(service.getSnapshot().searchUnloadedProjects).toEqual([{ id: 'p1', name: 'SalesEtl' }])
   })
 })
