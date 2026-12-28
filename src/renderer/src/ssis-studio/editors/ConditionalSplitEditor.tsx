@@ -11,12 +11,14 @@ import {
 import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
 import { uniqueName } from './unique-name'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 
 export interface ConditionalSplitEditorProps {
   readonly component: SsisDataFlowComponentDto
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
   readonly projectId?: string
   readonly packageId: string
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -27,6 +29,7 @@ export default function ConditionalSplitEditor({
   upstreamColumns,
   projectId,
   packageId,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
@@ -95,7 +98,9 @@ export default function ConditionalSplitEditor({
     }
   }
 
+  const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const handleSave = () => {
+    if (nameCheck.refuse()) return
     onApply(applyConditionalSplitConfig(component, config))
   }
 
@@ -103,17 +108,7 @@ export default function ConditionalSplitEditor({
     <div className="ssis-ed-body">
       <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Transform Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Conditional Split Name"
-              maxLength={260}
-              value={config.name}
-              onChange={event => setConfig(prev => ({ ...prev, name: event.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Transform Name" ariaLabel="Conditional Split Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Default Output Name</span>
             <input

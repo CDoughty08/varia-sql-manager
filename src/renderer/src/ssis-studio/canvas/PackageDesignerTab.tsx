@@ -122,6 +122,7 @@ import PromoteSharedScriptModal from '../PromoteSharedScriptModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
 import {
   createPackageLivePropertySource,
+  executableNameProblem,
   findConstraintAnywhere,
   findExecutableAnywhere,
   shouldPublishPackagePropertySelection,
@@ -1536,6 +1537,7 @@ export default function PackageDesignerTab({
       kind: 'executable',
       executable: exec,
       forceGeneric: options?.forceGeneric,
+      nameProblem: name => historyRef.current ? executableNameProblem(historyRef.current.current, exec.id, name) : null,
       onApply: updated => {
         let oldRefId = ''
         let newRefId = ''

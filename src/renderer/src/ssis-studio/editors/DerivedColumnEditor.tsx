@@ -18,12 +18,14 @@ import {
 import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
 import { uniqueName } from './unique-name'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 
 export interface DerivedColumnEditorProps {
   readonly component: SsisDataFlowComponentDto
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
   readonly projectId?: string
   readonly packageId: string
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -36,6 +38,7 @@ export default function DerivedColumnEditor({
   upstreamColumns,
   projectId,
   packageId,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
@@ -202,7 +205,9 @@ export default function DerivedColumnEditor({
     }
   }
 
+  const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const handleSave = () => {
+    if (nameCheck.refuse()) return
     onApply(applyDerivedColumnConfig(component, config))
   }
 
@@ -210,17 +215,7 @@ export default function DerivedColumnEditor({
     <div className="ssis-ed-body">
       <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Transform Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Derived Column Name"
-              maxLength={260}
-              value={config.name}
-              onChange={event => setConfig(prev => ({ ...prev, name: event.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Transform Name" ariaLabel="Derived Column Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Description</span>
             <input

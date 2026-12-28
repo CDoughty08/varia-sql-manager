@@ -31,6 +31,7 @@ import FlatFileEditor from './FlatFileEditor'
 import GenericPropertyGrid from './GenericPropertyGrid'
 import LookupEditor from './LookupEditor'
 import { ForEachLoopEditor, ForLoopEditor } from './LoopEditors'
+import type { SsisNameProblem } from './ObjectNameField'
 import OleDbEditor from './OleDbEditor'
 import ScriptComponentEditor from './ScriptComponentEditor'
 import ScriptTaskEditor from './ScriptTaskEditor'
@@ -40,6 +41,7 @@ export type SsisEditorModalTarget =
     readonly kind: 'executable'
     readonly executable: SsisExecutableDto
     readonly forceGeneric?: boolean
+    readonly nameProblem?: SsisNameProblem
     readonly onApply: (updated: SsisExecutableDto) => void
   }
   | {
@@ -54,6 +56,7 @@ export type SsisEditorModalTarget =
     readonly component: SsisDataFlowComponentDto
     readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
     readonly forceGeneric?: boolean
+    readonly nameProblem?: SsisNameProblem
     readonly onApply: (updated: SsisDataFlowComponentDto) => void
   }
 
@@ -287,6 +290,7 @@ export default function SsisEditorModal({
         key={`${targetKey}:grid`}
         mode="executable"
         executable={target.executable}
+        nameProblem={target.nameProblem}
         connections={connections}
         projectId={projectId}
         packageId={packageId}
@@ -298,6 +302,7 @@ export default function SsisEditorModal({
       /> : route.editor === 'executeSql' ? <ExecuteSqlEditor
         key={targetKey}
         executable={target.executable}
+        nameProblem={target.nameProblem}
         projectId={projectId}
         packageId={packageId}
         connections={connections}
@@ -311,6 +316,7 @@ export default function SsisEditorModal({
       /> : route.editor === 'scriptTask' ? <ScriptTaskEditor
         key={targetKey}
         executable={target.executable}
+        nameProblem={target.nameProblem}
         projectId={projectId}
         packageId={packageId}
         trusted={trusted}
@@ -334,6 +340,7 @@ export default function SsisEditorModal({
       /> : route.editor === 'forLoop' ? <ForLoopEditor
         key={targetKey}
         executable={target.executable}
+        nameProblem={target.nameProblem}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
@@ -342,6 +349,7 @@ export default function SsisEditorModal({
       /> : <ForEachLoopEditor
         key={targetKey}
         executable={target.executable}
+        nameProblem={target.nameProblem}
         projectId={projectId}
         packageId={packageId}
         availableVariables={availableVariables}
@@ -354,12 +362,14 @@ export default function SsisEditorModal({
         key={`${targetKey}:grid`}
         mode="component"
         component={target.component}
+        nameProblem={target.nameProblem}
         onDirtyChange={markDirty}
         onApply={updated => { target.onApply(updated); forceClose() }}
         onCancel={requestClose}
       /> : route.editor === 'derivedColumn' ? <DerivedColumnEditor
         key={targetKey}
         component={target.component}
+        nameProblem={target.nameProblem}
         upstreamColumns={target.upstreamColumns}
         projectId={projectId}
         packageId={packageId}
@@ -369,6 +379,7 @@ export default function SsisEditorModal({
       /> : route.editor === 'lookup' ? <LookupEditor
         key={targetKey}
         component={target.component}
+        nameProblem={target.nameProblem}
         upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}
@@ -377,6 +388,7 @@ export default function SsisEditorModal({
       /> : route.editor === 'conditionalSplit' ? <ConditionalSplitEditor
         key={targetKey}
         component={target.component}
+        nameProblem={target.nameProblem}
         upstreamColumns={target.upstreamColumns}
         projectId={projectId}
         packageId={packageId}
@@ -386,6 +398,7 @@ export default function SsisEditorModal({
       /> : route.editor === 'scriptComponent' ? <ScriptComponentEditor
         key={targetKey}
         component={target.component}
+        nameProblem={target.nameProblem}
         upstreamColumns={target.upstreamColumns}
         connections={connections}
         projectId={projectId}
@@ -409,6 +422,7 @@ export default function SsisEditorModal({
       /> : (route.editor === 'oleDbSource' || route.editor === 'oleDbDestination') ? <OleDbEditor
         key={targetKey}
         component={target.component}
+        nameProblem={target.nameProblem}
         upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}
@@ -417,6 +431,7 @@ export default function SsisEditorModal({
       /> : <FlatFileEditor
         key={targetKey}
         component={target.component}
+        nameProblem={target.nameProblem}
         upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}

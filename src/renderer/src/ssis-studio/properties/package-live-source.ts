@@ -40,6 +40,7 @@ import {
 import {
   findEventHandlerInModel,
   findExecutableById,
+  findSiblingExecutableNames,
   rekeySidecarLayoutsOnRename,
   replaceConstraintInScope,
   replaceEventHandlerInModel,
@@ -48,6 +49,7 @@ import {
   type GraphScopeState,
   type PackageDesignerModel
 } from '../canvas/ControlFlowGraph'
+import { changedNameProblem } from '../canvas/name-problem'
 import type { PackageGraphMeta } from '../canvas/package-designer-session-types'
 import {
   liveSourceKeyForPackage,
@@ -107,6 +109,12 @@ export function findExecutableAnywhere(
     if (inEh) return { executable: inEh, eventHandler: match }
   }
   return undefined
+}
+
+/** Why this task or container cannot have the name, in words for the user; null when it can. */
+export function executableNameProblem(model: PackageDesignerModel, executableId: string, next: string): string | null {
+  const found = findExecutableAnywhere(model, executableId)
+  return found ? changedNameProblem(found.executable.objectName, next, findSiblingExecutableNames(found.eventHandler?.eventHandler.executables ?? model.executables, executableId)) : null
 }
 
 export function findConstraintAnywhere(
@@ -517,7 +525,9 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
 
     valueProblem(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): string | null {
       const model = deps.getModel()
-      const found = model && target.kind === 'executable' ? findExecutableAnywhere(model, target.executableId) : undefined
+      if (!model || target.kind !== 'executable') return null
+      if (descriptorId === 'exec:objectName') return executableNameProblem(model, target.executableId, nextValue ?? '')
+      const found = findExecutableAnywhere(model, target.executableId)
       return found ? executablePropertyProblem(found.executable, descriptorId, nextValue) : null
     },
 

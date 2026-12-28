@@ -382,6 +382,27 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(added.y + camera.y + added.height).toBeLessThanOrEqual(240)
   })
 
+  it('refuses a name in an editor that another item has', async () => {
+    const { engine, press } = await mountDesigner(designer)
+    const taken = designer === 'Control Flow' ? 'Prepare' : 'b'
+    await act(async () => { if (engine.options.dataFlow) engine.options.dataFlow.onDoubleClickComponent('a'); else engine.options.onDoubleClickNode('a') })
+    const field = await vi.waitFor(() => document.querySelector<HTMLInputElement>('.ssis-editor-modal input[aria-label="Name"]') ?? expect.fail('No editor.'))
+    const type = (value: string) => act(async () => {
+      field.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await type(taken)
+    expect(document.querySelector('.ssis-editor-modal [role="alert"]')?.textContent).toContain(`An item named "${taken}" already exists in this scope.`)
+    await type('Free')
+    expect(document.querySelector('.ssis-editor-modal [role="alert"]')).toBeNull()
+    await act(async () => { field.blur() })
+    await press('Apply Changes')
+    expect(document.querySelector('.ssis-editor-modal')).toBeNull()
+    const renamed = engine.items.find(item => item.id === 'a') as unknown as { executable?: { objectName: string }; component?: { name: string } }
+    expect(renamed.executable?.objectName ?? renamed.component?.name).toBe('Free')
+  })
+
   it('brings an inserted shared script, blueprint and Script Component into view, selected', async () => {
     const controlFlow = designer === 'Control Flow', prefix = controlFlow ? '' : 'df-', bounds = { ...saved(3_000, 2_000) }
     const script = { name: 'Audit', kind: controlFlow ? 'scriptTask' : 'scriptComponent', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: '', usages: [] }

@@ -24,6 +24,7 @@ import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 
 export interface ScriptTaskEditorProps {
   readonly executable: SsisExecutableDto
@@ -33,6 +34,7 @@ export interface ScriptTaskEditorProps {
   readonly availableVariables?: readonly SsisScriptVariableOption[]
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly initialTier?: SsisScriptTier
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisExecutableDto) => void
   readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<void> | void
   readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
@@ -86,6 +88,7 @@ export default function ScriptTaskEditor({
   availableVariables = [],
   sharedScripts = [],
   initialTier = 'tierA',
+  nameProblem,
   onApply,
   onApplyAndEditScript,
   onLinkSharedScript,
@@ -98,6 +101,7 @@ export default function ScriptTaskEditor({
 }: ScriptTaskEditorProps) {
   const [tab, setTab] = useState<ScriptTaskTab>('script')
   const [objectName, setObjectName] = useState(executable.objectName)
+  const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('script'))
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
@@ -365,7 +369,7 @@ export default function ScriptTaskEditor({
   }
 
   const handleApplyOnly = async () => {
-    if (actionBusy) return
+    if (actionBusy || nameCheck.refuse()) return
     setActionBusy(true)
     setActionError('')
     try {
@@ -381,7 +385,7 @@ export default function ScriptTaskEditor({
   }
 
   const handleApplyAndEdit = async () => {
-    if (actionBusy || isVisualBasic || !onApplyAndEditScript) return
+    if (actionBusy || isVisualBasic || !onApplyAndEditScript || nameCheck.refuse()) return
     setActionBusy(true)
     setActionError('')
     try {
@@ -640,17 +644,7 @@ export default function ScriptTaskEditor({
         </div>}
 
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Task Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Script Task Name"
-              maxLength={260}
-              value={objectName}
-              onChange={event => setObjectName(event.target.value)}
-            />
-          </label>
+          <ObjectNameField label="Task Name" ariaLabel="Script Task Name" value={objectName} check={nameCheck} onChange={setObjectName} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label-row">
               <span className="ssis-ed-label">Entry Point</span>

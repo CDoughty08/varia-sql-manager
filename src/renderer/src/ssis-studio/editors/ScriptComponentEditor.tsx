@@ -37,6 +37,7 @@ import Icon from '../../Icon'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
 import { uniqueName } from './unique-name'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 
@@ -51,6 +52,7 @@ export interface ScriptComponentEditorProps {
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly hasConnectedPaths?: boolean
   readonly initialTier?: SsisScriptTier
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onApplyAndEditScript?: (updated: SsisDataFlowComponentDto, opts: SsisEditScriptRequest) => Promise<void> | void
   readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
@@ -83,6 +85,7 @@ export default function ScriptComponentEditor({
   sharedScripts = [],
   hasConnectedPaths = false,
   initialTier = 'tierA',
+  nameProblem,
   onApply,
   onApplyAndEditScript,
   onLinkSharedScript,
@@ -482,8 +485,9 @@ export default function ScriptComponentEditor({
     setRefsDirty(false)
   }
 
+  const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('script'))
   const handleApplyOnly = async () => {
-    if (actionBusy) return
+    if (actionBusy || nameCheck.refuse()) return
     setActionBusy(true)
     setActionError('')
     try {
@@ -499,7 +503,7 @@ export default function ScriptComponentEditor({
   }
 
   const handleApplyAndEdit = async () => {
-    if (actionBusy || isVisualBasic || !onApplyAndEditScript) return
+    if (actionBusy || isVisualBasic || !onApplyAndEditScript || nameCheck.refuse()) return
     setActionBusy(true)
     setActionError('')
     try {
@@ -664,17 +668,7 @@ export default function ScriptComponentEditor({
         </div>
 
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Component Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Script Component Name"
-              maxLength={260}
-              value={config.name}
-              onChange={event => updateConfig(prev => ({ ...prev, name: event.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Component Name" ariaLabel="Script Component Name" value={config.name} check={nameCheck} onChange={name => updateConfig(prev => ({ ...prev, name }))} />
 
           <label className="ssis-ed-field">
             <span className="ssis-ed-label-row">

@@ -73,6 +73,7 @@
 - **ADO.NET Source and Destination did not say that their connection cannot be set:** Their editors now say at the top that the connection and the columns have to be set in Visual Studio, as other components do.
 - **Dragging a task into a container removed its precedence constraint without a word:** A constraint cannot cross a container border, so moving a task into or out of a container removes its constraints to the tasks it leaves behind. A message now says how many were removed, with an Undo button.
 - **A task dragged from the Toolbox did not show which container takes it:** The container under the pointer now turns green, as it does when you move a task that is already on the canvas. Shared scripts and blueprints do the same.
+- **A name that is taken or not allowed was dropped without a message:** The editors of tasks, containers and Data Flow components now stay open and say under the name what is wrong with it. Properties shows the same message and goes back to the earlier name.
 
 ## [0.13.2] - 2026-12-26
 

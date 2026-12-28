@@ -21,11 +21,13 @@ import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
 import type { SsisScriptVariableOption } from './SsisEditorModal'
 import VariableNameField, { VariableNameList } from './VariableNameField'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 
 export interface LoopEditorProps {
   readonly executable: SsisExecutableDto
   readonly projectId?: string
   readonly packageId: string
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisExecutableDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -35,11 +37,13 @@ export function ForLoopEditor({
   executable,
   projectId,
   packageId,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
 }: LoopEditorProps) {
   const [objectName, setObjectName] = useState(executable.objectName)
+  const nameCheck = useObjectNameCheck(objectName, nameProblem)
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
@@ -62,6 +66,7 @@ export function ForLoopEditor({
   }
 
   const handleSave = () => {
+    if (nameCheck.refuse()) return
     const nextAttributes = applyForLoopConfig(executable.attributes, loop)
     onApply({
       ...executable,
@@ -77,17 +82,7 @@ export function ForLoopEditor({
     <div className="ssis-ed-body">
       <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Container Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="For Loop Container Name"
-              maxLength={260}
-              value={objectName}
-              onChange={event => setObjectName(event.target.value)}
-            />
-          </label>
+          <ObjectNameField label="Container Name" ariaLabel="For Loop Container Name" value={objectName} check={nameCheck} onChange={setObjectName} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Description</span>
             <input
@@ -185,6 +180,7 @@ export function ForEachLoopEditor({
   projectId,
   packageId,
   availableVariables,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
@@ -192,6 +188,7 @@ export function ForEachLoopEditor({
   const variableListId = useId()
   const [tab, setTab] = useState<'collection' | 'mappings' | 'expressions'>('collection')
   const [objectName, setObjectName] = useState(executable.objectName)
+  const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('collection'))
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
@@ -306,6 +303,7 @@ export function ForEachLoopEditor({
   }
 
   const handleSave = () => {
+    if (nameCheck.refuse()) return
     const forEachXml = parseResult.ok ? serializeForEachLoopConfig(config) : parseResult.rawXml
     onApply({
       ...executable,
@@ -346,17 +344,7 @@ export function ForEachLoopEditor({
       </div>}
       {tab === 'collection' && <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Container Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Foreach Loop Container Name"
-              maxLength={260}
-              value={objectName}
-              onChange={event => setObjectName(event.target.value)}
-            />
-          </label>
+          <ObjectNameField label="Container Name" ariaLabel="Foreach Loop Container Name" value={objectName} check={nameCheck} onChange={setObjectName} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Enumerator</span>
             <select

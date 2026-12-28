@@ -236,6 +236,67 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
   })
 })
 
+describe('A name the package does not take', () => {
+  const nameProblem = (name: string) => name === 'Taken' ? 'An item named "Taken" already exists in this scope.' : null
+  const button = (host: HTMLElement, text: string) => [...host.querySelectorAll('button')].find(item => item.textContent?.includes(text))!
+  const alert = (host: HTMLElement) => host.querySelector('[role="alert"]')?.textContent
+  const executable = (over: Partial<SsisExecutableDto> = {}) => ({ kind: 'executable', executable: makeExec(over) }) as const
+  const component = (kind: SsisDataFlowComponentDto['kind'], role: SsisDataFlowComponentDto['role'] = 'Transform') => ({ kind: 'component', component: makeComponent({ kind, role }), upstreamColumns: [] }) as const
+
+  it.each([
+    ['Execute SQL Task', executable(), 'Parameter Mapping'],
+    ['Script Task', executable({ kind: 'ScriptTask', creationName: 'Microsoft.ScriptTask' }), 'Expressions'],
+    ['For Loop', executable({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), ''],
+    ['Foreach Loop', executable({ kind: 'ForEachLoop', creationName: 'STOCK:FOREACHLOOP', isContainer: true }), 'Variable Mappings'],
+    ['Derived Column', component('DerivedColumn'), ''],
+    ['Conditional Split', component('ConditionalSplit'), ''],
+    ['Lookup', component('Lookup'), 'Columns'],
+    ['Script Component', component('ScriptComponent'), 'Connections'],
+    ['OLE DB Source', component('OleDbSource', 'Source'), 'Columns'],
+    ['OLE DB Destination', component('OleDbDestination', 'Destination'), 'Mappings'],
+    ['Flat File Source', component('FlatFileSource', 'Source'), ''],
+    ['Flat File Destination', component('FlatFileDestination', 'Destination'), '']
+  ] as const)('keeps the editor of the %s open and says why at the name', (_name, item, otherTab) => {
+    const onApply = vi.fn(), onClose = vi.fn()
+    const { host } = mount(createElement(SsisEditorModal, { target: { ...item, nameProblem, onApply }, packageId: 'pkg-1', connections: [], onClose }))
+    const field = () => host.querySelector<HTMLInputElement>('.ssis-ed-name-field input')!
+    act(() => setInputValue(field(), 'Taken'))
+    expect(alert(host)).toBe('An item named "Taken" already exists in this scope.')
+    if (otherTab) {
+      act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent?.includes(otherTab))!.click())
+      expect(field()).toBeNull()
+    }
+    act(() => (button(host, 'Apply Changes') ?? button(host, 'Apply')).click())
+    expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0])
+    expect(document.activeElement).toBe(field())
+    expect(field().getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(field().getAttribute('aria-describedby')!)?.textContent).toBe(alert(host))
+    act(() => setInputValue(field(), 'Free'))
+    expect(alert(host)).toBeUndefined()
+  })
+
+  it.each([['task', executable({ kind: 'ExecuteProcess' }), 'objectName'], ['component', component('Sort'), 'name']] as const)('keeps the property grid of a %s open when Apply is what ends the typing', (_name, item, key) => {
+    const onApply = vi.fn()
+    const { host } = mount(createElement(SsisEditorModal, { target: { ...item, nameProblem, onApply }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, before = field.value
+    const type = (value: string) => act(() => { field.focus(); setInputValue(field, value) })
+    const pressApply = () => {
+      const apply = button(host, 'Apply Changes')
+      act(() => { apply.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+      act(() => { field.blur() })
+      act(() => { apply.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+    }
+    type('Taken')
+    pressApply()
+    expect(onApply).not.toHaveBeenCalled()
+    expect(alert(host)).toBe('Name: An item named "Taken" already exists in this scope.')
+    expect(field.value).toBe(before)
+    type('Free')
+    pressApply()
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ [key]: 'Free' }))
+  })
+})
+
 describe('Rows added to a mapping or a column list', () => {
   const availableVariables = [
     { name: 'User::BatchDate', dataType: 'String', readOnly: false },

@@ -245,6 +245,12 @@ describe('SSIS Properties Store & Live Package Source', () => {
     expect(source.valueProblem!(execTarget, 'task:MessageSource', 'x'.repeat(ssisGraphLimits.maxObjectDataXmlChars))).toMatch(/^Too long/)
     expect(source.valueProblem!(execTarget, 'task:MessageSource', 'x')).toBeNull()
     expect(source.valueProblem!(multiTarget, 'exec:description', 'x')).toBeNull()
+    const own = history.current.executables[0]!.objectName, sibling = history.current.executables[1]!.objectName
+    const nameProblem = (name: string) => source.valueProblem!(execTarget, 'exec:objectName', name)
+    expect(nameProblem(sibling.toUpperCase())).toBe(`An item named "${sibling.toUpperCase()}" already exists in this scope.`)
+    expect(nameProblem('Bad/name: [x]')).toMatch(/^Name cannot contain/)
+    expect(nameProblem(' ')).toBe('Name cannot be empty.')
+    for (const name of [own, ` ${own} `, own.toUpperCase(), 'Free']) expect(nameProblem(name)).toBeNull()
 
     // An expression stands where its item does, by the RefId the backend knows scopes by.
     expect([{ kind: 'executable', packageId: 'pkg-1', executableId: 'exec-1', executableName: '' } as const, pcTarget, ehTarget, pkgTarget].map(item => source.expressionScopeId!(item)))

@@ -23,6 +23,7 @@ import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import type { SsisScriptVariableOption } from './SsisEditorModal'
 import VariableNameField, { VariableNameList } from './VariableNameField'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
 
 export interface ExecuteSqlEditorProps {
@@ -31,6 +32,7 @@ export interface ExecuteSqlEditorProps {
   readonly packageId: string
   readonly connections: readonly SsisConnectionManagerView[]
   readonly availableVariables?: readonly SsisScriptVariableOption[]
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisExecutableDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -56,6 +58,7 @@ export default function ExecuteSqlEditor({
   packageId,
   connections,
   availableVariables,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange,
@@ -66,6 +69,7 @@ export default function ExecuteSqlEditor({
   const variableListId = useId()
   const [tab, setTab] = useState<SqlEditorTab>('general')
   const [objectName, setObjectName] = useState(executable.objectName)
+  const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('general'))
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
@@ -189,6 +193,7 @@ export default function ExecuteSqlEditor({
   }
 
   const handleSave = () => {
+    if (nameCheck.refuse()) return
     const serialized = executable.hasProtectedObjectData
       ? undefined
       : (!parseResult.ok ? parseResult.rawXml : serializeExecuteSqlConfig(config))
@@ -271,17 +276,7 @@ export default function ExecuteSqlEditor({
 
       {tab === 'general' && <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Task Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Execute SQL Task Name"
-              maxLength={260}
-              value={objectName}
-              onChange={event => setObjectName(event.target.value)}
-            />
-          </label>
+          <ObjectNameField label="Task Name" ariaLabel="Execute SQL Task Name" value={objectName} check={nameCheck} onChange={setObjectName} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Description</span>
             <input

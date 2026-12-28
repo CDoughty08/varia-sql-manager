@@ -1,5 +1,5 @@
 // Thin modal wrapper over the shared `<SsisPropertyGrid variant="modal" />` for SsisEditorModal.
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, type MouseEvent } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
@@ -17,6 +17,7 @@ import {
 } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
 import { unlistedSettingsNote } from './editor-router'
+import type { SsisNameProblem } from './ObjectNameField'
 import SsisPropertyGrid from '../properties/SsisPropertyGrid'
 
 export interface GenericExecutablePropertyGridProps {
@@ -25,6 +26,7 @@ export interface GenericExecutablePropertyGridProps {
   readonly connections?: readonly SsisConnectionManagerView[]
   readonly projectId?: string
   readonly packageId: string
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisExecutableDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -35,6 +37,7 @@ export interface GenericExecutablePropertyGridProps {
 export interface GenericDataFlowPropertyGridProps {
   readonly mode: 'component'
   readonly component: SsisDataFlowComponentDto
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -49,11 +52,36 @@ export default function GenericPropertyGrid(props: GenericPropertyGridProps) {
   return <GenericExecutableGrid {...props} />
 }
 
+/**
+ * A press on Apply takes the focus from the field that is being edited, which gives up a value it cannot have. Applying
+ * then would close the editor over the message about that value.
+ */
+function useApplyGuard(checkValue: (descriptorId: string, nextValue: string | undefined) => string | null, apply: () => void) {
+  const pressed = useRef<'taken' | 'refused' | null>(null)
+  return {
+    checkValue: (descriptorId: string, nextValue: string | undefined) => {
+      const problem = checkValue(descriptorId, nextValue)
+      if (problem !== null && pressed.current) pressed.current = 'refused'
+      return problem
+    },
+    applyButton: {
+      onMouseDown: () => { pressed.current = 'taken' },
+      onClick: (event: MouseEvent) => {
+        // A click from the keyboard has no press, and the field was left before it.
+        const refused = event.detail > 0 && pressed.current === 'refused'
+        pressed.current = null
+        if (!refused) apply()
+      }
+    }
+  }
+}
+
 function GenericExecutableGrid({
   executable,
   connections,
   projectId,
   packageId,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange,
@@ -74,7 +102,9 @@ function GenericExecutableGrid({
   // The draft as it is once an Expression Editor closes, not as it was when that opened.
   const draftRef = useRef(draft)
   draftRef.current = draft
-  const checkValue = (descriptorId: string, nextValue: string | undefined) => executablePropertyProblem(draftRef.current, descriptorId, nextValue)
+  const { checkValue, applyButton } = useApplyGuard((descriptorId, nextValue) => descriptorId === 'exec:objectName'
+    ? nameProblem?.(nextValue ?? '') ?? null
+    : executablePropertyProblem(draftRef.current, descriptorId, nextValue), () => onApply(draftRef.current))
 
   const handleEditExpression = async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
     const exprName = (descriptor.expressionName ?? descriptor.label).trim()
@@ -152,7 +182,7 @@ function GenericExecutableGrid({
         <span>Open Native SSIS Editor (WinForms)…</span>
       </button>}
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => onApply(draft)}>
+      <button type="button" className="ui-button primary" {...applyButton}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
@@ -163,6 +193,7 @@ function GenericExecutableGrid({
 
 function GenericDataFlowGrid({
   component,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
@@ -189,6 +220,8 @@ function GenericDataFlowGrid({
     })
   }
 
+  const { checkValue, applyButton } = useApplyGuard((descriptorId, nextValue) => descriptorId === 'dfComp:name' ? nameProblem?.(nextValue ?? '') ?? null : null, handleSave)
+
   const note = unlistedSettingsNote({ component, descriptors })
   return <div className="ssis-ed-shell">
     {note && <p className="ssis-ed-hint ssis-ed-unlisted">{note}</p>}
@@ -198,11 +231,12 @@ function GenericDataFlowGrid({
       ariaLabel={`${draft.name || component.name} properties`}
       variant="modal"
       onChange={handleChange}
+      checkValue={checkValue}
     />
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={handleSave}>
+      <button type="button" className="ui-button primary" {...applyButton}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>

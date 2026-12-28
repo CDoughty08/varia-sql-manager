@@ -109,6 +109,7 @@ import type {
 import { useDesignerWidth } from './useDesignerWidth'
 import { minimapToggleProps, useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
+import { componentNameProblem } from './name-problem'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
 import { toolboxFits, toolboxHasRoom, toolboxToggleProps } from './package-designer-session-types'
@@ -1600,6 +1601,7 @@ export default function DataFlowView({
       component: comp,
       upstreamColumns: upstream,
       forceGeneric,
+      nameProblem: name => componentNameProblem(historyRef.current?.current.components ?? [], comp.id, name),
       onApply: updated => {
         commitMutation('logical', cur => replaceDataFlowComponent(cur, updated))
       }
