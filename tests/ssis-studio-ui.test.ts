@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ssisProjectNameProblem } from '../src/shared/ssis-studio/project-name'
 import { ssisCreateProjectSchema } from '../src/shared/ssis-studio/schemas'
 import type { SsisProjectSummary, SsisVaultListResult, SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import { guardModals } from '../src/renderer/src/core/modal-guard'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import NewProjectModal from '../src/renderer/src/ssis-studio/NewProjectModal'
@@ -338,6 +339,18 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     expect(onCreate).toHaveBeenCalledTimes(1)
     expect(host.querySelector('.connect-error')!.textContent).toBe('The folder is read-only.')
     expect(scrolled.at(-1)).toBe(host.querySelector('.connect-error'))
+
+    // The window's guard can answer the lost focus first, once the buttons are enabled again: that must not leave it on Close.
+    const guard = guardModals(document), frames: FrameRequestCallback[] = [], answered: (Element | null)[] = []
+    cleanups.push(() => guard.dispose())
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
+    vi.mocked(Element.prototype.scrollIntoView).mockImplementation(() => {
+      for (const frame of frames.splice(0)) { frame(0); answered.push(document.activeElement) }
+    })
+    onCreate.mockImplementationOnce(async () => { submit.blur(); throw new Error('The folder is read-only.') })
+    await create()
+    expect(answered).toEqual([host.querySelector('form')])
+    expect(document.activeElement).toBe(submit)
 
     // The form and the request it sends refuse the same names.
     const accepts = (projectName: string) => ssisCreateProjectSchema.safeParse({ mode: 'addToSolution', projectName, deploymentModel: 'Project', targetServerVersion: 'SQLServer2022', protectionLevel: 'DontSaveSensitive', cleanGitMode: true }).success

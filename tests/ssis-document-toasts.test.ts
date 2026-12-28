@@ -156,8 +156,15 @@ describe('a grid document of SSIS Studio', () => {
     const { host, type } = await mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => batchParams, saveParams, setSecret: async () => true, sessionStore: store }))
     type('Parameter name BatchName', '')
     expect(document.activeElement).toBe(document.body)
+    const scrolled: Element[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+    cleanups.push(() => vi.restoreAllMocks())
+    const field = host.querySelector('input[aria-invalid="true"]')
     await act(async () => { expect(await saveByKey()).toBe(false) })
-    expect(document.activeElement).toBe(host.querySelector('input[aria-invalid="true"]'))
+    expect([document.activeElement, scrolled]).toEqual([field, [field]])
+    // Scrolled away since, it has the focus already, which brings nothing back by itself.
+    await act(async () => { expect(await saveByKey()).toBe(false) })
+    expect([document.activeElement, scrolled]).toEqual([field, [field, field]])
   })
 
   const oneVariable = { ...variables, variables: [variables.variables[0]!] } as SsisPackageVariablesSnapshot

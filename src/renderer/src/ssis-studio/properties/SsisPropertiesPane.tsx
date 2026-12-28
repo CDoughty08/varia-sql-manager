@@ -75,9 +75,10 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     return target ? store.liveSourceFor(target) : undefined
   }, [store, target, sourcesRev])
   // Open, but its designer has not loaded it (yet): the file's properties stay, and cannot be changed or saved here.
-  const openingPackageId = useServiceSelector(ssisStudio, s => {
+  // The tabs say what is open: one restored at startup was never opened through the studio service.
+  const openingPackageId = useServiceSelector(ssisDocuments, s => {
     const id = target && target.kind !== 'project' && target.kind !== 'connection' ? target.packageId : undefined
-    return id && s.openPackages.some(pkg => pkg.id === id) ? id : undefined
+    return id && s.documents.some(doc => doc.kind === 'package' && doc.packageId === id) ? id : undefined
   })
   const opening = openingPackageId !== undefined && !store.hasLivePackage(openingPackageId)
   const openFailure = opening ? store.loadFailure(openingPackageId) : undefined

@@ -9,6 +9,7 @@ import type {
   SsisSaveConnectionManagerInput
 } from '../../../../shared/ssis-studio/connections'
 import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import type { SsisPackagePropertiesDto } from '../../../../shared/ssis-studio/graph'
 import type { SsisScopeItem } from '../../../../shared/ssis-studio/expression-scope'
 import type {
   SsisPackagePropertiesSnapshot,
@@ -68,6 +69,8 @@ export interface SsisLivePropertySource {
   save(): Promise<boolean>
   /** Selects `target` on the design surface that is shown, in view. An object that is not on it leaves the surface alone. */
   selectOnSurface?(target: SsisPropertyTarget): void
+  /** Makes the changes of an unsaved edit of the package's file, from `base` to `value`, in the open package as one step. False when it cannot. */
+  takeFileEdits?(base: SsisPackagePropertiesDto, value: SsisPackagePropertiesDto): boolean
   /** Opens the rich editor (double-click equivalent) for the target, when one exists. */
   editRich?(target: SsisPropertyTarget): void
   /** The RefId of the package item whose variables an expression on `target` can use; absent for the package itself. */
@@ -106,6 +109,8 @@ export interface SsisPropertiesSnapshot {
 }
 
 export interface SsisPropertiesStoreHost {
+  /** Whether a tab has the package open, loaded or not: its file is then never written behind the designer. */
+  isPackageOpen?(packageId: string): boolean
   saveProjectProperties?(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult>
   savePackageProperties?(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult>
   saveConnection?(input: SsisSaveConnectionManagerInput, pendingPassword?: string): Promise<SsisConnectionManagerView>
@@ -288,11 +293,8 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     // First the source, then its clean draft from the file goes: the pane never has neither.
     this.bumpSources()
     if (source.key === liveSourceKeyForPackage(source.packageId)) {
-      const pkgKey = `package:${source.packageId}`
-      const existingDraft = this.drafts.get(pkgKey)
-      if (existingDraft && !existingDraft.dirty) {
-        this.clearDraft(pkgKey)
-      }
+      const existingDraft = this.drafts.get(`package:${source.packageId}`)
+      if (existingDraft && !existingDraft.saving) this.handOverDraft(source, existingDraft)
     }
     return {
       dispose: () => {
@@ -303,6 +305,16 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
         this.bumpSources()
       }
     }
+  }
+
+  /** The open designer takes the place of the file's draft. Edits made before it was there (a tab restored at startup) go on in it, unsaved. */
+  private handOverDraft(source: SsisLivePropertySource, draft: SsisPropertyDraft): boolean {
+    if (draft.dirty) {
+      const { base, value } = draft as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
+      if (!source.takeFileEdits?.(base.properties, value.properties)) return false
+    }
+    this.clearDraft(draft.targetKey)
+    return true
   }
 
   /** A designer could not load its package: until this is disposed (a retry, a closed tab), nothing waits for its live source. */
@@ -562,15 +574,17 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     }
 
     if (target.kind === 'package') {
-      if (this.hasLivePackage(target.packageId)) {
-        const live = this.liveSource(liveSourceKeyForPackage(target.packageId))
-        const ok = live ? await live.save() : false
-        if (ok) this.clearDraft(targetKey)
-        return ok
-      }
+      const live = this.liveSource(liveSourceKeyForPackage(target.packageId))
+      if (live) return this.handOverDraft(live, current) ? live.save() : false
       if (!this.host.savePackageProperties) return false
       const pkgDraft = current as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
       if (!pkgDraft.dirty) return true
+      if (this.host.isPackageOpen?.(target.packageId)) {
+        const message = `${pkgDraft.label} is open in a designer. Change its properties there, or close its tab to save them here.`
+        this.setDraft<SsisPackagePropertiesSnapshot>({ ...pkgDraft, error: message })
+        this.host.notify?.({ key: `ssis:props-err:${targetKey}`, severity: 'error', message })
+        return false
+      }
       this.setDraft<SsisPackagePropertiesSnapshot>({ ...pkgDraft, saving: true, error: undefined })
       try {
         const saved = await this.host.savePackageProperties({

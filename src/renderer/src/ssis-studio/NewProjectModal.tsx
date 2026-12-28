@@ -115,7 +115,7 @@ export default function NewProjectModal({
     control?.closest('.ssis-form-field')?.scrollIntoView({ block: 'nearest' })
   }, [errors])
 
-  // Creating disables the pressed button, which loses the focus: after a failure it takes it back, with the message in view.
+  // Creating disables the pressed button, which loses the focus, to the form at most: after a failure it takes it back, with the message in view.
   useEffect(() => {
     if (!error) return
     errorRef.current?.scrollIntoView({ block: 'nearest' })
@@ -208,6 +208,7 @@ export default function NewProjectModal({
       aria-modal="true"
       aria-labelledby="ssis-new-project-title"
       aria-describedby="ssis-new-project-desc"
+      tabIndex={-1}
       noValidate
       onSubmit={event => { event.preventDefault(); void submit() }}
       onKeyDown={onKeyDown}

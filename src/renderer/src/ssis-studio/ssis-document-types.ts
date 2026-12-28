@@ -398,6 +398,7 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId)
     }),
     properties: new SsisPropertiesStore({
+      isPackageOpen,
       ...(ssisStudio.saveProjectProperties ? { saveProjectProperties: input => ssisStudio.saveProjectProperties!(input) } : {}),
       ...(ssisStudio.savePackageProperties ? { savePackageProperties: input => ssisStudio.savePackageProperties!(input) } : {}),
       ...(ssisStudio.saveConnection ? { saveConnection: (input, pendingPwd) => ssisStudio.saveConnection!(input, pendingPwd) } : {}),

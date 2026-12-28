@@ -517,6 +517,18 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
       }
     },
 
+    takeFileEdits(base: SsisPackagePropertiesDto, value: SsisPackagePropertiesDto): boolean {
+      const model = deps.getModel()
+      const meta = deps.getGraphMeta()
+      if (!model || !meta) return false
+      const prev = effectivePackageProps(model, meta)
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+      const keys = [...new Set([...Object.keys(base), ...Object.keys(value)])] as (keyof SsisPackagePropertiesDto)[]
+      const edits = keys.filter(key => !same(base[key], value[key]) && !same(prev[key], value[key])).map(key => [key, value[key]])
+      if (edits.length > 0) deps.commitModel({ ...model, packageProperties: { ...prev, ...Object.fromEntries(edits) }, layout: { ...model.layout, dataFlows: deps.getAuthoritativeDataFlows() } })
+      return true
+    },
+
     valueProblem(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): string | null {
       const model = deps.getModel()
       const found = model && target.kind === 'executable' ? findExecutableAnywhere(model, target.executableId) : undefined

@@ -26,6 +26,7 @@ import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { SsisConnectionsAndPackagesController } from '../src/renderer/src/ssis-studio/services/connections-and-packages'
 import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
 import { emptySsisWorkspace, initialSsisStudioSnapshot, type DirtyEntry, type SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
+import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 
 // The stores behind the package name in the header: no documents are open.
@@ -751,22 +752,18 @@ describe('PR 2 round-1 review regression guards', () => {
   })
 
   it('keeps the properties of the file until the designer has loaded the package, and says an object is gone only then', async () => {
-    const store = new SsisPropertiesStore(), target = { kind: 'package' as const, packageId: 'pkg-1', packageName: 'LoadSales.dtsx' }
-    let openPackages: { id: string; name: string }[] = []
-    const base = { ...initialSsisStudioSnapshot(), workspace: emptySsisWorkspace() }
-    let snapshot = { ...base, openPackages }
-    const listeners = new Set<() => void>(), reads: ((value: unknown) => void)[] = [], notify = vi.fn(), shownBeforeRead: (string | undefined)[] = []
-    const setOpen = (open: boolean) => act(() => {
-      openPackages = open ? [{ id: 'pkg-1', name: 'LoadSales.dtsx' }] : []
-      snapshot = { ...base, openPackages }
-      for (const listener of [...listeners]) listener()
-    })
+    const target = { kind: 'package' as const, packageId: 'pkg-1', packageName: 'LoadSales.dtsx' }
+    const snapshot = { ...initialSsisStudioSnapshot(), workspace: emptySsisWorkspace() }
+    const reads: ((value: unknown) => void)[] = [], notify = vi.fn(), shownBeforeRead: (string | undefined)[] = []
+    const ssisStudio = {
+      getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn(), markDocumentClean: vi.fn(),
+      getPackageProperties: () => new Promise(resolve => { shownBeforeRead.push(document.querySelector('.ssis-props-body')?.textContent ?? undefined); reads.push(resolve) })
+    }
+    const documents = new SsisDocumentService({ ssisStudio, monaco: {} } as never), store = documents.properties
+    // As a tab restored at startup opens: the studio service's own list of opened packages does not have it.
+    const openTab = () => act(() => { documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false }) })
     const workbench = {
-      ssisStudio: {
-        getSnapshot: () => snapshot, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }, activeProjectId: () => undefined, setActivePanel: vi.fn(),
-        getPackageProperties: () => new Promise(resolve => { shownBeforeRead.push(document.querySelector('.ssis-props-body')?.textContent ?? undefined); reads.push(resolve) })
-      },
-      ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups, panes: { location: () => 'grid' }, notifications: { notify }, menuTargets: { register: () => {} },
+      ssisStudio, ssisDocuments: documents, ssisPanes: noPanes, ssisEditorGroups: noGroups, panes: { location: () => 'grid' }, notifications: { notify }, menuTargets: { register: () => {} },
       menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
     }
     const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
@@ -789,7 +786,7 @@ describe('PR 2 round-1 review regression guards', () => {
     saidSince()
 
     // Opened, not loaded yet: the same field stays, and does not take what could not be saved.
-    setOpen(true)
+    openTab()
     const field = description()!
     act(() => { setFieldValue(field, 'Typed too early') })
     act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
@@ -831,7 +828,46 @@ describe('PR 2 round-1 review regression guards', () => {
     act(() => store.select(target))
     act(() => registration.dispose())
     expect(shownBeforeRead).toEqual(['Loading LoadSales.dtsx…', 'Loading LoadSales.dtsx…'])
-    store.dispose()
+    documents.dispose()
+  })
+
+  it('never writes the file of a package a restored tab has open, and hands an edit made before to its designer', async () => {
+    const savePackageProperties = vi.fn(), notify = vi.fn(), dirty = new Map<string, () => Promise<boolean>>(), key = 'package:pkg-1'
+    const ssisStudio = {
+      getSnapshot: initialSsisStudioSnapshot, subscribe: never, savePackageProperties,
+      registerDirtyDocument: (doc: { id: string }, save: () => Promise<boolean>) => { dirty.set(doc.id, save); return { dispose: () => { dirty.delete(doc.id) } } }, markDocumentClean: (id: string) => { dirty.delete(id) }
+    }
+    const documents = new SsisDocumentService({ ssisStudio, monaco: {}, notify } as never), store = documents.properties
+    cleanups.push(() => documents.dispose())
+    const read = { packageName: 'LoadSales', properties: samplePackageProps() }
+    const edit = { ...read, properties: { ...read.properties, description: 'Typed before the tab was back' } }
+    const draft = { targetKey: key, target: { kind: 'package' as const, packageId: 'pkg-1', packageName: 'LoadSales.dtsx' }, label: 'LoadSales.dtsx', base: read, value: edit, dirty: true, saving: false }
+    store.setDraft(draft)
+    documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+
+    // Still loading, or never loaded: the edit stays, and saving says why it did not happen.
+    expect(await dirty.get(propertiesDirtyDocId(key))!()).toBe(false)
+    expect(savePackageProperties).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error', message: 'LoadSales.dtsx is open in a designer. Change its properties there, or close its tab to save them here.' }))
+    expect(store.draft(key)?.dirty).toBe(true)
+
+    // Loaded: the edit is the designer's, as one step beside what the file has by now, and nothing of it is left behind.
+    const model = sampleModel(), history = new ControlFlowHistory({ ...model, packageProperties: { ...samplePackageProps(), localeId: 1031 } }), save = vi.fn(async () => true)
+    const source = createPackageLivePropertySource({
+      packageId: 'pkg-1', getModel: () => history.current, getGraphMeta: () => ({ packageName: 'LoadSales', relativePath: 'LoadSales.dtsx', dtsId: '{1}', refId: 'Package', protectionLevel: 'DontSaveSensitive', packageProperties: samplePackageProps() }),
+      getAuthoritativeDataFlows: () => ({}), getProjectProtectionLevel: () => undefined, getRevision: () => 1, subscribe: never, commitModel: next => { history.pushLogical(next) }, isDirty: () => history.isLogicalDirty, save
+    })
+    store.registerLiveSource(source)
+    const inDesigner = () => [history.current.packageProperties?.description, history.current.packageProperties?.localeId]
+    expect(inDesigner()).toEqual(['Typed before the tab was back', 1031])
+    expect([store.draft(key), dirty.size, history.isLogicalDirty]).toEqual([undefined, 0, true])
+    history.undo()
+    expect(inDesigner()).toEqual(['Initial package description', 1031])
+
+    // A save under way when the designer came, and failed since, does not report the designer's save as its own.
+    store.setDraft(draft)
+    expect(await store.saveDraft(key)).toBe(true)
+    expect([inDesigner(), save.mock.calls.length, store.draft(key)]).toEqual([['Typed before the tab was back', 1031], 1, undefined])
   })
 
   it('refreshes clean project/connection drafts on unlock/reload, opens fx editor on pc:expression, and lists Data Flow objects for parent task (#5, #6, #9, #10)', async () => {
