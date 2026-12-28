@@ -11,6 +11,9 @@ static class SqlServerCopies
         const int rounds = 4;
         pair.Watch = null;
         var ends = new List<(Side Side, bool Early, bool Gone, string[] Changed)>();
+        // After the next failover the server that had the load is the main one again.
+        List<(Side Side, string Step, OldTransaction Old)> before = [];
+        var back = new List<(Side Side, bool Gone, string[] Changed)>();
         for (int i = 0; i < rounds; i++)
         {
             await pair.LinkAsync();
@@ -39,6 +42,12 @@ static class SqlServerCopies
                 var sees = new SqlServerTarget(side.Sees);
                 ends.Add((side, await sees.CountAsync(early) == WorkerSettings.Rows, await sees.CountAsync(late) == 0, await sees.WhatChangedAsync(old)));
             }
+            foreach (var (side, step, old) in before)
+            {
+                var sees = new SqlServerTarget(side.Sees);
+                back.Add((side, await sees.CountAsync(step) == 0, await sees.WhatChangedAsync(old)));
+            }
+            before = [.. loads.Select(one => (one.Side, one.Late, one.Old))];
             await pair.OldMainComesBackAsync();
         }
         foreach (var side in pair.Sides)
@@ -48,6 +57,12 @@ static class SqlServerCopies
             string detail = $"{gone} of {rounds} are gone, {same} with the same {Fork}; changed: {string.Join("; ", some.Select(one => Tell(one.Changed)))}";
             if (side.Behind) proof.Case($"an asynchronous copy was away and takes over: a confirmed load is gone, and the {Fork} is new", gone == rounds && same == 0, detail);
             else proof.Case($"a limit: a synchronous copy was away, the main server went on alone, and the copy takes over: a confirmed load is gone, and the {Fork} is the same", gone == rounds && same == rounds && some.All(one => one.Changed is ["server"]), detail);
+            var later = back.Where(one => one.Side == side).ToList();
+            gone = later.Count(one => one.Gone);
+            int unseen = later.Count(one => one.Changed.Length == 0);
+            detail = $"{gone} of {later.Count} are gone, nothing reveals {unseen}; changed: {string.Join("; ", later.Select(one => Tell(one.Changed)))}";
+            if (side.Behind) proof.Case($"after the next failover the {Fork} still reveals the load that the asynchronous copy did not have", gone == later.Count && later.All(one => one.Changed.Contains(Fork)), detail);
+            else proof.Case("a limit: after the next failover the first server answers again, and nothing reveals the load that the synchronous copy did not have", gone == rounds - 1 && unseen == rounds - 1, detail);
         }
     }
 
