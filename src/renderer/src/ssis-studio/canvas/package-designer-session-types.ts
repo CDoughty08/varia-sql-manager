@@ -44,6 +44,10 @@ export interface DataFlowTaskSession {
   fileSha256?: string
 }
 
+/** Where a Data Flow stood and what was selected in it. */
+export type DataFlowPlace = Pick<DataFlowTaskSession, 'camera' | 'selectedComponents' | 'selectedPaths'>
+export const dataFlowPlace = ({ camera, selectedComponents, selectedPaths }: DataFlowPlace): DataFlowPlace => ({ ...(camera ? { camera } : {}), selectedComponents, selectedPaths })
+
 export interface PackageDesignerStoreHost {
   savePackageGraph(input: SsisSavePackageGraphInput): Promise<SsisSavePackageGraphResult>
   savePackageLayout(input: SsisSavePackageLayoutInput): Promise<SsisSavePackageLayoutResult>
@@ -89,6 +93,8 @@ export interface PackageDesignerSession {
   dfLayoutSaving: boolean
   dfSaveError: string
   readonly dataFlows: Map<string, DataFlowTaskSession>
+  /** The places of the Data Flows a reload has dropped, each until its task has been read again. */
+  readonly dataFlowPlaces: Map<string, DataFlowPlace>
   pendingLayoutTimer: ReturnType<typeof setTimeout> | null
   pendingLayout: SsisLayoutSidecarDto | null
   dfPendingLayoutTimer: ReturnType<typeof setTimeout> | null
@@ -157,6 +163,7 @@ export function createPackageDesignerSession(
     dfLayoutSaving: false,
     dfSaveError: '',
     dataFlows: new Map(),
+    dataFlowPlaces: new Map(),
     pendingLayoutTimer: null,
     pendingLayout: null,
     dfPendingLayoutTimer: null,

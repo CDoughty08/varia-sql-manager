@@ -113,7 +113,7 @@ import Minimap, { type MinimapCameraSource } from './Minimap'
 import { componentNameProblem, currentComponent } from './name-problem'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
-import { toolboxFits, toolboxHasRoom, toolboxToggleProps } from './package-designer-session-types'
+import { dataFlowPlace, toolboxFits, toolboxHasRoom, toolboxToggleProps, type DataFlowPlace } from './package-designer-session-types'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
 import SsisEditorModal, {
   type SsisEditScriptRequest,
@@ -491,6 +491,9 @@ export default function DataFlowView({
   if (durableSession && taskSessionsRef.current !== durableSession.dataFlows) {
     taskSessionsRef.current = durableSession.dataFlows
   }
+  const ownPlacesRef = useRef<Map<string, DataFlowPlace>>(new Map())
+  const placesRef = useRef(ownPlacesRef.current)
+  placesRef.current = durableSession?.dataFlowPlaces ?? ownPlacesRef.current
   const dirtyDisposersRef = useRef<Map<string, { readonly revision: number; readonly dispose: () => void }>>(new Map())
   const currentSessionTaskIdRef = useRef<string | null>(null)
   const activeTaskRef = useRef(activeTask)
@@ -765,8 +768,10 @@ export default function DataFlowView({
   }, [syncDirtyRegistrations, notifyCameraListeners])
 
   /** `shown` is what the canvas showed of the same task before a reload, which keeps its place and what is still there of its selection. */
-  const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto, shown?: Pick<DataFlowTaskSession, 'camera' | 'selectedComponents' | 'selectedPaths'>) => {
+  const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto) => {
     const loaded = ofOpenTask(saved)
+    const shown = placesRef.current.get(loaded.taskId)
+    placesRef.current.delete(loaded.taskId)
     // The rename has already moved the layout to the new RefId, where the saved package's own does not find it.
     const taskLayout = (loaded === saved ? undefined : readAuthoritativeSidecar().dataFlows[loaded.taskRefId]) ?? loaded.taskLayout
     const initial: DataFlowModelState = {
@@ -1017,15 +1022,21 @@ export default function DataFlowView({
   }, [durableStore, packageGraph.packageId])
 
   // Reload open Data Flow canvas cleanly from disk after an external disk mutation (e.g., opt-in Blueprint Re-apply or WinForms save).
-  const lastReloadSeqRef = useRef(durableSession ? durableSession.lastDfReloadSeq : packageReloadSeq)
+  // Without a Data Flow in the session each one is read when it is shown anyway, so an earlier reload is not one for them.
+  const lastReloadSeqRef = useRef(durableSession?.dataFlows.size ? durableSession.lastDfReloadSeq : packageReloadSeq)
   useEffect(() => {
+    if (durableSession) durableSession.lastDfReloadSeq = packageReloadSeq
     if (packageReloadSeq === lastReloadSeqRef.current) return
     lastReloadSeqRef.current = packageReloadSeq
-    if (durableSession) durableSession.lastDfReloadSeq = packageReloadSeq
     if (packageReloadSeq === 0) return
     const reloadGen = ++loadGenerationRef.current
     cancelPendingViewportAndLayout()
-    const shown = currentSessionTaskIdRef.current === resolvedTaskId ? { camera: cameraRef.current, selectedComponents: latestRef.current.selectedComponents, selectedPaths: latestRef.current.selectedPaths } : undefined
+    // Kept until the read succeeds, which can be the one that Retry runs.
+    for (const [taskId, task] of taskSessionsRef.current) placesRef.current.set(taskId, dataFlowPlace(task))
+    if (currentSessionTaskIdRef.current) {
+      const { selectedComponents, selectedPaths } = latestRef.current
+      placesRef.current.set(currentSessionTaskIdRef.current, dataFlowPlace({ camera: cameraRef.current, selectedComponents, selectedPaths }))
+    }
     currentSessionTaskIdRef.current = null
     taskSessionsRef.current.clear()
     syncDirtyRegistrations()
@@ -1039,7 +1050,7 @@ export default function DataFlowView({
       if (cancelled || !mountedRef.current || loadGenerationRef.current !== reloadGen) return
       setLoadError('')
       setLoadErrorCode('')
-      applyLoadedGraph(loaded, shown)
+      applyLoadedGraph(loaded)
       leaveGoneTarget(targetTaskId, loaded)
     }).catch(error => {
       if (!cancelled && mountedRef.current && loadGenerationRef.current === reloadGen) {

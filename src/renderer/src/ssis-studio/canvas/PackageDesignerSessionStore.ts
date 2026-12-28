@@ -3,6 +3,7 @@ import type { Disposable } from '../../core/types'
 import { toComponentEdits, toPathEdits } from './DataFlowGraph'
 import {
   createPackageDesignerSession,
+  dataFlowPlace,
   emptyCanvasLayout,
   type DataFlowTaskSession,
   type PackageDesignerSession,
@@ -532,6 +533,7 @@ export class PackageDesignerSessionStore implements Disposable {
     session.authoritativeLayout = null
     session.saveError = ''
     session.dfSaveError = ''
+    for (const [taskId, task] of session.dataFlows) session.dataFlowPlaces.set(taskId, dataFlowPlace(task))
     session.dataFlows.clear()
     this.syncControlFlowDirty(packageId)
     this.syncDataFlowDirty(packageId)

@@ -317,6 +317,8 @@ export interface SsisServiceHost {
   detectExternalChanges(): boolean
   discardDirtyDocument(docId: string): void
   emitPackageReload(packageId: string): void
+  /** Says that something other than their designers wrote these packages: open tabs read them again, and what Validate found in the earlier versions goes, open or not. */
+  raisePackageReload(packageIds: readonly string[]): void
   /** Runs a native editor of a package, and applies what the user answered if another program had changed the file. */
   readonly nativeEditor: PackageChangeGuard['native']
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>

@@ -595,6 +595,7 @@ describe('PR 2 round-1 review regression guards', () => {
         connectionManagers: []
       } : undefined,
       confirmDirtyDocs,
+      raisePackageReload: vi.fn(),
       refreshConnections: vi.fn()
     } as unknown as SsisServiceHost
 
@@ -619,6 +620,7 @@ describe('PR 2 round-1 review regression guards', () => {
       cascadeProtectionLevel: true
     })).resolves.toMatchObject({ cascadedPackages: 1 })
     expect(saveProjectPropertiesApi).toHaveBeenCalledTimes(1)
+    expect(host.raisePackageReload).toHaveBeenCalledWith(['pkg-1'])
   })
 
   it('keeps drafts, write-only passwords, dirty registrations, and unmounted close-save durable in SsisPropertiesStore (#2, #7)', async () => {

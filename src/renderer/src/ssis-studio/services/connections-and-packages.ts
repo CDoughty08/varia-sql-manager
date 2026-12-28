@@ -550,7 +550,7 @@ export class SsisConnectionsAndPackagesController {
     const saved = unwrap(await ssis.saveProjectProperties(input))
     if (!this.host.isDisposed() && (saved.cascadedPackages > 0 || saved.cascadedConnections > 0)) {
       void this.refreshConnections(input.projectId)
-      if (saved.cascadedPackages > 0) this.bumpPackageReloads(input.projectId)
+      if (saved.cascadedPackages > 0) this.host.raisePackageReload(this.host.projectById(input.projectId)?.packages.map(pkg => pkg.id) ?? [])
     }
     return saved
   }
@@ -576,18 +576,5 @@ export class SsisConnectionsAndPackagesController {
       throw new Error(`${open?.name ?? 'This package'} is open in a designer. Edit its properties there and save the package with Ctrl+S.`)
     }
     return this.changes.save(input, next => ssis.savePackageProperties!(next))
-  }
-
-  /** Asks open designers of a project's packages to reload after a cascade rewrote their files. */
-  private bumpPackageReloads(projectId: string): void {
-    const snap = this.host.getSnapshot()
-    const project = this.host.projectById(projectId)
-    if (!project) return
-    const ids = new Set(project.packages.map(p => p.id))
-    const open = snap.openPackages.filter(p => ids.has(p.id))
-    if (open.length === 0) return
-    const next = { ...snap.packageReloadSeqByPackage }
-    for (const pkg of open) next[pkg.id] = (next[pkg.id] ?? 0) + 1
-    this.host.patch({ packageReloadSeqByPackage: next })
   }
 }

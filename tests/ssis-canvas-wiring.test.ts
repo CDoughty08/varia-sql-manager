@@ -42,6 +42,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     ready = !layout.held
     constructor(readonly options: SsisCanvasOptions) {
       this.items = options.dataFlow?.scene.components ?? options.scene.nodes
+      this.selected = options.dataFlow?.selectedComponents ?? options.selectedNodes
       engines.push(this)
       const start = () => { this.ready = true; options.onInitialized?.() }
       if (layout.held) layout.waiting.push(start)
@@ -1006,17 +1007,15 @@ describe('a package that is read again after it changed on disk', () => {
     expect(engine.fits).toBe(fits + 1)
   })
 
-  it.each([['', false], [' even when it is pinned', true]])('shows the package in Properties once the selected item is gone%s, and forgets what Validate found', async (_name, pinned) => {
+  it.each([['', false], [' even when it is pinned', true]])('shows the package in Properties once the selected item is gone%s', async (_name, pinned) => {
     let graph = linked
-    const clearValidationDiagnostics = vi.fn()
-    const { engine, properties, changeStudio } = await mountDesigner('Control Flow', linked, 2, { studio: { loadPackageGraph: async () => graph, clearValidationDiagnostics } })
+    const { engine, properties, changeStudio } = await mountDesigner('Control Flow', linked, 2, { studio: { loadPackageGraph: async () => graph } })
     await act(async () => { engine.options.onSelectConstraint('link') })
     expect(properties.target).toMatchObject({ kind: 'constraint', constraintId: 'link' })
     properties.setPinned(pinned)
     await act(async () => { changeStudio(reload) })
     expect(properties.target).toMatchObject({ kind: 'constraint', constraintId: 'link' })
     expect(properties.pinned).toBe(pinned)
-    expect(clearValidationDiagnostics).toHaveBeenCalledTimes(1)
     graph = nightly
     await act(async () => { changeStudio({ packageReloadSeqByPackage: { [packageId]: 2 } }) })
     expect(properties.target).toEqual(thePackage)
@@ -1091,17 +1090,15 @@ describe('a package that is read again after it changed on disk', () => {
   })
 
   // Without a store the tab keeps its own model; with one, the session still holds the earlier version when the read fails.
-  it.each([['without', false], ['with', true]])('forgets what Validate found at a failed reload and leaves the pinned item that is gone after Retry, %s a session store', async (_name, stored) => {
+  it.each([['without', false], ['with', true]])('leaves the pinned item that is gone after a failed reload and Retry, %s a session store', async (_name, stored) => {
     let graph: SsisPackageGraphDto | undefined = linked
-    const clearValidationDiagnostics = vi.fn()
     const loadPackageGraph = async () => graph ?? Promise.reject(new Error('The package is not valid XML.'))
-    const { engine, host, properties, changeStudio, press } = await mountDesigner('Control Flow', linked, 2, { studio: { loadPackageGraph, clearValidationDiagnostics }, ...(stored ? { sessions: sessionStore() } : {}) })
+    const { engine, host, properties, changeStudio, press } = await mountDesigner('Control Flow', linked, 2, { studio: { loadPackageGraph }, ...(stored ? { sessions: sessionStore() } : {}) })
     await act(async () => { engine.options.onSelectConstraint('link') })
     properties.setPinned(true)
     graph = undefined
     await act(async () => { changeStudio(reload) })
     expect(host.textContent).toContain('The package is not valid XML.')
-    expect(clearValidationDiagnostics).toHaveBeenCalledTimes(1)
     graph = nightly
     await press('Retry')
     expect(host.textContent).not.toContain('The package is not valid XML.')
@@ -1126,10 +1123,65 @@ describe('a package that is read again after it changed on disk', () => {
     expect(properties.pinned).toBe(false)
   })
 
-  it('keeps what Validate found when a package reloaded earlier is closed and opened again', async () => {
-    const clearValidationDiagnostics = vi.fn(), loadPackageGraph = vi.fn(async () => nightly)
-    await mountDesigner('Control Flow', nightly, 2, { snapshot: reload, studio: { loadPackageGraph, clearValidationDiagnostics }, sessions: sessionStore() })
-    expect(loadPackageGraph).toHaveBeenCalledTimes(1)
-    expect(clearValidationDiagnostics).not.toHaveBeenCalled()
+  it.each([['without', false], ['with', true]])('keeps the open Data Flow, its place and the selection after a failed reload and Retry, %s a session store', async (_name, stored) => {
+    const secondId = '{55555555-5555-4555-8555-555555555555}', second = { ...task(secondId, 'Clean', 'DataFlow'), hasDataFlow: true }
+    const graph = { ...nightly, executables: [...nightly.executables, loadTask, second] } as unknown as SsisPackageGraphDto
+    const inSecond = (ids: readonly string[]) => ({
+      ...flow, taskId: secondId, taskRefId: second.refId, taskName: 'Clean', components: ids.map(id => component(id, 'Sort')),
+      taskLayout: { nodes: Object.fromEntries(ids.map((id, index) => [`${flowRef}\\${id}`, saved(60, 80 + index * 180)])), annotations: [], viewport: { x: 0, y: 0, zoom: 1 } }
+    })
+    const file = { broken: false, ids: ['a', 'b', 'c'] }
+    const read = async <T>(value: T): Promise<T> => { if (file.broken) throw new Error('The package is not valid XML.'); return value }
+    const loadDataFlow = vi.fn(({ taskId }: { taskId: string }) => read(taskId === secondId ? inSecond(file.ids) : flow))
+    const sessions = stored ? sessionStore() : undefined
+    const { engine, host, properties, changeStudio, press } = await mountDesigner('Control Flow', graph, 4, { studio: { loadPackageGraph: () => read(graph), loadDataFlow }, ...(sessions ? { sessions } : {}) })
+    await act(async () => { engine.options.onSelectNodes(new Set(['a'])) })
+    await act(async () => { [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => /^Data Flow/.test(tab.getAttribute('aria-label') ?? tab.textContent ?? ''))!.click() })
+    const picker = () => [...host.querySelectorAll('select')].find(select => [...select.options].some(option => option.value === secondId))!
+    await act(async () => { picker().value = secondId; picker().dispatchEvent(new Event('change', { bubbles: true })) })
+    const flowEngine = () => vi.waitFor(async () => { await act(async () => {}); return engines.findLast(item => item.options.dataFlow && item.items.some(({ id }) => id === file.ids[0])) ?? expect.fail('The second Data Flow is not shown.') })
+    const place = { x: -40, y: -30, scale: 1 }, before = await flowEngine()
+    await act(async () => { before.options.dataFlow!.onSelectComponents(new Set(['b', 'c'])); before.options.onCameraChanged?.(place, 320, 240, true) })
+    properties.select({ kind: 'dfComponent', packageId, packageName: 'Nightly', taskId: secondId, componentId: 'a', componentName: 'a' } as never)
+    properties.setPinned(true)
+
+    file.broken = true
+    await act(async () => { sessions?.discardEdits(packageId); changeStudio(reload) })
+    expect(host.textContent).toContain('The package is not valid XML.')
+    Object.assign(file, { broken: false, ids: ['b', 'd'] })
+    loadDataFlow.mockClear()
+    await press('Retry')
+    const shown = await flowEngine()
+    expect(picker().value).toBe(secondId)
+    expect(loadDataFlow.mock.calls.map(([input]) => input.taskId)).toEqual([secondId])
+    expect(properties.target).not.toMatchObject({ componentId: 'a' })
+    expect(properties.pinned).toBe(false)
+    // Without a store the Data Flow's own state goes with it while the page shows the error.
+    if (sessions) {
+      expect([...shown.selected]).toEqual(['b'])
+      expect(shown.cameras.at(-1) ?? shown.options.camera).toEqual(place)
+      expect([...sessions.get(packageId)!.selectedNodes]).toEqual(['a'])
+    }
+    expect(engines.findLast(item => !item.options.dataFlow && item.items.length === 4)).toBeDefined()
+  })
+
+  it.each([['without', false], ['with', true]])('keeps the selected tasks still in it after a failed reload and Retry, %s a session store', async (_name, stored) => {
+    let graph: SsisPackageGraphDto | undefined = nightly
+    const loadPackageGraph = async () => graph ?? Promise.reject(new Error('The package is not valid XML.'))
+    const sessions = stored ? sessionStore() : undefined
+    const { engine, changeStudio, press } = await mountDesigner('Control Flow', nightly, 2, { studio: { loadPackageGraph }, ...(sessions ? { sessions } : {}) })
+    await act(async () => { engine.options.onSelectNodes(new Set(['a', 'b'])) })
+    graph = undefined
+    await act(async () => { sessions?.discardEdits(packageId); changeStudio(reload) })
+    graph = { ...nightly, executables: [nightly.executables[1]!] }
+    await press('Retry')
+    const shown = await vi.waitFor(async () => { await act(async () => {}); const last = engines.at(-1)!; return last.items.length === 1 ? last : expect.fail('The canvas does not show the package.') })
+    expect([...shown.selected]).toEqual(['b'])
+  })
+
+  it.each([['Control Flow', 0], ['Data Flow', 1]] as const)('reads a package that was reloaded earlier only once when its %s opens', async (designer, flows) => {
+    const loadPackageGraph = vi.fn(async () => nightly), loadDataFlow = vi.fn(async () => flow), sessions = sessionStore()
+    await mountDesigner(designer, nightly, 2, { snapshot: reload, studio: { loadPackageGraph, loadDataFlow }, sessions, view: { sessionStore: sessions } })
+    expect([loadPackageGraph.mock.calls.length, loadDataFlow.mock.calls.length]).toEqual([1 - flows, flows])
   })
 })

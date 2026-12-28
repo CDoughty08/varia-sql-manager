@@ -773,8 +773,6 @@ export default function PackageDesignerTab({
       layoutTimerRef.current = null
     }
     pendingLayoutRef.current = null
-    // Before the read: what Validate found is of the earlier version even when the changed file cannot be read.
-    ssisStudio.clearValidationDiagnostics(packageId)
     void reloadPackageGraph({ changedOnDisk: true }).then(() => {
       if (mountedRef.current) {
         void ssisStudio.lintPackage(packageId)
@@ -864,10 +862,10 @@ export default function PackageDesignerTab({
       setGraphMeta(nextMeta)
       setModel(initial)
       setFileReads(count => count + 1)
-      setSelectedNodes(new Set())
-      setSelectedConstraints(new Set())
+      // Retry of a failed reload comes here too, and keeps what the reload would have kept.
+      pruneSelectionAgainst(initial)
       leaveGoneTarget(initial, loaded.packageName)
-      setActiveDataFlowId(defaultDfId)
+      setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : defaultDfId))
       setRevisionTick(t => t + 1)
       setLoading(false)
       // Run 100% offline zero-COM static linter & portability analyzer on open (safe in Restricted Mode; NEVER auto-runs live COM Validate).
@@ -880,7 +878,7 @@ export default function PackageDesignerTab({
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [durableStore, initialSubTab, packageId, packageName, projectId, loadRetrySeq, leaveGoneTarget, ssisStudio, schedulePortabilityAnalyze])
+  }, [durableStore, initialSubTab, packageId, packageName, projectId, loadRetrySeq, pruneSelectionAgainst, leaveGoneTarget, ssisStudio, schedulePortabilityAnalyze])
 
   // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto, options?: { readonly replaceDataFlows?: boolean }) => {

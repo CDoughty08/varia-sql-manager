@@ -85,6 +85,9 @@ function studioOver(options: { detect?: boolean; autoReload?: boolean; native?: 
         const { changed, outsideChange } = native()
         return { ok: true, value: { supported: true, targetId: 'remote:etl', apply: { ok: true, changed, message: 'Applied.', diagnostics: [] }, outsideChange } }
       },
+      validatePackage: vi.fn(async ({ packageId }: { packageId: string }) => ({ ok: true, value: { supported: true, packageId, diagnostics: [{ code: 'V1', severity: 'error', message: 'No column.' }], truncated: false, status: 'failure', mode: 'full', elapsedMs: 1, ranAt: 1 } })),
+      reapplyBlueprint: async () => ({ ok: true, value: { applied: true } }),
+      saveProjectProperties: async () => ({ ok: true, value: { properties: {}, cascadedPackages: 5, cascadedConnections: 0, cascadedProjectParams: false } }),
       getPackageVariables, confirmFileOverwrite, confirmPackageReload, checkPackageFiles
     }
   }
@@ -293,6 +296,33 @@ describe('checking open packages when the window gets focus', () => {
     await h.documents.checkExternalChanges()
     expect(h.dirty()).toEqual([])
     expect(h.studio.getSnapshot().packageReloadSeqByPackage).toEqual({ pkg: 1 })
+  })
+
+  // Its results outlive the designer tab, so they have to go although no tab reads the package again.
+  it.each<[string, (h: ReturnType<typeof studioOver>) => Promise<unknown>]>([
+    ['it was reloaded for Package Variables', async h => {
+      await h.documents.variables.load('proj', 'closed', 'closed.dtsx')
+      h.change(outside)
+      h.answerReload('yes')
+      await h.documents.checkExternalChanges()
+    }],
+    ['a blueprint was applied to it again', h => h.studio.reapplyBlueprint({ packageId: 'closed', instanceId: 'b' } as never)],
+    ['a custom extension editor changed it', async h => {
+      await h.studio.openRemoteExtensionEditor({ packageId: 'closed', targetKind: 'task' } as never)
+      await h.studio.applyRemoteExtensionUpdates([])
+    }],
+    ['the protection level of its project was applied to it', h => h.studio.saveProjectProperties({ projectId: 'proj', cascadeProtectionLevel: true } as never)]
+  ])('forgets what Validate found in a package without an open designer once %s', async (_name, change) => {
+    const h = studioOver({ native: 'overwrite' })
+    await h.studio.validatePackage('closed')
+    expect(h.studio.getSnapshot().diagnosticsByPackage.closed).toMatchObject({ validationStatus: 'failure', validationDiagnostics: [{ code: 'V1' }] })
+    await change(h)
+    expect(h.studio.getSnapshot().packageReloadSeqByPackage.closed).toBe(1)
+    expect(h.studio.getSnapshot().diagnosticsByPackage.closed).toMatchObject({ validationStatus: 'idle', validationDiagnostics: [] })
+    // What it finds from then on is of the new version.
+    await h.studio.validatePackage('closed')
+    h.open('closed')
+    expect(h.studio.getSnapshot().diagnosticsByPackage.closed).toMatchObject({ validationStatus: 'failure' })
   })
 
   it('reloads clean packages silently with Reload modified files on, and lets Yes to All answer for the rest', async () => {

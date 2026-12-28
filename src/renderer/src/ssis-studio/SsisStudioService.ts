@@ -127,6 +127,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       detectExternalChanges: options.detectExternalChanges ?? (() => true),
       discardDirtyDocument: id => this.dirtyPanelsCtrl.discardDirtyDocument(id),
       emitPackageReload: id => { for (const listener of [...this.packageReloadListeners]) listener(id) },
+      raisePackageReload: ids => {
+        for (const id of ids) this.diagDiffCtrl.clearValidationDiagnostics(id)
+        const seqs = { ...this.getSnapshot().packageReloadSeqByPackage }
+        for (const id of ids) seqs[id] = (seqs[id] ?? 0) + 1
+        this.patch({ packageReloadSeqByPackage: seqs })
+      },
       nativeEditor: (packageId, run) => this.connPkgCtrl.nativeEditor(packageId, run),
       confirmDirty: (scope, opts) => this.dirtyPanelsCtrl.confirmDirty(scope, opts),
       confirmDirtyDocs: (docs, opts) => this.dirtyPanelsCtrl.confirmDirtyDocs(docs, opts),

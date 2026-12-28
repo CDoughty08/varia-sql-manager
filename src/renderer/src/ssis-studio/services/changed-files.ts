@@ -195,8 +195,7 @@ export class PackageChangeGuard {
     this.given.delete(packageId)
     this.discard(doc => isPackageDirtyDoc(doc, packageId))
     this.host.emitPackageReload(packageId)
-    const seqs = this.host.getSnapshot().packageReloadSeqByPackage
-    this.host.patch({ packageReloadSeqByPackage: { ...seqs, [packageId]: (seqs[packageId] ?? 0) + 1 } })
+    this.host.raisePackageReload([packageId])
     const owner = this.host.solutionForPackage(packageId)
     this.refreshConnections(owner?.projects.find(project => project.packages.some(pkg => pkg.id === packageId))?.id ?? packageId)
   }
