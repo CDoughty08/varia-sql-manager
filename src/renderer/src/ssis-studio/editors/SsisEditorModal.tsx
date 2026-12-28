@@ -167,6 +167,12 @@ export default function SsisEditorModal({
     returnFocusTo(returnFocus)
   }
 
+  /** Linking a shared script has already saved the package with it, so without another change there is nothing left to apply. */
+  const applyScript = (updated: SsisExecutableDto | SsisDataFlowComponentDto) => {
+    if (edited && target.kind !== 'constraint') (target.onApply as (item: typeof updated) => void)(updated)
+    forceClose()
+  }
+
   const requestClose = () => {
     if (dirty) {
       setPendingAction('close')
@@ -330,7 +336,7 @@ export default function SsisEditorModal({
         sharedScripts={sharedScripts}
         initialTier={initialScriptTier}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={applyScript}
         onApplyAndEditScript={onEditScript ? async (updated, opts) => {
           target.onApply(updated)
           setEdited(false)
@@ -416,7 +422,7 @@ export default function SsisEditorModal({
         hasConnectedPaths={hasConnectedPaths}
         initialTier={initialScriptTier}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={applyScript}
         onApplyAndEditScript={onEditScript ? async (updated, opts) => {
           target.onApply(updated)
           setEdited(false)

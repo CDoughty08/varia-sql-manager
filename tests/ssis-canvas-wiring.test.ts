@@ -461,13 +461,15 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       })
       const ensureScriptExternalized = vi.fn(async () => ({ sourcePath: disk.linked, created: false, extracted: false, strippedSourceBinary: false }))
       const openScript = vi.fn(async () => {})
+      const unsaved = new Set<string>()
+      const registerDirtyDocument = ({ id }: { id: string }) => { unsaved.add(id); return { dispose: () => { unsaved.delete(id) } } }
       vi.stubGlobal('varia', { ssisStudio: { inspectScriptTarget: async ({ targetId }: { targetId: string }) => ![savedId(), refId()].includes(targetId) ? { ok: false, error: 'No such script.' } : (await answer, { ok: true, value: {
         kind, targetId: 'a', displayName: 'a', vstaProjectName: '', language: 'CSharp', entryPoint: 'Main', sourcePath: disk.linked, externalized: !!disk.linked, hasBinary: false, isLinked: !!disk.linked, tier: 'tierA',
         readOnlyVariables: [], readWriteVariables: [], packages: [], sharedLibraries: [], initialized: true
       } }) } })
       const graph = () => controlFlow ? { ...nightly, executables: [scriptTask(), nightly.executables[1]!] } : nightly
       const designerView = await mountDesigner(designer, graph() as SsisPackageGraphDto, 2, { snapshot: { sharedScripts: shared }, studio: {
-        loadPackageGraph: async () => graph(), loadDataFlow: async () => ({ ...flow, components: [scriptComponent(), flow.components[1]!] }), linkSharedScript, ensureScriptExternalized, openScript,
+        loadPackageGraph: async () => graph(), loadDataFlow: async () => ({ ...flow, components: [scriptComponent(), flow.components[1]!] }), linkSharedScript, ensureScriptExternalized, openScript, registerDirtyDocument,
         savePackageGraph: async ({ executables }: { executables: readonly { readonly objectName: string }[] }) => { disk.name = executables[0]!.objectName; return { ...graph(), fileSha256: 'b'.repeat(64) } },
         saveDataFlow: async ({ components }: { components: readonly { readonly name: string }[] }) => { disk.name = components[0]!.name; return { dataFlow: { ...flow, components: [scriptComponent(), flow.components[1]!] } } }
       } })
@@ -497,11 +499,11 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
         const item = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }
         return item.executable?.objectDataXml ?? item.component?.properties?.find(property => property.name === 'VSTAProjectName')?.value
       }
-      return { ...designerView, editor, open, rename, source, choose, footer, applied, linkSharedScript, openScript, ensureScriptExternalized }
+      return { ...designerView, editor, open, rename, source, choose, footer, applied, linkSharedScript, openScript, ensureScriptExternalized, unsaved }
     }
 
     it('is linked by Apply, and what the link wrote stays', async () => {
-      const { editor, choose, footer, applied, linkSharedScript } = await openEditor()
+      const { editor, choose, footer, applied, linkSharedScript, unsaved } = await openEditor()
       expect(editor()!.textContent).not.toContain('Unsaved')
       await choose('shared-scripts/Clean')
       expect(editor()!.textContent).toContain('Not linked yet.')
@@ -512,6 +514,21 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(linkSharedScript).toHaveBeenCalledWith(expect.objectContaining({ sharedSourcePath: 'shared-scripts/Clean' }))
       expect(applied()).toContain(controlFlow ? 'Name="ST_linked"' : 'SC_linked')
       if (controlFlow) expect(applied()).toContain('EntryPoint="Run"')
+      // The link is in the saved package, so nothing is left to save.
+      expect([...unsaved]).toEqual([])
+    })
+
+    it('shows the linked one that is not among the shared scripts any more, and can be another one', async () => {
+      const { editor, choose, footer, linkSharedScript } = await openEditor(false, undefined, 'shared-scripts/Gone')
+      const list = () => editor()!.querySelector<HTMLSelectElement>(`select[aria-label="${controlFlow ? 'Shared Script to link' : 'Script Source'}"]`)!
+      await vi.waitFor(() => expect(list().value).toBe('shared-scripts/Gone'))
+      expect(list().selectedOptions[0]!.textContent).toContain('shared-scripts/Gone')
+      expect(editor()!.textContent).not.toContain('Not linked yet.')
+      await choose('shared-scripts/Audit')
+      expect(editor()!.textContent).toContain('Not linked yet.')
+      await footer('Apply')
+      await vi.waitFor(() => expect(editor()).toBeNull())
+      expect(linkSharedScript).toHaveBeenCalledWith(expect.objectContaining({ sharedSourcePath: 'shared-scripts/Audit' }))
     })
 
     it('is linked before its code opens', async () => {
@@ -528,12 +545,13 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     })
 
     it('is still the current one after it was linked and renamed by one Apply, before the name is saved', async () => {
-      const { editor, open, rename, source, choose, footer, linkSharedScript } = await openEditor()
+      const { editor, open, rename, source, choose, footer, linkSharedScript, unsaved } = await openEditor()
       await choose('shared-scripts/Clean')
       await rename('Renamed')
       await footer('Apply')
       await vi.waitFor(() => expect(editor()).toBeNull())
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
+      expect(unsaved.size).toBe(1)
       await open()
       await vi.waitFor(() => expect(source()).toContain(controlFlow ? 'Link Shared Script' : 'shared-scripts/Clean'))
       expect(editor()!.textContent).not.toContain('Not linked yet.')

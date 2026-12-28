@@ -42,7 +42,7 @@ export function useChosenSharedScript<T>({ item, chosen, linkedPath, isVisualBas
   }
   return {
     pending,
-    hint: problem ?? (pending ? 'Not linked yet. Apply links it and saves the package.' : ''),
+    hint: problem ?? (pending ? 'Not linked yet. Apply saves the package and links it.' : ''),
     refused: problem !== null && refusedChoice === chosen,
     refuse: () => {
       if (problem) setRefusedChoice(chosen)

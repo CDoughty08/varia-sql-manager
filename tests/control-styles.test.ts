@@ -456,6 +456,8 @@ describe('shared control styles', () => {
     const room = allRules.filter(({ selector, declarations }) => selector.includes('.ssis-ed-var-field') && declarations.some(({ property }) => property.startsWith('padding')))
     expect(room.map(({ selector }) => selector)).toEqual(['.ssis-ed-table .ssis-ed-var-field > .ui-field'])
     expect(value('.ssis-ed-table .ssis-ed-var-field > .ui-field', 'padding-right')).toBe('26px')
+    // What is left has to take "Choose a variable" and the arrow of the list beside it. A table that gets too wide scrolls.
+    expect(Number.parseInt(value('.ssis-ed-var-field', 'min-width')!)).toBeGreaterThanOrEqual(172)
   })
 
   it('draws a Query History entry\'s ring once, around its whole card', () => {

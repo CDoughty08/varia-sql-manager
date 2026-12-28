@@ -81,6 +81,7 @@
 - **A package reloaded from disk could leave an empty canvas and an item that no longer exists in Properties:** When none of its tasks would be in view after the reload, the diagram is fitted, also when its tab was in the background or you used Retry. Otherwise the canvas keeps its place, and the Data Flow canvas now does too. Properties goes back to the package when its item is gone, and the results of an earlier Validate are cleared, also when you had closed the package's tab.
 - **The canvas of an SSIS package did not show that it had the keyboard focus:** It now shows the same ring as every other control when you reach it with the keyboard.
 - **No key selected a single task on the canvas of an SSIS package:** An arrow key now selects the first task when nothing is selected, and Alt+Down and Alt+Up go to the next and the previous one. The same keys work in a Data Flow.
+- **A renamed Script Component lost its script:** Renaming a Script Component and saving removed its code from the package and its link to a shared script. Renaming its Data Flow Task or a container around it broke the link too. The script and the link now stay.
 
 ## [0.13.2] - 2026-12-26
 

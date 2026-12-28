@@ -9559,7 +9559,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-expr-cell > .ssis-ed-fx-btn,
 .ssis-ed-row-actions > .ssis-ed-fx-btn { height: 30px; width: 30px; padding: 0; }
 /* Room for the mark, always, because the columns are as wide as what is in them. */
-.ssis-ed-var-field { position: relative; min-width: 150px; }
+.ssis-ed-var-field { position: relative; min-width: 172px; }
 .ssis-ed-table .ssis-ed-var-field > .ui-field { padding-right: 26px; }
 .ssis-ed-table .ssis-ed-var-field[data-problem] > .ui-field:not(:focus-visible, [aria-invalid="true"]) { --ui-field-border: var(--varia-warningForeground); }
 .ssis-ed-var-field > [data-icon] { position: absolute; right: var(--varia-space-2); top: 50%; transform: translateY(-50%); color: var(--varia-warningForeground); pointer-events: none; }

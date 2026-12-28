@@ -366,7 +366,8 @@ describe('A shared script that cannot be linked', () => {
     expect(document.activeElement).toBe(card('Link Shared Script'))
     act(() => card('Package-Local Script').click())
     await apply()
-    expect(onApply).toHaveBeenCalledTimes(1)
+    // Nothing else was changed.
+    expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 1])
   })
 })
 

@@ -662,13 +662,13 @@ export default function ScriptTaskEditor({
               aria-label="Shared Script to link"
               aria-describedby={sharedHintId}
               data-ssis-non-dirty="true"
-              disabled={linkingBusy || actionBusy || taskSharedScripts.length === 0}
+              disabled={linkingBusy || actionBusy || (taskSharedScripts.length === 0 && !selectedSharedPath)}
               value={selectedSharedPath}
               onChange={event => { chosenPathRef.current = true; setSelectedSharedPath(event.target.value) }}
             >
-              {taskSharedScripts.length === 0 ? (
-                <option value="">No shared Script Tasks found in shared-scripts/</option>
-              ) : taskSharedScripts.map(entry => (
+              {taskSharedScripts.length === 0 && !selectedSharedPath && <option value="">No shared Script Tasks found in shared-scripts/</option>}
+              {selectedSharedPath && !taskSharedScripts.some(entry => entry.sourcePath === selectedSharedPath) && <option value={selectedSharedPath}>{selectedSharedPath}</option>}
+              {taskSharedScripts.map(entry => (
                 <option key={entry.sourcePath} value={entry.sourcePath}>
                   {entry.sourcePath} · {entry.tier === 'tierB' ? 'Tier B' : 'Tier A'} ({entry.usageSummary})
                 </option>
