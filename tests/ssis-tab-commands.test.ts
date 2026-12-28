@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { actsOnTab } from '../src/shared/commands/catalog'
 import { contextMenuLabel } from '../src/renderer/src/menus/targets'
+import { domFocusAdapter } from '../src/renderer/src/core/focus'
+import { MenuService } from '../src/renderer/src/menus/MenuService'
 import { KeybindingService } from '../src/renderer/src/core/keybindings'
 import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -137,6 +139,117 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     expect(document.activeElement?.textContent).toBe('Solution Overview')
   })
 
+  it('holds the focus on a package only until something in it can take it', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    fx.workspace.switchTo('ssis')
+    const graphs: ((failure: Error) => void)[] = []
+    vi.spyOn(fx.ssisStudio, 'loadPackageGraph').mockImplementation(() => new Promise((_, reject) => { graphs.push(reject) }))
+    const doc = fx.ssisDocuments.openPackage({ id: 'pkg-1', name: 'Load.dtsx' })
+    const wb = { ...fx, theme: { getSnapshot: () => fx.theme.state, subscribe: () => () => {}, accent: (color?: string) => color } } as unknown as Workbench
+    const adapter = createSsisTabAdapter(wb), { host, root } = mountHost()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(SsisShellActionsContext.Provider, { value: stubShellActions() }, createElement(WorkbenchEditorArea, { adapter }))
+      }))
+    })
+    const panel = host.querySelector<HTMLElement>('[data-ssis-doc-panel]')!, retry = () => [...panel.querySelectorAll('button')].find(button => button.textContent === 'Retry')!
+    const fail = () => act(async () => { graphs.at(-1)!(new Error('Not read.')); await Promise.resolve() })
+    expect(panel.textContent).toContain('Loading Load.dtsx')
+    adapter.focusDocument(doc.id)
+    expect(document.activeElement).toBe(panel)
+    await fail()
+    await vi.waitFor(() => expect(document.activeElement).toBe(retry()))
+
+    // Nor does it take the focus from where the user has put it meanwhile.
+    await act(async () => { retry().click() })
+    adapter.focusDocument(doc.id)
+    expect(document.activeElement).toBe(panel)
+    const other = document.body.appendChild(document.createElement('input'))
+    other.focus()
+    await fail()
+    expect(retry()).toBeTruthy()
+    expect(document.activeElement).toBe(other)
+    // A press on the blank part of what is drawn leaves it there.
+    panel.focus()
+    await act(async () => { panel.append(document.createElement('span')) })
+    expect(document.activeElement).toBe(panel)
+  })
+
+  it('takes the keyboard to the next document with Ctrl+Tab and Go to Query, but not from a panel beside the documents', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    fx.workspace.switchTo('ssis')
+    vi.spyOn(fx.ssisStudio, 'loadPackageGraph').mockImplementation(() => new Promise(() => {}))
+    const [first, second] = ['pkg-1', 'pkg-2'].map(id => fx.ssisDocuments.openPackage({ id, name: `${id}.dtsx` }))
+    const wb = { ...fx, theme: { getSnapshot: () => fx.theme.state, subscribe: () => () => {}, accent: (color?: string) => color } } as unknown as Workbench
+    const { host, root } = mountHost()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(SsisShellActionsContext.Provider, { value: stubShellActions() }, createElement(WorkbenchEditorArea, { adapter: createSsisTabAdapter(wb) }))
+      }))
+    })
+    const panel = (id: string) => host.querySelector<HTMLElement>(`[data-ssis-doc-panel="${CSS.escape(id)}"]`)
+    const run = (command: 'document.next' | 'document.goToQuery2') => act(async () => { await fx.commands.execute(command, undefined, 'keybinding') })
+    panel(second.id)!.focus()
+    await run('document.next')
+    expect(fx.ssisDocuments.getSnapshot().activeId).toBe(first.id)
+    expect(document.activeElement).toBe(panel(first.id))
+    await run('document.goToQuery2')
+    expect(document.activeElement).toBe(panel(second.id))
+    // Nowhere before, it is in the document after.
+    panel(second.id)!.blur()
+    await run('document.next')
+    expect(document.activeElement).toBe(panel(first.id))
+    const property = document.body.appendChild(document.createElement('input'))
+    property.focus()
+    await run('document.next')
+    expect(fx.ssisDocuments.getSnapshot().activeId).toBe(second.id)
+    expect(document.activeElement).toBe(property)
+  })
+
+  it('gives the shown document the keyboard when a tab\'s menu closes and nothing had it before the right-click', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    fx.workspace.switchTo('ssis')
+    vi.spyOn(fx.ssisStudio, 'loadPackageGraph').mockImplementation(() => new Promise(() => {}))
+    const [first, second] = ['pkg-1', 'pkg-2'].map(id => fx.ssisDocuments.openPackage({ id, name: `${id}.dtsx` }))
+    const menus = new MenuService({
+      platform: 'win32', commands: fx.commands, context: fx.context, keybindings: fx.keybindings, theme: fx.theme, targets: fx.menuTargets, modalOpen: () => false,
+      focus: domFocusAdapter(fx.documents), focusBeside: ({ id }) => { fx.ssisEditorGroups.focusDocument(id) }
+    })
+    cleanups.push(() => menus.dispose(), () => attached.dispose())
+    const attached = menus.attach(window)
+    const wb = { ...fx, menus, theme: { getSnapshot: () => fx.theme.state, subscribe: () => () => {}, accent: (color?: string) => color } } as unknown as Workbench
+    const { host, root } = mountHost()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(SsisShellActionsContext.Provider, { value: stubShellActions() }, createElement(WorkbenchEditorArea, { adapter: createSsisTabAdapter(wb) }))
+      }))
+    })
+    const tab = host.querySelector(`[data-tab-id="${CSS.escape(first.id)}"]`)!.closest<HTMLElement>('.dv-tab')!
+    const layer = document.body.appendChild(document.createElement('div')), item = layer.appendChild(document.createElement('button'))
+    layer.className = 'menu-layer'
+    // The drawn menu takes the focus from the tab; one that closes before that leaves it there.
+    for (const drawn of [true, false]) {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      expect(document.activeElement).toBe(document.body)
+      await act(async () => {
+        tab.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 2 }))
+        tab.focus()
+        tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+      })
+      expect([menus.menuTab(), document.activeElement === tab]).toEqual([first.id, true])
+      if (drawn) item.focus()
+      await act(async () => { menus.close('escape') })
+      expect(fx.ssisDocuments.getSnapshot().activeId).toBe(second.id)
+      expect(document.activeElement).toBe(host.querySelector(`[data-ssis-doc-panel="${CSS.escape(second.id)}"]`))
+    }
+  })
+
   it('closes an offline SemanticDiffView via file.close even when no SSIS solution is open', async () => {
     const fx = workbenchFixture({ platform: 'win32' })
     cleanups.push(fx.dispose)
@@ -250,6 +363,14 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
 
     // file.closeToRight on a in group g1 closes b and c (in g1), leaving d (in g2) untouched!
     expect(await fx.commands.execute('file.closeToRight', { tabId: a.id }, 'menu')).toBe(true)
+    expect(fx.ssisDocuments.getSnapshot().documents.map(doc => doc.id)).toEqual([a.id, d.id])
+
+    // Neither has a tab beside it in its own group, so there are no others to close.
+    fx.ssisEditorGroups.update({ groups: [{ id: 'g1', documents: [a.id], active: a.id }, { id: 'g2', documents: [d.id], active: d.id }], activeGroup: 'g1' })
+    expect(fx.commands.isEnabled('file.closeOthers', { tabId: a.id })).toBe(false)
+    const e = fx.ssisDocuments.openConnections('proj-1', 'SalesEtl', 'sol-1')
+    fx.ssisEditorGroups.update({ groups: [{ id: 'g1', documents: [a.id, e.id], active: e.id }, { id: 'g2', documents: [d.id], active: d.id }], activeGroup: 'g1' })
+    expect(await fx.commands.execute('file.closeOthers', { tabId: a.id }, 'menu')).toBe(true)
     expect(fx.ssisDocuments.getSnapshot().documents.map(doc => doc.id)).toEqual([a.id, d.id])
   })
 
@@ -456,6 +577,11 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     const emptyFocusSpy = vi.spyOn(emptyPanel, 'focus')
     adapter.focusDocument(ssisDoc1.id)
     expect(emptyFocusSpy).toHaveBeenCalledTimes(1)
+
+    // A package drawn there takes it on its canvas, though the designer's bar comes first; never on a canvas that is hidden.
+    emptyPanel.innerHTML = '<button class="ssis-sub-tab"></button><div hidden><div class="ssis-canvas-surface" tabindex="0"></div></div><div class="ssis-canvas-surface" tabindex="0" id="shown-canvas"></div>'
+    adapter.focusDocument(ssisDoc1.id)
+    expect(document.activeElement?.id).toBe('shown-canvas')
 
     // focusDocument finds panels hosted in an SSIS popout window, raises that window, and focuses its panel.
     const popoutPanel = document.createElement('div')

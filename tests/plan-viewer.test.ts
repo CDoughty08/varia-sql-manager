@@ -19,12 +19,15 @@ import { stylesheetRules } from './fixtures/css-rules'
 
 const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(), preferences: vi.fn(), openingTargetChanged: vi.fn(), openAgain: vi.fn(),
   viewerVisibility: undefined as ((visible: boolean) => void) | undefined, canvasVisibility: undefined as ((visible: boolean) => void) | undefined,
+  covered: undefined as (() => void) | undefined, dismissHover: vi.fn(),
   observe: undefined as ((visible: boolean, canvasVisible?: boolean) => void) | undefined }))
 vi.mock('../src/renderer/src/plans/PlanCanvas', () => ({ PlanCanvas: class {
   constructor(options: unknown) { mocks.canvas(options) }
+  dismissHover = mocks.dismissHover
   select() {} preferences = mocks.preferences; setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore; openingTargetChanged = mocks.openingTargetChanged; openAgain = mocks.openAgain
 } }))
 vi.mock('../src/renderer/src/core/windows', () => ({
+  watchCovered: (_element: Element | null, covered: () => void) => { mocks.covered = _element ? covered : undefined; return { dispose() { mocks.covered = undefined } } },
   observeIntersection: (element: Element, callback: (entries: { isIntersecting: boolean }[]) => void) => {
     const field = element.getAttribute('aria-label') === 'Query plan canvas' ? 'canvasVisibility' : 'viewerVisibility'
     const changed = (visible: boolean) => callback([{ isIntersecting: visible }])
@@ -599,6 +602,10 @@ it('exposes estimated cost ranking, outline cost percentages, statement batch sh
     await act(async () => mocks.canvas.mock.lastCall?.[0].hover({ id: 's1:1', anchor: { x: 10, y: 10, width: 180, height: 66 } }))
     const hoverText = document.body.querySelector('.plan-hover-card')?.textContent ?? ''
     expect(hoverText).toContain('Estimated operator cost · optimizer80% (0.8)')
+    // The card is drawn in the page's body: it goes when the other workspace covers the plan.
+    expect(mocks.dismissHover).not.toHaveBeenCalled()
+    mocks.covered!()
+    expect(mocks.dismissHover).toHaveBeenCalledOnce()
     await act(async () => mocks.canvas.mock.lastCall?.[0].hover(undefined))
   } finally {
     await act(async () => localRoot.unmount())

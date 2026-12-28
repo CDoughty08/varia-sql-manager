@@ -11,6 +11,13 @@ import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioSe
 import BigQuerySessionChip from '../src/renderer/src/BigQuerySessionChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
+import { dialogTitle } from '../src/shared/actions/catalog'
+import { agentJobTabName } from '../src/shared/actions/agent-job'
+import { agentAlertTabName } from '../src/shared/actions/agent-alert'
+import { agentOperatorTabName } from '../src/shared/actions/agent-operator'
+import { agentProxyTabName, credentialTabName } from '../src/shared/actions/agent-proxy'
+import { catalogPropertiesTabName } from '../src/shared/ssis/catalog-properties'
+import { ssisDocumentName } from '../src/shared/ssis/catalog'
 import { agentOperatorsTabName } from '../src/shared/actions/agent-operator'
 import { agentSchedulesTabName } from '../src/shared/actions/agent-schedule'
 import { logViewerTabName } from '../src/shared/agent/history'
@@ -196,7 +203,22 @@ describe('tabs', () => {
     expect(tabNameParts({ kind: 'agentOperators', name: agentOperatorsTabName('server-b') })).toEqual(['Operators and Notifications', ' - server-b'])
     expect(tabNameParts({ kind: 'ssisOperations', name: operationsTabName('server-b') })).toEqual(['Operations', ' - server-b'])
     expect(tabNameParts({ kind: 'bigQueryJobs', name: jobHistoryTabName('my-project') })).toEqual(['Job History', ' - my-project'])
+    // Designers, property pages, restores and comparisons: the object they are on stays readable.
+    expect(tabNameParts({ kind: 'tableDesigner', name: 'server-b.AppData - dbo.Orders' })).toEqual(['server-b.AppData', ' - dbo.Orders'])
+    expect(tabNameParts({ kind: 'databaseProperties', name: dialogTitle('databaseProperties', 'AppData') })).toEqual(['Database Properties', ' - AppData'])
+    expect(tabNameParts({ kind: 'tableProperties', name: dialogTitle('tableProperties', 'dbo.Orders') })).toEqual(['Table Properties', ' - dbo.Orders'])
+    expect(tabNameParts({ kind: 'restoreDatabase', name: 'Restore Files and Filegroups - AppData' })).toEqual(['Restore Files and Filegroups', ' - AppData'])
+    expect(tabNameParts({ kind: 'agentJob', name: agentJobTabName('Nightly - load') })).toEqual(['Job Properties', ' - Nightly - load'])
+    expect(tabNameParts({ kind: 'agentAlert', name: agentAlertTabName('Disk full') })).toEqual(['Alert Properties', ' - Disk full'])
+    expect(tabNameParts({ kind: 'agentOperator', name: agentOperatorTabName('On call') })).toEqual(['Operator Properties', ' - On call'])
+    expect(tabNameParts({ kind: 'credential', name: credentialTabName('Loader') })).toEqual(['Credential Properties', ' - Loader'])
+    expect(tabNameParts({ kind: 'agentProxy', name: agentProxyTabName('Loader') })).toEqual(['Proxy Account Properties', ' - Loader'])
+    expect(tabNameParts({ kind: 'ssisPackage', name: ssisDocumentName('ssisPackage', 'Daily.dtsx') })).toEqual(['Package Properties', ' - Daily.dtsx'])
+    expect(tabNameParts({ kind: 'ssisCatalogProperties', name: catalogPropertiesTabName('SSISDB') })).toEqual(['Catalog Properties', ' - SSISDB'])
+    expect(tabNameParts({ kind: 'objectDiff', name: 'Diff: dbo.Orders ↔ dbo.OrdersOld' })).toEqual(['Diff:', ' dbo.Orders ↔ dbo.OrdersOld'])
+    expect(tabNameParts({ kind: 'agentJobDiff', name: 'Job Diff: Nightly - load' })).toEqual(['Job Diff:', ' Nightly - load'])
     // Any other document, and a name with nothing after the page, is one text.
+    expect(tabNameParts({ kind: 'agentJob', name: agentJobTabName(undefined) })).toBeUndefined()
     expect([tabNameParts({ name: 'orders - old.sql' }), tabNameParts({ kind: 'deadlocks', name: 'Mine' })]).toEqual([undefined, undefined])
     expect(declared('.tab-name[data-page-first]', 'display')).toBe('flex')
     expect(declared('.tab-name[data-page-first] > span', 'flex')).toBe('0 1 auto')

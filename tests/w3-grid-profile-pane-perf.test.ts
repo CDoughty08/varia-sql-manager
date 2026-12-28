@@ -861,6 +861,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
       root: document.body,
       status,
       bounds: { x: 0, y: 0, width: 800, height: 600 },
+      asked: { x: 0, y: 0, width: 800, height: 600 },
       title,
       dispose: () => {}
     }

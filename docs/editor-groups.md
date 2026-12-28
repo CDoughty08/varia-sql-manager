@@ -77,8 +77,12 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   and unpinned shelves stay visible while at least one tab is open (closing the last tab reveals the workspace
   watermark cleanly), and each group is a region named "Editor group: " plus its shown document's name. Cross-workspace
   tab drags are isolated so SQL and SSIS tabs never drop into the opposite workspace.
-- **Tab keys.** Left, Right, Home and End on a focused tab choose the tab they reach (focus restored by a closing menu, or
-  a right-click, chooses nothing); Delete or Backspace is File › Close. These are catalogue keys KeybindingService takes
+- **Tab keys.** Left, Right, Home and End on a focused tab choose the tab they reach (a right-click chooses nothing, and
+  closing its menu without a choice returns the keyboard to where it was before the click, or to the document shown when it was
+  nowhere; a click on another control closes the menu and gives that control the keyboard. A shortcut pressed over the open
+  menu returns the keyboard too, unless its command is one of a tab's, such as Ctrl+W or Ctrl+K Ctrl+\ (⌘W and ⌘K ⌘\ on
+  macOS): that acts on the menu's tab. Coming back from the other workspace never puts the keyboard on a tab that had it only
+  for its menu); Delete or Backspace is File › Close. These are catalogue keys KeybindingService takes
   before Dockview. Keys on a focused tab (Delete, Ctrl+W, F2, Split Editor, the moves) act on that tab, shown or not:
   KeybindingService passes it as `tabId` (`keyArgs`) to the query tab menu's commands only (`actsOnTab`,
   `EditorGroupService.focusedDocument`). Other keys, such as F5, follow the shown document; menus and the palette act on
@@ -159,7 +163,8 @@ Last Query, or results while focus is in the results pane):
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).
-- **Close All But This** and **Close to the Right** leave pinned tabs open.
+- **Close All But This** and **Close to the Right** act on the tab's own editor group and leave pinned tabs open. **Close
+  All** closes the tabs of every group and window.
 - **Closing several unsaved documents** in SQL Workbench (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
   lists them with their files, all checked. Save Selected saves the checked ones and closes the rest without saving,
   Don't Save Any closes them all, and Cancel closes nothing. Canceling a file dialog on the way stops there. A single
@@ -246,6 +251,10 @@ or loads. Saving under a name already in use replaces that layout, and the dialo
 **Reset Window Layout** returns Object Explorer to the left of Query editor. Loading a named layout restores
 those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences
 alone. A layout with both panels closed stays empty. Use the Window menu to reopen either panel.
+
+When a panel closes or moves into a window of its own, the keyboard goes to a panel that still shows, the query first, or
+to the empty workspace's button. A panel you open or move has it. Resetting or loading a layout leaves it in the panel
+that had it, or in one that shows. SSIS Studio's panels do the same.
 
 Varia keeps SQL layouts in `workspace-layouts-v4.json`. On upgrade, Varia reads the older `workspace-layouts.json`
 once and leaves it in place for older versions. Changes made there after upgrading stay separate. Loading an

@@ -713,14 +713,15 @@ try {
   const queryTab = () => documentTabSlots(page).first(), tabMenu = menu('Query tab')
   const activeBeforeTabMenu = await activeDocumentName(page)
   await revealQueryTab(slotTab(queryTab()))
+  await textbox().focus()
   await slotTab(queryTab()).click({ button: 'right' })
   await expect(tabMenu).toBeVisible()
   expect(await activeDocumentName(page)).toBe(activeBeforeTabMenu)
   await expect(tabMenu.getByRole('menuitem', { name: 'Reopen Closed Query', exact: true })).toBeVisible()
   await expect(slotTab(queryTab())).toHaveAttribute('data-menu-target', '')
-  // The tab took focus first, as in Windows Explorer, so closing the menu returns focus there.
+  // The tab took focus first, as in Windows Explorer; closing the menu without a choice returns it to where it was.
   await page.keyboard.press('Escape')
-  await expect(slotTab(queryTab())).toBeFocused()
+  await expect(textbox()).toBeFocused()
   await expect(slotTab(queryTab())).not.toHaveAttribute('data-menu-target')
   await slotTab(queryTab()).click({ button: 'right' })
   // Unsaved changes in the other queries are discarded (the stubbed prompt answers Don't Save).

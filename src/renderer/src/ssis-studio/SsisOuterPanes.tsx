@@ -8,6 +8,7 @@ import { activeWorkspacesFromSnapshot, allProjectsOf, solutionById } from './ser
 import SolutionExplorer from './SolutionExplorer'
 import { SsisShellActionsContext } from './SsisDocumentPanels'
 import SsisSearchDock from './SsisSearchDock'
+import PaneKeyboard from './properties/PaneKeyboard'
 import { usePanePackagePlace } from './properties/pane-package'
 import VariablesDock from './VariablesDock'
 
@@ -87,7 +88,7 @@ export function SsisVariablesPane({
 
   if (!mounted) return null
   if (!target) {
-    return <section className="ssis-variables-dock" aria-label="Package Variables" tabIndex={-1}>
+    return <><PaneKeyboard pane="variables" /><section className="ssis-variables-dock" aria-label="Package Variables" tabIndex={-1} data-pane-focus>
       <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
         <div className="ssis-dock-title-group">
           <Icon name="ssis-expression" />
@@ -100,9 +101,9 @@ export function SsisVariablesPane({
         <PaneMenuButton workspace="ssis" pane="variables" />
       </div>
       <EmptyState className="ssis-variables-empty" icon="ssis-expression" title="No package selected" detail="Open an SSIS package to view and edit its variables." />
-    </section>
+    </section></>
   }
-  return <VariablesDock
+  return <><PaneKeyboard pane="variables" /><VariablesDock
     key={target.packageId}
     projectId={target.projectId}
     packageId={target.packageId}
@@ -115,7 +116,7 @@ export function SsisVariablesPane({
     evaluateExpression={evaluateExpression}
     onConfirmDirtyReload={confirmDirtyReload}
     onClose={onRequestClose}
-  />
+  /></>
 }
 
 export function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: () => void }) {
