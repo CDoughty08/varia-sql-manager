@@ -14,6 +14,12 @@ nine of the twelve, is right in two, and gives a wrong file without a word in on
 person, and this merge writes the right file for them. It also does so for the case where Git is wrong. In the other four a person really has to
 choose, and the question names the step and not the lines.
 
+**What this is proven for.** First, the twelve cases. Beyond them, every pair of [23 kinds of edits](#pairs-of-edits), one by each side, at every
+place of six small graphs, and random edits on more graphs. In none of these does the file lose, without a question, something that one side
+changed, as far as the oracle compares it. It is not proven for what no such edit does, for more edits at once than the random ones make, or for
+the pairs under [Not tried](#not-tried). Each of the seven reviews so far found something that this merge or its tests had missed, so there can be
+more. The offer to run the tests after a clean merge is needed for that.
+
 | Two people change | Git | This merge |
 | --- | --- | --- |
 | Different settings of one step | Right | Right |
@@ -49,17 +55,19 @@ turns each of these into a question:
 - A name in a value, a wire, a `map` or C# that finds another step, variable or loop item than in the file that its line comes
   from, or nothing, or something where it found nothing. C# and `map` are never rewritten, as in S0-05
 - Two neighbours with one name, also `batch-size` and `batchSize`, which are one name in C#. S0-05 does not say this
-- A circle, a wire that joins no neighbours, a container put into itself by two moves, and every other problem that the reader
-  knows and neither side had
+- A circle, also one that is closed by a Stage which a Data Flow reads, a wire that joins no neighbours, a container put into itself by two moves,
+  and every other problem that the reader knows and neither side had
 - A step that no longer waits for another one, or no longer for its success, although nobody took exactly that away. `c` waits for `a`
   by its own wire and through `b`, one side takes the first way away and the other side the second. The check merges what each two steps
-  have to do with each other, over all wires and containers, and the file may not let a step wait for less
+  have to do with each other, over all wires, containers and Stages, and the file may not let a step wait for less. It is also less if an `if`
+  can leave the first step out now and the other one then runs all the same
 - A step that still waits for another one, although a side took that away. One side cuts the wire from `publish` to `history`, and the
   other side puts `history` into a new container, which takes the wire along, or puts a step between the two. The old line is gone on
   both sides and the new one is only in one, so no line shows it
-- A step that runs where neither side let it run. `log-error` runs after a failure of `load`, and `alarm` after `log-error`. If one side
-  lets `log-error` run always, `alarm` would run after every good load. The check [plays all four files through](library/RunTable.cs), once
-  without a failure and once with each step failing. Without a failure, it also asks if a step is left out that both sides let run
+- A step that runs where neither side let it run. `log-error` runs after a failure of `load`, and `alarm` after `log-error`. If one side lets
+  `log-error` run always, `alarm` would run after every good load. The check [plays all four files through](library/RunTable.cs), once without a
+  failure and once with each step failing that runs by itself. Whoever reads a Stage that was not filled is not chosen. Without a failure, it also
+  asks if a step is left out that both sides let run
 - A step that is left out after a failure, although a side let it run behind the step that failed. `alarm` runs if `load` fails, one side
   lets it wait for the success of `log` too, and the other side lets `log` run only after the success of `load`. Then no `alarm` would
   come. The same goes for a new `alarm` behind a container that gets a `catch`, and for a cleanup with `on=any` behind a step that the
@@ -68,9 +76,13 @@ turns each of these into a question:
   somewhere else, and the other way round. What stands around each step is compared piece by piece
 - A value that comes from another place now, although its name still stands for the same step or variable. A step that is in a new loop
   has a value for each item. A variable holds what the last step before put into it with `into`, so the check compares which steps can
-  fill it before the reader, on which condition, and in which order
+  fill it before the reader, whether for their success or their end, and in which order
+- A value that is not there. `report` reads `fetch.Count`, and the other side lets `fetch` run only after a failure, or puts a `catch` around it that
+  takes its error, so that `report` runs all the same. For each value, the check looks what its reader finds in each of the runs above. For a
+  variable, that is which step filled it last
 - A step or setting that `/-` switched off, if one side switches it on and the other changes something in it. The file would have it twice
-- Another order of cases, or of settings with one word such as `column`, than either side wrote
+- Another order of cases, or of settings with one word such as `column`, than either side wrote. Also two new ones, one from each side, at the
+  same place, because nobody has said which comes first. `bind` and others that are known by a name have no order
 - A comment that would be lost
 
 ### When it asks although the lines do not touch
@@ -104,34 +116,58 @@ dot or underscore, the merge names the file and the problem, and stops.
 These decide the answer. They are counts, so they do not depend on the machine:
 
 - 12 cases, each in four forms of the file (LF, CRLF, both with a byte order mark), each also with the sides swapped, and each in Git
-- 208 single cases for the questions above, for indentation, line ends, and for files that cannot be read
-- 200,000 small graphs with random edits on both sides. 169,086 gave a file and 30,914 gave questions, 10,138 of these only because the
-  third part found that the two versions do not fit together. No file had a lost or doubled id, a broken wire that neither side had, a
-  name with another meaning, a value from another place, a step that waits for less or still waits as above, one that runs where nobody let it run, one that
-  is left out after a failure as above, or one that is not in the loop, transaction or lane that a side made around it. With the sides
-  swapped, the bytes and the questions were the same. The workflow runs the first 6,000 of them
-- 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 181 files and 19 with questions
-- Beside Git, 2,053 random pairs in which both sides changed the graph. The same oracle judged both:
+- 231 single cases for the questions above, for indentation, line ends, and for files that cannot be read
+- 28,710 pairs of edits, [all pairs of 23 kinds](#pairs-of-edits). 21,544 gave a file and 7,166 gave questions. No file was wrong
+- 180,000 small graphs with random edits on both sides. 155,891 gave a file and 24,109 gave questions, 8,748 of these only because the
+  third part found that the two versions do not fit together. No file was wrong. The workflow runs the first 6,000
+- 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 176 files and 24 with questions
+- Beside Git, 1,918 random pairs in which both sides changed the graph. The same oracle judged both:
 
 | | This merge: right file | This merge: asks | This merge: wrong file |
 | --- | --- | --- | --- |
-| Git: right file | 1,174 | 10 | 0 |
-| Git: asks | 407 | 337 | 0 |
-| Git: wrong file | 11 | 114 | 0 |
+| Git: right file | 1,126 | 21 | 0 |
+| Git: asks | 364 | 288 | 0 |
+| Git: wrong file | 10 | 109 | 0 |
 
-So Git gave a wrong file without a word in 125 of 2,053, about 6 in 100. In 10 this merge asks although
+*Wrong* means that the oracle found a lost or doubled id, a broken wire that neither side had, a name with another meaning, a value from another
+place or one that is not there, a step that waits for less or still waits as above, a circle, a step that runs where nobody let it run or is left
+out as above, one that is not in the loop, transaction or lane that a side made around it, or an order of columns that nobody chose. With the
+sides swapped, the bytes and the questions were always the same.
+
+So Git gave a wrong file without a word in 119 of 1,918, about 6 in 100. In 21 this merge asks although
 the file of Git is right. The random edits are not like the work of people, so the shares say nothing about real files.
 
-An oracle in the tests judges the random files. It reads the text by itself, line by line, and has its own rules for names,
-wires and notes. It shares no code with the merge or the reader. It says if a file is right, but not if a question was needed.
-For that there are only the single cases and the comparison with Git. The long runs found
-faults in both. Where the merged file was right, the oracle or the way of making the edits was corrected. Where it was not, the merge
-was. These 200,000 passed at once, half with the seeds from 0, on which earlier versions were corrected too, and half with the seeds
-from 90,000,000, which were not used before. Before that, 400,000 and then twice 200,000 graphs had passed with the rules of their time. The oracle finds only what
-it compares: it did not look at waiting, at what a step stands in, at a closing line that a rename leaves behind, at where a value
-comes from, at what is taken out of a deleted step, at which steps run or are left out after a failure, or at a wait that a side took away, until a
-review found faults there. The edits do not write the same `var` line twice into one block, because the oracle cannot tell the two
-apart. A single case has that.
+An oracle in the tests judges the random files. It reads the text by itself, line by line, and has its own rules for names, wires and notes. It
+shares no code with the merge or the reader. It says if a file is right, but not if a question was needed. For that there are only the single
+cases and the comparison with Git. The long runs found faults in both. Where the merged file was right, the oracle or the way of making the edits
+was corrected. Where it was not, the merge was. The 180,000 are six blocks of 30,000, with seeds from 0 and from 200, 300, 400, 500 and 600
+million. The first five did not pass at once. They showed three faults in the new checks, and two kinds of versions that no person would leave, a
+circle and a second `catch`, which the edits no longer make. All five were then run again. The sixth block was new and passed at once. The six
+graphs that showed the three faults are now tried on every run, so the counts above have them more than once, 180,030 merges in all. The random
+graphs now have Stages that other Data Flows read, so they are not the ones of earlier versions. The oracle finds only what it compares: most of
+the list above was added when a review had found a fault there. The edits do not write the same `var` line twice into one block, because the
+oracle cannot tell the two apart. A single case has that.
+
+### Pairs of edits
+
+This shows which combinations were tried. Six graphs of 4 to 7 steps and containers have together a chain, containers, a loop, a `catch` and a
+`finally`, a transaction, variables, and Stages, one of them read inside a loop. At every place where it is possible, one side does one of these
+and the other side one of these:
+
+- cut a wire, add a wire, change its condition, put a step between two, add one behind another
+- wrap in a `sequence` or a loop, unwrap, move, delete
+- add a `catch` or a `finally`, make a loop, an `if` or a transaction of a container
+- read a value, a variable or a Stage, fill a variable, take a setting away
+- rename, change a tool, change a note
+
+These are 575 edits, and each of the 276 pairs of kinds occurs. The version before this one, judged by the same oracle, gave 790 wrong files here
+and asked 6,552 times. Two things differ from a merge of each fact by itself and are still no question. In 1,399 files, a step waits for one more
+than either side let it, and in 468 a step is left out after a failure that it had nothing to do with. Both are explained under [Not
+tried](#not-tried). They need one side to add, wrap or move something, or to add a `catch`, a `finally` or a new reader of a Stage, or to change a
+condition. For the exact pairs, run `pairs all`.
+
+What the new checks cost: on the 6,000 random graphs that the version before was measured on, 938 have questions instead of 915, and of the 2,053
+pairs beside Git, 475 instead of 461. In 18 instead of 10 of these the file of Git counted as right for the oracle of that time.
 
 To see whether the tests notice a fault, faults were put in by hand, one at a time, whenever a part was new: 22 into the first version, 20
 into waiting, containers, sources and closing lines, 21 into where a value comes from, names of containers, indentation and changed
@@ -140,11 +176,12 @@ last 13 by the cases that are written down. Four of these 13 were noticed only a
 which steps run, what stands around a step, lanes, and settings that `/-` switches off. The written cases notice 24 of them, five only
 after a case was added for each, and the random graphs of the workflow notice the other two. The next 7 went into steps that are left out
 after a failure, and into the rule that one failure of several is enough. The written cases notice all 7, one only after a case was added.
-The last 8 went into waits that a side took away, with the same result.
+The next 8 went into waits that a side took away, with the same result. The last 24 went into Stages, values that are not there, steps in
+an `if`, and the order of new cases. The written cases notice 21, some only after a case was added, and the random graphs notice the other three.
 
-Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 45 ms in the middle, and
-the longest of 200 took 179 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 3.8 s for
-1,000 and 16.4 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
+Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 49 ms in the middle, and
+the longest of 200 took 440 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 3.5 s for
+1,000 and 16.1 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
 
 ## Machine and versions
 
@@ -159,8 +196,9 @@ the longest of 200 took 179 ms. It grows faster than the graph. One merge of a c
 node prototypes/varia-system/run.mjs graph-merge
 ```
 
-In this folder, `dotnet run --configuration Release --project tests --` and then `table` for the table with the questions,
-`random 100000 <first seed>` for more graphs, `git 3000` for the comparison with Git, `timing`, or `files <base> <yours> <theirs>` to merge three files.
+In this folder, `dotnet run --configuration Release --project tests --` and then `table` for the table with the questions, `random 100000 <first
+seed>` for more graphs, `pairs all` for every pair of kinds of edits with its numbers, `git 3000` for the comparison with Git, `timing`, or `files
+<base> <yours> <theirs>` to merge three files.
 
 ## Not tried
 
@@ -169,13 +207,15 @@ In this folder, `dotnet run --configuration Release --project tests --` and then
     removes. The merge does not read SQL
   - A variable that is changed in another way than with `into`, such as in C#
   - A step with `into` that comes into a loop in which steps may not change outer variables. Only the compiler will know that rule
-  - A step that waits for more than before, because each side added a wire, to this step or to one before it. It can then also be skipped
-    more often when a step fails that it had nothing to do with. If a side took that wait away, it asks. `c` is a new cleanup behind `b` with `on=any`, and the other side puts `b`
-    behind `a`. If `a` fails, `b` is blocked, and `c` too. Neither side let `c` run behind `a`. Without *Keep going*, the design does not
-    promise that `c` starts after that failure, and asking here would also ask each time that one side puts a step between two others and
-    the other side adds one behind them
-  - What runs when two steps fail in one run, or after an `End` step or a *Break*. The check lets one step fail at a time, and takes every
-    `if`, `case` and loop as run
+  - A step that waits for more than before, because each side added a wire, to this step or to one before it. It can then also be skipped more
+    often when a step fails that it had nothing to do with. If a side took that wait away, it asks. `c` is a new cleanup behind `b` with `on=any`,
+    and the other side puts `b` behind `a`. If `a` fails, `b` is blocked, and `c` too. Neither side let `c` run behind `a`. Without *Keep going*,
+    the design does not promise that `c` starts after that failure, and asking here would also ask each time that one side puts a step between two
+    others and the other side adds one behind them
+  - What runs when two steps fail in one run, or after an `End` step or a *Break*. The check lets one step fail at a time, and only one that runs
+    without another failure. It takes every `if` and `case` as run, except for whether a step behind it still waits for what is in it, and every
+    loop as having an item. One side makes a loop of a container, and the other adds a step behind it: if the list is empty, that step runs and
+    nothing before it did
   - Settings that exclude each other, other than the three sources. The merge has no list of the settings of each tool
   - A container and a step in it that only fit together. One side makes a `sequence` one transaction, and the other side changes a wire in it
     to `on=failure`, which the design refuses there, or gives a step in it another connection, so that it is not in the transaction. Only the
@@ -208,4 +248,6 @@ In this folder, `dotnet run --configuration Release --project tests --` and then
   changes that no reading of the file finds. So the offer to run the tests after a clean merge should stay.
 - Which one a name finds if a variable and a step in one container are called the same, or are the same in C#. The reader takes the
   variable, also for `outer.x`, where a variable cannot be seen from outside. The merge asks, but S1-03 needs a rule.
+- A circle over a Stage, where two Data Flows wait for each other, should be a problem of the file. The reader of S0-05 does not see it, so
+  this is for S1-03. The merge finds it by itself.
 - Two neighbours whose names are the same in C# should be a problem of the file. S0-05 suggests this for S1-03 too.

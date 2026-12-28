@@ -6,15 +6,29 @@ namespace Varia.Proofs.GraphMerge;
 sealed record Source(string Key, string Text);
 
 /// <summary>
+/// A step that fills a variable, seen from a step that reads it. IsSure says that the reader comes only after its success, and IsCertain
+/// that it comes after its end. Turns are the loops in which the reader finds the value of the turn before.
+/// </summary>
+sealed record Write(GraphItem Writer, bool IsSure, bool IsCertain, bool IsAfter, List<GraphItem> Turns, string Key, string Text);
+
+/// <summary>One value that a line reads. It comes from the results of Steps, or from a variable that Writes can fill.</summary>
+sealed record Value(Source Source, GraphReading Reading, IReadOnlyList<GraphItem> Steps, List<Write>? Writes);
+
+/// <summary>
 /// What stands behind a value of one version, besides the step or variable that its name stands for. A step in a loop has a result
 /// for each item, so a name from outside then gets a list. And a variable holds what the last step before put into it.
 /// </summary>
 sealed class SourceTable
 {
     /// <summary>By the line that the value stands in and what its name means.</summary>
-    public Dictionary<string, (Source Source, GraphReading Reading)> All { get; } = [];
+    public Dictionary<string, Value> All { get; } = [];
 
     readonly WaitTable waits;
+    readonly Dictionary<string, Value> byFirst = [];
+
+    /// <summary>The value of the same line. Where a name in C# is that of two steps, a rename of one of them leaves the other one, and it is still that value.</summary>
+    public Value? Find(string key) => All.GetValueOrDefault(key) ?? byFirst.GetValueOrDefault(First(key));
+    static string First(string key) => key.Split(" or #")[0];
 
     public SourceTable(Version version, WaitTable waits)
     {
@@ -27,13 +41,20 @@ sealed class SourceTable
         {
             var meaning = reading.Meaning!;
             if (!items.TryGetValue(meaning.Id, out var item)) continue;
-            Source? source = meaning.Place.Length == 0 ? OfStep(item, reading.Owner) : IsVariable(meaning) ? OfVariable(item, writers[version.Canonical(meaning with { Rest = "" })].Distinct().ToList(), reading.Owner) : null;
-            if (source == null) continue;
+            var writes = meaning.Place.Length > 0 && IsVariable(meaning) ? WritesTo(item, writers[version.Canonical(meaning with { Rest = "" })].Distinct(), reading.Owner) : null;
+            if (meaning.Place.Length > 0 && writes == null) continue;
+            var source = writes == null ? OfStep(item, reading.Owner) : OfVariable(writes);
+            List<GraphItem> steps = writes == null ? [item] : [];
             // Where the reader of S0-05 sees only one of two things, the other one can be a step in a loop too.
             var means = version.Means(reading);
-            foreach (var other in means.Split(" or #").Skip(1).Select(one => items.GetValueOrDefault(one.Split(' ')[0])).OfType<GraphItem>().Where(other => other != item).Select(other => OfStep(other, reading.Owner)).Where(other => other.Key.Length > 0))
-                source = new($"{source.Key} or {other.Key}", other.Text);
-            All.TryAdd($"{key} {means}", (source, reading));
+            foreach (var other in means.Split(" or #").Skip(1).Select(one => items.GetValueOrDefault(one.Split(' ')[0])).OfType<GraphItem>().Where(other => other != item))
+            {
+                steps.Add(other);
+                if (OfStep(other, reading.Owner) is { Key.Length: > 0 } also) source = new($"{source.Key} or {also.Key}", also.Text);
+            }
+            Value value = new(source, reading, steps, writes);
+            All.TryAdd($"{key} {means}", value);
+            byFirst.TryAdd(First($"{key} {means}"), value);
         }
     }
 
@@ -46,19 +67,10 @@ sealed class SourceTable
         return new(string.Join(' ', loops.Select(KeyOf)), loops.Count == 0 ? "one value" : $"a value for each item of {Names(loops)}");
     }
 
-    sealed record Write(GraphItem Writer, bool IsSure, bool IsAfter, List<GraphItem> Turns, string Key, string Text);
-
-    Source OfVariable(GraphItem scope, List<GraphItem> writers, GraphItem reader)
+    /// <summary>The steps that can fill the variable of scope before the reader sees it.</summary>
+    List<Write> WritesTo(GraphItem scope, IEnumerable<GraphItem> writers, GraphItem reader)
     {
-        var found = writers.Select(Look).Where(one => !one.IsAfter || one.Turns.Count > 0).OrderBy(one => KeyOf(one.Writer), StringComparer.Ordinal).ToList();
-        // What another step always overwrites before the reader comes is never seen.
-        found = found.Where(one => !found.Exists(other => other.Writer != one.Writer && other.IsSure && (one.IsAfter ? one.Turns.All(loop => loop.Contains(other.Writer)) : IsBefore(one.Writer, other.Writer)))).ToList();
-        var order = found.SelectMany(one => found.Where(other => other.Writer != one.Writer && IsBefore(one.Writer, other.Writer)).Select(other => $"{KeyOf(one.Writer)}<{KeyOf(other.Writer)}"));
-        var key = string.Join(", ", found.Select(one => $"{KeyOf(one.Writer)} {one.Key}").Concat(order));
-        var isAnyOrder = found.Exists(one => found.Exists(other => other.Writer != one.Writer && !one.IsAfter && !other.IsAfter && !IsBefore(one.Writer, other.Writer) && !IsBefore(other.Writer, one.Writer)));
-        // For a person, the first one stands first.
-        var said = found.OrderBy(one => found.Count(other => other.Writer != one.Writer && IsBefore(other.Writer, one.Writer))).Select(one => Name(one.Writer) + one.Text);
-        return new(key, found.Count == 0 ? "a value that no step before it fills" : $"the value of {string.Join(" and ", said)}{(isAnyOrder ? ", in any order" : "")}");
+        return writers.Select(Look).Where(one => !one.IsAfter || one.Turns.Count > 0).OrderBy(one => KeyOf(one.Writer), StringComparer.Ordinal).ToList();
 
         Write Look(GraphItem writer)
         {
@@ -71,8 +83,45 @@ sealed class SourceTable
             var turns = before != Waiting.No ? [] : Around(writer, scope).Where(item => IsLoop(item) && item.Contains(reader) && item != reader).ToList();
             var special = Around(writer, reader).Where(item => item.IsLane || item.IsContainer && item.Word is not ("sequence" or "dataflow")).ToList();
             var (key, text) = before switch { Waiting.ForSuccess => ("first", ""), Waiting.ForItsEnd => ("at its end", ", also if that failed"), _ => isAfter ? ("after", ", from an earlier turn") : isInside ? ("inside", "") : ("beside", ", which it does not wait for") };
-            return new(writer, before == Waiting.ForSuccess && special.Count == 0, isAfter, turns, $"{key} [{string.Join(' ', special.Select(KeyOf))}] [{string.Join(' ', turns.Select(KeyOf))}]", (special.Count == 0 ? "" : $" in {Names(special)}") + text);
+            return new(writer, before == Waiting.ForSuccess && special.Count == 0, before != Waiting.No && special.Count == 0, isAfter, turns, $"{key} [{string.Join(' ', special.Select(KeyOf))}] [{string.Join(' ', turns.Select(KeyOf))}]", (special.Count == 0 ? "" : $" in {Names(special)}") + text);
         }
+    }
+
+    Source OfVariable(List<Write> writes)
+    {
+        var found = NotHidden(writes, other => other.IsSure);
+        var order = found.SelectMany(one => found.Where(other => other.Writer != one.Writer && IsBefore(one.Writer, other.Writer)).Select(other => $"{KeyOf(one.Writer)}<{KeyOf(other.Writer)}"));
+        var key = string.Join(", ", found.Select(one => $"{KeyOf(one.Writer)} {one.Key}").Concat(order));
+        var isAnyOrder = found.Exists(one => found.Exists(other => other.Writer != one.Writer && !one.IsAfter && !other.IsAfter && !IsBefore(one.Writer, other.Writer) && !IsBefore(other.Writer, one.Writer)));
+        // For a person, the first one stands first.
+        var said = found.OrderBy(one => found.Count(other => other.Writer != one.Writer && IsBefore(other.Writer, one.Writer))).Select(one => Name(one.Writer) + one.Text);
+        return new(key, found.Count == 0 ? "a value that no step before it fills" : $"the value of {string.Join(" and ", said)}{(isAnyOrder ? ", in any order" : "")}");
+    }
+
+    /// <summary>What another step always overwrites before the reader comes is never seen.</summary>
+    List<Write> NotHidden(List<Write> writes, Func<Write, bool> isSure) =>
+        writes.Where(one => !writes.Exists(other => other.Writer != one.Writer && isSure(other) && (one.IsAfter ? one.Turns.All(loop => loop.Contains(other.Writer)) : IsBefore(one.Writer, other.Writer)))).ToList();
+
+    public const string None = "nothing of", There = "there";
+
+    /// <summary>
+    /// What a line finds if the graph runs like this: whether the step that it names has succeeded by then, or which steps have filled the
+    /// variable. Null if nobody reads it, because its step does not run. Of the steps, only those that merged names too count.
+    /// </summary>
+    public string? Found(Value value, Value merged, RunTable table, End[] ends)
+    {
+        var reader = value.Reading.Owner;
+        if (!RunTable.Runs(ends[table.NumberOf(reader)])) return null;
+        bool IsGood(GraphItem step) => ends[table.NumberOf(step)] == End.Good;
+        if (value.Writes == null)
+        {
+            // It is more than one step only where two names are the same in C#.
+            var missing = value.Steps.Where(step => !step.Contains(reader) && !reader.Contains(step) && !IsGood(step) && merged.Steps.Any(one => one.Id == step.Id)).Select(KeyOf).ToList();
+            return missing.Count == 0 ? There : $"{None} {string.Join(' ', missing)}";
+        }
+        // A step that is sure to end before the reader, and did succeed, has filled it.
+        var filled = value.Writes.Where(one => IsGood(one.Writer)).ToList();
+        return "by " + string.Join(", ", NotHidden(filled, other => other.IsCertain).Select(one => KeyOf(one.Writer)));
     }
 
     bool IsBefore(GraphItem one, GraphItem other) => !one.Contains(other) && (other.Contains(one) || waits.Between(one, other) != Waiting.No);

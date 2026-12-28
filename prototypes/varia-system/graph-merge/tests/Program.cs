@@ -1,18 +1,19 @@
 using System.Text.Json;
 using Varia.Proofs.GraphMerge.Tests;
 
-// cases, checks and random are the commands of proof.json. random takes the number of graphs. table, git <number>, timing and files <base> <yours> <theirs> are for a person.
+// cases, checks, pairs and random are the commands of proof.json. random takes the number of graphs, and pairs all prints every pair. table, git <number>, timing and files <base> <yours> <theirs> are for a person.
 var cases = new Cases();
 switch (args.FirstOrDefault())
 {
     case "cases": TwelveCases.Run(cases); break;
     case "checks": CheckTests.Run(cases); break;
+    case "pairs": PairTests.Run(cases, args.Length > 1); break;
     case "random": RandomTests.Run(cases, args.Length > 1 ? int.Parse(args[1]) : 6000, args.Length > 2 ? int.Parse(args[2]) : 0); RandomTests.OnTheSample(cases, 200); break;
     case "table": TwelveCases.Table(); return 0;
     case "git": RandomTests.BesideGit(int.Parse(args[1])); return 0;
     case "timing": Timing.Run(); return 0;
     case "files": return Timing.Files(args[1..]);
-    default: Console.Error.WriteLine("Say what to run: cases, checks, random, table, git <number>, timing or files <base> <yours> <theirs>"); return 2;
+    default: Console.Error.WriteLine("Say what to run: cases, checks, pairs, random, table, git <number>, timing or files <base> <yours> <theirs>"); return 2;
 }
 return cases.Write();
 
@@ -24,7 +25,13 @@ sealed class Cases
 
     public void Run(string name, Action check)
     {
-        try { check(); all.Add((name, true, null)); }
+        try
+        {
+            // run.mjs refuses this too, but only there would be late.
+            if (all.Exists(one => one.Name == name)) throw new CheckFailed("Two cases have this name");
+            check();
+            all.Add((name, true, null));
+        }
         catch (Exception error)
         {
             all.Add((name, false, error is CheckFailed ? error.Message : error.ToString()));

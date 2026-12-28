@@ -20,19 +20,26 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         TellTwinsApart();
         foreach (var one in decided.Values.Where(one => one.Exists)) CompareOne(one);
         foreach (var (key, element) in merged.ByKey) if (!decided.TryGetValue(key, out var one) || !one.Exists) New(element);
+        // A wire that is lost or changed is asked above. Only without that is a lost wait something of its own.
+        WaitTable now = new(merged), was = new(origin);
+        WaitTable[] sides = [new(yours), new(theirs)];
         CompareProblems();
+        CompareCircles(now, sides);
         CompareSpelling();
         CompareSwitchedOff();
         CompareOrder();
         CompareComments();
-        // A wire that is lost or changed is asked above. Only without that is a lost wait something of its own.
-        WaitTable now = new(merged), was = new(origin);
-        WaitTable[] sides = [new(yours), new(theirs)];
         CompareReading(now, sides);
-        CompareSources(now, was, sides);
+        SourceTable values = new(merged, now), before = new(origin, was);
+        SourceTable[] known = [new(yours, sides[0]), new(theirs, sides[1])];
+        CompareSources(values, before, known);
         if (questions.Count == 0) CompareAround();
         if (questions.Count == 0) CompareWaiting(now, was, sides);
-        if (questions.Count == 0) CompareRuns(now, sides);
+        if (questions.Count > 0) return questions;
+        RunTable runs = new(merged), first = new(origin);
+        RunTable[] others = [new(yours), new(theirs)];
+        CompareRuns(now, sides, runs, first, others);
+        if (questions.Count == 0) CompareValues(now, values, before, known, runs, first, others);
         return questions;
     }
 
@@ -112,6 +119,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     }
 
     static string NameOf(GraphReading reading) => reading.Use != null ? reading.Entry.Value.Text : $"the C# {reading.Entry.Value.Text}";
+    static string Called(GraphItem item) => $"{item.Word} {item.Name}".TrimEnd();
     static string Upper(string text) => char.ToUpperInvariant(text[0]) + text[1..];
 
     void New(Element element)
@@ -128,6 +136,14 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     {
         var known = yours.Graph.Problems.Concat(theirs.Graph.Problems).Select(problem => problem.Key).ToHashSet();
         foreach (var problem in merged.Graph.Problems.Where(problem => !known.Contains(problem.Key))) questions.Add(new("problem " + problem.Key, "The two versions do not fit together", "do not have this", "do not have this", problem.Text));
+    }
+
+    /// <summary>A step can also wait for itself over a Stage, where the reader of S0-05 sees no circle of wires.</summary>
+    void CompareCircles(WaitTable now, WaitTable[] sides)
+    {
+        var found = now.InCircle.Except(sides[0].InCircle).Except(sides[1].InCircle).Order(StringComparer.Ordinal).ToList();
+        if (found.Count == 0 || questions.Exists(question => question.Key.StartsWith("problem circle", StringComparison.Ordinal))) return;
+        questions.Add(new("circle " + string.Join(", ", found), "The two versions do not fit together", "do not have this", "do not have this", $"{Upper(string.Join(", ", found.Select(id => Called(now.Items[id]))))} would wait for each other, so none of them could begin"));
     }
 
     /// <summary>batch-size and batchSize are two names in the file and one in C#.</summary>
@@ -171,7 +187,10 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         static string Has(Version version, string id) => Off(version).Contains(id) ? "have it switched off" : version.Graph.Items.Any(item => item.Id == id) ? "have it switched on" : "do not have it";
     }
 
-    /// <summary>The order of steps means nothing, but that of cases does, and that of columns may. New ones of both sides have no order between them.</summary>
+    /// <summary>
+    /// The order of steps means nothing, but that of cases does, and that of columns may. If each side adds one at the same place, nobody
+    /// has said which one comes first. For settings that are known by a name, such as bind, that does not matter.
+    /// </summary>
     void CompareOrder()
     {
         foreach (var group in merged.Root.All.Where(element => element.Kind is ElementKind.Statement or ElementKind.Lane && !element.IsWire).GroupBy(element => (element.Parent!.Key, element.Word)).Where(group => group.Count() > 1))
@@ -181,7 +200,8 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 for (var j = i + 1; j < all.Count; j++)
                 {
                     bool? was = Before(origin), mine = Before(yours), other = Before(theirs);
-                    if (mine == null && other == null || (mine == null || other == null ? mine ?? other : mine == other ? mine : was == mine ? other : was == other ? mine : null) == true) continue;
+                    if (mine == null && other == null && (Version.IsKnownByName(all[i].Word) || all[(i + 1)..j].Exists(between => yours.ByKey.ContainsKey(between.Key) && theirs.ByKey.ContainsKey(between.Key)))) continue;
+                    if ((mine == null || other == null ? mine ?? other : mine == other ? mine : was == mine ? other : was == other ? mine : null) == true) continue;
                     var names = new[] { Merger.Name(all[i]), Merger.Name(all[j]) }.Order(StringComparer.Ordinal).ToArray();
                     questions.Add(new($"order {group.Key.Key} {group.Key.Word}", $"The order of {names[0]} and {names[1]} in {Merger.Owner(all[i])}", Has(mine), Has(other)));
 
@@ -212,15 +232,13 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     /// The same name can stand for the same step or variable and still give another value: a loop is around the step now, or another
     /// step fills the variable. Whoever wrote the value saw where it came from.
     /// </summary>
-    void CompareSources(WaitTable now, WaitTable was, WaitTable[] sides)
+    void CompareSources(SourceTable now, SourceTable was, SourceTable[] known)
     {
-        var before = new SourceTable(origin, was).All;
-        Dictionary<string, (Source Source, GraphReading Reading)>[] known = [new SourceTable(yours, sides[0]).All, new SourceTable(theirs, sides[1]).All];
-        foreach (var (key, (source, reading)) in new SourceTable(merged, now).All)
+        foreach (var (key, (source, reading, _, _)) in now.All)
         {
-            var all = known.Select(side => side.TryGetValue(key, out var one) ? one.Source : null).ToArray();
+            var all = known.Select(side => side.All.GetValueOrDefault(key)?.Source).ToArray();
             // If the value is new, everyone who wrote it must get what he saw. Else it is enough that one side made it so.
-            if (all.All(one => one == null) || (before.ContainsKey(key) ? all.Any(one => one?.Key == source.Key) : all.All(one => one == null || one.Key == source.Key))) continue;
+            if (all.All(one => one == null) || (was.All.ContainsKey(key) ? all.Any(one => one?.Key == source.Key) : all.All(one => one == null || one.Key == source.Key))) continue;
             questions.Add(new("source " + key, $"What {NameOf(reading)} gives to {reading.Statement.Name} of {reading.Owner.Label}", Say(all[0]), Say(all[1]), $"In the merged file, it would give {source.Text}"));
         }
 
@@ -248,9 +266,9 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
             foreach (var (beforeId, before) in now.Items)
             {
                 if (after == before) continue;
-                var waits = now.Between(before, after);
+                var waits = now.BetweenIfRun(before, after);
                 // Where one of them holds the other one, neither waits.
-                Waiting? In(WaitTable table) => table.Items.TryGetValue(beforeId, out var one) && table.Items.TryGetValue(afterId, out var other) && !one.Contains(other) && !other.Contains(one) ? table.Between(one, other) : null;
+                Waiting? In(WaitTable table) => table.Items.TryGetValue(beforeId, out var one) && table.Items.TryGetValue(afterId, out var other) && !one.Contains(other) && !other.Contains(one) ? table.BetweenIfRun(one, other) : null;
                 Waiting? mine = In(sides[0]), other = In(sides[1]);
                 if (mine == waits && other == waits) continue;
                 var first = In(was);
@@ -260,7 +278,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
             }
         var behind = now.Items.Values.SelectMany(item => now.WiresOf(item).Select(from => (from, item))).ToLookup(wire => wire.from, wire => wire.item);
 
-        foreach (var (pair, mine, other, waits) in Own(lost)) Add(pair, mine, other, $"does not wait for {(waits == Waiting.No ? "" : "the success of ")}{Called(pair.Before)} any more");
+        foreach (var (pair, mine, other, waits) in Own(lost)) Add(pair, mine, other, waits == Waiting.ForSuccessIfRun ? $"also runs if {Called(pair.Before)} is left out" : $"does not wait for {(waits == Waiting.No ? "" : "the success of ")}{Called(pair.Before)} any more");
         foreach (var (pair, mine, other, waits) in Own(kept)) Add(pair, mine, other, $"still waits for {(waits == Waiting.ForItsEnd ? "" : "the success of ")}{Called(pair.Before)}");
 
         // What stands behind a step that waits for less or for more does so too, and that is no question of its own.
@@ -282,8 +300,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
 
         // A lane is no step of its own here.
         static GraphItem Holder(GraphItem item) { do item = item.Parent!; while (item.IsLane); return item; }
-        static string Called(GraphItem item) => $"{item.Word} {item.Name}".TrimEnd();
-        static string Say(Waiting? waits) => waits switch { null => "do not have both", Waiting.ForSuccess => "let it wait for its success", Waiting.ForItsEnd => "let it wait for its end", _ => "do not let it wait" };
+        static string Say(Waiting? waits) => waits switch { null => "do not have both", Waiting.ForSuccess => "let it wait for its success", Waiting.ForSuccessIfRun => "let it wait for its success, if it is not left out", Waiting.ForItsEnd => "let it wait for its end", _ => "do not let it wait" };
     }
 
     /// <summary>
@@ -359,30 +376,23 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     /// failure, it may not leave out a step that someone let run behind the one that failed. Other steps need not start then, and one that
     /// only waits for more than before is no question.
     /// </summary>
-    void CompareRuns(WaitTable behind, WaitTable[] sides)
+    void CompareRuns(WaitTable behind, WaitTable[] sides, RunTable now, RunTable was, RunTable[] others)
     {
-        RunTable now = new(merged), was = new(origin), mine = new(yours), other = new(theirs);
+        var (mine, other) = (others[0], others[1]);
         var ids = now.Numbers.Keys.Order(StringComparer.Ordinal).ToList();
         var asked = new HashSet<string>();
-        foreach (var fails in ids.Prepend(null))
+        foreach (var fails in Failures(now))
         {
-            // Where a file does not have the step that fails, what the merged file has around it fails there. Without such a thing, nothing does.
-            string? Failing(RunTable table)
-            {
-                for (var at = fails == null ? null : behind.Items[fails]; at != null; at = at.Parent) if (at.Id != null && table.Numbers.ContainsKey(at.Id)) return at.Id;
-                return null;
-            }
-            bool[] Run(RunTable table) => table.Run(Failing(table) is { } id ? table.Numbers[id] : null);
             // Where one holds the other one, neither is behind the other. And what does not run there cannot fail there.
-            bool IsBehind(string id, bool[] all, RunTable table, WaitTable waits) => Failing(table) is { } from && all[table.Numbers[from]] && table.Numbers.TryGetValue(id, out var number) && all[number] && waits.Items[from] is var one && waits.Items[id] is var step && !one.Contains(step) && !step.Contains(one) && waits.Between(one, step) != Waiting.No;
-            bool[] runs = Run(now), a = Run(was), b = Run(mine), c = Run(other);
+            bool IsBehind(string id, End[] all, RunTable table, WaitTable waits) => Failing(table, fails, behind) is { } from && RunTable.Runs(all[table.Numbers[from]]) && table.Numbers.TryGetValue(id, out var number) && RunTable.Runs(all[number]) && waits.Items[from] is var one && waits.Items[id] is var step && !one.Contains(step) && !step.Contains(one) && waits.Between(one, step) != Waiting.No;
+            End[] runs = Run(now, fails, behind), a = Run(was, fails, behind), b = Run(mine, fails, behind), c = Run(other, fails, behind);
             var lost = new Dictionary<string, (bool? Mine, bool? Other)>();
             foreach (var id in ids.Where(id => id != fails))
             {
-                bool? In(bool[] all, RunTable table) => table.Numbers.TryGetValue(id, out var number) ? all[number] : null;
+                bool? In(End[] all, RunTable table) => table.Numbers.TryGetValue(id, out var number) ? RunTable.Runs(all[number]) : null;
                 bool? my = In(b, mine), its = In(c, other);
-                var isNow = runs[now.Numbers[id]];
-                if (Expected(In(a, was), my, its) is { } expected && expected != isNow && (isNow || fails == null || runs[now.Numbers[fails]] && (IsBehind(id, b, mine, sides[0]) || IsBehind(id, c, other, sides[1])))) lost[id] = (my, its);
+                var isNow = RunTable.Runs(runs[now.Numbers[id]]);
+                if (Expected(In(a, was), my, its) is { } expected && expected != isNow && (isNow || fails == null || IsBehind(id, b, mine, sides[0]) || IsBehind(id, c, other, sides[1]))) lost[id] = (my, its);
             }
             // What stands behind such a step, or in it, is no question of its own.
             foreach (var (id, (my, its)) in lost)
@@ -390,10 +400,61 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 var item = behind.Items[id];
                 if (behind.WiresOf(item).Append(item.Parent!).Any(one => one.Id is { } from && lost.ContainsKey(from)) && lost.Keys.Any(one => !behind.WiresOf(behind.Items[one]).Append(behind.Items[one].Parent!).Any(before => before.Id is { } from && lost.ContainsKey(from)))) continue;
                 if (!asked.Add(id)) continue;
-                string step = $"{item.Word} {item.Name}".TrimEnd(), when = fails == null ? "if nothing fails" : $"if {behind.Items[fails].Word} {behind.Items[fails].Name}".TrimEnd() + " fails";
+                string step = Called(item), when = When(fails, behind);
                 string Say(bool? run) => run == null ? "do not have this" : run == true ? $"let it run {when}" : $"do not let it run {when}";
-                questions.Add(new("runs #" + id, $"When {step} runs", Say(my), Say(its), $"In the merged file, {step} {(runs[now.Numbers[id]] ? "runs" : "does not run")} {when}"));
+                questions.Add(new("runs #" + id, $"When {step} runs", Say(my), Say(its), $"In the merged file, {step} {(RunTable.Runs(runs[now.Numbers[id]]) ? "runs" : "does not run")} {when}"));
             }
+        }
+    }
+
+    /// <summary>Where a file does not have the step that fails, what the merged file has around it fails there. Without such a thing, nothing does.</summary>
+    static string? Failing(RunTable table, string? fails, WaitTable merged)
+    {
+        for (var at = fails == null ? null : merged.Items[fails]; at != null; at = at.Parent) if (at.Id != null && table.Numbers.ContainsKey(at.Id)) return at.Id;
+        return null;
+    }
+
+    /// <summary>No failure, and then each step that runs by itself. One that does not, such as a step in a catch, cannot be the only one that fails.</summary>
+    static List<string?> Failures(RunTable merged)
+    {
+        var ends = merged.Play(null);
+        return [null, .. merged.Numbers.Where(one => RunTable.Runs(ends[one.Value])).Select(one => one.Key).Order(StringComparer.Ordinal)];
+    }
+
+    static End[] Run(RunTable table, string? fails, WaitTable merged) => table.Play(Failing(table, fails, merged) is { } id ? table.Numbers[id] : null);
+    static string When(string? fails, WaitTable merged) => fails == null ? "if nothing fails" : $"if {Called(merged.Items[fails])} fails";
+
+    /// <summary>
+    /// A name can lead to the same step as before, the reader can wait for it, and still there is nothing to read: the step was not
+    /// chosen, or it failed and a new catch took the error. So for every value, what it finds is compared too, once without a failure and
+    /// once with each step failing. A variable has what the last step before the reader put there, of those that did succeed.
+    /// </summary>
+    void CompareValues(WaitTable items, SourceTable now, SourceTable was, SourceTable[] known, RunTable runs, RunTable first, RunTable[] others)
+    {
+        var all = Failures(runs);
+        foreach (var (key, value) in now.All)
+        {
+            Value? old = was.Find(key), mine = known[0].Find(key), other = known[1].Find(key);
+            if (mine == null && other == null) continue;
+            foreach (var fails in all)
+            {
+                if (now.Found(value, value, runs, Run(runs, fails, items)) is not { } found || found == SourceTable.There) continue;
+                string? a = In(was, old, first, fails), b = In(known[0], mine, others[0], fails), c = In(known[1], other, others[1], fails);
+                bool my = IsRight(0, mine, b), its = IsRight(1, other, c);
+                // If the value is new, everyone who wrote it must find what he saw. Else what one side changed counts.
+                if (mine == null ? its : other == null ? my : old == null ? my && its : b == a ? its : c == a ? my : my || its) continue;
+                var reader = value.Reading.Owner;
+                questions.Add(new("value " + key, $"What {NameOf(value.Reading)} gives to {value.Reading.Statement.Name} of {reader.Label} {When(fails, items)}", Say(mine, b), Say(other, c), $"In the merged file, {Called(reader)} runs then, and {Told(found)}"));
+                break;
+
+                // Where nobody read it then, a step must have succeeded, and a variable may have what it can have there otherwise too.
+                bool IsRight(int side, Value? there, string? finds) => there != null && (finds != null ? finds == found : !IsNone(found) && all.Exists(one => In(known[side], there, others[side], one) == found));
+            }
+
+            static bool IsNone(string finds) => finds.StartsWith(SourceTable.None, StringComparison.Ordinal);
+            string? In(SourceTable side, Value? one, RunTable table, string? fails) => one == null ? null : side.Found(one, value, table, Run(table, fails, items));
+            string Say(Value? one, string? finds) => one == null ? "do not have this there" : finds == null ? $"do not let {Called(value.Reading.Owner)} run then" : finds == SourceTable.There ? "let it give the value of that step" : $"have it so that {Told(finds)}";
+            string Told(string finds) => IsNone(finds) ? "that step has not succeeded, so there is no value" : finds == "by " ? "no step has filled it" : $"it has the value of {string.Join(" and ", finds[3..].Split(", ").Select(id => items.Items.TryGetValue(id[1..], out var step) ? Called(step) : id))}";
         }
     }
 

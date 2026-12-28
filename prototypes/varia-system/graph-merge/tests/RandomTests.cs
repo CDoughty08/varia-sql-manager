@@ -8,6 +8,9 @@ namespace Varia.Proofs.GraphMerge.Tests;
 /// </summary>
 static class RandomTests
 {
+    /// <summary>Longer runs found faults of the merge with these. They are tried each time.</summary>
+    static readonly int[] Found = [11441, 25577, 200008861, 200026221, 300000711, 300012995];
+
     public static void Run(Cases cases, int count, int first)
     {
         cases.Run("random edits on both sides", () =>
@@ -15,7 +18,7 @@ static class RandomTests
             int files = 0, asked = 0, more = 0;
             string? failed = null;
             var lowest = int.MaxValue;
-            Parallel.For(first, first + count, seed =>
+            Parallel.ForEach(Enumerable.Range(first, count).Union(Found), seed =>
             {
                 try { One(seed); }
                 // The same seed is reported every time, whichever thread was first.
@@ -120,8 +123,8 @@ static class RandomTests
     static (string Origin, string Yours, string Theirs, string What) Make(int seed, string? sample = null)
     {
         var random = new Random(seed);
-        // Every second graph is tiny, so that the two sides meet more often.
-        var maker = new Maker(random, seed % 2 == 0);
+        // Every second graph is tiny, so that the two sides meet more often, and every fifth one has mostly Data Flows that read Stages.
+        var maker = new Maker(random, seed % 2 == 0, seed % 5 == 0);
         var origin = sample ?? maker.Graph();
         var what = new List<string>();
         string Side(string mark)
@@ -132,7 +135,17 @@ static class RandomTests
                 var (now, done) = Edit(text, origin, random, mark, maker);
                 if (now == text) continue;
                 // What S0-05 would refuse to open is no version to merge.
-                try { if (new GraphFile(KdlReader.Read(now)).Problems.Any(problem => problem.Key.StartsWith(GraphFile.SameId, StringComparison.Ordinal))) continue; } catch (Exception error) when (error is KdlException or GraphEditException) { continue; }
+                try
+                {
+                    var graph = new GraphFile(KdlReader.Read(now));
+                    var problems = graph.Problems;
+                    if (problems.Any(problem => problem.Key.StartsWith(GraphFile.SameId, StringComparison.Ordinal))) continue;
+                    // The reader does not see a circle over a Stage. Nothing in it could run, so nobody would leave it like that.
+                    // A container has one catch and one finally at most.
+                    if (graph.Root.WithAllInside.Any(box => box.Items.Where(item => item.IsLane).GroupBy(lane => lane.Word).Any(same => same.Count() > 1))) continue;
+                    var seen = problems.Where(problem => problem.Key.StartsWith("circle", StringComparison.Ordinal)).SelectMany(problem => problem.Key.Split(' ', ',')).ToHashSet();
+                    if (sample == null && new Page(now).InCircle.Any(id => !seen.Contains(id))) continue;
+                } catch (Exception error) when (error is KdlException or GraphEditException) { continue; }
                 text = now;
                 what.Add($"{mark}: {done}");
             }
@@ -141,7 +154,7 @@ static class RandomTests
         return (origin, Side("y"), Side("t"), string.Join(", ", what));
     }
 
-    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop", "closing", "brace", "write", "condition of a container", "indentation", "transaction"];
+    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop", "closing", "brace", "write", "condition of a container", "indentation", "transaction", "read a value", "read a Stage", "column"];
 
     static (string Text, string What) Edit(string text, string origin, Random random, string mark, Maker maker)
     {
@@ -154,6 +167,7 @@ static class RandomTests
         var beside = one.Parent!.Items.Where(item => !item.IsLane && (item == one || random.Next(3) == 0)).Select(item => item.Id!).ToList();
         var lines = text.Split('\n').ToList();
         T? Any<T>(IEnumerable<T> all) => all.OrderBy(_ => random.Next()).FirstOrDefault();
+        var sampleOnly = text.Contains("nightly-close", StringComparison.Ordinal);
         string Name() => Names[random.Next(Names.Length)];
         int Line(Func<string, bool> which) => Any(Enumerable.Range(0, lines.Count).Where(i => which(lines[i].Trim()))) is var i && i > 0 && which(lines[i].Trim()) ? i : -1;
         bool IsSetting(string line) => (line.Contains(" v", StringComparison.Ordinal) || line.Contains(" tag=v", StringComparison.Ordinal)) && !line.Contains("id=", StringComparison.Ordinal) && !line.StartsWith("//", StringComparison.Ordinal);
@@ -225,6 +239,26 @@ static class RandomTests
                     if (Fills(lines) || Fills(origin.Split('\n'))) return (text, kind);
                     return (ByHand(at, line => $"{line}\n{Space(line)}  into {Variables[random.Next(Variables.Length)]} tag={maker.Tag()}"), kind);
                 }
+                // A new value of a step that this one already waits for, as a person would add it.
+                case "read a value":
+                {
+                    if (sampleOnly || Any(items.Where(item => item.Word == "step" && item.Parent!.Word != "dataflow")) is not { } reader) break;
+                    var page = new Page(text);
+                    if (Any(items.Where(item => item.Word == "step" && item != reader && item.Name != null && item.Parent!.Word != "dataflow" && page.Waits(page.Items[reader.Id!], item.Id!) == 2)) is not { } from) break;
+                    editor.SetSetting(new GraphAddress(reader.Id!, "bind", maker.Tag()), NewValue.From(string.Join('.', from.PathFrom().Append("x"))));
+                    break;
+                }
+                case "read a Stage":
+                {
+                    if (Any(items.Where(item => item.Word == "stage" && item.Name != null)) is not { } stage || Any(items.Where(item => item.Word == "step" && item.Parent!.Word == "dataflow" && item.Parent != stage.Parent)) is not { } reader) break;
+                    var at = lines.FindIndex(line => line.Contains($" id={reader.Id} {{", StringComparison.Ordinal));
+                    if (at < 0) break;
+                    var wire = $"{Space(lines[at])}  in rows from={string.Join('.', stage.PathFrom())}.rows";
+                    if (lines[at + 1].TrimStart().StartsWith("in rows", StringComparison.Ordinal)) lines[at + 1] = wire;
+                    else if (!reader.Settings.Exists(node => node.Name == "in")) lines.Insert(at + 1, wire);
+                    return (string.Join('\n', lines), kind);
+                }
+                case "column": return (ByHand(Line(line => line.StartsWith("column ", StringComparison.Ordinal)), line => $"{line}\n{Space(line)}column {maker.Tag()} from={maker.Path(known)}"), kind);
                 // The steps in a sequence succeed only together now.
                 case "transaction":
                 {
@@ -254,9 +288,11 @@ static class RandomTests
     }
 
     /// <summary>Writes a graph with one statement on each line, which the oracle can read.</summary>
-    sealed class Maker(Random random, bool tiny)
+    sealed class Maker(Random random, bool tiny, bool hasStages)
     {
         int ids, values;
+        /// <summary>The paths of the Stages so far, from the graph itself.</summary>
+        readonly List<string> stages = [];
 
         public int Next() => ++ids;
         public string Tag() => $"v{++values}";
@@ -267,7 +303,7 @@ static class RandomTests
 
         string Note(string space) => random.Next(5) == 0 ? $"{space}// note {Next()}\n" : "";
 
-        string Block(int depth, string space, IReadOnlyList<string> around, bool isFlow = false)
+        string Block(int depth, string space, IReadOnlyList<string> around, bool isFlow = false, string path = "")
         {
             var text = "";
             var here = new List<string>();
@@ -277,15 +313,17 @@ static class RandomTests
             List<string> known = [.. around, .. here], before = [];
             foreach (var name in steps)
             {
-                var word = isFlow ? random.Next(4) == 0 ? "stage" : "step" : depth < (tiny ? 1 : 2) ? random.Next(9) switch { 0 => "for-each", 1 or 2 => "sequence", 3 => "dataflow", 4 => "if", _ => "step" } : "step";
+                var word = isFlow ? random.Next(hasStages ? 2 : 4) == 0 ? "stage" : "step" : hasStages && depth < 2 && random.Next(2) == 0 ? "dataflow" : depth < (tiny ? 1 : 2) ? random.Next(9) switch { 0 => "for-each", 1 or 2 => "sequence", 3 => "dataflow", 4 => "if", _ => "step" } : "step";
                 if (random.Next(8) == 0) text += $"\n{space}// loose {Next()}\n\n";
                 else if (random.Next(5) == 0) text += "\n";
                 text += $"{Note(space)}{space}{word}{word switch { "if" => $" \"{Code(known)}\"", "for-each" => $" {name} in=\"{Code(known)}\"", "step" => $" {name} tool=t{random.Next(3)}", _ => " " + name }} id=i{Next()} {{\n";
                 var inner = space + "  ";
                 if (!isFlow) foreach (var from in before.Where(_ => random.Next(2) == 0)) text += $"{Note(inner)}{inner}after {from} on={(random.Next(4) switch { 0 => "failure", 1 => "any", _ => "success" })}\n";
+                else if (word == "step" && stages.Where(stage => !stage.StartsWith(path, StringComparison.Ordinal)).ToList() is { Count: > 0 } filled && random.Next(2) == 0) text += $"{inner}in rows from={filled[random.Next(filled.Count)]}.rows\n";
                 else if (before.Count > 0 && random.Next(3) > 0) text += $"{Note(inner)}{inner}in rows from={before[random.Next(before.Count)]}.rows\n";
                 if (word is "step" or "stage") for (var i = random.Next(0, 4); i > 0; i--) text += Setting(inner, known);
-                else text += Block(depth + 1, inner, known, word == "dataflow");
+                else text += Block(depth + 1, inner, known, word == "dataflow", word == "if" ? "?" : $"{path}{name}.");
+                if (word == "stage" && !path.Contains('?')) stages.Add(path + name);
                 if (word is "sequence" or "for-each" && random.Next(4) == 0) text += $"{Note(inner)}{inner}finally {{\n{Block(3, inner + "  ", known)}{inner}}}\n";
                 text += $"{space}}}{(word is "step" or "stage" ? "" : " // " + (word == "if" ? word : name))}\n";
                 if (word != "if") before.Add(name);

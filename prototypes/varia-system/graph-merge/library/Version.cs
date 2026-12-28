@@ -395,4 +395,6 @@ public sealed partial class Version
     /// <summary>Statements that a step can have several of. For any other word, two of them in one of the files say so.</summary>
     static readonly HashSet<string> Repeated = ["after", "in", "bind", "set", "map", "column", "param", "parameter", "var", "input", "output", "header"];
     public static bool CanRepeat(string word) => Repeated.Contains(word);
+    /// <summary>Several of these are told apart by their names, or are a set, so their order means nothing.</summary>
+    public static bool IsKnownByName(string word) => word is not "column" && Repeated.Contains(word) || word is "undoes" or "restart-if-changed";
 }
