@@ -54,6 +54,19 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number)
   }
 }
 
+const variableKey = (row: EditableVariableRow) => `${row.scopeId}\0${row.namespace.trim() || 'User'}\0${row.name.trim()}`.toLowerCase()
+
+/** The rows whose name another row of the same scope has too; SSIS compares names without case. */
+export function duplicateVariableRows(rows: readonly EditableVariableRow[]): readonly EditableVariableRow[] {
+  const counts = new Map<string, number>()
+  for (const row of rows) counts.set(variableKey(row), (counts.get(variableKey(row)) ?? 0) + 1)
+  return rows.filter(row => row.name.trim() !== '' && counts.get(variableKey(row))! > 1)
+}
+
+export function duplicateVariableText(row: EditableVariableRow): string {
+  return `There is more than one variable ${row.namespace}::${row.name.trim()} in the scope ${row.scopeName}. Rename or remove all but one.`
+}
+
 export interface VariablesTarget {
   readonly projectId?: string
   readonly packageId: string
@@ -213,6 +226,8 @@ export class VariablesSessionStore implements Disposable {
 
   private markDirty(session: VariablesPackageSession): void {
     session.dirty = true
+    // What the last save or read said may no longer hold.
+    session.error = ''
     session.dirtyRevision += 1
     this.syncDirty(session)
     this.notify(session.packageId)
@@ -349,6 +364,12 @@ export class VariablesSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return true
+    const [duplicate] = duplicateVariableRows(session.rows)
+    if (duplicate) {
+      session.error = duplicateVariableText(duplicate)
+      this.notify(packageId)
+      return false
+    }
     session.saving = true
     session.error = ''
     this.notify(packageId)

@@ -178,6 +178,8 @@ export class ProjectParamsSessionStore implements Disposable {
 
   private markDirty(session: ProjectParamsSession): void {
     session.dirty = true
+    // What the last save or read said may no longer hold.
+    session.error = ''
     session.dirtyRevision += 1
     this.syncDirty(session)
     this.notify(session.projectId)
@@ -262,13 +264,14 @@ export class ProjectParamsSessionStore implements Disposable {
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0
-      const count = `Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'}`
+      // The Save button and the tab say that a save went through; only what it left out needs a sentence.
       const omitted = ssisLeavesSecretsOut(saved.protectionLevel) ? secrets : 0
-      const message = omitted > 0
-        ? `${count}. ${omitted} ${omitted === 1 ? 'secret was' : 'secrets were'} not written, because the protection level is ${saved.protectionLevel}.`
-        : `${count} to Project.params.`
-      if (omitted > 0 && this.host.notify) this.host.notify({ key: `ssis:params-saved:${projectId}`, severity: 'info', message })
-      else session.notice = message
+      if (omitted > 0) {
+        const count = `Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'}`
+        const message = `${count}. ${omitted} ${omitted === 1 ? 'secret was' : 'secrets were'} not written, because the protection level is ${saved.protectionLevel}.`
+        if (this.host.notify) this.host.notify({ key: `ssis:params-saved:${projectId}`, severity: 'info', message })
+        else session.notice = message
+      }
       this.syncDirty(session)
       this.notify(projectId)
       return true

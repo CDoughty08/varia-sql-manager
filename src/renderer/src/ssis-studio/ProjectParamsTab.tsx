@@ -7,9 +7,11 @@ import {
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import InlineError from '../kit/InlineError'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import SearchField from '../kit/SearchField'
+import { useSsisDocumentToasts } from './use-document-toasts'
 import {
   ProjectParamsSessionStore,
   type EditableParamRow
@@ -179,6 +181,14 @@ export default function ProjectParamsTab({
     filter,
     envPreset
   } = session
+  // With no rows the grid itself says what went wrong.
+  useSsisDocumentToasts({
+    id: `params:${projectId}`,
+    error: rows.length > 0 || snapshot?.locked ? error : '',
+    clearError: () => activeStore.setError(projectId, ''),
+    notice,
+    clearNotice: () => activeStore.setNotice(projectId, '')
+  })
   const envPresets = [
     ...(ssisdbEnvName && ssisdbOverrides ? [{ value: 'custom', label: `SSISDB Ref: ${ssisdbEnvName}` }] : []),
     { value: 'none', label: 'Design Defaults (Local)' },
@@ -333,22 +343,6 @@ export default function ProjectParamsTab({
       <ToolbarOverflow />
     </div>
 
-    {error && <div className="ssis-inline-banner is-error" role="alert">
-      <Icon name="error" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => activeStore.setError(projectId, '')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {notice && !error && <div className="ssis-inline-banner is-info" role="status">
-      <Icon name="info" />
-      <span>{notice}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss notice" onClick={() => activeStore.setNotice(projectId, '')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
     {snapshot?.locked ? <div className="ssis-empty-state">
       <Icon name="lock" />
       <div>
@@ -382,6 +376,8 @@ export default function ProjectParamsTab({
         <tbody>
           {loading && rows.length === 0 ? <tr>
             <td colSpan={8} className="ssis-grid-empty">Loading Project.params…</td>
+          </tr> : error && rows.length === 0 ? <tr>
+            <td colSpan={8} className="ssis-grid-empty is-error"><InlineError message={error} actions={[{ label: 'Retry', run: () => { void refresh(true) } }]} /></td>
           </tr> : filteredRows.length === 0 ? <tr>
             <td colSpan={8} className="ssis-grid-empty">
               {rows.length === 0

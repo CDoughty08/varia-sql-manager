@@ -87,6 +87,8 @@
 - **Buttons cut off and the code out of sight in Semantic SSIS Diff:** In a small window the header now takes one or two rows, the counts stay on one line, the change filter becomes a list, and the diagram gives room to the code. The **Close** button is gone, because the document tab has one.
 - **Unreadable property table in Semantic SSIS Diff:** In a narrow pane the status lay on the new value, and values broke every few letters. The status now has room of its own, and the table scrolls sideways when the pane is too narrow for it.
 - **An empty Binding Contract panel beside shared scripts:** It took half the width of the code to say that there is nothing to bind. The panel now opens by itself only for a script with contract slots. **Bindings** still opens and closes it.
+- **Two package variables with the same name:** A failed save pushed the grid down with a message that stayed after the name was corrected and named the scope by its internal name. Both names are now marked as you type. Saving shows a notification with the name of the scope, and it goes with your next edit.
+- **`Project.params` moving down after every save:** A message that the parameters were saved stayed above the grid. The button and the tab already say so, and it is gone. In `Project.params`, Env Matrix and Find in Solution, failures and other messages no longer move the rows either, and an empty grid says why it could not be read.
 
 ## [0.13.2] - 2026-12-26
 

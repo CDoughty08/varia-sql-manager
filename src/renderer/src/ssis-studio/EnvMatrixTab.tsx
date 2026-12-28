@@ -19,10 +19,12 @@ import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
 import { isBackdropPress } from '../kit/backdrop'
 import ModalPortal from '../kit/ModalPortal'
+import NoticesChip from '../kit/NoticesChip'
 import SearchField from '../kit/SearchField'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { trapFocus } from '../trap-focus'
 import TrustBanner from './TrustBanner'
+import { useSsisDocumentToasts } from './use-document-toasts'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import {
   buildProjectEnvPreview,
@@ -1347,6 +1349,11 @@ export default function EnvMatrixTab({
     [targetSyncPlans]
   )
   const summary = mergedMatrix?.summary
+  const matrixNotices = [
+    ...(blockedServerColumns.length > 0 ? [`Direct Apply Sync requires Windows Authentication (Error 27123) on ${[...new Set(blockedServerColumns.map(c => c.serverLabel))].join(', ')}. Generate Sync T-SQL remains available for SQL Workbench.`] : []),
+    ...(mergedMatrix?.warnings ?? [])
+  ]
+  useSsisDocumentToasts({ id: `env-matrix:${projectId}`, error, clearError: () => setError(''), notice, clearNotice: () => setNotice('') })
 
   return <section className="ssis-env-matrix-tab" aria-label={`Environment Matrix — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Environment Matrix toolbar">
@@ -1422,6 +1429,7 @@ export default function EnvMatrixTab({
         <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
         <span>Apply Sync{queuedList.length > 0 ? ` (${queuedList.length})` : ''}…</span>
       </button>
+      {matrixNotices.length > 0 && <NoticesChip notices={matrixNotices} about="Matrix" warning={blockedServerColumns.length > 0} />}
       <ToolbarOverflow />
     </div>
 
@@ -1552,34 +1560,6 @@ export default function EnvMatrixTab({
       busy={false}
       onTrust={() => onTrustWorkspace(projectId)}
     />}
-
-    {blockedServerColumns.length > 0 && <div className="ssis-inline-banner is-warn" role="status">
-      <Icon name="warning" />
-      <span>
-        Direct Apply Sync requires Windows Authentication (Error 27123) on {[...new Set(blockedServerColumns.map(c => c.serverLabel))].join(', ')}. Generate Sync T-SQL remains available for SQL Workbench.
-      </span>
-    </div>}
-
-    {mergedMatrix?.warnings.map((w, idx) => <div key={idx} className="ssis-inline-banner is-info" role="status">
-      <Icon name="info" />
-      <span>{w}</span>
-    </div>)}
-
-    {error && <div className="ssis-inline-banner is-error" role="alert">
-      <Icon name="error" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => setError('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {notice && !error && <div className="ssis-inline-banner is-info" role="status">
-      <Icon name="info" />
-      <span>{notice}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
 
     {sqlConnections.length === 0 ? <div className="ssis-empty-state">
       <Icon name="server" />

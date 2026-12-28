@@ -13,6 +13,7 @@ import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../shared/
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import InlineError from '../kit/InlineError'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import PaneMenuButton from '../PaneMenuButton'
@@ -245,7 +246,8 @@ export default function SsisSearchDock({
   const effectiveExecutedQuery = executedQueryProp !== undefined
     ? executedQueryProp
     : (executedMeta.result === result ? executedMeta.query : query)
-  const activeResult = result && effectiveExecutedMode !== mode
+  // The matches of an earlier search do not answer one that failed.
+  const activeResult = error || (result && effectiveExecutedMode !== mode)
     ? null
     : result
   const executedQuery = effectiveExecutedQuery
@@ -546,11 +548,6 @@ export default function SsisSearchDock({
       </>}
     </div>}
 
-    {error && <div className="ssis-inline-banner is-error" role="alert">
-      <Icon name="error" />
-      <span>{error}</span>
-    </div>}
-
     {activeResult && activeResult.lockedProjectsSkipped.length > 0 && <div className="ssis-inline-banner is-warn" role="status">
       <Icon name="lock" />
       <span>
@@ -597,6 +594,8 @@ export default function SsisSearchDock({
       tabIndex={visibleRows.length > 0 ? 0 : undefined}
       onKeyDown={handleResultsKeyDown}
     >
+      {error && <InlineError message={error} />}
+
       {!activeResult && !loading && !error && <div className="ssis-search-empty">
         <Icon name={mode === 'references' ? 'references' : 'search'} />
         <div>

@@ -8988,6 +8988,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-col-var-preview { width: 13%; }
 .ssis-grid-empty { text-align: center; padding: var(--varia-space-5) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 
+.ssis-grid-empty.is-error { text-align: left; white-space: normal; }
+
 .ssis-param-name-cell, .ssis-secret-cell, .ssis-secret-editor { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; min-width: 0; }
 /* What the value is, not the value itself: in the font of the interface, and cut before it pushes the buttons out of the cell. */
 .ssis-secret-cell > .ssis-pill { min-width: 0; font-family: var(--varia-font-ui); }

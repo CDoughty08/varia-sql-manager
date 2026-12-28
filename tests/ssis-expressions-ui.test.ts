@@ -283,13 +283,12 @@ describe('Project.params of a project that keeps secrets out of its files', () =
     await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!.click(); await Promise.resolve() })
     expect(secret().textContent).toBe('Has value, not saved to file')
     expect(secret().title).toBe(`Kept only while the project is open. ${protectionLevel} does not write secrets to the file.`)
-    expect(host.textContent).toContain(`${protectionLevel} does not write secrets to the file.`)
-    expect(host.textContent).not.toContain('to persist')
+    expect(store.get('proj-1')?.notice).toContain(`${protectionLevel} does not write secrets to the file.`)
 
     await act(async () => { button('Save').click(); await Promise.resolve() })
     expect(notify.mock.calls).toEqual([[{ key: 'ssis:params-saved:proj-1', severity: 'info', message: `Saved 2 parameters. 1 secret was not written, because the protection level is ${protectionLevel}.` }]])
     expect(secret().textContent).toBe('Has value, not saved to file')
-    expect(host.textContent).not.toContain('to Project.params.')
+    expect(store.get('proj-1')?.notice).toBe('')
 
     // With no secret left there is nothing to say.
     act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Clear secret for ApiToken"]')!.click() })

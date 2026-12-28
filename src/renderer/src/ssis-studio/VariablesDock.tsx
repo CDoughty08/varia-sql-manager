@@ -14,9 +14,13 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
+import InlineError from '../kit/InlineError'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
+import { useSsisDocumentToasts } from './use-document-toasts'
 import {
+  duplicateVariableRows,
+  duplicateVariableText,
   VariablesSessionStore,
   type EditableVariableRow
 } from './variables/VariablesSessionStore'
@@ -67,6 +71,7 @@ export default function VariablesDock({
   onClose
 }: VariablesDockProps) {
   const workbench = useOptionalWorkbench()
+  const sectionRef = useRef<HTMLElement | null>(null)
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
   activePackageRef.current = packageId
@@ -133,7 +138,9 @@ export default function VariablesDock({
   }, [activeStore, onConfirmDirtyReload, packageId, refresh])
 
   const handleSave = useCallback(async (): Promise<boolean> => {
-    return activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) })
+    const saved = await activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) })
+    if (!saved) sectionRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')?.focus()
+    return saved
   }, [activeStore, packageId])
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
@@ -155,8 +162,11 @@ export default function VariablesDock({
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
   }, [dirty, dirtyRevision])
 
+  // With no rows the grid itself says what went wrong.
+  useSsisDocumentToasts({ id: `variables:${packageId}`, error: rows.length > 0 ? error : '', clearError: () => activeStore.setError(packageId, '') })
+  const duplicates = useMemo(() => new Set(duplicateVariableRows(rows).map(row => row.localKey)), [rows])
+
   // A new row's name takes the focus, selected, so what is typed next names it.
-  const sectionRef = useRef<HTMLElement | null>(null)
   const newRowRef = useRef<string | undefined>(undefined)
   useEffect(() => {
     const added = newRowRef.current ? rows.find(row => row.localKey === newRowRef.current) : undefined
@@ -342,14 +352,6 @@ export default function VariablesDock({
       </div>
     </div>
 
-    {error && <div className="ssis-inline-banner is-error" role="alert">
-      <Icon name="error" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => activeStore.setError(packageId, '')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
     <div className="ssis-grid-scroll">
       <table className="ssis-studio-grid ssis-vars-grid" aria-label="Scoped package variables grid">
         <colgroup>
@@ -375,6 +377,8 @@ export default function VariablesDock({
         <tbody>
           {loading && rows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">Loading variables…</td>
+          </tr> : error && rows.length === 0 ? <tr>
+            <td colSpan={7} className="ssis-grid-empty is-error"><InlineError message={error} actions={[{ label: 'Retry', run: () => { void refresh(true) } }]} /></td>
           </tr> : filteredUserRows.length === 0 && filteredSystemRows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">
               {rows.length === 0 ? 'No user variables in this package yet. Click Add Variable to create one.' : 'No variables match the current scope or filter.'}
@@ -388,6 +392,8 @@ export default function VariablesDock({
                     type="text"
                     className="ui-field ssis-grid-input"
                     aria-label={`Variable name ${row.name}`}
+                    aria-invalid={duplicates.has(row.localKey) || undefined}
+                    title={duplicates.has(row.localKey) ? duplicateVariableText(row) : undefined}
                     value={row.name}
                     onChange={event => updateRow(row.localKey, { name: event.target.value })}
                   />
