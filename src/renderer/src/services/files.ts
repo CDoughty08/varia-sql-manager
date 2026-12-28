@@ -126,55 +126,68 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
   /**
    * Opens files main read into tabs, on `target`'s connection and database (the query active when the open began): a
    * file already open activates its tab, and ids no tab claims are released. What could not be opened is reported, and
-   * mixed line endings get a notice.
+   * mixed line endings get a notice. Tells `onOpened`, also when something else could not be opened, whether a document
+   * was opened or activated and no SSIS file took the user to SSIS Studio.
    */
-  private async openFiles({ files, errors, ssisFiles }: OpenedFiles, target: QueryDocument | undefined): Promise<void> {
+  private async openFiles({ files, errors, ssisFiles }: OpenedFiles, target: QueryDocument | undefined, onOpened: (opened: boolean) => void): Promise<void> {
     const mixed: string[] = []
+    let opened = false, openedSsis = false
     try {
-      if (this.disposed) return
-      for (const file of files) {
-        // Main gives a file one id, however its path was spelled or linked.
-        const existing = this.documents.getSnapshot().documents.find(document => document.file?.id === file.id)
-        if (existing) { this.documents.activate(existing.id); continue }
-        if (file.kind === 'sqlplan' || file.kind === 'xdl') this.documents.openText({ name: file.name, text: file.content, kind: file.kind, file: registeredFile(file), eol: file.eol })
-        else if (parseCrossEngineSql(file.content).ok) {
-          // Canonical -- #Dialect file: auto-activate Cross-Engine Split without inheriting the active single-server tab's target/connection.
-          this.documents.openMultiQuery({
-            mode: 'cross', targets: [], name: file.name, sql: file.content, crossView: 'split', unsaved: false, file: registeredFile(file), eol: file.eol
-          })
-        } else this.documents.create(file.name, file.content, target?.database || this.documents.defaultDatabase(target?.connectionId), target?.connectionId, false, registeredFile(file), file.eol)
-        if (file.mixedEol) mixed.push(`Line endings in ${file.name} were mixed; it will be saved with ${lineEndingLabel(file.eol)} line endings.`)
+      try {
+        if (this.disposed) return
+        for (const file of files) {
+          // Main gives a file one id, however its path was spelled or linked.
+          const existing = this.documents.getSnapshot().documents.find(document => document.file?.id === file.id)
+          if (existing) { this.documents.activate(existing.id); opened = true; continue }
+          if (file.kind === 'sqlplan' || file.kind === 'xdl') this.documents.openText({ name: file.name, text: file.content, kind: file.kind, file: registeredFile(file), eol: file.eol })
+          else if (parseCrossEngineSql(file.content).ok) {
+            // Canonical -- #Dialect file: auto-activate Cross-Engine Split without inheriting the active single-server tab's target/connection.
+            this.documents.openMultiQuery({
+              mode: 'cross', targets: [], name: file.name, sql: file.content, crossView: 'split', unsaved: false, file: registeredFile(file), eol: file.eol
+            })
+          } else this.documents.create(file.name, file.content, target?.database || this.documents.defaultDatabase(target?.connectionId), target?.connectionId, false, registeredFile(file), file.eol)
+          opened = true
+          if (file.mixedEol) mixed.push(`Line endings in ${file.name} were mixed; it will be saved with ${lineEndingLabel(file.eol)} line endings.`)
+        }
+      } finally { await this.releaseUnclaimed(files) }
+      const allErrors = [...errors]
+      if (!this.disposed && ssisFiles?.length) {
+        if (this.options.onSsisLaunchFiles) {
+          try { await this.options.onSsisLaunchFiles(ssisFiles); openedSsis = true }
+          catch (error) { allErrors.push(error instanceof Error ? error.message : 'Could not open SSIS file.') }
+        } else {
+          allErrors.push('SSIS Studio is unavailable in this session.')
+        }
       }
-    } finally { await this.releaseUnclaimed(files) }
-    const allErrors = [...errors]
-    if (!this.disposed && ssisFiles?.length) {
-      if (this.options.onSsisLaunchFiles) {
-        try { await this.options.onSsisLaunchFiles(ssisFiles) }
-        catch (error) { allErrors.push(error instanceof Error ? error.message : 'Could not open SSIS file.') }
-      } else {
-        allErrors.push('SSIS Studio is unavailable in this session.')
-      }
+      if (allErrors.length) throw new Error([...allErrors, ...mixed].join(' '))
+      // Visual Studio asks; this is a notice, and the text opens with one kind of line ending, which Save writes.
+      if (mixed.length) this.reportError(mixed.join(' '), 'warning')
+    } finally {
+      onOpened(!this.disposed && opened && !openedSsis)
     }
-    if (allErrors.length) throw new Error([...allErrors, ...mixed].join(' '))
-    // Visual Studio asks; this is a notice, and the text opens with one kind of line ending, which Save writes.
-    if (mixed.length) this.reportError(mixed.join(' '), 'warning')
   }
-  async open(preferredKind?: OpenFileKind): Promise<void> {
+  async open(preferredKind?: OpenFileKind): Promise<boolean> {
     const target = this.documents.active
-    await this.perform(async () => { await this.openFiles(unwrap(await this.api.openSqlFiles(preferredKind)), target) })
+    let opened = false
+    await this.perform(async () => { await this.openFiles(unwrap(await this.api.openSqlFiles(preferredKind)), target, value => { opened = value }) })
+    return opened
   }
   /** File › Recent Files: one entry, by the id main gave its path. */
-  async openRecent(id: string): Promise<void> {
+  async openRecent(id: string): Promise<boolean> {
     const target = this.documents.active, openRecentFile = this.api.openRecentFile
-    if (!openRecentFile) return
-    await this.perform(async () => { await this.openFiles(unwrap(await openRecentFile(id)), target) })
+    if (!openRecentFile) return false
+    let opened = false
+    await this.perform(async () => { await this.openFiles(unwrap(await openRecentFile(id)), target, value => { opened = value }) })
+    return opened
   }
   /**
    * Files main opened by itself (the command line, a second instance, macOS, a drop, the macOS menu's Recent Files).
    * They arrive whenever main has read them, so behind another file task they wait their turn.
    */
-  async adopt(opened: OpenedFiles): Promise<void> {
-    await this.later(target => this.openFiles(opened, target))
+  async adopt(opened: OpenedFiles): Promise<boolean> {
+    let adopted = false
+    await this.later(async target => { await this.openFiles(opened, target, value => { adopted = value }) })
+    return adopted
   }
   /**
    * Runs `action` as a file task once no other one runs (an open or save dialog, a close prompt), with the query active
