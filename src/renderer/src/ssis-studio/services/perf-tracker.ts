@@ -35,6 +35,8 @@ export interface MutableLiveSpan {
   readonly iterationIndex: number
   rowsProcessed: number | null
   hostOrigin: string | null
+  hasHostStart?: boolean
+  syntheticEnd?: boolean
 }
 
 export interface LivePerfRunTracker {
@@ -45,6 +47,10 @@ export interface LivePerfRunTracker {
   status: 'starting' | 'paused' | 'running'
   readonly spans: MutableLiveSpan[]
   readonly activeByNodeKey: Map<string, MutableLiveSpan[]>
+  readonly lastClosedSpanByNodeKey: Map<string, MutableLiveSpan>
+  readonly lastSyntheticSpanByNodeKey: Map<string, MutableLiveSpan>
+  readonly lastHostClosedEndByNodeKey: Map<string, number>
+  readonly maxRendererClosedEndByNodeKey: Map<string, number>
   readonly iterCountByNodeKey: Map<string, number>
   totalSpanCount: number
   spansTruncated: boolean

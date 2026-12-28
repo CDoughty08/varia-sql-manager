@@ -281,7 +281,11 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         lock (_gate)
         {
             var effectiveStart = startedAtMs;
-            if (!effectiveStart.HasValue && key.Length > 0 && _latestNodeStates.TryGetValue(key, out var existing) && existing.StartedAtMs.HasValue)
+            if (!effectiveStart.HasValue
+                && key.Length > 0
+                && _latestNodeStates.TryGetValue(key, out var existing)
+                && string.Equals(existing.Status, "running", StringComparison.OrdinalIgnoreCase)
+                && existing.StartedAtMs.HasValue)
             {
                 effectiveStart = existing.StartedAtMs;
             }

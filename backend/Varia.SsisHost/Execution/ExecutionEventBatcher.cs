@@ -100,6 +100,7 @@ internal sealed class ExecutionEventBatcher : IDisposable
     private readonly object emitGate = new();
     private readonly Queue<ExecutionLogItem> logQueue = new();
     private readonly Dictionary<string, NodeStatusItem> pendingStatuses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, NodeStatusItem> pendingClosures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RowCountItem> pendingRowCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer? timer;
 
@@ -239,8 +240,12 @@ internal sealed class ExecutionEventBatcher : IDisposable
         lock (gate)
         {
             if (disposed) return;
+            var hadExisting = pendingStatuses.TryGetValue(key, out var existing);
             var effectiveStart = startedAtMs;
-            if (!effectiveStart.HasValue && pendingStatuses.TryGetValue(key, out var existing) && existing.StartedAtMs.HasValue)
+            if (!effectiveStart.HasValue
+                && hadExisting
+                && string.Equals(existing!.Status, "running", StringComparison.OrdinalIgnoreCase)
+                && existing.StartedAtMs.HasValue)
             {
                 effectiveStart = existing.StartedAtMs;
             }
@@ -248,6 +253,16 @@ internal sealed class ExecutionEventBatcher : IDisposable
             if (effectiveStart.HasValue && effectiveEnd.HasValue && effectiveEnd.Value < effectiveStart.Value)
             {
                 effectiveEnd = effectiveStart.Value;
+            }
+            if (hadExisting
+                && IsTerminalNodeStatus(existing!.Status)
+                && !pendingClosures.ContainsKey(key)
+                && (!IsTerminalNodeStatus(status)
+                    || !effectiveStart.HasValue
+                    || !existing.StartedAtMs.HasValue
+                    || effectiveStart.Value != existing.StartedAtMs.Value))
+            {
+                pendingClosures[key] = existing;
             }
             pendingStatuses[key] = new NodeStatusItem(
                 executableId: string.IsNullOrWhiteSpace(executableId) ? null : Clip(executableId!, MaxSourceChars),
@@ -304,8 +319,21 @@ internal sealed class ExecutionEventBatcher : IDisposable
             if (disposed && !allowWhenFinalizing) return false;
             if (pendingStatuses.Count > 0)
             {
-                statuses = new List<NodeStatusItem>(pendingStatuses.Values);
+                statuses = new List<NodeStatusItem>(pendingStatuses.Count + pendingClosures.Count);
+                foreach (var pair in pendingStatuses)
+                {
+                    if (pendingClosures.TryGetValue(pair.Key, out var closure))
+                    {
+                        statuses.Add(closure);
+                    }
+                    statuses.Add(pair.Value);
+                }
                 pendingStatuses.Clear();
+                pendingClosures.Clear();
+            }
+            else if (pendingClosures.Count > 0)
+            {
+                pendingClosures.Clear();
             }
             if (pendingRowCounts.Count > 0)
             {
@@ -454,6 +482,11 @@ internal sealed class ExecutionEventBatcher : IDisposable
         if (string.IsNullOrEmpty(text)) return string.Empty;
         return ConnectionTestHandler.ScrubDiagnostics(text, secretsToScrub);
     }
+
+    private static bool IsTerminalNodeStatus(string? status) =>
+        string.Equals(status, "succeeded", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase);
 
     private static string Clip(string value, int maxChars)
     {

@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **SSIS Timeline durations and parallelism during a loop:** While a loop runs, each task or container now closes its prior live span when the next iteration starts, so the Timeline, canvas Heat Map and output group durations stay within the elapsed time and a serial loop reports a peak parallelism of 1x.
 
 ## [0.13.2] - 2026-12-26
 

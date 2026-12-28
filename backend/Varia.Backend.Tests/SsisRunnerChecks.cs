@@ -1002,6 +1002,113 @@ static class SsisRunnerChecks
             check(rowCountBatches.Count == 2 && rowCountBatches.All(b => ((List<object?>)b["updates"]!).Count <= 512),
                 "H3 RunnerEventBatcher chunks > 512 rowCounts updates into <= 512 per event");
 
+            // UI-016: RunnerEventBatcher emits earliest overwritten terminal closure before coalesced running status,
+            // and never inherits StartedAtMs from a previously completed iteration.
+            var loopStatusEvents = new List<Dictionary<string, object?>>();
+            using (var batcher = new RunnerEventBatcher("run-ui016", (payload, _, _) => loopStatusEvents.Add((Dictionary<string, object?>)payload), flushIntervalMs: 0))
+            {
+                // Flush 1: Task A starts at 45 ms
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{A}", null, "Task A", "running", StartedAtMs: 45));
+                batcher.Flush(essential: true);
+                loopStatusEvents.Clear();
+
+                // Between flushes: Task A finishes [45..60], Task B runs [60..90], Task A restarts at 90 (and even completes/restarts again at 120)
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{A}", null, "Task A", "succeeded", DurationMs: 15, StartedAtMs: 45, EndedAtMs: 60));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{B}", null, "Task B", "running", StartedAtMs: 60));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{B}", null, "Task B", "succeeded", DurationMs: 30, StartedAtMs: 60, EndedAtMs: 90));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{A}", null, "Task A", "running", StartedAtMs: 90));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{A}", null, "Task A", "succeeded", DurationMs: 10, StartedAtMs: 90, EndedAtMs: 100));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{A}", null, "Task A", "running", StartedAtMs: 120));
+                batcher.Flush(essential: true);
+            }
+            var loopUpdates = loopStatusEvents
+                .Where(e => (string?)e["type"] == "execution.nodeStatus")
+                .SelectMany(e => ((List<object?>)e["updates"]!).Cast<Dictionary<string, object?>>())
+                .ToList();
+            var aUpdates = loopUpdates.Where(u => (string?)u["executableId"] == "{A}").ToList();
+            check(aUpdates.Count == 2
+                && (string?)aUpdates[0]["status"] == "succeeded"
+                && (long?)aUpdates[0]["startedAtMs"] == 45L
+                && (long?)aUpdates[0]["endedAtMs"] == 60L
+                && (string?)aUpdates[1]["status"] == "running"
+                && (long?)aUpdates[1]["startedAtMs"] == 120L,
+                "UI-016 RunnerEventBatcher emits earliest overwritten terminal closure before coalesced running status");
+
+            var skipClosureEvents = new List<Dictionary<string, object?>>();
+            using (var batcher = new RunnerEventBatcher("run-ui016-skip", (payload, _, _) => skipClosureEvents.Add((Dictionary<string, object?>)payload), flushIntervalMs: 0))
+            {
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{S}", null, "SkipTask", "running", StartedAtMs: 45));
+                batcher.Flush(essential: true);
+                skipClosureEvents.Clear();
+
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{S}", null, "SkipTask", "succeeded", DurationMs: 15, StartedAtMs: 45, EndedAtMs: 60));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{S}", null, "SkipTask", "skipped"));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{F}", null, "FailTask", "succeeded", DurationMs: 20, StartedAtMs: 100, EndedAtMs: 120));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{F}", null, "FailTask", "failed"));
+                batcher.FlushFinal();
+            }
+            var skipClosureUpdates = skipClosureEvents
+                .Where(e => (string?)e["type"] == "execution.nodeStatus")
+                .SelectMany(e => ((List<object?>)e["updates"]!).Cast<Dictionary<string, object?>>())
+                .ToList();
+            var skipTaskUpdates = skipClosureUpdates.Where(u => (string?)u["executableId"] == "{S}").ToList();
+            var failTaskUpdates = skipClosureUpdates.Where(u => (string?)u["executableId"] == "{F}").ToList();
+            check(skipTaskUpdates.Count == 2
+                && (string?)skipTaskUpdates[0]["status"] == "succeeded"
+                && (long?)skipTaskUpdates[0]["endedAtMs"] == 60L
+                && (string?)skipTaskUpdates[1]["status"] == "skipped",
+                "UI-016 RunnerEventBatcher emits overwritten terminal closure before skipped status");
+            check(failTaskUpdates.Count == 2
+                && (string?)failTaskUpdates[0]["status"] == "succeeded"
+                && (long?)failTaskUpdates[0]["endedAtMs"] == 120L
+                && (string?)failTaskUpdates[1]["status"] == "failed"
+                && !failTaskUpdates[1].ContainsKey("startedAtMs"),
+                "UI-016 RunnerEventBatcher emits overwritten terminal closure before timestamp-less failed status without leaking StartedAtMs");
+
+            var edgeClosureEvents = new List<Dictionary<string, object?>>();
+            using (var batcher = new RunnerEventBatcher("run-ui016-edges", (payload, _, _) => edgeClosureEvents.Add((Dictionary<string, object?>)payload), flushIntervalMs: 0))
+            {
+                // Same-invocation terminal updates (e.g. OnTaskFailed + OnPostExecute) coalesce into 1 update
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{SAME}", null, "SameInv", "failed", DurationMs: 13, StartedAtMs: 45, EndedAtMs: 58));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{SAME}", null, "SameInv", "failed", DurationMs: 15, StartedAtMs: 45, EndedAtMs: 60));
+                // Terminal -> later-terminal with different StartedAtMs preserves both
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{TWO}", null, "TwoIters", "succeeded", DurationMs: 15, StartedAtMs: 45, EndedAtMs: 60));
+                batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate("{TWO}", null, "TwoIters", "succeeded", DurationMs: 10, StartedAtMs: 90, EndedAtMs: 100));
+                batcher.Flush(essential: true);
+
+                // > 512 chunking with closures (300 nodes x 2 = 600 updates -> 2 batches <= 512, each closure before latest)
+                for (var i = 0; i < 300; i++)
+                {
+                    batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate($"chunk-{i}", null, $"C{i}", "succeeded", DurationMs: 5, StartedAtMs: 10, EndedAtMs: 15));
+                    batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate($"chunk-{i}", null, $"C{i}", "running", StartedAtMs: 20));
+                }
+                batcher.FlushFinal();
+            }
+            var edgeBatches = edgeClosureEvents.Where(e => (string?)e["type"] == "execution.nodeStatus").ToList();
+            var edgeFirstUpdates = ((List<object?>)edgeBatches[0]["updates"]!).Cast<Dictionary<string, object?>>().ToList();
+            var sameUpdates = edgeFirstUpdates.Where(u => (string?)u["executableId"] == "{SAME}").ToList();
+            var twoUpdates = edgeFirstUpdates.Where(u => (string?)u["executableId"] == "{TWO}").ToList();
+            check(sameUpdates.Count == 1 && (long?)sameUpdates[0]["endedAtMs"] == 60L,
+                "UI-016 RunnerEventBatcher coalesces same-invocation terminal updates into 1 update");
+            check(twoUpdates.Count == 2 && (long?)twoUpdates[0]["endedAtMs"] == 60L && (long?)twoUpdates[1]["startedAtMs"] == 90L,
+                "UI-016 RunnerEventBatcher preserves earlier terminal when overwritten by a later iteration terminal");
+            var chunkBatches = edgeBatches.Skip(1).ToList();
+            var chunkFlat = chunkBatches.SelectMany(b => ((List<object?>)b["updates"]!).Cast<Dictionary<string, object?>>()).ToList();
+            var chunkOrderOk = chunkFlat.Count == 600
+                && Enumerable.Range(0, 300).All(i =>
+                    (string?)chunkFlat[i * 2]["executableId"] == (string?)chunkFlat[i * 2 + 1]["executableId"]
+                    && (string?)chunkFlat[i * 2]["status"] == "succeeded"
+                    && (string?)chunkFlat[i * 2 + 1]["status"] == "running");
+            check(chunkBatches.Count == 2 && chunkBatches.All(b => ((List<object?>)b["updates"]!).Count <= 512) && chunkOrderOk,
+                "UI-016 RunnerEventBatcher chunks 600 closure+running updates into <= 512 per event preserving closure-before-running order");
+
+            var collector = new Varia.Ssis.Engine.Telemetry.SsisExecutionTelemetryCollector();
+            collector.RecordNodeState("{A}", null, "Task A", "running", startedAtMs: 100);
+            collector.RecordNodeState("{A}", null, "Task A", "succeeded", durationMs: 50, startedAtMs: 100, endedAtMs: 150);
+            var iter2Fail = collector.RecordNodeState("{A}", null, "Task A", "failed");
+            check(!iter2Fail.StartedAtMs.HasValue,
+                "UI-016 SsisExecutionTelemetryCollector does not inherit StartedAtMs from a previously completed iteration");
+
             // M2: Quoted semicolon password extraction + CLI --param secret scrubbing.
             var quotedSecrets = RunnerSecretScrubber.ExtractConnectionSecrets("Server=db;User Id=sa;Password=\"abc;def;ghi\";Encrypt=True");
             check(quotedSecrets.Contains("abc;def;ghi"), "M2 RunnerSecretScrubber preserves quoted semicolons in passwords");

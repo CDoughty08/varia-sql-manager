@@ -26,6 +26,7 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
     private readonly object _emitGate = new();
     private readonly Queue<ExecutionEventEntry> _logQueue = new();
     private readonly Dictionary<string, ExecutionNodeStateUpdate> _pendingStatuses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ExecutionNodeStateUpdate> _pendingClosures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PathRowCountItem> _pendingRowCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer? _timer;
 
@@ -108,8 +109,12 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
         lock (_gate)
         {
             if (_disposed) return;
+            var hadExisting = _pendingStatuses.TryGetValue(key, out var existing);
             var effectiveStart = update.StartedAtMs;
-            if (!effectiveStart.HasValue && _pendingStatuses.TryGetValue(key, out var existing) && existing.StartedAtMs.HasValue)
+            if (!effectiveStart.HasValue
+                && hadExisting
+                && string.Equals(existing!.Status, "running", StringComparison.OrdinalIgnoreCase)
+                && existing.StartedAtMs.HasValue)
             {
                 effectiveStart = existing.StartedAtMs;
             }
@@ -117,6 +122,16 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
             if (effectiveStart.HasValue && effectiveEnd.HasValue && effectiveEnd.Value < effectiveStart.Value)
             {
                 effectiveEnd = effectiveStart.Value;
+            }
+            if (hadExisting
+                && IsTerminalNodeStatus(existing!.Status)
+                && !_pendingClosures.ContainsKey(key)
+                && (!IsTerminalNodeStatus(update.Status)
+                    || !effectiveStart.HasValue
+                    || !existing.StartedAtMs.HasValue
+                    || effectiveStart.Value != existing.StartedAtMs.Value))
+            {
+                _pendingClosures[key] = existing;
             }
             _pendingStatuses[key] = new ExecutionNodeStateUpdate(
                 ExecutableId: string.IsNullOrWhiteSpace(update.ExecutableId) ? null : Clip(update.ExecutableId!, MaxSourceChars),
@@ -190,8 +205,21 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
             if (_disposed && !allowWhenFinalizing) return false;
             if (_pendingStatuses.Count > 0)
             {
-                statuses = [.. _pendingStatuses.Values];
+                statuses = new List<ExecutionNodeStateUpdate>(_pendingStatuses.Count + _pendingClosures.Count);
+                foreach (var pair in _pendingStatuses)
+                {
+                    if (_pendingClosures.TryGetValue(pair.Key, out var closure))
+                    {
+                        statuses.Add(closure);
+                    }
+                    statuses.Add(pair.Value);
+                }
                 _pendingStatuses.Clear();
+                _pendingClosures.Clear();
+            }
+            else if (_pendingClosures.Count > 0)
+            {
+                _pendingClosures.Clear();
             }
             if (_pendingRowCounts.Count > 0)
             {
@@ -340,6 +368,11 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
         "rows" => "rows",
         _ => "info",
     };
+
+    private static bool IsTerminalNodeStatus(string? status) =>
+        string.Equals(status, "succeeded", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase);
 
     private static string Clip(string value, int maxChars) =>
         string.IsNullOrEmpty(value) ? string.Empty : (value.Length <= maxChars ? value : value[..maxChars]);
