@@ -548,8 +548,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       editor.focus()
     } else this.pendingFocus = id
   }
-  /** For a document that draws what takes its focus only once its whole text is read (a deadlock graph): gives it the focus that
-   *  waits for it, unless the user has done something since, which that focus then never overrides. */
+  /** Gives document `id` the focus that waits for it, once it can take it: a deadlock graph is drawn only from its whole text, and
+   *  a pane is placed only after the layout is restored. Unless the user has done something since: it then lapses. */
   focusWaiting(id: string): void {
     if (this.pendingFocus !== id || this.getSnapshot().activeId !== id) return
     if (focusHeld() || this.pendingFocusInput !== windows.inputRevision) this.pendingFocus = ''

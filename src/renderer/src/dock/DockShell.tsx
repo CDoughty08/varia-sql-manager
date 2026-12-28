@@ -453,6 +453,11 @@ function DockShellInner<
     return () => { clearInterval(poll) }
   }, [anyPopout, popoutManager])
 
+  // A file from the command line opens before its pane is in the layout, where nothing takes the focus until Dockview has
+  // placed the pane, in the next frame.
+  useEffect(() => {
+    if (restored && workspace === 'sql') return requestFrame(() => { const { documents } = workbench; documents.focusWaiting(documents.getSnapshot().activeId) })
+  }, [restored])
   useEffect(() => { if (apiRef.current) syncHeaders(apiRef.current) }, [panelTabs])
   useEffect(() => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) }, [hidden])
   useEffect(() => {
