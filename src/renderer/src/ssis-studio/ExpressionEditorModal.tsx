@@ -24,6 +24,10 @@ export interface ExpressionEditorModalProps {
   readonly evaluate: (input: SsisEvaluateExpressionInput) => Promise<SsisEvaluateExpressionResult>
   readonly onApply: (expression: string) => void
   readonly onCancel: () => void
+  /** After every edit: whether the text differs from the one it opened with. */
+  readonly onEdited?: (changed: boolean) => void
+  /** Another number brings the window forward, because something waits for this expression. */
+  readonly raise?: number
 }
 
 type ScopeState = SsisExpressionScope & { readonly status: 'loading' | 'ready' | 'failed' }
@@ -122,7 +126,9 @@ export default function ExpressionEditorModal({
   loadScope,
   evaluate,
   onApply,
-  onCancel
+  onCancel,
+  onEdited,
+  raise = 0
 }: ExpressionEditorModalProps) {
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
@@ -174,6 +180,12 @@ export default function ExpressionEditorModal({
   useEffect(() => {
     textareaEl?.focus()
   }, [textareaEl])
+
+  useEffect(() => {
+    if (raise === 0) return
+    textareaRef.current?.focus()
+    setFooterTip('Apply or cancel this expression first: what it belongs to waits for it.')
+  }, [raise])
 
   // Build IPC overrides payload combining user overrides first, then request variables' previews
   // (prioritizing tokens referenced in the current expression) up to the backend's 128-override cap.
@@ -399,6 +411,9 @@ export default function ExpressionEditorModal({
   )
 
   const isDirty = expression !== request.initialExpression
+  const onEditedRef = useRef(onEdited)
+  onEditedRef.current = onEdited
+  useEffect(() => { onEditedRef.current?.(isDirty) }, [expression, isDirty])
 
   const requestCancel = useCallback(() => {
     if (isDirty) {
@@ -442,6 +457,7 @@ export default function ExpressionEditorModal({
     backdropClassName="ssis-expr-backdrop"
     onBackdropMouseDown={requestCancel}
     onClose={requestCancel}
+    raise={raise > 0 ? raise : undefined}
   >
     <div
       className="connection-modal ssis-expr-modal"

@@ -1568,6 +1568,80 @@ export function deleteDataFlowSelection(
   }
 }
 
+function cascadeComponentRefId(value: string, oldRefId: string, newRefId: string): string {
+  if (!oldRefId || !newRefId || oldRefId === newRefId) return value
+  if (value === oldRefId) return newRefId
+  if (value.startsWith(`${oldRefId}\\`)) return `${newRefId}${value.slice(oldRefId.length)}`
+  if (value.startsWith(`${oldRefId}.`)) return `${newRefId}${value.slice(oldRefId.length)}`
+  return value
+}
+
+/** The component under another RefId, which its inputs, outputs, connections and columns carry on. */
+export function withComponentRefId(c: SsisDataFlowComponentDto, newRefId: string): SsisDataFlowComponentDto {
+  if (c.refId === newRefId) return c
+  const cascadePrefix = (value: string): string => cascadeComponentRefId(value, c.refId, newRefId)
+  const cascadeColDetail = <T extends { readonly id?: string; readonly refId?: string; readonly lineageId?: string; readonly externalMetadataColumnId?: string }>(col: T): T => ({
+    ...col,
+    ...(col.id ? { id: cascadePrefix(col.id) } : {}),
+    ...(col.refId ? { refId: cascadePrefix(col.refId) } : {}),
+    ...(col.lineageId ? { lineageId: cascadePrefix(col.lineageId) } : {}),
+    ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascadePrefix(col.externalMetadataColumnId) } : {})
+  })
+  return {
+    ...c,
+    refId: newRefId,
+    inputs: c.inputs.map(inp => ({
+      ...inp,
+      id: cascadePrefix(inp.id),
+      refId: cascadePrefix(inp.refId)
+    })),
+    outputs: c.outputs.map(out => ({
+      ...out,
+      id: cascadePrefix(out.id),
+      refId: cascadePrefix(out.refId),
+      ...(out.synchronousInputId ? { synchronousInputId: cascadePrefix(out.synchronousInputId) } : {})
+    })),
+    ...(c.connections ? {
+      connections: c.connections.map(conn => ({
+        ...conn,
+        ...(conn.id ? { id: cascadePrefix(conn.id) } : {}),
+        ...(conn.refId ? { refId: cascadePrefix(conn.refId) } : {})
+      }))
+    } : {}),
+    ...(c.inputDetails ? {
+      inputDetails: c.inputDetails.map(d => ({
+        ...d,
+        id: cascadePrefix(d.id),
+        ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
+        inputColumns: d.inputColumns.map(cascadeColDetail),
+        externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+      }))
+    } : {}),
+    ...(c.outputDetails ? {
+      outputDetails: c.outputDetails.map(d => ({
+        ...d,
+        id: cascadePrefix(d.id),
+        ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
+        ...(d.synchronousInputId ? { synchronousInputId: cascadePrefix(d.synchronousInputId) } : {}),
+        outputColumns: d.outputColumns.map(cascadeColDetail),
+        externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+      }))
+    } : {})
+  }
+}
+
+/** A component as `rekeyDataFlowModelForTaskRename` leaves it in the model. */
+export function rekeyDataFlowComponentForTaskRename(component: SsisDataFlowComponentDto, oldTaskRefId: string, newTaskRefId: string): SsisDataFlowComponentDto {
+  return rekeyDataFlowModelForTaskRename({ components: [component], paths: [], layout: { nodes: {}, annotations: [] } }, oldTaskRefId, newTaskRefId).components[0]!
+}
+
+/** The component in the model that a save gave back, where a renamed one has another id than before. */
+export function findSavedComponent(components: readonly SsisDataFlowComponentDto[], before: SsisDataFlowComponentDto): SsisDataFlowComponentDto | undefined {
+  return (before.refId ? components.find(c => c.refId === before.refId) : undefined)
+    ?? components.find(c => c.name === before.name)
+    ?? components.find(c => c.id === before.id)
+}
+
 export function renameDataFlowComponent(
   state: DataFlowModelState,
   componentId: string,
@@ -1594,68 +1668,10 @@ export function renameDataFlowComponent(
     if (!refCollides) newRefId = candidate
   }
 
-  const cascadePrefix = (value: string): string => {
-    if (!oldRefId || !newRefId || oldRefId === newRefId) return value
-    if (value === oldRefId) return newRefId
-    if (value.startsWith(`${oldRefId}\\`)) return `${newRefId}${value.slice(oldRefId.length)}`
-    if (value.startsWith(`${oldRefId}.`)) return `${newRefId}${value.slice(oldRefId.length)}`
-    return value
-  }
+  const cascadePrefix = (value: string): string => cascadeComponentRefId(value, oldRefId, newRefId)
   const cascadeOpt = (value: string | undefined): string | undefined => (value ? cascadePrefix(value) : value)
 
-  const cascadeColDetail = <T extends { readonly id?: string; readonly refId?: string; readonly lineageId?: string; readonly externalMetadataColumnId?: string }>(col: T): T => ({
-    ...col,
-    ...(col.id ? { id: cascadePrefix(col.id) } : {}),
-    ...(col.refId ? { refId: cascadePrefix(col.refId) } : {}),
-    ...(col.lineageId ? { lineageId: cascadePrefix(col.lineageId) } : {}),
-    ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascadePrefix(col.externalMetadataColumnId) } : {})
-  })
-
-  const nextComponents = state.components.map(c => {
-    if (c.id !== componentId) return c
-    return {
-      ...c,
-      name: trimmed,
-      refId: newRefId,
-      inputs: c.inputs.map(inp => ({
-        ...inp,
-        id: cascadePrefix(inp.id),
-        refId: cascadePrefix(inp.refId)
-      })),
-      outputs: c.outputs.map(out => ({
-        ...out,
-        id: cascadePrefix(out.id),
-        refId: cascadePrefix(out.refId),
-        ...(out.synchronousInputId ? { synchronousInputId: cascadePrefix(out.synchronousInputId) } : {})
-      })),
-      ...(c.connections ? {
-        connections: c.connections.map(conn => ({
-          ...conn,
-          ...(conn.id ? { id: cascadePrefix(conn.id) } : {}),
-          ...(conn.refId ? { refId: cascadePrefix(conn.refId) } : {})
-        }))
-      } : {}),
-      ...(c.inputDetails ? {
-        inputDetails: c.inputDetails.map(d => ({
-          ...d,
-          id: cascadePrefix(d.id),
-          ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
-          inputColumns: d.inputColumns.map(cascadeColDetail),
-          externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
-        }))
-      } : {}),
-      ...(c.outputDetails ? {
-        outputDetails: c.outputDetails.map(d => ({
-          ...d,
-          id: cascadePrefix(d.id),
-          ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
-          ...(d.synchronousInputId ? { synchronousInputId: cascadePrefix(d.synchronousInputId) } : {}),
-          outputColumns: d.outputColumns.map(cascadeColDetail),
-          externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
-        }))
-      } : {})
-    }
-  })
+  const nextComponents = state.components.map(c => c.id === componentId ? { ...withComponentRefId(c, newRefId), name: trimmed } : c)
 
   const nextPaths = oldRefId && newRefId && oldRefId !== newRefId
     ? state.paths.map(p => ({

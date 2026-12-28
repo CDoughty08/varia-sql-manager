@@ -166,10 +166,9 @@ export default function LookupEditor({
     setConfig(prev => ({ ...prev, outputs: prev.outputs.filter(o => o.id !== id) }))
   }
 
-  const handleSave = () => {
-    onApply(applyLookupConfig(component, config))
-  }
-  useRegisterSsisEditorApply(() => { handleSave(); return true })
+  const buildUpdated = () => applyLookupConfig(component, config)
+  const handleSave = () => { onApply(buildUpdated()) }
+  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="Lookup Transform sections">

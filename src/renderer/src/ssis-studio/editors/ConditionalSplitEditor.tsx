@@ -8,9 +8,9 @@ import {
   type ConditionalSplitBranch,
   type ConditionalSplitConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
+import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
-import { useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConditionalSplitEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -31,6 +31,7 @@ export default function ConditionalSplitEditor({
   onCancel,
   onDirtyChange
 }: ConditionalSplitEditorProps) {
+  const openExpression = useExpressionOpener()
   const [config, setConfig] = useState<ConditionalSplitConfig>(() => parseConditionalSplitConfig(component))
 
   const exprVars = useMemo<readonly SsisExpressionVariableRef[]>(
@@ -82,7 +83,7 @@ export default function ConditionalSplitEditor({
   }
 
   const openBranchFx = async (branch: ConditionalSplitBranch) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: component.refId,
@@ -96,10 +97,9 @@ export default function ConditionalSplitEditor({
     }
   }
 
-  const handleSave = () => {
-    onApply(applyConditionalSplitConfig(component, config))
-  }
-  useRegisterSsisEditorApply(() => { handleSave(); return true })
+  const buildUpdated = () => applyConditionalSplitConfig(component, config)
+  const handleSave = () => { onApply(buildUpdated()) }
+  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">

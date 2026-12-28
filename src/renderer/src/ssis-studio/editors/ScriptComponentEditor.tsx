@@ -508,7 +508,7 @@ export default function ScriptComponentEditor({
       if (aliveRef.current) setActionBusy(false)
     }
   }
-  useRegisterSsisEditorApply(handleApplyOnly)
+  useRegisterSsisEditorApply(handleApplyOnly, buildUpdatedComponent)
 
   const handleApplyAndEdit = async () => {
     if (actionBusy || isVisualBasic || !onApplyAndEditScript) return

@@ -12,6 +12,7 @@ import { FileService } from '../src/renderer/src/services/files'
 import SsisEditorModal, { type SsisEditorModalProps } from '../src/renderer/src/ssis-studio/editors/SsisEditorModal'
 import { createSsisTabAdapter } from '../src/renderer/src/ssis-studio/SsisDocumentPanels'
 import { SsisDocumentService, ssisPackageDocId } from '../src/renderer/src/ssis-studio/SsisDocumentService'
+import SsisStudioModals from '../src/renderer/src/ssis-studio/SsisStudioModals'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -1444,5 +1445,74 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
     await act(async () => { await adapter.confirmMoveToWindow!([id], true) })
     expect(onApply).toHaveBeenCalledTimes(2)
     expect(confirmClose).toHaveBeenCalledTimes(2)
+  })
+
+  describe('with an Expression Editor open from it', () => {
+    const open = async (answers: ('save' | 'discard' | 'cancel')[] = []) => {
+      const { studio, docs, confirmClose } = createStudioHarness({ workspaces: makeSolution(), confirmClose: async () => ({ ok: true, value: answers.shift()! }) })
+      docs.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+      const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+      const workbench = { platform: 'linux', ssisStudio: studio, ssisDocuments: { properties: { liveSource: () => undefined } } } as unknown as Workbench
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SsisStudioModals, { liveConnections: [] }) })) })
+      cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+      const onApply = vi.fn()
+      const mounted = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), onApply }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: () => { void mounted.unmountModal() } })
+      const editor = () => mounted.container.querySelector<HTMLElement>('.ssis-editor-modal')
+      const expression = () => document.querySelector<HTMLElement>('.ssis-expr-modal')
+      const press = (inside: HTMLElement, name: string) => act(async () => { [...inside.querySelectorAll('button')].find(button => button.textContent?.trim() === name || button.getAttribute('aria-label') === name)!.click() })
+      const write = (text: string) => act(async () => { setInputValue(expression()!.querySelector('textarea')!, text) })
+      const id = ssisPackageDocId('pkg-1')
+      await act(async () => { editor()!.querySelector<HTMLButtonElement>('.ssis-ed-fx-btn')!.click() })
+      expect(expression()).not.toBeNull()
+      return { studio, docs, confirmClose, onApply, editor, expression, press, write, id }
+    }
+
+    it('is not saved without the expression, which comes forward and can still be applied', async () => {
+      const { studio, docs, onApply, editor, expression, press, write, id } = await open()
+      act(() => { setInputValue(editor()!.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!, 'Typed') })
+      await write('1 + 1')
+      editor()!.querySelector<HTMLInputElement>('input')!.focus()
+      expect(await act(async () => docs.save(id))).toBe(false)
+      expect(document.activeElement).toBe(expression()!.querySelector('textarea'))
+      expect(expression()!.textContent).toContain('Apply or cancel this expression first')
+      await press(editor()!, 'Apply Changes')
+      expect(onApply).not.toHaveBeenCalled()
+
+      await press(expression()!, 'Apply Expression')
+      expect(expression()).toBeNull()
+      expect(await act(async () => docs.save(id))).toBe(true)
+      expect(onApply.mock.calls[0]![0]).toMatchObject({ objectName: 'Typed', propertyExpressions: [{ expression: '1 + 1' }] })
+      expect(studio.getSnapshot().dirtyDocuments).toEqual([])
+    })
+
+    it('counts the expression as a change of its own, asks on close, and takes it along', async () => {
+      const { studio, docs, confirmClose, editor, expression, write, id } = await open(['cancel', 'save', 'discard'])
+      expect(studio.getSnapshot().dirtyDocuments).toEqual([])
+      await write('1 + 1')
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(1)
+      await write('')
+      expect(studio.getSnapshot().dirtyDocuments).toEqual([])
+      await write('1 + 1')
+      for (const asked of [1, 2]) {
+        expect(await act(async () => docs.close(id))).toBe(false)
+        expect(confirmClose).toHaveBeenCalledTimes(asked)
+        expect(expression()!.querySelector('textarea')!.value).toBe('1 + 1')
+        expect(document.activeElement).toBe(expression()!.querySelector('textarea'))
+      }
+      expect(await act(async () => docs.close(id))).toBe(true)
+      expect(editor()).toBeNull()
+      expect(expression()).toBeNull()
+    })
+
+    it('closes an unchanged one with it, and keeps a changed one when another is asked for', async () => {
+      const { onApply, editor, expression, press, write } = await open()
+      await write('1 + 1')
+      await act(async () => { editor()!.querySelector<HTMLButtonElement>('.ssis-ed-fx-btn')!.click() })
+      expect(expression()!.querySelector('textarea')!.value).toBe('1 + 1')
+      await write('')
+      await press(editor()!, 'Apply Changes')
+      expect(onApply).toHaveBeenCalledTimes(1)
+      expect(expression()).toBeNull()
+    })
   })
 })

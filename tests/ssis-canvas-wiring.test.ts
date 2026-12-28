@@ -21,7 +21,7 @@ import { minimapVisibilityStore } from '../src/renderer/src/ssis-studio/canvas/m
 import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
 import type { SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
-import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
+import { liveSourceKeyForDataFlow, liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -767,7 +767,12 @@ describe('an open editor with changes', () => {
   const edit = (host: HTMLElement, id: string) => act(async () => { canvas(host).editSelected!(id) })
   const savedPackage = () => vi.fn(async (input: { readonly executables: readonly SsisExecutableDto[] }) => ({ ...nightly, executables: input.executables }))
   const flowOf = (id: string) => ({ ...flow, taskId: id, taskRefId: `Package\\${id}`, components: flow.components.map(item => ({ ...item, id: `${id}-${item.id}`, name: `${id}-${item.id}` })) })
-  const savedFlow = () => vi.fn(async (input: { readonly taskId: string; readonly components: readonly { readonly id: string; readonly name: string }[] }) => ({ dataFlow: { ...flowOf(input.taskId), components: input.components.map(item => ({ ...component(item.id, 'Sort'), name: item.name })) } }))
+  /** The backend knows a component by its RefId, so a renamed one comes back with another id. */
+  const savedComponent = (item: { readonly id: string; readonly name: string }) => {
+    const id = item.name === item.id ? item.id : `${flowRef}\\${item.name}`
+    return { ...component(id, 'Sort'), refId: `${flowRef}\\${item.name}`, name: item.name }
+  }
+  const savedFlow = () => vi.fn(async (input: { readonly taskId: string; readonly components: readonly { readonly id: string; readonly name: string }[] }) => ({ dataFlow: { ...flowOf(input.taskId), components: input.components.map(item => savedComponent(item)) } }))
 
   it('counts as an unsaved package, whose Save applies it', async () => {
     const guard = asking(), savePackageGraph = savedPackage()
@@ -822,7 +827,7 @@ describe('an open editor with changes', () => {
     expect(guard.asked).toHaveLength(1)
     expect(openRemoteExtensionEditor).not.toHaveBeenCalled()
     await open()
-    await vi.waitFor(() => expect(openRemoteExtensionEditor).toHaveBeenCalledWith(expect.objectContaining(designer === 'Data Flow' ? { componentName: 'Renamed' } : { taskName: 'Renamed' })))
+    await vi.waitFor(() => expect(openRemoteExtensionEditor).toHaveBeenCalledWith(expect.objectContaining(designer === 'Data Flow' ? { componentId: `${flowRef}\\Renamed`, componentName: 'Renamed' } : { taskName: 'Renamed' })))
     if (designer === 'Data Flow') return
 
     // The native editor asks in the same way.
@@ -1014,5 +1019,44 @@ describe('an open editor with changes', () => {
     expect(guard.asked).toHaveLength(2)
     expect(nameField().value).toBe('b')
     expect(guard.ids()).toEqual([])
+  })
+
+  it('keeps what the Properties pane and the canvas changed on its task meanwhile', async () => {
+    const guard = asking(), savePackageGraph = savedPackage()
+    const { host, properties } = await mountDesigner('Control Flow', nightly, 2, { bind: guard.bind, studio: { ...guard.studio, savePackageGraph } })
+    const source = properties.liveSource(liveSourceKeyForPackage(packageId))!
+    const target = { kind: 'executable', packageId, executableId: 'b', executableName: 'Prepare' } as const
+    const saveIt = async () => {
+      await act(async () => { await source.save() })
+      expect(editors()).toEqual([])
+      return savePackageGraph.mock.lastCall![0].executables[1]!
+    }
+    await edit(host, 'b')
+    await type('Prepare Again')
+    act(() => { source.apply(target, 'exec:description', 'From the pane') })
+    expect(await saveIt()).toMatchObject({ objectName: 'Prepare Again', description: 'From the pane' })
+
+    await edit(host, 'b')
+    await act(async () => {
+      const field = editors()[0]!.querySelector<HTMLInputElement>('input[aria-label="Task Description"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'From the editor')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => { source.apply(target, 'exec:objectName', 'Renamed outside') })
+    expect(await saveIt()).toMatchObject({ objectName: 'Renamed outside', refId: 'Package\\Renamed outside', description: 'From the editor' })
+  })
+
+  it('of a component keeps what changed on it meanwhile, also when the Data Flow Task gets another name', async () => {
+    const guard = asking(), saveDataFlow = savedFlow()
+    const inTask = flow.components.map(item => ({ ...item, id: item.refId }))
+    const { host, properties, changeView } = await mountDesigner('Data Flow', nightly, 2, { bind: guard.bind, studio: { ...guard.studio, saveDataFlow, loadDataFlow: async () => ({ ...flow, components: inTask }) } })
+    await edit(host, `${flowRef}\\a`)
+    await type('Sorted')
+    const source = properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!
+    act(() => { source.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: `${flowRef}\\a`, componentName: 'a' }, 'dfComp:description', 'From the pane') })
+    changeView({ dataFlowTasks: [{ ...loadTask, objectName: 'Load all', refId: 'Package\\Load all' }] })
+    await act(async () => { await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids().find(id => id.startsWith('ssis-editor:'))!) })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save Data Flow pipeline"]')!.click() })
+    expect(saveDataFlow.mock.lastCall![0].components[0]).toMatchObject({ name: 'Sorted', refId: 'Package\\Load all\\Sorted', description: 'From the pane' })
   })
 })

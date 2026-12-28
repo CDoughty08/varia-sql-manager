@@ -131,6 +131,7 @@ import {
 } from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
+import { mergeConstraintEdit, mergeExecutableEdit } from '../editors/editor-merge'
 import { useEditorHandover } from './editor-handover'
 
 export type { PackageSubTab }
@@ -1000,22 +1001,27 @@ export default function PackageDesignerTab({
     return ensureAllPackageChangesSaved()
   }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
 
-  const confirmOpenEditorsThenSavePackage = useCallback(async (): Promise<boolean> => {
+  const confirmOpenEditors = useCallback(async (): Promise<boolean> => {
     const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(doc => isSsisEditorDirtyDoc(doc.id, packageId))
     if (hasDirtyEditors) {
       const confirmed = await ssisStudio.confirmPackageEditorsDirty(packageId)
       if (!confirmed || !mountedRef.current) return false
     }
-    return ensureAllPackageChangesSaved()
-  }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
+    return true
+  }, [packageId, ssisStudio])
 
-  /** A task as its saved package has it: applying the open editor may have renamed it. */
-  const savedExecutable = (exec: SsisExecutableDto): SsisExecutableDto => {
-    const model = historyRef.current?.current
-    if (!model) return exec
-    return [model.executables, ...model.eventHandlers.map(handler => handler.executables)]
-      .map(executables => findExecutableById(executables, exec.id)).find(found => found) ?? exec
-  }
+  const confirmOpenEditorsThenSavePackage = useCallback(async (): Promise<boolean> =>
+    await confirmOpenEditors() && ensureAllPackageChangesSaved(), [confirmOpenEditors, ensureAllPackageChangesSaved])
+
+  /** The same for another editor of a task, which gets it as the saved package has it: applying the open editor may have renamed it. */
+  const saveForEditorOf = useCallback(async (exec: SsisExecutableDto): Promise<SsisExecutableDto | null> => {
+    const live = (item: SsisExecutableDto) => (historyRef.current && findExecutableAnywhere(historyRef.current.current, item.id)?.executable) ?? item
+    if (!await confirmOpenEditors()) return null
+    // A task without a DTSID is known by its RefId, which a rename changes once it is saved.
+    const applied = live(exec)
+    if (!await ensureAllPackageChangesSaved() || !mountedRef.current) return null
+    return live(applied)
+  }, [confirmOpenEditors, ensureAllPackageChangesSaved])
 
   const isLogicalDirty = historyRef.current?.isLogicalDirty ?? false
   const logicalRevision = historyRef.current?.logicalRevision ?? 0
@@ -1569,14 +1575,14 @@ export default function PackageDesignerTab({
       kind: 'executable',
       executable: exec,
       forceGeneric: options?.forceGeneric,
-      onApply: updated => {
+      onApply: (updated, opened) => {
         let oldRefId = ''
         let newRefId = ''
         commitScopeMutation(
           'logical',
           scope => {
             const before = findExecutableById(scope.executables, updated.id)
-            const next = replaceExecutableInScope(scope, updated)
+            const next = before ? replaceExecutableInScope(scope, mergeExecutableEdit(before, { base: exec, opened, updated })) : scope
             if (next !== scope && before) {
               const after = findExecutableById(next.executables, updated.id)
               oldRefId = before.refId
@@ -1801,8 +1807,11 @@ export default function PackageDesignerTab({
       constraint: pc,
       fromLabel: findLabel(pc.fromRefId),
       toLabel: findLabel(pc.toRefId),
-      onApply: updated => {
-        commitScopeMutation('logical', scope => replaceConstraintInScope(scope, updated))
+      onApply: (updated, opened) => {
+        commitScopeMutation('logical', scope => {
+          const live = findConstraintById(scope.executables, scope.precedenceConstraints, pc.id)
+          return live ? replaceConstraintInScope(scope, mergeConstraintEdit(live, { base: pc, opened, updated })) : scope
+        })
       }
     })
   }, [selectedConstraints, activeScope, commitScopeMutation, leaveEditor])
@@ -2525,9 +2534,8 @@ export default function PackageDesignerTab({
     }
 
     try {
-      const saved = await confirmOpenEditorsThenSavePackage()
-      if (!saved || !mountedRef.current) return
-      const live = savedExecutable(exec)
+      const live = await saveForEditorOf(exec)
+      if (!live) return
       const result = await ssisStudio.openWinFormsEditor({
         packageId,
         targetKind: 'task',
@@ -2563,7 +2571,7 @@ export default function PackageDesignerTab({
     activeScope,
     winFormsSupported,
     projectTrusted,
-    confirmOpenEditorsThenSavePackage,
+    saveForEditorOf,
     ssisStudio,
     packageId,
     reloadPackageGraph
@@ -2573,13 +2581,12 @@ export default function PackageDesignerTab({
     setSaveError('')
     try {
       // M-15 + H-12: Flush dirty Control Flow & Data Flow edits before launching remote extension reflection.
-      const saved = await confirmOpenEditorsThenSavePackage()
-      if (!saved || !mountedRef.current) return
-      const live = savedExecutable(exec)
+      const live = await saveForEditorOf(exec)
+      if (!live) return
       await ssisStudio.openRemoteExtensionEditor({
         packageId,
         targetKind: 'task',
-        taskId: live.dtsId || live.id,
+        taskId: live.dtsId || live.refId || live.id,
         taskRefId: live.refId,
         taskName: live.objectName
       })
@@ -2588,7 +2595,7 @@ export default function PackageDesignerTab({
         setSaveError(error instanceof Error ? error.message : 'Could not open extension properties editor.')
       }
     }
-  }, [confirmOpenEditorsThenSavePackage, ssisStudio, packageId])
+  }, [saveForEditorOf, ssisStudio, packageId])
 
   const handleRefreshLibrary = useCallback(() => {
     void ssisStudio.refreshSharedScripts()

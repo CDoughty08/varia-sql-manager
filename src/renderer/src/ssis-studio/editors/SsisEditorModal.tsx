@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
+import { openExpressionEditor, type SsisExpressionEditorControl } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
 import type {
@@ -25,8 +26,10 @@ import ConstraintEditor from './ConstraintEditor'
 import DerivedColumnEditor from './DerivedColumnEditor'
 import {
   SsisEditorApplyContext,
+  SsisEditorExpressionContext,
   type SsisEditorApplyHandler,
-  type SsisEditorApplyRegistrar
+  type SsisEditorApplyRegistrar,
+  type SsisExpressionOpener
 } from './editor-apply-context'
 import {
   resolveConstraintEditorRoute,
@@ -47,21 +50,24 @@ export type SsisEditorModalTarget =
     readonly kind: 'executable'
     readonly executable: SsisExecutableDto
     readonly forceGeneric?: boolean
-    readonly onApply: (updated: SsisExecutableDto) => void
+    /** `opened` is what the editor would have applied without an edit (`editor-merge.ts`). */
+    readonly onApply: (updated: SsisExecutableDto, opened: SsisExecutableDto) => void
   }
   | {
     readonly kind: 'constraint'
     readonly constraint: SsisPrecedenceConstraintDto
     readonly fromLabel?: string
     readonly toLabel?: string
-    readonly onApply: (updated: SsisPrecedenceConstraintDto) => void
+    /** `opened` is what the editor would have applied without an edit (`editor-merge.ts`). */
+    readonly onApply: (updated: SsisPrecedenceConstraintDto, opened: SsisPrecedenceConstraintDto) => void
   }
   | {
     readonly kind: 'component'
     readonly component: SsisDataFlowComponentDto
     readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
     readonly forceGeneric?: boolean
-    readonly onApply: (updated: SsisDataFlowComponentDto) => void
+    /** `opened` is what the editor would have applied without an edit (`editor-merge.ts`). */
+    readonly onApply: (updated: SsisDataFlowComponentDto, opened: SsisDataFlowComponentDto) => void
   }
 
 export interface SsisScriptVariableOption {
@@ -138,13 +144,18 @@ export default function SsisEditorModal({
 
   const [showPropertyGrid, setShowPropertyGrid] = useState(forceGenericFlag)
   const [dirtyState, setDirtyState] = useState<{ readonly scopeKey: string; readonly revision: number } | null>(null)
-  const dirty = dirtyState?.scopeKey === dirtyScopeKey && dirtyState.revision > 0
-  const dirtyRevision = dirty ? dirtyState!.revision : 0
+  // An open Expression Editor holds text of this editor: 0 while that is as it was, otherwise the revision of its last edit.
+  const [expressionRevision, setExpressionRevision] = useState(0)
+  const lastRevisionRef = useRef(0)
+  const dirtyRevision = Math.max(dirtyState?.scopeKey === dirtyScopeKey ? dirtyState.revision : 0, expressionRevision)
+  const dirty = dirtyRevision > 0
   const [raiseSeq, setRaiseSeq] = useState(0)
   const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | null>(null)
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   const applyHandlerRef = useRef<SsisEditorApplyHandler | null>(null)
+  const openedRef = useRef<unknown>(undefined)
+  const expressionRef = useRef<{ readonly control: SsisExpressionEditorControl; changed: boolean } | null>(null)
   const committedFieldRef = useRef<HTMLElement | null>(null)
   const dirtyScopeKeyRef = useRef(dirtyScopeKey)
   dirtyScopeKeyRef.current = dirtyScopeKey
@@ -156,8 +167,9 @@ export default function SsisEditorModal({
     dispose(): void
   } | null>(null)
 
-  const registerApply = useCallback<SsisEditorApplyRegistrar>(handler => {
+  const registerApply = useCallback<SsisEditorApplyRegistrar>((handler, opened) => {
     applyHandlerRef.current = handler
+    openedRef.current = opened
     return () => {
       if (applyHandlerRef.current === handler) applyHandlerRef.current = null
     }
@@ -170,10 +182,46 @@ export default function SsisEditorModal({
     }
   }, [])
 
+  const openExpression = useCallback<SsisExpressionOpener>(async request => {
+    let mine: typeof expressionRef.current = null
+    const isOpen = () => mine !== null && expressionRef.current === mine
+    try {
+      return await openExpressionEditor(request, {
+        opened: control => { expressionRef.current = mine = { control, changed: false } },
+        edited: changed => {
+          if (!mine || !isOpen()) return
+          mine.changed = changed
+          setExpressionRevision(changed ? ++lastRevisionRef.current : 0)
+        }
+      })
+    } finally {
+      if (isOpen()) {
+        expressionRef.current = null
+        setExpressionRevision(0)
+      }
+    }
+  }, [])
+
+  const closeExpression = useCallback(() => {
+    const open = expressionRef.current
+    expressionRef.current = null
+    setExpressionRevision(0)
+    open?.control.close()
+  }, [])
+  useEffect(() => closeExpression, [closeExpression])
+
+  /** Applying closes this editor, after which an expression still being written would have nowhere to go. */
+  const waitsForExpression = (): boolean => {
+    if (!expressionRef.current?.changed) return false
+    expressionRef.current.control.raise()
+    return true
+  }
+
   const clearDirtyState = useCallback(() => {
     clearDirtyRegistration()
     setDirtyState(null)
-  }, [clearDirtyRegistration])
+    closeExpression()
+  }, [clearDirtyRegistration, closeExpression])
 
   useEffect(() => {
     setShowPropertyGrid(forceGenericFlag)
@@ -183,10 +231,7 @@ export default function SsisEditorModal({
 
   const bumpDirty = useCallback(() => {
     const scopeKey = dirtyScopeKeyRef.current
-    setDirtyState(prev => ({
-      scopeKey,
-      revision: prev?.scopeKey === scopeKey ? prev.revision + 1 : 1
-    }))
+    setDirtyState({ scopeKey, revision: ++lastRevisionRef.current })
   }, [])
 
   const markDirty = useCallback((isDirty: boolean) => {
@@ -242,6 +287,7 @@ export default function SsisEditorModal({
       setPendingAction('toggleView')
       return
     }
+    closeExpression()
     setShowPropertyGrid(v => !v)
   }
 
@@ -305,6 +351,7 @@ export default function SsisEditorModal({
   prepareForQuestionRef.current = prepareForQuestion
 
   const applyFromCloseGuard = async (): Promise<boolean> => {
+    if (waitsForExpression()) return false
     if (dialogEl?.querySelector('[aria-invalid="true"]')) {
       setRaiseSeq(n => n + 1)
       return false
@@ -330,7 +377,7 @@ export default function SsisEditorModal({
   applyFromCloseGuardRef.current = applyFromCloseGuard
 
   const raiseEditorWindow = () => {
-    setRaiseSeq(n => n + 1)
+    if (!waitsForExpression()) setRaiseSeq(n => n + 1)
   }
   const raiseEditorWindowRef = useRef(raiseEditorWindow)
   raiseEditorWindowRef.current = raiseEditorWindow
@@ -384,6 +431,13 @@ export default function SsisEditorModal({
     return () => disp?.dispose?.()
   }, [ssisStudio, editorDocId])
 
+  const applyEdited = (apply: () => void) => {
+    if (waitsForExpression()) return
+    apply()
+    forceClose()
+  }
+  const opened = <T,>() => openedRef.current as T
+
   return <DialogWindow
     kind="ssisEditor"
     title={headingTitle}
@@ -392,6 +446,7 @@ export default function SsisEditorModal({
     onClose={requestClose}
     raise={raiseSeq > 0 ? raiseSeq : undefined}
   >
+    <SsisEditorExpressionContext.Provider value={openExpression}>
     <SsisEditorApplyContext.Provider value={registerApply}>
     <div
       ref={setDialogEl}
@@ -451,7 +506,7 @@ export default function SsisEditorModal({
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       />}
 
@@ -463,7 +518,7 @@ export default function SsisEditorModal({
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
@@ -474,7 +529,7 @@ export default function SsisEditorModal({
         packageId={packageId}
         connections={connections}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
         onOpenInSqlWorkbench={onOpenInSqlWorkbench}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
@@ -489,9 +544,10 @@ export default function SsisEditorModal({
         sharedScripts={sharedScripts}
         initialTier={initialScriptTier}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onApplyAndEditScript={onEditScript ? async (updated, opts) => {
-          target.onApply(updated)
+          if (waitsForExpression()) return
+          target.onApply(updated, opened())
           clearDirtyState()
           await onEditScript(opts)
           forceClose()
@@ -508,7 +564,7 @@ export default function SsisEditorModal({
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : <ForEachLoopEditor
         key={targetKey}
@@ -516,7 +572,7 @@ export default function SsisEditorModal({
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       />)}
 
@@ -525,7 +581,7 @@ export default function SsisEditorModal({
         mode="component"
         component={target.component}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : route.editor === 'derivedColumn' ? <DerivedColumnEditor
         key={targetKey}
@@ -534,7 +590,7 @@ export default function SsisEditorModal({
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : route.editor === 'lookup' ? <LookupEditor
         key={targetKey}
@@ -542,7 +598,7 @@ export default function SsisEditorModal({
         upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : route.editor === 'conditionalSplit' ? <ConditionalSplitEditor
         key={targetKey}
@@ -551,7 +607,7 @@ export default function SsisEditorModal({
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : route.editor === 'scriptComponent' ? <ScriptComponentEditor
         key={targetKey}
@@ -566,9 +622,10 @@ export default function SsisEditorModal({
         hasConnectedPaths={hasConnectedPaths}
         initialTier={initialScriptTier}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onApplyAndEditScript={onEditScript ? async (updated, opts) => {
-          target.onApply(updated)
+          if (waitsForExpression()) return
+          target.onApply(updated, opened())
           clearDirtyState()
           await onEditScript(opts)
           forceClose()
@@ -582,7 +639,7 @@ export default function SsisEditorModal({
         upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : <FlatFileEditor
         key={targetKey}
@@ -590,7 +647,7 @@ export default function SsisEditorModal({
         upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}
-        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       />)}
 
@@ -614,5 +671,6 @@ export default function SsisEditorModal({
       />}
     </div>
     </SsisEditorApplyContext.Provider>
+    </SsisEditorExpressionContext.Provider>
   </DialogWindow>
 }

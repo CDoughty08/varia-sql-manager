@@ -7,7 +7,6 @@ import {
   serializeScriptTaskConfig,
   type ScriptTaskConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import {
   defaultTierATargetFramework,
@@ -24,7 +23,7 @@ import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
-import { useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ScriptTaskEditorProps {
   readonly executable: SsisExecutableDto
@@ -98,6 +97,7 @@ export default function ScriptTaskEditor({
   winFormsDisabledReason
 }: ScriptTaskEditorProps) {
   const [tab, setTab] = useState<ScriptTaskTab>('script')
+  const openExpression = useExpressionOpener()
   const [objectName, setObjectName] = useState(executable.objectName)
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
@@ -233,7 +233,7 @@ export default function ScriptTaskEditor({
   }
 
   const handleOpenFx = async (propName: string) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -383,7 +383,7 @@ export default function ScriptTaskEditor({
       if (aliveRef.current) setActionBusy(false)
     }
   }
-  useRegisterSsisEditorApply(handleApplyOnly)
+  useRegisterSsisEditorApply(handleApplyOnly, buildUpdatedExecutable)
 
   const handleApplyAndEdit = async () => {
     if (actionBusy || isVisualBasic || !onApplyAndEditScript) return

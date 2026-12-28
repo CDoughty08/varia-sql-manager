@@ -81,6 +81,8 @@ import {
   remapTaskRefId,
   settleDroppedComponents,
   renameDataFlowComponent,
+  findSavedComponent,
+  rekeyDataFlowComponentForTaskRename,
   replaceDataFlowComponent,
   toComponentEdits,
   toPathEdits,
@@ -125,6 +127,7 @@ import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
 import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
+import { mergeComponentEdit } from '../editors/editor-merge'
 import { useEditorHandover } from './editor-handover'
 
 const dataFlowEditorKinds: readonly SsisEditorKind[] = ['comp']
@@ -1651,6 +1654,7 @@ export default function DataFlowView({
     if (!comp) return
     if (!leaveEditor({ kind: 'component', id: comp.id, forceGeneric }, forceGeneric ? undefined : `comp:${comp.id || comp.refId}`)) return
     const owningTaskId = currentSessionTaskIdRef.current ?? undefined
+    const owningTaskRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
     editorTaskIdRef.current = owningTaskId
     const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
     setEditorTarget({
@@ -1658,8 +1662,15 @@ export default function DataFlowView({
       component: comp,
       upstreamColumns: upstream,
       forceGeneric,
-      onApply: updated => {
-        commitMutation('logical', cur => replaceDataFlowComponent(cur, updated), owningTaskId ? { targetTaskId: owningTaskId } : undefined)
+      onApply: (updated, opened) => {
+        // Renaming the Data Flow Task meanwhile gave its components other ids.
+        const nowRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId
+        const now = (item: SsisDataFlowComponentDto) => rekeyDataFlowComponentForTaskRename(item, owningTaskRefId, nowRefId)
+        const change = { base: now(comp), opened: now(opened), updated: now(updated) }
+        commitMutation('logical', cur => {
+          const live = cur.components.find(item => item.id === change.base.id)
+          return live ? replaceDataFlowComponent(cur, mergeComponentEdit(live, change)) : cur
+        }, owningTaskId ? { targetTaskId: owningTaskId } : undefined)
       }
     })
   }, [selectedComponents, model, commitMutation, leaveEditor])
@@ -1769,9 +1780,7 @@ export default function DataFlowView({
         }
       }
       if (!mountedRef.current) return
-      const canonicalComp = historyRef.current?.current.components.find(
-        c => c.id === comp.id || (comp.refId && c.refId === comp.refId) || c.name === comp.name
-      ) ?? comp
+      const canonicalComp = findSavedComponent(historyRef.current?.current.components ?? [], comp) ?? comp
       const targetId = canonicalComp.refId || canonicalComp.id
       const chosenTier = opts?.tier ?? initialTierByCompRef.current.get(comp.id)
       const ext = await ssisStudio.ensureScriptExternalized({
@@ -1822,9 +1831,7 @@ export default function DataFlowView({
       const dfOk = await saveLogicalDataFlow()
       if (!dfOk) throw new Error('Could not save Data Flow changes before linking shared script.')
     }
-    const canonicalComp = historyRef.current?.current.components.find(
-      c => c.id === comp.id || (comp.refId && c.refId === comp.refId) || c.name === comp.name
-    ) ?? comp
+    const canonicalComp = findSavedComponent(historyRef.current?.current.components ?? [], comp) ?? comp
     const targetId = canonicalComp.refId || canonicalComp.id
     await ssisStudio.linkSharedScript({
       ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
@@ -2282,9 +2289,7 @@ export default function DataFlowView({
     setEditorTarget(null)
     if (options?.saveFirst) {
       if (!await saveLogicalDataFlow() || !mountedRef.current) return
-      // The save may have given a renamed component another id.
-      const { id: oldId, refId, name } = comp
-      comp = historyRef.current?.current.components.find(c => c.id === oldId || (refId && c.refId === refId) || c.name === name) ?? comp
+      comp = findSavedComponent(historyRef.current?.current.components ?? [], comp) ?? comp
     }
     const drawerIds = [id, comp.refId, comp.id]
     setBindingDrawer(prev => (prev && drawerIds.includes(prev.targetId) ? { ...prev, detaching: true } : prev))
@@ -2916,6 +2921,11 @@ export default function DataFlowView({
         const editorsOk = await ssisStudio.confirmPackageEditorsDirty(packageGraph.packageId)
         if (!editorsOk || !mountedRef.current) return
       }
+      // Applying the open editor may have renamed it, and a save gives a renamed component another id.
+      const task = () => taskSessionsRef.current.get(taskMeta.taskId)?.taskMeta ?? taskMeta
+      const inTask = (item: SsisDataFlowComponentDto, taskRefId: string) => rekeyDataFlowComponentForTaskRename(item, taskRefId, task().taskRefId)
+      const asked = inTask(comp, taskMeta.taskRefId), askedIn = task().taskRefId
+      const applied = historyRef.current?.current.components.find(item => item.id === asked.id) ?? asked
       const pkgDirtyNow = packageDirtyRef.current || (ssisStudio.getSnapshot().dirtyDocuments?.some(doc => doc.id === `pkg:${packageGraph.packageId}`) ?? false)
       if (pkgDirtyNow && onEnsurePackageSavedRef.current) {
         const pkgOk = await onEnsurePackageSavedRef.current()
@@ -2923,15 +2933,14 @@ export default function DataFlowView({
       }
       const dfOk = await flushAllDirtySessions()
       if (!dfOk || !mountedRef.current) return
+      const before = inTask(applied, askedIn)
+      const saved = findSavedComponent(historyRef.current?.current.components ?? [], before) ?? before
       await ssisStudio.openRemoteExtensionEditor({
         packageId: packageGraph.packageId,
         targetKind: 'component',
-        taskId: taskMeta.taskId,
-        taskRefId: taskMeta.taskRefId,
-        taskName: taskMeta.taskName,
-        componentId: comp.id,
-        // Applying the open editor may have renamed it.
-        componentName: historyRef.current?.current.components.find(item => item.id === comp.id)?.name ?? comp.name
+        ...task(),
+        componentId: saved.id,
+        componentName: saved.name
       })
     } catch (error) {
       if (mountedRef.current) {
@@ -3917,9 +3926,7 @@ export default function DataFlowView({
           const dfOk = await saveLogicalDataFlow()
           if (!dfOk) return { ok: false, error: 'Could not save Data Flow changes before promoting to a shared script.' }
         }
-        const canonicalComp = historyRef.current?.current.components.find(
-          c => c.id === promoteScriptComp.id || (promoteScriptComp.refId && c.refId === promoteScriptComp.refId) || c.name === promoteScriptComp.name
-        ) ?? promoteScriptComp
+        const canonicalComp = findSavedComponent(historyRef.current?.current.components ?? [], promoteScriptComp) ?? promoteScriptComp
         const targetId = canonicalComp.refId || canonicalComp.id
         const cleanGitMode = !readAuthoritativeSidecar().seededFromDesignTime
         const chosenTier = initialTierByCompRef.current.get(promoteScriptComp.id)
