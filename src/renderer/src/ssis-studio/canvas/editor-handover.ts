@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ssisEditorDirtyDocPrefix, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
 import type { SsisStudioService } from '../SsisStudioService'
 
+/** The `opening` of the next editor target: a new one builds the form again from the item as it is now, also for the item already shown. */
+export const nextOpening = (shown: { readonly opening?: number } | null): number => shown ? (shown.opening ?? 0) + 1 : 0
+
 /**
  * A designer shows one editor at a time, so the next one, or anything else that takes its place, waits for the user's
  * answer about the changes in it. `leave` returns whether the caller may go on now. When it may not, `run` gets the request

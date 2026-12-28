@@ -128,7 +128,7 @@ import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../Bluepri
 import ScriptBindingInspector from '../ScriptBindingInspector'
 import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
 import { mergeComponentEdit } from '../editors/editor-merge'
-import { useEditorHandover } from './editor-handover'
+import { nextOpening, useEditorHandover } from './editor-handover'
 
 const dataFlowEditorKinds: readonly SsisEditorKind[] = ['comp']
 /** What waits for the open editor's changes to be applied or dropped. */
@@ -1672,8 +1672,9 @@ export default function DataFlowView({
     editedComponentRef.current = { key, live }
     let base = comp
     const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
-    setEditorTarget({
+    setEditorTarget(shown => ({
       kind: 'component',
+      opening: nextOpening(shown),
       component: comp,
       upstreamColumns: upstream,
       forceGeneric,
@@ -1685,7 +1686,7 @@ export default function DataFlowView({
         base = updated
         return true
       }
-    })
+    }))
   }, [selectedComponents, model, commitMutation, leaveEditor])
 
   // Promoting takes the editor's place, with the component as it is once the editor's changes are applied or dropped.

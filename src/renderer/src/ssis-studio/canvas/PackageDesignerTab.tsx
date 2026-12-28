@@ -132,7 +132,7 @@ import {
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
 import { mergeConstraintEdit, mergeExecutableEdit } from '../editors/editor-merge'
-import { useEditorHandover } from './editor-handover'
+import { nextOpening, useEditorHandover } from './editor-handover'
 
 export type { PackageSubTab }
 
@@ -1572,8 +1572,9 @@ export default function PackageDesignerTab({
 
     if (!leaveEditor({ kind: 'executable', id: exec.id, options }, options?.forceGeneric ? undefined : `exec:${exec.id || exec.refId}`)) return
     let base = exec
-    setEditorTarget({
+    setEditorTarget(shown => ({
       kind: 'executable',
+      opening: nextOpening(shown),
       executable: exec,
       forceGeneric: options?.forceGeneric,
       onApply: (updated, opened) => {
@@ -1598,7 +1599,7 @@ export default function PackageDesignerTab({
         if (found) base = updated
         return found
       }
-    })
+    }))
   }, [selectedNodes, activeScope, commitScopeMutation, leaveEditor])
 
   // Open pending ScriptTask / executable editor triggered from ScriptEditorTab's "Task Settings…" navigation.
@@ -1807,8 +1808,9 @@ export default function PackageDesignerTab({
       return walk(activeScope.state.executables) ?? refId
     }
     if (!leaveEditor({ kind: 'constraint', id: pc.id }, `pc:${pc.id || pc.refId}`)) return
-    setEditorTarget({
+    setEditorTarget(shown => ({
       kind: 'constraint',
+      opening: nextOpening(shown),
       constraint: pc,
       fromLabel: findLabel(pc.fromRefId),
       toLabel: findLabel(pc.toRefId),
@@ -1821,7 +1823,7 @@ export default function PackageDesignerTab({
         })
         return found
       }
-    })
+    }))
   }, [selectedConstraints, activeScope, commitScopeMutation, leaveEditor])
 
   runEditorRequestRef.current = request => {

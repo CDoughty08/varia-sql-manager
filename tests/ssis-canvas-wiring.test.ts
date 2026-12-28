@@ -1046,6 +1046,36 @@ describe('an open editor with changes', () => {
     expect(await saveIt()).toMatchObject({ objectName: 'Renamed outside', refId: 'Package\\Renamed outside', description: 'From the editor' })
   })
 
+  it.each(['task', 'constraint', 'component'] as const)('of a %s shows it as it is now when opened again without changes, and keeps that', async kind => {
+    const guard = asking(), savePackageGraph = savedPackage(), saveDataFlow = savedFlow(), inFlow = kind === 'component'
+    const constraint = { id: 'pc', refId: 'Package.PrecedenceConstraints[C]', dtsId: '{pc}', objectName: 'C', fromRefId: 'Package\\Prepare', toRefId: 'Package\\Child', value: 'Success', evalOp: 'Constraint', expression: '', logicalAnd: true, disabled: false }
+    const { host, properties } = await mountDesigner(inFlow ? 'Data Flow' : 'Control Flow', { ...nightly, precedenceConstraints: [constraint] } as SsisPackageGraphDto, 2, { bind: guard.bind, studio: { ...guard.studio, savePackageGraph, saveDataFlow } })
+    const open = () => act(async () => { canvas(host).editSelected!(kind === 'task' ? 'b' : inFlow ? 'a' : undefined, kind === 'constraint' ? 'pc' : undefined) })
+    await open()
+    act(() => {
+      if (kind === 'constraint') canvas(host).setConstraintValue!('Failure', 'pc')
+      else if (inFlow) properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'a', componentName: 'a' }, 'dfComp:description', 'From the pane')
+      else properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: 'b', executableName: 'Prepare' }, 'exec:description', 'From the pane')
+    })
+    await open()
+    expect(editors()).toHaveLength(1)
+    expect(guard.asked).toEqual([])
+    const fields = () => [...editors()[0]!.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')]
+    expect(fields().map(field => field.value)).toContain(kind === 'constraint' ? 'Failure' : 'From the pane')
+    if (kind === 'constraint') {
+      const pick = fields().find(field => [...(field as HTMLSelectElement).options ?? []].some(option => option.value === 'ExpressionAndConstraint'))!
+      await act(async () => {
+        pick.value = 'ExpressionOrConstraint'
+        pick.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+    } else await type('Sorted')
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save "][title*="(Ctrl+S)"]')!.click() })
+    expect(editors()).toEqual([])
+    const saved = inFlow ? saveDataFlow.mock.lastCall![0].components[0] : savePackageGraph.mock.lastCall![0]
+    if (kind === 'constraint') expect((saved as unknown as SsisPackageGraphDto).precedenceConstraints[0]).toMatchObject({ value: 'Failure', evalOp: 'ExpressionOrConstraint' })
+    else expect(inFlow ? saved : (saved as unknown as SsisPackageGraphDto).executables[1]).toMatchObject({ [inFlow ? 'name' : 'objectName']: 'Sorted', description: 'From the pane' })
+  })
+
   it('of a component keeps what changed on it meanwhile, also when the Data Flow Task gets another name', async () => {
     const guard = asking(), saveDataFlow = savedFlow()
     const inTask = flow.components.map(item => ({ ...item, id: item.refId }))
@@ -1094,13 +1124,14 @@ describe('an open editor with changes', () => {
     ['constraint', 'Control Flow', undefined, 'pc'],
     ['component', 'Data Flow', 'b', undefined]
   ] as const)('of a deleted %s is not taken for saved, and can be applied once that is back', async (kind, designer, id, constraintId) => {
-    const guard = asking('save', 'save')
+    const guard = asking('save', 'save', 'save')
     const constraint = { id: 'pc', refId: 'Package.PrecedenceConstraints[C]', dtsId: '{pc}', objectName: 'C', fromRefId: 'Package\\Prepare', toRefId: 'Package\\Child', value: 'Success', evalOp: 'Constraint', expression: '', logicalAnd: true, disabled: false }
     const { host } = await mountDesigner(designer, { ...nightly, precedenceConstraints: [constraint] } as SsisPackageGraphDto, 2, { bind: guard.bind, studio: guard.studio })
     await act(async () => { canvas(host).editSelected!(id, constraintId) })
     if (kind === 'constraint') {
       await act(async () => {
         const pick = editors()[0]!.querySelector<HTMLSelectElement>('select')!
+        pick.focus()
         pick.value = [...pick.options].find(option => !option.selected)!.value
         pick.dispatchEvent(new Event('change', { bubbles: true }))
       })
@@ -1111,7 +1142,17 @@ describe('an open editor with changes', () => {
     expect(editors()).toHaveLength(1)
     expect(editors()[0]!.querySelector('[role="alert"]')?.textContent).toContain(`This ${kind} is no longer on the canvas.`)
 
-    await act(async () => { [...editors()[0]!.querySelectorAll('button')].find(button => button.textContent === 'Keep Editing')!.click() })
+    // The save took the field's text, and the focus with it: either way out of the message gives that back.
+    const field = kind === 'constraint' ? editors()[0]!.querySelector('select') : nameField()
+    expect(document.activeElement?.textContent).toBe('Keep Editing')
+    await act(async () => { (document.activeElement as HTMLElement).click() })
+    expect(editors()[0]!.querySelector('[role="alert"]')).toBeNull()
+    expect(document.activeElement).toBe(field)
+    expect(await close()).toBe(false)
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(editors()[0]!.querySelector('[role="alert"]')).toBeNull()
+    expect(document.activeElement).toBe(field)
+
     await act(async () => { canvas(host).undo!() })
     expect(await close()).toBe(true)
     expect(editors()).toEqual([])
