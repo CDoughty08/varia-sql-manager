@@ -213,6 +213,24 @@ describe('PopoutWindows', () => {
     child.window.destroy()
     expect(popouts.raise(name)).toBe(false)
   })
+  it('keeps the size a window was asked for when hiding its menu bar gives the page the bar\'s height', () => {
+    /** The page's size after the next layout, as a BrowserWindow has it: until then it reads as before the bar went. */
+    const adopt = (platform: NodeJS.Platform, frameName: string) => {
+      const child = fakeWindow(1), size = { width: 760, height: 560 }
+      let freed = 0
+      Object.assign(child.window, {
+        getContentBounds: () => ({ x: 100, y: 80, ...size }),
+        setMenuBarVisibility: vi.fn(() => { freed = 26 }),
+        setContentSize: vi.fn((width: number, height: number) => { freed = 0; Object.assign(size, { width, height }) })
+      })
+      registry({ platform }).popouts.adopt(child.window, frameName)
+      return [size.width, size.height + freed, vi.mocked(child.window.setContentSize!).mock.calls.length]
+    }
+    for (const platform of ['win32', 'linux'] as const) for (const frameName of ['varia-editor-' + crypto.randomUUID(), name]) expect(adopt(platform, frameName), platform).toEqual([760, 560, 1])
+    // A dialog window is frameless, without a bar, and macOS keeps its own at the top of the screen.
+    expect(adopt('win32', 'varia-dialog-options-' + crypto.randomUUID())[2]).toBe(0)
+    expect(adopt('darwin', name)).toEqual([760, 560, 0])
+  })
   it('gives every window the zoom Chromium set on one (Ctrl+wheel, a pinch)', async () => {
     const { popouts, setZoomLevel } = registry()
     const first = fakeWindow(1), second = fakeWindow(2)

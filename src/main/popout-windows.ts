@@ -86,6 +86,7 @@ export interface PopoutWindow<W = unknown> {
   isVisible?(): boolean
   getBounds?(): Bounds
   getContentBounds?(): Bounds
+  setContentSize?(width: number, height: number): void
   /** Shows (restores) the window without activating it. */
   showInactive(): void
   /** Restores a minimized window; macOS and some Linux window managers do it only this way, which may activate it. */
@@ -308,7 +309,14 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect'] as const) contents.on(event, navigation => navigation.preventDefault())
     contents.on('input-event', (_event, input) => activation.note(input.type))
     // The application menu stays hidden, as on the main window; it still serves Electron's role keys there.
-    if (this.options.platform !== 'darwin') { window.setAutoHideMenuBar(false); window.setMenuBarVisibility(false) }
+    if (this.options.platform !== 'darwin') {
+      // Hiding the bar gives its height to the page at the next layout: a window restored at the size it was closed with would
+      // grow each time. The size is not compared first, since it reads as before until then. A dialog window has no bar.
+      const asked = dialog ? undefined : window.getContentBounds?.()
+      window.setAutoHideMenuBar(false)
+      window.setMenuBarVisibility(false)
+      if (asked) window.setContentSize?.(asked.width, asked.height)
+    }
     contents.setZoomLevel(this.options.zoomLevel())
     // Chromium's own zoom (Ctrl+wheel, a pinch) changes one window: every window takes it, so they stay alike.
     contents.on('zoom-changed', () => setImmediate(() => {

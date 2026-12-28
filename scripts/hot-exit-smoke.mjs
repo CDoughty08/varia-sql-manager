@@ -338,7 +338,7 @@ try {
     () => queryPopout.evaluate(prev => Math.abs(window.screenX - prev.x) >= 12 || Math.abs(window.screenY - prev.y) >= 12, beforeScreen),
     { timeout: 10000 }
   ).toBe(true)
-  const movedPos = await queryPopout.evaluate(() => ({ x: window.screenX, y: window.screenY }))
+  const movedPos = await queryPopout.evaluate(() => ({ x: window.screenX, y: window.screenY, width: innerWidth, height: innerHeight }))
   await quit('keeping OS query popout split tree')
   const popoutSession = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(popoutSession.groups.windows).toHaveLength(1)
@@ -350,6 +350,9 @@ try {
   await expect.poll(() => application.windows().length, { timeout: 30000 }).toBe(2)
   const restoredPopout = application.windows().find(other => other !== page)
   await expect(editorGroups(restoredPopout)).toHaveCount(2, { timeout: 30000 })
+  // It opens at the size it was closed with: hiding its menu bar adds no height.
+  const popoutSize = popout => popout.evaluate(() => [innerWidth, innerHeight])
+  await expect.poll(() => popoutSize(restoredPopout)).toEqual([movedPos.width, movedPos.height])
   await expect(outputPane(editorGroups(restoredPopout))).toHaveCount(0)
   expect((await popoutTabNames(restoredPopout)).sort()).toEqual(['Month end', 'SQLQuery4.sql'])
   expect((await tabNames()).sort()).toEqual(['Orders report', 'Totals', 'Welcome'])
@@ -369,6 +372,7 @@ try {
   const reloadedPopout = await reopenedPopout
   expect(reloadedPopout).not.toBe(restoredPopout)
   await expect(editorGroups(reloadedPopout)).toHaveCount(2, { timeout: 30000 })
+  await expect.poll(() => popoutSize(reloadedPopout)).toEqual([movedPos.width, movedPos.height])
   await expect(outputPane(editorGroups(reloadedPopout))).toHaveCount(0)
   expect((await popoutTabNames(reloadedPopout)).sort()).toEqual(['Month end', 'SQLQuery4.sql'])
   expect((await tabNames()).sort()).toEqual(['Orders report', 'Totals', 'Welcome'])
