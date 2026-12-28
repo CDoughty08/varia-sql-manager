@@ -227,7 +227,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   as muted italics, and a status bar tinted only while a query runs, the backend is down (error) or it does not respond (warning).
 - Text comparisons tint added and removed lines through Monaco's `diffEditor.*` keys, in the results comparison's green and
   red but fainter: Monaco lays the text tint over the line tint, and comments must keep 4.5:1 on both together. The
-  stronger `diffEditorOverview.*` colors mark the kind where no text sits: the margin's bar and signs, and the overview ruler.
+  stronger `diffEditorOverview.*` colors mark the kind where no text sits: the margin's bar
+  and signs, the overview ruler, and a line under the changed text of a line, which its faint tint alone would not show.
 - Every key default names a slot or another key; no key has a literal default, so a theme recolors everything,
   the docking compass included.
 - State is drawn with the states kit in `src/renderer/src/kit` (empty states, inline errors with Copy details, loading

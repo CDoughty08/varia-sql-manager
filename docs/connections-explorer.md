@@ -64,7 +64,8 @@ password in both versions, remove it in each one. Treat both copies as private w
 - Turn on **Tools › Options › Environment › Object Explorer › Group connections by folder**
   (`objectExplorer.groupConnectionsByFolder`, or **Object Explorer: Group Connections by Folder** in the Command
   Palette) to group connected and offline server roots under their folder headers in Object Explorer.
-- Folder headers show connected/total counts, support drag-to-reorder (for folders and servers between folders), and
+- Folder headers show connected/total counts, where the total is every connection of the folder as Connect lists it, open
+  or not (`1/6`, and `0/6` with none connected). They support drag-to-reorder (for folders and servers between folders), and
   expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
   **Disconnect Folder** in their context menu. While Connect Folder runs, one notice says how many
   servers are still connecting; at the end it says how many connected and, for each server that did not, why. Connect

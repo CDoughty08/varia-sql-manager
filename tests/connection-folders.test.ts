@@ -9,7 +9,8 @@ import {
   assignConnectionToFolder, connectionFolderLimits, connectionFolderMemberKey, connectionFoldersStateSchema,
   createConnectionFolder, deleteConnectionFolder, emptyConnectionFoldersState, folderIdOfConnection, folderOfConnection,
   groupConnectionsByFolder, parseConnectionFoldersState, pruneConnectionFolderAssignments, renameConnectionFolder,
-  reorderConnectionFolder, reorderConnectionInFolder, setConnectionFolderCollapsed
+  reorderConnectionFolder, reorderConnectionInFolder, setConnectionFolderCollapsed,
+  type ConnectionFoldersState
 } from '../src/shared/connection-folders'
 import { connectionDefaults, connectionKey, type ConnectionLibrary, type ConnectionProfile, type ConnectionProfileInput } from '../src/shared/connections'
 import type { VariaApi } from '../src/shared/contracts'
@@ -435,6 +436,43 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
 
     explorer.dispose()
     folders.dispose()
+  })
+
+  it('counts a folder\'s saved connections that are not open, as Connect does, but none whose saved entry is gone', async () => {
+    const library = (servers: readonly string[]) => ({ library: { version: 1 as const, profiles: servers.map(server => ({ id: crypto.randomUUID(), options: makeOptions(server), favorite: false, registered: false })) }, bigQuery: { profiles: [] } })
+    const reply = deferred<Awaited<ReturnType<VariaApi['loadConnectionLibrary']>>>()
+    const loadConnectionLibrary = vi.fn<VariaApi['loadConnectionLibrary']>(() => reply.promise)
+    const loadConnectionFolders = vi.fn<VariaApi['loadConnectionFolders']>(), warned = vi.fn()
+    const folders = new ConnectionFoldersService({ api: { loadConnectionFolders, loadConnectionLibrary }, onWarning: warned })
+    const connections = new ConnectionService(), events = new EventBus()
+    const explorer = new ExplorerService({
+      api: { explorerChildren: vi.fn(async () => ({ ok: true as const, value: { nodes: [], elapsedMs: 1 } })), explorerCancel: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } })) },
+      connections, events, connectionFolders: folders, groupConnectionsByFolder: { get: () => true, subscribe: () => () => {} }, schedule: cb => cb()
+    })
+    const counts = () => { const node = explorer.settle().rows.nodes.find(item => item?.syntheticKind === 'connectionFolder')!; return [node.connectionFolderLiveCount, node.connectionFolderTotal, node.total] }
+    try {
+      let state: ConnectionFoldersState = { version: 1, folders: [{ id: folderAId, name: 'Production EU' }], assignments: {} }
+      for (const server of ['eu-1', 'eu-2', 'eu-3', 'deleted']) state = assignConnectionToFolder(state, connectionFolderMemberKey({ options: makeOptions(server) }), folderAId).state
+      loadConnectionFolders.mockResolvedValue({ ok: true, value: { state } })
+      connections.add(makeServerInfo('11111111-1111-4111-8111-111111111111', 'outside'), makeOptions('outside'))
+      await folders.load()
+      expect(counts()).toEqual([0, 4, 0])
+      // The library, once read, leaves out the member whose saved connection was deleted. It is read once for the same members.
+      reply.resolve({ ok: true, value: { ...library(['outside', 'eu-1', 'eu-2', 'eu-3']), savedPasswords: [], windowsIdentity: '', passwordStorage: { available: true }, warning: 'Set aside.' } })
+      await vi.waitFor(() => expect(counts()).toEqual([0, 3, 0]))
+      expect(warned).toHaveBeenCalledExactlyOnceWith('Set aside.')
+      folders.setCollapsed(folderAId, true)
+      expect(loadConnectionLibrary).toHaveBeenCalledOnce()
+
+      connections.add(makeServerInfo('22222222-2222-4222-8222-222222222222', 'eu-2'), makeOptions('eu-2'))
+      await vi.waitFor(() => expect(counts()).toEqual([1, 3, 1]))
+      // One deleted while it is open stays in the folder with its server.
+      folders.setSaved(library(['outside', 'eu-1']))
+      expect(counts()).toEqual([1, 2, 1])
+    } finally {
+      explorer.dispose()
+      folders.dispose()
+    }
   })
 
   it('wires explorer.groupConnectionsByFolder, explorer.connectFolder, and explorer.disconnectFolder commands', async () => {
@@ -1222,6 +1260,8 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
   it('ExplorerTree renders grouped folders, pins a table, unpins via inline Unpin button, and handles cross-folder drag-drop with hidden saved members', async () => {
     const workbench = workbenchFixture()
     workbench.api.push(readyBackend())
+    workbench.api.loadConnectionLibrary.mockResolvedValue({ ok: true, value: { library: { version: 1, profiles: [{ id: '99999999-9999-4999-8999-000000000009', options: { server: 'hidden-saved', database: '', authentication: 'sql', username: 'sa', trustServerCertificate: false }, favorite: false, registered: false }] },
+      savedPasswords: [], windowsIdentity: '', passwordStorage: { available: true }, bigQuery: { profiles: [] } } })
     const optsA = { server: 'tree-srv-a', database: 'master', authentication: 'sql' as const, username: 'sa', trustServerCertificate: true }
     const optsB = { server: 'tree-srv-b', database: 'master', authentication: 'sql' as const, username: 'sa', trustServerCertificate: true }
     const optsC = { server: 'tree-srv-c', database: 'master', authentication: 'sql' as const, username: 'sa', trustServerCertificate: true }
@@ -1284,6 +1324,10 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       })
       const tree = host.querySelector<HTMLElement>('[role="tree"]')!
       expect(tree).toBeTruthy()
+
+      // The folder's count names its connected servers and every connection it has, as Connect's does.
+      const count = host.querySelector('.oe-folder-count')!
+      expect([count.textContent, count.getAttribute('title')]).toEqual(['2/3', '2 of 3 connections connected'])
 
       // 1. Click inline Unpin button on pinned dbo.Orders row
       const unpinBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Unpin dbo.Orders"]')!

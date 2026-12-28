@@ -178,6 +178,9 @@ export interface ConnectionFoldersSource {
   getSnapshot(): ConnectionFoldersState
   setCollapsed?(folderId: string, collapsed: boolean): void
   reorderConnection?(folderId: string, memberKey: string, toIndex: number, currentKeys?: readonly string[]): boolean
+  /** The folder's saved connections by member key, open or not (`ConnectionFoldersService.savedMembers`). */
+  savedMembers?(folderId: string): readonly string[]
+  seekSaved?(keys: readonly string[]): Promise<void>
   subscribe(listener: () => void): () => void
 }
 /** A BigQuery project row's role in Object Explorer. */
@@ -1613,7 +1616,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     }
     const grouped = this.groupedServers(state)
     const keptFolderIds = new Set<string>()
-    const nextTopRoots: number[] = []
+    const nextTopRoots: number[] = [], unopened: string[] = []
     for (const { folder, items } of grouped.groups) {
       keptFolderIds.add(folder.id)
       let folderNodeId = this.connectionFolderNodes.get(folder.id)
@@ -1635,6 +1638,11 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       folderNode.children = [...items]
       folderNode.total = items.length
       folderNode.connectionFolderLiveCount = items.filter(server => !server.lost).length
+      // The total Connect shows: the saved connections that have no server in the tree belong to the folder too.
+      const open = new Set(items.map(server => this.folderMemberKeyFor(server.connectionId)))
+      const missing = this.connectionFolders?.savedMembers?.(folder.id).filter(key => !open.has(key)) ?? []
+      folderNode.connectionFolderTotal = items.length + missing.length
+      unopened.push(...missing)
       let descendants = 0
       for (const server of items) {
         server.parent = folderNode.id
@@ -1662,6 +1670,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       nextTopRoots.push(server.id)
     }
     this.topRoots = nextTopRoots
+    if (unopened.length) void this.connectionFolders?.seekSaved?.(unopened)
   }
   private pinnedObjectHasChildren(kind: NodeKind, subtype?: TreeNode['subtype']): boolean {
     const spec = kindSpecs[kind]

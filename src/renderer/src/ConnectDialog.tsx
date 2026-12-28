@@ -470,7 +470,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const match = rememberedProfile(library.profiles, savedIds, options, selectedId)
   const rememberable = canRememberPassword(options.authentication) && !!storage?.available
   const storageNote = canRememberPassword(options.authentication) && storage && !storage.available ? storageNotes[storage.reason ?? 'unavailable'] : ''
-  function showLibrary(view: ConnectionLibraryView & { bigQuery?: BigQueryLibraryView }) {
+  function showLibrary(view: ConnectionLibraryView & { bigQuery?: BigQueryLibraryView; bigQueryUnreadable?: true }) {
+    connectionFolders.setSaved(view)
     setLibrary(view.library)
     setSavedIds(new Set(view.savedPasswords))
     setPersistedRejectedIds(new Set(view.rejectedPasswords ?? []))

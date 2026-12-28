@@ -15295,13 +15295,16 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 [data-fits] > .monaco-diff-editor .diffOverview .diffViewport { visibility: hidden; }
 /* Text comparisons. The tints of added and removed lines are faint, so that comments stay readable on them. The kind also
    shows in the + and - signs, in a bar in the margin as in a results comparison (side by side only: inline, the two margins
-   sit next to each other), and in a thin mark where text went in or out between two characters. A tinted line keeps the current line's highlight in the margin alone. */
+   sit next to each other), in a line under the text that changed within them, and in a thin mark where text went in or
+   out between two characters. A tinted line keeps the current line's highlight in the margin alone. */
 .monaco-diff-editor .view-overlays > div:has(> .line-insert, > .line-delete) > .current-line { background: none; }
 @media (forced-colors: none) {
   .monaco-diff-editor .insert-sign { color: var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor .delete-sign { color: var(--varia-diffEditorOverview-removedForeground); }
   .monaco-diff-editor.side-by-side .gutter-insert { box-shadow: inset 3px 0 0 var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor.side-by-side .gutter-delete { box-shadow: inset 3px 0 0 var(--varia-diffEditorOverview-removedForeground); }
+  .monaco-diff-editor .monaco-editor .char-insert:not(.diff-range-empty) { box-shadow: inset 0 -2px 0 var(--varia-diffEditorOverview-insertedForeground); }
+  .monaco-diff-editor .monaco-editor .char-delete:not(.diff-range-empty) { box-shadow: inset 0 -2px 0 var(--varia-diffEditorOverview-removedForeground); }
   .monaco-diff-editor .monaco-editor .char-insert.diff-range-empty { border-left: 2px solid var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor .monaco-editor .char-delete.diff-range-empty { border-left: 2px solid var(--varia-diffEditorOverview-removedForeground); }
 }

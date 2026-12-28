@@ -638,6 +638,13 @@ describe('shared control styles', () => {
     expect(value('.monaco-diff-editor .view-overlays > div:has(> .line-insert, > .line-delete) > .current-line', 'background')).toBe('none')
   })
 
+  it('underlines the text that changed within a line, in the color of its side, and not the whole line', () => {
+    for (const [kind, color] of [['insert', 'inserted'], ['delete', 'removed']]) {
+      const marked = rules.filter(({ selector, declarations }) => /\.(?:line|char)-/.test(selector) && declarations.some(({ property, value }) => property === 'box-shadow' && value.includes(`diffEditorOverview-${color}Foreground`)))
+      expect(marked.map(({ selector, at }) => [selector, at.includes('@media (forced-colors: none)')])).toEqual([[`.monaco-diff-editor .monaco-editor .char-${kind}:not(.diff-range-empty)`, true]])
+    }
+  })
+
   it('leaves the Messages text to the editor\'s high-contrast colors in forced colors', () => {
     const colored = rules.filter(({ selector, declarations }) => selector.includes('.messages-monaco .monaco-editor') && declarations.some(({ property }) => /^(?:background-)?color$/.test(property)))
     expect(colored.length).toBeGreaterThan(0)
