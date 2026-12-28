@@ -88,6 +88,14 @@ function highlightText(label: string, query: string): ReactNode {
   return query ? highlightParts(label, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text) : label
 }
 
+const contentsNamed = 4
+/** What a search found on a page besides its settings, or what the page is for when only its name or description matched. */
+function contentSummary(pageId: string, found: readonly string[]): string {
+  const page = pageById(pageId)
+  if (!found.length) return page?.description ?? page?.title ?? ''
+  const rest = found.length - contentsNamed
+  return found.slice(0, contentsNamed).join(', ') + (rest > 0 ? ` and ${rest} more` : '')
+}
 function descriptionSnippetFor(def: SettingDef, query: string): ReactNode {
   if (!query) return undefined
   if (highlightParts(def.label, query).some(part => part.match)) return undefined
@@ -514,16 +522,19 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       readonly hidden?: readonly SettingDef[]
       readonly showTheme: boolean
       readonly showShortcuts: boolean
+      /** Set when a row opens the page: what matched on it, or nothing when only its name or description did. */
+      readonly contents?: readonly string[]
     }[] = []
     if (searchResult) {
       for (const entry of searchResult.pages) {
         const list = modifiedOnly ? entry.settings.filter(inModifiedView) : entry.settings
         const showTheme = entry.matchTheme && (!modifiedOnly || unsavedTheme)
         const showShortcuts = entry.matchShortcuts && (!modifiedOnly || stagedShortcuts > 0)
-        if (!list.length && !showTheme && !showShortcuts) continue
+        const contents = entry.opensPage && !modifiedOnly ? entry.contents : undefined
+        if (!list.length && !showTheme && !showShortcuts && !contents) continue
         const settings = list.map(def => settingRow(def, draft))
         const results = !modifiedOnly && entry.page.id === hintAppearancePage ? appearanceResults(settings, appearanceId) : { settings }
-        items.push({ pageId: entry.page.id, path: entry.path, ...results, showTheme, showShortcuts })
+        items.push({ pageId: entry.page.id, path: entry.path, ...results, showTheme, showShortcuts, contents })
       }
       return items
     }
@@ -789,6 +800,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     restoreFocus()
   }
 
+  const toggleCategory = (id: string) => setExpanded(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next })
   const treeKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     const index = rows.findIndex(row => row.page.id === focusId), row = rows[index]
     if (!row) return
@@ -799,10 +811,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     else if (key === 'Home') move(0)
     else if (key === 'End') move(rows.length - 1)
     else if (key === 'ArrowRight') {
-      if (row.expandable && !row.expanded) setExpanded(current => new Set([...current, row.page.id]))
+      if (row.expandable && !row.expanded) toggleCategory(row.page.id)
       else if (row.expanded) move(index + 1)
     } else if (key === 'ArrowLeft') {
-      if (row.expanded && !shownTree) setExpanded(current => { const next = new Set(current); next.delete(row.page.id); return next })
+      if (row.expanded && !shownTree) toggleCategory(row.page.id)
       else if (row.page.parent) showPage(row.page.parent, row.page.parent)
     } else if (key === 'Enter' || key === ' ') showPage(row.page.id, row.page.id)
     else return
@@ -903,7 +915,9 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 tabIndex={row.page.id === focusId ? 0 : -1} data-page={row.page.id} data-count={count ? String(count) : undefined} data-modified={hasMod || undefined}
                 style={{ paddingLeft: 12 + (row.level - 1) * 14 }}
                 onClick={() => showPage(row.page.id, row.page.id)} onFocus={() => setTreeFocus(row.page.id)}>
-                <span className="options-twisty">{row.expandable && <Icon name="chevron-right" />}</span><span>{highlight(row.page.title)}</span>
+                <span className="options-twisty" 
+                  // A filtered tree is always open.
+                  onClick={row.expandable ? event => { event.stopPropagation(); if (!shownTree) toggleCategory(row.page.id) } : undefined}>{row.expandable && <Icon name="chevron-right" />}</span><span>{highlight(row.page.title)}</span>
               </li>
             })}
           </ul>}
@@ -931,6 +945,10 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense"
                     data-revert aria-label={`Revert ${def.label}`} onClick={() => revertInList(def.key as SettingKey)}>Revert</button>
                 </div>)}
+                {entry.contents && <div className="options-shortcut-hit">
+                  <span>{highlight(contentSummary(entry.pageId, entry.contents))}</span>
+                  <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => openFromPage(entry.pageId)}>Open {pageById(entry.pageId)?.title}…</button>
+                </div>}
                 {entry.showShortcuts && <div className="options-shortcut-hit">
                   <span>Keyboard and mouse shortcuts ({stagedShortcuts ? `${stagedShortcuts} staged` : 'Open page to search or assign keys'})</span>
                   <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => openFromPage(shortcutsPage)}>Open Shortcuts…</button>

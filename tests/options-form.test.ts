@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   ancestorIds, clampOptionsRailWidth, commitOptions, draftFrom, firstPage, followTheme, followValues, pageForm, patchFrom, pendingSettingsCount, resetPage, resetSetting, rowDisabled, rowNotes, ruleDescription, setDraftValue, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type SettingRow
 } from '../src/renderer/src/settings/options-form'
-import { FORMAT_RULES } from '../src/shared/formatting'
+import { FORMAT_RULES, FORMAT_RULE_UI_BY_KEY } from '../src/shared/formatting'
 import { highlightParts, normalizeQuery, searchAllOptions, searchPages } from '../src/renderer/src/settings/search'
 import { defaultThemePreference } from '../src/shared/theme/format'
 import { scriptingOptionKeys } from '../src/shared/scripting/options'
@@ -69,6 +69,29 @@ describe('Options search', () => {
     expect(searchPages('index memory', 'win32')!.pages).toEqual(['objectExplorer.commands'])
     // Live Data (Fleet), Query History, SQL Server grid, and BigQuery's window cache all have storage/memory/statement budgets.
     expect(searchPages('budget', 'win32')!.pages).toEqual(['environment.liveData', 'environment.queryHistory', 'queryResults.sqlServer.grid', 'queryResults.bigQuery.results'])
+  })
+  it('finds what a page shows besides its settings, with a row that opens the page', () => {
+    const only = (text: string) => { const pages = searchAllOptions(text, 'win32')!.pages; expect(pages, text).toHaveLength(1); return pages[0] }
+    const formatting = only('keyword case')
+    expect(formatting).toMatchObject({ page: { id: 'textEditor.sqlFormatting' }, settings: [], opensPage: true })
+    expect(formatting.contents).toContain('Keyword case')
+    expect(formatting.count).toBe(formatting.contents.length)
+    for (const rule of FORMAT_RULES) {
+      const label = FORMAT_RULE_UI_BY_KEY[rule.key].label
+      expect(searchAllOptions(label, 'win32')!.pages.find(item => item.page.id === 'textEditor.sqlFormatting')?.contents, label).toContain(label)
+    }
+    expect(only('leading comma').contents).toEqual(['Comma position'])
+    expect(only('clear history')).toMatchObject({ page: { id: 'environment.queryHistory' }, contents: ['Clear History'], opensPage: true })
+    expect(only('proxy password')).toMatchObject({ page: { id: 'environment.network' }, contents: ['Proxy sign-in'], opensPage: true })
+    expect(only('pairing')).toMatchObject({ page: { id: 'integrationServices.remoteHost' }, contents: ['Live Pairing Code & Host Fingerprint', 'Paired Clients'], count: 2 })
+    expect(searchPages('create custom theme', 'win32')!.pages).toEqual(['environment.general'])
+    // Found by its name or its description alone, a page with no settings still has something to open.
+    for (const text of ['remote execution host', 'mTLS']) expect(searchAllOptions(text, 'win32')!.pages.find(item => item.page.id === 'integrationServices.remoteHost'), text).toMatchObject({ settings: [], opensPage: true })
+    // Off Windows that page has only a note, which its name still finds.
+    expect(searchPages('pairing', 'darwin')!.pages).toEqual([])
+    expect(searchPages('remote execution host', 'darwin')!.pages).toContain('integrationServices.remoteHost')
+    // A page that lists its settings needs no such row.
+    expect(only('time-out')).toMatchObject({ contents: [], opensPage: false })
   })
   it('finds nothing for text nothing has, and filters nothing for an empty query', () => {
     expect(searchPages('zzz-no-such-setting', 'win32')).toEqual({ pages: [], shown: new Set() })

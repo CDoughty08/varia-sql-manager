@@ -11,6 +11,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import * as optionsFormMod from '../src/renderer/src/settings/options-form'
 import { SsisRemoteHostSection } from '../src/renderer/src/settings/SsisRemoteHostSection'
+import { searchPages } from '../src/renderer/src/settings/search'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { SettingsPatch } from '../src/shared/settings/schema'
@@ -601,6 +602,56 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const back = await press(crumb()) as HTMLElement
     expect(back.textContent).toBe('Back to all search results')
     expect(await press(back)).toBe(crumb())
+  })
+
+  const searchFor = (text: string) => act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, text) })
+
+  it('finds every heading and field of the sections a page adds to its settings, and opens the page from the result', async () => {
+    for (const page of ['environment.network', 'environment.queryHistory', 'textEditor.queryHints.general', 'integrationServices.remoteHost', 'environment.general']) {
+      await mountOptions(page)
+      // The settings' own rows are found by their labels, each on one page.
+      const shown = ['.options-category', '.options-label', '.ssis-rhost-field > span', '.options-hint-pickers label'].flatMap(name => [...host.querySelectorAll('.options-page ' + name)])
+        .filter(item => !item.closest('.options-form-row')?.querySelector('[data-setting]'))
+        .map(item => (item.firstChild?.nodeType === 3 ? item.firstChild.textContent! : item.textContent!).replace(/ \($/, '').trim())
+      expect(shown.length, page).toBeGreaterThan(0)
+      for (const text of shown) expect(searchPages(text, 'win32')!.pages, `${page}: ${text}`).toContain(page)
+      act(() => root.unmount())
+      root = createRoot(host)
+    }
+    await mountOptions('environment.autoRecover')
+    const results = () => host.querySelector<HTMLElement>('.options-page')!
+    for (const text of ['remote execution host', 'keyword case', 'clear history', 'proxy password', 'pairing']) {
+      await searchFor(text)
+      const page = host.querySelector<HTMLElement>('.options-search-crumb')!.dataset.page!
+      expect(results().textContent, text).not.toContain('No settings match.')
+      const open = [...results().querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent!.startsWith('Open '))!
+      await act(async () => { open.click() })
+      expect(treeItem(page).getAttribute('aria-selected'), text).toBe('true')
+    }
+    // Nothing on such a page is a pending edit, so the Modified view of a search leaves it out.
+    await searchFor('pairing')
+    await act(async () => { host.querySelector<HTMLElement>('.options-modified-pill')!.click() })
+    expect(results().textContent).toContain('No settings match.')
+  })
+
+  it('opens and closes a category from its arrow without leaving the page, except in a filtered tree', async () => {
+    await mountOptions('environment.autoRecover')
+    const arrow = () => treeItem('environment').querySelector<HTMLElement>('.options-twisty')!
+    const state = () => [treeItem('environment').getAttribute('aria-expanded'), host.querySelector('.options-title')!.textContent]
+    expect(state()).toEqual(['true', 'AutoRecover'])
+    await act(async () => { arrow().click() })
+    expect(state()).toEqual(['false', 'AutoRecover'])
+    expect(treeItem('environment.autoRecover')).toBeNull()
+    await act(async () => { arrow().click() })
+    expect(state()).toEqual(['true', 'AutoRecover'])
+    await searchFor('AutoRecover')
+    await act(async () => { arrow().click() })
+    expect(state()).toEqual(['true', 'Search Results'])
+    await searchFor('')
+    expect(treeItem('environment').getAttribute('aria-expanded')).toBe('true')
+    // The name still shows the category's first page.
+    await act(async () => { treeItem('environment').click() })
+    expect(state()).toEqual(['true', 'General'])
   })
 
   it('gives the focus to the link above a result when the only one is greyed once reset', async () => {

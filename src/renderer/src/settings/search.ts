@@ -1,22 +1,49 @@
 // The Options search box: which pages and rows match, and where in a label, without the DOM.
 import type { Platform } from '../../../shared/commands/keybindings'
+import { FORMAT_RULES, FORMAT_RULE_UI_BY_KEY } from '../../../shared/formatting'
 import { pagePath, settingDefs, settingPages, settingsLimits, visibleSettings, type SettingDef, type SettingPage } from '../../../shared/settings/catalog'
 
 /** Search text as matched: trimmed, runs of whitespace as one space, case-folded, at most `searchChars`. */
 export const normalizeQuery = (text: string): string => text.slice(0, settingsLimits.searchChars).trim().replace(/\s+/g, ' ').toLowerCase()
 const has = (text: string, query: string) => text.replace(/\s+/g, ' ').toLowerCase().includes(query)
 /** Rows a page shows that are not settings, and the words they answer to. */
-const providerTerms: Readonly<Record<string, readonly string[]>> = { theme: ['Color theme', 'View › Theme', 'dark', 'light'] }
+const providerTerms: Readonly<Record<string, readonly string[]>> = { theme: ['Color theme', 'View › Theme', 'dark', 'light', 'Dark theme palette', 'Light theme palette', 'Create Custom Theme', 'Open Themes Folder'] }
 /** The Shortcuts page's own words: SSMS names it Keyboard, and it has mouse gestures too. */
 export const shortcutsSearchTerms: readonly string[] = ['Keyboard and mouse shortcuts', 'keyboard', 'keys', 'keybinding', 'shortcut', 'mapping', 'mouse', 'gesture', 'chord', 'hotkey', 'keymap']
-const layoutTerms: Readonly<Record<string, readonly string[]>> = { shortcuts: shortcutsSearchTerms }
+/** What a page shows besides its settings: the label a result names it by, and the other words on it that find it. */
+export interface PageContent {
+  readonly label: string
+  readonly words?: readonly string[]
+}
+const pageContents: Readonly<Record<string, readonly PageContent[]>> = {
+  'environment.network': [
+    { label: 'Proxy sign-in', words: ['Proxy user name', 'Proxy password', 'User name', 'Password', 'Save sign-in', 'Remove sign-in', 'Basic', 'NTLM', 'Negotiate'] }
+  ],
+  'environment.queryHistory': [
+    { label: 'Clear History', words: ['Stored history', 'delete history', 'remove recorded queries'] }
+  ],
+  'textEditor.sqlFormatting': FORMAT_RULES.map(rule => ({ label: FORMAT_RULE_UI_BY_KEY[rule.key].label, words: rule.key === 'commaPos' ? ['Leading comma', 'Trailing comma'] : [] })),
+  'textEditor.queryHints.general': [
+    { label: 'Visibility presets', words: ['Visibility preset', 'Preset target', 'Include customized settings', 'Use preset', 'Undo preset'] }
+  ],
+  'integrationServices.remoteHost': [
+    { label: 'Host Status & Activation', words: ['Host Status & Activation (Opt-In)', 'Enable Remote Execution Host on this Windows machine', 'Varia.SsisRemoteHost.exe path'] },
+    { label: 'Host run mode', words: ['User-Session Auto-Start', 'Windows Service (Unattended)', 'Service Log On As account (DOMAIN\\user or gMSA)'] },
+    { label: 'Network Binding & Policy Containment', words: ['Bind address', 'TLS 1.3 Port', 'Max concurrent runs', 'Max run duration (sec)', 'Allow LAN interface binding (non-loopback)', 'Save Policy', 'Refresh Status'] },
+    { label: 'Allow Remote WinForms streaming', words: ['Allow Remote WinForms streaming (User-Session / RDS only)'] },
+    { label: 'Allow Execute Process tasks' },
+    { label: 'Allowed file roots', words: ['Allowed file roots (AllowedRoots)', 'Add Root'] },
+    { label: 'Live Pairing Code & Host Fingerprint', words: ['Out-of-Band Client Pairing', 'Generate Pairing Code', 'Host TLS SHA-256'] },
+    { label: 'Paired Clients', words: ['Client pairing', 'Revoke client'] }
+  ]
+}
+
+/** Elsewhere the Remote Execution Host page only says that it needs Windows. */
+const windowsOnlyContents = 'integrationServices.remoteHost'
+const contentsOf = (page: string, platform: Platform): readonly PageContent[] => page === windowsOnlyContents && platform !== 'win32' ? [] : pageContents[page] ?? []
 
 export const settingMatches = (def: SettingDef, query: string): boolean =>
   [def.label, def.title ?? '', def.description, def.group ?? '', ...def.keywords ?? []].some(text => has(text, query))
-function pageMatches(page: SettingPage, query: string, defs: readonly SettingDef[]): boolean {
-  const terms = [pagePath(page.id).map(node => node.title).join(' › '), page.description ?? '', ...page.provider ? providerTerms[page.provider] : [], ...page.layout ? layoutTerms[page.layout] ?? [] : []]
-  return terms.some(text => has(text, query)) || defs.some(def => def.page === page.id && settingMatches(def, query))
-}
 export interface SearchPageResult {
   readonly page: SettingPage
   readonly path: string
@@ -24,6 +51,10 @@ export interface SearchPageResult {
   readonly matchTheme: boolean
   readonly matchShortcuts: boolean
   readonly matchedByPage: boolean
+  /** Labels of the page's own contents that match. */
+  readonly contents: readonly string[]
+  /** Whether the results show a row that opens the page: for `contents`, or for a page found by name with nothing else to list. */
+  readonly opensPage: boolean
   readonly count: number
 }
 export interface SearchAllResult {
@@ -48,11 +79,12 @@ export function searchAllOptions(text: string, platform: Platform, defs: readonl
     const pageDefs = visible.filter(def => def.page === page.id)
     const matchedDefs = pageDefs.filter(def => settingMatches(def, query))
     const matchTheme = page.provider === 'theme' && (providerTerms.theme.some(term => has(term, query)) || (matchedByPage && !matchedDefs.length))
-    const matchShortcuts = page.layout === 'shortcuts' && (matchedByPage || (layoutTerms.shortcuts ?? []).some(term => has(term, query)))
-    if (!matchedByPage && !matchTheme && !matchShortcuts && !matchedDefs.length) continue
+    const matchShortcuts = page.layout === 'shortcuts' && (matchedByPage || shortcutsSearchTerms.some(term => has(term, query)))
+    const contents = contentsOf(page.id, platform).filter(item => [item.label, ...item.words ?? []].some(term => has(term, query))).map(item => item.label)
+    if (!matchedByPage && !matchTheme && !matchShortcuts && !matchedDefs.length && !contents.length) continue
     const settings = matchedDefs.length ? matchedDefs : matchedByPage ? pageDefs : []
-    const count = settings.length + (matchTheme ? 1 : 0) + (matchShortcuts ? 1 : 0) || (matchedByPage ? 1 : 0)
-    pages.push({ page, path, settings, matchTheme, matchShortcuts, matchedByPage, count })
+    const listed = settings.length + (matchTheme ? 1 : 0) + (matchShortcuts ? 1 : 0) + contents.length
+    pages.push({ page, path, settings, matchTheme, matchShortcuts, matchedByPage, contents, opensPage: contents.length > 0 || !listed, count: listed || 1 })
   }
   return {
     query,
@@ -62,16 +94,12 @@ export function searchAllOptions(text: string, platform: Platform, defs: readonl
   }
 }
 /**
- * The pages a query finds (their titles and paths, their settings' labels, descriptions and keywords, and their own
- * rows), with their ancestors so the tree can show them; undefined for an empty query, which filters nothing. Settings
- * Options does not show on `platform` never match.
+ * The pages a query finds, with their ancestors so the tree can show them; undefined for an empty query, which filters
+ * nothing. Settings Options does not show on `platform` never match.
  */
 export function searchPages(text: string, platform: Platform, defs: readonly SettingDef[] = settingDefs): { readonly pages: readonly string[]; readonly shown: ReadonlySet<string> } | undefined {
-  const query = normalizeQuery(text)
-  if (!query) return undefined
-  const visible = visibleSettings(platform, defs)
-  const pages = settingPages.filter(page => page.layout && pageMatches(page, query, visible)).map(page => page.id)
-  return { pages, shown: new Set(pages.flatMap(id => pagePath(id).map(page => page.id))) }
+  const found = searchAllOptions(text, platform, defs)
+  return found && { pages: found.pages.map(item => item.page.id), shown: found.shown }
 }
 /** A label split around the query's matches, for highlighting; one unmatched part when nothing matches. */
 export function highlightParts(label: string, text: string): { readonly text: string; readonly match: boolean }[] {
