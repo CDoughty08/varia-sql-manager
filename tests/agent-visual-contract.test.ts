@@ -125,9 +125,14 @@ describe('The popovers of the job monitors and documents', () => {
     expect(declared('.document-state-room > .status-pill')).toMatchObject({ 'max-width': '100%' })
     // Without an icon a cut pill says nothing: it stays whole here too.
     expect(declared('.document-state-room:has(> .status-pill):not(:has(> .status-pill > .icon, > .status-pill > .codicon))')).toEqual({ 'min-width': 'min-content' })
+    // The chip's room in a document that has no state gives way whole while it is empty, or holds only the progress.
+    expect(declared('.document-state-room:not([data-room], :has(> :not(.document-progress)))')).toEqual({ 'min-width': '0' })
     // While it is awaited, what the header is doing has the place and all the room behind it.
     expect(declared('.document-state-room:has(> .document-progress)')).toEqual({ 'flex-grow': '1' })
     expect(declared('.document-state-room::after')).toMatchObject({ content: "attr(data-room) / ''", height: '0' })
+    // The Disconnected chip's own room, whose border counts too.
+    expect(declared('.document-state-room::before')).toMatchObject({ content: "attr(data-notice) / ''", height: '0', 'border-inline': '1px solid transparent' })
+    expect(declared('.state-chip-trigger.document-kept-chip').border).toMatch(/^1px solid /)
   })
   it('puts Execute Package\'s state under the title where a narrow document has no room beside it, after a path or not', () => {
     const narrow = ['@container (640px < width <= 960px)'], title = '<h1 class="document-title"></h1><span class="ssis-exec-state"></span></div>'

@@ -13,8 +13,9 @@ static class OfflineSuites
     // ScriptingCulture.Override, SessionDisconnect reads the process-wide Monitor.LockContentionCount, BigQuery sets
     // Google's and AWS's environment variables, and SqliteMemory reads SQLite's process-wide memory high-water mark, which
     // any other suite's SQLite work raises. Run the SSIS audit's wide-lineage measurement before parallel index builds and
-    // searches compete for CPU. Its internal concurrent saves still run together.
-    public static readonly string[] Alone = ["Entra", "ConnectionPrincipal", "Store", "Scripting", "SessionDisconnect", "BigQuery", "SsisCore", "SsisWave3Audit", "SqliteMemory"];
+    // searches compete for CPU. Its internal concurrent saves still run together. OwnSession counts the logins of one SqlClient pool,
+    // and any other suite's service clears every pool of the process as it ends.
+    public static readonly string[] Alone = ["Entra", "ConnectionPrincipal", "OwnSession", "Store", "Scripting", "SessionDisconnect", "BigQuery", "SsisCore", "SsisWave3Audit", "SqliteMemory"];
 
     // Pure in-memory managed suites with zero OS API, P/Invoke, filesystem-write or OS-collation branches.
     // Linux Check and local runs always execute every suite plus the packed pass; macOS and Windows Check set

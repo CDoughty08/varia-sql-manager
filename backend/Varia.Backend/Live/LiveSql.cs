@@ -80,9 +80,9 @@ internal static partial class LiveSql
 
     /// <summary>Server DMVs, and SSISDB without READ_COMMITTED_SNAPSHOT: dirty reads are accepted, a lock wait is cut at 1 s
     /// (a BLOCKED value; the probe retries), and a live read loses any deadlock.</summary>
-    public const string UncommittedPrologue = "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
+    public const string UncommittedPrologue = OwnSql.Marker + "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
     /// <summary>SSISDB with READ_COMMITTED_SNAPSHOT: versioned reads never wait on writers.</summary>
-    public const string CommittedPrologue = "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
+    public const string CommittedPrologue = OwnSql.Marker + "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
 
     /// <summary>Once per opened connection: its session id, whether the login may read server state (the permission name
     /// is a parameter: VIEW SERVER PERFORMANCE STATE from SQL Server 2022, VIEW SERVER STATE before and on Managed Instance),
@@ -472,6 +472,8 @@ internal static partial class LiveSql
     {
         var problems = new List<string>();
         if (!text.StartsWith(UncommittedPrologue, StringComparison.Ordinal) && !text.StartsWith(CommittedPrologue, StringComparison.Ordinal)) problems.Add("does not start with a live prologue");
+        // The prologue's own comment, which marks the statement as Varia's, is the one comment allowed, and only there.
+        else text = text[OwnSql.Marker.Length..];
         // Literals and identifiers are constant text, but a keyword inside one must not hide from the checks below, nor one
         // outside pass. Comments are refused (they belong in C#), and blanked first so a quote in one hides no code after it.
         var commented = false;
@@ -505,8 +507,9 @@ internal static partial class LiveSql
         foreach (Match match in Forbidden().Matches(code)) problems.Add("uses " + match.Value.ToUpperInvariant());
         // The statement after the prologue (whose SET options are the prologue's own): no number glued to a word, and no
         // statement kind but a read's.
-        var statement = code.StartsWith(UncommittedPrologue, StringComparison.Ordinal) ? code[UncommittedPrologue.Length..]
-            : code.StartsWith(CommittedPrologue, StringComparison.Ordinal) ? code[CommittedPrologue.Length..] : code;
+        string uncommitted = UncommittedPrologue[OwnSql.Marker.Length..], committed = CommittedPrologue[OwnSql.Marker.Length..];
+        var statement = code.StartsWith(uncommitted, StringComparison.Ordinal) ? code[uncommitted.Length..]
+            : code.StartsWith(committed, StringComparison.Ordinal) ? code[committed.Length..] : code;
         foreach (Match number in Number().Matches(statement))
             if (!PlainNumber().IsMatch(number.Value)) problems.Add("glues a word to the number " + number.Value);
         foreach (Match match in StatementKeyword().Matches(statement)) problems.Add("uses " + Whitespace().Replace(match.Value, " ").ToUpperInvariant());

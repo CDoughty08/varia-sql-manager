@@ -311,7 +311,12 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         if (!this.get(existing.id)?.serverErrorLogs) void this.readServerErrorLogs(existing.id)
         return existing.id
       }
-      this.setFilters(existing.id, { checked, run: undefined }, { pendingJob: where.jobName, note: undefined, ...where.errorLog !== undefined ? { logs: [where.errorLog], entry: undefined, serverLogs: [], serverEntry: undefined } : {} })
+      // What is asked for replaces every other source: job history shows no error log beside it. A server without SQL Server Agent has no
+      // job history, so there the SQL Server error logs stay.
+      this.setFilters(existing.id, { checked, run: undefined }, {
+        pendingJob: where.jobName, note: undefined, logs: where.errorLog !== undefined ? [where.errorLog] : [], entry: undefined,
+        ...hasAgent || where.errorLog !== undefined ? { serverLogs: [], serverEntry: undefined } : {}
+      })
       return existing.id
     }
     const label = connection.displayName || connection.server

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { activityLiveProbes, paneProbes, pendingPanes } from '../src/shared/activity/catalog'
 import { defaultSettings } from '../src/shared/settings/catalog'
-import { defaultFilesFilter, defaultProcessesFilter, defaultWaitsFilter, initialMonitor, latencyMs, mergeFacets, monitorArgs, monitorTitle, probeSettings, processesActivityFilter, shownPanes } from '../src/renderer/src/activity/ActivityMonitorService'
+import { defaultFilesFilter, defaultProcessesFilter, defaultQueriesFilter, defaultWaitsFilter, initialMonitor, latencyMs, mergeFacets, monitorArgs, monitorTitle, probeSettings, processesActivityFilter, shownPanes } from '../src/renderer/src/activity/ActivityMonitorService'
 import type { AppliedTick } from '../src/renderer/src/live/LiveService'
 import { cyclePanel } from '../src/renderer/src/contributions/activity'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
@@ -22,7 +22,7 @@ function monitorFixture(settings = {}) {
 }
 const serverNode = (connectionId: string, lost = false): ExplorerMenuNode => ({ id: 1, lost, kind: 'server', connectionId, label: connectionId, ref: { type: 'object', object: { kind: 'server', name: connectionId } } } as unknown as ExplorerMenuNode)
 
-const resourceFilters = [{ table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }]
+const resourceFilters = [{ table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'recentQueries', showVaria: false }, { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }]
 
 describe('Activity Monitor document', () => {
   it('opens one tab per connection, subscribed once to every activity probe, with only what a shown pane reads running', async () => {
@@ -244,13 +244,25 @@ describe('Activity Monitor document', () => {
     activity.setFilesFilter(id, { warningMs: 1, errorMs: 10_000, view: 'nope' as never })
     activity.setFilesFilter(id, { warningMs: Number.NaN })
     expect(sent()).toEqual([
-      [{ table: 'waitCategories', hideBenign: false }, { table: 'waitTypes', hideBenign: false }, resourceFilters[2]],
-      [{ table: 'waitCategories', hideBenign: false }, { table: 'waitTypes', hideBenign: false }, { table: 'files', fileView: 'overThreshold', latencyWarningMs: 20, latencyErrorMs: 50 }],
-      [{ table: 'waitCategories', hideBenign: false }, { table: 'waitTypes', hideBenign: false }, { table: 'files', fileView: 'overThreshold', latencyWarningMs: 1, latencyErrorMs: 10_000 }]
+      [{ table: 'waitCategories', hideBenign: false }, { table: 'waitTypes', hideBenign: false }, resourceFilters[2], resourceFilters[3]],
+      [{ table: 'waitCategories', hideBenign: false }, { table: 'waitTypes', hideBenign: false }, resourceFilters[2], { table: 'files', fileView: 'overThreshold', latencyWarningMs: 20, latencyErrorMs: 50 }],
+      [{ table: 'waitCategories', hideBenign: false }, { table: 'waitTypes', hideBenign: false }, resourceFilters[2], { table: 'files', fileView: 'overThreshold', latencyWarningMs: 1, latencyErrorMs: 10_000 }]
     ])
     // A new monitor takes its thresholds from the settings.
     expect(initialMonitor('m', 's', { ...defaultSettings, 'activityMonitor.fileLatencyWarningMs': 35, 'activityMonitor.fileLatencyErrorMs': 90 } as never).files).toEqual({ view: 'all', warningMs: 35, errorMs: 90 })
     expect(latencyMs('', 20)).toBe(20)
+  })
+  it('leaves Varia\'s own queries out of Recent Expensive Queries until its switch sends the filter', () => {
+    const { activity, connect, liveViews } = monitorFixture()
+    connect(connectionInfo('c1'))
+    const id = activity.open('c1')
+    const sent = () => liveViews.last.calls.flatMap(call => call.method === 'setArgs' && 'filters' in call.args ? [call.args.filters?.filter(filter => 'showVaria' in filter)] : [])
+    expect(activity.get(id)?.queries).toEqual({ showVaria: false })
+    activity.setQueriesFilter(id, { showVaria: true })
+    activity.setQueriesFilter(id, { showVaria: true })
+    // Sessions' own switch is another one.
+    expect(sent()).toEqual([[{ table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'recentQueries', showVaria: true }]])
+    expect(activity.get(id)?.processes.showVaria).toBe(false)
   })
   it('bounds a filter as the schema does', () => {
     const long = 'x'.repeat(1_000)
@@ -259,8 +271,8 @@ describe('Activity Monitor document', () => {
     expect(filter.columnFilters).toHaveLength(8)
     expect(filter.columnFilters?.[0].values).toHaveLength(50)
     expect(filter.columnFilters?.[0].values?.[0]).toHaveLength(256)
-    expect(monitorArgs({ processes: defaultProcessesFilter, waits: defaultWaitsFilter, files: defaultFilesFilter })).toEqual({ filters: [
-      { table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true },
+    expect(monitorArgs({ processes: defaultProcessesFilter, waits: defaultWaitsFilter, queries: defaultQueriesFilter, files: defaultFilesFilter })).toEqual({ filters: [
+      { table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'recentQueries', showVaria: false },
       { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }
     ] })
   })

@@ -11,7 +11,7 @@ import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targe
 import { ResultError, type ResultHandle, type RowWindow, type WindowOptions, type WindowShape } from '../src/renderer/src/results/ResultClient'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 import type { CellCapLimits } from '../src/renderer/src/results/status'
-import { FLAG_TRUNCATED } from '../src/renderer/src/results/worker-protocol'
+import { FLAG_CAPPED, FLAG_NULL, FLAG_TRUNCATED } from '../src/renderer/src/results/worker-protocol'
 
 // GridView itself over a stand-in result, in a scroller that reports a size (happy-dom lays nothing out): the seams
 // between what it draws and the result's rows and columns. Each is the identity in a table; these checks hold them in
@@ -72,6 +72,24 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const cellAt = (row: number, col: number) => root.querySelector<HTMLElement>(`[role="row"][aria-rowindex="${row + 2}"] > [role="gridcell"][aria-colindex="${col + 2}"]`)
   return { ...made, root, scroller, state, view, frame, key, shown, cellAt, onSelection, onFirstCell, onOpenValue, onSort }
 }
+
+describe('a row read from memory', () => {
+  it("gives the cells of the rows it has read at once, and nothing for a row it has not", async () => {
+    const grid = mount({ rows: 1000, columns: 5 })
+    expect(grid.view.peekRow(1, [0])).toBeUndefined()
+    await grid.frame()
+    const reads = grid.reads.length
+    expect(grid.view.peekRow(1, [4, 0])).toEqual(['1:4', '1:0'])
+    const shape = grid.reads[0]!, window = grid.handle.peekWindow(shape.first, shape.count, shape.o)!
+    window.flags[1 * 5 + 2] = FLAG_NULL
+    window.flags[1 * 5 + 3] = FLAG_CAPPED
+    expect(grid.view.peekRow(1, [2])).toEqual([null])
+    // A cell that came cut, and a row far below that no tile holds.
+    expect([grid.view.peekRow(1, [0, 3]), grid.view.peekRow(900, [0])]).toEqual([undefined, undefined])
+    expect(grid.reads).toHaveLength(reads)
+    grid.view.dispose()
+  })
+})
 
 describe('a grid whose rows are what commands act on', () => {
   it('selects nothing until a row is picked, and the first arrow picks the first row in view', async () => {
