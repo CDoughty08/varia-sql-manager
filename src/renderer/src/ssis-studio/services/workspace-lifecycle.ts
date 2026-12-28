@@ -404,13 +404,16 @@ export class SsisWorkspaceLifecycleController {
   }
 
   async loadProject(projectId: string): Promise<void> {
+    await this.host.runBusy(() => this.readProject(projectId))
+  }
+
+  /** `loadProject` for a caller that loads several in one busy state and says itself which of them failed. */
+  async readProject(projectId: string): Promise<void> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) return
-    await this.host.runBusy(async () => {
-      const next = unwrap(await ssis.loadProject(projectId))
-      this.host.applyWorkspace(next, { preserveRestoreSeq: true })
-      await this.refreshVault()
-    })
+    const next = unwrap(await ssis.loadProject(projectId))
+    this.host.applyWorkspace(next, { preserveRestoreSeq: true })
+    await this.refreshVault()
   }
 
   async unloadProject(projectId: string): Promise<void> {

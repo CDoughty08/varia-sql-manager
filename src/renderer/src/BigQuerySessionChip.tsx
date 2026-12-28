@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { BigQuerySessionInfo } from '../../shared/contracts'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { modalOpen } from './core/modal'
-import { watchModals, windows } from './core/windows'
+import { watchCovered, watchModals, windows } from './core/windows'
 import { documentProvider, runsFresh, type BigQueryMode, type QueryTab } from './documents'
 import Icon from './Icon'
 import Segmented from './kit/Segmented'
@@ -158,6 +158,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
     const modals = watchModals(own, () => close(false))
     const mainModals = own !== document ? watchModals(document, () => close(false)) : undefined
     const adoption = windows.onDidAdopt(() => close(false))
+    const covered = watchCovered(button, () => close(false))
     const stopMenus = menus?.controller?.subscribe?.(() => { if (menus.ownsKeyboard()) close(false) })
     return () => {
       placeAgain.current = undefined
@@ -166,7 +167,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
       view.removeEventListener('resize', place)
       own.removeEventListener('scroll', place, true)
       view.removeEventListener('blur', onBlur)
-      modals.dispose(); mainModals?.dispose(); adoption.dispose(); stopMenus?.()
+      modals.dispose(); mainModals?.dispose(); adoption.dispose(); covered.dispose(); stopMenus?.()
     }
   }, [menus, open])
   // A run that ends while it is open can change the list.

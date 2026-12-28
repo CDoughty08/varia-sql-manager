@@ -478,6 +478,18 @@ describe('SSIS properties view', () => {
     // Another document with the same model builds its own, over its own grid views.
     expect(ssisSectionViews(viewState(many))[2].content).not.toBe(first[2].content)
   })
+  it('leaves the focus with a control pressed before its frame, when it was only asked to take the focus from nowhere', () => {
+    const frames: (() => void)[] = [], body = { id: 'body' } as unknown as Element, pressed = { id: 'field' } as unknown as Element
+    let active = body, yields = true
+    const control = { focus: vi.fn() }, root = { querySelector: (selector: string) => selector.startsWith('.document-actions button') ? control : null, querySelectorAll: () => [] } as unknown as HTMLElement
+    const focuser = ssisFocuser({ get: () => ({ loading: false }) as SsisPropertiesState, subscribe: () => () => {} },
+      { root: () => root, activeElement: () => active, body: () => body, focusHeld: () => false, yields: () => yields, input: () => 0, frame: callback => { frames.push(callback); return () => {} } })
+    const request = (then: Element) => { active = body; focuser.focus('d1'); active = then; frames.splice(0).forEach(frame => frame()); return control.focus.mock.calls.length }
+    expect(request(pressed)).toBe(0)
+    expect(request(body)).toBe(1)
+    yields = false
+    expect(request(pressed)).toBe(2)
+  })
   it('focuses a document opened while its first read runs once that read ends, unless focus moved meanwhile', () => {
     let loading = true
     const listeners = new Set<() => void>(), frames: (() => void)[] = []

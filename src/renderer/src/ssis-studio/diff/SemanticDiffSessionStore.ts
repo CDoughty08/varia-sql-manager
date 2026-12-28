@@ -44,6 +44,8 @@ export interface SemanticDiffSession {
   manualMonacoPropPath: string | null
   canvasSurface: 'controlFlow' | string
   langOverrides: Readonly<Record<string, SsisDiffLanguage>>
+  /** The layout chosen for the code comparisons; undefined until the person chooses one. */
+  codeSideBySide?: boolean
   modeSnapshots: Partial<Record<SsisDiffMode, SemanticDiffModeSnapshot>>
   initialContextAttempted: boolean
   initialTargetTriggered: boolean
@@ -60,7 +62,7 @@ function defaultCanvasSurfaceFor(res: SsisSemanticDiffResultDto | null | undefin
 /**
  * Durable per-tab Semantic Diff session store owned by `SsisDocumentService`.
  * Preserves mode, Git context, branch/PR/local comparisons, selected file & diff result,
- * selected item/surface, and 1-click Monaco language overrides across React unmounts so
+ * selected item/surface, the chosen code layout, and 1-click Monaco language overrides across React unmounts so
  * switching to a package tab to inspect a change never resets the loaded diff.
  */
 export class SemanticDiffSessionStore implements Disposable {
