@@ -749,7 +749,7 @@ export default function ControlFlowCanvasView({
       }
     }}
     onDragLeave={event => {
-      if (dropActive && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
         setDropActive(false)
         engineRef.current?.setDropContainer(null)
       }
