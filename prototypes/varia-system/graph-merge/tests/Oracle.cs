@@ -133,7 +133,8 @@ sealed class Page
         while (!around.Contains(target)) around = around.Parent!;
         Block Below(Block at) { while (at.Parent != around) at = at.Parent!; return at; }
         Block from = Below(target), to = Below(owner);
-        if (to.IsLane) return true;
+        // A lane runs after the steps beside it, also after a failure. A finally comes after the catch.
+        if (to.IsLane) return !onlySuccess && (to.Word == "finally" || from.Word != "finally");
         var reached = new HashSet<string> { from.Label };
         for (var count = 0; count < reached.Count;)
         {
@@ -142,6 +143,50 @@ sealed class Page
         }
         return reached.Contains(to.Label);
     }
+
+    /// <summary>
+    /// Whether a step runs, if this one fails when it runs, or if nothing fails. It asks backwards: is all around the step begun, and what
+    /// became of the steps that it waits for?
+    /// </summary>
+    public bool Runs(string id, string? fails)
+    {
+        for (var at = Items[id]; at != Root; at = at.Parent!)
+            if (at.IsLane ? at.Word == "catch" && !IsBroken(at.Parent!, fails) : End(at, fails, []) is not ("good" or "failed")) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// What becomes of a step if all around it begins: "good", "failed", "blocked" by something that did not succeed, "not chosen" because
+    /// the failure that it is for did not come, or "never" behind a circle, where nothing begins.
+    /// </summary>
+    string End(Block block, string? fails, HashSet<Block> open)
+    {
+        if (ends.TryGetValue((block, fails), out var known)) return known;
+        var end = Find(block, fails, open);
+        // In a circle, it depends on where one began to look.
+        if (end != "never") ends[(block, fails)] = end;
+        return end;
+    }
+
+    readonly Dictionary<(Block, string?), string> ends = [];
+
+    string Find(Block block, string? fails, HashSet<Block> open)
+    {
+        if (!open.Add(block)) return "never";
+        var seen = Wires.Where(wire => wire.Block.Owner == block && wire.From.Split(' ') is [var from, "step", ..] && Items[from].Parent == block.Parent).Select(wire => (wire.How, End: End(Items[wire.From.Split(' ')[0]], fails, open))).ToList();
+        open.Remove(block);
+        if (seen.Exists(wire => wire.End == "never")) return "never";
+        var chosen = seen.Where(wire => wire.End != "not chosen").ToList();
+        if (seen.Count > 0 && chosen.Count == 0) return "not chosen";
+        var failures = chosen.Where(wire => wire.How.StartsWith("on=failure", StringComparison.Ordinal)).ToList();
+        if (failures.Count > 0 && failures.TrueForAll(wire => wire.End != "failed")) return "not chosen";
+        if (chosen.Except(failures).Any(wire => wire.End == "blocked" || wire.End == "failed" && !wire.How.StartsWith("on=any", StringComparison.Ordinal))) return "blocked";
+        bool InLane(string word) => block.Inside.Any(lane => lane.Word == word && lane.Inside.Any(one => one.IsItem && End(one, fails, []) == "failed"));
+        return InLane("finally") || IsBroken(block, fails) && (!block.Inside.Exists(one => one.Word == "catch") || InLane("catch")) ? "failed" : "good";
+    }
+
+    /// <summary>It is the one that fails, or something in it failed. What fails in a lane comes later.</summary>
+    bool IsBroken(Block block, string? fails) => fails != null && block.Id == fails || block.Inside.Any(one => one.IsItem && End(one, fails, []) == "failed");
 
     /// <summary>All values that a line reads, also the rows of a wire.</summary>
     public IEnumerable<Use> Reads => Values.Values.SelectMany(uses => uses).Where(use => use.Kind != "into").Concat(Wires.Where(wire => wire.How == "rows").Select(wire => new Use(wire.To + " rows", wire.Block, wire.Block.Property("from")!, "rows", wire.From)));
@@ -346,13 +391,44 @@ static class Oracle
         foreach (var after in merged.Items.Values.Where(item => item != merged.Root))
             foreach (var before in merged.Items.Values.Where(item => item != merged.Root && !item.Contains(after) && !after.Contains(item)))
             {
-                int? Waits(Page page) => page.Items.TryGetValue(after.Id!, out var one) && page.Items.ContainsKey(before.Id!) ? page.Waits(one, before.Id!) : null;
+                int? Waits(Page page) => page.Items.TryGetValue(after.Id!, out var one) && page.Items.TryGetValue(before.Id!, out var first) && !one.Contains(first) && !first.Contains(one) ? page.Waits(one, before.Id!) : null;
                 int now = merged.Waits(after, before.Id!);
                 if (now == 2) continue;
                 int? was = Waits(origin), mine = Waits(yours), other = Waits(theirs);
                 var least = mine is { } my && other is { } its ? my == was ? its : its == was ? my : Math.Min(my, its) : mine ?? other ?? 0;
                 if (now < least) faults.Add($"{after.Id} no longer waits for {before.Id}");
             }
+
+        // When each step runs: if nothing fails, and if one step fails. Where a file does not have that step, what
+        // is around it fails. No step may run where nobody let it, and if nothing fails, none may be left out.
+        foreach (var fails in merged.Items.Values.Where(item => item != merged.Root).Select(item => item.Id).Prepend(null))
+        {
+            string? Failing(Page page) { for (var at = fails == null ? null : merged.Items[fails]; at != null && at != merged.Root; at = at.Parent) if (at.IsItem && page.Items.ContainsKey(at.Id!)) return at.Id; return null; }
+            foreach (var step in merged.Items.Values.Where(item => item != merged.Root && item.Id != fails))
+            {
+                bool? Runs(Page page) => page.Items.ContainsKey(step.Id!) ? page.Runs(step.Id!, Failing(page)) : null;
+                bool now = merged.Runs(step.Id!, fails);
+                if (!now && fails != null) continue;
+                bool? was = Runs(origin), mine = Runs(yours), other = Runs(theirs);
+                if (mine == null && other == null) continue;
+                var right = mine == null || other == null ? (mine ?? other)!.Value : mine == was ? other.Value : other == was ? mine.Value : mine.Value && other.Value;
+                if (now != right) faults.Add($"{step.Id} {(now ? "runs" : "does not run")} if {fails ?? "nothing"} fails");
+            }
+        }
+
+        // What stands around each step and does something with it, one thing after another.
+        foreach (var step in merged.Items.Values.Where(item => item != merged.Root))
+        {
+            Page.Block? was = origin.Items.GetValueOrDefault(step.Id!), mine = yours.Items.GetValueOrDefault(step.Id!), other = theirs.Items.GetValueOrDefault(step.Id!);
+            // Both put it there, so both saw it.
+            if (mine != null && other != null && mine.Parent!.Label == other.Parent!.Label && mine.Parent.Label != was?.Parent!.Label) continue;
+            List<string> now = [.. Around(step)];
+            foreach (var one in new[] { mine, other, step }.SelectMany(Around).Distinct())
+            {
+                bool a = Around(was).Contains(one), b = Around(mine).Contains(one), c = Around(other).Contains(one);
+                if (now.Contains(one) != (mine == null || other == null ? b || c : b == a ? c : b)) faults.Add($"{step.Id} {(now.Contains(one) ? "is" : "is not")} in {one}");
+            }
+        }
 
         // Two settings with one word keep the order that they have, or get the one that a side gave them. The same goes for steps that
         // no side moved.
@@ -372,10 +448,15 @@ static class Oracle
 
         string? TagOf(Page.Block block) => merged.Tagged.FirstOrDefault(pair => pair.Value == block).Key;
 
-        // Everything around it but a sequence, which only holds its steps.
+        // Everything around it that does something. A sequence only holds its steps, if it has no transaction and no catch.
         static IEnumerable<string> Around(Page.Block? block)
         {
-            for (var at = block?.Parent; at?.Parent != null; at = at.Parent) if (at.Word != "sequence") yield return $"{at.Word} {at.Label}";
+            for (var at = block?.Parent; at?.Parent != null; at = at.Parent)
+            {
+                if (at.Word != "sequence") yield return $"{at.Word} {at.Label}";
+                if (at.Inside.Exists(one => one.Word == "one-transaction")) yield return $"transaction {at.Label}";
+                if (at.Inside.Exists(one => one.Word == "catch")) yield return $"{at.Label} with a catch";
+            }
         }
 
         // A new step between two that the other side wrapped can only stand in that wrapping.

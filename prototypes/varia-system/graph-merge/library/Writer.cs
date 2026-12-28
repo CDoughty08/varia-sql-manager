@@ -18,9 +18,7 @@ sealed class Writer(Dictionary<string, Decision> decided, Version origin, Versio
         Block(file, "");
         text.Append(file.Tail?.Raw);
         var written = text.ToString();
-        // A name may need a new path because of another one that got its new path first, so this looks twice.
-        for (var i = 0; i < 2; i++) written = WithNewPaths(written);
-        return written;
+        return WithNewPaths(written);
     }
 
     void Block(Decision holder, string indentation)

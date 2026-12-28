@@ -61,6 +61,8 @@ public sealed class Merger
             var graph = new GraphFile(KdlReader.Read(text));
             string[] kinds = [GraphFile.SameId, GraphFile.NoId, GraphFile.DotInName];
             if (graph.Problems.FirstOrDefault(problem => kinds.Any(kind => problem.Key.StartsWith(kind, StringComparison.Ordinal))) is { } wrong) return wrong.Text;
+            // The merge makes keys out of the ids, with other characters between the parts.
+            if (graph.Items.FirstOrDefault(item => item.Id is { } id && !id.All(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.')) is { } strange) return $"The id {strange.Id} of {strange.Label} has a character that is no letter, digit, dash, dot or underscore";
             _ = new Version(text);
             return null;
         }
@@ -354,13 +356,14 @@ public sealed class Merger
         foreach (var box in decided.Values.Where(one => one is { Was.Item: { IsContainer: true, IsRoot: false }, Mine: not null, Other: not null }).ToList())
         {
             string Runs(Element element) => string.Join('\n', element.Attributes.Where(attribute => attribute.Key is not ("name" or "title" or "id")).Select(attribute => $"{attribute.Key} {attribute.Value.Content}")
-                .Concat(HowItRuns(element).Select(child => child.Signature)).Order(StringComparer.Ordinal));
+                .Concat(HowItRuns(element).Select(child => child.Signature)).Append(HasCatch(element) ? "catch" : "").Order(StringComparer.Ordinal));
             // A rename elsewhere changes the meaning and not the text, so it is no change here.
             bool IsOther(Element side) => box.Was!.Attributes.Keys.Union(side.Attributes.Keys).Any(name => name is not ("name" or "title" or "id") && Changed(box.Was.Attributes.GetValueOrDefault(name), side.Attributes.GetValueOrDefault(name)))
+                || HasCatch(box.Was) != HasCatch(side)
                 || HowItRuns(box.Was).Concat(HowItRuns(side)).Select(child => child.Key).Distinct().Any(key => { Element? before = box.Was.Children.Find(child => child.Key == key), after = side.Children.Find(child => child.Key == key); return before?.Signature != after?.Signature && (before == null || after == null || Changed(before.Head, after.Head) || before.Children.Count + after.Children.Count > 0); });
             List<string> New(Version side) => side.ByKey.Values.Where(one => one.Kind == ElementKind.Item && Holds(one) && !(origin.ByKey.TryGetValue(one.Key, out var was) && Holds(was)) && decided[one.Key].Exists).Select(one => $"put {Name(one)} into it").Order(StringComparer.Ordinal).ToList();
             bool Holds(Element one) { for (var at = one.Parent; at != null; at = at.Parent) if (at.Key == box.Key) return true; return false; }
-            string How(Element side) => $"changed how it runs: {Quote(side)}{string.Concat(HowItRuns(side).Select(setting => ", " + Quote(setting)))}";
+            string How(Element side) => $"changed how it runs: {Quote(side)}{string.Concat(HowItRuns(side).Select(setting => ", " + Quote(setting)))}{(HasCatch(side) == HasCatch(box.Was!) ? "" : HasCatch(side) ? ", with a catch" : ", without a catch")}";
 
             if (Runs(box.Mine!) == Runs(box.Other!)) continue;
             bool iDid = IsOther(box.Mine!), theyDid = IsOther(box.Other!);
@@ -371,10 +374,13 @@ public sealed class Merger
     }
 
     /// <summary>The settings of a container that say how all in it runs, such as one-transaction or a retry.</summary>
-    static IEnumerable<Element> HowItRuns(Element box) => box.Children.Where(child => child.Kind == ElementKind.Statement && !child.IsWire && child.Word is not ("title" or "doc" or "var" or "parameter" or "input"));
+    public static IEnumerable<Element> HowItRuns(Element box) => box.Children.Where(child => child.Kind == ElementKind.Statement && !child.IsWire && child.Word is not ("title" or "doc" or "var" or "parameter" or "input"));
+
+    /// <summary>An error of a step in it stops there. A finally only adds steps behind the others, so it changes nothing for them.</summary>
+    public static bool HasCatch(Element box) => box.Children.Exists(child => child is { Kind: ElementKind.Lane, Word: "catch" });
 
     /// <summary>A container that does more than hold steps. A lane is one too: what is in it runs only on a failure, or in one case.</summary>
-    static bool IsSpecial(Element box) => box.Kind == ElementKind.Lane || box.Kind == ElementKind.Item && !box.Item!.IsRoot && (box.Word != "sequence" || box.Attributes.Keys.Any(name => name is not ("word" or "name" or "title" or "id")) || HowItRuns(box).Any());
+    static bool IsSpecial(Element box) => box.Kind == ElementKind.Lane || box.Kind == ElementKind.Item && !box.Item!.IsRoot && (box.Word != "sequence" || box.Attributes.Keys.Any(name => name is not ("word" or "name" or "title" or "id")) || HowItRuns(box).Any() || HasCatch(box));
 
     /// <summary>
     /// One side puts a step somewhere, and the other side puts what is around it into a loop, a transaction or a lane, or takes it out of

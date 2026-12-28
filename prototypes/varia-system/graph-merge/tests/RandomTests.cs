@@ -141,7 +141,7 @@ static class RandomTests
         return (origin, Side("y"), Side("t"), string.Join(", ", what));
     }
 
-    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop", "closing", "brace", "write", "condition of a container", "indentation"];
+    static readonly string[] Kinds = ["move", "wrap", "unwrap", "delete", "rename", "rename variable", "add", "add between", "connect", "connect rows", "disconnect", "note", "set", "remove", "condition", "rename by hand", "swap", "comment", "tool", "variable", "lane", "loose", "loop", "closing", "brace", "write", "condition of a container", "indentation", "transaction"];
 
     static (string Text, string What) Edit(string text, string origin, Random random, string mark, Maker maker)
     {
@@ -208,7 +208,7 @@ static class RandomTests
                     // The oracle cannot tell two lines apart that are the same. CheckTests has a case for these.
                     if (lines.Skip(opening + 1).TakeWhile(line => !line.StartsWith(space + "}", StringComparison.Ordinal)).Any(line => line.StartsWith(declared, StringComparison.Ordinal))) return (text, kind);
                     return (ByHand(opening, line => $"{line}\n{declared}"), kind);
-                case "lane": return (ByHand(Line(line => line.StartsWith("} // ", StringComparison.Ordinal) && line.Length > 5), line => { var before = line[..(line.Length - line.TrimStart().Length)]; return $"{before}  finally {{\n{before}    step {Name()} id={mark}{maker.Next()} {{\n{before}      bind {maker.Tag()} from={maker.Path(known)}\n{before}    }}\n{before}  }}\n{line}"; }), kind);
+                case "lane": return (ByHand(Line(line => line.StartsWith("} // ", StringComparison.Ordinal) && line.Length > 5), line => { var before = line[..(line.Length - line.TrimStart().Length)]; return $"{before}  {(random.Next(2) == 0 ? "catch" : "finally")} {{\n{before}    step {Name()} id={mark}{maker.Next()} {{\n{before}      bind {maker.Tag()} from={maker.Path(known)}\n{before}    }}\n{before}  }}\n{line}"; }), kind);
                 case "loop": return (ByHand(Line(line => line.StartsWith("sequence ", StringComparison.Ordinal)), line => line.Replace("sequence ", "for-each ").Replace(" id=", " in=\"rows\" id=")), kind);
                 // Only the closing line: another comment there, or another indentation.
                 case "closing": return (ByHand(Line(line => line.StartsWith("} // ", StringComparison.Ordinal)), line => line[..(line.IndexOf('}') + 1)] + (random.Next(3) == 0 ? "" : $" // {(random.Next(2) == 0 ? "end" : Name())}")), kind);
@@ -224,6 +224,17 @@ static class RandomTests
                     bool Fills(IEnumerable<string> all) => all.SkipWhile(line => !line.TrimStart().StartsWith("step ", StringComparison.Ordinal) || !line.Split(' ').Contains(step)).Skip(1).TakeWhile(line => !line.TrimStart().StartsWith("step ", StringComparison.Ordinal)).Any(line => line.TrimStart().StartsWith("into ", StringComparison.Ordinal));
                     if (Fills(lines) || Fills(origin.Split('\n'))) return (text, kind);
                     return (ByHand(at, line => $"{line}\n{Space(line)}  into {Variables[random.Next(Variables.Length)]} tag={maker.Tag()}"), kind);
+                }
+                // The steps in a sequence succeed only together now.
+                case "transaction":
+                {
+                    var at = Line(line => line.StartsWith("sequence ", StringComparison.Ordinal) && line.EndsWith('{'));
+                    if (at < 0) return (text, kind);
+                    // As above, the only one of a sequence is known by its word and by its tag.
+                    var sequence = lines[at].Split(' ').First(word => word.StartsWith("id=", StringComparison.Ordinal));
+                    bool Has(string[] all) => Array.FindIndex(all, line => line.Split(' ').Contains(sequence)) is >= 0 and var from && Array.FindIndex(all, from, line => line.StartsWith(Space(all[from]) + "  one-transaction ", StringComparison.Ordinal)) is >= 0 and var there && there < Array.FindIndex(all, from, line => line.StartsWith(Space(all[from]) + "}", StringComparison.Ordinal));
+                    if (Has([.. lines]) || Has(origin.Split('\n'))) return (text, kind);
+                    return (ByHand(at, line => $"{line}\n{Space(line)}  one-transaction {maker.Tag()}"), kind);
                 }
                 // A sequence becomes a container without a name.
                 case "condition of a container":

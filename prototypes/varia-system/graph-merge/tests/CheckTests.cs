@@ -140,6 +140,7 @@ static class CheckTests
         File("wrapped while two steps are added between", Wrapped("sequence w id=w1 {"), Graph([.. between[..5], "step m tool=t id=m1 {", "  after n on=success", "}", b[0], "  after m on=success", b[1]]),
             Graph(["sequence w id=w1 {", .. new[] { a[0], a[1], between[2], between[3], between[4], "step m tool=t id=m1 {", "  after n on=success", "}", b[0], "  after m on=success", b[1] }.Select(line => "  " + line), "} // w"]), Graph(chain));
         Asks("wrapped while a step is added behind", Wrapped("sequence w id=w1 {"), Graph([.. chain, "step n tool=t id=n1 {", "  after b on=success", "}"]), "#n1|after = Text #b1|", "After b of step n", Graph(chain));
+        Asks("wrapped in a sequence with a catch while a step is added between", Graph(["sequence w id=w1 {", .. chain.Select(line => "  " + line), "  catch {", "  }", "} // w"]), Graph(between), "#n1|after = Text #a1|, problem no neighbours b1 n1", "does not join two neighbours", Graph(chain));
         Asks("cases in another order", Graph("switch \"x\" id=w1 {", "  case \"2\" {", "  }", "  case \"1\" {", "  }", "  case \"3\" {", "  }", "} // switch"), Graph("switch \"x\" id=w1 {", "  case \"1\" {", "  }", "  case \"3\" {", "  }", "  case \"2\" {", "  }", "} // switch"), "order #w1 case", "The order of", Graph("switch \"x\" id=w1 {", "  case \"1\" {", "  }", "  case \"2\" {", "  }", "  case \"3\" {", "  }", "} // switch"));
 
         File("a case added in front of the one that the other side works in",
@@ -165,6 +166,9 @@ static class CheckTests
         Asks("a wire taken away and its condition changed, beside two wires from one step", Graph([.. a, .. b, onTwo[0], "  after a on=any", onTwo[2], onTwo[3]]), Graph([.. a, .. b, onTwo[0], "  after b on=success", onTwo[2], onTwo[3]]), "#c1|after  after\n= Text #a1|\non= Text success deleted", "They removed it", Graph([.. a, .. b, .. onTwo]));
         File("the condition of a wire changed, and a second wire from the same step added", Graph([.. a, .. b, onTwo[0], onTwo[1], "  after b on=any", onTwo[3]]), Graph([.. a, .. b, .. onTwo[..3], "  after b on=success", onTwo[3]]), Graph([.. a, .. b, onTwo[0], onTwo[1], "  after b on=any", "  after b on=success", onTwo[3]]), Graph([.. a, .. b, .. onTwo]));
 
+        string Same(string first, string second) => Graph([.. a, .. b, onTwo[0], "  after a on=" + first, "  // why", second, onTwo[3]]);
+        File("two wires that both sides together make the same, and a note on the second one", Same("any", "  after a on=failure"), Same("failure", "  after b on=success"), Same("failure", "  after a on=failure"), Same("any", "  after b on=success"));
+
         static string Undo(string name, params string[] lines) => Graph([$"var {name} value=1", "step a id=a1 {", .. lines, "}"]);
         File("two lines change places, and the variable in one of them is renamed", Undo("low", "  undoes low.y", "  undoes x"), Undo("least", "  undoes x", "  undoes least.y"), Undo("least", "  undoes least.y", "  undoes x"), Undo("low", "  undoes x", "  undoes low.y"));
 
@@ -179,6 +183,26 @@ static class CheckTests
         Asks("the same between two containers", Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  step b id=b1", "}", "sequence r id=r1 {", "  after p on=success", "  after q on=success", "  step c id=c1", "}"), Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  after p on=success", "  step b id=b1", "}", "sequence r id=r1 {", "  after q on=success", "  step c id=c1", "}"),
             "waits #r1 #p1", "sequence r does not wait for sequence p any more", Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  after p on=success", "  step b id=b1", "}", "sequence r id=r1 {", "  after p on=success", "  after q on=success", "  step c id=c1", "}"));
         File("one side takes a wire away, and the other one another wire that nothing relied on", Graph([.. a, .. b, .. waits[5..]]), Graph([.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after a on=success", "}"]), Graph([.. a, .. b, "step c tool=t id=c1 {", "  after a on=success", "}"]), Graph(waits));
+
+        // --- When a step runs at all ---
+
+        string Alarm(string log, params string[] wires) => Graph(["step load id=a1", "step log-error id=b1 {", $"  after load on={log}", "}", "step alarm id=c1 {", .. wires.Select(wire => $"  after {wire}"), "}"]);
+        const string OnFailure = "load on=failure", Behind = "log-error on=success";
+        foreach (var how in new[] { "any", "success" })
+            Asks($"a step that ran only after a failure, over another one that runs on {how} now", Alarm("failure", Behind), Alarm(how, OnFailure, Behind), "runs #c1", "When step alarm runs. You do not let it run if nothing fails. They do not let it run if nothing fails. In the merged file, step alarm runs if nothing fails", Alarm("failure", OnFailure, Behind));
+        string Either(params string[] wires) => Graph([.. a, .. b, "step c tool=t id=c1 {", .. wires.Select(wire => $"  after {wire}"), "}"]);
+        Asks("each side takes away another one of two failures", Either("b on=failure"), Either("a on=failure"), "runs #c1", "In the merged file, step c runs if nothing fails", Either("a on=failure", "b on=failure"));
+        File("one side takes one of two failures away", Either("b on=failure"), Either("a on=failure", "b on=failure").Replace("tool=t id=a1", "tool=u id=a1"), Either("b on=failure").Replace("tool=t id=a1", "tool=u id=a1"), Either("a on=failure", "b on=failure"));
+        string Line(string first, string last) => Graph([.. a, b[0], first, b[1], "step c tool=t id=c1 {", last, "}"]);
+        Asks("a step put behind another one that runs only after a failure now", Line("  after a on=failure", "  x 1"), Line("  x 1", "  after b on=success"), "runs #c1", "You let it run if nothing fails. They let it run if nothing fails. In the merged file, step c does not run if nothing fails", Line("  x 1", "  x 1"));
+        string Caught(string[] lane, params string[] tail) => Graph(["sequence p id=p1 {", "  step a id=a1", .. lane, "} // p", "step b id=b1 {", "  after p on=success", "}", .. tail]);
+        Asks("a catch for a failure, and a new step that would not have run after it", Caught(["  catch {", "  }"]), Caught([], "step c id=c1 {", "  after b on=success", "}"), "runs #c1", "When step c runs. You do not have this. They do not let it run if step a fails. In the merged file, step c runs if step a fails", Caught([]));
+        Asks("the same with two new steps behind each other, which is one question", Caught(["  catch {", "  }"]), Caught([], "step c id=c1 {", "  after b on=success", "}", "step d id=d1 {", "  after c on=success", "}"), "runs #c1", "When step c runs", Caught([]));
+        string Meets(string good, params string[] tail) => Graph(["step a id=a1", "step good id=o1 {", $"  after a on={good}", "}", "step bad id=o2 {", "  after a on=failure", "}", "step c id=c1 {", "  after good on=success", "  after bad on=success", "}", .. tail]);
+        Asks("a way that was not chosen does not count where two ways meet", Meets("success"), Meets("failure", "step n id=n1 {", "  after c on=success", "}"), "runs #n1", "In the merged file, step n runs if nothing fails", Meets("failure"));
+        string Watched(string how, params string[] more) => Graph(["sequence p id=p1 {", "  step a id=a1", .. more, "} // p", "step c id=c1 {", $"  after p on={how}", "}"]);
+        File("a step that runs only after a failure now, and a new step that can fail there", Watched("failure"), Watched("any", "  step n id=n1"), Watched("failure", "  step n id=n1"), Watched("any"));
+        File("a finally, and a new step", Caught(["  finally {", "  }"]), Caught([], "step c id=c1 {", "  after b on=success", "}"), Caught(["  finally {", "  }"], "step c id=c1 {", "  after b on=success", "}"), Caught([]));
 
         // --- Taken out of something that the other side deleted ---
 
@@ -213,6 +237,28 @@ static class CheckTests
         File("a container put into a new loop, and a step moved inside it that it held before", Graph([outer[0], .. two.Select(line => "  " + line), outer[^1]]), Graph(inner), Graph([outer[0], .. inner.Select(line => "  " + line), outer[^1]]), Graph(two));
         Asks("a container taken out of a loop, and a step moved into it from outside", Graph([.. plain, outer[0], outer[^1], .. b]), Graph([outer[0], .. more[..2].Select(line => "  " + line), "    step b tool=t id=b1 {", "    }", "  } // s", outer[^1]]), "#s1 around", "You took it out of for-each w", Graph([.. outer, .. b]));
         File("a container put into a new sequence, and a step added to it", Graph(["sequence w id=w1 {", .. plain.Select(line => "  " + line), "} // w"]), Graph(more), Graph(["sequence w id=w1 {", .. more.Select(line => "  " + line), "} // w"]), Graph(plain));
+        string[] pairOf = ["  step a id=a1", "  step b id=b1", "} // p"], apart = ["sequence p id=p1 {", pairOf[0], "} // p", "step b id=b1"];
+        string Together(string first, params string[] settings) => Graph([first, .. settings, .. pairOf]);
+        foreach (var setting in new[] { "one-transaction warehouse", "keep-one-connection warehouse" })
+            Asks($"a container that gets {setting}, and a step taken out of it", Together(apart[0], "  " + setting), Graph(apart), "around #b1", $"What is around step b. You let it run in sequence p with {setting}. They do not let it run there. In the merged file, it would not run there", Together(apart[0]));
+        Asks("the same, and the step goes into another container", Graph([apart[0], "  one-transaction warehouse", .. pairOf, .. other]), Graph([.. apart[..3], other[0], "  step b id=b1", other[1]]), "around #b1", "You let it run in sequence p with one-transaction warehouse", Graph([apart[0], .. pairOf, .. other]));
+        Asks("a container that becomes a loop, and a step taken out of it", Together("for-each p in=\"list\" id=p1 {"), Graph(apart), "around #b1", "You let it run in for-each p with in=\"list\"", Together(apart[0]));
+        Asks("a container put into a new loop, and a step taken out of it", Graph([outer[0], "  sequence p id=p1 {", .. pairOf.Select(line => "  " + line), outer[^1]]), Graph(apart), "around #b1", "You let it run in for-each w with in=\"rows\"", Together(apart[0]));
+        Asks("a container that gets a catch, and a step taken out of it", Graph([apart[0], .. pairOf[..2], "  catch {", "  }", pairOf[2]]), Graph(apart), "around #b1", "You let it run in sequence p with a catch", Together(apart[0]));
+        Asks("a container that becomes a transaction, and a container in it taken out with its step", Graph([apart[0], "  one-transaction warehouse", "  sequence q id=q1 {", "    step b id=b1", "  } // q", "} // p"]), Graph([.. box, other[0], "  step b id=b1", other[1]]), "around #q1", "What is around sequence q", Graph([apart[0], "  sequence q id=q1 {", "    step b id=b1", "  } // q", "} // p"]));
+        Asks("a container of another kind, and a step taken out of it", Together("parallel p id=p1 {"), Graph(apart), "around #b1", "You let it run in parallel p. They do not let it run there", Together(apart[0]));
+        File("both put a step into a container, and one of them puts that into a new loop", Graph([outer[0], "  sequence p id=p1 {", .. pairOf.Select(line => "  " + line), outer[^1]]), Together(apart[0]), Graph([outer[0], "  sequence p id=p1 {", .. pairOf.Select(line => "  " + line), outer[^1]]), Graph(apart));
+        string Loop(params string[] inside) => Graph([outer[0], .. inside.Select(line => "  " + line), outer[^1]]);
+        File("both put a step into a container, and one of them takes that out of its loop", Graph([apart[0], .. pairOf, outer[0], outer[^1]]), Loop([apart[0], .. pairOf]), Graph([apart[0], .. pairOf, outer[0], outer[^1]]), Loop(apart[..3]).Replace("  } // w\n", "  } // w\n  step b id=b1\n"));
+        File("a loop whose C# finds nothing after a rename, and a step taken out of it", Graph("step y id=o1", "for-each p in=\"x.Rows\" id=p1 {", pairOf[0], pairOf[1], pairOf[2]), Graph("step x id=o1", "for-each p in=\"x.Rows\" id=p1 {", pairOf[0], "} // p", "step b id=b1"), Graph("step y id=o1", "for-each p in=\"x.Rows\" id=p1 {", pairOf[0], "} // p", "step b id=b1"), Graph("step x id=o1", "for-each p in=\"x.Rows\" id=p1 {", pairOf[0], pairOf[1], pairOf[2]));
+        File("a container that is no transaction any more, and a step taken out of it", Together(apart[0]), Graph([apart[0], "  one-transaction warehouse", .. apart[1..]]), Graph(apart), Together(apart[0], "  one-transaction warehouse"));
+        File("a loop over a step that gets another name, and a step taken out of it", Graph("step y id=o1", "for-each p from=y.Rows id=p1 {", pairOf[0], pairOf[1], pairOf[2]), Graph("step x id=o1", "for-each p from=x.Rows id=p1 {", pairOf[0], "} // p", "step b id=b1"), Graph("step y id=o1", "for-each p from=y.Rows id=p1 {", pairOf[0], "} // p", "step b id=b1"), Graph("step x id=o1", "for-each p from=x.Rows id=p1 {", pairOf[0], pairOf[1], pairOf[2]));
+        string[] caught = ["  catch {", "  }"], last = ["  finally {", "  }"];
+        Asks("a container that gets a catch, and a step added to it", Graph([.. plain[..2], .. caught, plain[2]]), Graph(more), "#s1 runs", "You changed how it runs: sequence s id=s1, with a catch. They put step b into it", Graph(plain));
+        Asks("a container that loses its catch, and a step added to it", Graph(plain), Graph([.. more[..3], .. caught, plain[2]]), "#s1 runs", "You changed how it runs: sequence s id=s1, without a catch. They put step b into it", Graph([.. plain[..2], .. caught, plain[2]]));
+        Asks("a container put into a new sequence with a catch, and a step added to it", Graph(["sequence w id=w1 {", .. plain.Select(line => "  " + line), .. caught, "} // w"]), Graph(more), "#s1 around", "You put it into sequence w id=w1", Graph(plain));
+        File("a container that gets a finally, and a step added to it", Graph([.. plain[..2], .. last, plain[2]]), Graph(more), Graph([.. more[..3], .. last, plain[2]]), Graph(plain));
+
         Asks("a source from both sides where there was none", Graph("step a id=a1 {", "  connection x", "  query \"q\"", "}"), Graph("step a id=a1 {", "  connection x", "  table \"t\"", "}"), "#a1 source", "What step a reads. You gave it query \"q\". They gave it table \"t\"", Graph("step a id=a1 {", "  connection x", "}"));
 
         Asks("the same new line on both sides, in a step that only one of them renamed", Graph("var low value=2", "step x id=a1 {", "  bind v value=\"low\" // y", "}"), Graph("var low value=1", "step a id=a1 {", "  bind v value=\"low\" // t", "}"), "#a1|bind = Text v", "You added bind v value=\"low\" // y. They added bind v value=\"low\" // t", Graph("var low value=1", "step a id=a1 {", "}"));
@@ -243,6 +289,11 @@ static class CheckTests
         Asks("nobody fills the variable any more", Fill("", "", ""), Fill(Into, "", Reads), Key, "it would give a value that no step before it fills", Fill(Into, "", ""));
         Asks("the step that fills the variable comes later now", Fill(Into, "", "", "  after c on=success", ""), Fill(Into, "", Reads), Key, "it would give a value that no step before it fills", Fill(Into, "", ""));
         Asks("the step that fills the variable can run at the same time now", Fill(Into, "", "", "", ""), Fill(Into, "", Reads), Key, "it would give the value of step a, which it does not wait for", Fill(Into, "", ""));
+        Asks("the step that fills the variable can have failed now", Fill(Into, "", "", "", "  after a on=any"), Fill(Into, "", Reads, "", "  after a on=success"), Key, "They let it give the value of step a. In the merged file, it would give the value of step a, also if that failed", Fill(Into, "", "", "", "  after a on=success"));
+        string Lane(string word, string reads) => word.Length == 0 ? Graph(["sequence p id=p1 {", "  step a id=a1", "  step c id=c1 {", "    after a on=success", .. new[] { reads }.Where(one => one.Length > 0), "  }", "} // p"]) : Graph(["sequence p id=p1 {", "  step a id=a1", $"  {word} {{", "    step c id=c1 {", .. new[] { reads }.Where(one => one.Length > 0).Select(one => "  " + one), "    }", "  }", "} // p"]);
+        foreach (var word in new[] { "finally", "catch" })
+            Asks($"a step put into the {word}, which runs after a failure too, and a value that needs the success", Lane(word, ""), Lane("", "    bind v from=a.x"), "waits #c1|bind = Text v #a1|.x", "In the merged file, c does not wait for the success of that step any more", Lane("", ""));
+        Asks("a step put into the lane of another choice, and a value of a step that is not there", Lane("else", ""), Lane("", "    bind v from=a.x"), "waits #c1|bind = Text v #a1|.x", "In the merged file, c does not wait for that step any more", Lane("", ""));
         Asks("a variable read in C#", Fill("", "", ""), Fill(Into, "", "  bind v value=\"n + 1\""), Key, "What the C# n + 1 gives to bind of c", Fill(Into, "", ""));
         Asks("both write the same new value, and each lets another step fill the variable", Fill(Into, "", Reads), Fill("", Into, Reads), Key, "You let it give the value of step a. They let it give the value of step b. In the merged file, it would give the value of step b", Fill("", "", ""));
         File("one side lets another step fill the variable, and the reader was there before", Fill(Into, Into, Reads), Fill(Into, "", Reads + " // y"), Fill(Into, Into, Reads + " // y"), Fill(Into, "", Reads));
@@ -319,6 +370,12 @@ static class CheckTests
         Asks("a step switched on again, and changed while it is off", Graph([.. a, "step b id=b1 {", off[1], off[2]]), Graph([.. a, off[0], "  x 2", off[2]]), "switched off #b1", "You have it switched on. They have it switched off. The merged file would have it twice", Graph([.. a, .. off]));
         File("a step switched on again", Graph([.. a, "step b id=b1 {", off[1], off[2]]), Graph(["step a tool=u id=a1 {", "}", .. off]), Graph(["step a tool=u id=a1 {", "}", "step b id=b1 {", off[1], off[2]]), Graph([.. a, .. off]));
 
+        string Off(params string[] lines) => Graph(["step a id=a1 {", .. lines.Select(line => "  " + line), "}"]);
+        Asks("a setting switched on again, and changed while it is off", Off("batch-size 1"), Off("/- batch-size 2"), "switched off #a1 batch-size", "Batch-size of step a, which /- switched off. You have batch-size 1. They have /- batch-size 2. The merged file would have it twice, switched on and switched off", Off("/- batch-size 1"));
+        Asks("the same for one of several", Off("bind v 1", "/- bind w 1"), Off("/- bind v 2", "/- bind w 1"), "switched off #a1 bind v", "Bind v of step a, which /- switched off", Off("/- bind v 1", "/- bind w 1"));
+        File("a setting switched on again, and another one that stays off", Off("bind v 1", "/- bind w 1"), Off("/- bind v 1", "/- bind w 2"), Off("bind v 1", "/- bind w 2"), Off("/- bind v 1", "/- bind w 1"));
+        File("a setting that is there on and off already", Off("batch-size 2", "/- batch-size 1"), Off("batch-size 1", "/- batch-size 1", "x 1"), Off("batch-size 2", "/- batch-size 1", "x 1"), Off("batch-size 1", "/- batch-size 1"));
+
         // --- Files that cannot be merged yet ---
 
         Asks("text that cannot be read", With(("SELECT 1\"", "SELECT 1")), Text, "unread", "You have this in the file: Line 8");
@@ -326,6 +383,7 @@ static class CheckTests
         Asks("text that cannot be read in all three files", With(("SELECT 1\"", "SELECT 1")), With(("connection warehouse // the big one", "connection \"warehouse")), "unread, unread origin", "The version that both began with cannot be read", "graph");
         Asks("a step without an id", Text, With(("tool=sql.query id=s1", "tool=sql.query")), "unread", "step first has no id");
         Asks("one id for two steps", Text, With(("id=s2", "id=s1")), "unread", "The id s1 is there 2 times");
+        Asks("an id that looks like a key of the merge", Graph("sequence p id=p1 {", "  catch {", "  }", "}", "step a id=\"p1/catch\""), Graph("sequence p id=p1 {", "  catch {", "  }", "}"), "unread", "You have this in the file: The id p1/catch of a has a character that is no letter", Graph("sequence p id=p1 {", "  catch {", "  }", "}"));
         Asks("two statements on one line", With(("    connection warehouse\n    query \"SELECT 1\"\n", "    connection warehouse; query \"SELECT 1\"\n")), Text, "unread", "shares its line");
         Asks("a block that is switched off", With(("  step last tool=mail.send id=s6 {", "  step last tool=mail.send id=s6 /- { x 1; } {")), Text, "unread", "switched off");
     }

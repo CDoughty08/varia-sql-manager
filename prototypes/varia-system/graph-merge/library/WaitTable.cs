@@ -52,8 +52,8 @@ sealed class WaitTable
         while (!last.Parent!.Contains(target)) last = last.Parent;
         var first = target;
         while (first.Parent != last.Parent) first = first.Parent!;
-        // A lane runs after what is in its container.
-        if (last.IsLane) return Waiting.ForSuccess;
+        // These lanes run after what is in their container, also if that failed. Any other lane is another choice, and waits for nothing.
+        if (last.IsLane) return last.Word switch { "finally" => Waiting.ForItsEnd, "catch" when first.Word != "finally" => Waiting.ForItsEnd, "after-batch" when !first.IsLane => Waiting.ForSuccess, _ => Waiting.No };
         var place = places[first];
         var (end, success) = before[last];
         bool Has(ulong[] all) => (all[place / 64] >> (place % 64) & 1) != 0;

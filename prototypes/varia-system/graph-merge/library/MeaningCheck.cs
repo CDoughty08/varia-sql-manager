@@ -17,6 +17,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         try { merged = new Version(text); }
         catch (Exception error) when (error is KdlException or GraphEditException) { return [new("merged", "The two versions do not fit together", "do not have this", "do not have this", $"The merged file could not be read: {error.Message}")]; }
         Version.AssignKeys([merged], origin, rules, decided.Keys);
+        TellTwinsApart();
         foreach (var one in decided.Values.Where(one => one.Exists)) CompareOne(one);
         foreach (var (key, element) in merged.ByKey) if (!decided.TryGetValue(key, out var one) || !one.Exists) New(element);
         CompareProblems();
@@ -29,8 +30,33 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         WaitTable[] sides = [new(yours), new(theirs)];
         CompareReading(now, sides);
         CompareSources(now, was, sides);
+        if (questions.Count == 0) CompareAround();
         if (questions.Count == 0) CompareWaiting(now, was, sides);
+        if (questions.Count == 0) CompareRuns();
         return questions;
+    }
+
+    /// <summary>
+    /// Each side can change another line so that both say the same now. Then only their notes and comments tell which one is which, and
+    /// their keys may have come out the other way round.
+    /// </summary>
+    void TellTwinsApart()
+    {
+        foreach (var twins in merged.ByKey.Values.Where(one => one.Kind == ElementKind.Statement && one.Children.Count == 0).GroupBy(one => (one.Parent!.Key, one.Head!.Content)).Where(group => group.Count() > 1).Select(group => group.ToList()).ToList())
+        {
+            List<Element> open = [.. twins];
+            List<string> keys = [.. twins.Select(one => one.Key)];
+            foreach (var key in keys.ToList()) if (decided.GetValueOrDefault(key) is { } like && open.Find(one => one.Note?.Content == like.Note?.Content && (one.Behind?.Content ?? "") == (like.Behind?.Content ?? "")) is { } same) Give(key, same);
+            foreach (var key in keys.ToList()) Give(key, open[0]);
+
+            void Give(string key, Element one)
+            {
+                keys.Remove(key);
+                open.Remove(one);
+                one.Key = key;
+                merged.ByKey[key] = one;
+            }
+        }
     }
 
     // --- Each thing ---
@@ -124,6 +150,21 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         HashSet<string> mine = OnAndOff(yours), other = OnAndOff(theirs);
         foreach (var id in OnAndOff(merged).Except(mine).Except(other)) questions.Add(new("switched off #" + id, $"{Upper(merged.Graph.Item(id).Word)} {merged.Graph.Item(id).Label}, which /- switched off", Has(yours, id), Has(theirs, id), "The merged file would have it twice, switched on and switched off"));
 
+        // The same for a setting. It is known by its word, and by its first value too where a step can have several.
+        Dictionary<string, Element> now = Settings(merged), yes = Settings(yours), no = Settings(theirs);
+        foreach (var (key, setting) in now.Where(one => !yes.ContainsKey(one.Key) && !no.ContainsKey(one.Key)))
+            questions.Add(new("switched off " + key, $"{Upper(Merger.Name(setting))} of {Merger.Owner(setting)}, which /- switched off", Wrote(yours, setting), Wrote(theirs, setting), "The merged file would have it twice, switched on and switched off"));
+
+        static Dictionary<string, Element> Settings(Version version) => version.Root.All.Where(element => element.Kind == ElementKind.Statement && IsOff(element.Parent!, element)).DistinctBy(KeyOf).ToDictionary(KeyOf);
+        static bool IsOff(Element holder, Element setting) => holder.Children.Exists(child => child is { Kind: ElementKind.Loose, Node: { } node } && Line(node) == Line(setting.Node!));
+        static string KeyOf(Element setting) => $"{setting.Parent!.Key} {Line(setting.Node!)}";
+        static string Line(KdlNode node) => node.Name + (Version.CanRepeat(node.Name) ? " " + node.Arguments.FirstOrDefault()?.Value.Text : "");
+        static string Wrote(Version version, Element setting)
+        {
+            var all = version.ByKey.GetValueOrDefault(setting.Parent!.Key)?.Children.Where(child => child.Kind is ElementKind.Statement or ElementKind.Loose && child.Node is { } node && Line(node) == Line(setting.Node!)).ToList() ?? [];
+            return all.Count == 0 ? "do not have it" : "have " + string.Join(" and ", all.Select(Merger.Quote));
+        }
+
         static HashSet<string> OnAndOff(Version version) => version.Graph.Items.Select(item => item.Id).OfType<string>().Intersect(Off(version)).ToHashSet();
         static IEnumerable<string> Off(Version version) => version.Root.All.Select(element => element.Node).OfType<KdlNode>().Where(node => node.Disabled).SelectMany(Ids);
         static IEnumerable<string> Ids(KdlNode node) => node.Children.SelectMany(Ids).Concat(node.Property("id") is { } id ? [id.Value.Text] : []);
@@ -206,7 +247,8 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
             foreach (var (beforeId, before) in now.Items)
             {
                 if (after == before || now.Between(before, after) is var waits && waits == Waiting.ForSuccess) continue;
-                Waiting? In(WaitTable table) => table.Items.TryGetValue(beforeId, out var one) && table.Items.TryGetValue(afterId, out var other) ? table.Between(one, other) : null;
+                // Where one of them holds the other one, neither waits.
+                Waiting? In(WaitTable table) => table.Items.TryGetValue(beforeId, out var one) && table.Items.TryGetValue(afterId, out var other) && !one.Contains(other) && !other.Contains(one) ? table.Between(one, other) : null;
                 Waiting? mine = In(sides[0]), other = In(sides[1]);
                 if ((mine ?? 0) <= waits && (other ?? 0) <= waits) continue;
                 var first = In(was);
@@ -230,6 +272,116 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
 
         static string Say(Waiting? waits) => waits switch { null => "do not have both", Waiting.ForSuccess => "let it wait for its success", Waiting.ForItsEnd => "let it wait for its end", _ => "do not let it wait" };
     }
+
+    /// <summary>
+    /// A container can do more than hold its steps: it repeats them, runs them on a condition, or lets them succeed only together. So what
+    /// stands around each step is merged here piece by piece, and the merged file must have the same around it. Else one side made a
+    /// transaction of two steps, and the other side had put one of them somewhere else.
+    /// </summary>
+    void CompareAround()
+    {
+        // One thing that a container does, by the container and the place of it there, in each of its forms. A form that only a rename
+        // elsewhere made different is the same one: its text or its meaning is as before.
+        var forms = new Dictionary<string, List<(HashSet<string> Texts, HashSet<string> Meanings)>>();
+        Dictionary<string, Dictionary<string, string>> was = All(origin), mine = All(yours), other = All(theirs), now = All(merged);
+        var lost = new List<(Element Step, string Key)>();
+        foreach (var step in merged.ByKey.Values.Where(element => now.ContainsKey(element.Key)))
+        {
+            // If both put it into the same place, each one saw what the other one did.
+            string? Place(Version version) => version.ByKey.GetValueOrDefault(step.Key)?.Parent!.Key;
+            if (Place(yours) == Place(theirs) && Place(yours) != Place(origin)) continue;
+            bool? In(Dictionary<string, Dictionary<string, string>> all, string key) => all.GetValueOrDefault(step.Key)?.ContainsKey(key);
+            foreach (var key in new[] { mine, other, now }.SelectMany(all => all.GetValueOrDefault(step.Key)?.Keys ?? Enumerable.Empty<string>()).Distinct())
+                if (Expected(In(was, key), In(mine, key), In(other, key)) != In(now, key)) lost.Add((step, key));
+        }
+        // What is in a container goes along with it.
+        foreach (var group in lost.Where(one => !lost.Exists(outer => outer.Key == one.Key && outer.Step == Holder(one.Step))).GroupBy(one => one.Step))
+        {
+            questions.Add(new("around " + group.Key.Key, $"What is around {Merger.Name(group.Key)}", Say(mine), Say(other), $"In the merged file, it would {(Around(now) is { Length: > 0 } around ? "run " + around : "not run there")}"));
+
+            string Say(Dictionary<string, Dictionary<string, string>> all) => !all.ContainsKey(group.Key.Key) ? "do not have it" : Around(all) is { Length: > 0 } around ? "let it run " + around : "do not let it run there";
+            string Around(Dictionary<string, Dictionary<string, string>> all)
+            {
+                var said = group.Select(one => all[group.Key.Key].GetValueOrDefault(one.Key)).OfType<string>().Distinct().Order(StringComparer.Ordinal).ToList();
+                return string.Join(" and ", said.Where(one => !said.Exists(more => more.Length > one.Length && more.StartsWith(one, StringComparison.Ordinal))));
+            }
+        }
+
+        static Element? Holder(Element step) { var at = step.Parent; while (at != null && at.Kind != ElementKind.Item) at = at.Parent; return at; }
+
+        Dictionary<string, Dictionary<string, string>> All(Version version) =>
+            version.ByKey.Values.Where(element => element is { Kind: ElementKind.Item, Item.IsRoot: false }).ToDictionary(element => element.Key, element =>
+            {
+                var around = new Dictionary<string, string>();
+                for (var at = element.Parent; at is { Item.IsRoot: false }; at = at.Parent) foreach (var (key, text, meaning, said) in Does(at)) around.TryAdd($"{at.Key} {key} {Form($"{at.Key} {key}", text, meaning)}", said);
+                return around;
+            });
+
+        int Form(string key, string text, string meaning)
+        {
+            if (!forms.TryGetValue(key, out var all)) forms[key] = all = [];
+            var at = all.FindIndex(form => form.Texts.Contains(text) || form.Meanings.Contains(meaning));
+            if (at < 0) { at = all.Count; all.Add(([], [])); }
+            all[at].Texts.Add(text);
+            all[at].Meanings.Add(meaning);
+            return at;
+        }
+
+        // What it does with the steps in it, each thing by itself.
+        static IEnumerable<(string Key, string Text, string Meaning, string Said)> Does(Element box)
+        {
+            if (box.Kind == ElementKind.Lane) { yield return ("", "", "", $"in {box.Word} of {Merger.Owner(box)}"); yield break; }
+            var name = Merger.Name(box);
+            if (box.Word != "sequence") yield return ("word", box.Word, box.Word, $"in {name}");
+            foreach (var (key, part) in box.Attributes.Where(attribute => attribute.Key is not ("word" or "name" or "title" or "id"))) yield return ($"{key} =", part.Raw, part.Content, $"in {name} with {part.Raw}");
+            foreach (var setting in Merger.HowItRuns(box)) yield return (setting.Key, setting.Children.Count == 0 ? setting.Head!.Raw : setting.Signature, setting.Signature, $"in {name} with {Merger.Quote(setting)}");
+            if (Merger.HasCatch(box)) yield return ("catch", "", "", $"in {name} with a catch");
+        }
+    }
+
+    /// <summary>
+    /// A wire also says when a step runs at all. log runs after a failure, and alarm after log. If one side lets log run always, and the
+    /// other side relied on it, alarm would run each time. So this plays the graphs through, once without a failure and once with each step
+    /// failing. The merged file may not run a step where nobody let it run, and without a failure it may not leave one out either.
+    /// </summary>
+    void CompareRuns()
+    {
+        RunTable now = new(merged), was = new(origin), mine = new(yours), other = new(theirs);
+        var ids = now.Numbers.Keys.Order(StringComparer.Ordinal).ToList();
+        var behind = new WaitTable(merged);
+        var asked = new HashSet<string>();
+        foreach (var fails in ids.Prepend(null))
+        {
+            // Where a file does not have the step that fails, what the merged file has around it fails there. Without such a thing, nothing does.
+            bool[] Run(RunTable table)
+            {
+                for (var at = fails == null ? null : behind.Items[fails]; at != null; at = at.Parent) if (at.Id != null && table.Numbers.TryGetValue(at.Id, out var number)) return table.Run(number);
+                return table.Run(null);
+            }
+            bool[] runs = Run(now), a = Run(was), b = Run(mine), c = Run(other);
+            var lost = new Dictionary<string, (bool? Mine, bool? Other)>();
+            foreach (var id in ids.Where(id => id != fails))
+            {
+                bool? In(bool[] all, RunTable table) => table.Numbers.TryGetValue(id, out var number) ? all[number] : null;
+                bool? my = In(b, mine), its = In(c, other);
+                var isNow = runs[now.Numbers[id]];
+                if (Expected(In(a, was), my, its) is { } expected && expected != isNow && (isNow || fails == null)) lost[id] = (my, its);
+            }
+            // What stands behind such a step, or in it, is no question of its own.
+            foreach (var (id, (my, its)) in lost)
+            {
+                var item = behind.Items[id];
+                if (behind.WiresOf(item).Append(item.Parent!).Any(one => one.Id is { } from && lost.ContainsKey(from)) && lost.Keys.Any(one => !behind.WiresOf(behind.Items[one]).Append(behind.Items[one].Parent!).Any(before => before.Id is { } from && lost.ContainsKey(from)))) continue;
+                if (!asked.Add(id)) continue;
+                string step = $"{item.Word} {item.Name}".TrimEnd(), when = fails == null ? "if nothing fails" : $"if {behind.Items[fails].Word} {behind.Items[fails].Name}".TrimEnd() + " fails";
+                string Say(bool? run) => run == null ? "do not have this" : run == true ? $"let it run {when}" : $"do not let it run {when}";
+                questions.Add(new("runs #" + id, $"When {step} runs", Say(my), Say(its), $"In the merged file, {step} {(runs[now.Numbers[id]] ? "runs" : "does not run")} {when}"));
+            }
+        }
+    }
+
+    /// <summary>What a merge of one yes or no gives. If a side does not have the thing, the other one says it, and null is for neither.</summary>
+    static bool? Expected(bool? was, bool? mine, bool? other) => mine == null || other == null ? mine ?? other : mine == other ? mine : was == null ? false : !was;
 
     /// <summary>A comment can also stand inside a line, where another change of the same line would take it away.</summary>
     void CompareComments()
