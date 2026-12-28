@@ -429,7 +429,8 @@ Off stays off during reveal. On demand waits for reveal or a configured modifier
 follows the caret. Always includes every eligible site within the configured limits. Selection and statement
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
-Each edit clears the old hints immediately. With **Appearance › Wait for typing pause** on, set
+Each edit clears the old hints immediately. Running a query leaves the hints within the text in place until new
+facts replace them, so the SQL does not move. The actions at the end of a line go when the run starts. With **Appearance › Wait for typing pause** on, set
 **General › Typing pause** to choose how long to wait after the last edit before checking for new hints.
 Turn it off to use the 100 ms minimum. Turning it back on restores your saved delay.
 

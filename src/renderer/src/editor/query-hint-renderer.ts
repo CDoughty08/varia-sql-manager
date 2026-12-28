@@ -13,7 +13,9 @@ import { inlineHintSelector, queryHintTag, queryHintViews } from './query-hint-t
 
 export interface QueryHintView extends Disposable {
   readonly rendered: number
+  readonly resting: boolean
   inspect(): boolean
+  rest(): boolean
   retainSurface(): { surface: HintSurface, discard(): void } | undefined
 }
 
@@ -142,13 +144,14 @@ export function renderQueryHints(
     return resolved
   }
   const context = page.createElement('canvas').getContext('2d')
-  let disposed = false, rendered = 0
+  let disposed = false, resting = false, rendered = 0
   let frame: number | undefined
   let picker: number | undefined
   let hover = new Map<string, string>()
   const focusKeys = new WeakMap<Element, QueryHintLabel | number>()
-  const current = () => !disposed && sameRevision() && editor.getModel() === model
-    && !page.hidden && container.isConnected && container.ownerDocument === page && owner.current()
+  const alive = () => !disposed && sameRevision() && editor.getModel() === model
+    && !page.hidden && container.isConnected && container.ownerDocument === page
+  const current = () => !resting && alive() && owner.current()
   const hidden = () => appearance.hideCaret ? editor.getPosition()?.lineNumber : undefined
   const activate = (item: QueryHintLabel) => {
     if (item.action === undefined || !current() || item.line === hidden()) return
@@ -204,11 +207,14 @@ export function renderQueryHints(
     }
   }
 
+  const closePicker = () => {
+    if (picker !== undefined && quickInput.getSnapshot().session === picker) quickInput.hide('blur')
+  }
   function dispose() {
     if (disposed) return
     disposed = true
     if (frame !== undefined) win!.cancelAnimationFrame(frame)
-    if (picker !== undefined && quickInput.getSnapshot().session === picker) quickInput.hide('blur')
+    closePicker()
     queryHintViews.delete(editor)
     stop()
     for (const sub of listeners) sub.dispose()
@@ -224,11 +230,26 @@ export function renderQueryHints(
     style.remove()
   }
   function retainSurface() {
-    if (disposed || retaining || !current()) return
+    if (retaining || !(resting ? alive() : current())) return
     retaining = true
     return { surface, discard }
   }
-  const check = () => { if (!current()) dispose() }
+  // The labels within the text keep their place, and follow scrolling and wrapping, until the owner has new ones. Nothing
+  // can be opened or run from them meanwhile. With none in view there is nothing to keep in place.
+  function rest() {
+    if (!alive() || !collection.length) return false
+    if (resting) return true
+    resting = true
+    closePicker()
+    clearActions()
+    return true
+  }
+  function clearActions() {
+    const focused = page.activeElement && actions.contains(page.activeElement)
+    actions.replaceChildren()
+    if (focused) editor.focus()
+  }
+  const check = () => { if (!(resting ? alive() : current())) dispose() }
   const queue = () => {
     if (disposed || frame !== undefined) return
     frame = win.requestAnimationFrame(() => { frame = undefined; paint() })
@@ -296,7 +317,7 @@ export function renderQueryHints(
   const stop = owner.subscribe(check)
 
   function paint(beforeSelection = -1) {
-    if (!current()) { dispose(); return }
+    if (!(resting ? alive() : current())) { dispose(); return }
     const { contentLeft, contentWidth, verticalScrollbarWidth, height, horizontalScrollbarHeight } = editor.getLayoutInfo()
     const width = contentWidth - verticalScrollbarWidth
     const { spaceWidth, lineHeight, typicalFullwidthCharacterWidth, typicalHalfwidthCharacterWidth } = editor.getOption(monaco.editor.EditorOption.fontInfo)
@@ -448,6 +469,7 @@ export function renderQueryHints(
     syncSelection(decorations, rules)
     setInlineHints(decorations, rules)
     rendered = decorations.length
+    if (resting) return
     // Monaco measures the actual line including its injections. No toolbar, view zone, or editor height change.
     const fragment = page.createDocumentFragment()
     const focused = page.activeElement && focusKeys.get(page.activeElement)
@@ -519,7 +541,7 @@ export function renderQueryHints(
     else if (focused) editor.focus()
   }
 
-  const view = { dispose, retainSurface, get rendered() { return rendered }, inspect: () => inspect(hints) }
+  const view = { dispose, rest, retainSurface, get resting() { return resting }, get rendered() { return rendered }, inspect: () => inspect(hints) }
   queryHintViews.set(editor, view)
   paint()
   return view

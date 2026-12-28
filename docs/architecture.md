@@ -372,7 +372,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     inlay or CodeLens contribution. `editor/query-hint-renderer.ts` uses an editor-owned decoration collection
     for injected text and an overlay for end-of-line actions and overflow. Neither changes the SQL or adds a view
     zone. Limit drawing to visible lines and at most 100 rows. Recheck ownership before navigating from the keyboard
-    inspector. Retire on edit, rebind, composition or disposal, including any open picker. Tagged hits bypass
+    inspector. Retire on edit, rebind, composition or disposal, including any open picker. While the SQL and its target
+    are unchanged (a run, its evidence, an index refresh), retire only the actions and the inspector: the injected text
+    rests in place and is swapped once, when the new facts and wildcards are in, or dropped if none will come. Types
+    known from an earlier run or estimate last until the run ends. Tagged hits bypass
     definition gestures. The unpackaged smoke hook supplies positions and labels without a language request.
   - Resolve label appearance by hint ID in `shared/theme/query-hints.ts`. Inline text and statement actions
     inherit style, size and opacity independently. A blank colour uses the live `editorHint.<id>` theme token.

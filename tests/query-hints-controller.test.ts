@@ -3862,8 +3862,190 @@ describe('editor query hints', () => {
     expect(queryHints).toHaveBeenCalledTimes(2)
   })
 
+  describe('the text during a run', () => {
+    const typed = { 'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.duration.mode': 'always' } as const
+    type Finished = Extract<QueryRunEvidence, { readonly completedAt: number }>
+    const finished: Finished = { queryId: 'one', provider: 'sqlserver', kind: 'select', span: { start: 0, end: text.length },
+      completedAt: 0, elapsedMs: 42, truncated: false }
+
+    // Every change of the injected text.
+    function watched(f: ReturnType<typeof fixture>) {
+      const inline = () => f.model.getAllDecorations().filter(d => d.options.after?.inlineClassName?.includes('query-hint-inline'))
+      const labels = () => inline().map(d => d.options.after!.content.replaceAll('\u00a0', ' ').trim())
+      const paints: string[][] = []
+      let last = ''
+      const listener = f.model.onDidChangeDecorations(() => {
+        const next = JSON.stringify([inline().map(d => d.id), labels()])
+        if (next !== last) paints.push(labels())
+        last = next
+      })
+      onTestFinished(() => listener.dispose())
+      const actions = () => Array.from(f.editor.getContainerDomNode().querySelectorAll('.query-hint-actions button'), b => b.textContent)
+      const start = (kind = 'query') => {
+        f.queries.version++
+        f.publishRun()
+        f.queries.running = kind
+        f.queries.notify()
+      }
+      const finish = (run?: Finished) => {
+        f.queries.running = undefined
+        f.queries.notify()
+        if (run) f.publishRun({ ...run, completedAt: Date.now() })
+        f.events.emit({ type: 'query.finished', queryId: 'one', tabId: tab })
+      }
+      return { labels, paints, actions, start, finish }
+    }
+
+    it('keeps the labels painted from the start of a run until its facts and evidence replace them', async () => {
+      const f = fixture(typed), { labels, paints, actions, start, finish } = watched(f)
+      f.slot.setVisible(true)
+      f.publishRun({ ...finished, completedAt: Date.now() })
+      await tick()
+      expect(labels()).toEqual(['tinyint'])
+      expect(actions()).toEqual(['Elapsed 42 ms'])
+      paints.length = 0
+
+      start()
+      expect(labels()).toEqual(['tinyint'])
+      expect(actions()).toEqual([])
+      expect(f.controller.inspect(tab)).toBe(false)
+      await tick()
+      expect(f.queryHints).toHaveBeenCalledTimes(2)
+      expect(f.controller.inspect(tab)).toBe(true)
+      f.quickInput.hide('cancel')
+
+      finish({ ...finished, elapsedMs: 51 })
+      await tick(32)
+      expect(labels()).toEqual(['tinyint'])
+      await tick()
+      expect(actions()).toEqual(['Elapsed 51 ms'])
+      expect(paints).toEqual([])
+
+      f.queryHints.mockImplementationOnce(async source => ({ ...graph, version: source.getVersionId(),
+        items: graph.items.map(item => item.kind === 'output' ? { ...item, type: { value: { base: 'bigint' }, evidence: 'index' as const } } : item) }))
+      start()
+      await tick()
+      expect(paints).toEqual([['bigint']])
+      f.model.setValue(text + ' ')
+      expect(labels()).toEqual([])
+    })
+
+    it('keeps them while an index refresh has the same SQL analyzed again', async () => {
+      const connectionId = crypto.randomUUID()
+      const f = fixture(typed, 1, undefined, connectionId), { labels, paints } = watched(f)
+      f.slot.setVisible(true)
+      await tick()
+      expect(labels()).toEqual(['tinyint'])
+      paints.length = 0
+      f.controller.indexChanged({ connectionId, generation: 1, sequence: 1, reason: 'invalidated' })
+      expect(f.controller.inspect(tab)).toBe(false)
+      await tick()
+      expect(f.queryHints).toHaveBeenCalledTimes(2)
+      expect(f.controller.inspect(tab)).toBe(true)
+      expect(paints).toEqual([])
+    })
+
+    it('keeps them through a preview, which has no hints of its own, and drops them with the target or the tab', async () => {
+      const f = fixture(typed), { labels, paints, start, finish } = watched(f)
+      f.slot.setVisible(true)
+      await tick()
+      paints.length = 0
+      start('preview')
+      await tick(5000)
+      expect(labels()).toEqual(['tinyint'])
+      finish()
+      await tick()
+      expect(paints).toEqual([])
+      expect(f.controller.inspect(tab)).toBe(true)
+      f.quickInput.hide('cancel')
+
+      start('preview')
+      f.doc.provider = 'bigquery'
+      f.queries.notify()
+      expect(labels()).toEqual([])
+      f.doc.provider = 'sqlserver'
+      finish()
+      await tick()
+      expect(labels()).toEqual(['tinyint'])
+      start()
+      f.group.active = 'another'
+      f.queries.notify()
+      expect(labels()).toEqual([])
+    })
+
+    it.each(['failed', 'empty', 'muted'])('drops them when no new facts will come (%s)', async outcome => {
+      const f = fixture(typed), { labels, start } = watched(f)
+      f.slot.setVisible(true)
+      await tick()
+      if (outcome === 'failed') f.queryHints.mockRejectedValueOnce(new Error('Test failure'))
+      if (outcome === 'empty') f.queryHints.mockResolvedValueOnce({ ...graph, version: f.model.getVersionId(), items: [] })
+      start()
+      expect(labels()).toEqual(['tinyint'])
+      if (outcome === 'muted') {
+        f.controller.toggleMute(tab)
+        expect(labels()).toEqual([])
+      }
+      await tick()
+      expect(labels()).toEqual([])
+    })
+
+    it('keeps types known from the last run while the query runs again, and drops them if it fails', async () => {
+      const f = fixture(typed), { labels, paints, start, finish } = watched(f)
+      f.slot.setVisible(true)
+      f.publishRun({ ...finished, schema: [{ name: 'a', type: 'date' }] })
+      await tick()
+      expect(labels()).toEqual(['date'])
+      paints.length = 0
+      start()
+      await tick(5000)
+      expect(f.controller.inspect(tab)).toBe(true)
+      f.quickInput.hide('cancel')
+      finish({ ...finished, schema: [{ name: 'a', type: 'date' }] })
+      await tick()
+      expect(paints).toEqual([])
+      start()
+      await tick()
+      finish()
+      await tick()
+      expect(paints.at(-1)).toEqual(['tinyint'])
+    })
+
+    it('waits for the wildcards of the new facts before it swaps the labels', async () => {
+      const sql = 'SELECT * FROM (SELECT 1 AS n, 2 AS m) d'
+      const sample = queryHintGraphSchema(sql).parse({ ...graph, isIncomplete: true, reasons: ['unknownWidth'], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
+        { kind: 'star', id: 1, scope: 0, span: { start: 7, end: 8 }, source: 2 },
+        { kind: 'source', id: 2, scope: 0, span: { start: 14, end: sql.length }, local: true }
+      ] })
+      const star = sample.items[1]
+      if (star.kind !== 'star') throw new Error('Expected a wildcard')
+      const f = fixture({ ...typed, 'textEditor.queryHints.starCount.mode': 'always' }, 1, { text: sql, graph: sample })
+      vi.spyOn(f.editor, 'getVisibleRanges').mockReturnValue([f.model.getFullModelRange()])
+      const { labels, paints, start } = watched(f)
+      const sites = [{ star, qualified: false, columns: ['n', 'm'].map(name => ({ name, sql: 'd.' + name })) }]
+      f.resolveStars.mockResolvedValue(sites)
+      f.slot.setVisible(true)
+      await tick()
+      expect(labels()).toEqual(['2 columns'])
+      paints.length = 0
+      const held = deferred<typeof sites>()
+      f.resolveStars.mockReturnValueOnce(held.promise)
+      start()
+      await tick()
+      f.queries.notify()
+      await tick()
+      expect(f.resolveStars).toHaveBeenCalledTimes(2)
+      held.resolve(sites)
+      await tick()
+      expect(f.controller.inspect(tab)).toBe(true)
+      expect(labels()).toEqual(['2 columns'])
+      expect(paints).toEqual([])
+    })
+  })
+
   it('retires session-dependent facts immediately but ignores unrelated query progress', async () => {
-    const { slot, editor, events, queries, queryHints, controller } = fixture({ 'textEditor.queryHints.defaultMode': 'always' })
+    const { slot, editor, events, queries, queryHints, controller, quickInput } = fixture({ 'textEditor.queryHints.defaultMode': 'always' })
     slot.setVisible(true)
     await tick()
     expect(queryHintViews.has(editor)).toBe(true)
@@ -3872,12 +4054,14 @@ describe('editor query hints', () => {
     expect(queryHints).toHaveBeenCalledOnce()
     queries.version++
     queries.notify()
-    expect(queryHintViews.has(editor)).toBe(false)
+    expect(controller.inspect(tab)).toBe(false)
     events.emit({ type: 'query.finished', queryId: 'run', tabId: tab })
     await tick()
     expect(queryHints).toHaveBeenCalledTimes(2)
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.hide('cancel')
     events.emit({ type: 'session.ended', tabId: tab })
-    expect(queryHintViews.has(editor)).toBe(false)
+    expect(controller.inspect(tab)).toBe(false)
     controller.dispose()
     await tick()
     expect(queryHints).toHaveBeenCalledTimes(2)

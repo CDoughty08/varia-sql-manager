@@ -12,6 +12,7 @@ import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
+import type { BigQueryEstimateEvidence } from '../services/bigquery-estimate-evidence'
 import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/query-run-evidence'
 import type { DescribeOutputService, DescribeOwner } from '../languages/DescribeOutputService'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
@@ -69,6 +70,14 @@ interface Binding {
   readonly key: string
 }
 
+/** The evidence besides the analysis that supplied the types in the labels. */
+interface Sources {
+  readonly run?: QueryRunEvidence
+  readonly estimate?: BigQueryEstimateEvidence
+  /** Reserved in the cache once their owners have let go of them. */
+  carried?: boolean
+}
+
 interface Slot {
   readonly editor: Editor
   readonly page: Document
@@ -77,6 +86,7 @@ interface Slot {
   visible: boolean
   composing: boolean
   binding?: Binding
+  place?: string
   watch?: Disposable
   demand?: Demand
   tracePolicy?: string
@@ -84,6 +94,7 @@ interface Slot {
   facts?: QueryHintsResult
   parameters?: { version: number; executions: QueryHintsResult['executions']; proof?: ParameterProof; verified: ReadonlySet<number> }
   run?: QueryRunEvidence
+  sources?: Sources
   canRun?: boolean
   clock?: Timer
   frame?: number
@@ -388,8 +399,9 @@ export class QueryHintController implements Disposable {
     return { dispose: release, setVisible: visible => { slot.visible = visible; sync() } }
   }
 
-  private binding(slot: Slot, execution?: number): Binding | undefined {
-    const { documents, editorGroups, workspace, panes, sqlLanguage, backend, settings, queries } = this.deps
+  /** The query in this editor and its target. Unlike the binding, a run leaves it as it was. */
+  private place(slot: Slot) {
+    const { documents, editorGroups, workspace, panes, sqlLanguage, backend, settings } = this.deps
     const { editor, page } = slot
     const prefs = settings.getSnapshot()
     if (this.disposed || !slot.visible || slot.composing || page.hidden || !page.defaultView || prefs.revision <= 0 ||
@@ -406,21 +418,29 @@ export class QueryHintController implements Disposable {
     const id = binding.documentId, doc = documents.get(id), group = editorGroups.groupOf(id)
     if (!doc || !isQueryDocument(doc) || doc.multiMode || group?.active !== id || group.hidden ||
       !documents.activeEditors(id).includes(editor)) return
+    const provider = binding.context.providerId
+    const bqMode = doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode']
+    const key = JSON.stringify([id, group.id, doc.targetId, binding.key, state.generation,
+      provider === 'bigquery' && [bqMode, this.deps.parameters?.parameterRevision(id)]])
+    return { id, model, provider, doc, bqMode, epoch: binding.epoch, connected: !!binding.context.connectionId, key }
+  }
+
+  private binding(slot: Slot, execution?: number, place = this.place(slot)): Binding | undefined {
+    if (!place) return
+    const { queries } = this.deps
+    const { id, model, provider, doc, bqMode, connected } = place
     const query = queries.getSnapshot()[id]
     if (query?.running?.kind === 'preview' || query?.resettingBigQuery || query?.transaction?.actionInFlight) return
-    const provider = binding.context.providerId
     const bq = query?.bigQuerySession?.info
     // Cost hygiene uses the configured project and dataset, which a session can override or
     // shadow with a temporary table.
-    const bqMode = doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode']
     const unverifiedDefaults = provider === 'bigquery' && !bigQueryStarSession(queries, id, bqMode).implicit
     // Do not key on query progress, returned data, user names or parameter values.
-    const key = JSON.stringify([id, group.id, doc.targetId, binding.key, binding.epoch, state.generation,
+    const key = JSON.stringify([place.key, place.epoch,
       this.sessions.get(id), query?.session?.spid, doc.sessionNotice, execution ?? queries.executionVersion(id),
-      provider === 'bigquery' && [bqMode, queries.sessionLocation(id),
-        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction, unverifiedDefaults,
-        this.deps.parameters?.parameterRevision(id)]])
-    return { id, model, provider, connected: !!binding.context.connectionId, key, unverifiedDefaults }
+      provider === 'bigquery' && [queries.sessionLocation(id),
+        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction, unverifiedDefaults]])
+    return { id, model, provider, connected, key, unverifiedDefaults }
   }
 
   private view(slot: Slot, binding: Binding): HintView {
@@ -456,7 +476,7 @@ export class QueryHintController implements Disposable {
    * Keep the graph identity so a subsequent eviction still retires the trace before paint. */
   private refreshEvidence(slot: Slot, run: QueryRunEvidence | undefined) {
     const facts = slot.facts
-    this.clearLabels(slot, 'localInspection')
+    this.clearLabels(slot, 'localInspection', true)
     slot.facts = facts
     slot.run = run
     this.queue(slot)
@@ -519,17 +539,20 @@ export class QueryHintController implements Disposable {
     if (this.runIntent && !this.runIntent.current()) this.runIntent.stop.abort()
     let changed = false
     for (const slot of this.slots.values()) {
-      const next = this.binding(slot)
+      const place = this.place(slot), next = this.binding(slot, undefined, place)
+      // A run changes the binding, not the SQL or its target. Its labels stay in the text until new facts replace them.
+      const hold = !!place && place.key === slot.place
+      slot.place = place?.key
       if (next?.id !== this.deps.documents.getSnapshot().activeId) {
         this.closePicker(slot)
         slot.trace.closePicker()
         slot.stars?.closePicker()
       }
       if (!sameBinding(slot.binding, next)) {
-        this.unbind(slot)
+        this.unbind(slot, hold)
         slot.binding = next
         changed = true
-      }
+      } else if (!next && !hold && slot.view) this.clearView(slot)
       if (next && resolveHintMode(this.deps.settings.getSnapshot().values, 'describeSchema', this.view(slot, next)).mode === 'off')
         this.deps.describeOutput.invalidate(slot.editor)
       const reconfigure = repaint === true || repaint === next?.id
@@ -583,7 +606,7 @@ export class QueryHintController implements Disposable {
     }
   }
 
-  private unbind(slot: Slot) {
+  private unbind(slot: Slot, hold = false) {
     const prior = slot.binding
     if (this.menuOwner === slot) this.menuOwner = undefined
     this.release(slot)
@@ -595,7 +618,7 @@ export class QueryHintController implements Disposable {
     this.deps.describeOutput.invalidate(slot.editor)
     if (prior?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(prior.id)
     slot.reveal = false
-    this.clearView(slot)
+    this.clearView(slot, hold)
     this.closePicker(slot)
     slot.watch?.dispose()
     slot.watch = undefined
@@ -639,16 +662,39 @@ export class QueryHintController implements Disposable {
     }
   }
 
-  private clearView(slot: Slot) {
+  private clearView(slot: Slot, hold = false) {
+    if (!hold) this.dropSources(slot)
     slot.parameters = undefined
     slot.wideApproval = undefined
     slot.stars?.dispose()
     slot.stars = undefined
     slot.trace.retire()
-    this.clearLabels(slot)
+    this.clearLabels(slot, undefined, hold)
   }
 
-  private clearLabels(slot: Slot, keep?: 'localInspection' | 'pendingFrame') {
+  private dropSources(slot: Slot) {
+    if (slot.sources?.carried) this.deps.describeOutput.hintBudget.release(slot.sources)
+    slot.sources = undefined
+  }
+
+  // Starting a run retires the observed and estimated types before the run can report them again. Use the previous ones
+  // for the same SQL until it ends, in free cache space only, so their labels do not leave and come back.
+  private sourcesOf(slot: Slot, id: string, run?: QueryRunEvidence, estimate?: BigQueryEstimateEvidence): Sources {
+    const prior = this.deps.queries.getSnapshot()[id]?.running ? slot.sources : undefined
+    const next: Sources = { run: run ?? prior?.run, estimate: estimate ?? prior?.estimate }
+    if (prior?.carried && prior.run === next.run && prior.estimate === next.estimate) return prior
+    this.dropSources(slot)
+    const retired = { run: run ? undefined : next.run, estimate: estimate ? undefined : next.estimate }
+    if (retired.run || retired.estimate) {
+      next.carried = this.deps.describeOutput.hintBudget.reserveLayout(next, 2 * JSON.stringify(retired).length, () => {
+        if (slot.sources === next) slot.sources = undefined
+      })
+      if (!next.carried) return slot.sources = { run, estimate }
+    }
+    return slot.sources = next
+  }
+
+  private clearLabels(slot: Slot, keep?: 'localInspection' | 'pendingFrame', hold = false) {
     if (keep !== 'localInspection' || !slot.inspection?.local) this.closeInspection(slot)
     if (keep !== 'pendingFrame' && slot.frame !== undefined) {
       slot.page.defaultView?.cancelAnimationFrame(slot.frame)
@@ -656,8 +702,11 @@ export class QueryHintController implements Disposable {
     }
     clearTimeout(slot.clock)
     slot.clock = undefined
-    slot.view?.dispose()
-    slot.view = slot.facts = slot.labels = slot.run = undefined
+    if (!hold || !slot.view?.rest()) {
+      slot.view?.dispose()
+      slot.view = undefined
+    }
+    slot.facts = slot.labels = slot.run = undefined
     slot.layoutLimited = false
     slot.cteAtCaret = undefined
   }
@@ -685,12 +734,15 @@ export class QueryHintController implements Disposable {
     const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model, slot)
     const run = slot.binding && this.deps.runs?.evidence(slot.binding.id, slot.binding.model)
     if (slot.batchPicker && (!sameBatchResults(slot.batchPicker.run, run) || !slot.batchPicker.current())) this.closePicker(slot)
+    // Old labels rest only for facts on their way. A failed analysis, or one nobody asks for now, brings none.
+    const awaited = !!slot.demand && (!slot.watch || !!slot.binding && this.service.pending(slot.binding.model))
+    if (slot.binding && slot.view?.resting && !graph && !awaited) this.clearView(slot)
     if (slot.facts === graph && slot.run === run || (graph || run) && slot.frame !== undefined && !slot.facts && !slot.run) return
     if (graph && slot.facts === graph) return this.refreshEvidence(slot, run)
     // An attachment recheck or a focused inspection can replace the graph without an invalidation.
     if (!graph || slot.pendingInspection?.finish) slot.pendingInspection = undefined
     if (slot.facts && graph) slot.trace.suspendPin({ previous: slot.facts, next: graph })
-    this.clearView(slot)
+    this.clearView(slot, !!graph || awaited)
     if (graph || run) this.queue(slot)
   }
 
@@ -762,6 +814,11 @@ export class QueryHintController implements Disposable {
     // Keep a command waiting for the same snapshot's visible wildcard resolutions.
     if (slot.stars?.resolving || command?.focus === 'pending') slot.trace.retire()
     else if (graph && slot.demand?.families.includes('trace')) slot.trace.update(graph, values, view, facts)
+    // Swap the resting labels once, for all of the new ones. Those of a wildcard take a moment longer than the facts.
+    if (slot.view?.resting && (slot.stars?.resolving || !facts && slot.demand && this.service.pending(model))) {
+      if (facts) { slot.facts = facts; slot.run = run }
+      return
+    }
     const unchanged = slot.facts === facts && slot.run === run && slot.cursor === cursor
     if (unchanged && slot.labels) {
       describe.hintBudget.touch(slot.labels)
@@ -772,14 +829,16 @@ export class QueryHintController implements Disposable {
     const text = model.getValue()
     const cost = binding.provider === 'bigquery' && binding.connected ? this.deps.bigQueryCost : undefined
     const limit = values['textEditor.queryHints.maxItems']
-    const estimate = facts && facts.items.length <= limit && cost?.hintEvidence(binding.id, model)
+    const estimate = facts && facts.items.length <= limit ? cost?.hintEvidence(binding.id, model) : undefined
     const root = facts && estimate && estimateStatement(facts, estimate.span, text)
+    const sources = this.sourcesOf(slot, id, run, estimate)
+    const estimated = estimate ? root : facts && sources.estimate && estimateStatement(facts, sources.estimate.span, text)
     const schema = facts && binding.provider === 'sqlserver' && values['textEditor.queryHints.describedSchema'] &&
       values['textEditor.queryHints.describeSchema.inline'] && describe.evidence(owner)
-    const observed = facts && facts.items.length <= limit && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
+    const observed = facts && facts.items.length <= limit && sources.run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, sources.run) : undefined
     const verified = withObservedSchema(facts && schema ? mergeOutputSchema(facts, { ...schema, provider: 'sqlserver', evidence: 'described' })
-      : facts && estimate && root && values['textEditor.queryHints.estimatedSchema']
-        ? estimateOverlay(facts, root.id, estimate) : undefined, observed)
+      : facts && sources.estimate && estimated && values['textEditor.queryHints.estimatedSchema']
+        ? estimateOverlay(facts, estimated.id, sources.estimate) : undefined, observed)
     const params = binding.provider === 'bigquery' && facts && facts.items.length <= limit &&
       (facts.executions?.length || slot.demand?.families.includes('outputType') && facts.items.some(item => item.kind === 'output')) &&
       /[@?]/.test(text) ? this.deps.parameters : undefined
@@ -996,7 +1055,7 @@ export class QueryHintController implements Disposable {
     limitHintLabels(items, actions, limit)
     const same = !actions.length && slot.facts === facts && slot.run === run && sameLabels(items, slot.labels)
     // Retire callbacks with the old selection immediately, but swap the visible labels in place.
-    const retained = !same && items.length && slot.facts === facts && slot.run === run ? slot.view?.retainSurface() : undefined
+    const retained = !same && items.length ? slot.view?.retainSurface() : undefined
     if (!same) {
       this.clearLabels(slot, unchanged ? 'localInspection' : undefined)
       slot.facts = facts
