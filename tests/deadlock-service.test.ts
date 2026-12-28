@@ -148,6 +148,26 @@ describe('File Open dialog preferred kind for deadlocks', () => {
     } finally { await broken.dispose() }
   })
 
+  it.each([
+    ['View XML source of a file without a graph', '<nope/>', 'View XML source'],
+    ['Open XML of an empty graph', '<deadlock-list><deadlock><process-list/><resource-list/></deadlock></deadlock-list>', 'Open XML'],
+    ['Open XML of a graph', sampleDeadlockXml, 'Open XML']
+  ])('%s puts the keyboard in the XML, and choosing XML source leaves it on the choice', async (_name, text, label) => {
+    const opened = await drawOpened(text)
+    const button = (name: string) => [...opened.view.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === name)!
+    try {
+      await act(async () => { button(label).focus() })
+      await act(async () => { button(label).click() })
+      expect(button(label)).toBeUndefined()
+      expect(document.activeElement).toBe(opened.editorDom)
+      // Choosing the view leaves the focus on the choice, also after the button was used.
+      await act(async () => { button('Graph').click() })
+      await act(async () => { button('XML source').focus() })
+      await act(async () => { button('XML source').click() })
+      expect(document.activeElement).toBe(button('XML source'))
+    } finally { await opened.dispose() }
+  })
+
   it('an .xdl still being read shows no error, and takes the focus once its graph is drawn unless the user did something since', async () => {
     vi.useFakeTimers()
     const long = sampleDeadlockXml.replace('SET Status = 1;', `SET Status = 1; -- ${'x'.repeat(20_000)}`)
