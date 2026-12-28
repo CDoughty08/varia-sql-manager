@@ -4900,6 +4900,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; overflow-wrap: anywhere; }
 .ssis-references-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--varia-space-2); align-items: start; }
 .ssis-references-field > label, .ssis-references-label { padding-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
+/* What a typed value must be sits under its field, closer than the next field. */
+.ssis-references-field > :is(.property-field-note, .property-field-error) { grid-column: 2; margin-top: calc(-1 * var(--varia-space-1)); }
 .ssis-references-field > label.checkbox-label { color: var(--varia-foreground); }
 .ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
 .ssis-references-picker > .search-field { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
@@ -6970,6 +6972,7 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-exec-table td > input[type="checkbox"] { display: block; }
 .ssis-exec-table td > button { height: var(--varia-control); padding-block: 0; }
 .properties-table > .ssis-exec-table td[data-column="source"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.properties-table > .ssis-exec-table td[data-invalid] { color: var(--varia-errorForeground); }
 .ssis-exec-table tr[data-overridden] { background: var(--varia-list-hoverBackground); }
 .ssis-exec-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-0) var(--varia-space-2); }
 .ssis-exec-name > :where(bdi), .ssis-exec-name > :where(label), .ssis-exec-name > :where(span) { min-width: 0; max-width: 100%; }

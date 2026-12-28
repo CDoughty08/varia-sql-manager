@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { catalogDatabase, loggingLevels, ssisLimits } from '../../../shared/ssis/catalog.ts'
 import {
-  isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter,
+  invalidParameterValues, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter,
   type ConnectionManagerGroup, type ExecuteParameterEntry, type MissingParameter
 } from '../../../shared/ssis/execute-script.ts'
 import { ssisPresetLimits } from '../../../shared/ssis/presets.ts'
@@ -27,12 +27,14 @@ import { samePackage, unconfirmedStartMessage } from './launch-outcome'
 import { referenceFolder, sensitiveMask } from './properties-view'
 import type { ExecutePackageDraft, ExecutePackageTab, SsisExecutePackageService, SsisExecutePackageState } from './SsisExecutePackageService'
 
-function ParameterValueInput({ id, parameter, displayValue, overrideValue, missing, disabled, onChange }: {
+function ParameterValueInput({ id, parameter, displayValue, overrideValue, missing, problem, disabled, onChange }: {
   readonly id: string
   readonly parameter: SsisParameter
   readonly displayValue: string
   readonly overrideValue: string | undefined
   readonly missing: boolean
+  /** What the value must be, when it cannot be one of the parameter's type; the Source column says it in the row. */
+  readonly problem: string | undefined
   readonly disabled: boolean
   readonly onChange: (value: string | undefined) => void
 }) {
@@ -49,9 +51,14 @@ function ParameterValueInput({ id, parameter, displayValue, overrideValue, missi
     </select>
   }
   return <input id={id} className="property-input ssis-exec-input" type={parameter.sensitive ? 'password' : 'text'} spellCheck={false}
-    autoComplete="off" maxLength={ssisLimits.value} value={value} disabled={disabled} aria-invalid={missing || undefined}
+    autoComplete="off" maxLength={ssisLimits.value} value={value} disabled={disabled} aria-invalid={missing || !!problem || undefined} aria-errormessage={problem && `${id}-problem`} title={problem}
     placeholder={parameter.sensitive ? (overridden ? 'New sensitive value' : sensitiveMask) : (missing ? 'Required value' : '')}
     onChange={event => onChange(event.target.value)} />
+}
+
+/** Where a parameter's value comes from, or what it must be while the text set for this run does not fit its type. */
+function SourceCell({ id, label, problem }: { readonly id: string; readonly label: string; readonly problem: string | undefined }) {
+  return <td data-column="source" data-invalid={problem ? '' : undefined} id={problem && `${id}-problem`} title={problem ?? label}>{problem ?? displayText(label)}</td>
 }
 
 /** Marks a value the loaded preset leaves out. It stays once the value is typed or skipped, only losing its red, as Required does: a badge that went could take a line of the row with it. */
@@ -60,11 +67,12 @@ function PresetSecretBadge({ needed }: { readonly needed: boolean }) {
     title={needed ? 'The loaded preset left this secret out; enter it before executing, or use the default' : 'The loaded preset left this secret out'}>Preset secret</span>
 }
 
-/** A value the run still needs: a required parameter with none, or a secret a loaded preset left out. */
+/** A value the run still needs: a required parameter with none, a secret a loaded preset left out, or one that does not fit its type. */
 interface NeededValue {
   readonly key: string
   readonly name: string
   readonly secret: boolean
+  readonly invalid: boolean
   readonly tab: ExecutePackageTab
   readonly inputId: string
   /** The connection manager whose properties hold it. */
@@ -75,9 +83,9 @@ const managerInputId = (documentId: string, objectType: 20 | 30, name: string) =
 const overrideInputId = (documentId: string, rowId: string) => `${documentId}-override-${rowId}`
 
 /** What the run still needs, in the order its pages list it, each once: a required secret a preset left out is one entry. */
-function neededValues(state: SsisExecutePackageState, missing: readonly MissingParameter[], parameters: readonly ExecuteParameterEntry[], groups: readonly ConnectionManagerGroup[]): readonly NeededValue[] {
+function neededValues(state: SsisExecutePackageState, missing: readonly MissingParameter[], invalid: ReadonlyMap<string, string>, parameters: readonly ExecuteParameterEntry[], groups: readonly ConnectionManagerGroup[]): readonly NeededValue[] {
   const required = new Set(missing.map(item => parameterOverrideKey(item.objectType, item.name))), secrets = new Set(state.pendingPresetSecrets)
-  const needs = (key: string) => required.has(key) || secrets.has(key)
+  const needs = (key: string) => required.has(key) || secrets.has(key) || invalid.has(key)
   return [
     ...parameters.map(({ objectType, parameter }) => ({
       key: parameterOverrideKey(objectType, parameter.name), name: parameter.name, tab: 'parameters' as const, inputId: parameterInputId(state.id, objectType, parameter.name)
@@ -87,7 +95,7 @@ function neededValues(state: SsisExecutePackageState, missing: readonly MissingP
     }))).filter(item => needs(item.key)),
     ...state.draft.propertyOverrides.filter(row => state.pendingPresetPropertySecretIds.includes(row.id))
       .map(row => ({ key: `override:${row.id}`, name: row.path || 'Property override', tab: 'advanced' as const, inputId: overrideInputId(state.id, row.id) }))
-  ].map(item => ({ ...item, secret: item.tab === 'advanced' || secrets.has(item.key) }))
+  ].map(item => ({ ...item, secret: item.tab === 'advanced' || secrets.has(item.key), invalid: invalid.has(item.key) }))
 }
 
 interface RevealProps {
@@ -105,7 +113,8 @@ function useRevealField(root: RefObject<HTMLElement | null>, { reveal, onReveale
   })
 }
 
-function ParametersTab({ state, model, service, regular, reference, reveal, onRevealed }: RevealProps & {
+function ParametersTab({ state, model, service, regular, invalid, reference, reveal, onRevealed }: RevealProps & {
+  readonly invalid: ReadonlyMap<string, string>
   readonly state: SsisExecutePackageState
   readonly model: SsisPackageExecuteModel
   readonly service: SsisExecutePackageService
@@ -162,9 +171,9 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
               const resolved = resolveExecuteParameter(parameter, overrideValue, reference, model.folder, model.environmentVariables, model.truncated)
               const overridden = overrideValue !== undefined
               const needsSecret = state.pendingPresetSecrets.includes(key)
-              const missingValue = resolved.missingRequired || needsSecret
+              const missingValue = resolved.missingRequired || needsSecret, problem = invalid.get(key)
               const inputId = parameterInputId(state.id, objectType, parameter.name)
-              return <tr key={key} data-overridden={overridden ? '' : undefined} data-missing={missingValue ? true : undefined}>
+              return <tr key={key} data-overridden={overridden ? '' : undefined} data-missing={missingValue || problem ? true : undefined}>
                 <td data-wrap="never">{objectType === 20 ? 'Project' : 'Package'}</td>
                 <td title={parameter.description ?? parameter.name}><div className="ssis-exec-name">
                   <label htmlFor={inputId} className="ssis-exec-param-name"><bdi>{displayText(parameter.name)}</bdi></label>
@@ -175,9 +184,9 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
                 <td data-wrap="never">{parameter.dataType}</td>
                 <td>
                   <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} overrideValue={overrideValue}
-                    missing={missingValue} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
+                    missing={missingValue} problem={problem} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
                 </td>
-                <td data-column="source" title={resolved.sourceLabel}>{displayText(resolved.sourceLabel)}</td>
+                <SourceCell id={inputId} label={resolved.sourceLabel} problem={problem} />
                 <td data-wrap="never">
                   {needsSecret
                     ? <button type="button" className="ssis-tool" disabled={state.executing}
@@ -193,7 +202,8 @@ function ParametersTab({ state, model, service, regular, reference, reveal, onRe
   </div>
 }
 
-function ConnectionManagersTab({ state, model, service, groups, reference, reveal, onRevealed }: RevealProps & {
+function ConnectionManagersTab({ state, model, service, groups, invalid, reference, reveal, onRevealed }: RevealProps & {
+  readonly invalid: ReadonlyMap<string, string>
   readonly state: SsisExecutePackageState
   readonly model: SsisPackageExecuteModel
   readonly service: SsisExecutePackageService
@@ -240,9 +250,9 @@ function ConnectionManagersTab({ state, model, service, groups, reference, revea
               const resolved = resolveExecuteParameter(parameter, overrideValue, reference, model.folder, model.environmentVariables, model.truncated)
               const overridden = overrideValue !== undefined
               const needsSecret = state.pendingPresetSecrets.includes(key)
-              const missingValue = resolved.missingRequired || needsSecret
+              const missingValue = resolved.missingRequired || needsSecret, problem = invalid.get(key)
               const inputId = managerInputId(state.id, objectType, parameter.name)
-              return <tr key={key} data-overridden={overridden ? '' : undefined} data-missing={missingValue ? true : undefined}>
+              return <tr key={key} data-overridden={overridden ? '' : undefined} data-missing={missingValue || problem ? true : undefined}>
                 <td><div className="ssis-exec-name">
                   <label htmlFor={inputId} className="ssis-exec-param-name"><bdi>{displayText(propertyName)}</bdi></label>
                   {parameter.sensitive && <span className="ssis-exec-badge"><Icon name="lock" />Sensitive</span>}
@@ -251,9 +261,9 @@ function ConnectionManagersTab({ state, model, service, groups, reference, revea
                 <td data-wrap="never">{objectType === 20 ? 'Project' : 'Package'}</td>
                 <td>
                   <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} overrideValue={overrideValue}
-                    missing={missingValue} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
+                    missing={missingValue} problem={problem} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
                 </td>
-                <td data-column="source" title={resolved.sourceLabel}>{displayText(resolved.sourceLabel)}</td>
+                <SourceCell id={inputId} label={resolved.sourceLabel} problem={problem} />
                 <td data-wrap="never">
                   {needsSecret
                     ? <button type="button" className="ssis-tool" disabled={state.executing}
@@ -435,9 +445,10 @@ function NeededValuesChip({ needed, open, onOpenChange, onChoose, focusLost }: {
   close.current = onOpenChange
   useEffect(() => () => close.current(false), [])
   // The count is always the list's: a preset's secrets and other required parameters may be missing at once.
-  const count = needed.length, plural = count === 1 ? '' : 's', secrets = needed.filter(item => item.secret).length
-  const label = secrets === 0 ? `${count} required` : secrets === count ? `${count} preset secret${plural} needed` : `${count} value${plural} needed`
-  const about = secrets === 0 ? 'These parameters need a value before the package can run.'
+  const count = needed.length, plural = count === 1 ? '' : 's', secrets = needed.filter(item => item.secret && !item.invalid).length, wrong = needed.filter(item => item.invalid).length
+  const label = wrong === count ? `${count} value${plural} to correct` : wrong ? `${count} value${plural} needed` : secrets === 0 ? `${count} required` : secrets === count ? `${count} preset secret${plural} needed` : `${count} value${plural} needed`
+  const about = wrong ? 'The package can run once each of these has a value that fits its type.'
+    : secrets === 0 ? 'These parameters need a value before the package can run.'
     : `The loaded preset leaves out secrets. Enter them, or skip those that may use the default, before executing.${secrets === count ? '' : ' The required parameters need a value too.'}`
   return <>
     <span ref={status} className="visually-hidden" role="status">{label}</span>
@@ -447,7 +458,7 @@ function NeededValuesChip({ needed, open, onOpenChange, onChoose, focusLost }: {
       <p className="ssis-properties-note">{about}</p>
       <ul className="ssis-exec-needed" {...freshEnterOnly}>
         {needed.map(item => <li key={item.key}><button type="button" title={item.name} onClick={() => onChoose(item)}>
-          <bdi>{displayText(item.name)}</bdi><span className="ssis-exec-needed-kind">{item.secret ? 'Secret' : 'Required'}</span>
+          <bdi>{displayText(item.name)}</bdi><span className="ssis-exec-needed-kind">{item.invalid ? 'Invalid' : item.secret ? 'Secret' : 'Required'}</span>
         </button></li>)}
       </ul>
     </StateChipPopover>
@@ -475,6 +486,8 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     [model, referenceId]
   )
   const missing = useMemo(() => model ? missingRequiredParameters(model, referenceId, state.draft.overrides) : [], [model, referenceId, state?.draft.overrides])
+  const overrides = state?.draft.overrides
+  const invalid = useMemo(() => model && overrides ? invalidParameterValues(model, overrides) : new Map<string, string>(), [model, overrides])
   const scriptText = useMemo(() => state?.model ? service.scriptText(documentId) : '', [service, documentId, state])
   const [presetsOpen, setPresetsOpen] = useState(false)
   const [presetAlertOpen, setPresetAlertOpen] = useState(false)
@@ -536,7 +549,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     }
   }
 
-  const needed = useMemo(() => state ? neededValues(state, missing, partitioned.parameters, partitioned.connectionManagers) : [], [state, missing, partitioned])
+  const needed = useMemo(() => state ? neededValues(state, missing, invalid, partitioned.parameters, partitioned.connectionManagers) : [], [state, missing, invalid, partitioned])
 
   useEffect(() => {
     if (!state?.droppedPresetEnvironment) setPresetAlertOpen(false)
@@ -810,8 +823,8 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
       </div>
 
       <div className="ssis-exec-tab-body" role="tabpanel">
-        {state.activeTab === 'parameters' && <ParametersTab state={state} model={model} service={service} regular={partitioned.parameters} reference={reference} reveal={reveal} onRevealed={onRevealed} />}
-        {state.activeTab === 'connections' && <ConnectionManagersTab state={state} model={model} service={service} groups={partitioned.connectionManagers} reference={reference} reveal={reveal} onRevealed={onRevealed} />}
+        {state.activeTab === 'parameters' && <ParametersTab state={state} model={model} service={service} regular={partitioned.parameters} invalid={invalid} reference={reference} reveal={reveal} onRevealed={onRevealed} />}
+        {state.activeTab === 'connections' && <ConnectionManagersTab state={state} model={model} service={service} groups={partitioned.connectionManagers} invalid={invalid} reference={reference} reveal={reveal} onRevealed={onRevealed} />}
         {state.activeTab === 'advanced' && <AdvancedTab state={state} model={model} service={service} reveal={reveal} onRevealed={onRevealed} />}
       </div>
     </>}

@@ -66,6 +66,9 @@ T-SQL **Script** drawer):
 - **Missing values**: while a required parameter or a preset's secret has no value, the header shows how many are missing.
   Choose it for the list, and choose a name to go to its field, whichever tab, filter or connection manager hides it. In a
   short document the whole page scrolls, so the table keeps room for a few rows.
+- **Values of the wrong type**: a value that its parameter's type cannot take, such as `abc` for an Int32, is marked at once. The
+  Source column says what the value must be, the header counts it with the missing ones, and **Execute** stays off until it is
+  corrected or reset. A date in an unusual form is only checked when you choose **Execute**, before the run is created.
 - **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
   dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
   available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
@@ -284,6 +287,9 @@ runs it, unless you have gone elsewhere while the page was read. Choosing the co
 you typed, also while another section of the page has a form open; choosing it for another variable or parameter starts over.
 Enter submits the form (one still held from opening it does not) and Escape closes it, back to its button. Questions (delete,
 remove, reset) open with **Cancel** focused.
+
+Under the value, **Add variable**, **Edit value** and **Edit binding…** say what its type takes (a whole number from 0 to 255, for
+example). Text that does not fit turns that line into an error, and the form cannot be submitted.
 
 ## Execution comparison and SSIS Studio deep link
 
