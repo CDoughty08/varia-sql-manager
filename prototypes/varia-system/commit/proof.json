@@ -201,7 +201,7 @@
       "app",
       "--",
       "failover",
-      "2",
+      "4",
       "sql2022",
       "sql2025",
       "postgres19"

@@ -21,6 +21,8 @@ abstract class Pair(Box a, Box b)
     public abstract Task LinkAsync();
     /// <summary>The copy receives nothing more. The main server goes on.</summary>
     public abstract Task FallBehindAsync(Side side);
+    /// <summary>The last moment when both servers can be asked.</summary>
+    public virtual Task BeforeTheKillAsync(Side side) => Task.CompletedTask;
     /// <summary>The copy becomes the main server, by hand, without asking the old one.</summary>
     protected abstract Task PromoteAsync(Side side);
     /// <summary>After the container has been started again: makes the target readable that the old main server still has.</summary>
@@ -66,7 +68,10 @@ abstract class Pair(Box a, Box b)
         return rows;
     }
 
-    protected static async Task UntilAsync(string what, Func<Task<bool>> there, int seconds = 90)
+    /// <summary>Only SQL Server has something that such a backup changes.</summary>
+    public virtual Task BackUpLogAsync(Side side) => Task.CompletedTask;
+
+    public static async Task UntilAsync(string what, Func<Task<bool>> there, int seconds = 90)
     {
         Exception? last = null;
         for (var waited = System.Diagnostics.Stopwatch.StartNew(); ; await Task.Delay(100))

@@ -10,13 +10,16 @@ sealed class PostgresTarget(Server server) : ITarget
     /// <summary>With a stricter one, the first statement fixes what the whole transaction can see, and the lock of ClearAsync comes too late. Only a test changes it.</summary>
     public IsolationLevel Isolation { get; init; } = IsolationLevel.ReadCommitted;
 
+    /// <summary>How long the driver waits for an answer, in seconds.</summary>
+    public int Timeout { get; init; } = 30;
+
     public async Task<NpgsqlConnection> OpenAsync(string application = "varia-proof", string? database = null)
     {
         var builder = new NpgsqlDataSourceBuilder(new NpgsqlConnectionStringBuilder
         {
             Host = server.Host, Port = server.Port, Username = server.User, Password = server.Password, Database = database ?? server.Database, ApplicationName = application,
             // No old connection may be used again.
-            Pooling = false, Enlist = false, SslMode = SslMode.Disable, GssEncryptionMode = GssEncryptionMode.Disable, Timeout = 15
+            Pooling = false, Enlist = false, SslMode = SslMode.Disable, GssEncryptionMode = GssEncryptionMode.Disable, Timeout = 15, CommandTimeout = Timeout
         }.ConnectionString);
         // Every load is a new process, which would read the list of types first.
         builder.ConfigureTypeLoading(types => types.EnableTypeLoading(false));

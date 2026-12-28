@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Data.SqlClient;
 
 /// <summary>Availability groups without a cluster manager, moved by hand with a forced failover. One group for each target.</summary>
@@ -22,7 +23,6 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             _names[box] = (string)(await Master(box).ScalarAsync("SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName'))"))!;
         }
 
-        await Task.WhenAll(new[] { Main, Copy }.Select(async box => { await box.KillAsync(); await box.StartAsync(); await UntilAsync("it starts again", async () => await Master(box).ScalarAsync("SELECT 1") is 1); }));
         var sides = new List<Side>();
         foreach (string name in Names)
         {
@@ -43,23 +43,41 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         return [.. sides];
     }
 
-    public override async Task LinkAsync() => await Task.WhenAll(Sides.Select(async side =>
+    public override Task LinkAsync() => Task.WhenAll(Sides.Select(LinkAsync));
+
+    private async Task LinkAsync(Side side)
     {
         string database = side.Database, mode = side.Behind ? "ASYNCHRONOUS_COMMIT" : "SYNCHRONOUS_COMMIT";
         string Replica(Box box) => $"N'{_names[box]}' WITH (ENDPOINT_URL = 'tcp://{box.Name}:5022', AVAILABILITY_MODE = {mode}, FAILOVER_MODE = MANUAL, SEEDING_MODE = AUTOMATIC, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL))";
         await Master(Main).ScalarAsync($"BACKUP DATABASE [{database}] TO DISK = 'NUL'");
-        await Master(Main).ScalarAsync($"CREATE AVAILABILITY GROUP [{database}] WITH (CLUSTER_TYPE = NONE) FOR DATABASE [{database}] REPLICA ON {Replica(Main)}, {Replica(Copy)}");
+        await Master(Main).ScalarAsync($"CREATE AVAILABILITY GROUP [{database}] WITH (CLUSTER_TYPE = NONE) FOR REPLICA ON {Replica(Main)}, {Replica(Copy)}");
         await UntilAsync("the copy joins", async () => { await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] JOIN WITH (CLUSTER_TYPE = NONE)"); return true; });
         await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] GRANT CREATE ANY DATABASE");
-        await UntilAsync($"{database} is copied", async () => (int)(await Master(Main).ScalarAsync("""
-            SELECT count(*) FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID(@database) AND is_local = 0 AND synchronization_state_desc = @state
-            """, ("@database", database), ("@state", side.Behind ? "SYNCHRONIZING" : "SYNCHRONIZED")))! == 1);
+        // Only now, because a copy that may not make a database yet gives up, and nothing tries again by itself.
+        await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] ADD DATABASE [{database}]");
+        var waited = Stopwatch.StartNew();
+        await UntilAsync($"{database} is copied", async () =>
+        {
+            if (waited.Elapsed.TotalSeconds > 25)
+            {
+                waited.Restart();
+                await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] MODIFY REPLICA ON N'{_names[Copy]}' WITH (SEEDING_MODE = AUTOMATIC)");
+            }
+            return (int)(await Master(Main).ScalarAsync("SELECT count(*) FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID(@database) AND is_local = 0 AND synchronization_state_desc = @state",
+                ("@database", database), ("@state", side.Behind ? "SYNCHRONIZING" : "SYNCHRONIZED")))! == 1;
+        });
         // Without this the main server confirms commits alone after a while, if the copy does not answer.
         if (!side.Behind) await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] SET (REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 1)");
         await UntilAsync($"the copy of {database} can be read", async () => { await new SqlServerTarget(Direct(Copy, side)).CountAsync(""); return true; });
-    }));
+    }
 
     public override Task FallBehindAsync(Side side) => Master(Main).ScalarAsync($"ALTER DATABASE [{side.Database}] SET HADR SUSPEND");
+
+    /// <summary>Hears the marks of restores around each failover: of the main server and the copy before it, of the copy after it, and of the old main server when it is back.</summary>
+    public Action<Side, SqlServerMarks.Mark, SqlServerMarks.Mark, SqlServerMarks.Mark, SqlServerMarks.Mark>? Watch { get; set; }
+    private readonly Dictionary<Side, (SqlServerMarks.Mark Main, SqlServerMarks.Mark Copy, SqlServerMarks.Mark After)> _marks = [];
+
+    public override async Task BeforeTheKillAsync(Side side) => _marks[side] = (await ReadMarkAsync(Main, side), await ReadMarkAsync(Copy, side), null!);
 
     protected override async Task PromoteAsync(Side side)
     {
@@ -67,6 +85,16 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         // Now there is no copy that could confirm.
         if (!side.Behind) await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] SET (REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 0)");
         await UntilAsync($"{side.Database} can be written", async () => (string)(await new SqlServerTarget(Direct(Copy, side)).ScalarAsync("SELECT CONVERT(varchar(20), DATABASEPROPERTYEX(DB_NAME(), 'Updateability'))"))! == "READ_WRITE");
+        _marks[side] = _marks[side] with { After = await ReadMarkAsync(Copy, side) };
+    }
+
+    /// <summary>The main server gives its part away, and the copy takes it. Nothing is killed.</summary>
+    public async Task<T> PlannedAsync<T>(Side side, Func<SqlServerMarks.Mark, SqlServerMarks.Mark, SqlServerMarks.Mark, T> result)
+    {
+        await BeforeTheKillAsync(side);
+        await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] SET (ROLE = SECONDARY)");
+        await PromoteAsync(side);
+        return result(_marks[side].Main, _marks[side].Copy, _marks[side].After);
     }
 
     protected override async Task OpenOldAsync(Side side)
@@ -78,6 +106,7 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             await new SqlServerTarget(Direct(Main, side)).CountAsync("");
             return true;
         });
+        Watch?.Invoke(side, _marks[side].Main, _marks[side].Copy, _marks[side].After, await ReadMarkAsync(Main, side));
     }
 
     protected override async Task ForgetOldAsync()
@@ -89,17 +118,14 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         }
     }
 
-    /// <summary>All that the server says about restores of this database, and what it says about it for the design page.</summary>
-    public sealed record Mark(string Server, string Fork, string LastLogBackup, string FirstFork, string ForkPoint);
-
-    public async Task<Mark> ReadMarkAsync(Box box, Side side)
+    private async Task<SqlServerMarks.Mark> ReadMarkAsync(Box box, Side side)
     {
         await using var connection = await new SqlServerTarget(Direct(box, side)).OpenAsync();
         await using var command = new SqlCommand("SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')), CONCAT(recovery_fork_guid, ''), CONCAT(last_log_backup_lsn, ''), CONCAT(first_recovery_fork_guid, ''), CONCAT(fork_point_lsn, '') FROM sys.database_recovery_status WHERE database_id = DB_ID()", connection);
         await using var row = await command.ExecuteReaderAsync();
         await row.ReadAsync();
-        return new Mark(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4));
+        return new SqlServerMarks.Mark(row.GetString(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4));
     }
 
-    public Task BackUpLogAsync(Side side) => Master(Main).ScalarAsync($"BACKUP LOG [{side.Database}] TO DISK = 'NUL'");
+    public override Task BackUpLogAsync(Side side) => Master(Main).ScalarAsync($"BACKUP LOG [{side.Database}] TO DISK = 'NUL'");
 }
