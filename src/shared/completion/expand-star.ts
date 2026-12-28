@@ -432,6 +432,8 @@ const JOIN_START_WORDS = new Set([
 
 function joinWord(tokens: readonly NormToken[], at: number, dialect: ExpandStarDialect) {
   if (!JOIN_START_WORDS.has(tokens[at].upper)) return false
+  // `LEFT(` and `RIGHT(` call the string functions.
+  if (isWord(tokens[at], 'LEFT', 'RIGHT') && isPunct(tokens[at + 1], '(')) return false
   if (dialect === 'bigquery') return !isWord(tokens[at], 'APPLY', 'STRAIGHT_JOIN')
   if (isWord(tokens[at], 'NATURAL', 'STRAIGHT_JOIN')) return false
   return !isWord(tokens[at], 'APPLY') || isWord(tokens[at - 1], 'CROSS', 'OUTER')

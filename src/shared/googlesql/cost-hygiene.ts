@@ -321,6 +321,22 @@ function skipModifiers(toks: readonly Tok[], at: number, end: number, match: Int
   return i
 }
 
+/** Reads the alias and the modifiers after a table or a subquery. An alias after PIVOT or UNPIVOT names the rows instead of one before it. */
+function readRangeAlias(toks: readonly Tok[], at: number, end: number, match: Int32Array): { alias?: string; next: number } {
+  let next = skipModifiers(toks, at, end, match)
+  let alias: string | undefined
+  while (next < end) {
+    if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) next++
+    else if (!isAliasAt(toks, next)) break
+    alias = partsOf(toks[next]).at(-1)
+    const after = skipModifiers(toks, next + 1, end, match)
+    const modified = after > next + 1
+    next = after
+    if (!modified) break
+  }
+  return { alias, next }
+}
+
 /** Whether the parentheses at `open`, where a FROM expects a table, hold a join (or one table) rather than a query. */
 function holdsJoin(toks: readonly Tok[], match: Int32Array, open: number): boolean {
   for (let at = open; at - open <= COST_HYGIENE_MAX_DEPTH; at++) {
@@ -509,16 +525,7 @@ function analyzeSingleBlock(
   const addObjectSource = (read: { parts: string[]; next: number; span: TextSpan }, at: number): number => {
     const first = isPunct(toks[at + 1], '.') ? partsOf(toks[at]) : []
     const name = first.length === 1 ? first[0].toLowerCase() : undefined
-    let next = skipModifiers(toks, read.next, end, match)
-    let alias: string | undefined
-    if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) {
-      alias = partsOf(toks[next + 1]).at(-1)
-      next += 2
-    } else if (next < end && isAliasAt(toks, next)) {
-      alias = partsOf(toks[next]).at(-1)
-      next++
-    }
-    next = skipModifiers(toks, next, end, match)
+    const { alias, next } = readRangeAlias(toks, read.next, end, match)
     const cteHit = read.parts.length === 1 ? lookupCte(ctes, read.parts[0].toLowerCase()) : { found: false }
     const refName = alias ?? read.parts[read.parts.length - 1]
     // `FROM t, t.items` reads the array `items` of each row of `t`.
@@ -565,6 +572,14 @@ function analyzeSingleBlock(
       continue
     }
 
+    // So does the alias of `|> PIVOT(...)` and `|> UNPIVOT(...)`.
+    if (isPipe(toks, i) && i + 2 < end && isPivot(toks, i + 2)) {
+      const { alias, next } = readRangeAlias(toks, i + 2, end, match)
+      if (alias) ranges.names.add(alias.toLowerCase())
+      i = next
+      continue
+    }
+
     const pipedJoin = isPipe(toks, i) && i + 2 < end && startsJoin(toks, i + 2)
     if (pipedJoin || isWord(tok, 'FROM') || (isWord(tok, 'USING') && isWord(lead, 'MERGE'))) {
       const isMergeUsing = isWord(tok, 'USING')
@@ -588,7 +603,8 @@ function analyzeSingleBlock(
               if (t.upper === 'WHEN' && caseDepth > 0) { onEnd++; continue }
               if (startsJoin(toks, onEnd) || FROM_END.has(t.upper) || t.upper === 'FROM') break
             }
-            if (isPunct(t, ',') || isPipe(toks, onEnd)) break
+            // The closing parenthesis is that of a join in parentheses, which a PIVOT and its alias can follow.
+            if (isPunct(t, ',', ')') || isPipe(toks, onEnd)) break
             onEnd++
           }
           collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, inner, depth + 1)
@@ -611,17 +627,9 @@ function analyzeSingleBlock(
             if (expected && holdsJoin(toks, match, i)) { i++; continue }
             const derivedNode = expected ? analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1) : undefined
             expected = false
-            i = skipModifiers(toks, close + 1, end, match)
-            let derivedAlias: string | undefined
-            if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) {
-              derivedAlias = partsOf(toks[i + 1]).at(-1)
-              i += 2
-            } else if (i < end && isAliasAt(toks, i)) {
-              derivedAlias = partsOf(toks[i]).at(-1)
-              i++
-            }
+            const { alias: derivedAlias, next } = readRangeAlias(toks, close + 1, end, match)
+            i = next
             if (derivedAlias) ranges.names.add(derivedAlias.toLowerCase())
-            i = skipModifiers(toks, i, end, match)
             if (derivedNode) {
               referencedNested.push({ alias: derivedAlias, target: derivedNode })
             }

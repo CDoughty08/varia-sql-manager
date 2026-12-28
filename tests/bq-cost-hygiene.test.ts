@@ -963,6 +963,18 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     ['SELECT * FROM p.d.t t LEFT JOIN UNNEST(t.items) AS i WITH OFFSET AS off ON TRUE', false],
     ['SELECT * FROM p.d.t AS t PIVOT(SUM(a) FOR b IN (1, 2)) AS x', false],
     ['SELECT * FROM (SELECT * FROM p.d.t) AS x TABLESAMPLE SYSTEM (10 PERCENT)', false],
+    // The alias after PIVOT or UNPIVOT names its rows.
+    ['SELECT t.y FROM p.d.t t UNPIVOT INCLUDE NULLS (x FOR y IN (q, r)) v, v.items', false],
+    ['SELECT * FROM p.d.t t PIVOT(SUM(a) FOR b IN (1, 2)) AS v, v.items', false],
+    ['SELECT 1 FROM p.d.t t PIVOT(SUM(a) FOR b IN (1, 2)) UNPIVOT(x FOR y IN (q, r)) v JOIN v.items', false],
+    ['SELECT 1 FROM (SELECT a FROM p.d.t) x PIVOT(SUM(a) FOR b IN (1, 2)) v, v.items', false],
+    ['SELECT 1 FROM (p.d.t t JOIN p.d.u u ON t.a = u.a) PIVOT(SUM(a) FOR b IN (1, 2)) v, v.items', false],
+    ['FROM p.d.t |> PIVOT(SUM(a) FOR b IN (1, 2)) AS v |> CROSS JOIN v.items', false],
+    ['SELECT 1 FROM p.d.t t PIVOT(SUM(a) FOR b IN (1, 2)) v JOIN u ON TRUE', true],
+    // LEFT(...) and RIGHT(...) in a join's condition start no join.
+    ["SELECT * FROM p.d.t t JOIN p.d.u u ON LEFT(t.a, 1) = 'x' AND t.b = u.b", false],
+    ['SELECT * FROM p.d.t t JOIN p.d.u u ON t.b = u.b AND RIGHT(t.a, 4) = u.code AND u.z = 1', false],
+    ["SELECT * FROM p.d.t t JOIN p.d.u u ON LEFT(t.a, 1) = 'x' AND t.b = u.b LEFT JOIN u ON TRUE", true],
     ['SELECT * FROM (p.d.t t JOIN p.d.u u ON t.a = u.a), t.items', false],
     ['FROM p.d.t |> AGGREGATE COUNT(*) GROUP BY a', false],
     ['FROM p.d.t |> EXTEND a + 1 AS b, c AS d |> WHERE b > 1 |> ORDER BY b', false],
@@ -1001,6 +1013,30 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const result = await analyzeBigQueryCostHygieneResult(sql, {}, async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined }, { project: 'p', dataset: 'd' })
     expect(!!result.limited).toBe(limited)
     expect(seen.filter(path => !/^p\.d\.[tu]$/.test(path))).toEqual([])
+  })
+
+  it('gives the wide-table hints, with their Expand action, for a join on LEFT(...) or RIGHT(...)', async () => {
+    const lookup = async (requests: readonly LanguageLookupPath[]): Promise<LanguageLookupAnswer[]> => requests.map(r => ({
+      state: 'ready', path: [...r.path], truncated: false,
+      object: { path: [...r.path], name: r.path[2], kind: 'bqTable', detailed: true, columnsCut: false, bytes: 200 * 1024 * 1024 },
+      items: Array.from({ length: 20 }, (_, i) => ({ name: 'c' + i, kind: 'bqColumn' }))
+    }))
+    for (const on of ["LEFT(a.x, 1) = 'x' AND a.y = b.y", 'a.y = b.y AND RIGHT(a.x, 4) = b.code AND b.z = 1', 'a.y = LEFT(b.y, 2)']) {
+      const { hints } = await analyzeBigQueryCostHygieneResult(`SELECT * FROM p.d.a a JOIN p.d.b b ON ${on}`, { project: 'p', dataset: 'd' }, lookup)
+      expect(hints.map(h => [h.code, h.tableName, !!h.starSite]), on).toEqual([['select-star-wide', 'd.a', true], ['select-star-wide', 'd.b', true]])
+    }
+  })
+
+  it('takes a filter through the alias after PIVOT as one on the table', async () => {
+    const lookup = async (requests: readonly LanguageLookupPath[]): Promise<LanguageLookupAnswer[]> => requests.map(r => ({
+      state: 'ready', path: [...r.path], truncated: false,
+      object: { path: [...r.path], name: r.path[2], kind: 'bqTable', detailed: true, columnsCut: false, partitioning: 'DAY on day', requirePartitionFilter: true },
+      items: [{ name: 'day', kind: 'bqColumn' }]
+    }))
+    for (const [where, codes] of [["v.day = '2026-01-01'", []], ['v.n = 1', ['unfiltered-partition']]] as const) {
+      const { hints } = await analyzeBigQueryCostHygieneResult(`SELECT 1 FROM p.d.a a PIVOT(SUM(n) FOR b IN (1, 2)) v WHERE ${where}`, { project: 'p', dataset: 'd' }, lookup)
+      expect(hints.map(h => h.code), where).toEqual(codes)
+    }
   })
 
   it('checks the table joined after a null-safe comparison', async () => {
