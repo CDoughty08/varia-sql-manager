@@ -7066,7 +7066,6 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
   .peek-dep-item .peek-follow { color: LinkText; }
 }
 /* Table Properties unified inspector (OP-3b): consumes OP-0 .inspector-*, .fact-grid, .cap-chip and .ratio-bar rules. */
-.table-inspector-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .table-inspector-heading:first-child { margin-top: 0; }
 .table-inspector-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .table-inspector-toolbar-btn { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
@@ -15300,15 +15299,16 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 /* Text comparisons. The tints of added and removed lines are faint, so that comments stay readable on them. The kind also
    shows in the + and - signs, in a bar in the margin as in a results comparison (side by side only: inline, the two margins
    sit next to each other), in a line under the text that changed within them, and in a thin mark where text went in or
-   out between two characters. A tinted line keeps the current line's highlight in the margin alone. */
+   out between two characters. Monaco draws a line that is on one side only, all of it new or gone, as changed text as wide
+   as the editor (or, inline, on the line itself); that has no line under it. A tinted line keeps the current line's highlight in the margin alone. */
 .monaco-diff-editor .view-overlays > div:has(> .line-insert, > .line-delete) > .current-line { background: none; }
 @media (forced-colors: none) {
   .monaco-diff-editor .insert-sign { color: var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor .delete-sign { color: var(--varia-diffEditorOverview-removedForeground); }
   .monaco-diff-editor.side-by-side .gutter-insert { box-shadow: inset 3px 0 0 var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor.side-by-side .gutter-delete { box-shadow: inset 3px 0 0 var(--varia-diffEditorOverview-removedForeground); }
-  .monaco-diff-editor .monaco-editor .char-insert:not(.diff-range-empty) { box-shadow: inset 0 -2px 0 var(--varia-diffEditorOverview-insertedForeground); }
-  .monaco-diff-editor .monaco-editor .char-delete:not(.diff-range-empty) { box-shadow: inset 0 -2px 0 var(--varia-diffEditorOverview-removedForeground); }
+  .monaco-diff-editor .monaco-editor .char-insert:not(.diff-range-empty, .view-line, [style*="width:100%"]) { box-shadow: inset 0 -2px 0 var(--varia-diffEditorOverview-insertedForeground); }
+  .monaco-diff-editor .monaco-editor .char-delete:not(.diff-range-empty, .view-line, [style*="width:100%"]) { box-shadow: inset 0 -2px 0 var(--varia-diffEditorOverview-removedForeground); }
   .monaco-diff-editor .monaco-editor .char-insert.diff-range-empty { border-left: 2px solid var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor .monaco-editor .char-delete.diff-range-empty { border-left: 2px solid var(--varia-diffEditorOverview-removedForeground); }
 }

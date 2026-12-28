@@ -49,18 +49,17 @@ function DisconnectedChip({ documentId, server, text, status }: ChipProps & { re
   }), [connectionId, server])
   const canReconnect = useCommandEnabled('connection.reconnect', args)
   // The chip goes once the server is back. The focus its popover gave back to it goes on to a button beside it, not to the page.
-  useLayoutEffect(() => {
+  useLayoutEffect(() => () => {
+    // Read only now: on a page opened while disconnected, the line after the chip is not there yet when the chip is.
     const header = status.current?.closest<HTMLElement>('.document-header')
-    return () => {
-      const active = header?.ownerDocument.activeElement
-      if (!header || !active || !(header.contains(active) ? active.closest('.document-kept-chip') : active.closest('.state-chip-popover'))) return
-      nextFrame(() => {
-        const now = header.ownerDocument.activeElement
-        if (!header.isConnected || now && now !== header.ownerDocument.body) return
-        const next = header.querySelector<HTMLElement>('.document-verb[data-command]:not(:disabled)') ?? header.parentElement?.querySelector<HTMLElement>('.document-content[tabindex], [role="tab"][aria-selected="true"]')
-        next?.focus({ preventScroll: true })
-      })
-    }
+    const active = header?.ownerDocument.activeElement
+    if (!header || !active || !(header.contains(active) ? active.closest('.document-kept-chip') : active.closest('.state-chip-popover'))) return
+    nextFrame(() => {
+      const now = header.ownerDocument.activeElement
+      if (!header.isConnected || now && now !== header.ownerDocument.body) return
+      const next = header.querySelector<HTMLElement>('.document-verb[data-command]:not(:disabled)') ?? header.parentElement?.querySelector<HTMLElement>('.document-content[tabindex], [role="tab"][aria-selected="true"]')
+      next?.focus({ preventScroll: true })
+    })
   }, [status])
   // A server no longer in Object Explorer has nothing to reconnect: the text names the other way.
   return <NoticeChip label="Disconnected" about="Server disconnected" text={text} action={connection && connection.inExplorer !== false ? {

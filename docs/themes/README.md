@@ -228,7 +228,8 @@ bidirectional-text characters are removed from names, and the window chrome only
 - Text comparisons tint added and removed lines through Monaco's `diffEditor.*` keys, in the results comparison's green and
   red but fainter: Monaco lays the text tint over the line tint, and comments must keep 4.5:1 on both together. The
   stronger `diffEditorOverview.*` colors mark the kind where no text sits: the margin's bar
-  and signs, the overview ruler, and a line under the changed text of a line, which its faint tint alone would not show.
+  and signs, the overview ruler, and a line under the text that changed within a line, which its faint tint alone would not
+  show. A line that is on one side only has none.
 - Every key default names a slot or another key; no key has a literal default, so a theme recolors everything,
   the docking compass included.
 - State is drawn with the states kit in `src/renderer/src/kit` (empty states, inline errors with Copy details, loading

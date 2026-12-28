@@ -111,9 +111,14 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
   const held = useHeldFocus(actions, () => {
     const next = verbs.find(verb => verb.command !== undefined && verb.command === left.current) ?? verbs[primary] ?? (verbs.length === 1 ? verbs[0] : undefined)
     if (!next) return undefined
-    // Apply has nothing to apply once it has run: it takes the focus all the same, as a verb that is turned off under it keeps it.
-    if (next.disabled) setWaiting(next.key)
-    return verbButtons()[verbs.indexOf(next)]
+    const button = verbButtons()[verbs.indexOf(next)] as HTMLButtonElement | undefined
+    // Apply has nothing to apply once it has run: it takes the focus all the same, as a verb that is turned off under it keeps it. It can at
+    // once, before the frame around the header looks for another place.
+    if (next.disabled && button) {
+      setWaiting(next.key)
+      button.disabled = false
+    }
+    return button
   })
   const focused = (event: FocusEvent<HTMLElement>) => {
     const verb = verbs[verbButtons().indexOf(event.target as HTMLElement)]
@@ -158,6 +163,12 @@ export function VerbButton({ verb, className, waiting = false }: { readonly verb
     {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}
     {verb.icon ? <><Icon name={verb.icon} /><span className="document-verb-label">{words}</span></> : words}
   </button>
+}
+
+/** The Stop that a frame's header has alone while a run goes on. */
+export function runStop(frame: HTMLElement | null): HTMLElement | undefined {
+  const verbs = frame?.querySelectorAll<HTMLElement>('.document-header > .document-actions > .document-verb[data-command]')
+  return verbs?.length === 1 && verbs[0].classList.contains('danger') ? verbs[0] : undefined
 }
 
 /** The fact line under the header, label and value pairs that wrap; a long value is cut, so each pair has a tooltip. */
@@ -290,8 +301,8 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
 export function DocumentFrameView(props: DocumentFrameViewProps) {
   const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, hint, frame, onFrame, script, attributes, onKeyDown } = props
   const change = onFrame ?? (() => {})
-  // A run begun from a field (Enter in New Database, Ctrl+S) turns the fields off: the field has the focus back once it can take it.
-  const root = useRef<HTMLDivElement>(null), heldFocus = useHeldFocus(root, () => undefined)
+  // A run begun from a field (Enter in New Database, Ctrl+S) turns the fields off: Stop has the focus until the field can take it back.
+  const root = useRef<HTMLDivElement>(null), heldFocus = useHeldFocus(root, () => undefined, () => runStop(root.current))
   return <div ref={root} className="document-frame" role="region" aria-labelledby={`${id}-title`} data-document-frame={id} {...attributes} onKeyDown={onKeyDown} {...heldFocus}>
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={tools} verbs={verbs} />
     {facts.length > 0 && <FactLine facts={facts} />}

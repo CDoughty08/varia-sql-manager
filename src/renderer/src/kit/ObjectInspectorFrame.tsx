@@ -9,7 +9,7 @@ import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, requestFrame } from '../core/windows'
 import Icon from '../Icon'
 import { formatCount } from '../results/status'
-import { DocumentHeader, useHeaderVerbs, type Crumb, type HeaderVerb, type Verb } from './DocumentFrame'
+import { DocumentHeader, runStop, useHeaderVerbs, type Crumb, type HeaderVerb, type Verb } from './DocumentFrame'
 import type { ProblemSeverity } from './document-frame'
 import { useHeldFocus } from './held-focus'
 import {
@@ -160,7 +160,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     }
   }, [])
   // Saving turns the fields off, or empties a password field by drawing it anew: the focus is back once it can be, else on the section's tab.
-  const heldFocus = useHeldFocus(localRootRef, () => selectedTabButton())
+  // Meanwhile a run's Stop has it.
+  const heldFocus = useHeldFocus(localRootRef, () => selectedTabButton(), () => runStop(localRootRef.current))
   const handleRootFocus = (event: FocusEvent<HTMLDivElement>) => {
     heldFocus.onFocusCapture(event)
     hadFocusRef.current = true
