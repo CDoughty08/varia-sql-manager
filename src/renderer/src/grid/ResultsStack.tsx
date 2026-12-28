@@ -458,6 +458,8 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   }
   const [, setScrollRange] = useState<readonly [number, number]>(() => [0, -1])
   const [entryWeights, setWeightsState] = useState(view.weights)
+  /** How often a splitter was asked for the automatic sizes, which also ends a held layout where none was dragged. */
+  const [resets, setResets] = useState(0)
   const [focusedEntry, setFocused] = useState(view.focused)
   const [collapsedEntries, setCollapsedState] = useState(view.collapsed)
   const [mounted, setMounted] = useState<ReadonlySet<EntryKey>>(() => new Set())
@@ -482,18 +484,20 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   // A lone set fills the stack, however short, so only its grid scrolls.
   const extraMin = useMemo(() => multi || count > 1 ? sets.map(entry => entryChromeHeight({ ...tab, comparisonNotices }, entry)) : undefined, [multi, count, sets, tab, comparisonNotices])
   // Sized anew when the pane, the sets, their shares or a result's own rows change. A comparison that shows something else
-  // (its options pressed, a notice dismissed) keeps the rest in place (`heldLayout`), until one of those changes again.
-  const placed = useRef<{ readonly by: readonly unknown[]; readonly layout: StackLayout; readonly shows: readonly string[]; readonly changed: ReadonlySet<EntryKey> }>(undefined)
+  // (its options pressed, a notice dismissed) keeps the rest in place (`heldLayout`), until one of those changes again. A
+  // splitter dragged meanwhile starts from the heights on screen, and a reset ends it.
+  const placed = useRef<{ readonly by: readonly unknown[]; readonly entryWeights: typeof entryWeights; readonly layout: StackLayout; readonly shows: readonly string[]; readonly changed: ReadonlySet<EntryKey> }>(undefined)
   const next = useMemo(() => {
     const layout = stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} })
-    const by = [view, paneHeight, entryWeights, collapsedEntries, multi, ...sets.flatMap((entry, at) => entry.descriptor.kind === 'diff' ? [entry.key] : [entry.key, content[at], extraMin?.[at]])]
+    const by = [view, paneHeight, resets, collapsedEntries, multi, ...sets.flatMap((entry, at) => entry.descriptor.kind === 'diff' ? [entry.key] : [entry.key, content[at], extraMin?.[at]])]
     const shows = sets.map(entry => entry.descriptor.kind === 'diff' ? `${setKey(entry.descriptor)} ${comparisonNotices.get(entry.key) ?? 0}` : '')
     const was = placed.current
-    if (paneHeight <= 0 || !was || was.by.length !== by.length || was.by.some((value, at) => value !== by[at])) return { by, layout, shows, changed: new Set<EntryKey>() }
+    if (paneHeight <= 0 || !was || was.by.length !== by.length || was.by.some((value, at) => value !== by[at])) return { by, entryWeights, layout, shows, changed: new Set<EntryKey>() }
     const changed = new Set([...was.changed, ...sets.flatMap((entry, at) => shows[at] === was.shows[at] ? [] : [entry.key])])
+    const before = weights && entryWeights !== was.entryWeights ? { ...was.layout, heights: weights } : was.layout
     // A new comparison still settles (its grid says whether its columns fit) as any other result does.
-    return { by, layout: changed.size === 0 ? layout : heldLayout(was.layout, layout, new Set(sets.flatMap((entry, at) => changed.has(entry.key) ? [at] : [])), paneHeight), shows, changed }
-  }, [view, paneHeight, count, weights, entryWeights, minHeight, content, collapsed, collapsedEntries, extraMin, multi, sets, comparisonNotices])
+    return { by, entryWeights, layout: changed.size === 0 ? layout : heldLayout(before, layout, new Set(sets.flatMap((entry, at) => changed.has(entry.key) ? [at] : [])), paneHeight), shows, changed }
+  }, [view, paneHeight, count, weights, entryWeights, resets, minHeight, content, collapsed, collapsedEntries, extraMin, multi, sets, comparisonNotices])
   useLayoutEffect(() => { placed.current = next }, [next])
   const layout = next.layout
   const floors = useMemo(() => setFloors(count, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {} }), [count, minHeight, content, collapsed, extraMin])
@@ -537,6 +541,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     const byEntry = next && new Map(sets.map((entry, place): [EntryKey, number] => [entry.key, next[place]]))
     view.weights = byEntry
     setWeightsState(byEntry)
+    if (!next) setResets(count => count + 1)
   }
 
   // Stacked layout displays grids immediately when sets exist: clear virtual Summary focus so Transpose / Save Results As act on the first grid right away.
@@ -632,8 +637,18 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     pendingFocus.current = undefined
     const stack = stackRef.current, active = stack?.ownerDocument.activeElement
     if (active && active !== stack?.ownerDocument.body && !stack?.contains(active)) return
-    const target = stack?.querySelector<HTMLElement>(`[data-caption-entry="${pending.next}"]`) ?? resultsTab()
+    const caption = stack?.querySelector<HTMLElement>(`[data-caption-entry="${pending.next}"]`)
+    const target = caption ?? resultsTab()
     target?.focus({ preventScroll: true })
+    // The stack may be shorter now, or the caption's view one above: it scrolls only as far as the whole caption needs.
+    const index = caption ? sets.findIndex(entry => entry.key === pending.next) : -1
+    if (!stack || index < 0 || paneHeight <= 0) return
+    const captionTop = layout.offsets[index], captionBottom = captionTop + g.captionHeight
+    if (captionTop < stack.scrollTop || stack.clientHeight < g.captionHeight) stack.scrollTop = captionTop
+    else if (captionBottom > stack.scrollTop + stack.clientHeight) stack.scrollTop = captionBottom - stack.clientHeight
+    else return
+    placeHere(stack)
+    syncScrollRange(stack.scrollTop)
   })
 
   const focus = useCallback((key: EntryKey) => {

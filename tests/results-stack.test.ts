@@ -286,7 +286,7 @@ describe('the stacked results', () => {
   })
 
   it('keep every toolbar in its place while a comparison shows something else, until the pane changes', () => {
-    const { results, compare, draw, heights, all } = fixture()
+    const { results, compare, draw, heights, key: press, all } = fixture()
     let notices = 1
     const listeners = new Set<() => void>()
     vi.spyOn(compare, 'subscribe').mockImplementation(listener => { listeners.add(listener); return () => listeners.delete(listener) })
@@ -311,8 +311,27 @@ describe('the stacked results', () => {
     expect(tops()).toEqual(before)
     expect(heights().slice(0, -1)).toEqual(sizes.slice(0, -1))
     expect(heights().at(-1)).toBeGreaterThanOrEqual(sizes.at(-1)!)
-    // A pane of another size shares its room anew.
+    // A splitter moves its boundary from where it is on screen. Reset, it sizes every result automatically, whether or not one was dragged.
     replace(904, 1)
+    const held = heights()
+    press('ArrowDown', 0)
+    expect(heights()).toEqual([held[0] + g.rowHeight, held[1] - g.rowHeight, ...held.slice(2)])
+    press('Enter', 0)
+    const automatic = heights()
+    expect(automatic.at(-1)).toBeLessThan(sizes.at(-1)!)
+    expect(total()).toBe(1000)
+    for (const reset of [() => press('Enter', 0), () => act(() => { all('.rs-splitter')[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })]) {
+      replace(905, 500)
+      const long = heights()
+      replace(906, 1)
+      expect(heights()).toEqual(long)
+      expect(long).not.toEqual(automatic)
+      reset()
+      expect(heights()).toEqual(automatic)
+    }
+    replace(907, 500)
+    // A pane of another size shares its room anew.
+    replace(908, 1)
     paneHeight = 1200
     draw(true, false, false)
     draw()
@@ -440,6 +459,34 @@ describe('the stacked results', () => {
     expect((document.activeElement as HTMLElement).dataset.outputTab).toBe('results')
     expect(client.released()).toEqual([3, 803, 1, 901, 2])
     expect([three, pivot].every(entry => !results.getSnapshot().t1.sets.some(set => set.key === entry))).toBe(true)
+  })
+
+  it('scroll no further than the caption that gets the focus after a close, in a pane shorter than its view', () => {
+    const { results, draw, all } = fixture()
+    const diff = { kind: 'diff', rowsRead: 100, rowsStored: 100, rowsAvailable: 100 } as const
+    const first = results.addSet('t1', descriptor(901, { index: 0, ...diff }), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    results.addSet('t1', descriptor(902, { index: 0, ...diff }), 'Differences: Result 2 → Result 3', ['1:2', '1:3'])
+    paneHeight = 199
+    draw()
+    const stack = all('.rs-stack')[0], end = () => parseFloat(all('.rs-content')[0].style.height) - paneHeight
+    // As the browser does, the stack scrolls no further than its content.
+    let top = stack.scrollTop
+    Object.defineProperty(stack, 'scrollTop', { configurable: true, get: () => Math.min(top, Math.max(0, end())), set: (next: number) => { top = next } })
+    const scroll = (to: number) => { act(() => { stack.scrollTop = to; stack.dispatchEvent(new Event('scroll')) }); draw() }
+    const item = (key: string) => all(`[data-caption-entry="${key}"]`)[0].closest<HTMLElement>('.rs-item')!
+    const close = (name: string) => { const button = all<HTMLButtonElement>('.rs-caption-close').find(element => element.getAttribute('aria-label') === `Close ${name}`)!; button.focus(); act(() => { button.click() }); draw() }
+    scroll(1e6)
+    close('Differences: Result 2 → Result 3')
+    expect((document.activeElement as HTMLElement).dataset.captionEntry).toBe(first)
+    expect(parseFloat(item(first).style.height)).toBeGreaterThan(paneHeight)
+    expect(stack.scrollTop).toBe(parseFloat(item(first).style.top))
+    expect(results.viewState('t1').stackScrollTop).toBe(stack.scrollTop)
+    // The next result takes the place of a closed one, so a caption in view already does not move.
+    const two = results.getSnapshot().t1.groups[1].table.key
+    scroll(0)
+    close('Result 1')
+    expect((document.activeElement as HTMLElement).dataset.captionEntry).toBe(two)
+    expect(stack.scrollTop).toBe(0)
   })
 
   it('put the caption focus after a close where the service puts the grid focus: the view its neighbour last showed', () => {
