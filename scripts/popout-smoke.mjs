@@ -688,8 +688,8 @@ try {
     expect(third.zoom).toBe(first.zoom)
     // Clamped sizes on 1024x768 displays or fractional OS DPI can round by 1 DIP on the first save, then hit a fixed point.
     for (const key of ['x', 'y', 'width', 'height']) {
-      expect(Math.abs(second.bounds[key] - first.bounds[key])).toBeLessThanOrEqual(1)
-      expect(Math.abs(second.contentBounds[key] - first.contentBounds[key])).toBeLessThanOrEqual(1)
+      expect(Math.abs(second.bounds[key] - first.bounds[key]), `bounds.${key} ${JSON.stringify({ first, second, third })}`).toBeLessThanOrEqual(1)
+      expect(Math.abs(second.contentBounds[key] - first.contentBounds[key]), `contentBounds.${key} ${JSON.stringify({ first, second, third })}`).toBeLessThanOrEqual(1)
     }
     expect(third).toEqual(second)
   }

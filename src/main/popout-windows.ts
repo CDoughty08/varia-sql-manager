@@ -86,6 +86,7 @@ export interface PopoutWindow<W = unknown> {
   isVisible?(): boolean
   getBounds?(): Bounds
   getContentBounds?(): Bounds
+  setPosition?(x: number, y: number): void
   /** Shows (restores) the window without activating it. */
   showInactive(): void
   /** Restores a minimized window; macOS and some Linux window managers do it only this way, which may activate it. */
@@ -155,6 +156,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   private editorPending: number[] = []
   /** Dialog windows allowed and not yet adopted, counted against the dialog limit. */
   private dialogPending: { readonly at: number; readonly kind: DialogWindowKind }[] = []
+  /** Requested outer screen-DIP position per allowed frameName until `adopt()` restores it after `useContentSize` shifts it by OS frame/DWM insets. */
+  private readonly pendingPositions = new Map<string, { readonly x: number; readonly y: number; readonly at: number }>()
   /** Native modal dialogs currently parented on a tracked popout (by window id), guarding it from closing underneath them. */
   private readonly dialogOwners = new Map<number, number>()
   /** Popouts detached by `closeAll()` while parenting an open native modal dialog; destroyed as soon as their dialog settles. */
@@ -185,13 +188,17 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     readonly icon?: string
   }) {}
   private now(): number { return this.options.now?.() ?? Date.now() }
+  private recordPendingPosition(frameName: string, bounds: Bounds, now: number): void {
+    for (const [key, item] of this.pendingPositions) if (now - item.at >= pendingMs) this.pendingPositions.delete(key)
+    this.pendingPositions.set(frameName, { x: bounds.x, y: bounds.y, at: now })
+  }
 
   /** `allow` with the window's options for a popout, query editor popout, or dialog window request on a display; `deny` for anything else. */
   open(details: OpenDetails, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
     const dialog = dialogRequest(details)
-    if (dialog) return this.openDialog(dialog.kind, dialog.bounds, base)
+    if (dialog) return this.openDialog(details.frameName, dialog.kind, dialog.bounds, base)
     const editorRequested = editorPopoutRequest(details)
-    if (editorRequested) return this.openEditorPopout(editorRequested, base)
+    if (editorRequested) return this.openEditorPopout(details.frameName, editorRequested, base)
     const requested = popoutRequest(details)
     if (!requested) return { action: 'deny' }
     // Size is in CSS pixels (scaled by zoom to screen DIPs); position is already in screen DIPs.
@@ -202,6 +209,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     this.panelPending = this.panelPending.filter(at => now - at < pendingMs)
     if (this.popoutCount() + this.panelPending.length >= popoutLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), popoutLimits)) return { action: 'deny' }
     this.panelPending.push(now)
+    this.recordPendingPosition(details.frameName, bounds, now)
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: popoutLimits.minWidth, minHeight: popoutLimits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       autoHideMenuBar: false, title: 'Varia SQL Manager',
@@ -211,13 +219,14 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   }
   private popoutCount(): number { return [...this.windows.values()].filter(item => item.kind === 'panel' && !item.window.isDestroyed()).length }
   private editorCount(): number { return [...this.windows.values()].filter(item => item.kind === 'editor' && !item.window.isDestroyed()).length }
-  private openEditorPopout(requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
+  private openEditorPopout(frameName: string, requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
     const bounds = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), editorPopoutLimits)
     if (!bounds) return { action: 'deny' }
     const now = this.now()
     this.editorPending = this.editorPending.filter(at => now - at < pendingMs)
     if (this.editorCount() + this.editorPending.length >= editorPopoutLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), editorPopoutLimits)) return { action: 'deny' }
     this.editorPending.push(now)
+    this.recordPendingPosition(frameName, bounds, now)
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: editorPopoutLimits.minWidth, minHeight: editorPopoutLimits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       autoHideMenuBar: false, title: 'Varia SQL Manager',
@@ -230,7 +239,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
    * kept above the main window by `adopt`. macOS keeps its traffic lights in the page's title bar; elsewhere the window is
    * frameless and the page draws the title bar and its close button, in the theme's colours with nothing to keep in step.
    */
-  private openDialog(kind: DialogWindowKind, requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
+  private openDialog(frameName: string, kind: DialogWindowKind, requested: Bounds, base: WindowBase): { action: 'deny' } | { action: 'allow'; overrideBrowserWindowOptions: Record<string, unknown> } {
     const limits = dialogWindowKinds[kind], controls = windowControls()
     const bounds = fittedBounds(requested, zoomFactor(this.options.zoomLevel()), { minWidth: limits.minWidth, minHeight: limits.minHeight, maxSize: dialogLimits.maxSize })
     if (!bounds) return { action: 'deny' }
@@ -240,6 +249,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     const ofKind = open.filter(item => item.dialog === kind).length + this.dialogPending.filter(item => item.kind === kind).length
     if (ofKind >= dialogLimits.perKind || open.length + this.dialogPending.length >= dialogLimits.maxWindows || !onDisplay(bounds, this.options.workAreas(), popoutLimits)) return { action: 'deny' }
     this.dialogPending.push({ at: now, kind })
+    this.recordPendingPosition(frameName, bounds, now)
     return { action: 'allow', overrideBrowserWindowOptions: {
       ...bounds, useContentSize: true, minWidth: limits.minWidth, minHeight: limits.minHeight, show: base.show, backgroundColor: base.backgroundColor,
       title: limits.title, resizable: limits.resizable, minimizable: false, maximizable: Boolean(limits.maximizable), fullscreenable: false, autoHideMenuBar: false,
@@ -256,6 +266,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     const dialog = name === undefined ? undefined : dialogWindowKind(name)
     const isEditor = !dialog && name !== undefined && editorPopoutWindowName.test(name)
     const kind: TrackedWindowKind = dialog ? 'dialog' : isEditor ? 'editor' : 'panel'
+    const requestedPos = name !== undefined ? this.pendingPositions.get(name) : undefined
+    if (name !== undefined) this.pendingPositions.delete(name)
     if (dialog) {
       const index = this.dialogPending.findIndex(item => item.kind === dialog)
       if (index >= 0) this.dialogPending.splice(index, 1)
@@ -304,6 +316,13 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
         }
         contents.on('destroyed', handBack)
       }
+    }
+    // `useContentSize: true` sizes the viewport accurately, but on Windows/macOS Electron also treats `(x, y)` as the
+    // content origin, shifting outer bounds by DWM resize borders (-8 px on win32) or the OS title bar; restore the
+    // requested outer position so saved `screenX`/`screenY` round-trips without drifting on each reopen.
+    if (requestedPos && this.now() - requestedPos.at < pendingMs && !window.isDestroyed()) {
+      const actual = window.getBounds?.()
+      if (actual && (actual.x !== requestedPos.x || actual.y !== requestedPos.y)) window.setPosition?.(requestedPos.x, requestedPos.y)
     }
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect'] as const) contents.on(event, navigation => navigation.preventDefault())
@@ -611,6 +630,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     this.panelPending = []
     this.editorPending = []
     this.dialogPending = []
+    this.pendingPositions.clear()
     if (had) this.options.changed(0)
   }
 }

@@ -175,6 +175,92 @@ describe('PopoutWindows', () => {
     doomed.emitContents('did-finish-load')
     expect(setZoomSpy).toHaveBeenCalledTimes(1)
   })
+  it('restores requested outer (x, y) in adopt() when useContentSize shifts bounds by Windows DWM borders or OS title bars', () => {
+    let now = 1000
+    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => 1, setZoomLevel: vi.fn(), changed: vi.fn(), now: () => now })
+
+    // Dialog window: Electron's useContentSize shifts outer x left by 8 px Windows DWM resize border.
+    const dialogName = 'varia-dialog-options-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: dialogName, features: 'left=120,top=80,width=826,height=580', disposition: 'new-window' }, base).action).toBe('allow')
+    const dialogWin = fakeWindow(20)
+    const dialogSetPosition = vi.fn()
+    Object.assign(dialogWin.window, { getBounds: () => ({ x: 112, y: 80, width: 1007, height: 704 }), setPosition: dialogSetPosition })
+    popouts.adopt(dialogWin.window, dialogName)
+    expect(dialogSetPosition).toHaveBeenCalledExactlyOnceWith(120, 80)
+
+    // Panel popout: framed window shifted by 8 px left border and 31 px top title bar.
+    const panelName = 'varia-popout-' + crypto.randomUUID()
+    expect(popouts.open(request({ frameName: panelName, features: 'left=200,top=90,width=640,height=420' }), base).action).toBe('allow')
+    const panelWin = fakeWindow(21)
+    const panelSetPosition = vi.fn()
+    Object.assign(panelWin.window, { getBounds: () => ({ x: 192, y: 59, width: 784, height: 543 }), setPosition: panelSetPosition })
+    popouts.adopt(panelWin.window, panelName)
+    expect(panelSetPosition).toHaveBeenCalledExactlyOnceWith(200, 90)
+
+    // Editor popout: shifted framed window restores requested outer position, while an aligned one skips setPosition.
+    const shiftedEditorName = 'varia-editor-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: shiftedEditorName, features: 'left=260,top=95,width=700,height=500', disposition: 'new-window' }, base).action).toBe('allow')
+    const shiftedEditorWin = fakeWindow(22)
+    const shiftedEditorSetPosition = vi.fn()
+    Object.assign(shiftedEditorWin.window, { getBounds: () => ({ x: 252, y: 64, width: 856, height: 639 }), setPosition: shiftedEditorSetPosition })
+    popouts.adopt(shiftedEditorWin.window, shiftedEditorName)
+    expect(shiftedEditorSetPosition).toHaveBeenCalledExactlyOnceWith(260, 95)
+
+    const editorName = 'varia-editor-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: editorName, features: 'left=300,top=100,width=700,height=500', disposition: 'new-window' }, base).action).toBe('allow')
+    const editorWin = fakeWindow(23)
+    const editorSetPosition = vi.fn()
+    Object.assign(editorWin.window, { getBounds: () => ({ x: 300, y: 100, width: 840, height: 600 }), setPosition: editorSetPosition })
+    popouts.adopt(editorWin.window, editorName)
+    expect(editorSetPosition).not.toHaveBeenCalled()
+
+    // Denied open() (off-display) never records a pending position for that frameName.
+    const deniedName = 'varia-editor-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: deniedName, features: 'left=-1500,top=100,width=700,height=500', disposition: 'new-window' }, base)).toEqual({ action: 'deny' })
+    const deniedWin = fakeWindow(24)
+    const deniedSetPosition = vi.fn()
+    Object.assign(deniedWin.window, { getBounds: () => ({ x: 100, y: 100, width: 840, height: 600 }), setPosition: deniedSetPosition })
+    popouts.adopt(deniedWin.window, deniedName)
+    expect(deniedSetPosition).not.toHaveBeenCalled()
+
+    // Consumed on adopt: re-adopting with the same name does not replay a stale position.
+    const replayWin = fakeWindow(25)
+    const replaySetPosition = vi.fn()
+    Object.assign(replayWin.window, { getBounds: () => ({ x: 50, y: 50, width: 800, height: 600 }), setPosition: replaySetPosition })
+    popouts.adopt(replayWin.window, dialogName)
+    expect(replaySetPosition).not.toHaveBeenCalled()
+    replayWin.window.destroy()
+
+    // Destroyed window skips setPosition even when a pending position was recorded.
+    const destroyedName = 'varia-dialog-options-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: destroyedName, features: 'left=140,top=80,width=826,height=580', disposition: 'new-window' }, base).action).toBe('allow')
+    const destroyedWin = fakeWindow(26)
+    const destroyedSetPosition = vi.fn()
+    Object.assign(destroyedWin.window, { getBounds: () => ({ x: 132, y: 80, width: 1007, height: 704 }), setPosition: destroyedSetPosition })
+    destroyedWin.window.destroy()
+    popouts.adopt(destroyedWin.window, destroyedName)
+    expect(destroyedSetPosition).not.toHaveBeenCalled()
+
+    // Expired pending position is ignored.
+    const expiredName = 'varia-popout-' + crypto.randomUUID()
+    expect(popouts.open(request({ frameName: expiredName, features: 'left=150,top=60,width=640,height=420' }), base).action).toBe('allow')
+    now += 10_000
+    const expiredWin = fakeWindow(27)
+    const expiredSetPosition = vi.fn()
+    Object.assign(expiredWin.window, { getBounds: () => ({ x: 142, y: 60, width: 784, height: 512 }), setPosition: expiredSetPosition })
+    popouts.adopt(expiredWin.window, expiredName)
+    expect(expiredSetPosition).not.toHaveBeenCalled()
+
+    // closeAll() clears any pending requested positions.
+    const clearedName = 'varia-dialog-connect-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: clearedName, features: 'left=160,top=70,width=640,height=480', disposition: 'new-window' }, base).action).toBe('allow')
+    popouts.closeAll()
+    const afterCloseWin = fakeWindow(28)
+    const afterCloseSetPosition = vi.fn()
+    Object.assign(afterCloseWin.window, { getBounds: () => ({ x: 152, y: 70, width: 784, height: 584 }), setPosition: afterCloseSetPosition })
+    popouts.adopt(afterCloseWin.window, clearedName)
+    expect(afterCloseSetPosition).not.toHaveBeenCalled()
+  })
   it('tracks the popout that most recently received trusted input and forgets it once expired or closed', () => {
     vi.useFakeTimers()
     try {
