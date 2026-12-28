@@ -737,7 +737,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
     startupReconnect,
     activeElement
   })
-  const commands = new CommandService({ state: ws => context.getState(ws), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
+  const commands = new CommandService({ state: (ws, documentId) => context.getState(ws, documentId), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),

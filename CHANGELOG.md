@@ -60,6 +60,7 @@
 - **Stacked results moved after switching queries:** After you pressed a comparison's options, and perhaps dragged a splitter, showing another query and coming back gave every result a new height. They now keep the heights they had while the output is as tall as before.
 - **Rows of the SSIS Problems tab that went nowhere:** Clicking an unused variable, a hint about the whole package or a connection that Validate found did nothing. The variable now opens in the Variables pane, the package in Properties and the connection in Connection Managers. A row with nowhere to go no longer shows an arrow.
 - **No sign that a package had ended while you were in SQL Workbench:** The SSIS Studio tab in the title bar now has the same dot as SQL Workbench has for a finished query. Its tooltip names the package and says whether it succeeded, failed or was canceled. The dot goes away when you switch to SSIS Studio.
+- **Buttons of a page beside a query turned gray:** With Operations, Activity Monitor, Job Activity Monitor or another page next to a query, clicking in the query disabled the page's Refresh, Pause and other buttons although they still worked. A page's buttons now depend on that page only.
 
 ## [0.13.2] - 2026-12-26
 

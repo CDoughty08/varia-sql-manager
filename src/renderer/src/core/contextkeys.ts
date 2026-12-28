@@ -426,7 +426,8 @@ export class ContextKeyService implements Disposable {
   private listeners = new Set<() => void>()
   /** Listeners of the computed keys, by the workspace whose keys they hear (`undefined`: the active window's). */
   private readonly keyListeners = new Map<WorkspaceId | undefined, { readonly listeners: Set<() => void>; last: ContextKeys }>()
-  private readonly caches = new Map<WorkspaceId, { readonly inputs: readonly unknown[]; readonly keys: ContextKeys }>()
+  /** By workspace and, for keys asked for another document than the active one, that document. */
+  private readonly caches = new Map<string, { readonly inputs: readonly unknown[]; readonly keys: ContextKeys }>()
   private readonly unsubscribe: (() => void)[]
   constructor(private readonly options: ContextKeyOptions) {
     const registry = options.windows ?? windows
@@ -443,11 +444,11 @@ export class ContextKeyService implements Disposable {
     if (active && active !== registry.main) return registry.workspaceOf(active)
     return this.options.workspace?.getSnapshot().active ?? (registry.hasMainWorkspace() ? registry.workspaceOf(registry.main) : 'sql')
   }
-  private inputs(focus?: FocusFacts, workspaceOverride?: WorkspaceId): ContextInputs {
+  private inputs(focus?: FocusFacts, workspaceOverride?: WorkspaceId, documents = this.options.documents.getSnapshot()): ContextInputs {
     const { options } = this, editor = options.editorOptions.getSnapshot(), workspace = options.workspace?.getSnapshot(), ssisStudio = options.ssisStudio?.getSnapshot()
     const effectiveWorkspace = this.resolveWorkspace(workspaceOverride)
     return {
-      platform: options.platform, focus, documents: options.documents.getSnapshot(), queries: options.queries.getSnapshot(), connections: options.connections.getSnapshot(),
+      platform: options.platform, focus, documents, queries: options.queries.getSnapshot(), connections: options.connections.getSnapshot(),
       quickInputVisible: !!options.quickInput?.getSnapshot().visible, activeWorkspace: effectiveWorkspace, ssisStudioEnabled: workspace?.ssisEnabled ?? options.settings?.getSnapshot().values['ssisStudio.enabled'] ?? true, ssisSolutionOpen: !!ssisStudio?.solutionOpen, ssisWorkspaceTrusted: !!ssisStudio?.trusted, ssisDocuments: options.ssisDocuments?.getSnapshot(), ssisEditorGroups: options.ssisEditorGroups?.getSnapshot(), ssisHasDirtyDocuments: !!ssisStudio?.hasDirty, wordWrap: editor.wordWrap, whitespace: editor.whitespace, lineNumbers: editor.lineNumbers, resultsWhitespace: options.settings?.getSnapshot().values['queryResults.grid.whitespace'], resultsSortText: options.settings?.getSnapshot().values['queryResults.grid.sortText'], resultsCellPreview: options.settings?.getSnapshot().values['queryResults.grid.cellPreview'], resultsCellPreviewPosition: options.settings?.getSnapshot().values['queryResults.grid.cellPreviewPosition'], resultsColumnProfile: options.settings?.getSnapshot().values['queryResults.grid.columnProfile'], resultsProfileSelectedOnly: options.settings?.getSnapshot().values['queryResults.grid.columnProfileSelectedOnly'], resultsProfilePosition: options.settings?.getSnapshot().values['queryResults.grid.columnProfilePosition'], resultsRowSize: options.settings?.getSnapshot().values['queryResults.grid.rowSize'], resultsLayout: options.settings?.getSnapshot().values['queryResults.grid.layout'], bookmarks: options.bookmarks?.getSnapshot().counts, backendStatus: options.backend.getSnapshot().state.status,
       output: options.output, panelTabs: options.shell?.getSnapshot().panelTabs, explorer: options.explorer?.getSnapshot(), results: options.results?.getSnapshot(), resultSets: options.resultSets?.getSnapshot(), resultsSteppable: options.resultsSteppable?.getSnapshot(), resultsTurned: options.resultsTurned?.getSnapshot(), resultsComparing: options.resultsComparing?.getSnapshot(), comparisonToggles: options.comparisonToggles?.getSnapshot(), scriptingRunning: options.scripting?.getSnapshot(),
       overtype: options.inputMode?.getSnapshot().mode === 'overtype', recentFiles: !!options.recentFiles?.getSnapshot().length,
@@ -455,16 +456,23 @@ export class ContextKeyService implements Disposable {
       notifications: !!options.notifications && options.notifications.getSnapshot().visible.length > 0, update: options.updates?.getSnapshot(), activity: options.activity?.getSnapshot(), ssis: options.ssis?.getSnapshot(), ssisPackageRunning: options.ssisPackageRunning?.() ?? false, jobHistory: options.jobHistory?.getSnapshot(), tabCostPrompts: options.tabCostPrompts?.getSnapshot(), editorGroups: options.editorGroups?.getSnapshot(), canReconnectAll: options.startupReconnect?.getSnapshot()
     }
   }
-  /** Static and state keys, for enablement: focus keys are false or ''. Cached per effective workspace until a snapshot changes. */
-  getState(workspaceOverride?: WorkspaceId): ContextKeys {
-    const { options } = this
+  /** Static and state keys, for enablement: focus keys are false or ''. Cached per effective workspace until a snapshot changes.
+   *  With `documentId`, an open document, the keys are as if that one were active (`CommandArgs.judgedBy`). */
+  getState(workspaceOverride?: WorkspaceId, documentId?: string): ContextKeys {
+    const { options } = this, snapshot = options.documents.getSnapshot()
+    const other = documentId !== undefined && documentId !== snapshot.activeId && snapshot.documents.some(document => document.id === documentId) ? documentId : undefined
     const effectiveWorkspace = this.resolveWorkspace(workspaceOverride)
     const inputs = [effectiveWorkspace, options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.workspace?.getSnapshot(), options.ssisStudio?.getSnapshot(), options.ssisDocuments?.getSnapshot(), options.ssisEditorGroups?.getSnapshot(), options.output?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.ssisExplorer?.getSnapshot(), options.ssisPackageRunning?.() ?? false, options.jobHistory?.getSnapshot(), options.tabCostPrompts?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot(), options.startupReconnect?.getSnapshot()]
-    const cached = this.caches.get(effectiveWorkspace)
+    const cacheKey = other === undefined ? effectiveWorkspace : `${effectiveWorkspace} ${other}`
+    const cached = this.caches.get(cacheKey)
     if (cached?.inputs.every((value, index) => value === inputs[index])) return cached.keys
-    const keys = computeContextKeys(this.inputs(undefined, effectiveWorkspace))
+    const keys = computeContextKeys(this.inputs(undefined, effectiveWorkspace, other === undefined ? snapshot : { ...snapshot, activeId: other }))
     const stable = cached && contextKeysEqual(cached.keys, keys) ? cached.keys : keys
-    this.caches.set(effectiveWorkspace, { inputs, keys: stable })
+    if (other !== undefined && !cached) for (const key of this.caches.keys()) {
+      const [, id] = key.split(' ')
+      if (id !== undefined && !snapshot.documents.some(document => document.id === id)) this.caches.delete(key)
+    }
+    this.caches.set(cacheKey, { inputs, keys: stable })
     return stable
   }
   /** Every key, focus included, for keybinding `when` clauses. */

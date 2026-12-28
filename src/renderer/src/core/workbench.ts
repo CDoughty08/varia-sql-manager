@@ -1310,7 +1310,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editors: () => documents.activeEditors()
   })
   const commands = new CommandService({
-    state: ws => context.getState(ws),
+    state: (ws, documentId) => context.getState(ws, documentId),
     modalOpen,
     // Query Output commands for a query that waits behind its own prompt (safety, Run Mode or cost) go to the prompt, as its editor's do
     // (`promptHolds`): its output waits, inert, and opens nothing over the prompt.
