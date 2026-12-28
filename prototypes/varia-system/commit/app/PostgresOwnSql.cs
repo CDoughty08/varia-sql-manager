@@ -31,6 +31,8 @@ static class PostgresOwnSql
         await ElsewhereAsync(proof);
         await CommitOfAFailedOneAsync(proof);
         await EndsAsync(proof, coordinator);
+        await FailsAfterAWriteElsewhereAsync(proof, coordinator);
+        await OtherRoleAsync(proof, coordinator);
         await LateAsync(proof, coordinator);
         await Safeguards.GoesOnAsync(proof, coordinator, $"ROLLBACK; SELECT pg_sleep(8); {Rows}");
         await GoneIsGoneAsync(proof);
@@ -159,6 +161,49 @@ static class PostgresOwnSql
         // The same without an error. With a look for triggers, permission would have come first.
         var lost = await Sentences.OnceAsync(proof, coordinator, Plain with { Trigger = "elsewhere" }, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
         proof.Case("the price of no look for triggers: a trigger writes over a connection of its own, its process dies, and the attempt is closed with that row there", lost.Attempt.State == State.Closed && lost.Rows == 1, $"{lost.Attempt.State}, {lost.Rows} rows");
+    }
+
+    /// <summary>The transaction was rolled back as it should, so the step is Failed and runs again. What the SQL wrote over a connection of its own stays each time.
+    /// Unknown for a procedure that fails would have asked a person after the first attempt. ANSWER.md says so.</summary>
+    private static async Task FailsAfterAWriteElsewhereAsync(Proof proof, CoordinatorHost coordinator)
+    {
+        (string Name, string Sql)[] cases = [("a procedure", "CALL fails_elsewhere(@step, @attempt)"), ("a function in a SELECT", "SELECT elsewhere(@step, @attempt); SELECT 1 / 0")];
+        await proof.SideBySideAsync(cases.Select(one => (Func<Task>)(async () =>
+        {
+            var run = new StepRun(coordinator, proof.Sees, Way.All[0]);
+            await run.RunAsync(special: Plain with { Sql = one.Sql, WithValue = true });
+            var rows = await proof.Target.TruthAsync(run.Step);
+            proof.Case($"a step that failed is not done twice: {one.Name} writes a row over a connection of its own, and then the SQL fails", rows.Values.Sum() <= 1,
+                $"{run.FirstState}, {run.Attempts.Count} attempts, {rows.Values.Sum()} rows from {rows.Count} of them");
+        })));
+    }
+
+    /// <summary>The role in use decides who sees when a connection began. SQL of your own can change it, and a login can begin with another one.</summary>
+    private static async Task OtherRoleAsync(Proof proof, CoordinatorHost coordinator)
+    {
+        const int all = WorkerSettings.Rows;
+        foreach (string sql in new[] { "SET ROLE acting", "SET LOCAL ROLE acting" })
+        {
+            var run = await Sentences.OnceAsync(proof, coordinator, Plain with { Sql = sql });
+            proof.Case($"SQL that leaves another role active is loaded as usual: {sql}", run.Attempt.State == State.Committed && run.Rows == all, $"{run.Attempt.State}, {run.Rows} rows: {run.Attempt.Why}");
+        }
+
+        var admin = (PostgresTarget)proof.Target;
+        var login = await admin.LoginAsync("acts", proof.Sees.Password, false);
+        await admin.ScalarAsync("GRANT acting TO acts; ALTER ROLE acts SET role = 'acting'");
+        var once = await Sentences.OnceAsync(proof, coordinator, Plain with { Server = login, Sql = "CALL works()" });
+        var target = ITarget.Of(login);
+        string step = Guid.NewGuid().ToString("N");
+        var load = await target.BeginAsync(step, step);
+        var old = (await load.LookInsideAsync()).Old with { UntilGone = true };
+        await load.RunAsync("ROLLBACK", false);
+        var there = await target.LookAsync(old);
+        var known = await admin.LookAsync(old);
+        await load.DisposeAsync();
+        await admin.TruthAsync(step);
+        var gone = await target.LookAsync(old);
+        proof.Case("a login that always acts as another role loads as usual, and cannot tell if the old connection is its own until it is gone", once.Attempt.State == State.Committed && once.Rows == all && there == Sight.CannotSee && known == Sight.CannotSee && gone == Sight.Over,
+            $"{once.Attempt.State}, {once.Rows} rows, {there}, then {gone}");
     }
 
     /// <summary>The SQL is still running when the limit closes the attempt, and tries to commit a moment later.</summary>

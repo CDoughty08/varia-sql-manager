@@ -42,8 +42,8 @@ sealed class PostgresTarget(Server server) : ITarget
 
     public string? WhyMarked(string sql) => "nothing here can read the SQL of PostgreSQL";
 
-    /// <summary>Nothing hides here. A procedure cannot end the transaction of its caller, SQL that catches an error stays inside it, and the savepoint
-    /// tells after an error if it is still the same one.</summary>
+    /// <summary>Nothing hides how Rune's transaction ended. A procedure cannot end that of its caller, SQL that catches an error stays inside it, and the
+    /// savepoint tells after an error if it is still the same one. What a procedure wrote over a connection of its own is not seen. ANSWER.md names this price.</summary>
     public bool HidesWhatItDid(string sql) => false;
 
     /// <summary>The same SQL inside a DO block. There the server itself refuses everything that would end the transaction. The marks around the texts
@@ -62,6 +62,10 @@ sealed class PostgresTarget(Server server) : ITarget
     public const string Timeline = "left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)";
     private const string Started = $"({Start} || ' ' || {Crash})";
 
+    // A login can be set to act as another role from its first moment. Then even this does not show when its connection began.
+    private const string Own = $"(SELECT pid || ' ' || coalesce(extract(epoch FROM backend_start)::text, '{NotShown}') FROM pg_stat_activity WHERE pid = pg_backend_pid())";
+    private const string NotShown = "?";
+
     private const string WaitForTheDisk = "SELECT set_config('synchronous_commit', 'on', false) WHERE current_setting('synchronous_commit') = 'off'";
 
     public async Task<ILoad> BeginAsync(string step, string attempt, bool knowsItsEnd = true)
@@ -71,8 +75,9 @@ sealed class PostgresTarget(Server server) : ITarget
         await ScalarAsync(connection, $"SET client_connection_check_interval = '1s'; {WaitForTheDisk}");
         var transaction = await connection.BeginTransactionAsync(Isolation);
         string savepoint = "varia_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
-        string number = (string)(await ScalarAsync(connection, $"SELECT pg_current_xact_id()::text{(knowsItsEnd ? $"; SAVEPOINT {savepoint}" : "")}"))!;
-        return new Load(connection, transaction, step, attempt, number, savepoint);
+        // Which connection this is has to be read before SQL of your own. That can switch to another role, which does not see when the connection began.
+        string[] own = ((string)(await ScalarAsync(connection, $"SELECT pg_current_xact_id()::text || '/' || {Own}{(knowsItsEnd ? $"; SAVEPOINT {savepoint}" : "")}"))!).Split('/');
+        return new Load(connection, transaction, step, attempt, own[0], own[1], savepoint);
     }
 
     public async Task<Sight> LookAsync(OldTransaction old)
@@ -100,7 +105,7 @@ sealed class PostgresTarget(Server server) : ITarget
             if (!old.UntilGone) return status == "committed" ? Sight.Committed : Sight.RolledBack;
             // Everybody sees the number of a process, but only its own login and a few others see when it began.
             if (row.IsDBNull(2)) return Sight.Over;
-            if (row.IsDBNull(3)) return Sight.CannotSee;
+            if (row.IsDBNull(3) || process[1] == NotShown) return Sight.CannotSee;
             return row.GetString(3) == process[1] ? Sight.Active : Sight.Over;
         }
         // Not allowed to ask, or a number that this server has not given to anyone yet.
@@ -163,6 +168,7 @@ sealed class PostgresTarget(Server server) : ITarget
             CREATE FUNCTION elsewhere(step text, attempt text) RETURNS text LANGUAGE sql SECURITY DEFINER AS $$
               SELECT dblink_exec('host=/var/run/postgresql user=postgres dbname={server.Database}', format('INSERT INTO loaded (step, attempt, n, note) VALUES (%L, %L, 1, '''')', step, attempt)) $$
             """);
+        await ScalarAsync("CREATE PROCEDURE fails_elsewhere(step text, attempt text) LANGUAGE plpgsql AS $$ BEGIN PERFORM elsewhere(step, attempt); RAISE EXCEPTION 'no'; END $$");
         await ScalarAsync("""
             CREATE FUNCTION does() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
@@ -181,7 +187,14 @@ sealed class PostgresTarget(Server server) : ITarget
             CREATE CONSTRAINT TRIGGER refuses AFTER INSERT ON side DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.note = 'deferred') EXECUTE FUNCTION refuses();
             """);
         string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-        return (await LoginAsync("sees", password, true), await LoginAsync("blind", password, false));
+        var logins = (await LoginAsync("sees", password, true), await LoginAsync("blind", password, false));
+        await ScalarAsync("""
+            DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'acting') THEN CREATE ROLE acting; END IF; END $$;
+            GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO acting;
+            GRANT EXECUTE ON FUNCTION pg_xact_status(xid8) TO acting;
+            GRANT acting TO sees;
+            """);
+        return logins;
     }
 
     public async Task<Dictionary<string, int>> TruthAsync(string step)
@@ -201,7 +214,7 @@ sealed class PostgresTarget(Server server) : ITarget
         return rows;
     }
 
-    private sealed class Load(NpgsqlConnection connection, NpgsqlTransaction transaction, string step, string attempt, string number, string savepoint) : ILoad
+    private sealed class Load(NpgsqlConnection connection, NpgsqlTransaction transaction, string step, string attempt, string number, string own, string savepoint) : ILoad
     {
         /// <summary>A delete does not see the rows of another attempt that has not committed yet, and does not wait for it. The lock goes away with the
         /// transaction, and is a statement of its own, so that the delete sees what the other one committed.</summary>
@@ -267,12 +280,12 @@ sealed class PostgresTarget(Server server) : ITarget
         {
             // SQL of your own may have switched the setting off. This is the last statement before the commit, and it comes before permission, so that no
             // request stands between the note and the commit.
-            await using var command = new NpgsqlCommand($"{WaitForTheDisk}; SELECT coalesce(pg_current_xact_id_if_assigned()::text, ''), {SystemIdentifier}, {Started}, {Timeline}, (SELECT pid || ' ' || extract(epoch FROM backend_start)::text FROM pg_stat_activity WHERE pid = pg_backend_pid())", connection);
+            await using var command = new NpgsqlCommand($"{WaitForTheDisk}; SELECT coalesce(pg_current_xact_id_if_assigned()::text, ''), {SystemIdentifier}, {Started}, {Timeline}", connection);
             await using var row = await command.ExecuteReaderAsync();
             await row.NextResultAsync();
             await row.ReadAsync();
             // There is no transaction inside a transaction: a second BEGIN is only a warning.
-            return new Inside(new OldTransaction(number, row.GetString(1), row.GetString(2), row.GetString(3), row.GetString(4)), row.GetString(0) == number, 0);
+            return new Inside(new OldTransaction(number, row.GetString(1), row.GetString(2), row.GetString(3), own), row.GetString(0) == number, 0);
         }
 
         /// <summary>An ERROR ends the transaction and not the connection. FATAL and PANIC end the connection, and can come after a commit.</summary>

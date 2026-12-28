@@ -356,8 +356,8 @@ From S0-16, on PostgreSQL 19 with the same loads, faults, points, choices and ch
 
 **Change.** `pg_xact_status` keeps what the page hopes for. Where Rune's own commit was the only one, it settled every lost
 reply without a person, 180 of 180, and any login may ask it. Most of the rules for SQL of your own and for triggers are not
-needed here, because only a `COMMIT` or `ROLLBACK` as a statement of its own can end a transaction. But four things have to
-change or be added:
+needed here to know how the transaction ended, because only a `COMMIT` or `ROLLBACK` as a statement of its own can end it.
+Leaving them out has [a price](#what-the-rules-also-protect-from). And four things have to change or be added:
 
 | What went wrong | What prevents it |
 | --- | --- |
@@ -366,7 +366,7 @@ change or be added:
 | **SQL goes on for as long as it takes** after its line was cut. Until then the old connection is not gone, and everybody waits | [A setting of the connection](#settings-of-the-connection) |
 | **A commit can be confirmed before it is on the disk,** if the database is set so. A crash then lost it in 10 of 10 tries | [A setting of the connection](#settings-of-the-connection) |
 
-Three cases still fail. They have headings of their own at the end of this page.
+Five cases still fail. The four reasons have headings of their own at the end of this page.
 
 | Sentence of the page | Result |
 | --- | --- |
@@ -386,10 +386,10 @@ These are findings and suggestions. The page is not changed.
 | Rule | On PostgreSQL |
 | --- | --- |
 | SQL stays unmarked only if every statement is recognised as plain | **Needs a parser,** and none of the allowed packages has one. So the proof marks all SQL. PostgreSQL itself can [do a part of this](#sql-inside-a-do-block) |
-| Marked SQL gets permission first, and *not loaded* counts only once the old connection is gone | **Needed.** `ROLLBACK`, a wait and then an insert wrote its rows after somebody had looked. No right is needed: the login of the step sees its own old connection. Another login sees only that a process with this number is there |
+| Marked SQL gets permission first, and *not loaded* counts only once the old connection is gone | **Needed.** `ROLLBACK`, a wait and then an insert wrote its rows after somebody had looked. No right is needed: the login of the step sees its own old connection, unless it is [set to act as another role](#things-the-build-has-to-know-about-postgresql). Another login sees only that a process with this number is there |
 | Rune looks for triggers first | **Not needed for the end of the transaction.** A trigger cannot commit or roll back, also not with a procedure or with SQL put together at run time. It gets an error, and the load is Failed with no rows. Without the look, a table with a harmless trigger had 45 Unknowns in 120 loads, the same as one without. On SQL Server the look makes that 60. **But the look also protects from something else:** a trigger that writes over a connection of its own, see [below](#fails-on-postgresql-a-trigger-that-writes-over-a-connection-of-its-own) |
 | Rune checks after an error if its transaction was committed | **Needed only for SQL of your own.** The savepoint tells, so there is no temporary table |
-| A procedure, or SQL that catches errors, is Unknown when it fails | **Not needed.** Neither can end Rune's transaction. After the error the savepoint shows that it is still the same one, so Failed is right |
+| A procedure, or SQL that catches errors, is Unknown when it fails | **Not needed for the end of the transaction.** Neither can end it. After the error the savepoint shows that it is still the same one, so Failed is right for the load. **But the rule also protects from something else:** a procedure that writes over a connection of its own and then fails, see [below](#fails-on-postgresql-sql-that-writes-over-a-connection-of-its-own-and-then-fails) |
 | An own transaction that was left open is rolled back | **Cannot happen.** There is none inside another. A second `BEGIN` is only a warning, and the load is committed as usual |
 
 **What the other things do** inside Rune's transaction:
@@ -400,8 +400,23 @@ These are findings and suggestions. The page is not changed.
 | `COMMIT AND CHAIN` | It commits and begins a new one at once. The number shows it: Unknown |
 | `PREPARE TRANSACTION` | Off unless somebody turned it on. It takes the transaction away from the connection, and it counts as running until somebody ends it by name, also when the connection is gone. The result is Unknown. If the worker is lost before it can say so, Rune waits for as long as that takes |
 | `NOTIFY` | Sent with the commit, or not at all |
-| `dblink` | A connection of its own. What it writes stays after a rollback. A function or a trigger can do this, and no text of a statement shows it. See [below](#fails-on-postgresql-a-trigger-that-writes-over-a-connection-of-its-own) |
+| `dblink` | A connection of its own. What it writes stays after a rollback. A function, a procedure or a trigger can do this, and no text of a statement shows it. See [below](#what-the-rules-also-protect-from) |
 | An unlogged table | Its rows were gone after 10 of 10 crashes, although the commit had been confirmed |
+
+### What the rules also protect from
+
+A trigger, a procedure or a function can write over a connection of its own, here with `dblink`. That write stays when
+Rune's transaction is rolled back, and nothing in the transaction shows it. Two of the owner's rules put a person in front of
+the next try, although they were made for something else. Without them the step runs again by itself, and the write is done
+twice or more:
+
+| Rule | Without it | What the rule costs |
+| --- | --- | --- |
+| The look for triggers | The worker is lost before permission, and a trigger has written | Unknown also for a harmless trigger, whenever the worker is lost |
+| Unknown for a procedure, or SQL that catches errors, that fails | The procedure has written and then fails | Unknown also for a harmless procedure, whenever it fails. Without a parser nobody can tell a procedure from other SQL, so then for all SQL that fails |
+
+Neither rule closes this completely. A trigger that writes before the load fails, and a function called in a `SELECT` that
+later fails, are Failed with both rules too. So this is a choice for the owner, and not a finding that the rules are of no use.
 
 ### SQL inside a DO block
 
@@ -480,8 +495,9 @@ SQL is still running when it matters. Then somebody waits longer, but nothing is
 ### Numbers for PostgreSQL
 
 From the proof workflow, [run 52190034754](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52190034754) on
-commit 4dee0e391: 121 cases passed and 3 failed as expected. The code has not changed since. None of the numbers decides the
-answer except the zeros. The right means the right to call
+commit 4dee0e391: 121 cases passed and 3 failed as expected. Since then the worker reads which connection it has at the
+beginning and no longer before it asks, and five cases about roles and about failed SQL were added. The PR lists the later
+runs. None of the numbers decides the answer except the zeros. The right means the right to call
 `pg_xact_status`. Everybody has it, and the proof took it away from one login on purpose. What that login shows is also what
 is left whenever the answer is *cannot tell*.
 
@@ -516,6 +532,12 @@ files that build the image are under the MIT License, and what is inside it has 
   back. Without the savepoint it is over at once.
 - **An error from a commit** means *not committed* only if its severity is `ERROR`. After `FATAL` the connection is gone,
   and nobody knows. The proof treats it so, but no case made one arrive there.
+- **SQL of your own can switch to another role** with `SET ROLE`. Then the connection no longer sees when it began itself, so
+  the worker has to read that before it runs the SQL. An earlier version of this proof read it afterwards and broke: a
+  harmless load was Unknown every time.
+- **A login can be set to act as another role from the start** (`ALTER ROLE ... SET role`). It loads as usual, but sees only
+  that a process with this number is there, and not if it is the old one. For marked SQL the answer is then *cannot tell*
+  until the old connection is gone.
 - **Over means visible.** In 500 commits, the rows could be read as soon as the status was *committed*.
 
 ### Not tried on PostgreSQL
@@ -546,9 +568,10 @@ Suggestions for [platform-recovery.md](../../../docs/platform-recovery.md):
    on PostgreSQL only if Rune sees the old transaction, or takes a lock for the step in a transaction with `READ COMMITTED`.
 4. [Your own SQL](../../../docs/platform-recovery.md#your-own-sql) and
    [Triggers](../../../docs/platform-recovery.md#triggers): say that these rules are about SQL Server. For PostgreSQL the
-   look for triggers and Unknown for a procedure that fails can go. Without the look there is a price: if a trigger writes
-   over a connection of its own and the worker is lost before permission, the step runs again by itself, and that write is
-   done twice. With the look a person would decide, but also for a table with a harmless trigger whenever its worker is lost.
+   look for triggers and Unknown for a procedure that fails are not needed to know how the transaction ended. If they go,
+   [there is a price](#what-the-rules-also-protect-from) for each: what a trigger or a procedure wrote over a connection of its
+   own can be done twice or more without anyone being asked. With the rules a person would decide, but also for every harmless
+   trigger whose worker is lost, and for every harmless procedure that fails.
    Marking needs a parser, which is a new package and a question for the owner. Until then all SQL is marked, or runs in a
    `DO` block.
 5. [Ask before committing](../../../docs/platform-recovery.md#ask-before-committing): *the target confirmed it* needs
@@ -599,6 +622,18 @@ the result would be Unknown, so a person decides. That is how it works on SQL Se
 
 A trigger that writes only to a log in this way does no harm. The sentences are *the target confirmed it did not happen* and,
 for the lost worker, *its piece runs again at once*.
+
+## Fails on PostgreSQL: SQL that writes over a connection of its own and then fails
+
+The step's SQL calls a procedure that writes a row of the load into the same database with `dblink` and then raises an error.
+PostgreSQL rolls Rune's transaction back, so the step is Failed and runs again by itself. The row stays each time: after 4
+attempts there were 4, and nobody was asked.
+
+The owner's rule for SQL Server, a procedure that fails is Unknown, would have asked a person after the first attempt. That is
+how it works on SQL Server. It was not built for PostgreSQL. The rule does not help if the SQL calls a function in a `SELECT`
+and then fails, which gave the same 4 rows: there is no procedure in it, and nothing that catches an error.
+
+The sentence is *the database itself answered your own SQL with an error and nothing had been committed*.
 
 ## Fails on PostgreSQL: a step that replaces its rows does not wait
 

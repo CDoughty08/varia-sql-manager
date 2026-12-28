@@ -58,6 +58,8 @@
     { "command": "safeguards", "case": "sql2025: a transaction that Rune did not end: the load, a trigger rolls back and then writes a row of the load", "systems": ["linux"], "heading": "Fails: a trigger that rolls back and then writes" },
     { "command": "combinations on PostgreSQL", "case": "postgres19: nothing is doubled or lost in silence: run it again, replaces rows, without the right", "systems": ["linux"], "heading": "Fails on PostgreSQL: a step that replaces its rows does not wait" },
     { "command": "own SQL on PostgreSQL", "case": "postgres19: a closed attempt can never commit: SQL that commits, and a person took the mark away", "systems": ["linux"], "heading": "Fails on PostgreSQL: SQL that commits, and a person took the mark away" },
-    { "command": "own SQL on PostgreSQL", "case": "postgres19: a load that failed left nothing: its trigger writes a row over a connection of its own", "systems": ["linux"], "heading": "Fails on PostgreSQL: a trigger that writes over a connection of its own" }
+    { "command": "own SQL on PostgreSQL", "case": "postgres19: a load that failed left nothing: its trigger writes a row over a connection of its own", "systems": ["linux"], "heading": "Fails on PostgreSQL: a trigger that writes over a connection of its own" },
+    { "command": "own SQL on PostgreSQL", "case": "postgres19: a step that failed is not done twice: a procedure writes a row over a connection of its own, and then the SQL fails", "systems": ["linux"], "heading": "Fails on PostgreSQL: SQL that writes over a connection of its own and then fails" },
+    { "command": "own SQL on PostgreSQL", "case": "postgres19: a step that failed is not done twice: a function in a SELECT writes a row over a connection of its own, and then the SQL fails", "systems": ["linux"], "heading": "Fails on PostgreSQL: SQL that writes over a connection of its own and then fails" }
   ]
 }
