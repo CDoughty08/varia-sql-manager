@@ -492,8 +492,17 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   /** History stays in Operations when the same execution has a dedicated owner. */
   shadowed(id: string): boolean {
     const state = this.get(id), place = this.detailPlace(id)
-    if (!state?.connectionId || place?.kind !== 'execution') return false
-    const owner = this.fixedOwner(state.connectionId, place.executionId)
+    if (!state || place?.kind !== 'execution') return false
+    if (state.connectionId) {
+      const owner = this.fixedOwner(state.connectionId, place.executionId)
+      if (owner && owner.id !== id) return true
+    }
+    if (this.live(id)) return false
+    // While disconnected, keep shadowing an execution whose standalone tab is still open on the same target (preferring a live owner, then first-opened order).
+    const peers = Object.values(this.getSnapshot().documents).filter(other =>
+      other.fixedExecutionId === place.executionId
+      && !!this.options.documents.get(other.id) && this.targetBindings.sameTarget(id, other.id))
+    const owner = peers.find(other => this.live(other.id)) ?? peers[0]
     return !!owner && owner.id !== id
   }
 
@@ -533,7 +542,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const source = this.actionPlace(beside)
     const valid = () => {
       const state = this.get(beside)
-      return !!source && state?.connectionId === connectionId && this.live(beside) && this.actionPlace(beside)?.key === source.key
+      const sameSource = !!source && (this.actionPlace(beside)?.key === source.key
+        || (source.kind === 'execution' && this.place(beside)?.kind === 'list' && state?.preview?.key === source.key && state.preview.executionId === executionId))
+      return sameSource && state?.connectionId === connectionId && this.live(beside)
         && (source.kind !== 'list' || state.selected?.id === executionId)
         && this.options.connections.getSnapshot().some(c => c.id === connectionId && c.generation === connection.generation)
     }
@@ -564,7 +575,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.put(state)
       if (previous && original && this.detailPlace(previous.id)?.key === original.key) {
         this.closeLiveExecution(previous.id)
-        this.patch(previous.id, { liveExecution: undefined })
+        this.patch(previous.id, { liveExecution: undefined, failedStreamKey: undefined })
         const gridKey = `${previous.id}:${original.key}`
         const grid = this.execGridStates.get(gridKey)
         if (grid) this.execGridStates.set(`${document.id}:${place.key}`, { ...grid })
@@ -1348,6 +1359,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
 
   private following(): void {
+    const toShow = new Set<string>()
     for (const state of Object.values(this.getSnapshot().documents)) {
       const { id } = state
       // DocumentService publishes the removal before provider.closed. Preserve the old identity until release.
@@ -1370,11 +1382,22 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         if (!state.fixedExecutionId) this.fetchedFilters.set(id, state.filters)
         this.patch(id, { connectionId, selected: undefined, confirm: undefined, stopping: [], liveExecution: undefined, failedStreamKey: undefined })
         if (generation === undefined) this.options.places.stopReads(keys)
-        else this.show(id)
+        else toShow.add(id)
       }
+    }
+    for (const { id } of Object.values(this.getSnapshot().documents)) {
+      if (!this.options.documents.get(id)) continue
       if (this.shadowed(id)) {
         this.closeLiveExecution(id)
-        this.options.places.stopReads([this.detailPlace(id)!.key])
+        const key = this.detailPlace(id)!.key
+        if (this.live(id) || !this.options.places.run(key)?.model) this.options.places.keepOnly(new Set(), [key])
+        else this.options.places.stopReads([key])
+        const current = this.get(id)
+        if (current && (current.liveExecution || current.failedStreamKey || current.confirm?.placeKey === key)) {
+          this.patch(id, { liveExecution: undefined, failedStreamKey: undefined })
+        }
+      } else if (toShow.has(id)) {
+        this.show(id)
       }
     }
     this.syncStops()
@@ -1850,7 +1873,14 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   /** Legacy server-name reassociation is refused; reconnect callers must supply durable identity. */
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
-  coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean {
+    const moved = this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId)
+    if (moved && !this.disposed) {
+      this.publish({ documents: { ...this.getSnapshot().documents } })
+      this.publishContext()
+    }
+    return moved
+  }
   /** Pending stops are connection work. Keep them until the reply even if every tab closes. */
   closed(id: string): void {
     const closed = this.get(id)

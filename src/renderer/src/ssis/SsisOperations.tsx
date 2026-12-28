@@ -1285,14 +1285,13 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
  * A narrow tab's way between the list and the run previewed in its place. It goes with the preview, or once the tab is wide:
  * focus on it goes to what the tab then shows, not nowhere.
  */
-function PreviewPicker({ documentId, executionId, picking, disabled, onToggle, button }: {
-  readonly documentId: string; readonly executionId: number; readonly picking: boolean; readonly disabled: boolean; readonly onToggle: () => void; readonly button: RefObject<HTMLButtonElement | null>
+function PreviewPicker({ executionId, picking, disabled, onToggle, onLoseFocus, button }: {
+  readonly executionId: number; readonly picking: boolean; readonly disabled: boolean; readonly onToggle: () => void; readonly onLoseFocus: () => void; readonly button: RefObject<HTMLButtonElement | null>
 }) {
-  const { operations } = useWorkbench()
   useLayoutEffect(() => {
     const own = button.current
-    return () => { if (own && windows.activeElement() === own) operations.focus(documentId, { preventScroll: true }) }
-  }, [operations, documentId, button])
+    return () => { if (own && windows.activeElement() === own) onLoseFocus() }
+  }, [onLoseFocus, button])
   return <button ref={button} type="button" className="ssis-tool ssis-preview-picker" disabled={disabled} aria-expanded={picking} onClick={onToggle}>
     {picking ? `Return to execution #${executionId}` : 'Choose another execution'}
   </button>
@@ -1305,9 +1304,38 @@ function previewPlaceholder({ label, selected }: SsisOperationsState, connected:
   return { title: 'No preview open', detail: 'Click an execution, or press Space on the selected one, to preview its messages, tasks and details here.' }
 }
 
+function OwnedPreview({ documentId, executionId, previewed, locked, connected, onFocus, onLoseFocus }: {
+  readonly documentId: string; readonly executionId: number; readonly previewed: Previewed; readonly locked: boolean; readonly connected: boolean; readonly onFocus: () => void; readonly onLoseFocus: () => void
+}) {
+  const frame = `ssis-preview-${documentId}`
+  // Narrowing a wide group drops this placeholder in favour of the list: record focus loss before React removes the DOM.
+  useLayoutEffect(() => () => {
+    if (windows.activeElement()?.closest(`[data-document-frame="${CSS.escape(frame)}"]`)) onLoseFocus()
+  }, [onLoseFocus, frame])
+  return <DocumentFrame id={frame} title={`Execution ${executionId}`} attributes={{ 'data-ssis-operations': documentId, 'data-ssis-run': 'done' }}
+    state={<PreviewEnd previewed={previewed} locked={locked} />}
+    verbs={[{ command: 'ssis.openRunTab', args: { tabId: documentId }, label: 'Focus run', disabled: !connected || locked, run: onFocus }]}
+    body={<div className="ssis-page"><p className="ssis-properties-note">This execution is open in its own tab.</p></div>} />
+}
+
+function PreviewDetail({ executionId, onFocus, onLoseFocus, children }: {
+  readonly executionId: number; readonly onFocus: () => void; readonly onLoseFocus: () => void; readonly children: ReactNode
+}) {
+  const section = useRef<HTMLElement>(null)
+  // Record focus loss before React detaches the preview section so Monitor restores focus once the list is unhidden.
+  useLayoutEffect(() => {
+    const node = section.current
+    return () => { if (node?.contains(windows.activeElement())) onLoseFocus() }
+  }, [onLoseFocus])
+  return <section ref={section} className="ssis-monitor-detail" aria-label={`Preview of execution ${executionId}`}
+    onPointerDownCapture={onFocus} onFocusCapture={onFocus}>
+    {children}
+  </section>
+}
+
 /** One Operations list and one transient detail, never a history step for each arrow key. */
 function Monitor({ state, steps }: { readonly state: SsisOperationsState; readonly steps: RefObject<RunSteps> }) {
-  const { operations, commands } = useWorkbench()
+  const { operations, commands, documents } = useWorkbench()
   const { id, preview } = state
   const [picker, setPicker] = useState(false)
   const root = useRef<HTMLDivElement>(null)
@@ -1321,11 +1349,24 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
     resize()
     return () => observer.disconnect()
   }, [])
-  const showingRun = !!preview && compact && !picker
+  const owned = operations.shadowed(id)
+  // A run open in its own tab must not replace the list in a narrow group (for example after Open beside).
+  const shownPreview = !compact || !owned ? preview : undefined
+  const showingRun = !!shownPreview && compact && !picker
   useLayoutEffect(() => {
     if (compact && preview && !state.confirm) operations.focusPreview(id, showingRun, false)
   }, [operations, id, compact, showingRun, preview?.key, state.confirm])
-  useLayoutEffect(() => { setPicker(false) }, [preview?.key])
+  useLayoutEffect(() => { setPicker(false) }, [shownPreview?.key])
+  // Restore focus in the layout phase after DOM deletions and attribute updates commit, so the list is already visible and not inert.
+  const restoreFocus = useRef(false)
+  const loseFocus = useCallback(() => { restoreFocus.current = true }, [])
+  useLayoutEffect(() => {
+    if (!restoreFocus.current) return
+    restoreFocus.current = false
+    if (documents.getSnapshot().activeId === id && operations.place(id)?.kind === 'list') {
+      operations.focus(id, { preventScroll: true })
+    }
+  }, [operations, documents, id, compact, owned, shownPreview?.key])
   // The preview takes the list's place, and the focus the hidden list would lose goes to the way back to it.
   const rowsRef = useRef<HTMLDivElement>(null), pickerRef = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
@@ -1333,7 +1374,6 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
   }, [showingRun])
   const focus = (detail: boolean) => operations.focusPreview(id, detail, !compact)
   const list = <ListPage documentId={id} state={state} compact={compact} />
-  const owned = operations.shadowed(id)
   const act = (command: CommandId) => {
     if (!preview || state.confirm || operations.get(id)?.preview?.key !== preview.key) return
     focus(true)
@@ -1341,12 +1381,12 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
     if (operations.get(id)?.confirm || operations.actionPlace(id)?.key !== preview.key) return
     void commands.execute(command, { tabId: id }, 'toolbar')
   }
-  const previewed: Previewed | undefined = preview && {
-    note: operations.previewNote(id), alone: showingRun, act, open: () => operations.go(id, preview),
+  const previewed: Previewed | undefined = shownPreview && {
+    note: operations.previewNote(id), alone: showingRun, act, open: () => operations.go(id, shownPreview),
     close: () => { operations.closePreview(id); operations.focus(id, { preventScroll: true }) }
   }
   // All Executions keeps the preview's place from the start: the row pressed first stays under the pointer for a second press.
-  const pane = !!preview || (!compact && state.preset === 'executions' && !operations.ended(id))
+  const pane = !!shownPreview || (!compact && state.preset === 'executions' && !operations.ended(id))
   // A narrow tab shows the preview in place of its rows, so the second press of a double-click lands on the preview: it
   // opens the run the first press chose, and never reaches whatever took the row's place.
   const pressed = useRef(false), swallow = useRef(false)
@@ -1372,7 +1412,7 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
   return <div ref={root} className="ssis-monitor" data-preview={pane} data-picker={picker} data-compact={compact}
     onMouseDownCapture={mouseDown} onClickCapture={swallowClick} onWheelCapture={() => operations.protect(id)} onKeyDownCapture={() => operations.protect(id)}
     onPointerDownCapture={() => operations.protect(id)}>
-    {compact && preview && <PreviewPicker button={pickerRef} documentId={id} executionId={preview.executionId} picking={picker} disabled={!!state.confirm} onToggle={() => setPicker(!picker)} />}
+    {compact && shownPreview && <PreviewPicker button={pickerRef} executionId={shownPreview.executionId} picking={picker} disabled={!!state.confirm} onToggle={() => setPicker(!picker)} onLoseFocus={loseFocus} />}
     <div className="ssis-monitor-body">
       <div ref={rowsRef} className="ssis-monitor-list" inert={showingRun} onFocusCapture={() => focus(false)} onPointerDownCapture={() => focus(false)}>
         {list}
@@ -1380,14 +1420,10 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
       {pane && !preview && <section className="ssis-monitor-detail" aria-label="Execution preview">
         <EmptyState icon="ssis-package" {...previewPlaceholder(state, operations.connected(id))} />
       </section>}
-      {preview && previewed && <section className="ssis-monitor-detail" aria-label={`Preview of execution ${preview.executionId}`}
-        onPointerDownCapture={() => focus(true)} onFocusCapture={() => focus(true)}>
-        {owned ? <DocumentFrame id={`ssis-preview-${id}`} title={`Execution ${preview.executionId}`} attributes={{ 'data-ssis-operations': id, 'data-ssis-run': 'done' }}
-          state={<PreviewEnd previewed={previewed} locked={!!state.confirm} />}
-          verbs={[{ command: 'ssis.openRunTab', args: { tabId: id }, label: 'Focus run', disabled: !operations.connected(id) || !!state.confirm, run: () => act('ssis.openRunTab') }]}
-          body={<div className="ssis-page"><p className="ssis-properties-note">This execution is open in its own tab.</p></div>} />
-          : <RunPage key={preview.key} documentId={id} state={state} place={preview} steps={steps} previewed={previewed} />}
-      </section>}
+      {shownPreview && previewed && <PreviewDetail executionId={shownPreview.executionId} onFocus={() => focus(true)} onLoseFocus={loseFocus}>
+        {owned ? <OwnedPreview documentId={id} executionId={shownPreview.executionId} previewed={previewed} locked={!!state.confirm} connected={operations.connected(id)} onFocus={() => act('ssis.openRunTab')} onLoseFocus={loseFocus} />
+          : <RunPage key={shownPreview.key} documentId={id} state={state} place={shownPreview} steps={steps} previewed={previewed} />}
+      </PreviewDetail>}
     </div>
   </div>
 }
@@ -1496,7 +1532,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
       : shadowed ? <DocumentFrame id={`ssis-operations-${documentId}`} title={`Execution ${place.executionId}`}
         attributes={{ 'data-ssis-operations': documentId }}>
         <p>This execution is open in its own tab.</p>
-        <button type="button" className="ssis-tool" onClick={() => service.go(documentId, place)}>Focus run</button>
+        <button type="button" className="ssis-tool" disabled={!service.connected(documentId)} onClick={() => service.go(documentId, place)}>Focus run</button>
       </DocumentFrame>
       : <RunPage key="run" documentId={documentId} state={state} place={place} steps={steps} />}
     {root && <StepFocus root={root} documentId={documentId} place={place} shadowed={shadowed} arrival={state.arrival} />}

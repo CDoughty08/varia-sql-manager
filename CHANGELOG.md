@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **SSIS Operations Open beside hid the execution list:** Choosing **Open beside** from an execution preview in **All Executions** now keeps the executions list visible in the narrow group instead of replacing it with the "This execution is open in its own tab." placeholder.
 
 ## [0.13.2] - 2026-12-26
 

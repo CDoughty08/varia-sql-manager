@@ -23,7 +23,7 @@ run, or press Space on the selected one. In a narrow group the preview takes the
 execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
 are on, so the rows keep most of the height. Press Enter or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
 grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
-continue working. When a run already has its own tab, **Focus run** returns there.
+continue working. When a run already has its own tab, a wide group keeps **Focus run** in the preview pane while a narrow group keeps the list visible so you can keep choosing runs beside it.
 
 A click loads a preview after 90 ms. Keyboard selection waits 350 ms so stepping through the list skips
 intermediate reads. Each monitor keeps up to three recent previews in memory, including the selected run.
