@@ -323,6 +323,45 @@ export function deleteConnectionFolder(state: ConnectionFoldersState, folderId: 
   return { state: buildState(folders, assignments, itemOrder), removed: true }
 }
 
+/** A folder with its place and members, as `restoreConnectionFolder` puts it back. */
+export interface RemovedConnectionFolder {
+  readonly folder: ConnectionFolder
+  readonly index: number
+  readonly members: readonly string[]
+  readonly order: readonly string[]
+}
+/** What deleting `folderId` takes away; undefined when there is no such folder. */
+export function removedConnectionFolder(state: ConnectionFoldersState, folderId: string): RemovedConnectionFolder | undefined {
+  const index = state.folders.findIndex(folder => folder.id === folderId)
+  if (index < 0) return undefined
+  return {
+    folder: state.folders[index], index,
+    members: Object.keys(state.assignments).filter(key => state.assignments[key] === folderId),
+    order: state.itemOrder && Object.hasOwn(state.itemOrder, folderId) ? state.itemOrder[folderId]! : []
+  }
+}
+/** Undoes a delete. A member put in another folder since stays there. */
+export function restoreConnectionFolder(state: ConnectionFoldersState, removed: RemovedConnectionFolder): FolderMutationResult {
+  const { folder } = removed
+  if (state.folders.some(item => item.id === folder.id)) return { ok: false, error: 'A folder with this id already exists.' }
+  if (state.folders.length >= connectionFolderLimits.maxFolders) return { ok: false, error: connectionFolderNameErrors.tooMany }
+  if (state.folders.some(item => item.name.toLowerCase() === folder.name.toLowerCase())) return { ok: false, error: connectionFolderNameErrors.taken }
+  const folders = state.folders.map(item => ({ ...item }))
+  folders.splice(Math.min(removed.index, folders.length), 0, { ...folder })
+  const validIds = new Set(folders.map(item => item.id))
+  const assignments = cloneAssignments(state.assignments, validIds)
+  let room = connectionFolderLimits.maxAssignments - Object.keys(assignments).length
+  for (const key of removed.members) {
+    if (room <= 0) break
+    if (!isSafeRecordKey(key) || Object.hasOwn(assignments, key)) continue
+    assignments[key] = folder.id
+    room--
+  }
+  const nextState = buildState(folders, assignments, cloneItemOrder({ ...state.itemOrder, [folder.id]: removed.order }, validIds, assignments))
+  if (!fitsConnectionFoldersFileBytes(nextState)) return { ok: false, error: connectionFolderNameErrors.tooLarge }
+  return { ok: true, state: nextState }
+}
+
 export function setConnectionFolderCollapsed(state: ConnectionFoldersState, folderId: string, collapsed: boolean): ConnectionFoldersState {
   const index = state.folders.findIndex(folder => folder.id === folderId)
   if (index < 0) return state

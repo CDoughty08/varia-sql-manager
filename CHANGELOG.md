@@ -7,6 +7,11 @@
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
 - **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules, Clear History, the proxy sign-in, the hint visibility presets, the theme buttons and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.
 - **Categories in Options could not be closed with the mouse:** Click the arrow beside a category to open or close it. The page you are on stays open.
+- **Undo in Connect replaced what you had typed:** Undoing the removal of a saved connection now only puts it back in the list. The form changes only if it was showing that connection.
+- **Choosing another saved connection dropped your edits:** If the Connect form has unsaved changes, clicking a saved connection now asks whether to save them, as closing the window does. A double-click or Enter connects after you answer.
+- **Microsoft Entra MFA sign-in started by itself:** Moving into Database Name no longer opens the browser. Use the button beside the field to load the list. While it waits for the browser, the button or Escape stops it.
+- **Deleting a connection folder could not be undone:** The message now has Undo, which puts the folder back in its place with its connections.
+- **A double-click deleted two folders or connections:** The second click of a double-click on the delete button in Connect no longer removes the next one in the list.
 
 ## [0.13.2] - 2026-12-26
 
