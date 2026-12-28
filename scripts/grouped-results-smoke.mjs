@@ -865,15 +865,14 @@ try {
 
   // 13. A new query window draws a comparison's toolbar before its style sheets apply: it still folds to the window, with
   // Save, its only one, inside it.
-  await editorTextbox(second).focus()
-  await page.keyboard.press('Control+A')
-  await page.keyboard.insertText('SELECT * FROM Items -- DIFF_FIXTURE')
-  await page.keyboard.press('F5')
-  await expect(anyResultGrid(second).getByRole('columnheader', { name: /^ItemId/ })).toBeVisible()
-  await resultTab(second, 'Result 2').click()
-  await gridCell(resultGrid(second, 'Result 2'), 0, 0).click({ button: 'right' })
+  const docked = editorGroupForDocument(page, { id: firstId })
+  await newQueryInGroupButton(docked).click()
+  await expect(docked).toHaveCount(0)
+  await run('SELECT * FROM Items -- DIFF_FIXTURE')
+  await resultTab(page, 'Result 2').click()
+  await gridCell(resultGrid(page, 'Result 2'), 0, 0).click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Compare with Previous Result', exact: true }).click()
-  await expect(comparisonTools(second, 'Result 3')).toBeVisible()
+  await expect(comparisonTools(page, 'Result 3')).toBeVisible()
   const compared = await moveQueryToWindow(application, activeDocument(page))
   compared.on('pageerror', error => failures.push(error.message))
   await expect.poll(() => fitsAcross(comparisonTools(compared, 'Result 3'))).toBe(true)
