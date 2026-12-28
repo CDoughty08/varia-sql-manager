@@ -135,10 +135,13 @@ function scopeDepths({ scopes }: SsisPackageVariablesSnapshot, { scopeId, parent
 /** Those of `variables` that an expression in this position can name. */
 export const variablesOfScope = <T extends SsisScopedVariable>(snapshot: SsisPackageVariablesSnapshot, position: SsisScopePosition, variables: readonly T[]): ReadonlyMap<string, T> => variablesInScope(variables, scopeDepths(snapshot, position))
 
-/** The saved variables an expression in this position can no longer name since `variables` were renamed, moved or removed, as `User::Name`. */
-export function removedVariables(snapshot: SsisPackageVariablesSnapshot, position: SsisScopePosition, variables: readonly SsisScopedVariable[]): readonly string[] {
+/**
+ * The saved variables an expression in this position can no longer name since `variables` were renamed, moved or removed, as
+ * `User::Name`. `saved` is the package where it has been saved since `snapshot`.
+ */
+export function removedVariables(snapshot: SsisPackageVariablesSnapshot, position: SsisScopePosition, variables: readonly SsisScopedVariable[], saved = snapshot): readonly string[] {
   const inScope = variablesOfScope(snapshot, position, variables)
-  return [...variablesOfScope(snapshot, position, snapshot.variables)].flatMap(([key, { namespace, name }]) => inScope.has(key) ? [] : `${namespace}::${name}`)
+  return [...variablesOfScope(saved, position, saved.variables)].flatMap(([key, { namespace, name }]) => inScope.has(key) ? [] : `${namespace}::${name}`)
     .filter(name => name.length <= ssisExpressionLimits.maxOverrideKeyChars)
 }
 
@@ -163,11 +166,11 @@ export function previewOf(variable: SsisScopedVariable): string {
   return (expressionOf(variable) && variable.evaluationError ? undefined : variable.evaluatedPreview) ?? variable.value ?? ''
 }
 
-/** The parameters, the variables of the scope and those around it, and the system variables. */
-export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, position: SsisScopePosition, variables: readonly SsisScopedVariable[] = snapshot.variables): readonly SsisExpressionVariableRef[] {
+/** The parameters, the variables of the scope and those around it, and the system variables. `saved` as for `removedVariables`. */
+export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, position: SsisScopePosition, variables: readonly SsisScopedVariable[] = snapshot.variables, saved = snapshot): readonly SsisExpressionVariableRef[] {
   const depthByScope = scopeDepths(snapshot, position)
   const scoped = variablesInScope(variables, depthByScope)
-  const saved = variables === snapshot.variables ? scoped : variablesInScope(snapshot.variables, depthByScope)
+  const savedScoped = variables === saved.variables ? scoped : variablesOfScope(saved, position, saved.variables)
   return [
     ...snapshot.projectParameters.map(parameterRef('$Project')),
     ...snapshot.packageParameters.map(parameterRef('$Package')),
@@ -176,7 +179,7 @@ export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, p
       name: variable.name,
       dataType: variable.ssisType,
       valuePreview: previewOf(variable),
-      ...(isUnsaved(variable, saved.get(key)) ? { unsaved: true } : {}),
+      ...(isUnsaved(variable, savedScoped.get(key)) ? { unsaved: true } : {}),
       ...(expressionOf(variable) ? { expression: variable.expression, designValue: variable.value ?? '' } : {})
     })),
     ...snapshot.systemVariables.map(variable => ({ scope: 'System', name: variable.name, dataType: variable.ssisType, valuePreview: variable.previewValue }))

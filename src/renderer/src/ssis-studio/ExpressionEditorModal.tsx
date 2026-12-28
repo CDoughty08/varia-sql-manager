@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import type { SsisExpressionEditorRequest } from '../../../shared/ssis-studio/expression-hook'
-import { expressionOverrides, formatVariableToken } from '../../../shared/ssis-studio/expression-overrides'
+import type { SsisExpressionEditorRequest, SsisExpressionRequestScope } from '../../../shared/ssis-studio/expression-hook'
+import { expressionOverrides, formatVariableToken, type SsisExpressionOverrides } from '../../../shared/ssis-studio/expression-overrides'
 import type { SsisExpressionScope } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisExpressionFunctionCatalog,
@@ -81,15 +81,10 @@ export default function ExpressionEditorModal({
     )
     return () => { stale = true }
   }, [loadScope, loadsScope, request])
-  const [laterPreviews, setLaterPreviews] = useState<ReadonlyMap<string, string>>(() => new Map())
-  useEffect(() => {
-    setLaterPreviews(shown => shown.size ? new Map() : shown)
-    return request.followPreviews?.(setLaterPreviews)
-  }, [request])
-  const variables = useMemo(() => [...(request.variables ?? []).map(variable => {
-    const later = laterPreviews.get(`${variable.scope}::${variable.name}`)
-    return later === undefined ? variable : { ...variable, valuePreview: later }
-  }), ...scope.variables], [laterPreviews, request.variables, scope.variables])
+  const [followed, setFollowed] = useState<{ readonly request: SsisExpressionEditorRequest; readonly scope: SsisExpressionRequestScope } | null>(null)
+  useEffect(() => request.followScope?.(later => setFollowed({ request, scope: later })), [request])
+  const requestScope = followed?.request === request ? followed.scope : request
+  const variables = useMemo(() => [...requestScope.variables ?? [], ...scope.variables], [requestScope.variables, scope.variables])
 
   const highlightRef = useRef<HTMLDivElement | null>(null)
   const evalSeqRef = useRef(0)
@@ -108,16 +103,20 @@ export default function ExpressionEditorModal({
   }, [textareaEl])
 
   // The test values typed here win over what the caller knows better than the saved package.
-  const { overrides: ipcOverrides, problem: overridesProblem } = useMemo(() => {
+  const { overrides: latestOverrides, problem: overridesProblem } = useMemo(() => {
     const typed = Object.entries(overrides).map(([token, entry]): [string, SsisExpressionOverrideInput] => [token, {
       ...(entry.isNull ? {} : { value: entry.value }),
       isNull: entry.isNull,
       ...(entry.dataType ? { dataType: entry.dataType } : {})
     }])
-    return expressionOverrides({ expression, variables: request.variables, savedPackage: Boolean(request.packageId), typed: Object.fromEntries(typed) })
-  }, [expression, overrides, request.packageId, request.variables])
+    return expressionOverrides({ expression, variables: requestScope.variables, savedPackage: Boolean(request.packageId), typed: Object.fromEntries(typed) })
+  }, [expression, overrides, request.packageId, requestScope.variables])
 
-  const ipcOverridesKey = useMemo(() => JSON.stringify(ipcOverrides), [ipcOverrides])
+  const ipcOverridesKey = useMemo(() => JSON.stringify(latestOverrides), [latestOverrides])
+  const removedKey = JSON.stringify(requestScope.removedVariables ?? [])
+  // Another preview in the list is no reason to evaluate again.
+  const ipcOverrides = useMemo(() => JSON.parse(ipcOverridesKey) as SsisExpressionOverrides, [ipcOverridesKey])
+  const removedNames = useMemo(() => JSON.parse(removedKey) as readonly string[], [removedKey])
 
   // Where the expression stands is known once the package has been read.
   const awaitsScope = Boolean(request.scopeId) && scope.status === 'loading'
@@ -150,7 +149,7 @@ export default function ExpressionEditorModal({
         ...(scope.parentScopeIds ? { parentScopeIds: scope.parentScopeIds } : {}),
         expression,
         ...(Object.keys(ipcOverrides).length > 0 ? { overrides: ipcOverrides } : {}),
-        ...(request.removedVariables?.length ? { removedVariables: request.removedVariables } : {}),
+        ...(removedNames.length ? { removedVariables: removedNames } : {}),
         ...(request.allowAssignment ? { allowAssignment: true } : {})
       }).then(res => {
         if (evalSeqRef.current !== seq) return
@@ -172,7 +171,7 @@ export default function ExpressionEditorModal({
       window.clearTimeout(debounceTimer)
       window.clearTimeout(spinnerTimer)
     }
-  }, [awaitsScope, evaluate, expression, ipcOverrides, ipcOverridesKey, overridesProblem, request.allowAssignment, request.packageId, request.projectId, request.removedVariables, scope.parentScopeIds, scope.scopeId])
+  }, [awaitsScope, evaluate, expression, ipcOverrides, ipcOverridesKey, overridesProblem, request.allowAssignment, request.packageId, request.projectId, removedNames, scope.parentScopeIds, scope.scopeId])
 
   const highlightSegments = useMemo(() => tokenizeSsisExpressionForHighlight(expression), [expression])
 

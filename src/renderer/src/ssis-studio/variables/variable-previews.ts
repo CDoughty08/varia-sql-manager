@@ -1,6 +1,6 @@
 // Keeps the Evaluated Preview of expression variables in step with the edits in the Package Variables grid.
 import { useCallback, useEffect, useRef } from 'react'
-import type { SsisExpressionEditorRequest } from '../../../../shared/ssis-studio/expression-hook'
+import type { SsisExpressionEditorRequest, SsisExpressionRequestScope } from '../../../../shared/ssis-studio/expression-hook'
 import { expressionOverrides } from '../../../../shared/ssis-studio/expression-overrides'
 import { expressionReferences, expressionVariableRefs, previewOf, removedVariables, variablesOfScope } from '../../../../shared/ssis-studio/expression-scope'
 import type { SsisEvaluateExpressionInput, SsisEvaluateExpressionResult, SsisPackageVariablesSnapshot } from '../../../../shared/ssis-studio/expressions'
@@ -65,39 +65,53 @@ export function stalePreviews(snapshot: SsisPackageVariablesSnapshot, rows: read
 
 /**
  * What an expression of this scope can use, with the edits in the grid as they are now. A preview that is still of earlier
- * values is left out, and follows once it has been calculated.
+ * values is left out, and follows if it is calculated before these values change.
  */
-export function gridExpressionScope(store: VariablesSessionStore, packageId: string, scopeId: string): Pick<SsisExpressionEditorRequest, 'variables' | 'removedVariables' | 'followPreviews'> {
-  const session = store.get(packageId), snapshot = session?.snapshot
-  if (!snapshot) return { variables: [] }
+export function gridExpressionScope(store: VariablesSessionStore, packageId: string, scopeId: string): Pick<SsisExpressionEditorRequest, 'variables' | 'removedVariables' | 'followScope'> {
+  const session = store.get(packageId), opened = session?.snapshot
+  if (!opened) return { variables: [] }
   const position = { scopeId }, rows = session.rows
-  const waiting = new Map(stalePreviews(snapshot, rows).map(({ row, basis }) => [row.localKey, basis]))
-  const listed = [...variablesOfScope(snapshot, position, rows).values()].filter(row => waiting.has(row.localKey))
+  const waiting = new Map(stalePreviews(opened, rows).map(({ row, basis }) => [row.localKey, basis]))
+  const listed = [...variablesOfScope(opened, position, rows).values()].filter(row => waiting.has(row.localKey))
+  /** The rows as they were, compared with what is saved now: the backend evaluates with the saved values of all it is not sent. */
+  const scopeOf = (saved: SsisPackageVariablesSnapshot, previews: ReadonlyMap<string, string>): SsisExpressionRequestScope => {
+    const variables = rows.map(row => waiting.has(row.localKey) ? { ...row, evaluatedPreview: previews.get(row.localKey) ?? '', evaluationError: null } : row)
+    return { variables: expressionVariableRefs(opened, position, variables, saved), removedVariables: removedVariables(opened, position, variables, saved) }
+  }
   return {
-    variables: expressionVariableRefs(snapshot, position, waiting.size ? rows.map(row => waiting.has(row.localKey) ? { ...row, evaluatedPreview: '', evaluationError: null } : row) : rows),
-    removedVariables: removedVariables(snapshot, position, rows),
-    ...(listed.length ? {
-      followPreviews: show => {
-        const shown = new Map<string, string>()
-        const report = () => {
-          const now = store.get(packageId)
-          // One that is shown stays: the editor keeps to the values it opened with, whatever is edited or saved later.
-          if (!now?.snapshot || shown.size === listed.length) return
-          // A save brings the previews of what it saved, and rows of its own.
-          const saved = now.snapshot === snapshot ? undefined : variablesOfScope(now.snapshot, position, now.snapshot.variables)
-          const byKey = new Map(now.rows.map(row => [row.localKey, row]))
-          for (const { localKey, namespace, name } of listed) {
-            const token = `${namespace}::${name}`, row = byKey.get(localKey)
-            const variable = saved ? saved.get(token.toLowerCase()) : row?.previewBasis === waiting.get(localKey) ? row : undefined
-            if (variable && !shown.has(token)) shown.set(token, previewOf(variable))
+    ...scopeOf(opened, new Map()),
+    followScope: show => {
+      const previews = new Map<string, string>()
+      let saved = opened
+      const report = () => {
+        const now = store.get(packageId)
+        if (!now?.snapshot) return
+        const savedNow = now.snapshot !== saved, before = previews.size
+        saved = now.snapshot
+        // One that is shown stays: the editor keeps to the values it opened with, whatever is edited or saved later.
+        if (previews.size < listed.length) {
+          if (saved === opened) {
+            const byKey = new Map(now.rows.map(row => [row.localKey, row]))
+            for (const { localKey } of listed) {
+              const row = byKey.get(localKey)
+              if (row && !previews.has(localKey) && row.previewBasis === waiting.get(localKey)) previews.set(localKey, previewOf(row))
+            }
+          } else if (savedNow) {
+            // A save brings the previews of what it saved, which may be other values, and rows of its own.
+            const savedRows = saved.variables.map(toEditableVariableRow)
+            const bases = previewBases(opened, savedRows), byName = variablesOfScope(saved, position, savedRows)
+            for (const { localKey, namespace, name } of listed) {
+              const row = byName.get(`${namespace}::${name}`.toLowerCase())
+              if (row && !previews.has(localKey) && bases.get(row.localKey) === waiting.get(localKey)) previews.set(localKey, previewOf(row))
+            }
           }
-          show(new Map(shown))
         }
-        const stop = store.subscribe(packageId, report)
-        report()
-        return stop
+        if (savedNow || previews.size > before) show(scopeOf(saved, previews))
       }
-    } : {})
+      const stop = store.subscribe(packageId, report)
+      report()
+      return stop
+    }
   }
 }
 

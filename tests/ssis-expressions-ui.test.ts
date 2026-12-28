@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionVariableRef } from '../src/shared/ssis-studio/expression-hook'
+import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionRequestScope, type SsisExpressionVariableRef } from '../src/shared/ssis-studio/expression-hook'
 import {
   ssisEvaluateExpressionSchema,
   ssisExpressionLimits,
@@ -432,7 +432,12 @@ describe('Unsaved variables in an expression', () => {
       const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: false, expression: '' }))
       exprHook.mockResolvedValueOnce({ accepted: true, expression: '"inner " + @StagingRowCount' })
       cleanups.push(registerExpressionEditorHook(exprHook))
-      const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', loadVariables: async () => snapshot, saveVariables: async () => ({ ...snapshot }), evaluateExpression }))
+      let savedPreviews: Readonly<Record<string, string>> = {}
+      const saveVariables = async ({ variables }: { readonly variables: readonly SsisVariableSaveItem[] }): Promise<SsisPackageVariablesSnapshot> => ({ ...snapshot, variables: snapshot.variables.map(saved => {
+        const { value, expression } = variables.find(variable => variable.name === saved.name)!
+        return { ...saved, value: value ?? null, expression: expression ?? '', evaluatedPreview: savedPreviews[saved.name] ?? saved.evaluatedPreview }
+      }) } as SsisPackageVariablesSnapshot)
+      const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', loadVariables: async () => snapshot, saveVariables, evaluateExpression }))
       const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
       await settle()
       expect(evaluateExpression).not.toHaveBeenCalled()
@@ -445,6 +450,7 @@ describe('Unsaved variables in an expression', () => {
       evaluateExpression.mockClear()
       return {
         evaluateExpression, exprHook, settle, openEditor,
+        savesPreviews: (previews: Readonly<Record<string, string>>) => { savedPreviews = previews },
         save: () => act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('Sav'))!.click(); await vi.advanceTimersByTimeAsync(0) }),
         type: (value: string) => act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for StagingRowCount"]')!, value) }),
         preview: (name: string) => host.querySelector(`tr[data-var-name="User::${name}"] .ssis-eval-preview-text`)?.textContent
@@ -489,44 +495,70 @@ describe('Unsaved variables in an expression', () => {
       expect(evaluate).toHaveBeenCalledTimes(1)
     })
 
-    it('are listed by an open editor from the values it opened with, or as a save left those it still waits for', async () => {
-      const { type, openEditor, evaluateExpression, exprHook, settle, save, preview } = await openGrid()
+    /** The previews an open editor lists for the variables it opened without one. */
+    const previewsOf = (scope: SsisExpressionRequestScope | undefined) => Object.fromEntries(scope?.variables?.flatMap(({ name, valuePreview }) => ['Inner', 'Outer'].includes(name) ? [[name, valuePreview]] : []) ?? [])
+    const follow = (exprHook: Awaited<ReturnType<typeof openGrid>>['exprHook']) => {
+      const shown = vi.fn((_scope: SsisExpressionRequestScope) => {})
+      cleanups.push(exprHook.mock.lastCall![0].followScope!(shown))
+      return shown
+    }
+
+    it.each([['1', { Inner: 'saved 1', Outer: 'saved 1!' }], ['2', { Inner: '', Outer: '' }]])('that an open editor still waits for come from a save only if it has the values of when it opened: %s', async (value, expected) => {
+      const { type, openEditor, evaluateExpression, exprHook, settle, save, preview, savesPreviews } = await openGrid()
       const held: (() => void)[] = []
       evaluateExpression.mockImplementation(() => new Promise(resolve => { held.push(() => resolve(evaluated('late'))) }))
       type('1')
       await openEditor('Alone')
-      const shown = vi.fn((_previews: ReadonlyMap<string, string>) => {})
-      cleanups.push(exprHook.mock.lastCall![0].followPreviews!(shown))
+      const shown = follow(exprHook)
       type('2')
       await settle()
-      expect([...shown.mock.lastCall![0]]).toEqual([])
+      expect(shown).not.toHaveBeenCalled()
+      type(value)
+      savesPreviews({ Inner: `saved ${value}`, Outer: `saved ${value}!` })
       await save()
-      expect([...shown.mock.lastCall![0]]).toEqual([['User::Outer', 'old!'], ['User::Inner', 'old']])
+      expect(preview('Inner')).toBe(`saved ${value}`)
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(expected)
       evaluateExpression.mockImplementation(async () => evaluated('later'))
       held.forEach(answer => answer())
-      exprHook.mockResolvedValueOnce({ accepted: true, expression: '"inner " + @StagingRowCount' })
-      await openEditor('Inner')
+      type('3')
       await settle()
       expect(preview('Inner')).toBe('later')
-      expect([...shown.mock.lastCall![0]]).toEqual([['User::Outer', 'old!'], ['User::Inner', 'old']])
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(expected)
     })
 
     it('stay listed in an open editor when the grid is edited again and saved', async () => {
-      const { type, openEditor, exprHook, settle, save, preview } = await openGrid()
+      const { type, openEditor, exprHook, settle, save, preview, savesPreviews } = await openGrid()
       type('1')
       await openEditor('Alone')
-      const shown = vi.fn((_previews: ReadonlyMap<string, string>) => {})
-      cleanups.push(exprHook.mock.lastCall![0].followPreviews!(shown))
+      const shown = follow(exprHook)
       await settle()
-      const opened = new Map([['User::Outer', 'inner 1!'], ['User::Inner', 'inner 1']])
-      expect(shown.mock.lastCall![0]).toEqual(opened)
+      const opened = { Inner: 'inner 1', Outer: 'inner 1!' }
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(opened)
       type('2')
       await settle()
       expect(preview('Inner')).toBe('inner 2')
-      expect(shown.mock.lastCall![0]).toEqual(opened)
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(opened)
+      savesPreviews({ Inner: 'saved 2' })
       await save()
-      expect(preview('Inner')).toBe('old')
-      expect(shown.mock.lastCall![0]).toEqual(opened)
+      expect(preview('Inner')).toBe('saved 2')
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(opened)
+    })
+
+    it('are evaluated in an open editor with the values it opened with, also after others are saved', async () => {
+      const { type, openEditor, exprHook, settle, save } = await openGrid()
+      await save()
+      await openEditor('Alone')
+      const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput) => evaluated('alone'))
+      mount(createElement(ExpressionEditorModal, { request: { ...exprHook.mock.lastCall![0], initialExpression: '@[User::StagingRowCount]' }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+      await settle()
+      expect(evaluate.mock.lastCall![0].overrides).toBeUndefined()
+      type('4')
+      await settle()
+      expect(evaluate).toHaveBeenCalledTimes(1)
+      await save()
+      await settle()
+      expect(evaluate).toHaveBeenCalledTimes(2)
+      expect(evaluate.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']).toEqual({ value: count!.value, isNull: false, dataType: 'DT_I4' })
     })
 
     it('are shown together when there are many, without another round for each', async () => {

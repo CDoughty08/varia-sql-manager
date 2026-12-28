@@ -26,9 +26,14 @@ export interface SsisExpressionEditorRequest {
   readonly variables?: readonly SsisExpressionVariableRef[]
   /** Those of the saved package that are not among them any more, as `User::Name`. */
   readonly removedVariables?: readonly string[]
-  /** Reports the previews that `variables` came without, by `User::Name`: at once those there are, then more as they are calculated. */
-  readonly followPreviews?: (show: (previews: ReadonlyMap<string, string>) => void) => () => void
+  /**
+   * Reports the same variables again: with the previews they came without, as these are calculated, and with what is unsaved of
+   * them once the package has been saved with other values.
+   */
+  readonly followScope?: (show: (scope: SsisExpressionRequestScope) => void) => () => void
 }
+
+export type SsisExpressionRequestScope = Pick<SsisExpressionEditorRequest, 'variables' | 'removedVariables'>
 
 export interface SsisExpressionEditorResult {
   readonly accepted: boolean
