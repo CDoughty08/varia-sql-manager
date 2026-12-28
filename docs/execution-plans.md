@@ -362,8 +362,8 @@ short identifier. Hover for the full path or capture context.
   The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
   paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
   different inputs or press **Compare selected plans** to retry.
-- One row under the inputs has both frozen inputs, the counts of what was paired and the statement selector. Opening an
-  input's line shows what is known of its capture below that row.
+- One row under the inputs (two in a narrow window) has both frozen inputs, the counts of what was paired and the statement
+  selector. Opening an input's line shows what is known of its capture below that row.
 - In each view the zoom and **Fit batch** stay at the end of the toolbar while the rest of it scrolls, and the outline and
   the properties take at most a third of the view each. The widths you chose for a plan on its own are kept.
 - With **Link selection, zoom and pan** on, both graphs show the same part. When their panes change size, a plan you fitted is
