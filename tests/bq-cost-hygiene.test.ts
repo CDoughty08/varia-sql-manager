@@ -926,6 +926,17 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     fx.replace('SELECT * FROM proj.analytics.huge_table')
     expect((await fx.service.refreshTab('tab-1')).map(h => h.code)).toEqual(['select-star-wide'])
     expect(fx.service.getSnapshot().get('tab-1')?.limited).toBeUndefined()
+    // Later runs change nothing more, so what is shown stays through them, with hints and without.
+    for (const text of ['SELECT * FROM proj.analytics.huge_table, orders', 'SELECT * FROM orders']) {
+      fx.replace(text)
+      await fx.service.refreshTab('tab-1')
+      const shown = fx.service.getSnapshot()
+      expect(shown.get('tab-1')?.limited).toBe(true)
+      fx.execute({ bigQuerySession: session, running: { queryId: 'run-2', connectionId: 'conn-1', startedAt: 2 } })
+      expect(fx.service.getSnapshot()).toBe(shown)
+      fx.execute({ bigQuerySession: { ...session } })
+      expect(fx.service.getSnapshot()).toBe(shown)
+    }
     fx.dispose()
   })
 
@@ -942,6 +953,27 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     ['SELECT a IS DISTINCT FROM b FROM `p.d.t` t', false],
     ['SELECT *, a IS NOT DISTINCT FROM b FROM `p.d.t` t', false],
     ['SELECT * FROM `p.d.t` t JOIN `p.d.u` u ON t.a IS NOT DISTINCT FROM u.a', false],
+    // Words that follow an array or a table, and the stages of a pipe, name no table.
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET pos', false],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET AS pos, i.parts', false],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) WITH OFFSET', false],
+    ['SELECT * FROM p.d.t t, t.items AS i WITH OFFSET pos', false],
+    ['SELECT * FROM p.d.t t, t.items WITH OFFSET', false],
+    ['SELECT ARRAY(SELECT x FROM UNNEST(t.items) AS x WITH OFFSET off ORDER BY off) FROM p.d.t t', false],
+    ['SELECT * FROM p.d.t t LEFT JOIN UNNEST(t.items) AS i WITH OFFSET AS off ON TRUE', false],
+    ['SELECT * FROM p.d.t AS t PIVOT(SUM(a) FOR b IN (1, 2)) AS x', false],
+    ['SELECT * FROM (SELECT * FROM p.d.t) AS x TABLESAMPLE SYSTEM (10 PERCENT)', false],
+    ['SELECT * FROM (p.d.t t JOIN p.d.u u ON t.a = u.a), t.items', false],
+    ['FROM p.d.t |> AGGREGATE COUNT(*) GROUP BY a', false],
+    ['FROM p.d.t |> EXTEND a + 1 AS b, c AS d |> WHERE b > 1 |> ORDER BY b', false],
+    ['FROM p.d.t |> DROP a, b |> RENAME c AS e, f AS g |> SET e = 1', false],
+    ['FROM p.d.t |> DISTINCT |> LIMIT 5', false],
+    ['FROM p.d.t |> AS x |> CROSS JOIN x.items AS i WITH OFFSET pos |> EXTEND pos AS n', false],
+    ['FROM p.d.t t |> JOIN p.d.u u ON t.a = u.a |> AGGREGATE COUNT(*) AS n GROUP BY b', false],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET AS pos JOIN u ON TRUE', true],
+    ['SELECT * FROM (p.d.t t JOIN u ON t.a = u.a)', true],
+    ['FROM p.d.t |> WHERE a > 1 |> EXTEND a AS b, c |> LEFT JOIN u USING (a)', true],
+    ['FROM t |> AGGREGATE COUNT(*)', true],
     // A table after all: another query's name, one declared later, a path quoted as one, and names around a derived table.
     ['SELECT 1 FROM `p.d.t` t; SELECT * FROM t.items', true],
     ['SELECT * FROM t.items, `p.d.t` t', true],
@@ -961,6 +993,26 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     await analyzeBigQueryCostHygieneResult('SELECT 1 FROM a JOIN b ON a.x IS DISTINCT FROM b.x JOIN c ON TRUE', { project: 'p', dataset: 'd' },
       async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined })
     expect(seen).toEqual(['p.d.a', 'p.d.b', 'p.d.c'])
+  })
+
+  it.each([
+    ['SELECT 1 FROM a, UNNEST(a.x) AS i WITH OFFSET AS pos, b JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['FROM a |> WHERE x > 1 |> JOIN b USING (x) |> EXTEND y, z |> CROSS JOIN c', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (a JOIN b ON a.x = b.x) JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']]
+  ])('goes on to the tables joined after an offset, a pipe stage or a join in parentheses: %s', async (sql, tables) => {
+    const seen: string[] = []
+    await analyzeBigQueryCostHygieneResult(sql, { project: 'p', dataset: 'd' }, async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined })
+    expect(seen).toEqual(tables)
+  })
+
+  it('takes only the WHERE of a pipe for a filter, not the stages after it', async () => {
+    const codes = async (sql: string) => (await analyzeBigQueryCostHygiene(sql, { project: 'proj', dataset: 'analytics' }, async requests => requests.map(({ path }): LanguageLookupAnswer => ({
+      state: 'ready', path, object: { name: 'events', kind: 'bqTable', detailed: true, bytes: 200 * MiB, partitioning: 'DAY on event_date', requirePartitionFilter: true } as LanguageLookupObject,
+      items: [{ name: 'event_date', kind: 'bqColumn', type: 'DATE', nullable: true }], truncated: false
+    } as LanguageLookupAnswer)))).map(hint => hint.code)
+    expect(await codes("FROM events |> WHERE event_date = '2026-01-01' |> AGGREGATE COUNT(*)")).toEqual([])
+    expect(await codes('FROM events |> WHERE id > 1 |> AGGREGATE COUNT(*) AS n, MAX(event_date) AS last')).toEqual(['unfiltered-partition'])
+    expect(await codes('FROM events |> WHERE id > 1 |> EXTEND event_date AS day')).toEqual(['unfiltered-partition'])
   })
 
   it.each([

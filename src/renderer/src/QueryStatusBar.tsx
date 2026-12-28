@@ -109,7 +109,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   const said = useRef<{ readonly tabId: string; readonly model: QueryStatusModel }>(undefined)
   const saying = useRef<QueryStatusModel>(undefined)
   useLayoutEffect(() => { if (!starting) said.current = saying.current && { tabId: tab.id, model: saying.current } })
-  const now = useTicker(running && variant === 'bar')
+  const now = useTicker(running && variant === 'bar', 1000, run?.startedAt)
 
   const isMulti = !!tab.multiMode
   const multiResolved = isMulti ? resolveMultiTargets(tab, allConnections, rememberedTargets) : []

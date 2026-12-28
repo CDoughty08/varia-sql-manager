@@ -1544,11 +1544,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
     running move nothing. What a run looks like (Cancel's face, the running color of both status bars, the output's
-    status line, the tab's mark) waits `--varia-motion-delay` from when it was asked for (`useRunningLook`,
+    status line, the tab's mark, the workspace switcher's) waits `--varia-motion-delay` from when it was asked for (`useRunningLook`,
     `RunningQuery.requestedAt`), while Cancel, the accessible name and the refusal of input take effect at once. Until then
     the status bars and the output's line keep what they said before, and a bar whose controls the run turned off carries
     `data-run-starting` (`useRunStarting`: the Query Bar, the results tools, a cross-engine pane's targets), which delays
-    only their graying. A surface that shows a query running asks the same hook, except what is built anew for each run:
+    only their graying. A surface that shows a query running asks the same hook (the switcher, which speaks for every query, its
+    `useLongEnough`), except what is built anew for each run:
     the grids, the messages, and the summary of a multi-server run, whose servers' phases are live from the start. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
     appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
     BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or

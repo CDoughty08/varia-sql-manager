@@ -94,6 +94,8 @@ describe('the query status bar', () => {
     expect(servers({ running: true, run: run('running') }).text).toBe('2 SQL Servers (1 PROD) · Running')
     expect(servers({ running: true, run: run('running') }).segments[0].text).toBe('2 SQL Servers (1 PROD) · Running')
     expect([servers({}).text, servers({ run: run('completed') }).text]).toEqual(Array(2).fill('2 SQL Servers (1 PROD) · Ready'))
+    expect(servers({ running: true, canceling: true, run: run('running') }).text).toBe('2 SQL Servers (1 PROD) · Canceling…')
+    expect(servers({ running: true, canceling: true, run: run('running') }).segments[0].text).toBe('2 SQL Servers (1 PROD) · Canceling…')
     expect(multiTargetSummaryText('same', [target, { ...target, connected: false }], true).label).toBe('2 SQL Servers · 1 of 2 connected')
   })
   it('names the prompt a run waits at in place of running, on one server or many', () => {

@@ -155,6 +155,9 @@ const isPunct = (t: Tok | undefined, ...chars: string[]): boolean => !!t && t.ki
 const isName = (t: Tok | undefined): t is Tok => !!t && (t.kind === 'word' || t.kind === 'quotedIdentifier')
 const isPiece = (t: Tok | undefined): t is Tok => !!t && (t.kind === 'word' || t.kind === 'number')
 
+/** The pipe operator `|>`, which ends every clause before it. */
+const isPipe = (toks: readonly Tok[], at: number): boolean => isPunct(toks[at], '|') && isPunct(toks[at + 1], '>') && toks[at].end === toks[at + 1].start
+
 function unescapeQuoted(part: string): string {
   return part.replace(/\\(.)/g, '$1')
 }
@@ -458,6 +461,17 @@ function analyzeSingleBlock(
   const ranges: RangeScope = { parent: ctes.ranges, names: new Set() }
   const inner: CteScope = { ...ctes, ranges }
 
+  /** Skips an array's `WITH OFFSET [[AS] name]`, whose name is a range variable too. */
+  const skipOffset = (at: number): number => {
+    if (!isWord(toks[at], 'WITH') || !isWord(toks[at + 1], 'OFFSET') || at + 1 >= end) return at
+    let next = at + 2
+    let alias: Tok | undefined
+    if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) { alias = toks[next + 1]; next += 2 }
+    else if (next < end && isAliasTok(toks[next])) alias = toks[next++]
+    ranges.names.add(alias ? partsOf(alias).at(-1)!.toLowerCase() : 'offset')
+    return next
+  }
+
   const addObjectSource = (read: { parts: string[]; next: number; span: TextSpan }, at: number): number => {
     const first = isPunct(toks[at + 1], '.') ? partsOf(toks[at]) : []
     const name = first.length === 1 ? first[0].toLowerCase() : undefined
@@ -481,7 +495,7 @@ function analyzeSingleBlock(
       sources.push({ parts: read.parts, alias, refName, span: read.span, ...name !== undefined && ctes.ranges ? { outer: { name, ranges: ctes.ranges } } : {} })
     }
     ranges.names.add(refName.toLowerCase())
-    return next
+    return skipOffset(next)
   }
 
   let i = from
@@ -504,13 +518,23 @@ function analyzeSingleBlock(
       }
     }
 
-    if (isWord(tok, 'FROM') || (isWord(tok, 'USING') && isWord(lead, 'MERGE'))) {
+    // `|> AS name` names the piped rows, for the arrays a later JOIN reads from them.
+    if (isPipe(toks, i) && isWord(toks[i + 2], 'AS') && i + 3 < end && isName(toks[i + 3])) {
+      ranges.names.add(partsOf(toks[i + 3]).at(-1)!.toLowerCase())
+      i += 4
+      continue
+    }
+
+    const pipedJoin = isPipe(toks, i) && i + 2 < end && toks[i + 2].kind === 'word' && JOIN_WORDS.has(toks[i + 2].upper)
+    if (pipedJoin || isWord(tok, 'FROM') || (isWord(tok, 'USING') && isWord(lead, 'MERGE'))) {
       const isMergeUsing = isWord(tok, 'USING')
-      i++
+      i += pipedJoin ? 2 : 1
+      // A table's name can only come first, or after a comma or a join: any other word belongs to what was read before it.
+      let expected = true
       while (i < end) {
         const cur = toks[i]
-        if (cur.kind === 'word' && (FROM_END.has(cur.upper) || cur.upper === 'FROM')) break
-        if (isPunct(cur, ',') || (cur.kind === 'word' && JOIN_WORDS.has(cur.upper))) { i++; continue }
+        if (cur.kind === 'word' && (FROM_END.has(cur.upper) || cur.upper === 'FROM') || isPipe(toks, i)) break
+        if (isPunct(cur, ',') || (cur.kind === 'word' && JOIN_WORDS.has(cur.upper))) { expected = true; i++; continue }
         if (isWord(cur, 'ON')) {
           const onStart = i + 1
           let onEnd = onStart
@@ -524,7 +548,7 @@ function analyzeSingleBlock(
               if (t.upper === 'WHEN' && caseDepth > 0) { onEnd++; continue }
               if (JOIN_WORDS.has(t.upper) || FROM_END.has(t.upper) || t.upper === 'FROM') break
             }
-            if (isPunct(t, ',')) break
+            if (isPunct(t, ',') || isPipe(toks, onEnd)) break
             onEnd++
           }
           collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, inner, depth + 1)
@@ -543,6 +567,9 @@ function analyzeSingleBlock(
         if (isPunct(cur, '(')) {
           const close = match[i]
           if (close > i && close < end) {
+            // A join in parentheses: its tables are read like any others.
+            if (expected && !isWord(toks[i + 1], 'SELECT', 'WITH', 'FROM') && !isPunct(toks[i + 1], '(')) { i++; continue }
+            expected = false
             let derivedNode: BlockNode | undefined
             if (isWord(toks[i + 1], 'SELECT', 'WITH')) {
               derivedNode = analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
@@ -571,12 +598,15 @@ function analyzeSingleBlock(
           if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) { alias = toks[i + 1]; i += 2 }
           else if (i < end && isAliasTok(toks[i])) alias = toks[i++]
           if (alias) ranges.names.add(partsOf(alias).at(-1)!.toLowerCase())
+          i = skipOffset(i)
+          expected = false
           if (isMergeUsing) break
           continue
         }
-        const read = readTableName(toks, i, end)
+        const read = expected ? readTableName(toks, i, end) : undefined
         if (read) {
           i = addObjectSource(read, i)
+          expected = false
           if (isMergeUsing) break
           continue
         }
@@ -651,6 +681,7 @@ function analyzeSingleBlock(
           if (t.upper === 'WHEN' && caseDepth > 0) { clauseEnd++; continue }
           if (PREDICATE_END.has(t.upper) || isWord(t, 'WHERE', 'HAVING', 'QUALIFY')) break
         }
+        if (isPipe(toks, clauseEnd)) break
         clauseEnd++
       }
       collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, ctx, inner, depth + 1)

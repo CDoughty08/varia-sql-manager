@@ -5,6 +5,20 @@ import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useQueryPromptWaiting } from '../query-prompts'
 import { useCanceling } from './use-canceling'
 
+/** Whether what began at `since` has gone on for as long as a loading placeholder waits (`--varia-motion-delay`). */
+export function useLongEnough(since: number | undefined): boolean {
+  const [due, setDue] = useState<number>()
+  useEffect(() => {
+    if (since === undefined) return
+    const wait = Math.min(motion.delay.ms, since + motion.delay.ms - Date.now())
+    // The time can pass between the render and here (a slow commit), and nothing else would render it.
+    if (wait <= 0) { setDue(since); return }
+    const handle = browserTimers.setTimeout(() => setDue(since), wait)
+    return () => browserTimers.clearTimeout(handle)
+  }, [since])
+  return since !== undefined && (due === since || Date.now() - since >= motion.delay.ms)
+}
+
 /**
  * Whether the tab's run is to be seen running: Cancel's word, color and time, the status bars' running color, the output's
  * status line, the tab's mark. It waits as a loading placeholder does (`--varia-motion-delay`, counted from when the run was
@@ -18,16 +32,8 @@ export function useRunningLook(tabId: string): boolean {
     return running && (running.requestedAt ?? running.startedAt)
   })
   const canceling = useCanceling(tabId), asking = !!useQueryPromptWaiting(tabId)
-  const [due, setDue] = useState<number>()
-  useEffect(() => {
-    if (askedAt === undefined) return
-    const wait = Math.min(motion.delay.ms, askedAt + motion.delay.ms - Date.now())
-    // The time can pass between the render and here (a slow commit), and nothing else would render it.
-    if (wait <= 0) { setDue(askedAt); return }
-    const handle = browserTimers.setTimeout(() => setDue(askedAt), wait)
-    return () => browserTimers.clearTimeout(handle)
-  }, [askedAt])
-  return askedAt !== undefined && (canceling || asking || due === askedAt || Date.now() - askedAt >= motion.delay.ms)
+  const long = useLongEnough(askedAt)
+  return askedAt !== undefined && (canceling || asking || long)
 }
 
 /** Whether the tab's run has started but is not to be seen running yet. A bar marks itself with it (`data-run-starting`), so

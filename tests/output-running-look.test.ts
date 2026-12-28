@@ -85,6 +85,20 @@ describe('the output while a query only just runs', () => {
     expect(said()).toEqual(['Canceling…', ' · 0 rows', 'running'])
   })
 
+  it('counts the seconds from the start of the run, not from when it is first seen', async () => {
+    const { queries, tab, draw, pass, start, line } = await output()
+    await start()
+    await draw()
+    const seconds = () => [...line().querySelectorAll('.run-fact')].at(-1)?.textContent
+    const taken = () => Date.now() - queries.getSnapshot()[tab.id]!.running!.startedAt
+    await pass(300)
+    expect(seconds()).toBe(' · 00:00:00')
+    await pass(1000 - taken())
+    expect(seconds()).toBe(' · 00:00:01')
+    await pass(1000)
+    expect(seconds()).toBe(' · 00:00:02')
+  })
+
   it('is blank until a first run is seen running', async () => {
     const { draw, pass, start, said } = await output()
     await start()

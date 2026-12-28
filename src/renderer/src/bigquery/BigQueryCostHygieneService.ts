@@ -114,8 +114,9 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     if (!connection || !isLiveConnection(connection) || !isBigQueryConnection(connection)) return undefined
     const project = connection.options.provider === 'bigquery' ? connection.options.project : connection.server
     const dataset = /^\w{1,1024}$/.test(doc.database) ? doc.database : undefined
-    const session = bigQueryStarSession(this.deps.queries, id, doc.bigQueryMode ?? this.deps.settings.get('queryExecution.bigQuery.queryMode'))
-    return { connection, project, dataset, sessionKey: session.key, defaults: session.implicit ? { project, dataset } : {}, uncertain: session.implicit ? undefined : { project, dataset } }
+    // Only whether the defaults hold changes what the check finds: a key with the runs in it would clear the badge and marks at each one.
+    const { implicit } = bigQueryStarSession(this.deps.queries, id, doc.bigQueryMode ?? this.deps.settings.get('queryExecution.bigQuery.queryMode'))
+    return { connection, project, dataset, implicit, defaults: implicit ? { project, dataset } : {}, uncertain: implicit ? undefined : { project, dataset } }
   }
 
   private cacheKey(connection: LiveConnection): string {
@@ -124,7 +125,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
 
   private keyFor(tabId: string, target: NonNullable<ReturnType<BigQueryCostHygieneService['target']>>): string {
     const doc = this.deps.documents.get(tabId)
-    return JSON.stringify([this.cacheKey(target.connection), target.project, target.dataset, doc?.targetId, target.sessionKey])
+    return JSON.stringify([this.cacheKey(target.connection), target.project, target.dataset, doc?.targetId, target.implicit])
   }
 
   private syncIndexState(): void {

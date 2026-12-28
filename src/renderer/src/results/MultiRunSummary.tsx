@@ -108,7 +108,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
 }) {
   const { results, output, queries, documents, settings } = useWorkbench()
   const prices = useServiceSnapshot(settings).values['queryExecution.bigQuery.showCost'] !== 'bytes'
-  const now = useTicker(tab.status === 'running' && !compact)
+  const now = useTicker(tab.status === 'running' && !compact, 1000, tab.startedAt)
   const canceling = useCanceling(tabId, tab.queryId)
   const subscribe = useCallback((listener: () => void) => {
     const content = documents.onDidChangeContent?.(tabId, listener) ?? documents.getModel?.(tabId)?.onDidChangeContent(listener)

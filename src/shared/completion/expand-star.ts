@@ -775,6 +775,12 @@ function readOptionalAlias(tokens: readonly NormToken[], at: number, end: number
   return undefined
 }
 
+/** Skips BigQuery's `WITH OFFSET [[AS] name]` after an array. */
+function skipOffset(tokens: readonly NormToken[], at: number, end: number): number {
+  if (at + 1 >= end || !isWord(tokens[at], 'WITH') || !isWord(tokens[at + 1], 'OFFSET')) return at
+  return readOptionalAlias(tokens, at + 2, end, 'bigquery')?.next ?? at + 2
+}
+
 function isTableHint(tokens: readonly NormToken[], at: number, end: number, match: Int32Array): number {
   if (at + 1 < end && isWord(tokens[at], 'WITH') && isPunct(tokens[at + 1], '(')) {
     const close = match[at + 1]
@@ -1480,11 +1486,7 @@ function parseFromClause(
       i = close >= 0 && close < fromEnd ? close + 1 : fromEnd
       const aliasRead = readOptionalAlias(tokens, i, fromEnd, dialect)
       if (aliasRead) i = aliasRead.next
-      if (isWord(tokens[i], 'WITH') && isWord(tokens[i + 1], 'OFFSET')) {
-        i += 2
-        const offsetAlias = readOptionalAlias(tokens, i, fromEnd, dialect)
-        if (offsetAlias) i = offsetAlias.next
-      }
+      i = skipOffset(tokens, i, fromEnd)
       sources.push({
         kind: 'other',
         alias: aliasRead?.alias,
@@ -1573,6 +1575,7 @@ function parseFromClause(
       const pivotAlias = readOptionalAlias(tokens, i, fromEnd, dialect)
       if (pivotAlias) { aliasRead = pivotAlias; i = pivotAlias.next }
     }
+    if (dialect === 'bigquery') i = skipOffset(tokens, i, fromEnd)
 
     const leaf = nameRead.parts[nameRead.parts.length - 1]
     const parts = ctes.google ? ctes.google.tableParts(nameRead.parts, nameToken.start) : nameRead.parts

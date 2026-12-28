@@ -90,7 +90,7 @@ function RunSummaryView({ tabId, tab }: { tabId: string; tab: TabResults }) {
   const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
   const canceling = useCanceling(tabId, tab.queryId)
   const starting = useRunStarting(tabId) && tab.status === 'running'
-  const now = useTicker(tab.status === 'running' && !starting)
+  const now = useTicker(tab.status === 'running', 1000, tab.startedAt)
   const elapsedMs = tab.status === 'running' ? now - tab.startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   const say = (): RunWords => {
     if (!hasMultiSummary(tab)) return runSummary({
