@@ -11,9 +11,13 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
 import ResultsStack, { collapsedPlaces, settledContent, stackNeed, turnedEntries, weightsOf } from '../src/renderer/src/grid/ResultsStack'
+import { gridLimits as g } from '../src/renderer/src/grid/constants'
+import { scrollbarSize } from '../src/renderer/src/grid/scrollbar'
+import { minGridHeight } from '../src/renderer/src/grid/stack'
 import { stackReveals } from '../src/renderer/src/grid/result-picker'
 import { ResultsService, setKey, type GridSort, type GridViewState, type ResultSetEntry } from '../src/renderer/src/results/ResultsService'
 import type { ResultView } from '../src/renderer/src/results/ResultClient'
+import { CompareService } from '../src/renderer/src/results/CompareService'
 import { PivotService } from '../src/renderer/src/results/PivotService'
 import type { TabSearch } from '../src/renderer/src/results/search'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
@@ -22,6 +26,7 @@ import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
 
 // The grid's stand-in says which entry it was given and what the stack told it; a click is the grid taking the focus.
 // Each mounted one has a number of its own, so a grid React handed to another entry, or built again, shows.
+const reportWide = vi.hoisted(() => new Map<string, ResultGridProps['onWide']>())
 vi.mock('../src/renderer/src/grid/ResultGrid', async () => {
   const { createElement, useRef } = await import('react')
   let made = 0
@@ -29,6 +34,7 @@ vi.mock('../src/renderer/src/grid/ResultGrid', async () => {
     default: (props: ResultGridProps) => {
       const instance = useRef(0)
       if (instance.current === 0) instance.current = ++made
+      reportWide.set(props.entry.key, props.onWide)
       return createElement('div', {
         'data-grid': props.entry.key, 'data-result-entry': props.entry.key, 'data-instance': instance.current, 'data-focused': String(props.focused), 'data-count': props.count, 'data-sorted': String(!!props.sort),
         'data-view': props.view, 'data-group': props.group, 'data-bare': String(!!props.bare), 'data-pane-focus': 'grid', tabIndex: 0,
@@ -37,6 +43,9 @@ vi.mock('../src/renderer/src/grid/ResultGrid', async () => {
     }
   }
 })
+
+// The page's scroll bars take no room without a layout engine; the platforms' do.
+vi.mock('../src/renderer/src/grid/scrollbar', async original => ({ ...await original<typeof import('../src/renderer/src/grid/scrollbar')>(), scrollbarSize: () => 8 }))
 
 let paneHeight = 2000
 let root: Root | undefined, container: HTMLElement | undefined
@@ -59,12 +68,12 @@ afterEach(() => {
 })
 
 /** Results 1 to 3, each with more rows than its share of the pane shows, and a pivot of Result 3 after them. `names`: the
- *  query's names for Results 1 to 3 (a `#Name` marker), none by default. */
-function fixture(queryNames: readonly (string | undefined)[] = []) {
+ *  query's names for Results 1 to 3 (a `#Name` marker), none by default. `held`: the rows each has. */
+function fixture(queryNames: readonly (string | undefined)[] = [], held = 10_000) {
   const client = fakeResultClient(), events = new EventBus()
   const api = { copyResults: vi.fn<VariaApi['copyResults']>(), saveResults: vi.fn<VariaApi['saveResults']>(), cancelResultsJob: vi.fn<VariaApi['cancelResultsJob']>(), onResultsJob: vi.fn<VariaApi['onResultsJob']>(() => () => {}) }
   const results = new ResultsService({ client, api, events, frame: callback => callback() })
-  const rows = { rowsRead: 10_000, rowsStored: 10_000, rowsAvailable: 10_000 }
+  const rows = { rowsRead: held, rowsStored: held, rowsAvailable: held }
   results.begin('t1', 'q1')
   void results.finish('t1', 'q1', { summary: summaryOf([1, 2, 3].map(id => descriptor(id, { index: id - 1, ...rows, ...queryNames[id - 1] ? { name: queryNames[id - 1] } : {} }))) })
   results.addSet('t1', descriptor(803, { index: 2, kind: 'pivot', ...rows }), `Pivot of ${queryNames[2] ?? 'Result 3'}`, ['1:3'])
@@ -72,24 +81,29 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   // Search in results, as far as the stack reads it: where the active match is, and whether a grid has shown it yet.
   const listeners = new Set<() => void>()
   let search: Record<string, Partial<TabSearch>> = {}
+  /** What each stack on screen tells a new search to start in. */
+  const shown = new Set<() => string | undefined>()
   const resultsSearch = {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }, getSnapshot: () => search,
-    pendingReveal: (_tabId: string, key: string) => search.t1?.revealEntry === key
+    pendingReveal: (_tabId: string, key: string) => search.t1?.revealEntry === key, trackShown: (_tabId: string, key: () => string | undefined) => { shown.add(key); return { dispose: () => { shown.delete(key) } } }
   }
   const reveal = (key: string) => act(() => { search = { t1: { reveal: (search.t1?.reveal ?? 0) + 1, revealEntry: key, marks: new Map() } }; for (const listener of [...listeners]) listener() })
   const commands = { execute: vi.fn(async () => true) }
   const pivot = new PivotService(results)
-  const workbench = { results, resultsSearch, commands, pivot } as unknown as Workbench
+  const compare = new CompareService(results)
+  const workbench = { results, resultsSearch, commands, pivot, compare } as unknown as Workbench
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
   const host = container
   /** Draws the stack over the results as published now, and lets it mount its grids (two a frame). Without `closable` the
    *  run is drawn bare, as Peek's is: no close buttons. */
-  const draw = (closable = true, revealFocused = false) => {
-    act(() => { root!.render(createElement(WorkbenchProvider, { workbench, children: createElement('div', { className: 'output-panel' }, createElement('button', { role: 'tab', 'data-output-tab': 'results' }), createElement(ResultsStack, { tabId: 't1', tab: closable ? results.getSnapshot().t1 : { ...results.getSnapshot().t1, bare: true }, revealFocused })) })) })
+  const draw = (closable = true, revealFocused = false, visible = true) => {
+    act(() => { root!.render(createElement(WorkbenchProvider, { workbench, children: createElement('div', { className: 'output-panel' }, createElement('button', { role: 'tab', 'data-output-tab': 'results' }), createElement(ResultsStack, { tabId: 't1', tab: closable ? results.getSnapshot().t1 : { ...results.getSnapshot().t1, bare: true }, revealFocused, visible })) })) })
     for (let frame = 0; frame < 4; frame++) act(() => { vi.advanceTimersByTime(50) })
   }
+  /** Another query is shown, and this one again: its stack is built anew. */
+  const leave = () => { act(() => { root!.unmount() }); root = createRoot(host) }
   const all = <T extends Element = HTMLElement>(selector: string) => [...host.querySelectorAll<T>(selector)]
   const items = () => all('.rs-item')
   const names = () => all('.rs-caption-name').map(element => element.textContent)
@@ -102,7 +116,9 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   /** The caption's Collapse button of the entry drawn at a place. */
   const toggle = (place: number) => act(() => { all<HTMLButtonElement>('.rs-caption-toggle')[place].click() })
   const key = (name: string, place: number) => act(() => { all('.rs-splitter')[place].dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true })) })
-  return { results, client, keys, commands, pivot, draw, reveal, names, grids, grid, focused, collapsed, heights, splitters, toggle, key, all }
+  /** The grid a new search starts in, where a stack is on screen to say so. */
+  const searchStart = () => { expect(shown.size).toBeLessThanOrEqual(1); return [...shown][0]?.() }
+  return { results, client, keys, commands, pivot, compare, draw, leave, reveal, searchStart, tracked: () => shown.size, names, grids, grid, focused, collapsed, heights, splitters, toggle, key, all }
 }
 
 describe('the stacked results', () => {
@@ -242,6 +258,307 @@ describe('the stacked results', () => {
     expect(container!.querySelectorAll('.rs-splitter')[4]?.getAttribute('aria-valuetext')).toMatch(/^Differences: Result 1 → Result 2 height \d+ pixels$/)
   })
 
+  it('keep room for a header and four rows of a comparison under its toolbar and notices, however short the pane', () => {
+    const { results, compare, draw, heights } = fixture()
+    let notices = 0
+    const listeners = new Set<() => void>()
+    vi.spyOn(compare, 'subscribe').mockImplementation(listener => { listeners.add(listener); return () => listeners.delete(listener) })
+    vi.spyOn(compare, 'noticeCount').mockImplementation(entry => entry.descriptor.kind === 'diff' ? notices : 0)
+    paneHeight = 450
+    draw()
+    const stack = container!.querySelector<HTMLElement>('.rs-stack')!
+    expect(stack.scrollTop).toBe(0)
+    const key = results.addSet('t1', descriptor(901, { index: 0, kind: 'diff', rowsRead: 5, rowsStored: 5, rowsAvailable: 5 }), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    draw()
+    // A new one is last, so the stack scrolls to it, once.
+    const top = parseFloat(container!.querySelector<HTMLElement>('.rs-item:last-of-type')!.style.top)
+    expect(top).toBeGreaterThan(paneHeight)
+    expect(stack.scrollTop).toBe(top)
+    // Its toolbar, the line under its grid and each notice are besides the least any other result has.
+    const least = heights()[0], bars = g.comparisonBarHeight + g.stripHeight
+    expect(least).toBe(minGridHeight(scrollbarSize()))
+    expect(heights().at(-1)).toBe(least + bars)
+    act(() => { notices = 2; for (const listener of [...listeners]) listener() })
+    expect(heights().at(-1)).toBe(least + bars + 2 * g.comparisonNoticeHeight)
+    // The stack asks the Messages strip for the same room.
+    const tab = results.getSnapshot().t1
+    expect(stackNeed({ ...tab, comparisonNotices: new Map([[key, 2]]) }, new Set()) - stackNeed(tab, new Set())).toBe(2 * g.comparisonNoticeHeight)
+    // On its own it fills the pane, so only its grid scrolls.
+    act(() => { for (const group of [...results.getSnapshot().t1.groups]) results.removeEntry('t1', group.table.key) })
+    paneHeight = 200
+    draw(true, false, false)
+    draw()
+    expect(results.getSnapshot().t1.sets.map(entry => entry.key)).toEqual([key])
+    expect(container!.querySelector<HTMLElement>('.rs-content')!.style.height).toBe('200px')
+  })
+
+  it('keep every toolbar in its place while a comparison shows something else, until the pane changes', () => {
+    const { results, compare, draw, heights, key: press, all } = fixture()
+    let notices = 1
+    const listeners = new Set<() => void>()
+    vi.spyOn(compare, 'subscribe').mockImplementation(listener => { listeners.add(listener); return () => listeners.delete(listener) })
+    vi.spyOn(compare, 'noticeCount').mockImplementation(entry => entry.descriptor.kind === 'diff' ? notices : 0)
+    const say = (count: number) => { act(() => { notices = count; for (const listener of [...listeners]) listener() }) }
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    const tops = () => all('.rs-item').map(item => item.style.top), total = () => parseFloat(all('.rs-content')[0].style.height)
+    const replace = (id: number, rows: number) => { results.replaceComparison('t1', key, diff(id, rows), 'Differences: Result 1 → Result 2', ['1:1', '1:2'], { moved: new Map() }); draw() }
+    // More room than the least, so the results above would take what the comparison gives up.
+    paneHeight = 1000
+    draw()
+    const key = results.addSet('t1', diff(901, 4), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    draw()
+    const before = tops(), sizes = heights(), height = total()
+    // Exact text takes its notice away, and Changes only most of its rows: neither the results above nor the stack's end move.
+    say(0)
+    expect([tops(), heights(), total()]).toEqual([before, sizes, height])
+    replace(902, 1)
+    expect([tops(), heights(), total()]).toEqual([before, sizes, height])
+    // All rows of a longer comparison: it grows downwards.
+    replace(903, 500)
+    expect(tops()).toEqual(before)
+    expect(heights().slice(0, -1)).toEqual(sizes.slice(0, -1))
+    expect(heights().at(-1)).toBeGreaterThanOrEqual(sizes.at(-1)!)
+    // A splitter moves its boundary from where it is on screen. Reset, it sizes every result automatically, whether or not one was dragged.
+    replace(904, 1)
+    const held = heights()
+    press('ArrowDown', 0)
+    expect(heights()).toEqual([held[0] + g.rowHeight, held[1] - g.rowHeight, ...held.slice(2)])
+    press('Enter', 0)
+    const automatic = heights()
+    expect(automatic.at(-1)).toBeLessThan(sizes.at(-1)!)
+    expect(total()).toBe(1000)
+    for (const reset of [() => press('Enter', 0), () => act(() => { all('.rs-splitter')[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })]) {
+      replace(905, 500)
+      const long = heights()
+      replace(906, 1)
+      expect(heights()).toEqual(long)
+      expect(long).not.toEqual(automatic)
+      reset()
+      expect(heights()).toEqual(automatic)
+    }
+    replace(907, 500)
+    // A pane of another size shares its room anew.
+    replace(908, 1)
+    paneHeight = 1200
+    draw(true, false, false)
+    draw()
+    expect(heights().at(-1)).toBeLessThan(sizes.at(-1)!)
+    expect(total()).toBe(1200)
+  })
+
+  it('move a splitter by its own step alone while comparisons keep their place in a pane with room to spare', () => {
+    const { results, draw, heights, key: press, all } = fixture([], 8)
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    const labels = ['Differences: Result 1 → Result 2', 'Differences: Result 2 → Result 3'], sources = [['1:1', '1:2'], ['1:2', '1:3']]
+    const replace = (at: number, id: number, rows: number) => { results.replaceComparison('t1', made[at], diff(id, rows), labels[at], sources[at], { moved: new Map() }); draw() }
+    const pointer = (type: string, clientY: number) => act(() => { all('.rs-splitter')[3].dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, button: 0, clientY }), { pointerId: 1 })) })
+    paneHeight = 3000
+    draw()
+    const made = labels.map((label, at) => results.addSet('t1', diff(901 + at, 8), label, sources[at])!)
+    draw()
+    for (const splitter of all('.rs-splitter')) splitter.setPointerCapture = () => {}
+    const automatic = heights(), row = g.rowHeight
+    expect(automatic.reduce((sum, height) => sum + height, 0)).toBeLessThan(2000)
+    // A click that moves nothing gives no result a share, whether or not a comparison has shown something else.
+    const click = () => { pointer('pointerdown', 500); pointer('pointermove', 500); act(() => { vi.advanceTimersByTime(50) }); pointer('pointerup', 500) }
+    click()
+    expect(heights()).toEqual(automatic)
+    replace(0, 911, 7)
+    click()
+    expect(heights()).toEqual(automatic)
+    expect(results.viewState('t1').weights).toBeUndefined()
+    // Each step moves the one boundary a row, and the comparisons stay as they are.
+    const [one, two, ...rest] = automatic
+    for (let step = 1; step <= 3; step++) { press('ArrowUp', 0); expect(heights()).toEqual([one - step * row, two + step * row, ...rest]) }
+    press('Home', 0)
+    const least = heights()
+    press('ArrowUp', 0)
+    expect(heights()).toEqual(least)
+    // The boundary between the comparisons too, with the keys and the pointer.
+    press('ArrowUp', 3)
+    pointer('pointerdown', 500)
+    pointer('pointermove', 490)
+    pointer('pointerup', 490)
+    const dragged = heights()
+    expect(dragged).toEqual([...least.slice(0, 3), least[3] - row - 10, least[4] + row + 10, ...least.slice(5)])
+    click()
+    expect(heights()).toEqual(dragged)
+    // The one below shows fewer rows: neither grows. Then the one above shows many, and takes room only for itself.
+    replace(1, 912, 1)
+    expect(heights()).toEqual(dragged)
+    replace(0, 913, 500)
+    const long = heights()
+    expect(long[4]).toBeGreaterThan(dragged[4])
+    expect([...long.slice(0, 4), ...long.slice(5)]).toEqual([...dragged.slice(0, 4), ...dragged.slice(5)])
+    // The other's option leaves it as tall.
+    replace(1, 914, 2)
+    expect(heights()).toEqual(long)
+  })
+
+  it('keep the heights on screen when another query was shown meanwhile, until the pane or a splitter\'s reset ends them', () => {
+    const { results, draw, leave, heights, key: press } = fixture([], 8)
+    let made = ''
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    const replace = (id: number, rows: number) => { results.replaceComparison('t1', made, diff(id, rows), 'Differences: Result 1 → Result 2', ['1:1', '1:2'], { moved: new Map() }); draw() }
+    let report = () => {}
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { report = callback } observe() {} disconnect() {} })
+    const resize = (height: number) => { paneHeight = height; act(() => { report() }); draw() }
+    try {
+      paneHeight = 3000
+      draw()
+      made = results.addSet('t1', diff(901, 8), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+      draw()
+      act(() => { for (const report of [...reportWide.values()]) report?.(made, false, true) })
+      const full = heights()
+      replace(902, 1)
+      expect(heights()).toEqual(full)
+      // Whether a splitter was dragged or not. The pane is taller for a moment as it is drawn, which moves nothing.
+      for (const drag of [false, true]) {
+        if (drag) press('ArrowUp', 0)
+        const kept = heights()
+        expect(kept.reduce((sum, height) => sum + height, 0)).toBeLessThan(2000)
+        leave()
+        paneHeight = 3072
+        draw()
+        expect(heights()).toEqual(kept)
+        resize(3000)
+        expect(heights()).toEqual(kept)
+        // Two reports before the pane has its height do not lose them.
+        leave()
+        draw()
+        resize(3072)
+        resize(3000)
+        expect(heights()).toEqual(kept)
+        leave()
+        draw()
+        resize(3000)
+        expect(heights()).toEqual(kept)
+      }
+      // The comparison shows all its rows again while the heights are kept, and a splitter still moves by its own step.
+      const kept = heights()
+      replace(903, 8)
+      expect(heights()).toEqual(kept)
+      press('ArrowUp', 0)
+      expect(heights()).toEqual([kept[0] - g.rowHeight, kept[1] + g.rowHeight, ...kept.slice(2)])
+      // A pane of another height ends them, also once it is as tall as before.
+      resize(2900)
+      const spread = heights()
+      expect(spread.reduce((sum, height) => sum + height, 0)).toBeGreaterThan(2800)
+      resize(3000)
+      expect(heights().reduce((sum, height) => sum + height, 0)).toBeGreaterThan(2900)
+      // So does a reset.
+      replace(904, 1)
+      press('Enter', 0)
+      const automatic = heights()
+      leave()
+      draw()
+      resize(3000)
+      expect(heights()).toEqual(automatic)
+      expect(automatic.at(-1)).toBeLessThan(kept.at(-1)!)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('make no room for a scroll bar that a comparison\'s new grid needs only until its columns are sized', () => {
+    const { results, draw, heights } = fixture([], 8)
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    const replace = (id: number, rows: number) => { results.replaceComparison('t1', made, diff(id, rows), 'Differences: Result 1 → Result 2', ['1:1', '1:2'], { moved: new Map() }); draw() }
+    const report = (wide: boolean, sized: boolean) => { act(() => { reportWide.get(made)!(made, wide, sized) }); draw() }
+    paneHeight = 3000
+    draw()
+    const made = results.addSet('t1', diff(901, 8), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    draw()
+    const roomy = heights()
+    report(false, true)
+    const before = heights()
+    expect(before.at(-1)).toBe(roomy.at(-1)! - scrollbarSize())
+    for (const [id, rows] of [[902, 1], [903, 8]] as const) {
+      replace(id, rows)
+      report(true, false)
+      expect(heights()).toEqual(before)
+      report(false, true)
+      expect(heights()).toEqual(before)
+    }
+    // One whose columns are too wide once sized gets the room.
+    replace(904, 8)
+    report(true, true)
+    expect(heights()).toEqual(roomy)
+  })
+
+  it('leave a comparison as tall as it is when another one gives up its rows', () => {
+    const { results, draw, heights } = fixture()
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    paneHeight = 3000
+    draw()
+    const first = results.addSet('t1', diff(901, 500), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    const second = results.addSet('t1', diff(902, 500), 'Differences: Result 2 → Result 3', ['1:2', '1:3'])!
+    draw()
+    const before = heights()
+    results.replaceComparison('t1', first, diff(911, 400), 'Differences: Result 1 → Result 2', ['1:1', '1:2'], { moved: new Map() })
+    draw()
+    expect(heights()).toEqual(before)
+    results.replaceComparison('t1', second, diff(912, 1), 'Differences: Result 2 → Result 3', ['1:2', '1:3'], { moved: new Map() })
+    draw()
+    expect(heights()).toEqual(before)
+  })
+
+  it('scroll to a comparison that is there already when it is asked for again', async () => {
+    const { results, compare, keys, draw, all } = fixture()
+    paneHeight = 450
+    const key = results.addSet('t1', descriptor(901, { index: 0, kind: 'diff', rowsRead: 5, rowsStored: 5, rowsAvailable: 5 }), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    const made = results.getSnapshot().t1.sets.find(entry => entry.key === key)
+    vi.spyOn(compare, 'previousOf').mockImplementation(() => results.getSnapshot().t1.sets[0])
+    vi.spyOn(compare, 'existing').mockImplementation(() => made)
+    draw()
+    const stack = all('.rs-stack')[0]
+    for (const again of [() => compare.compare('t1', keys[1]), () => compare.comparePair('t1', keys[0], keys[1], { exact: false })]) {
+      act(() => { stack.scrollTop = 0; stack.dispatchEvent(new Event('scroll')) })
+      draw()
+      await act(async () => { await again() })
+      draw()
+      const item = all('.rs-item').at(-1)!
+      expect(item.querySelector('[data-grid]')?.getAttribute('data-grid')).toBe(key)
+      expect(stack.scrollTop).toBe(parseFloat(item.style.top))
+    }
+  })
+
+  it('give a comparison made with Compare with Previous Result the focus, and stay with a result used meanwhile', async () => {
+    const { results, client, compare, keys, draw, grid, focused, all } = fixture()
+    paneHeight = 450
+    draw()
+    const stack = all('.rs-stack')[0]
+    const use = (key: string) => { grid(key)!.focus(); grid(key)!.click() }
+    /** Compares a result with the one before it; the answer waits until `meanwhile` is done. */
+    const ask = async (key: string, meanwhile = () => {}) => {
+      const left = client.handle(results.getSnapshot().t1.groups[keys.indexOf(key) - 1].table.entry.descriptor.resultId)!
+      const answer = vi.mocked(left.diff).getMockImplementation()!
+      let finish = () => {}
+      vi.mocked(left.diff).mockImplementationOnce(async (...asked) => { await new Promise<void>(resolve => { finish = resolve }); return answer(...asked) })
+      act(() => use(key))
+      const comparing = compare.compare('t1', key)
+      await act(async () => { for (let turn = 0; turn < 10; turn++) await Promise.resolve() })
+      act(meanwhile)
+      // The pane draws the comparison as soon as it is added, before it is asked for.
+      const drawn = results.subscribe(() => { draw() })
+      await act(async () => { finish(); await comparing })
+      drawn()
+      draw()
+    }
+    await ask(keys[1])
+    const first = results.getSnapshot().t1.comparisons[0].key
+    expect(document.activeElement).toBe(grid(first))
+    expect(focused()).toEqual([first])
+    expect(stack.scrollTop).toBe(parseFloat(all('.rs-item').at(-1)!.style.top))
+    // The first result is used while the next comparison is made: it keeps the focus and its place.
+    act(() => { stack.scrollTop = 0; stack.dispatchEvent(new Event('scroll')) })
+    draw()
+    let top = -1
+    await ask(keys[2], () => { use(keys[0]); top = stack.scrollTop })
+    draw()
+    expect(results.getSnapshot().t1.comparisons).toHaveLength(2)
+    expect(document.activeElement).toBe(grid(keys[0]))
+    expect(stack.scrollTop).toBe(top)
+  })
+
   it('close a view by its caption\'s button, a Table\'s closing its group, moving the focus to the next caption, then the Results tab', () => {
     const { results, client, keys, draw, names, grids, splitters } = fixture()
     const [one, two, three, pivot] = keys
@@ -306,6 +623,34 @@ describe('the stacked results', () => {
     expect([three, pivot].every(entry => !results.getSnapshot().t1.sets.some(set => set.key === entry))).toBe(true)
   })
 
+  it('scroll no further than the caption that gets the focus after a close, in a pane shorter than its view', () => {
+    const { results, draw, all } = fixture()
+    const diff = { kind: 'diff', rowsRead: 100, rowsStored: 100, rowsAvailable: 100 } as const
+    const first = results.addSet('t1', descriptor(901, { index: 0, ...diff }), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    results.addSet('t1', descriptor(902, { index: 0, ...diff }), 'Differences: Result 2 → Result 3', ['1:2', '1:3'])
+    paneHeight = 199
+    draw()
+    const stack = all('.rs-stack')[0], end = () => parseFloat(all('.rs-content')[0].style.height) - paneHeight
+    // As the browser does, the stack scrolls no further than its content.
+    let top = stack.scrollTop
+    Object.defineProperty(stack, 'scrollTop', { configurable: true, get: () => Math.min(top, Math.max(0, end())), set: (next: number) => { top = next } })
+    const scroll = (to: number) => { act(() => { stack.scrollTop = to; stack.dispatchEvent(new Event('scroll')) }); draw() }
+    const item = (key: string) => all(`[data-caption-entry="${key}"]`)[0].closest<HTMLElement>('.rs-item')!
+    const close = (name: string) => { const button = all<HTMLButtonElement>('.rs-caption-close').find(element => element.getAttribute('aria-label') === `Close ${name}`)!; button.focus(); act(() => { button.click() }); draw() }
+    scroll(1e6)
+    close('Differences: Result 2 → Result 3')
+    expect((document.activeElement as HTMLElement).dataset.captionEntry).toBe(first)
+    expect(parseFloat(item(first).style.height)).toBeGreaterThan(paneHeight)
+    expect(stack.scrollTop).toBe(parseFloat(item(first).style.top))
+    expect(results.viewState('t1').stackScrollTop).toBe(stack.scrollTop)
+    // The next result takes the place of a closed one, so a caption in view already does not move.
+    const two = results.getSnapshot().t1.groups[1].table.key
+    scroll(0)
+    close('Result 1')
+    expect((document.activeElement as HTMLElement).dataset.captionEntry).toBe(two)
+    expect(stack.scrollTop).toBe(0)
+  })
+
   it('put the caption focus after a close where the service puts the grid focus: the view its neighbour last showed', () => {
     const { results, keys, draw } = fixture()
     const [one, two, three] = keys
@@ -352,6 +697,84 @@ describe('the stacked results', () => {
       if (scrollTop) Object.defineProperty(HTMLElement.prototype, 'scrollTop', scrollTop)
       else delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop
     }
+  })
+
+  it('go back to where they were scrolled when a pane that got taller, which moves them up, is shorter again, unless another grid or another row was used', () => {
+    // An offset kept within the content, with a scroll event when it moves, as Chromium's.
+    const offsets = new Map<HTMLElement, number>(), before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop')
+    const total = (element: HTMLElement) => parseFloat(element.querySelector<HTMLElement>('.rs-content')?.style.height ?? '') || 0
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', { configurable: true, get(this: HTMLElement) { return offsets.get(this) ?? 0 }, set(this: HTMLElement, value: number) {
+      const next = Math.min(Math.max(0, value), Math.max(0, total(this) - this.clientHeight))
+      if (next === (offsets.get(this) ?? 0)) return
+      offsets.set(this, next)
+      if (this.classList.contains('rs-stack')) this.dispatchEvent(new Event('scroll'))
+    } })
+    const observers = new Set<() => void>()
+    vi.stubGlobal('ResizeObserver', class { constructor(private readonly notify: () => void) {} observe() { observers.add(this.notify) } unobserve() {} disconnect() { observers.delete(this.notify) } })
+    try {
+      paneHeight = 200
+      const { all, draw, grid, keys, results } = fixture()
+      draw()
+      const stack = all('.rs-stack')[0]
+      const choose = (key: string, row: number) => { results.gridState('t1', key).selection = { entry: key, blocks: [], active: { row, column: 0 } } }
+      const resize = (to: number) => {
+        act(() => { paneHeight = to; stack.scrollTop = stack.scrollTop; for (const notify of [...observers]) notify() })
+        // The grids now in view mount, two a frame.
+        for (let frame = 0; frame < 4; frame++) act(() => { vi.advanceTimersByTime(50) })
+      }
+      act(() => { stack.scrollTop = Number.MAX_SAFE_INTEGER })
+      const end = stack.scrollTop
+      expect(end).toBeGreaterThan(0)
+      resize(2000)
+      expect(stack.scrollTop).toBe(0)
+      resize(200)
+      expect(stack.scrollTop).toBe(end)
+      act(() => { grid(keys[3])!.click() })
+      choose(keys[3], 4)
+      resize(2000)
+      resize(200)
+      expect(stack.scrollTop).toBe(end)
+      // Another row of the same grid, chosen while the stack was taller, stays where it was seen.
+      resize(2000)
+      choose(keys[3], 5)
+      resize(200)
+      expect(stack.scrollTop).toBe(0)
+      act(() => { stack.scrollTop = Number.MAX_SAFE_INTEGER })
+      resize(2000)
+      act(() => { grid(keys[0])!.click() })
+      resize(200)
+      expect(stack.scrollTop).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+      if (before) Object.defineProperty(HTMLElement.prototype, 'scrollTop', before)
+      else delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop
+    }
+  })
+
+  it('start a new search in the grid they are scrolled to, and say nothing once hidden or gone', () => {
+    const { draw, keys, all, grid, searchStart, tracked } = fixture()
+    paneHeight = 400
+    draw()
+    const stack = all('.rs-stack')[0], tops = () => all('.rs-item').map(item => parseFloat(item.style.top))
+    let top = 0
+    Object.defineProperty(stack, 'scrollTop', { configurable: true, get: () => top, set: value => { top = value } })
+    const scroll = (to: number) => { act(() => { top = to; stack.dispatchEvent(new Event('scroll')) }); for (let frame = 0; frame < 4; frame++) act(() => { vi.advanceTimersByTime(50) }) }
+    expect(searchStart()).toBe(keys[0])
+    // Scrolled to Result 3 without using it, then with only the end of Result 1, which was used, still in view.
+    scroll(tops()[2])
+    expect(searchStart()).toBe(keys[2])
+    scroll(0)
+    act(() => { grid(keys[0])!.click() })
+    expect(searchStart()).toBe(keys[0])
+    scroll(tops()[1] - 20)
+    expect(searchStart()).toBe(keys[1])
+    draw(true, false, false)
+    expect(tracked()).toBe(0)
+    draw()
+    expect(tracked()).toBe(1)
+    act(() => { root?.unmount() })
+    root = undefined
+    expect(tracked()).toBe(0)
   })
 
   it('scroll to and open the view Next Result or Go to Result N selects, taking the focus along from a grid only', () => {
@@ -420,8 +843,8 @@ describe('the stacked results', () => {
     const results = new ResultsService({ client, api, events, frame: callback => callback() })
     results.begin('peek', 'q1', undefined, { bare: true })
     void results.finish('peek', 'q1', { summary: summaryOf([descriptor(1)]) })
-    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
+    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -705,8 +1128,8 @@ describe('Round 5 multi-server statement-filtered close focus', () => {
       }
     })
 
-    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
+    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -783,8 +1206,8 @@ describe('Round 6 multi-server statement filter focus', () => {
       }
     })
 
-    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
+    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)

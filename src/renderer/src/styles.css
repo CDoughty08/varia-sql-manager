@@ -2291,8 +2291,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-root { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .rt-results { position: relative; display: flex; flex: none; align-items: flex-end; gap: 2px; height: 28px; box-sizing: border-box; padding: 3px 4px 0; overflow: hidden; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 /* The tabs scroll and have their picker, so they give way before the selected result's facts, down to about one
-   tab. The weights are a million apart, so the facts never lose the fraction of a pixel that would end them in an ellipsis. */
-.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: min(40%, var(--varia-resultTab)); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+   tab. The weights are a million apart, so the facts never lose the fraction of a pixel that would end them in an ellipsis.
+   A selected comparison's tab keeps its whole name and its Close button (--rt-selected-room: its width) before the facts
+   too. Only the overflow button and its filters have theirs first (--rt-beside); in less, the name is cut, never the button. */
+.rt-results { --rt-beside: 4px; }
+.rt-results:has(> .rt-overflow) { --rt-beside: 60px; }
+.rt-results:has(.rs-filters) { --rt-beside: 140px; }
+.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - var(--rt-beside))); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rt-strip::-webkit-scrollbar { display: none; }
 .rt-results[data-clip-start] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-end] .rt-strip { mask-image: linear-gradient(to left, transparent, CanvasText var(--varia-space-4)); }
@@ -2303,8 +2308,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-tab[data-selected] > [role="tab"] { font-weight: 600; }
 /* A tab that shows a name the query gave ends it in an ellipsis at its widest (--varia-resultTab); its tooltip has it
    whole. An unnamed result's tab is as wide as its words, as before, and so is a comparison's, whose sides are shortened
-   in the middle instead. */
+   in the middle instead: only a strip narrower than the selected one, clear of the fades beside it, cuts its name. */
 .rt-tab[data-named] { max-width: var(--varia-resultTab); }
+.rt-tab[data-comparison][data-selected] { max-width: 100%; }
+.rt-tab[data-comparison][data-selected]:not(:only-child) { max-width: calc(100% - var(--varia-space-4)); }
+.rt-tab[data-comparison][data-selected]:not(:first-child, :last-child) { max-width: calc(100% - 2 * var(--varia-space-4)); }
 .rt-tab .rt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rt-tab > [role="tab"] > .codicon, .rt-tab > .rt-close { flex: none; }
 .rt-overflow { display: inline-flex; flex: none; align-items: center; gap: 2px; align-self: center; height: 20px; margin: 0 0 3px auto; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
@@ -2312,6 +2320,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-inline-right { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; align-self: center; min-width: 0; margin: 0 2px 2px auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
 /* Against Save, so a fact left out leaves its room beside the tabs and not between the count and Save. */
 .rt-inline-right .rt-facts { flex: 0 1 auto; justify-content: flex-end; }
+.rt-inline-right > .result-about { justify-content: flex-end; }
+/* As wide as what it holds, so a comparison's filters ask for their whole width; the other tabs give way to them, then the
+   facts, one whole fact at a time, and last the filters' own words. */
+.rt-inline-right .rs-filters { --rs-rows-room: 0px; flex: 0 1 auto; width: auto; }
+.rt-inline-right > .result-about > .rt-facts { flex-shrink: 1e6; }
 .rt-overflow:hover { background: var(--varia-toolbar-hoverBackground); }
 .rt-overflow[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); transition: none; }
 .rt-overflow:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -2342,7 +2355,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-view[data-selected] > [role="tab"] { font-weight: 600; }
 /* An out-of-date Pivot's view tab. */
 .rt-dot { display: inline-block; width: 6px; height: 6px; margin-left: var(--varia-space-1); border-radius: 50%; background: var(--varia-warningForeground); vertical-align: middle; }
-.rt-view-label { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }
 .rt-facts { flex: 1 1 auto; }
 .rt-close, .rt-save { flex: none; }
 .rt-close { height: 18px; color: inherit; opacity: .75; }
@@ -2805,13 +2817,15 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-compare-chip.is-changed .rg-compare-chip-sign { background: var(--varia-resultsGrid-diffChangedBackground); }
 .rg-compare-chip:hover:not([aria-disabled="true"]) { background: var(--varia-toolbar-hoverBackground); }
 .rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; }
-.rg-compare-count { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-count { flex-shrink: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-count[data-room]::after { content: attr(data-room) / ''; visibility: hidden; white-space: pre; }
 .rg-compare-gap { flex: 1 1 auto; min-width: 0; }
 /* Previous and Next Difference with "Change 2 of 31": they never fold; the words go with the chips' when the bar is tight. */
 .rg-compare-nav { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; }
 .rg-compare-step { flex-shrink: 0; display: inline-grid; place-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-inactiveForeground); }
 .rg-compare-step:hover:not([aria-disabled="true"]) { background: var(--varia-toolbar-hoverBackground); }
-.rg-compare-position { margin-left: 2px; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-position { display: inline-grid; margin-left: 2px; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-position::after { content: attr(data-room) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; }
 .rg-compare-bar[data-fold~="chips"] .rg-compare-position { display: none; }
 .rg-compare-bar .results-icon-toggle { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-inactiveForeground); font: inherit; }
 .rg-compare-bar .results-icon-toggle:hover { background: var(--varia-toolbar-hoverBackground); }
@@ -3118,8 +3132,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* The report fills the pane: tools and status above, the grid (LocalGrid, page) in what is left, the notes under it. */
 .client-statistics { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; padding: var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.client-statistics > .local-grid { flex: 1; min-height: 160px; }
-.client-statistics > details { flex: none; }
+/* The header and a row over the scroll bar: a short output pane still holds the tools and the notes too, and only the grid
+   scrolls. That short, the grid leaves out its summary line (GridShell). */
+.client-statistics > .local-grid { flex: 1; min-height: 52px; }
+.client-statistics > .client-statistics-notes { flex: none; align-self: flex-start; max-width: 100%; }
+.client-statistics-notes > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.state-chip-popover.client-statistics-notes-popover { width: min(560px, calc(100vw - 16px)); max-width: none; }
+.client-statistics-notes-popover p { margin: 0; }
 .client-statistics-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-3); }
 .client-statistics-tools label { display: flex; align-items: center; gap: var(--varia-space-2); }
 .client-statistics p { color: var(--varia-descriptionForeground); margin: var(--varia-space-2) 0; }
@@ -5592,6 +5611,7 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .pivot-section > select { width: 100%; }
 .pivot-section h3 { margin: 0 0 4px; }
 .pivot-hint { margin: 2px 0 4px; color: var(--varia-descriptionForeground); }
+.pivot-body .profile-note { padding-inline: 0; }
 .pivot-list { margin: 0 0 4px; padding: 0; list-style: none; }
 .pivot-list li { display: flex; align-items: center; gap: 2px; min-width: 0; margin-bottom: 3px; }
 .pivot-list .icon-button { width: 22px; height: 22px; padding: 3px; }
@@ -5603,10 +5623,6 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .pivot-foot > button { align-self: flex-end; }
 /* One button that keeps the focus as Build Pivot and Cancel take turns, so neither fades from the other's fill. */
 .pivot-foot > button:hover:not(:disabled) { transition: none; }
-/* A short results pane (dragged towards its minimum) has no room for the builder's explanations beside its rows: they go
-   so Build Pivot or Cancel stays whole. Its errors and waiting notes stay. */
-.pivot-panel { container: pivot-panel / size; }
-@container pivot-panel (max-height: 200px) { .pivot-aside { display: none; } }
 
 /* Bundled guides: normal document chrome and bounded, synthetic teaching illustrations. */
 .help-home, .help-intro, .help-prose { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }

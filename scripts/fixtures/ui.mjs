@@ -1176,6 +1176,19 @@ export const outputToolbar = scope => outputPane(scope).getByRole('toolbar', { n
 export const resultsToolbar = page => outputPane(page).getByRole('toolbar', { name: 'Results tools', exact: true })
 /** A comparison's toolbar, above its grid in the grid's frame (sides, ⇄, Layout, Exact text and its live region). */
 export const comparisonTools = (page, name) => resultGrid(page, name).locator('xpath=..').getByRole('toolbar', { name: 'Comparison tools', exact: true })
+/** Where each control of a comparison's toolbar starts, by its name: none of them moves while a change of it runs. */
+export const comparisonControls = tools => tools.getByRole('button').evaluateAll(buttons => buttons.filter(button => button.getClientRects().length > 0).map(button => `${button.dataset.control} ${button.getBoundingClientRect().x.toFixed(1)}`))
+/** Draws every comparison's toolbar `width` px wide in place of its pane's width (undefined: as before), so a check reaches the
+ *  widths where it folds in any window and with any font. */
+export const setComparisonToolsWidth = (page, width) => page.evaluate(value => {
+  const sheet = window.variaComparisonWidth ??= new CSSStyleSheet()
+  sheet.replaceSync(value === undefined ? '' : `.rg-compare-bar { width: ${value}px; }`)
+  if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+}, width)
+/** The groups a comparison's toolbar has folded away, in order ('' for none). */
+export const comparisonToolsFold = tools => tools.evaluate(bar => bar.dataset.fold ?? '')
+/** The narrowest a comparison's toolbar shows everything in, once it has room to spare. */
+export const comparisonToolsNeed = tools => tools.evaluate(bar => !bar.dataset.fold ? Math.ceil(bar.getBoundingClientRect().width - bar.querySelector('.rg-compare-gap').getBoundingClientRect().width) : undefined)
 /** The names of a comparison's sides its toolbar cuts short. */
 export const comparisonSidesCut = tools => tools.getByRole('group', { name: 'Sides', exact: true }).locator('.rg-compare-side').evaluateAll(sides => sides.filter(side => side.scrollWidth > side.clientWidth + 1).map(side => side.textContent))
 /** The results search box's visible count, and its live region, which says only the settled count. */
@@ -1227,6 +1240,8 @@ export const cellPreviewMatchShown = page => cellPreview(page).evaluate(panel =>
   const box = panel.querySelector('.find-widget').getBoundingClientRect(), view = panel.querySelector('.monaco-editor').getBoundingClientRect(), match = panel.querySelector('.currentFindMatch')?.getBoundingClientRect()
   return match && match.top >= box.bottom - 1 && match.bottom <= view.bottom + 1 ? panel.querySelector('.find-widget .matchesCount').textContent : undefined
 })
+/** How tall the pivot builder's scrolling fields are. */
+export const pivotFieldsHeight = page => pivotPanel(page).locator('.pivot-body').evaluate(element => element.clientHeight)
 /** The pivot builder beside the grids (PivotPanel): its source, row groups, column group and values, then Build Pivot. */
 export const pivotPanel = page => outputPane(page).getByRole('complementary', { name: 'Pivot', exact: true })
 /** The builder's head facts: how many rows its source has ("100 rows", or "… as sorted and filtered"). */

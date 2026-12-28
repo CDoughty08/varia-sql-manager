@@ -4,7 +4,7 @@ namespace Varia.Backend;
 
 /// <summary>Info is Varia's own lines (row counts and notes); Print is what the script printed (PRINT, RAISERROR with severity 10
 /// or less), which opens the Messages strip under the results; Server is SQL Server's other informational messages (warnings
-/// such as 8153, SET STATISTICS output, DBCC), shown without opening it; Error is shown in red.</summary>
+/// such as 8153, SET STATISTICS output, DBCC) and the note that a stopped BigQuery job may still run or be billed, shown without opening it; Error is shown in red.</summary>
 internal enum MessageKind { Info, Server, Print, Error }
 
 /// <summary>The Messages tab of one query, in order: PRINT and informational output, row counts, and SQL errors, cancellation

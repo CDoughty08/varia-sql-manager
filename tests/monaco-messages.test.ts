@@ -11,7 +11,7 @@ import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targe
 import MessagesView, { logKeepsPx } from '../src/renderer/src/results/MessagesView'
 import { stylesheetRules } from './fixtures/css-rules'
 import OutputPane from '../src/renderer/src/results/OutputPane'
-import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
+import { buildMessagesDocument, findErrorSpanAtLine, MessagesDocumentBuilder, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
 import { messagesEditorOf } from '../src/renderer/src/results/messages-editor-registry'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
@@ -21,6 +21,8 @@ import { workbenchFixture } from './fixtures/workbench'
 // Monaco's own option defaults and line breaker, which its typings leave out.
 const monacoInternal = (path: string) => import(/* @vite-ignore */ `monaco-editor/editor/common/${path}`)
 const { EditorOptions } = await monacoInternal('config/editorOptions.js')
+const { IntervalNode, IntervalTree } = await monacoInternal('model/intervalTree.js')
+const { ModelDecorationOptions } = await monacoInternal('model/textModel.js')
 
 const cleanups = new Set<() => void>()
 afterEach(() => {
@@ -291,6 +293,17 @@ describe('messages-document builder and indexing', () => {
     expect(visibleErrorSpansWithLine(doc.errorSpans, [{ startLineNumber: 1, endLineNumber: 40 }])).toEqual([])
   })
 
+  it('finds the first error past the user\'s own cancel, which stays red', () => {
+    const entries: MessageEntry[] = [{ text: 'The query was canceled.', kind: 'error', targetKey: 'east' }, { text: 'Msg 8134\nDivide by zero error encountered.', kind: 'error', targetKey: 'west' }]
+    const items = entries.map((entry, originalIndex) => ({ entry, originalIndex })), builder = new MessagesDocumentBuilder()
+    builder.append(items)
+    for (const doc of [buildMessagesDocument(items, []), builder]) {
+      expect(doc.firstErrorLine).toBe(2)
+      expect(doc.errorSpans.map(span => span.startLine)).toEqual([1, 2])
+    }
+    expect(buildMessagesDocument(items.slice(0, 1), []).firstErrorLine).toBeUndefined()
+  })
+
   it('tracks multi-server target prefix lengths for target label decoration', () => {
     const labels = new Map([['east', 'prod-east']])
     const doc = buildMessagesDocument(
@@ -459,6 +472,38 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(lastWidget.getPosition()?.preference).toEqual([0])
     editor.scrollHeight = 10 + 19 + 19 + 10 // top padding + 2 visual lines + 10px bottom padding (wrapped spacer line)
     expect(lastWidget.getPosition()?.preference).toEqual([2])
+  })
+
+  it('keeps the completion time out of an error or notice that was the last message', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    cleanups.add(() => act(() => root.unmount()))
+    const last: [string, string, MessageEntry][] = [
+      ['error', 'messages-error-text', { text: 'Msg 8134, Level 16, State 1, Line 1\nDivide by zero error encountered.', kind: 'error', line: 1 }],
+      ['notice', 'messages-notice-text', { text: 'Messages were truncated by the display limit; later statistics or PRINT output may be omitted.', kind: 'info' }]
+    ]
+    for (const [name, className, entry] of last) {
+      const doc = f.documents.create(`${name}.sql`, 'SELECT 1/0;', 'master')
+      f.results.begin(doc.id, name)
+      const render = () => act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] }) })))
+      act(() => f.resultClient.emit(name, { type: 'messages', messages: [{ text: 'Before', kind: 'print' }, entry] }))
+      render()
+      const editor = fake.editors.at(-1)!, running = editor.model!.getValue()
+      const decoration = editor.decorations.find(item => item.options.inlineClassName === className)!
+      act(() => { void f.results.finish(doc.id, name, { summary: summaryOf([], { status: 'completedWithErrors', messages: [{ text: 'Before', kind: 'print' }, entry] }) }) })
+      render()
+      const finished = editor.model!.getValue()
+      expect(finished.startsWith(running)).toBe(true)
+      expect(finished.slice(running.length)).toContain('Completion time')
+      // Monaco's own decoration tree, as adding text at a decoration's end can make it grow.
+      const start = running.split('\n').slice(0, decoration.range.startLineNumber - 1).join('\n').length + 1
+      const node = new IntervalNode('drawn', start, running.length), tree = new IntervalTree()
+      node.setOptions(ModelDecorationOptions.createDynamic({ description: 'messages', ...decoration.options }))
+      tree.insert(node)
+      tree.acceptReplace(running.length, 0, finished.length - running.length, false)
+      tree.resolveNode(node, 1)
+      expect(finished.slice(node.start, node.end)).toBe(entry.text)
+    }
   })
 
   it('wires Ctrl+A (output.selectAll), context-menu selectedText, and messagesFocus excluding Find widget', () => {
@@ -652,6 +697,8 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
 
   it('restores independent full and strip positions on remount, reveals the first error once per run and preserves Messages on Close Results', () => {
     const { f, tabId, render, lines } = messageViews()
+    // The user's own cancel before it is red too, but is not the error the strip points out.
+    lines[4] = { text: 'The query was canceled.', kind: 'error' }
     lines[29] = { text: 'Failure', kind: 'error' }
     const finish = (queryId: string) => {
       f.results.begin(tabId, queryId)
@@ -1072,6 +1119,21 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     const warningFacts = [...compactDock.querySelectorAll<HTMLElement>('.messages-job-dock-fact')]
     expect(warningFacts.find(el => el.textContent === 'completed with errors')?.getAttribute('data-tone')).toBe('warning')
     expect(warningFacts.find(el => el.textContent?.includes('14 script tables'))?.hasAttribute('data-tone')).toBe(false)
+  })
+
+  it('counts each server\'s errors in the server filter without the user\'s own cancel', () => {
+    const { f, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('multi.sql', 'SELECT 1', 'master')
+    const targets = ['east', 'west'].map(targetKey => ({ targetKey, connectionId: targetKey, provider: 'sqlserver' as const, label: targetKey }))
+    f.results.begin(doc.id, 'q-cancel', undefined, { multi: { mode: 'fireAndForget', targets } })
+    const messages: MessageEntry[] = [
+      { text: 'The query was canceled.', kind: 'error', targetKey: 'east' }, { text: 'Msg 50000\nNo.', kind: 'error', targetKey: 'west' }, { text: 'The query was canceled.', kind: 'error', targetKey: 'west' }
+    ]
+    const host = document.body.appendChild(document.createElement('div')), root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(MessagesView, { tabId: doc.id, tab: { ...f.results.getSnapshot()[doc.id], status: 'cancelled', messages } }) })) })
+    const pills = [...host.querySelectorAll('.messages-filter-pill')].map(pill => [pill.getAttribute('aria-label') ?? pill.textContent, pill.hasAttribute('data-has-error')])
+    expect(pills).toEqual([['All', false], ['east', false], ['west, 1 error', true]])
   })
 
   it('supports multi-server BigQuery runs with 7 targets: dock summary, filter updates, keyboard splitter resize, and compact strip toggle', () => {

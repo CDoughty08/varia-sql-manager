@@ -159,10 +159,16 @@ to column commands in Tools > Options > Environment > Shortcuts.
   side it was on while you drag. The size is kept
   for every grid as **Column filter width** and **Column filter height** in Options › Query Results › SQL Server ›
   Results to Grid.
+- A sort or filter that fails leaves the grid as it was and shows the whole reason in a notification, which stays until
+  you dismiss it or the same action fails again on that result. A funnel's values that cannot be listed say why in the funnel.
 - **Clear Filters** (grid menu › Filter, Ctrl+Shift+L in a grid, ⇧⌘L on macOS) takes every filter off the grid; the
   result's caption takes them off one at a time.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
+  A new search starts in the result you are looking at, from its active cell on, then from its top. It moves to another
+  result only when that one has no match. Of stacked results, that is the one you used last while at least half of it
+  shows, else the first that shows whole. In **Columns** and **Both**, it starts at the first matching
+  header at or after the active cell's column.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
   and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does). Totals of 10,000 or more are shortened ("1 of 103K", the whole number in the tooltip), a text of up to eight letters shows whole before its count, and while a new text is searched the last count stays, dimmed.
 - When several grids are loading, they take turns reading rows. Visible rows take priority over reading
@@ -329,7 +335,8 @@ are not rebuilt.
   widths on columns named once in both. Filters, selection and scroll reset; the toolbar says when filters went.
 - Across the workbench and its query windows, up to four Pivot builds and comparisons run at once.
   The builder shows when a build is waiting. If the backend is busy, Varia retries after 1, 4 and 16 seconds.
-- A failed build's message stays until the draft is edited or built again.
+- A failed build's message shows under **Columns**, scrolled into view, until the draft is edited or built again. The
+  fields scroll with it and the builder's explanations; only **Build Pivot** and short waiting notes stay fixed below them.
 - The builder closes with the results (Close Results, a run with none, closing the last result) and the next run does not
   reopen it; drafts stay for the next **Pivot Results…**.
 - A Pivot's strip says when its result holds only part of the query's rows. It is amber only then, when it is out of date
@@ -345,7 +352,7 @@ Sorting, or re-applying the same values, does not mark it.
 
 **Update** (also **Pivot › Update Pivot** in the menu on a cell, and in the palette) rebuilds from the Pivot's own
 build settings (not unbuilt builder edits) over the result as now filtered, replacing it as Build Pivot does; **Cancel**
-shows on the caption meanwhile, and a failure leaves the old Pivot with the reason in the toolbar. It waits for the query
+shows on the caption meanwhile, and a failure leaves the old Pivot and says why in a notification. It waits for the query
 and the result's sort or filter, and is not offered once the backend has stopped.
 
 **Automatic rebuild**, when the result stores at most 500,000 rows (stored, not filtered) and the last build took under
@@ -384,10 +391,11 @@ with " (exact text)" after them when Exact text is on.
   Memory). Pinning shares immutable page payloads copy-on-write so pinning is fast. A baseline reserves its full size on
   its own against both the 25% baseline limit and overall result memory until unpinned (or the backend restarts); while
   its source result is still open, those rows are counted twice.
+  From the palette or a shortcut, Pin as Baseline and Compare Results take the grid you used last, else the first result.
+  When one of them, or Compare with Previous Result, can't run, it says why.
   Opening **Compare Results** from the Command Palette while naming a baseline replaces the naming dialog.
   An unfinished name is discarded. A pin you already submitted can still finish in the background.
-  If the pin fails after you close or replace the dialog, Results shows the baseline name and reason.
-  If the original results are hidden, closed, or replaced, the error appears in a notification.
+  If the pin fails after you close or replace the dialog, a notification shows the baseline name and reason.
 - First pick: your last choice on that result in this tab (partner and direction), else the nearest earlier result in the
   tab (which **Compare with Previous Result** compares at once), else the first matching pinned baseline or other-tab
   result. Exact text keeps your last explicit choice in the tab; otherwise cross-engine pairs (SQL Server paired with
@@ -405,11 +413,12 @@ with " (exact text)" after them when Exact text is on.
 
 **Compare** (or Enter) starts it; the popover closes when it is ready and the comparison takes focus (unless you closed
 the popover or switched pair meanwhile; with the palette over it, it stays and offers Show It). **Cancel** shows while it
-runs; failures show in the popover, or the toolbar once it has closed. A run has one comparison of two results each way
+runs; failures show in the popover, or in a notification naming both results once it has closed. A run has one comparison of two results each way
 round: when it already has the popover's pair, the button reads **Show It** and goes to it, or **Update** when the
 popover's Exact text differs, which changes that comparison in place. Asking again while it runs does nothing; asking
-with other options gives up the first run and starts again with them. **Compare with Previous Result** goes to the
-comparison the run has and never turns its Exact text off; its Exact Text form turns it on.
+with other options gives up the first run and starts again with them. **Compare with Previous Result** gives the
+focus to the comparison it makes, unless you used another result meanwhile. It goes to the comparison the run has and
+never turns its Exact text off; its Exact Text form turns it on.
 
 The comparison is a diff after the results, laid out by **Options › Query Results › SQL Server › Results to Grid ›
 Comparisons › Layout** (`queryResults.compare.layout`). **One row** (the default) shows each entry once: a changed value
@@ -474,14 +483,14 @@ longer pairs, or holds values too long to compare, rows are matched automaticall
 
 The chips **+ added**, **− removed** and **~ changed** show only the rows of the kinds pressed (one filter, "Kind: added,
 changed", combined with the grid's other filters); a chip with no rows is unavailable. A change keeps the pressed chips,
-releasing one whose kind has no rows left and saying so. Beside them the toolbar counts the unchanged rows and, when keys
-repeat, "≈ N repeated".
+releasing one whose kind has no rows left and saying so. After them and the arrows the toolbar says, when keys repeat,
+"≈ N repeated", then counts the unchanged rows.
 
 Under the toolbar, one line each, the comparison's notices: a change refused or cancelled; a remembered match lost; too
 many columns for one row per entry; no rows matched ("No rows matched by Id, so every row shows as removed or added.");
 possible matches; too many unmatched rows to look for them; columns not compared; values compared by the part Varia
-keeps; values that differ only by collation; no differences; inputs that were sorted or filtered. No rows matched and
-possible matches offer **Choose key columns…** and, when both sides have as many rows, **Match by row position**. Each
+keeps; values that differ only by collation; two empty results; inputs that were sorted or filtered. Equal results have no
+notice: the line under the grid says "no differences" with how rows matched. No rows matched and possible matches offer **Choose key columns…** and, when both sides have as many rows, **Match by row position**. Each
 notice has Dismiss, and a dismissed notice stays hidden until its text changes. While an input is closed the notices'
 buttons are unavailable and say why.
 
@@ -498,7 +507,8 @@ a comparison has the focus. Match, Rows, Layout, Exact text and Swap sides each 
 tab, number and place, renamed when its sides or Exact text change, keeping its column widths (by column name across a
 swap, as are the key columns it matched by) and its highlights, which follow their rows; its sort, filters and scroll
 reset. Swap onto a pair the run already has the other way round goes to that comparison instead. Open **Output progress**
-to follow a change or cancel it. The comparison toolbar shows the requested settings. A newer change replaces one still running
+to follow a change or cancel it. The comparison toolbar shows the requested settings; while Rows, Layout or Exact text
+changes, Automatic keeps the column it matched by, so no control moves. A newer change replaces one still running
 and builds on it (Swap sides then Exact text keeps both). While a comparison is swapped away from its pair, that pair
 reads as being compared (its Cancel stops the swap) until the swap lands. If a change fails or is cancelled the
 comparison stays as it was and **Output progress** explains why ("The comparison was not changed: …", "The change was canceled.").
@@ -516,7 +526,7 @@ row, which is selected whole. A row whose changes are not all listed ("More chan
 its unlisted changes as one more, which selects the row. The keys work while a comparison's grid has the focus; the
 palette, the grid's menu, More results tools and the toolbar's arrow buttons work from anywhere. The toolbar shows "Change
 2 of 31" until the active cell leaves that row, and screen readers hear the same; otherwise it shows the total ("31
-changes"), or nothing under a chip or filter until you move. Under a chip or
+changes"), or nothing under a chip or filter until you move. Its room stays the same, so no control moves. Under a chip or
 another filter the counts are of the rows shown ("Change 2 of 5 shown"). Some Linux window managers take Alt+F5, macOS
 keyboards may need Fn (Option+Fn+F5) and macOS shortcuts may take it; it can be remapped
 ([commands and keyboard shortcuts](commands.md)).
@@ -531,7 +541,12 @@ the changed, added and removed rows are; pressing a mark scrolls there. A sort o
 ## Tabs
 
 The toolbar's **Results as Tabs** button switches the current query between one group at a time and **Stacked**, which shows
-all groups together. You can also use **Results as Tabs** in the palette or the **Window** menu.
+all groups together. You can also use **Results as Tabs** in the palette or the **Window** menu. Stacked scrolls to a
+comparison when you make it or ask for one it has, unless you are using another result it would scroll out of view, and
+gives it room for its header and about four rows under its toolbar and notices. When its options leave it fewer rows or
+notices, it keeps its height, so its toolbar stays in place, until the pane or the results change. Showing another query
+and coming back moves nothing either. To size the results automatically again, double-click a splitter between them, or
+press **Enter** on it. The arrow keys scroll the stack too when the selected cell would leave the view.
 **Show results** (`queryResults.grid.layout`) in Options sets the default. The button is among the first buttons to
 fold in [narrow panes](#narrow-and-short-panes).
 
@@ -541,17 +556,21 @@ fold in [narrow panes](#narrow-and-short-panes).
 
 - A tab row of results then comparisons. When the selected result is a solo **Table** (or **Plan set**) with no Pivot
   and no active filters, its row/column facts and **Save Results As** sit inline at the right end of that row so the
-  grid reclaims the second bar's height. Once a Pivot exists, a comparison is selected, or filter chips are active, a
-  view bar appears beneath with the view tabs (**Table** / **Pivot**, or the **Comparison** label), facts, filter
-  chips, Pivot status and **Save Results As**.
+  grid reclaims the second bar's height. Once a Pivot exists or filter chips are active, a view bar appears beneath with
+  the view tabs (**Table** / **Pivot**), facts, filter chips, Pivot status and **Save Results As**. A comparison never has
+  that bar: its facts and filter chips sit at the end of the tab row, and Save is in its own toolbar.
 - Numeric columns (`int`, `bigint`, `smallint`, `tinyint`, `decimal`, `numeric`, `money`, `smallmoney`, `float`, `real`,
   and BigQuery `INT64`, `NUMERIC`, `BIGNUMERIC`, `FLOAT64`) right-align their cells and column headers with tabular
   figures; column names are semibold ahead of their muted monospace SQL types. Transposed grids keep cells left-aligned
   because rows mix column types.
 - A comparison's tab reads old → new ("Result 1 → Result 3") beside the comparison icon, each side shortened in the
   middle past 16 characters ("Open ord…sult 1) → Open ord…sult 3)"); its tooltip and accessible name are its full name.
+- In a narrow pane the selected comparison keeps its tab with its close button, and its filters are beside the tabs. Its
+  row and column counts leave first, then the filters' words are cut short, and last the tab's own name.
 - Only the visible grid is mounted. Each grid keeps its scroll position, column widths, selection, orientation,
   sort and filters. If you leave at the bottom or right edge, switching back at the same size keeps that edge in view.
+  When a taller pane moves a grid up from its last rows, such as with the output on the right, the grid goes back to them
+  once the pane is shorter again, unless you scrolled or chose another row meanwhile. Stacked results do the same.
   A result's tab returns to its last view. New Pivots and comparisons show at once.
 - While running, the first result stays selected unless you pick one; after a re-run the same number is selected.
 - Find Next onto another view selects it; from a grid (F3) that grid takes focus with the match active.
@@ -561,7 +580,8 @@ fold in [narrow panes](#narrow-and-short-panes).
   opens itself when both tab rows, the grid's minimum height (or a small finished result's) and the strip fit.
 - An overfull row scrolls sideways (wheel too), keeps the selection in view and fades the hiding edge.
 - In a short pane rows fold so the grid keeps its header and two rows: first everything shares one row (counts move to the
-  status line), then in the shortest pane the grid shows alone.
+  status line), then in the shortest pane the grid shows alone. A comparison, whose toolbar and notices need room too,
+  first leaves out the line that sums up selected cells.
 - Peek's rows are never tabs.
 
 **Overflow picker.** With tabs hidden, a "+12" button at the row's end opens a themed list of every result (Pivots
@@ -671,8 +691,7 @@ Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through ma
 **Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort text by**, **White space** and
 finally Column Profile, Row Size and Pivot Results. The search field narrows last. Below 400 px the tools move to a second
 row, while the outcome stays in the first between the view tabs and the output's buttons (in **Messages**, **Execution
-plan** and **Client Statistics**, which have no such tools, the summary has the second row), so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available. A short
-pane's Pivot builder drops its explanations so **Build Pivot** stays visible.
+plan** and **Client Statistics**, which have no such tools, the summary has the second row), so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available.
 
 Use **⋯** to reach folded tools, including **Results as Tabs**, **Choose Columns…** and
 **Choose Headers…** while transposed. The menu also includes **Go to Result…**, the Cell Preview and
@@ -752,7 +771,12 @@ The **Messages** tab holds the run's log. A query that returns results also show
 | Returns no results | Only in the **Messages** tab, which opens by itself. |
 | Returns results, with only row counts and Varia's own notes | Only in the **Messages** tab. |
 | Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it, with the first error's heading and text in view. In a shorter pane it stays one line, with the first error in it if there is one. |
+| Returns results and is canceled by you | In the **Messages** tab, in red. The cancel does not count as an error, and does not show or open the strip. When Varia asked BigQuery to stop the job, its note about the job and what it may still bill also shows in the strip, closed to one line. |
 | Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
+
+A result that a cancel, a timeout or an error stopped early says which under its grid. The rows read before that stay.
+When the run also raised an error before the cancel or the timeout, the line names both, since either may have stopped it.
+In a multi-server run each server's result says how that server's part ended, or that a failure on another server stopped it.
 
 A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their
 messages follow the same rules as those of a run with results. A successful run with no results but an actual plan opens
@@ -764,10 +788,10 @@ a run with only row counts, closing the strip removes its line, and the messages
 
 Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
 **Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
-long as a grid keeps its header and about four rows (a comparison, or a cut-off result among several stacked ones, may
-keep fewer). Double-click the divider, or press **Home**, to return to automatic sizing. The height belongs to the query
-tab, and returns when a pane too short for it has room again. Until then the strip is shorter, or closes to its line if
-you didn't open it in this run. The divider doesn't respond while the pane has no room to move it.
+long as a grid keeps its header and about four rows (a cut-off result among several stacked ones may keep fewer).
+Double-click the divider, or press **Home**, to return to automatic sizing. The height belongs to the query tab, and
+returns when a pane too short for it has room again. Until then the strip is shorter, or closes to its line if you
+didn't open it in this run. The divider doesn't respond while the pane has no room to move it.
 
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
 and server filters for the current run. You can read an earlier error in the strip while the full log follows
@@ -787,6 +811,7 @@ stay plain messages.
 ## Live selection summary bar
 
 Result grids with rows and full-panel local grids reserve a 24 px footer so selecting cells keeps the grid height stable.
+A grid too short for its header and a row above the footer (two rows in a comparison) shows no footer.
 
 - **Live metrics:** Selecting two or more cells displays right-aligned chips for **Cells**, **Non-NULL**, and **Distinct**, plus **Sum**, **Avg**, **Min**, and **Max** when numeric cells are included (plus **Non-finite** if `NaN` or `±Infinity` values are present).
 - **Precision.** The worker summarizes up to 2,000 cached cells using exact decimal arithmetic. Larger or uncached selections and SQL Server float and real columns use the backend, with a 500 ms or 1,000,000-cell scan limit. Windowed BigQuery selections past cached pages display **Windowed**.

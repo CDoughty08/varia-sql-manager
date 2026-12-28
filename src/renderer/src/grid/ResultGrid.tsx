@@ -10,7 +10,7 @@ import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import { ResultError, type ResultHandle } from '../results/ResultClient'
 import { buildSelectionPlan } from '../results/selection-stats-math'
-import { capStripText, entryName, entryNumber, filteredColumns, groupOf, pivotOutOfDate, queryName, setKey, slotOf, type EntryKey, type GridSort, type ResultSetEntry } from '../results/ResultsService'
+import { capStripText, entryName, entryNumber, filteredColumns, groupOf, pivotOutOfDate, queryName, setKey, slotOf, targetOfEntry, type EntryKey, type GridSort, type ResultSetEntry } from '../results/ResultsService'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { resultsFilterSource } from '../results/ColumnFilterPopover'
 import { remoteHeader } from '../results/remote-views'
@@ -18,7 +18,8 @@ import { compareDetails, compareSources, compareText, type CompareInfo } from '.
 import { highlightText, type SetHighlights } from '../results/HighlightsService'
 import ComparisonToolbar from '../results/ComparisonToolbar'
 import { pivotStrip, type PivotInfo } from '../results/pivot'
-import { formatBytes, formatCount } from '../results/status'
+import { formatBytes, formatCount, incompleteText } from '../results/status'
+import { gridLimits as g } from './constants'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridShellBusy, type GridSpec, type StripLead } from './GridShell'
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
 import { gridOperation, operationNoun } from '../results/operations'
@@ -56,7 +57,7 @@ export interface ResultGridProps {
   readonly sort?: GridSort
   onFocus(key: EntryKey): void
   /** Whether the set's columns are wider than its grid (it needs a horizontal scroll bar), for sizing the stack to its rows. */
-  onWide?(key: EntryKey, wide: boolean): void
+  onWide?(key: EntryKey, wide: boolean, sized: boolean): void
 }
 
 /** What a comparison's gutter calls its inputs (the names they were compared under) and the larger one's row count. */
@@ -67,7 +68,6 @@ export function diffSidesOf(info: Pick<CompareInfo, 'left' | 'right' | 'leftNumb
 }
 
 const lostText = 'These results are no longer available because the SQL backend restarted.'
-const incompleteText = 'This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.'
 export const windowedText = 'This result is windowed in BigQuery: rows are read as you scroll. Load it into memory to sort, filter, search or pivot it.'
 /** A windowed result too large for the result memory free now: Load into memory is not offered until there is room, and
  *  a sample is offered instead. */
@@ -169,6 +169,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const cancelKey = useKeybindingLabel('query.cancel')
   const marked = useSyncExternalStore(highlights.subscribe, () => highlights.getSnapshot()[tabId]?.get(entry.key))
   const compared = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().info.get(setKey(entry.descriptor)))
+  const notices = useSyncExternalStore(compare.subscribe, () => compare.noticeCount(entry))
   // A comparison's inputs, each the entry its link goes to while that exact result is open (else it reads closed), as a
   // string so the grid renders again only when one closes.
   const baselineKeys = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().baselines.map(b => `${b.generation}:${b.resultId}`).join(','))
@@ -352,7 +353,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
         if (target) void commands.execute('output.copy', argsFor({ ...target, drawn: shownRef.current.handle }), 'keybinding')
       },
       onEscape: () => results.cancelTabJob(tabId),
-      onWide: wide => latest.current.onWide?.(key, wide),
+      onWide: (wide, sized) => latest.current.onWide?.(key, wide, sized),
       onOpenValue: (row, column) => {
         const role = entry.descriptor.columns[column]?.role
         // Bare grids (Peek, Properties Preview) have no Cell Preview drawer and keep opening values in a new tab.
@@ -516,7 +517,15 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const expiredMark = useSyncExternalStore(results.subscribe, () => results.isExpired(tabId, key))
   const onExpired = useCallback(() => results.markExpired(tabId, key), [results, tabId, key])
   const loadNote = lost ? undefined : loadingText(loading, snapshot)
-  const other = lost ? undefined : loadNote ?? (snapshot.incomplete && !incompleteNoted ? incompleteText : truncation ?? highlightNote ?? (loadable ? windowedText : needsRoom ? sampleable ? windowedFullText : windowedNoRoomText : undefined))
+  const noteStopped = snapshot.incomplete && !incompleteNoted
+  const stopped = useSyncExternalStore(results.subscribe, () => {
+    const tab = noteStopped ? results.getSnapshot()[tabId] : undefined, target = tab && targetOfEntry(tab, entry)
+    if (!tab) return undefined
+    // An error noted later (a refused load, a failed sort) stopped nothing.
+    const own = tab.messages.slice(0, tab.messages.length - tab.notes)
+    return incompleteText(target ? target.phase : tab.status, target ? own.filter(message => message.targetKey === target.targetKey) : own)
+  })
+  const other = lost ? undefined : loadNote ?? stopped ?? truncation ?? highlightNote ?? (loadable ? windowedText : needsRoom ? sampleable ? windowedFullText : windowedNoRoomText : undefined)
   const note = cap && other ? `${cap} ${other}` : cap ?? other
   // A comparison's strip starts with links to its inputs: one goes to that grid (focused, so the stack scrolls to it).
   const rootEl = useRef<HTMLDivElement | null>(null), hadFocus = useRef(false)
@@ -596,7 +605,8 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     update={{ resultCount: count, showTypes, rowSize, ...turnedView ? { headerColumn: headerColumn ?? null } : {} }} gone={lost ? lostText : undefined}
     strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {}, ...plain ? { plain } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
     summary={snapshot.state === 'open' || shownRows > 0 || turnedView || !!sort?.filters.length ? <SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} /> : undefined}
-    head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined} />
+    head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined}
+    headHeight={g.comparisonBarHeight + notices * g.comparisonNoticeHeight} />
 }
 
 /**

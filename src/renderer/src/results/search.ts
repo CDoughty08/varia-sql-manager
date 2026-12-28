@@ -71,6 +71,9 @@ interface GridRun {
   /** Every distinct column that matched across all searched rows (used in both mode to keep those columns undimmed). */
   matchedColumns: readonly number[]
 }
+/** Where a new search starts: the entries in the order it looks through them, the one on screen first, then the ones after
+ *  it, around the end; and the active cell of the first. */
+interface SearchStart { readonly order: readonly EntryKey[]; readonly cell?: { readonly row: number; readonly column: number } }
 type ActiveMatch = { readonly kind: 'cell'; readonly grid: GridRun; readonly local: number } | { readonly kind: 'column'; readonly key: EntryKey; readonly column: number }
 interface TabState {
   text: string
@@ -82,6 +85,8 @@ interface TabState {
   /** A windowed result answered REMOTE_RESULT while others were searched. */
   skipped?: boolean
   current: number
+  /** Where the search that has no active match yet looks for its first. */
+  start?: SearchStart
   grids: GridRun[]
   /** Columns mode: each grid's matching columns, by entry key. */
   names: Map<EntryKey, number[]>
@@ -121,19 +126,27 @@ export const searchDelayMs = 200
 /** The live region speaks a count only once it has stayed the same this long. */
 export const announceDelayMs = 500
 const searchFailed = 'The results could not be searched.'
+/** A search from an active cell reads its matches from this many rows above it, so the rows on screen above are marked too. */
+const rowsAboveStart = 200
+/** Whether an answer's run of matches ends above `row` with more of them to come. */
+const endsBefore = (found: ResultsSearchResult, row: number) =>
+  found.matchRows.length > 0 && found.matchRows[found.matchRows.length - 1]! < row && found.first + found.matchRows.length < found.total
+type SearchedResults = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'focusedEntry' | 'viewState'>
 
 export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, TabSearch>>> implements Disposable {
-  private readonly results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf'>
+  private readonly results: SearchedResults
   private readonly timers: Timers
   private readonly maxMatches: number
   private readonly tabs = new Map<string, TabState>()
   /** Each held run's matched cells, by its rows (a new run brings new rows): a step only moves the active marker, so it
    *  rebuilds no grid's set. */
   private readonly cellSets = new WeakMap<readonly number[], ReadonlySet<number>>()
+  /** What each tab's stack says it has on screen (`trackShown`). */
+  private readonly shown = new Map<string, () => EntryKey | undefined>()
   private readonly unsubscribe: () => void
   private disposed = false
 
-  constructor(o: { results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf'>; timers?: Timers; maxMatches?: number }) {
+  constructor(o: { results: SearchedResults; timers?: Timers; maxMatches?: number }) {
     super({})
     this.results = o.results
     this.timers = o.timers ?? browserTimers
@@ -168,7 +181,7 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     if (tab.timer !== undefined) return this.restart(tabId, tab, 0)
     const total = this.total(tab)
     if (total === 0) return
-    tab.current = tab.current < 0 ? (delta > 0 ? 0 : total - 1) : (tab.current + delta + total) % total
+    tab.current = tab.current < 0 ? (delta > 0 ? this.startPlace(tab) : total - 1) : (tab.current + delta + total) % total
     this.reveal(tab, select)
     // A failed run read said so; this step reads again if it needs to, and says so again if that fails.
     if (tab.status === 'failed') { tab.status = 'done'; tab.error = tab.partialError }
@@ -183,6 +196,13 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     return !!tab && tab.reveal > 0 && tab.revealKey === key && tab.revealed !== tab.reveal
   }
   revealed(tabId: string): void { const tab = this.tabs.get(tabId); if (tab) tab.revealed = tab.reveal }
+
+  /** A stack can be scrolled away from the grid last used: while it is drawn it says which of its grids is on screen, which
+   *  is where a new search starts. */
+  trackShown(tabId: string, shown: () => EntryKey | undefined): Disposable {
+    this.shown.set(tabId, shown)
+    return { dispose: () => { if (this.shown.get(tabId) === shown) this.shown.delete(tabId) } }
+  }
 
   /** Clears the text and the marks. */
   clear(tabId: string): void { if (this.tabs.get(tabId)?.text) this.setText(tabId, '', true) }
@@ -297,13 +317,24 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     return { names, columnCount }
   }
 
+  /** Where a search that has no active match yet looks for one: in the grid on screen, from its active cell. */
+  private startOf(tabId: string, targets: readonly { readonly key: EntryKey }[]): SearchStart {
+    const keys = targets.map(target => target.key), shown = this.shown.get(tabId)?.() ?? this.results.focusedEntry(tabId)?.key
+    const first = Math.max(0, keys.findIndex(key => key === shown)), key = keys[first]
+    const cell = key === undefined ? undefined : this.results.viewState(tabId).grids.get(key)?.selection?.active
+    return { order: [...keys.slice(first), ...keys.slice(0, first)], ...cell ? { cell } : {} }
+  }
+
   /** Searches every grid in turn (one search at a time, as each reads all its rows). `fresh`: a new text or mode, whose
-   *  first match becomes active and scrolls into view; otherwise the active match keeps its place where it can. */
+   *  match at or after the active cell of the grid on screen becomes active and scrolls into view; otherwise the active
+   *  match keeps its place where it can. */
   private run(tabId: string, tab: TabState, fresh: boolean): void {
     const results = this.results.getSnapshot()[tabId]
     tab.signature = this.signatureOf(tabId, results)
     const targets = this.targets(tabId, results)
     const both = tab.mode === 'both'
+    // The grid on screen is searched first, so its match shows without waiting for the others.
+    const start = tab.start = fresh || tab.current < 0 ? this.startOf(tabId, targets) : undefined
     const matched = tab.mode === 'columns' || both ? this.matchColumnNames(tab.text, results) : undefined
     if (tab.mode === 'columns') {
       // The active column and the entries that stood before its entry, to find it again among the new matches.
@@ -313,7 +344,7 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
       tab.columnCount = matched!.columnCount
       tab.status = 'done'
       const total = this.total(tab)
-      tab.current = total === 0 ? -1 : fresh || tab.current < 0 ? 0 : !at ? Math.min(tab.current, total - 1)
+      tab.current = total === 0 ? -1 : start ? this.startPlace(tab) : !at ? Math.min(tab.current, total - 1)
         : placeAmong([...tab.names].map(([key, hits]) => ({ key, total: hits.length })), at.key, before, () => Math.max(0, tab.names.get(at.key)!.indexOf(at.column)), total)
       if (tab.revealPending && total > 0) this.reveal(tab)
       tab.revealPending = false
@@ -337,14 +368,14 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     let cellError: string | undefined
     const end = (failure: string | undefined) => {
       tab.abort = undefined
-      if (!fresh) {
+      if (!fresh && tab.current >= 0) {
         tab.current = both ? this.placeInBoth(tab, matched!.names, grids) : this.placeIn(tab, grids)
       }
       if (both) { tab.names = matched!.names; tab.columnCount = matched!.columnCount }
       tab.grids = grids
+      if (tab.current < 0) tab.current = this.startPlace(tab)
       const stepped = !fresh && tab.reveal !== steps
       if (tab.revealPending && this.total(tab) > 0) {
-        if (tab.current < 0) tab.current = 0
         this.reveal(tab)
       } else if (stepped && tab.current >= 0) {
         // Shown again as the step showed it: a step from a grid still moves its active cell.
@@ -374,9 +405,8 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
       if (both) {
         tab.names = matched!.names
         tab.columnCount = matched!.columnCount
-        // In both mode, if the first grid already has a column-name hit it is always match 0 and can reveal at once.
-        const firstKey = targets[0]?.key
-        if (firstKey !== undefined && (tab.names.get(firstKey)?.length ?? 0) > 0) { tab.current = 0; this.reveal(tab) }
+        // In both mode a column-name hit in the grid on screen is the first match, and can reveal at once.
+        if (this.startReady(tab, new Set())) { tab.current = this.startPlace(tab); this.reveal(tab) }
       }
     }
     tab.status = 'searching'
@@ -384,24 +414,35 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     this.publishTab(tabId, tab)
     void (async () => {
       let failure: string | undefined
-      const orderOf = new Map(targets.map((target, at) => [target.key, at]))
-      for (let index = 0; index < targets.length; index++) {
-        const target = targets[index]
+      const orderOf = new Map(targets.map((target, at) => [target.key, at])), placeOf = (key: EntryKey) => orderOf.get(key) ?? -1
+      const byKey = new Map(targets.map(target => [target.key, target])), searched = new Set<EntryKey>()
+      // `grids` keeps the order the matches are numbered in, whatever order they are searched in.
+      const add = (run: GridRun) => {
+        const at = grids.findIndex(grid => placeOf(grid.key) > placeOf(run.key))
+        grids.splice(at < 0 ? grids.length : at, 0, run)
+      }
+      for (const target of start ? start.order.map(key => byKey.get(key)!) : targets) {
         if (abort.signal.aborted) return
         const unchanged = same(target)
-        if (unchanged) { grids.push(unchanged); continue }
+        if (unchanged) { add(unchanged); continue }
         try {
-          const found = await target.handle.search(tab.text, 0, { maxMatches: this.maxMatches, signal: abort.signal })
+          const row = target.key === start?.order[0] ? start.cell?.row : undefined
+          let from = Math.max(0, (row ?? 0) - rowsAboveStart)
+          let found = await target.handle.search(tab.text, from, { maxMatches: this.maxMatches, signal: abort.signal })
+          // Many matches to a row can fill the answer before the active cell: read again from closer to it, then from its row.
+          for (let again = 0; again < 2 && !abort.signal.aborted && row !== undefined && from < row && endsBefore(found, row); again++) {
+            from = again === 0 ? row - Math.floor((found.matchRows[found.matchRows.length - 1]! - from) / 2) : row
+            found = await target.handle.search(tab.text, from, { maxMatches: this.maxMatches, signal: abort.signal })
+          }
           if (abort.signal.aborted) return
           const run = this.gridRun(target, found)
-          // In fresh both mode, the user may have stepped onto a later grid's column hit before this grid's cells
-          // resolved; inserting this grid's cell hits shifts that later match's index by run.total.
-          if (fresh && both && tab.current >= 0 && run.total > 0) {
+          // This grid's matches shift the place of an active match in a grid after it.
+          if (fresh && tab.current >= 0 && run.total > 0) {
             const active = this.locateMatch(tab)
             const activeKey = active ? (active.kind === 'column' ? active.key : active.grid.key) : undefined
-            if (activeKey !== undefined && (orderOf.get(activeKey) ?? -1) > index) tab.current += run.total
+            if (activeKey !== undefined && placeOf(activeKey) > placeOf(run.key)) tab.current += run.total
           }
-          grids.push(run)
+          add(run)
         } catch (error) {
           if (abort.signal.aborted || isAbort(error)) return
           if (error instanceof ResultError && error.code === 'REMOTE_RESULT') skipped = true
@@ -410,29 +451,48 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
           failure ??= error instanceof Error ? error.message : searchFailed
         }
         if (!fresh) continue
-        if (tab.current < 0 && this.firstMatchReady(tab, targets, index)) { tab.current = 0; this.reveal(tab) }
+        searched.add(target.key)
+        const found = tab.current < 0 && this.startReady(tab, searched)
+        if (found) { tab.current = this.startPlace(tab); this.reveal(tab) }
         this.publishTab(tabId, tab)
+        // Its match can be outside the run the search returned (one before the active cell).
+        if (found) void this.ensureRun(tabId, tab)
       }
       if (abort.signal.aborted) return
       end(failure)
     })()
   }
 
-  /** Whether match 0 is settled after searching through `searchedIndex` of `targets`: in values mode any match found so
-   *  far is already first; in both mode match 0 cannot shift once every grid before the matching entry has been searched. */
-  private firstMatchReady(tab: TabState, targets: readonly { readonly key: EntryKey }[], searchedIndex: number): boolean {
-    if (this.total(tab) === 0) return false
-    if (tab.mode !== 'both') return true
-    const byKey = new Map(tab.grids.map(grid => [grid.key, grid]))
-    for (let i = 0; i < targets.length; i++) {
-      const key = targets[i].key
-      const colHits = tab.names.get(key)?.length ?? 0
-      const cellHits = byKey.get(key)?.total ?? 0
-      if (colHits > 0) return i <= searchedIndex + 1
-      if (cellHits > 0) return true
-      if (i > searchedIndex) return false
+  /** Whether the match a new search starts at is known once the grids in `searched` are: the first grid that has one, in the
+   *  order the search looks through them, with none before it still to answer. */
+  private startReady(tab: TabState, searched: ReadonlySet<EntryKey>): boolean {
+    for (const key of tab.start?.order ?? []) {
+      if (tab.mode !== 'values' && (tab.names.get(key)?.length ?? 0) > 0) return true
+      if (!searched.has(key)) return false
+      if ((tab.grids.find(grid => grid.key === key)?.total ?? 0) > 0) return true
     }
     return false
+  }
+
+  /** The place among all matches of the one a new search starts at: in the first grid with a match, looking from the grid on
+   *  screen. There it is the first at or after its active cell, else its first of all: matching column names, which are
+   *  always on screen, come before cells. -1 with no match. */
+  private startPlace(tab: TabState): number {
+    const headsOf = (key: EntryKey) => tab.mode === 'values' ? [] : tab.names.get(key) ?? []
+    const gridOf = (key: EntryKey) => tab.mode === 'columns' ? undefined : tab.grids.find(grid => grid.key === key)
+    const key = tab.start?.order.find(key => headsOf(key).length > 0 || (gridOf(key)?.total ?? 0) > 0)
+    if (key === undefined) return this.total(tab) > 0 ? 0 : -1
+    let offset = 0
+    for (const before of tab.mode === 'values' ? tab.grids.map(grid => grid.key) : tab.names.keys()) {
+      if (before === key) break
+      offset += headsOf(before).length + (gridOf(before)?.total ?? 0)
+    }
+    const cell = key === tab.start!.order[0] ? tab.start!.cell : undefined, heads = headsOf(key), grid = gridOf(key)
+    if (heads.length > 0) return offset + (cell ? Math.max(0, heads.findIndex(column => column >= cell.column)) : 0)
+    if (!cell || !grid) return offset
+    const { row, column } = cell, at = grid.rows.findIndex((matchRow, k) => matchRow > row || matchRow === row && grid.columns[k] >= column)
+    const local = grid.first + (at < 0 ? grid.rows.length : at)
+    return offset + (local < grid.total ? local : 0)
   }
 
   /**

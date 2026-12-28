@@ -258,12 +258,12 @@ describe('Transpose Selected Rows', () => {
   })
 
   it('leaves the grid a table when the filter fails, or its result is closed before it shows', async () => {
-    const { commands, results, resultSelection, tab, key, on, cells, orientation, handle } = await ran()
+    const { commands, notifications, results, resultSelection, tab, key, on, cells, orientation, handle } = await ran()
     const failing = nextView(handle())
     resultSelection.set(tab.id, cells(0, 2, 4))
     await commands.execute('output.transposeSelectedRows', on(), 'menu')
     await failing.fail('The view could not be built.')
-    expect(results.getSnapshot()[tab.id].jobNotice).toContain('Could not filter the results')
+    expect(notifications.getSnapshot().visible.at(-1)).toMatchObject({ severity: 'error', message: expect.stringContaining('Could not filter the results: The view could not be built.') })
     expect(orientation()).toEqual({ transposed: false })
     // Result 2: closed while its view is built.
     const closing = nextView(handle(1)), closed = key(1)
