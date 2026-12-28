@@ -147,7 +147,7 @@ type in the right-pane header, **Reset** sits at the top of the connections rail
 open on Connection Properties, newly typed passwords offer a show/hide toggle (saved passwords never leave main and show
 an inline saved-password indicator instead), **Advanced** opens inline with filtering and a count badge, and **Connection
 String** adds Copy and Parse & Fill Form. Removing a History entry offers inline **Undo** (restoring its recency, though
-any remembered password was already removed and must be re-entered); the form stays as it is, unless it showed that entry. The footer keeps Test Connection beside Save,
+any remembered password was already removed and must be re-entered); the form stays as you left it, and is the entry's again if it showed that one. The footer keeps Test Connection beside Save,
 Connect and Cancel. When SQL Server returns error `18487` (password expired) or `18488` (password must be changed at
 first login), Connect opens an inline **Change Password** panel showing the current login and server, prompts for the
 new password and confirmation (plus the current password when none is entered or saved), says in one line under the
@@ -218,7 +218,7 @@ certificate and tests again rather than connecting. While it runs the
 form is locked, the button reads Stop, and Escape or Cancel stops the test without closing the dialog. Cancel, Escape or the
 close button asks **Save changes to *name*?** (Save, Don't Save, Cancel) when a saved entry has edits that were not saved.
 Choosing another saved connection asks the same before it replaces the form of its server type; a double-click or Enter
-connects after the answer. For a connection that is not saved yet, they ask **Save *name* to History?** (the server when it has no name) once
+connects after the answer. For a connection that is not saved yet, all of these ask **Save *name* to History?** (the server when it has no name) once
 the user has changed the form (server, login, settings or labels), no saved entry already has its settings, and Save is
 available (a server and authentication filled in); a Save that then fails (such as for a blank Custom environment label), or that saves but could not keep or forget a password as asked or left Object Explorer connections needing the new one, says so and keeps the dialog open. Removing the entry the form edits, or a typed password alone, does not ask.
 Focus stays in the dialog: a press on its text focuses the dialog, and a button that saving disables or Remove takes

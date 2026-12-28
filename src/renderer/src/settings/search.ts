@@ -1,6 +1,6 @@
 // The Options search box: which pages and rows match, and where in a label, without the DOM.
 import type { Platform } from '../../../shared/commands/keybindings'
-import { FORMAT_RULES, FORMAT_RULE_UI_BY_KEY } from '../../../shared/formatting'
+import { FORMAT_RULES, FORMAT_RULE_UI_BY_KEY, FORMAT_SECTION_META } from '../../../shared/formatting'
 import { pagePath, settingDefs, settingPages, settingsLimits, visibleSettings, type SettingDef, type SettingPage } from '../../../shared/settings/catalog'
 
 /** Search text as matched: trimmed, runs of whitespace as one space, case-folded, at most `searchChars`. */
@@ -22,7 +22,14 @@ const pageContents: Readonly<Record<string, readonly PageContent[]>> = {
   'environment.queryHistory': [
     { label: 'Clear History', words: ['Stored history', 'delete history', 'remove recorded queries'] }
   ],
-  'textEditor.sqlFormatting': FORMAT_RULES.map(rule => ({ label: FORMAT_RULE_UI_BY_KEY[rule.key].label, words: rule.key === 'commaPos' ? ['Leading comma', 'Trailing comma'] : [] })),
+  'textEditor.sqlFormatting': [
+    { label: 'Formatting profiles', words: ['Built-in Profiles', 'Custom Profiles', 'New profile', 'Duplicate profile', 'Rename profile', 'Delete profile', 'Import profile', 'Export profile', 'Detect Style', 'Extends'] },
+    { label: 'Folder Trust', words: ['.varia-format.json', 'Trust Folder', 'trusted folders', 'Revoke'] },
+    { label: 'Rule classes in this profile', words: ['Layout', 'Casing', 'Normalize', 'Rewrite'] },
+    { label: 'Scoped formatting defaults', words: ['Global default', 'T-SQL default', 'BigQuery default', 'Connection default', 'Built-in fallback'] },
+    { label: 'Live Preview', words: ['Formatting Report', 'Apply to query'] },
+    ...FORMAT_RULES.map(rule => ({ label: FORMAT_RULE_UI_BY_KEY[rule.key].label, words: [FORMAT_SECTION_META[rule.section].label, ...rule.key === 'commaPos' ? ['Leading comma', 'Trailing comma'] : []] }))
+  ],
   'textEditor.queryHints.general': [
     { label: 'Visibility presets', words: ['Visibility preset', 'Preset target', 'Include customized settings', 'Use preset', 'Undo preset'] }
   ],

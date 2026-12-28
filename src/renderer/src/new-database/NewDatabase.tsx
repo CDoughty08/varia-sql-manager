@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent 
 import { useDomRowCopy } from '../grid/row-copy'
 import { actionLimits, dialogSpecs, type PageId } from '../../../shared/actions/catalog.ts'
 import { autogrowthText, fileTypeLabel, notApplicable, optionDef, type Growth } from '../../../shared/actions/database.ts'
-import { newDatabaseBaseline, newDatabaseOptionKeys, newDatabaseScopedKeys, primaryFilegroup, type NewDatabaseProblem, type NewFilegroupType, type NewFileType } from '../../../shared/actions/new-database.ts'
+import { databaseNameNeeded, newDatabaseBaseline, newDatabaseOptionKeys, newDatabaseScopedKeys, primaryFilegroup, type NewDatabaseProblem, type NewFilegroupType, type NewFileType } from '../../../shared/actions/new-database.ts'
 import type { DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -142,7 +142,7 @@ function GeneralSection({ state, editable, problems, waiting, service }: Section
   }
   return <div className="new-database-general" ref={root}>
     <div className="properties-fields">
-      <PropertyField id={nameId} label="Database name" error={nameError}>
+      <PropertyField id={nameId} label="Database name" error={nameError} reserve={databaseNameNeeded} onLeave={() => service.leaveName(state.id, 'name')}>
         <input id={nameId} className="property-input" type="text" maxLength={128} spellCheck={false} autoComplete="off" value={state.name} disabled={!editable} data-new-database-focus
           {...fieldAria(nameId, { error: nameError })} onChange={event => service.setName(state.id, event.target.value)} />
       </PropertyField>
@@ -168,7 +168,7 @@ function GeneralSection({ state, editable, problems, waiting, service }: Section
           return <tr key={row.key} data-file-row={index} data-row-key={row.key} data-selected={selected === row.key || undefined} onFocus={() => setSelected(row.key)} onClick={() => setSelected(row.key)}>
             <td><EndInput className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Logical Name of ${label}`} value={row.name} title={row.name || undefined} disabled={!editable}
               {...problemAria(fileProblemsId, fileProblems.findIndex(problem => problem.file === index && problem.column === 'name'))} onChange={event => service.setFile(state.id, row.key, { name: event.target.value })}
-              onBlur={event => { if (leftField(event)) service.leaveRow(state.id, row.key) }} /></td>
+              onBlur={event => { if (leftField(event)) service.leaveName(state.id, row.key) }} /></td>
             <td data-wrap="never">{primary ? fileTypeLabel.rows
               : <select className="new-database-cell new-database-type" aria-label={`File Type of ${label}`} value={row.type} disabled={!editable} onChange={event => service.setFile(state.id, row.key, { type: event.target.value as NewFileType })}>
                 {fileTypesFor(state, row).map(type => <option key={type} value={type}>{fileTypeLabel[type]}</option>)}
@@ -310,7 +310,7 @@ function FilegroupsSection({ state, editable, problems, waiting, service }: Sect
             return <tr key={group.key} data-row-key={group.key} data-selected={selected === group.key || undefined} onFocus={() => setSelected(group.key)} onClick={() => setSelected(group.key)}>
               <td>{primary ? primaryFilegroup : <input className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Name of filegroup ${index + 1}`} value={group.name}
                 title={group.name || undefined} disabled={!editable} {...problemAria(problemsId, own.findIndex(problem => problem.filegroup === index))}
-                onChange={event => service.setFilegroup(state.id, group.key, { name: event.target.value })} onBlur={event => { if (leftField(event)) service.leaveRow(state.id, group.key) }} />}</td>
+                onChange={event => service.setFilegroup(state.id, group.key, { name: event.target.value })} onBlur={event => { if (leftField(event)) service.leaveName(state.id, group.key) }} />}</td>
               <td data-wrap="never">{filesIn(group)}</td>
               {type === 'rows' && flag(group, index, 'readOnly', 'Read-Only', primary)}
               {type !== 'memoryOptimized' && flag(group, index, 'isDefault', 'Default', false)}

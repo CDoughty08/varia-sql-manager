@@ -5,14 +5,14 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
-- **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules, Clear History, the proxy sign-in, the hint visibility presets, the theme buttons and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.
+- **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules and profile commands, Clear History, the proxy sign-in, the hint visibility presets, the theme buttons and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.
 - **Categories in Options could not be closed with the mouse:** Click the arrow beside a category to open or close it. The page you are on stays open.
-- **Undo in Connect replaced what you had typed:** Undoing the removal of a saved connection now only puts it back in the list. The form changes only if it was showing that connection.
+- **Undo in Connect replaced what you had typed:** Undoing the removal of a saved connection now only puts it back in the list. The form keeps what you typed, also when it was showing that connection.
 - **Choosing another saved connection dropped your edits:** If the Connect form has unsaved changes, clicking a saved connection now asks whether to save them, as closing the window does. A double-click or Enter connects after you answer.
 - **Microsoft Entra MFA sign-in started by itself:** Moving into Database Name no longer opens the browser. Use the button beside the field to load the list. While it waits for the browser, the button or Escape stops it.
 - **Deleting a connection folder could not be undone:** The message now has Undo, which puts the folder back in its place with its connections.
 - **A double-click deleted two folders or connections:** The second click of a double-click on the delete button in Connect no longer removes the next one in the list.
-- **New rows showed errors before you typed:** In New Database, a file or filegroup you just added no longer shows an error or disables OK. The error appears when you leave the name empty or press OK or Script. Filegroup errors are now listed under their own table.
+- **New rows showed errors before you typed:** In New Database, a file or filegroup you just added no longer shows an error or disables OK. The error appears when you leave the name empty or press OK or Script, and OK moves to the field. An empty database name is now an error too once you leave it. Filegroup errors are now listed under their own table.
 - **Choosing Device in Restore Database showed an error at once:** The Device row now asks for the backup files in a plain note, and the Database and Device buttons stay in place. Restore Files and Filegroups does the same.
 - **New Property in Table Properties said "Enter a name." at once:** It now says so only when you leave the name empty or press Apply or Script.
 - **Fields with an error lost their red border under the pointer:** The border now stays red.

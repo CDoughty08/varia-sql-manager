@@ -846,6 +846,10 @@ try {
   await expect(newDatabase().getByText('3 of 256 files · paths are on the server server-a', { exact: true })).toBeVisible()
   await expect(newVerb('OK')).toBeEnabled()
   await expect(newFiles().getByLabel('Logical Name of File 3', { exact: true })).toBeFocused()
+  // A press on OK leaves the empty name first, which must not take OK away from under the pointer: it goes back to the field.
+  await newVerb('OK').click()
+  await expect(newDatabase().getByText('File 3: enter a logical name.', { exact: true })).toHaveCount(1)
+  await expect(newFiles().getByLabel('Logical Name of File 3', { exact: true })).toBeFocused()
   await newFiles().getByLabel('Logical Name of File 3', { exact: true }).fill('Sales2')
   await expect(newFiles().getByLabel('File Name of Sales2', { exact: true })).toHaveAttribute('placeholder', /^\u2066Sales2\.ndf\u2069$/)
   // Forced colours drop the selection's fill, so the row Remove takes is outlined.

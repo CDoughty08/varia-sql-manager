@@ -220,7 +220,7 @@ function focusAfter(documentId: string, target: CommandId | 'run', frames = 4): 
     const element = target === 'run' ? frame?.querySelector<HTMLElement>(`#${CSS.escape(`restore-${documentId}-run`)}`) : frame?.querySelector<HTMLElement>(`[data-command="${CSS.escape(target)}"]`)
     element?.focus()
     // The verb is enabled, or the panel drawn, once the answer's state has rendered: try again for a few frames until it takes focus.
-    if (element?.ownerDocument.activeElement !== element && frames > 1) focusAfter(documentId, target, frames - 1)
+    if ((!element || element.ownerDocument.activeElement !== element) && frames > 1) focusAfter(documentId, target, frames - 1)
   })
 }
 
@@ -234,9 +234,13 @@ function VerbQuestion({ documentId, verb, label, textId, children, danger, safe,
   readonly danger: string; readonly safe: string; readonly onDanger: () => void; readonly onSafe: () => void
 }) {
   // A hidden tab's document is unmounted, and the question with it: it does not stay pending where nobody can answer it.
-  const leave = useRef(onSafe)
+  const leave = useRef(onSafe), mounted = useRef(false)
   leave.current = onSafe
-  useEffect(() => () => leave.current(), [])
+  useEffect(() => {
+    mounted.current = true
+    // A microtask later, so React's development double run (StrictMode) does not answer a question that is still there.
+    return () => { mounted.current = false; queueMicrotask(() => { if (!mounted.current) leave.current() }) }
+  }, [])
   // Withdrawn while it has the focus (its server was lost), or answered: the page holds the focus until the answer moves it on.
   useLayoutEffect(() => () => { if (windows.activeElement()?.closest('.restore-question')) focusPage(documentId) }, [documentId])
   const anchor = () => {

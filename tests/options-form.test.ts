@@ -81,6 +81,12 @@ describe('Options search', () => {
       expect(searchAllOptions(label, 'win32')!.pages.find(item => item.page.id === 'textEditor.sqlFormatting')?.contents, label).toContain(label)
     }
     expect(only('leading comma').contents).toEqual(['Comma position'])
+    // The page's own commands and choices beside its rules, as it names them.
+    for (const [text, contents] of [['detect style', 'Formatting profiles'], ['import profile', 'Formatting profiles'], ['new profile', 'Formatting profiles'], ['duplicate profile', 'Formatting profiles'], ['rename profile', 'Formatting profiles'], ['extends', 'Formatting profiles'],
+      ['folder trust', 'Folder Trust'], ['.varia-format.json', 'Folder Trust'], ['rule classes', 'Rule classes in this profile'], ['scoped formatting', 'Scoped formatting defaults'], ['formatting report', 'Live Preview'], ['apply to query', 'Live Preview']]) {
+      expect(only(text), text).toMatchObject({ page: { id: 'textEditor.sqlFormatting' }, opensPage: true })
+      expect(only(text).contents, text).toContain(contents)
+    }
     expect(only('clear history')).toMatchObject({ page: { id: 'environment.queryHistory' }, contents: ['Clear History'], opensPage: true })
     expect(only('proxy password')).toMatchObject({ page: { id: 'environment.network' }, contents: ['Proxy sign-in'], opensPage: true })
     expect(only('pairing')).toMatchObject({ page: { id: 'integrationServices.remoteHost' }, contents: ['Live Pairing Code & Host Fingerprint', 'Paired Clients'], count: 2 })

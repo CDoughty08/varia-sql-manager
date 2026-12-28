@@ -15,7 +15,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { setScriptOpen } from '../src/renderer/src/kit/document-frame'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import NewDatabase from '../src/renderer/src/new-database/NewDatabase'
-import { filegroupsFor, fileTypesFor, newDatabaseDesign, newDatabaseKey, newDatabaseMessages, newDatabaseStateProblems, previewDelayMs } from '../src/renderer/src/new-database/NewDatabaseService'
+import { filegroupsFor, fileTypesFor, newDatabaseDesign, newDatabaseKey, newDatabaseMessages, newDatabaseShownProblems, newDatabaseStateProblems, previewDelayMs } from '../src/renderer/src/new-database/NewDatabaseService'
 import { databaseModel } from './fixtures/database-properties'
 import { deferred } from './fixtures/documents'
 import { expectStopped } from './fixtures/stopped'
@@ -192,10 +192,20 @@ describe('New Database as a document', () => {
     const marks = () => [...page.querySelectorAll<HTMLElement>('.document-nav [data-section]')].filter(item => item.querySelector('[data-icon="error"], .codicon-error')).map(item => item.dataset.section)
     const field = (label: string) => page.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
     const press = (label: string) => act(async () => { [...page.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === label)!.click() })
-    // The database's name is not an error either while another field is filled in first.
+    // The end of a name that does not fit shows, as of a path.
+    expect([...page.querySelectorAll('input[aria-label^="Logical Name of"]')].map(input => input.classList.contains('end-input'))).toEqual([true, true])
+    // The database's name is not an error either while another field is filled in first, but it is once it is left empty: OK
+    // waits for it. The files that follow it say nothing of their own.
     act(() => newDatabase.setOwner(id, 'sa'))
     expect([shown(), newDatabase.canCreate(id)]).toEqual([[], false])
+    const name = page.querySelector<HTMLInputElement>('[data-new-database-focus]')!, room = () => name.closest('.property-field')!.querySelector('.property-field-reserve')?.getAttribute('data-reserve')
+    expect(room()).toBe('Enter a database name.')
+    act(() => name.focus())
+    act(() => name.blur())
+    expect([shown(), marks(), room(), page.querySelectorAll('.new-database-problems').length]).toEqual([['Enter a database name.'], ['general'], undefined, 0])
+    expect(name.getAttribute('aria-invalid')).toBe('true')
     act(() => newDatabase.setName(id, 'Sales'))
+    expect([shown(), room()]).toEqual([[], 'Enter a database name.'])
     await press('Add Filegroup to Rows')
     expect(document.activeElement).toBe(field('Name of filegroup 2'))
     expect([shown(), marks(), newDatabase.canCreate(id)]).toEqual([[], [], true])
@@ -208,7 +218,13 @@ describe('New Database as a document', () => {
     expect(rows().querySelector('.property-field-reserve')).toBeNull()
     const described = field('Name of filegroup 2').getAttribute('aria-describedby')!
     expect(document.getElementById(described)?.textContent).toBe('Enter a name for the filegroup.')
-    expect([marks(), newDatabase.canCreate(id)]).toEqual([['filegroups'], false])
+    // A press on OK leaves the field first, so OK stays for it, and goes to what is wrong.
+    expect([marks(), newDatabase.canCreate(id)]).toEqual([['filegroups'], true])
+    const ok = () => page.querySelector<HTMLButtonElement>('[data-command="newDatabase.ok"]')!
+    expect(ok().disabled).toBe(false)
+    act(() => ok().focus())
+    await act(async () => { ok().click(); await new Promise(resolve => requestAnimationFrame(resolve)) })
+    expect(document.activeElement).toBe(field('Name of filegroup 2'))
     act(() => newDatabase.removeFilegroup(id, state().filegroups[1].key))
     // An added file alike; OK, pressed with the caret still in the row, says it too.
     await press('Add')
@@ -217,6 +233,8 @@ describe('New Database as a document', () => {
     expect(fixture.executes()).toEqual([])
     expect(shown()).toEqual(['File 3: enter a logical name.'])
     expect(marks()).toEqual(['general'])
+    // Once on the whole page: at the files, and not under the form too.
+    expect([page.textContent!.split('File 3: enter a logical name.').length - 1, page.querySelector('.document-outcome')]).toEqual([1, null])
     // And so does Script.
     act(() => newDatabase.removeFile(id, state().files[2].key))
     await press('Add')
@@ -254,8 +272,20 @@ describe('New Database as a document', () => {
     await run([{ status: 'done', title: 'Create the database' }, { status: 'failed', title: 'Set the owner', message }])
     expect(count()).toBe(1)
     expect(steps()).toEqual([expect.stringContaining('Create the database'), expect.stringContaining('Set the owner')])
-    // An edit that takes the message away takes its steps too.
-    dismiss()
+    // Both stay while what failed is corrected, until something else is said.
+    act(() => newDatabase.setOwner(id, 'sa'))
+    expect([count(), steps().length]).toEqual([1, 2])
+    // Here a name OK finds missing, which its field says.
+    let added: number | undefined
+    act(() => { added = newDatabase.addFile(id) })
+    await act(async () => { expect(await newDatabase.create(id)).toBe(false) })
+    expect([outcome(), state().steps, page.textContent!.includes('enter a logical name.')]).toEqual([null, undefined, true])
+    act(() => newDatabase.removeFile(id, added!))
+    await run([{ status: 'done', title: 'Create the database' }, { status: 'failed', title: 'Set the owner', message }])
+    act(() => { const key = newDatabase.addFilegroup(id, 'rows')!; newDatabase.setFilegroup(id, key, { name: 'Archive' }); newDatabase.setFile(id, newDatabase.addFile(id)!, { filegroup: 'Archive' }); newDatabase.removeFilegroup(id, key) })
+    expect([outcome()!.textContent?.includes(newDatabaseMessages.emptyFilegroup), count(), steps()]).toEqual([true, 0, []])
+    // What the document itself refused goes with the next edit.
+    act(() => newDatabase.setOwner(id, 'dba'))
     expect(outcome()).toBeNull()
   })
   it('opens a tab on master at once, reads model in master, and starts from model\'s files in the default folders', async () => {
@@ -332,7 +362,8 @@ describe('New Database as a document', () => {
     await settled()
     expect(await newDatabase.create(id)).toBe(false)
     expect(executes()).toEqual([])
-    expect(state()).toMatchObject({ touched: true, error: { message: 'Enter a database name.' } })
+    expect(state()).toMatchObject({ touched: true, fresh: [] })
+    expect([state().error, newDatabaseShownProblems(state()).shown.map(problem => problem.message)]).toEqual([undefined, ['Enter a database name.']])
     newDatabase.setName(id, 'Sales')
     const answer = deferred<ApiResult<ActionExecuteResult>>()
     api.executeObjectAction.mockReturnValueOnce(answer.promise)

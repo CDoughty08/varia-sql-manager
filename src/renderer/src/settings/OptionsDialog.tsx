@@ -915,9 +915,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 tabIndex={row.page.id === focusId ? 0 : -1} data-page={row.page.id} data-count={count ? String(count) : undefined} data-modified={hasMod || undefined}
                 style={{ paddingLeft: 12 + (row.level - 1) * 14 }}
                 onClick={() => showPage(row.page.id, row.page.id)} onFocus={() => setTreeFocus(row.page.id)}>
-                <span className="options-twisty" 
-                  // A filtered tree is always open.
-                  onClick={row.expandable ? event => { event.stopPropagation(); if (!shownTree) toggleCategory(row.page.id) } : undefined}>{row.expandable && <Icon name="chevron-right" />}</span><span>{highlight(row.page.title)}</span>
+                {/* A filtered tree is always open. */}
+                <span className="options-twisty" onClick={row.expandable ? event => { event.stopPropagation(); if (!shownTree) toggleCategory(row.page.id) } : undefined}>{row.expandable && <Icon name="chevron-right" />}</span><span>{highlight(row.page.title)}</span>
               </li>
             })}
           </ul>}

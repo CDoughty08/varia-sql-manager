@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { act, createElement } from 'react'
+import { act, createElement, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -74,9 +74,10 @@ async function opened(options: { readonly facts?: () => RestoreServerFacts | und
   return { ...fixture, id, state, sent, pending, progress, keys, reconcile }
 }
 
-function mount(fixture: Awaited<ReturnType<typeof opened>>): HTMLElement {
+function mount(fixture: Awaited<ReturnType<typeof opened>>, strict = false): HTMLElement {
   const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
-  act(() => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) })) })
+  const tree = createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) })
+  act(() => { root.render(strict ? createElement(StrictMode, null, tree) : tree) })
   cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
   return container
 }
@@ -157,6 +158,39 @@ describe('what a restore still needs', () => {
     act(() => restore.updateDraft(id, { source: 'database' }))
     act(() => restore.updateDraft(id, { source: 'device' }))
     expect([device().querySelector('.property-field-note')?.textContent, marks()]).toEqual([restoreNeeds.devices, 0])
+    // One of the drawer's own ways out asks for the script as well.
+    await act(async () => { await restore.deliver(id, 'newQuery') })
+    expect([device().querySelector('.property-field-note'), device().querySelector('.property-field-error')?.textContent, marks()]).toEqual([null, restoreNeeds.devices, 1])
+  })
+  it('says the same of Restore Files and Filegroups\' own page', async () => {
+    const fixture = await opened(), { restore } = fixture, id = restore.open(conn, 'Sales', 41, 'files')
+    await settled()
+    const page = mount({ ...fixture, id }), field = (name: string) => page.querySelector<HTMLElement>(`[data-field="restore-${id}-${name}"]`)!
+    act(() => restore.updateDraft(id, { source: 'device' }))
+    expect(page.querySelector('.restore-problems')).toBeNull()
+    expect([field('device').querySelector('.property-field-note')?.textContent, field('device').querySelector('.property-field-error')]).toEqual([restoreNeeds.devices, null])
+    act(() => restore.setFrame(id, setScriptOpen(restore.get(id)!.frame, true)))
+    expect([field('device').querySelector('.property-field-note'), field('device').querySelector('.property-field-error')?.textContent]).toEqual([null, restoreNeeds.devices])
+    act(() => restore.setFrame(id, setScriptOpen(restore.get(id)!.frame, false)))
+    act(() => restore.updateDraft(id, { source: 'database' }))
+    const destination = field('destination').querySelector('select')!
+    destination.focus()
+    act(() => restore.updateDraft(id, { destination: '' }))
+    expect([field('destination').querySelector('.property-field-error'), field('destination').querySelector('.property-field-reserve')?.getAttribute('data-reserve')]).toEqual([null, restoreNeeds.filesDatabase])
+    act(() => destination.blur())
+    expect([field('destination').querySelector('.property-field-error')?.textContent, destination.getAttribute('aria-invalid')]).toEqual([restoreNeeds.filesDatabase, 'true'])
+  })
+  it('keeps each file\'s name in view: in Select backup devices, and at the end of the folder fields', async () => {
+    const fixture = await opened(), { restore, id } = fixture, page = mount(fixture)
+    act(() => restore.updateDraft(id, { source: 'device', devices: ['B:\\Backup\\Sales_full1.bak'] }))
+    act(() => restore.openDialog(id, 'devices'))
+    const row = [...document.querySelectorAll('[role="option"]')].find(item => item.textContent!.includes('Sales_full1.bak'))!
+    expect([row.querySelector('.path-text-folder')?.textContent, row.querySelector('.path-text-name')?.textContent]).toEqual(['B:\\Backup\\', 'Sales_full1.bak'])
+    act(() => restore.openDialog(id, undefined))
+    act(() => restore.updateDraft(id, { relocate: true }))
+    const folders = [...page.querySelectorAll('.restore-files .property-input, [data-restore-section="files"] .property-input')]
+    expect(folders.length).toBeGreaterThan(2)
+    expect(folders.filter(input => input.getAttribute('type') === 'text' && !input.classList.contains('end-input'))).toEqual([])
   })
   it('says that the destination is empty once its field is left', async () => {
     const fixture = await opened(), { restore, id } = fixture, page = mount(fixture)
@@ -354,8 +388,37 @@ describe('Restore Database\'s questions on the page', () => {
     // Another tab in front unmounts the document: the question does not wait where nobody sees it.
     await ask()
     expect(question()).not.toBeNull()
-    act(() => { cleanups.pop()!() })
+    await act(async () => { cleanups.pop()!() })
     expect([question(), state().run, sent()]).toEqual([null, undefined, []])
+  })
+  it('stays up under React\'s development double run, as npm run dev draws it', async () => {
+    const fixture = await opened(), { restore, id, state, api } = fixture
+    mount(fixture, true)
+    await act(async () => { restore.updateDraft(id, { closeConnections: true }); await restore.run(id); await settled() })
+    expect([state().run?.phase, document.activeElement?.textContent, question()?.contains(document.activeElement)]).toEqual(['confirm', 'Cancel', true])
+    await answer('Restore')
+    await act(async () => { void restore.stop(id); await settled() })
+    expect([state().run?.phase, document.activeElement?.textContent, question()?.contains(document.activeElement)]).toEqual(['running', 'Keep restoring', true])
+    await answer('Stop')
+    expect([question(), api.cancelObjectActions.mock.calls.length]).toEqual([null, 1])
+  })
+  it('moves the focus to the Run panel also when the panel is drawn only after the first frame', async () => {
+    const fixture = await opened(), { restore, id, state } = fixture
+    mount(fixture)
+    await act(async () => { restore.updateDraft(id, { closeConnections: true }); await restore.run(id); await settled() })
+    // While the answer is handled, a frame runs at once, before React draws what it changed; what that frame asks for waits.
+    const next = window.requestAnimationFrame.bind(window)
+    let answering = true, inFrame = false
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      if (!answering || inFrame) return next(callback)
+      inFrame = true
+      try { callback(0) } finally { inFrame = false }
+      return 0
+    })
+    cleanups.push(() => frames.mockRestore())
+    await act(async () => { [...question()!.querySelectorAll('button')].find(button => button.textContent === 'Restore')!.click(); answering = false; await settled() })
+    expect(state().run?.phase).toBe('running')
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`restore-${id}-run`))
   })
   it('asks before Stop the same way, and Keep restoring goes on', async () => {
     const fixture = await opened(), { restore, id, state, api } = fixture, page = mount(fixture)

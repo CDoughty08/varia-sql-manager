@@ -90,10 +90,10 @@ interface RowChoice { readonly row: HistoryRow; readonly connect: boolean }
 /** What waits for the question about unsaved edits: closing, an incoming Reconnect target, or another saved connection. */
 type AfterForm = 'close' | ConnectIncomingRequest | RowChoice
 const isRowChoice = (next: AfterForm): next is RowChoice => next !== 'close' && 'row' in next
-/** What Undo puts back. `shown`: the form showed the entry as saved, so Undo shows it again; any other form stays as it is. */
+/** What Undo puts back. `resume`: the form was about the entry, and is again, with its edits; what the form shows never changes. */
 type RemovedEntry =
-  | { readonly kind: 'sql'; readonly profile: ConnectionProfile; readonly hadPassword: boolean; readonly shown: boolean; readonly folderId?: string }
-  | { readonly kind: 'bigquery'; readonly profile: BigQueryConnectionProfile; readonly shown: boolean; readonly folderId?: string }
+  | { readonly kind: 'sql'; readonly profile: ConnectionProfile; readonly hadPassword: boolean; readonly resume?: (id: string) => void; readonly folderId?: string }
+  | { readonly kind: 'bigquery'; readonly profile: BigQueryConnectionProfile; readonly resume?: (id: string) => void; readonly folderId?: string }
   | { readonly kind: 'folder'; readonly removed: RemovedConnectionFolder; readonly sqlDraft: boolean; readonly bigQueryDraft: boolean }
 const rowTime = (row: HistoryRow) => entryOf(row).lastConnected ?? ''
 const bigQueryShape = bigQueryFormShape
@@ -1284,14 +1284,15 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   async function removeBigQuery(profile: BigQueryConnectionProfile) {
     setSaving(true); setError('')
     const removedFolderId = connectionFolders.folderIdOf(connectionFolderMemberKey({ options: profile.options }))
-    const shown = isBigQuery && (bigQuerySelected ?? bigQueryEntry)?.id === profile.id && !unsaved('bigquery')
+    const chosen = bigQuerySelectedId === profile.id, folderDraft = bigQueryFolderDraft, wasEdited = bigQueryEdited.current, wasBaseline = bigQueryBaseline.current
+    const resume = (id: string) => { setBigQuerySelectedId(id); setBigQueryFolderDraft(folderDraft); bigQueryEdited.current = wasEdited; bigQueryBaseline.current = wasBaseline }
     try {
       const value = unwrap(await window.varia.removeConnectionProfile(profile.id))
       if (!alive.current) return
       showLibrary(value)
       connectionFolders.pruneAssignments(validFolderMemberKeys(value.library.profiles, value.bigQuery?.profiles ?? []))
-      if (bigQuerySelectedId === profile.id) { setBigQuerySelectedId(undefined); setBigQueryFolderDraft(undefined); bigQuerySettled() }
-      setLastRemoved({ kind: 'bigquery', profile, shown, ...removedFolderId ? { folderId: removedFolderId } : {} })
+      if (chosen) { setBigQuerySelectedId(undefined); setBigQueryFolderDraft(undefined); bigQuerySettled() }
+      setLastRemoved({ kind: 'bigquery', profile, ...chosen ? { resume } : {}, ...removedFolderId ? { folderId: removedFolderId } : {} })
       setNotice(`Removed ${profile.options.displayName || profile.options.project}.`)
     } catch (reason) { if (alive.current) setError(message(reason)) }
     finally { if (alive.current) setSaving(false) }
@@ -1392,7 +1393,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setSaving(true); setError('')
     // Removing the entry the form edits is a choice about it: closing then does not offer to save it back.
     const editing = selectedId === profile.id || editedEntry()?.id === profile.id
-    const shown = editing && !isBigQuery && !unsaved('sqlserver')
+    const chosen = selectedId === profile.id, folderDraft = sqlFolderDraft
+    const was = { edited: edited.current, touched: touched.current, pristine: pristine.current, editBase: editBase.current, baseline: baseline.current }
     const hadPassword = savedIds.has(profile.id)
     const removedFolderId = connectionFolders.folderIdOf(connectionFolderMemberKey({ options: profile.options }))
     try {
@@ -1400,9 +1402,19 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (alive.current) {
         showLibrary(value)
         connectionFolders.pruneAssignments(validFolderMemberKeys(value.library.profiles, value.bigQuery?.profiles ?? bigQueryLibrary.profiles))
-        if (selectedId === profile.id) { setSelectedId(undefined); setSqlFolderDraft(undefined) }
-        if (editing) { startAfresh(); labelsOf.settle(); settle(currentOptions.current, autoReconnect) }
-        setLastRemoved({ kind: 'sql', profile, hadPassword, shown, ...removedFolderId ? { folderId: removedFolderId } : {} })
+        if (chosen) { setSelectedId(undefined); setSqlFolderDraft(undefined) }
+        let resume: ((id: string) => void) | undefined
+        if (editing) {
+          startAfresh(); settle(currentOptions.current, autoReconnect)
+          const resumeLabels = labelsOf.settle()
+          resume = id => {
+            if (chosen) { setSelectedId(id); setSqlFolderDraft(folderDraft) }
+            edited.current = was.edited; touched.current = was.touched; pristine.current = was.pristine; baseline.current = was.baseline
+            editBase.current = was.editBase === profile.id ? id : was.editBase
+            resumeLabels()
+          }
+        }
+        setLastRemoved({ kind: 'sql', profile, hadPassword, ...resume ? { resume } : {}, ...removedFolderId ? { folderId: removedFolderId } : {} })
         setNotice(`Removed ${profile.options.displayName || profile.options.server}.`)
       }
     } catch (reason) { if (alive.current) setError(message(reason)) }
@@ -1428,7 +1440,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
           const restoredKey = connectionFolderMemberKey({ options: restored?.options ?? removed.options })
           if (restoredKey) assignToFolder(restoredKey, lastRemoved.folderId)
         }
-        if (restored && lastRemoved.shown && !isBigQuery && !unsaved('sqlserver')) choose(restored)
+        if (restored) lastRemoved.resume?.(restored.id)
         const stillRemembered = !!rememberedProfile(value.library.profiles, new Set(value.savedPasswords), removed.options, restored?.id)
         const name = removed.options.displayName || removed.options.server
         setNotice(`Restored ${name}.${lastRemoved.hadPassword && !stillRemembered ? ' The saved password was removed; enter it again to remember it.' : ''}`)
@@ -1449,7 +1461,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
           const restoredKey = connectionFolderMemberKey({ options: restored?.options ?? removed.options })
           if (restoredKey) assignToFolder(restoredKey, lastRemoved.folderId)
         }
-        if (restored && lastRemoved.shown && isBigQuery && !unsaved('bigquery')) chooseBigQuery(restored)
+        if (restored) lastRemoved.resume?.(restored.id)
         setNotice(`Restored ${removed.options.displayName || removed.options.project}.`)
       }
       setLastRemoved(undefined)

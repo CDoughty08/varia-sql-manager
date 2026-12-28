@@ -3535,6 +3535,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connection-heading h2 { font-size: var(--varia-size-md); font-weight: 600; margin: 0; overflow-wrap: anywhere; }
 .connection-heading > .icon-button { flex: none; }
 .connection-heading + .connection-scroll { padding-top: var(--varia-space-3); }
+/* Disconnect's list of servers: what belongs to one stays together, and the gap is between them. */
+.disconnect-servers > li + li { margin-top: var(--varia-space-3); }
+.disconnect-servers p { margin: var(--varia-space-1) 0 0; }
 .connection-scroll { padding: var(--varia-space-1) var(--varia-space-4) var(--varia-space-3); overflow-y: auto; min-height: 0; }
 .connection-footer { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); flex-shrink: 0; }
 .connection-footer > span, .dialog-footer-spacer, .dialog-footer-message { flex: 1; min-width: 0; }
@@ -5014,8 +5017,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    horizontal scroll. The columns of a few short words (types, sizes, counts, Yes or No) never wrap. */
 .properties-table > .object-dialog-grid { table-layout: auto; }
 .properties-table > .object-dialog-grid th, .properties-table > .object-dialog-grid td { white-space: normal; overflow-wrap: break-word; text-overflow: clip; }
-/* A row's name and value stay level when the name has a line, or the room for one, under it. */
-.properties-extended .object-dialog-grid td:not([data-wrap="never"]) { vertical-align: top; }
+/* A row's name, value and bin stay level when the name has a line, or the room for one, under it. */
+.properties-extended .object-dialog-grid td { vertical-align: top; }
+.properties-extended .object-dialog-grid td > button { box-sizing: border-box; height: var(--varia-control); padding-block: 0; }
 .properties-table > .object-dialog-grid [data-wrap="anywhere"] { overflow-wrap: anywhere; }
 .properties-table > .object-dialog-grid [data-wrap="never"] { white-space: nowrap; }
 .properties-table + .field-note, .properties-filegroups > .field-note { margin-top: var(--varia-space-2); }

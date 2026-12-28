@@ -14,6 +14,7 @@ import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import type { NewDatabaseContextState, NewDatabaseKeys } from '../core/contextkeys'
 import { dialogEnter, type EnterTarget } from '../dialogs/dialog-keys'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -94,6 +95,8 @@ export interface NewDatabaseServiceOptions extends CustomDocumentTargetOptions {
   readonly serverFiles?: { pick(request: ServerFilePick): Promise<string | undefined> }
   readonly focusEditor?: () => void
   readonly focus?: (id: string) => void
+  /** Focuses the first field the document marks as wrong, in view with what it says. */
+  readonly focusProblem?: (id: string) => void
   readonly timers?: Timers
   readonly newId?: () => string
 }
@@ -181,18 +184,25 @@ export function newDatabaseStateProblems(state: NewDatabaseState): readonly NewD
   return newDatabaseProblems(state.name, newDatabaseDesign(state), state.model ? newDatabaseFacts(state.model) : undefined)
 }
 
-/** Whether a problem is about something still being filled in (`fresh`): a row that follows the database's name waits with it. */
+/** Focuses the first field the document marks as wrong, in view with what it says. */
+export function focusNewDatabaseProblem(id: string): void {
+  const sections = findInWindows(`[data-new-database="${CSS.escape(id)}"]`)?.querySelector<HTMLElement>('.document-sections')
+  const controls = 'input:not(:disabled), select:not(:disabled), button:not(:disabled)'
+  const wrong = sections?.querySelector<HTMLElement>('[aria-invalid="true"]')
+  sections?.querySelector('.property-field-error')?.scrollIntoView({ block: 'nearest' })
+  ;((wrong?.matches(controls) ? wrong : wrong?.querySelector<HTMLElement>(controls)) ?? sections)?.focus()
+}
+/** Whether a problem is about something still being filled in (`fresh`). */
 function waits(state: NewDatabaseState, problem: NewDatabaseProblem): boolean {
   if (problem.field === 'name') return state.fresh.includes('name')
-  const row = problem.file === undefined ? undefined : state.files[problem.file]
-  if (row) return state.fresh.includes(row.key) || !row.named && state.fresh.includes('name')
-  const group = problem.filegroup === undefined ? undefined : state.filegroups[problem.filegroup]
-  return !!group && state.fresh.includes(group.key)
+  const row = (problem.file === undefined ? undefined : state.files[problem.file]) ?? (problem.filegroup === undefined ? undefined : state.filegroups[problem.filegroup])
+  return !!row && state.fresh.includes(row.key)
 }
-/** The problems the document shows, and those of rows still being filled in, whose room it keeps so that leaving one moves nothing. */
+/** The problems the document shows, and those of rows still being filled in, whose room it keeps so that leaving one moves nothing.
+ *  While the database has no name, that alone is said, not that the files which follow it have none either. */
 export function newDatabaseShownProblems(state: NewDatabaseState): { readonly shown: readonly NewDatabaseProblem[]; readonly waiting: readonly NewDatabaseProblem[] } {
   if (!state.touched) return { shown: [], waiting: [] }
-  const problems = newDatabaseStateProblems(state)
+  const problems = newDatabaseStateProblems(state).filter(problem => problem.file === undefined || state.files[problem.file].named || state.name.trim() !== '')
   return { shown: problems.filter(problem => !waits(state, problem)), waiting: problems.filter(problem => waits(state, problem) && problem.field !== 'name') }
 }
 
@@ -380,10 +390,10 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     this.edit(id, { filegroups: [...state.filegroups, { key, name: '', type, readOnly: false, isDefault: false, autogrowAllFiles: false }], fresh: [...state.fresh, key] })
     return key
   }
-  /** The focus left an added file's or filegroup's name: its problems show from now on. */
-  leaveRow(id: string, key: number): void {
+  /** The focus left the database's name, or an added file's or filegroup's: its problems show from now on. */
+  leaveName(id: string, key: 'name' | number): void {
     const state = this.get(id)
-    if (state?.fresh.includes(key)) this.patch(id, { fresh: state.fresh.filter(item => item !== key) })
+    if (state?.fresh.includes(key)) this.patch(id, { fresh: state.fresh.filter(item => item !== key), touched: true })
   }
   /** Remove: a filegroup but PRIMARY, once no file is in it. */
   removeFilegroup(id: string, key: number): void {
@@ -406,18 +416,18 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     const state = this.get(id)
     if (!state || state.frame === frame) return
     const opened = frame.scriptOpen && !state.frame.scriptOpen
-    this.patch(id, { frame, ...opened ? { fresh: [] } : {} })
+    this.patch(id, { frame, ...opened ? { touched: true, fresh: [] } : {} })
     if (opened) this.schedulePreview(id, 0)
   }
   dismissError(id: string): void { if (this.get(id)?.error) this.patch(id, { error: undefined }) }
 
   // --- OK, Stop ------------------------------------------------------------------------------------------------------
 
-  /** Whether OK can run: read, nothing running, its server connected, a login that may create one, a database name, and no
-   *  problem but those of rows still being filled in, which OK then says. */
+  /** Whether OK can run: read, nothing running, its server connected, a login that may create one, and no problem but those of a
+   *  file or filegroup, which OK says and goes to: a new row's shows as the press on OK leaves it, and must not take OK away from under it. */
   canCreate(id: string): boolean {
     const state = this.get(id)
-    return !!state?.model && state.phase === 'ready' && this.live(id) && state.model.canCreate && newDatabaseStateProblems(state).every(problem => problem.field !== 'name' && waits(state, problem))
+    return !!state?.model && state.phase === 'ready' && this.live(id) && state.model.canCreate && newDatabaseStateProblems(state).every(problem => problem.file !== undefined || problem.filegroup !== undefined)
   }
   /** OK: one at a time per document; resolves true once the database was created (and the tab closed). */
   create(id: string): Promise<boolean> {
@@ -432,7 +442,8 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     if (!state?.model || state.phase !== 'ready') return false
     if (!this.live(id)) { this.patch(id, { error: error('CONNECTION_LOST', newDatabaseMessages.disconnected) }); return false }
     const problems = newDatabaseStateProblems(state)
-    if (problems.length) { this.patch(id, { touched: true, fresh: [], error: error('NOT_SUPPORTED', problems[0].message) }); this.show(id); return false }
+    // The form says each problem at its field, so nothing repeats it: the first wrong field takes the focus.
+    if (problems.length) { this.patch(id, { touched: true, fresh: [], error: undefined }); this.show(id); this.options.focusProblem?.(id); return false }
     if (!state.model.canCreate) { this.patch(id, { error: error('PERMISSION_DENIED', newDatabaseMessages.cannotCreate) }); return false }
     const connectionId = this.connectionOf(id)!
     const requestId = this.begin(id, 'create'), request = this.requests.get(id)

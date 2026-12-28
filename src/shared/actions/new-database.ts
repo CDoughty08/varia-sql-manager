@@ -190,10 +190,11 @@ function growthProblem(file: NewDatabaseFile): string | undefined {
  * FILESTREAM must be enabled, ledger needs SQL Server 2022, Partial containment needs contained database authentication, an
  * option's version band, and the file names the server's platform refuses.
  */
+export const databaseNameNeeded = 'Enter a database name.'
 export function newDatabaseProblems(name: string, design: NewDatabaseDesign, facts?: NewDatabaseFacts): NewDatabaseProblem[] {
   const problems: NewDatabaseProblem[] = []
   const add = (problem: NewDatabaseProblem) => { problems.push(problem) }
-  if (name.trim() === '') add({ field: 'name', message: 'Enter a database name.' })
+  if (name.trim() === '') add({ field: 'name', message: databaseNameNeeded })
   else if (!sysname(name)) add({ field: 'name', message: 'A database name is at most 128 characters, without U+0000.' })
   else if (systemDatabaseNames.includes(fold(name))) add({ field: 'name', message: `${name} is a system database's name.` })
   if (design.owner !== undefined && !sysname(design.owner)) add({ field: 'owner', message: 'Owner must be a login name of 1 to 128 characters.' })

@@ -227,6 +227,14 @@ describe('Table Properties as a document', () => {
     await act(async () => { expect(await tableProperties.apply(id)).toBe(false) })
     expect(shown()).toContain(tableNotes.emptyName)
     expect(fixture.executes()).toEqual([])
+    // So do the Script drawer, once opened, and its ways out.
+    const fresh = () => { act(() => tableProperties.discard(id)); act(() => { tableProperties.addProperty(id) }); expect(shown()).toEqual([]) }
+    fresh()
+    act(() => tableProperties.setFrame(id, { ...tableProperties.get(id)!.frame, scriptOpen: true }))
+    expect(shown()).toContain(tableNotes.emptyName)
+    fresh()
+    await act(async () => { await tableProperties.deliver(id, 'newQuery') })
+    expect(shown()).toContain(tableNotes.emptyName)
   })
   it('opens a tab at once, reads the table, and brings an open one forward', async () => {
     const { tableProperties, documents, id, state, api } = opened()

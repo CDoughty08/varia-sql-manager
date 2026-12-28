@@ -45,7 +45,7 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
       {only
         ? <><p>{only.tabs.length === 1 ? 'This query tab uses' : 'These query tabs use'} the connection:</p><Tabs tabs={only.tabs} label="Affected query tabs" /><TargetOf server={only} label="Multi-server query tabs" /></>
         : <><p>These connections and their query tabs are affected:</p>
-          <ul aria-label="Affected connections">{servers.map(server => <li key={server.targetId}>{server.name}{server.tabs.length ? <Tabs tabs={server.tabs} label={`Query tabs of ${server.name}`} /> : server.targetOf?.length ? ' — no query tabs of its own' : ' — no query tabs'}<TargetOf server={server} label={`Multi-server query tabs that use ${server.name}`} /></li>)}</ul></>}
+          <ul className="disconnect-servers" aria-label="Affected connections">{servers.map(server => <li key={server.targetId}>{server.name}{server.tabs.length ? <Tabs tabs={server.tabs} label={`Query tabs of ${server.name}`} /> : server.targetOf?.length ? ' — no query tabs of its own' : ' — no query tabs'}<TargetOf server={server} label={`Multi-server query tabs that use ${server.name}`} /></li>)}</ul></>}
       <p><strong>Keep Tabs</strong> leaves query tabs open with their text and results.</p>
       <p><strong>Close Query Tabs</strong> asks about unsaved changes first.</p>
       {running && <p>Running queries are canceled once you confirm. Statements that already completed may have taken effect.</p>}

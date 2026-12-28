@@ -32,6 +32,17 @@ describe('shared control styles', () => {
     ])
     expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
   })
+  it('keeps an extended property\'s bin level with its name and value, whose cell has room for a line under it', () => {
+    const cells = base.filter(({ selector }) => selector.startsWith('.properties-extended') && / td(?![\w-])/.test(selector)).flatMap(({ selector, declarations }) => declarations.filter(item => item.property === 'vertical-align').map(item => [selector, item.value]))
+    expect(cells).toEqual([['.properties-extended .object-dialog-grid td', 'top']])
+    // As tall as the fields beside it, the bin and Restore alike.
+    const button = base.find(rule => rule.selector === '.properties-extended .object-dialog-grid td > button')?.declarations
+    expect(button?.find(item => item.property === 'height')?.value).toBe('var(--varia-control)')
+  })
+  it('sets the servers of the Disconnect question apart, and keeps what belongs to one together', () => {
+    const value = (selector: string, property: string) => base.find(rule => rule.selector === selector)?.declarations.find(item => item.property === property)?.value
+    expect([value('.disconnect-servers > li + li', 'margin-top'), value('.disconnect-servers p', 'margin')]).toEqual(['var(--varia-space-3)', 'var(--varia-space-1) 0 0'])
+  })
   it('keeps the red border of a field with an error under the pointer', () => {
     // Any field's hover outranks one class and [aria-invalid], so it leaves fields with an error alone.
     const hovers = base.filter(({ selector, declarations }) => /^(?:select|input|textarea\.property-input|\.new-database-cell):hover/.test(selector) && declarations.some(item => item.property === 'border-color'))

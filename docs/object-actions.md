@@ -179,8 +179,9 @@ A dialog's messages (an error, a refusal, a notice) and a run's steps show under
 Script finds something to correct, the dialog opens the page it is on and, in New Login and Login Properties, focuses and marks the field.
 In New Database, Restore and Table Properties, a field that is still to be filled in (a new file's or filegroup's name, the
 backup files under Device, the destination, a new property's name) is an error only once it is left empty or OK, Apply or
-Script is pressed. Until then OK stays available, and the page keeps the room of the message. A problem with a filegroup is
-listed under its own table.
+Script is pressed; until then the page keeps the room of the message. New Database's OK and Table Properties' Apply stay available
+for such a row: pressing them says what is missing, and OK goes to the field. New Database's OK waits for the database's name, and
+Restore for its backup files and destination. A problem with a filegroup is listed under its own table.
 New Login opens with the caret in Login name, and its notes keep the room of the longest, so no choice moves a field.
 A notice goes with the next edit. A run you stop is shown with a stop icon in the warning color, never as an error, here and in the documents.
 
@@ -651,7 +652,8 @@ A failure after CREATE leaves the database, as SSMS does, and the steps say what
 `newDatabase` long run while it runs, and Stop cancels the running statement. On success the document closes, Object
 Explorer reloads the Databases folder (the one above System Databases, when it was opened on a system database) and
 selects the new database, and the toolbar's database list refreshes. The header says what the document is doing, and what OK said shows
-under the form, which stays in place: the message, and from two steps on a list of them by title. Dismiss, or the next edit, removes both.
+under the form, which stays in place: the message, and from two steps on a list of them by title. Both stay while you correct the form;
+Dismiss or the next OK removes them.
 
 A field too narrow for its path or file name shows the end, where the file's name is (New Database's and Restore's files, Restore's
 devices and folders, Attach's files); a backup device in the Select backup devices list loses its folder first, and the tooltip has the whole path.
