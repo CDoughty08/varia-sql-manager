@@ -117,6 +117,9 @@ describe('Restore Database\'s page while it checks', () => {
     expect(fixture.state().run?.phase).toBe('checking')
     const checking = markup()
     expect(checking).not.toContain('restore-summary')
+    // What it reads is said in the header: a line above the page would push the page down and up again.
+    expect(checking).toContain('Reading the server before the restore…')
+    expect(checking).not.toContain('document-status')
     expect(checking.match(/ inert=""/g)).toHaveLength(3)
     expect(checking.match(/<input/g)).toHaveLength(before.match(/<input/g)!.length)
   })

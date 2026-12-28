@@ -1514,6 +1514,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.
     One asked while the other workspace covers its document (after a read) is drawn, and takes the focus, once the user is back.
     It stays over its own document beside another one, and leaves the focus to a menu that closes it.
+    A document header never grows with its state (`agent/DocumentState.tsx`): a state that a read brings gets its usual width
+    from the start (`room`), and at any width the heading of a document that says its state stays on one line.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
     Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and
     offers Refresh for every failure but a missing catalog.

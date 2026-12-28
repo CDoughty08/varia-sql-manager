@@ -5,8 +5,8 @@ import { autogrowthText, fileTypeLabel, notApplicable, optionDef, type Growth } 
 import { databaseNameNeeded, newDatabaseBaseline, newDatabaseOptionKeys, newDatabaseScopedKeys, primaryFilegroup, type NewDatabaseProblem, type NewFilegroupType, type NewFileType } from '../../../shared/actions/new-database.ts'
 import type { DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
+import DocumentState, { NoticeChip } from '../agent/DocumentState'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import DocumentState from '../agent/DocumentState'
 import { findInWindows } from '../core/focus'
 import type { DatabaseDraft } from '../dialogs/database-properties'
 import { greyNotes, optionGroups } from '../dialogs/database-properties'
@@ -22,7 +22,8 @@ import Skeleton from '../kit/Skeleton'
 import StepList from '../kit/StepList'
 import Switch from '../kit/Switch'
 import { OptionField, SelectOwner } from '../properties/DatabaseProperties'
-import { filegroupsFor, fileTypesFor, newDatabaseKey, newDatabaseShownProblems, rowFileName, type NewDatabaseService, type NewDatabaseState, type NewFileRow, type NewGroupRow } from './NewDatabaseService'
+import ServerState, { useDisconnected } from '../properties/Disconnected'
+import { filegroupsFor, fileTypesFor, newDatabaseKey, newDatabaseMessages, newDatabaseShownProblems, rowFileName, type NewDatabaseService, type NewDatabaseState, type NewFileRow, type NewGroupRow } from './NewDatabaseService'
 
 const fieldId = (documentId: string, key: string) => `new-database-${documentId}-${key}`
 /** SSMS's header fields above the other options; Collation and Containment type are CREATE DATABASE's own. */
@@ -342,14 +343,15 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const { newDatabase, commands } = useWorkbench()
   const { documents } = useServiceSnapshot(newDatabase)
   const state = documents[documentId]
+  const disconnected = useDisconnected(documentId, newDatabase)
   if (!state) return <div className="new-database" />
-  const editable = newDatabase.canEdit(state.id)
+  const editable = newDatabase.canEdit(state.id), forbidden = !!state.model && !state.model.canCreate
   const { shown: problems, waiting } = state.model ? newDatabaseShownProblems(state) : { shown: [], waiting: [] }
   const marked = new Set(problems.map(newDatabaseProblemSection))
   const args = { tabId: state.id }
   const verbs: Verb[] = state.phase === 'creating'
     ? [{ command: 'newDatabase.stop', args, emphasis: 'danger' }]
-    : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary' }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
+    : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary', reason: disconnected ? newDatabaseMessages.disconnected : forbidden ? newDatabaseMessages.cannotCreate : undefined }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
   const context = `New Database on ${state.server}`
   const progress = state.phase === 'loading' ? 'Reading the server…' : state.phase === 'creating' ? 'Creating the database…' : undefined
   const content = (page: PageId) => {
@@ -365,19 +367,18 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
     }
   }
   const sections: FrameSection[] = dialogSpecs.newDatabase.pages.map(page => ({ id: page.id, title: page.title, problem: marked.has(page.id), content: content(page.id) }))
-  const stopped = state.error?.code === 'CANCELLED', refused = !!state.model && !state.model.canCreate
+  const stopped = state.error?.code === 'CANCELLED'
   // Dismiss goes with what it dismisses: the focus goes to the page, as it is scrolled, not nowhere.
   const dismiss = () => {
     findInWindows(`[data-new-database="${state.id}"]`)?.querySelector<HTMLElement>('.document-sections')?.focus({ preventScroll: true })
     newDatabase.dismissError(state.id)
   }
-  const outcome = (state.model && state.error || refused) && <>
-    {state.model && state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={context}
-      actions={state.phase === 'ready' ? [{ label: 'Dismiss', run: dismiss }] : []} />}
+  const outcome = state.model && state.error && <>
+    <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={context}
+      actions={state.phase === 'ready' ? [{ label: 'Dismiss', run: dismiss }] : []} />
     {/* One step has no list, as the message says how it went; a failed step's own text is the message, so the list has the titles. */}
     {state.steps && state.steps.length > 1 && <StepList labelledBy={`${state.id}-new-steps`} steps={state.steps.map(step => ({ state: step.status, text: step.detail ? `${step.title}: ${step.detail}` : step.title }))} />}
     <span id={`${state.id}-new-steps`} className="visually-hidden">Steps</span>
-    {refused && <p className="document-status"><Icon name="lock" />You do not have permission to create a database on this server.</p>}
   </>
   // SSMS's dialog keys: Enter outside a grid presses OK and Escape cancels, here as the document's own (the keybinding service runs
   // the catalogue's keys; these belong to this document's focus only, as a dialog's do).
@@ -390,6 +391,8 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   }
   return <FieldHints><DocumentFrame id={`new-database-${state.id}`} title={state.title} onKeyDown={onKeyDown}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
-    state={<DocumentState progress={progress} />} verbs={verbs} outcome={outcome} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
+    state={<DocumentState progress={progress}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={newDatabaseMessages.disconnected}>
+      {forbidden && <NoticeChip label="No permission" about="No permission to create a database" text={newDatabaseMessages.cannotCreate} icon="lock" />}
+    </ServerState></DocumentState>} verbs={verbs} outcome={outcome} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void newDatabase.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }

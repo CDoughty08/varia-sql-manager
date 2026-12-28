@@ -137,7 +137,8 @@ Last Query, or results while focus is in the results pane):
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
 - **Disconnected queries** show their connection's name (the server's when it has none), as the query and status bars do, and an
   unplugged icon in place of the session chip; the tab's tooltip and description say Disconnected. A preset environment
-  such as PROD is never cut short there: a long name gives way.
+  such as PROD is never cut short there: a long name gives way. Database Properties, Table Properties, New Database and Restore
+  Database have the same icon after their name while their server is disconnected.
 - **Least width.** A group is at least 240 px wide, so its tab still shows a new query's name and number. In a pane too
   narrow for that it is four fifths of an equal share, so the dividers can always move (`EditorAreaController.fitGroups`).
   A tab under 140 px hides Pin (its menu still pins) and the environment.

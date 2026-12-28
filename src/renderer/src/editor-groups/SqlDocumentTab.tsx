@@ -9,7 +9,7 @@ import { focusWhenDrawn } from '../core/modal'
 import { observeResize, windowOf } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
-import { documentInfo, documentProvider, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
+import { documentInfo, documentProvider, isQueryDocument, isTextDocument, marksLostServer, type QueryTab } from '../documents'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { useMenuTarget } from '../menus/useMenuTarget'
@@ -170,6 +170,8 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   }, [containerApi, description, tooltip])
   const name = tab?.name
   const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.displayName || presentation.server : undefined
+  // On the only line such a tab has, so its name stays where it is.
+  const lostPage = tab && marksLostServer(tab) && presentation.disconnected
   const sidText = tab && isQueryDocument(tab) ? String(spid ?? '') : undefined
   useLayoutEffect(() => {
     const host = element.current, boxes = [...host?.querySelectorAll<HTMLElement>('.tab-sid') ?? []]
@@ -228,6 +230,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       <div className="tab-content">
         <div className="tab-title">{renaming ? <TabRenameBox tabId={id} name={tab.name} service={workbench.tabRename} /> : <>
           <TabName tab={tab} />{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{runState && asking ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={runState} /> : runState && <Icon name="loading" spin className="tab-running" label={runState} />}
+          {lostPage && <span className="tab-disconnected" title={presentation.label} aria-hidden="true"><Icon name="debug-disconnect" /></span>}
         </>}</div>
         {metadata && <div className="tab-metadata">
           {isMulti && multiSummary ? <>

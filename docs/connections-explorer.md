@@ -65,11 +65,14 @@ password in both versions, remove it in each one. Treat both copies as private w
 - Turn on **Tools › Options › Environment › Object Explorer › Group connections by folder**
   (`objectExplorer.groupConnectionsByFolder`, or **Object Explorer: Group Connections by Folder** in the Command
   Palette) to group connected and offline server roots under their folder headers in Object Explorer.
-- Folder headers show connected/total counts, support drag-to-reorder (for folders and servers between folders), and
+- Folder headers show connected/total counts, where the total is every connection of the folder as Connect lists it, open
+  or not (`1/6`, and `0/6` with none connected). They support drag-to-reorder (for folders and servers between folders), and
   expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
-  **Disconnect Folder** in their context menu. Connect Folder is off while everything in the folder is connected or
-  connecting. Sticky server headers continue to pin the active server root while
-  scrolling inside grouped folders.
+  **Disconnect Folder** in their context menu. While Connect Folder runs, one notice says how many servers it set out to
+  connect; at the end it says how many of those connected and, for each server that did not, why; servers that were open already are
+  not in its numbers. A server you connect yourself meanwhile counts as connected, and one you remove does not count. Connect
+  Folder is off while everything in the folder is connected, connecting or waiting for its turn. Sticky server headers continue to pin the active server root while scrolling inside grouped
+  folders.
 - In grouped Object Explorer, a server dropped on a folder's header (which is outlined), or on the lower half of the
   folder's last row (its last server, or that server's last open row), goes last in that folder, even when that row is
   the tree's last. Dropped below the tree's last row, or on the lower half of that row when it belongs to an ungrouped
