@@ -295,10 +295,17 @@ internal static class SsisExpressionChecks
         DtsxVariable[] ring = [Variable("A", 3, "0", "@[User::B] + 1"), Variable("B", 3, "0", "@[User::A] + 1")];
         check(Evaluate("@[User::V0]", chain) == "DT_I4 13" && Evaluate("@[User::V0]", [], chain) == "DT_I4 13" && Evaluate("@[User::A]", ring) == Evaluate("@[User::A]", [], ring),
             "Expressions are evaluated after those they name, however many, and a circle of them ends");
+        // On the small stack of a pool thread, like a request.
+        DtsxVariable[] longChain = [.. Enumerable.Range(0, 20_000).Select(i => Variable($"V{i}", 3, "0", $"@[User::V{i + 1}] + 1")), Variable("V20000", 3, "1")];
+        check(Task.Run(() => Evaluate("@[User::V0]", longChain)).GetAwaiter().GetResult() == "DT_I4 20001", "A very long chain of expressions does not overflow the stack");
 
         var other = Variable("X", 3, "1", "2");
         other.Namespace = "Other";
         check(Evaluate("@X", [other]) == "DT_I4 2", "A variable of another namespace has the value of its expression without its namespace too");
+        var usesOther = Variable("A", 3, "0", "@X + 1");
+        check(Evaluate("@[User::A]", [usesOther, other]) == "DT_I4 3" && Evaluate("@[User::A]", [other, usesOther]) == "DT_I4 3"
+            && Evaluate("@[User::A]", [usesOther, other, Variable("X", 3, "0", "5")]) == "DT_I4 6",
+            "An expression that names it without its namespace is evaluated after it, wherever it stands, and one of User goes first");
     }
 
     private static async Task CheckBackendHandlersAndSecretIsolationAsync(Action<bool, string> check, JsonSerializerOptions json)

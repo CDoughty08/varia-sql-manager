@@ -181,6 +181,15 @@ describe('bringing added items into view', () => {
     expect(computeKeepInViewCamera([card(20, 60), card(20, 500), card(640, 60)], camera, before, { width: 899, height: 600 }, { ...overlays, nav: undefined })?.scale ?? 1).toBe(1)
   })
 
+  it('zooms out in a low canvas no further than zoom to fit', () => {
+    const items = [card(40, 20), card(40, 116)], column = unionRect(items)!, low = { top: CANVAS_TOP_INSET }
+    for (const height of [110, 130, 150]) {
+      const next = computeKeepInViewCamera(items, camera, { width: 600, height: 400 }, { width: 600, height }, low)!
+      expect(next.scale, String(height)).toBeCloseTo(computeFitCamera(column, 600, height, low, column).scale, 5)
+      expect(onScreen(column, next).height, String(height)).toBeCloseTo(height - 16, 5)
+    }
+  })
+
   it('keeps both ends of a path readable in a low canvas that already cut one of them off', () => {
     const ends = [{ x: 10, y: 190, width: 180, height: 90 }, { x: 236, y: 190, width: 180, height: 90 }], now = { width: 414, height: 126 }, low = { top: CANVAS_TOP_INSET, nav }
     const next = computeKeepInViewCamera(ends, { x: 0, y: 0, scale: 1.02 }, { width: 414, height: 461 }, now, low)!

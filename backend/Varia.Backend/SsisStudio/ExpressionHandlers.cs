@@ -382,22 +382,33 @@ internal static class SsisStudioExpressionHelpers
             }
         }
 
-        void Visit(VariableExpression item)
+        // Not recursive: a package may have any number of variables that each name the next one.
+        void Visit(VariableExpression first)
         {
-            if (visited.TryGetValue(item, out var done))
+            if (visited.ContainsKey(first)) return;
+            visited[first] = false;
+            var open = new Stack<(VariableExpression Item, int Next)>([(first, 0)]);
+            while (open.TryPop(out var top))
             {
-                circular |= !done;
-                return;
+                var (item, next) = top;
+                if (next == item.Parsed.References.Count)
+                {
+                    visited[item] = true;
+                    ordered.Add(item);
+                    continue;
+                }
+                open.Push((item, next + 1));
+                if (Named(item.Parsed.References[next]) is not { } named) continue;
+                if (visited.TryAdd(named, false)) open.Push((named, 0));
+                else circular |= !visited[named];
             }
-            visited[item] = false;
-            foreach (var reference in item.Parsed.References.Where(reference => !reference.IsColumn))
-            {
-                var ns = reference.Namespace.Length == 0 ? "User" : reference.Namespace;
-                if (expressions.TryGetValue($"{ns}::{reference.Name}", out var named)) Visit(named);
-            }
-            visited[item] = true;
-            ordered.Add(item);
         }
+
+        // Where a reference leaves the namespace out, the context knows which variable it means.
+        VariableExpression? Named(SsisExpressionReference reference) =>
+            !reference.IsColumn && ctx.TryResolve(reference.Namespace, reference.Name, isColumn: false, out var binding) && binding is not null
+                ? expressions.GetValueOrDefault($"{binding.Namespace}::{binding.Name}")
+                : null;
     }
 
     private static List<ScopeEntry> ResolveScopeChain(IReadOnlyList<ScopeEntry> scopes, string? scopeId, IReadOnlyList<string>? parentScopeIds)
@@ -520,6 +531,8 @@ internal static class SsisStudioExpressionHelpers
         var varDtos = new List<SsisStudioVariableDto>();
         foreach (var scope in scopes)
         {
+            // One for all variables of the scope: making it evaluates every expression in it.
+            SsisExpressionEvaluationContext? scopeCtx = null;
             foreach (var v in scope.Variables)
             {
                 if (varDtos.Count >= ExpressionHandlerLimits.MaxVariablesPerPackage) break;
@@ -534,7 +547,7 @@ internal static class SsisStudioExpressionHelpers
                 string? evalError = null;
                 if (v.EvaluateAsExpression && !string.IsNullOrWhiteSpace(v.Expression))
                 {
-                    var scopeCtx = BuildEvaluationContext(package, projectParams, scope.Id, scopes, overrides: null);
+                    scopeCtx ??= BuildEvaluationContext(package, projectParams, scope.Id, scopes, overrides: null);
                     var eval = SsisExpressionEngine.Evaluate(v.Expression, scopeCtx);
                     if (eval.Valid && eval.Value is SsisValue sv)
                     {

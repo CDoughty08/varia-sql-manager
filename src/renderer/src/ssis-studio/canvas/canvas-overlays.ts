@@ -280,7 +280,7 @@ export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, 
     const tight = unionRect(group)!, bounds = { x: tight.x - 8, y: tight.y - 8, width: tight.width + 16, height: tight.height + 16 }
     // Clear of the zoom buttons, or, where that leaves the names too small to read, as clear of them as a pan can get.
     for (const around of [overlays, { ...overlays, nav: undefined }]) {
-      const fitted = computeFitCamera(bounds, now.width, now.height, around, isLowCanvas(now.height) ? bounds : tight)
+      const fitted = computeFitCamera(bounds, now.width, now.height, around, tight)
       if (fitted.scale < Math.min(MIN_READABLE_SCALE, camera.scale) || fitted.scale >= camera.scale) continue
       const shown = computeRevealItemsCamera(seen, fitted, now, overlays)
       const best = shown && hiddenShare(seen, shown, now, overlays) < hiddenShare(seen, fitted, now, overlays) ? shown : fitted
