@@ -297,6 +297,49 @@ describe('A name the package does not take', () => {
   })
 })
 
+describe('An expression that is missing', () => {
+  const constraint = {
+    id: 'c1', refId: 'Package.PrecedenceConstraints[Constraint]', dtsId: 'c1', objectName: 'Constraint', fromRefId: 'Package\\A', toRefId: 'Package\\B', value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false
+  } as const
+  const loop = makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true })
+
+  it.each([
+    ['a constraint', { kind: 'constraint', constraint }, 'textarea[aria-label="Precedence Constraint Expression"]', 'Enter the expression that decides whether the constraint is met.', 'ExpressionOrConstraint'],
+    ['a For Loop', { kind: 'executable', executable: loop }, 'input[aria-label="EvalExpression"]', 'Enter the condition that keeps the loop running.', '']
+  ] as const)('is asked for when %s is applied, not before', (_name, item, selector, message, operation) => {
+    const onApply = vi.fn(), onClose = vi.fn()
+    const { host } = mount(createElement(SsisEditorModal, { target: { ...item, onApply } as Parameters<typeof SsisEditorModal>[0]['target'], packageId: 'pkg-1', connections: [], onClose }))
+    const field = host.querySelector<HTMLTextAreaElement | HTMLInputElement>(selector)!
+    const alert = () => host.querySelector('[role="alert"]')?.textContent
+    const apply = () => act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'Apply Changes')!.click())
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(field.placeholder).toMatch(/^e\.g\. /)
+    if (operation) act(() => setInputValue(host.querySelector<HTMLSelectElement>('select[aria-label="Evaluation Operation"]')!, operation))
+    type('  ')
+    expect(alert()).toBeUndefined()
+    apply()
+    expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0])
+    expect(alert()).toBe(message)
+    expect(document.activeElement).toBe(field)
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(field.getAttribute('aria-describedby')!)?.textContent).toBe(message)
+    type('@[User::Rows] > 0')
+    expect(alert()).toBeUndefined()
+    apply()
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not matter to a constraint that evaluates only its value', () => {
+    const onApply = vi.fn()
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'constraint', constraint, onApply }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'Apply Changes')!.click())
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('Rows added to a mapping or a column list', () => {
   const availableVariables = [
     { name: 'User::BatchDate', dataType: 'String', readOnly: false },

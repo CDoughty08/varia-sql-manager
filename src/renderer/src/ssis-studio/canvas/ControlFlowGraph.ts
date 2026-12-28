@@ -313,6 +313,12 @@ export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalO
   return ''
 }
 
+/** What decides whether a constraint is met. The value of one that evaluates only its expression does not count. */
+export function constraintOutcomeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalOp' | 'value'>): string {
+  if (pc.evalOp === 'Expression') return 'Expression'
+  return pc.evalOp === 'Constraint' ? pc.value : `${pc.value} · fx`
+}
+
 function routeConstraint(
   pc: SsisPrecedenceConstraintDto,
   scopeKey: string,

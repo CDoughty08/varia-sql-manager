@@ -75,6 +75,8 @@
 - **A task dragged from the Toolbox did not show which container takes it:** The container under the pointer now turns green, as it does when you move a task that is already on the canvas. Shared scripts and blueprints do the same.
 - **A name that is taken or not allowed was dropped without a message:** The editors of tasks, containers and Data Flow components now stay open and say under the name what is wrong with it. Properties shows the same message and goes back to the earlier name.
 - **Connecting two tasks rearranged the diagram:** In a package without a saved layout, a new precedence constraint moved the tasks and resized their container. It now only adds the line, and deleting a task or a constraint leaves the others where they are. Paths and components of a Data Flow do the same.
+- **A constraint could wait for an expression that was not there:** When the operation of a precedence constraint uses an expression, Apply Changes now asks for one if the field is empty. The For Loop editor does the same for EvalExpression. The samples in these fields start with e.g., so they are not taken for values.
+- **The bar over the canvas said Success for a constraint that uses only its expression:** It now says Expression, and Success · fx when both count.
 
 ## [0.13.2] - 2026-12-26
 

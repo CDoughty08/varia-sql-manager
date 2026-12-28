@@ -44,6 +44,7 @@ import {
   addPrecedenceConstraint,
   autoLayoutCanvasOnly,
   buildControlFlowScene,
+  constraintOutcomeText,
   createEventHandler,
   deleteGraphSelection,
   findAncestorContainerIds,
@@ -3312,8 +3313,8 @@ export default function PackageDesignerTab({
     </>}
 
     {selectedSingleConstraint && <>
-      <span className={`ssis-pill ${selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
-        {selectedSingleConstraint.value}
+      <span className={`ssis-pill ${selectedSingleConstraint.evalOp === 'Expression' ? 'neutral' : selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
+        {constraintOutcomeText(selectedSingleConstraint)}
       </span>
       <button type="button" className="ui-button primary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
         <Icon name="edit" />

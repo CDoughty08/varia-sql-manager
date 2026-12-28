@@ -19,6 +19,7 @@ import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
+import FieldProblem, { useRequiredExpression } from './FieldProblem'
 import type { SsisScriptVariableOption } from './SsisEditorModal'
 import VariableNameField, { VariableNameList } from './VariableNameField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
@@ -48,6 +49,7 @@ export function ForLoopEditor({
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
   const [loop, setLoop] = useState<ForLoopConfig>(() => parseForLoopConfig(executable.attributes))
+  const condition = useRequiredExpression<HTMLInputElement>(loop.evalExpression, true, 'Enter the condition that keeps the loop running.')
 
   const openLoopFx = async (field: keyof ForLoopConfig, label: string) => {
     const res = await openExpressionEditor({
@@ -66,7 +68,7 @@ export function ForLoopEditor({
   }
 
   const handleSave = () => {
-    if (nameCheck.refuse()) return
+    if (nameCheck.refuse() || condition.refuse()) return
     const nextAttributes = applyForLoopConfig(executable.attributes, loop)
     onApply({
       ...executable,
@@ -121,13 +123,13 @@ export function ForLoopEditor({
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="InitExpression"
-              placeholder="@[User::Counter] = 0"
+              placeholder="e.g. @[User::Counter] = 0"
               value={loop.initExpression}
               onChange={event => setLoop(prev => ({ ...prev, initExpression: event.target.value }))}
             />
           </label>
 
-          <label className="ssis-ed-field">
+          <label className="ssis-ed-field ssis-ed-checked-field">
             <span className="ssis-ed-label-row">
               <span className="ssis-ed-label">EvalExpression (continue condition, required)</span>
               <button type="button" className={`ssis-ed-fx-btn${loop.evalExpression ? ' has-expr' : ''}`} aria-label="Edit EvalExpression" title="Edit EvalExpression" onClick={() => { void openLoopFx('evalExpression', 'EvalExpression') }}>
@@ -135,13 +137,18 @@ export function ForLoopEditor({
               </button>
             </span>
             <input
+              ref={condition.fieldRef}
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="EvalExpression"
-              placeholder="@[User::Counter] < 10"
+              aria-required="true"
+              aria-invalid={condition.problem ? true : undefined}
+              aria-describedby={condition.problem ? condition.errorId : undefined}
+              placeholder="e.g. @[User::Counter] < 10"
               value={loop.evalExpression}
               onChange={event => setLoop(prev => ({ ...prev, evalExpression: event.target.value }))}
             />
+            {condition.problem && <FieldProblem id={condition.errorId} text={condition.problem} />}
           </label>
 
           <label className="ssis-ed-field">
@@ -155,7 +162,7 @@ export function ForLoopEditor({
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="AssignExpression"
-              placeholder="@[User::Counter] = @[User::Counter] + 1"
+              placeholder="e.g. @[User::Counter] = @[User::Counter] + 1"
               value={loop.assignExpression}
               onChange={event => setLoop(prev => ({ ...prev, assignExpression: event.target.value }))}
             />

@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import Icon from '../../Icon'
+import FieldProblem from './FieldProblem'
 
 /** Why the package would not take a name, in words for the user; null when it would. */
 export type SsisNameProblem = (name: string) => string | null
@@ -37,7 +37,7 @@ export default function ObjectNameField({ label, ariaLabel, value, check, onChan
   readonly onChange: (value: string) => void
 }) {
   const errorId = useId()
-  return <label className="ssis-ed-field ssis-ed-name-field">
+  return <label className="ssis-ed-field ssis-ed-checked-field ssis-ed-name-field">
     <span className="ssis-ed-label">{label}</span>
     <input
       ref={check.inputRef}
@@ -50,9 +50,6 @@ export default function ObjectNameField({ label, ariaLabel, value, check, onChan
       value={value}
       onChange={event => onChange(event.target.value)}
     />
-    {check.problem && <span id={errorId} className="ssis-inline-rename-error" role="alert">
-      <Icon name="error" />
-      <span>{check.problem}</span>
-    </span>}
+    {check.problem && <FieldProblem id={errorId} text={check.problem} />}
   </label>
 }

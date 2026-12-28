@@ -9473,9 +9473,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 @media (max-width: 720px) { .ssis-ed-grid-2, .ssis-ed-grid-3, .ssis-ed-grid-4 { grid-template-columns: 1fr; } }
 
 .ssis-ed-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ssis-ed-name-field { position: relative; }
+.ssis-ed-checked-field { position: relative; }
 /* As wide as its field, so it is one line high and lies over the label below it. */
-.ssis-ed-name-field > .ssis-inline-rename-error { min-width: 0; max-width: 100%; }
+.ssis-ed-checked-field > .ssis-inline-rename-error { min-width: 0; max-width: 100%; }
 .ssis-ed-field-grow { flex: 1; min-height: 212px; }
 .ssis-ed-field > .ui-field:not(textarea) { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-2); }
 .ssis-ed-field > select.ui-field { padding: 0 var(--varia-space-2) 0 6px; }

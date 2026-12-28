@@ -20,6 +20,7 @@ import {
   autoLayoutCanvasOnly,
   buildControlFlowScene,
   constraintBadgeText,
+  constraintOutcomeText,
   createEventHandler,
   deleteGraphSelection,
   findAncestorContainerIds,
@@ -161,6 +162,8 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     expect(constraintBadgeText({ evalOp: 'Expression', logicalAnd: true })).toBe('fx')
     expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: false })).toBe('OR')
     expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: true })).toBe('')
+    expect((['Constraint', 'Expression', 'ExpressionAndConstraint', 'ExpressionOrConstraint'] as const).map(evalOp => constraintOutcomeText({ evalOp, value: 'Success' })))
+      .toEqual(['Success', 'Expression', 'Success · fx', 'Success · fx'])
 
     // Collapse the outer Sequence container (pure layout-only mutation!)
     const collapsedLayout = toggleContainerCollapsedLayoutOnly([seq, doneTask], [outerEdge], emptyLayout, '{SEQ1}')
