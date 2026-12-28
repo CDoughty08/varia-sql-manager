@@ -264,8 +264,8 @@ not re-attached yet only attaches, so that job's session and results come back f
   editor's, using optional bounded `lineMap` segments (for Execute Current Statement / dry-run preview) or adding a
   selection's first line and, on that line, its first column (`startColumn`).
 - **Stop and the timeout.** Stop ends the request with status `cancelled` and sends `jobs.cancel` (best-effort: BigQuery
-  may still bill work done before the job stopped); the execution timeout does the same. A tab runs one query at a time
-  (`SESSION_BUSY`).
+  may still bill work done before the job stopped); the execution timeout does the same. The note that says so keeps the
+  closed Messages line under results the script already returned. A tab runs one query at a time (`SESSION_BUSY`).
 
 In-memory BOOL columns order false before true when they sort, filter between values, pivot (groups, Min and Max) and profile. Saving as JSON writes Boolean values; CSV and tab-delimited text keep the displayed words.
 
@@ -613,7 +613,7 @@ BigQuery" in their tooltips.
 
 - **Estimate first.** Before each one, `bigquery.dryRun` estimates it (free) and the cost prompts of Cost › Before Execute
   apply as they do to Execute: above the threshold, or an incomplete estimate. A declined prompt runs nothing and the
-  grid keeps what it showed; the estimate reads a checklist's ticks without fixing them, and only the query fixes them; a failed estimate says why in the toolbar and runs nothing. The query's job, rows and cost
+  grid keeps what it showed; the estimate reads a checklist's ticks without fixing them, and only the query fixes them; a failed estimate says why in a notification and runs nothing. The query's job, rows and cost
   go to Messages.
 - **Sort.** Up to 16 keys, ascending with NULLs first and descending with NULLs last, as the in-memory sort orders them.
   BigQuery cannot order ARRAY, STRUCT, GEOGRAPHY, JSON, RANGE or INTERVAL columns: their sort button says so and refuses,

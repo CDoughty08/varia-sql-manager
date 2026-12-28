@@ -1,10 +1,13 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { TypeAheadBuffer } from '../explorer/tree-model'
+import PathText from './PathText'
 import { listBoxDrag, listBoxDragged, listBoxMove, listBoxPress, listBoxSelection, typeAheadMatch, type ListBoxDrag, type ListBoxMove } from './list-box'
 
 export interface ListBoxItem {
   readonly value: string
   readonly label: string
+  /** The label is a file's path: where it is too long the folder is cut, never the file's name. */
+  readonly path?: boolean
   /** The heading the item stands under; items of one group follow each other. */
   readonly group?: string
 }
@@ -23,8 +26,8 @@ interface Props {
   onActivate?(): void
 }
 
-const Row = memo(function Row({ id, index, label, selected, active }: { id: string; index: number; label: string; selected: boolean; active: boolean }) {
-  return <div id={id} role="option" aria-selected={selected} data-index={index} data-active={active || undefined} title={label}>{label}</div>
+const Row = memo(function Row({ id, index, label, path, selected, active }: { id: string; index: number; label: string; path?: boolean; selected: boolean; active: boolean }) {
+  return <div id={id} role="option" aria-selected={selected} data-index={index} data-active={active || undefined} aria-label={path ? label : undefined} title={label}>{path ? <PathText path={label} /> : label}</div>
 })
 
 /**
@@ -97,7 +100,7 @@ export default function ListBox({ id, labelledBy, items, selected, multiple = fa
     {groups.map(group => {
       const options = group.items.map((item, offset) => {
         const index = group.from + offset
-        return <Row key={item.value} id={`${id}-${index}`} index={index} label={item.label} selected={chosen.has(item.value)} active={index === active} />
+        return <Row key={item.value} id={`${id}-${index}`} index={index} label={item.label} path={item.path} selected={chosen.has(item.value)} active={index === active} />
       })
       return group.label === undefined ? options : <div key={group.label} role="group" aria-label={group.label}><div className="list-box-group" aria-hidden="true">{group.label}</div>{options}</div>
     })}

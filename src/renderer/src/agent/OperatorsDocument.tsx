@@ -245,13 +245,13 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   const tabs: InspectorTab[] = [
     {
       id: 'matrix', title: 'Alerts Matrix', layout: 'fill',
-      count: model?.alerts?.length, modified: state.changes > 0,
+      count: model?.alerts?.length, countRoom: true, modified: state.changes > 0,
       problem: worstProblem(...operatorsDocuments.problems(state.id).map(problem => problem.severity)),
       content: matrixContent
     },
     {
       id: 'jobs', title: 'Jobs Notifying Operators', layout: 'fill',
-      count: model ? notifyingJobs.length : undefined,
+      count: model ? notifyingJobs.length : undefined, countRoom: true,
       content: jobsContent
     }
   ]
@@ -260,7 +260,6 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   const failure = errorInDocument(state)
   const banner = <>
     {failure && <InlineError message={failure.message} code={failure.code} context={`Operators on ${state.server}`} actions={recovery} />}
-    {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
   const tools = model?.sysadmin ? <span className="agent-operators-tools">
     <button type="button" disabled={!operatorsDocuments.canReload(state.id) || !model.alerts || state.changes > 0} title={state.changes > 0 ? agentObjectText.saveFirst : undefined} onClick={() => setDialog('recommended')}><Icon name="add" />Add Recommended Alerts…</button>
@@ -269,7 +268,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   return <>
     <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications"
       crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-      state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'notifications', operatorsDocuments.live(state.id))} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
+      state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} kept={keptNotice(state, 'notifications', operatorsDocuments.live(state.id))} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
       attributes={{ 'data-agent-operators': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorsDocuments.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

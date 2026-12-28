@@ -159,6 +159,30 @@ describe('StateChipPopover', () => {
     expect(popover.style.left).toBe('200px')
   })
 
+  it('keeps one drawn beside a control over that control\'s document, not the one beside it', () => {
+    const frame = document.body.appendChild(document.createElement('div')), preview = frame.appendChild(document.createElement('div')), control = preview.appendChild(document.createElement('button'))
+    frame.dataset.documentFrame = 'restore'
+    preview.dataset.documentFrame = 'preview'
+    let page = new DOMRect(500, 0, 500, 700), at = new DOMRect(512, 60, 80, 24)
+    frame.getBoundingClientRect = () => page
+    control.getBoundingClientRect = () => at
+    const box = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(400)
+    cleanups.push(() => box.mockRestore())
+    const popover = (align: 'start' | 'end') => {
+      const { dispose } = mountIn(document, createElement(StateChipPopover, { open: true, onOpenChange: () => {}, tone: 'warning', placement: 'below', align, anchor: () => control, popoverRole: 'alertdialog', children: 'question' }))
+      const { style } = document.querySelector<HTMLElement>('[role="alertdialog"]')!, placed = [style.left, style.getPropertyValue('--document-room')]
+      dispose()
+      return placed
+    }
+    // Under a verb at the document's left, it would reach over the left document; under one at its right, over the right one.
+    expect(popover('end')).toEqual(['508px', '484px'])
+    page = new DOMRect(0, 0, 500, 700)
+    at = new DOMRect(400, 60, 80, 24)
+    expect(popover('start')).toEqual(['92px', '484px'])
+    // Where it fits, it lines up with its control.
+    expect(popover('end')).toEqual(['80px', '484px'])
+  })
+
   it('keeps Tab among the controls of one drawn beside another control, which has no place of its own in the tab order', () => {
     const control = document.body.appendChild(document.createElement('button'))
     mountIn(document, createElement(StateChipPopover, {

@@ -23,6 +23,15 @@ button, select { user-select: none; }
 button, input, select, textarea { font: inherit; }
 /* A value or placeholder wider than its field ends in an ellipsis, not mid-letter. */
 input { text-overflow: ellipsis; }
+/* Scrolled to its end, the file name (EndInput); with an ellipsis Chromium paints nothing of a value scrolled so. */
+input.end-input { text-overflow: clip; }
+/* A default name (a placeholder) cannot be scrolled, so the field's direction cuts it at its start; EndInput isolates the name, which keeps its own. */
+.end-input:placeholder-shown:not(:focus) { direction: rtl; text-align: left; text-overflow: ellipsis; }
+/* A path keeps its file name (PathText): only the folder gives way (a fraction of a pixel taken from the name would cut it with an ellipsis), unless the name alone is too long. */
+.path-text { display: flex; min-width: 0; }
+.path-text-folder, .path-text-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.path-text-folder { flex: 0 1000 auto; }
+.path-text-name { flex: 0 0 auto; max-width: 100%; }
 /* A check box or option button beside its text is centered on it; a label with a rule of its own keeps that. */
 :where(label:has(> input:is([type="checkbox"], [type="radio"]):first-child)) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 button { color: var(--varia-button-secondaryForeground); background: transparent; border: 1px solid transparent; border-radius: var(--varia-radius-sm); cursor: pointer; padding: 6px 9px; font-size: var(--varia-size-sm); line-height: 16px; white-space: nowrap; }
@@ -166,7 +175,7 @@ html, body { overflow: clip; }
 kbd { padding: 0 4px; color: var(--varia-keybindingLabel-foreground); font: var(--varia-size-xs)/14px var(--varia-font-ui); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); }
 select, input, textarea.property-input { background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-input-foreground); padding: 7px 9px; font-size: var(--varia-size-sm); line-height: 16px; }
 /* A .ui-field colors its own outline below: a border color here would also show its list's transparent side borders. */
-select:hover:not(.ui-field, :disabled, :focus-visible), input:hover:not(.ui-field, :disabled, :focus-visible), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
+select:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
 /* Selected text in a box looks as it does in the editor. High contrast keeps the system's own selection colors. */
 @media (forced-colors: none) { input::selection, textarea::selection { background: var(--varia-editor-selectionBackground); } }
@@ -642,8 +651,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-end > .oe-chips > .status-pill:not(:first-child) { max-width: calc-size(max-content, min(size, 100% * 9999)); margin-left: min(0px, 100% * 9999 - 2 * var(--oe-chip-pad) - var(--varia-space-1)); }
 /* The word's gap goes with it. */
 .oe-end > .oe-chips > .status-pill > .status-pill-label { margin-left: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; }
-/* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's running
-   jobs) shows; the row's name and tooltip still say them all. */
+/* In a narrow pane each chip would shrink to a letter or two: only the first (a database's state, a server's unhealthy
+   availability group or else its running jobs) shows; the row's name and tooltip still say them all. */
 @container explorer-row (max-width: 30em) { .oe-chips > .status-pill:not(:first-child) { display: none; } }
 /* A pinned row also holds its pin button, so its chips leave out their glyph beside their word. The first chip's is out of
    the flow: the glyph is inside only a chip as narrow as one without its word, and the word only in a wider one. At every
@@ -2289,8 +2298,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-root { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .rt-results { position: relative; display: flex; flex: none; align-items: flex-end; gap: 2px; height: 28px; box-sizing: border-box; padding: 3px 4px 0; overflow: hidden; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 /* The tabs scroll and have their picker, so they give way before the selected result's facts, down to about one
-   tab. The weights are a million apart, so the facts never lose the fraction of a pixel that would end them in an ellipsis. */
-.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: min(40%, var(--varia-resultTab)); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+   tab. The weights are a million apart, so the facts never lose the fraction of a pixel that would end them in an ellipsis.
+   A selected comparison's tab keeps its whole name and its Close button (--rt-selected-room: its width) before the facts
+   too. Only the overflow button and its filters have theirs first (--rt-beside); in less, the name is cut, never the button. */
+.rt-results { --rt-beside: 4px; }
+.rt-results:has(> .rt-overflow) { --rt-beside: 60px; }
+.rt-results:has(.rs-filters) { --rt-beside: 140px; }
+.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - var(--rt-beside))); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rt-strip::-webkit-scrollbar { display: none; }
 .rt-results[data-clip-start] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-end] .rt-strip { mask-image: linear-gradient(to left, transparent, CanvasText var(--varia-space-4)); }
@@ -2301,8 +2315,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-tab[data-selected] > [role="tab"] { font-weight: 600; }
 /* A tab that shows a name the query gave ends it in an ellipsis at its widest (--varia-resultTab); its tooltip has it
    whole. An unnamed result's tab is as wide as its words, as before, and so is a comparison's, whose sides are shortened
-   in the middle instead. */
+   in the middle instead: only a strip narrower than the selected one, clear of the fades beside it, cuts its name. */
 .rt-tab[data-named] { max-width: var(--varia-resultTab); }
+.rt-tab[data-comparison][data-selected] { max-width: 100%; }
+.rt-tab[data-comparison][data-selected]:not(:only-child) { max-width: calc(100% - var(--varia-space-4)); }
+.rt-tab[data-comparison][data-selected]:not(:first-child, :last-child) { max-width: calc(100% - 2 * var(--varia-space-4)); }
 .rt-tab .rt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rt-tab > [role="tab"] > .codicon, .rt-tab > .rt-close { flex: none; }
 .rt-overflow { display: inline-flex; flex: none; align-items: center; gap: 2px; align-self: center; height: 20px; margin: 0 0 3px auto; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
@@ -2310,6 +2327,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-inline-right { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; align-self: center; min-width: 0; margin: 0 2px 2px auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
 /* Against Save, so a fact left out leaves its room beside the tabs and not between the count and Save. */
 .rt-inline-right .rt-facts { flex: 0 1 auto; justify-content: flex-end; }
+.rt-inline-right > .result-about { justify-content: flex-end; }
+/* As wide as what it holds, so a comparison's filters ask for their whole width; the other tabs give way to them, then the
+   facts, one whole fact at a time, and last the filters' own words. */
+.rt-inline-right .rs-filters { --rs-rows-room: 0px; flex: 0 1 auto; width: auto; }
+.rt-inline-right > .result-about > .rt-facts { flex-shrink: 1e6; }
 .rt-overflow:hover { background: var(--varia-toolbar-hoverBackground); }
 .rt-overflow[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); transition: none; }
 .rt-overflow:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -2340,7 +2362,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-view[data-selected] > [role="tab"] { font-weight: 600; }
 /* An out-of-date Pivot's view tab. */
 .rt-dot { display: inline-block; width: 6px; height: 6px; margin-left: var(--varia-space-1); border-radius: 50%; background: var(--varia-warningForeground); vertical-align: middle; }
-.rt-view-label { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }
 .rt-facts { flex: 1 1 auto; }
 .rt-close, .rt-save { flex: none; }
 .rt-close { height: 18px; color: inherit; opacity: .75; }
@@ -2805,13 +2826,15 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-compare-chip.is-changed .rg-compare-chip-sign { background: var(--varia-resultsGrid-diffChangedBackground); }
 .rg-compare-chip:hover:not([aria-disabled="true"]) { background: var(--varia-toolbar-hoverBackground); }
 .rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; }
-.rg-compare-count { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-count { flex-shrink: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-count[data-room]::after { content: attr(data-room) / ''; visibility: hidden; white-space: pre; }
 .rg-compare-gap { flex: 1 1 auto; min-width: 0; }
 /* Previous and Next Difference with "Change 2 of 31": they never fold; the words go with the chips' when the bar is tight. */
 .rg-compare-nav { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; }
 .rg-compare-step { flex-shrink: 0; display: inline-grid; place-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-inactiveForeground); }
 .rg-compare-step:hover:not([aria-disabled="true"]) { background: var(--varia-toolbar-hoverBackground); }
-.rg-compare-position { margin-left: 2px; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-position { display: inline-grid; margin-left: 2px; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.rg-compare-position::after { content: attr(data-room) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; }
 .rg-compare-bar[data-fold~="chips"] .rg-compare-position { display: none; }
 .rg-compare-bar .results-icon-toggle { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: none; color: var(--varia-panelTitle-inactiveForeground); font: inherit; }
 .rg-compare-bar .results-icon-toggle:hover { background: var(--varia-toolbar-hoverBackground); }
@@ -3118,8 +3141,13 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* The report fills the pane: tools and status above, the grid (LocalGrid, page) in what is left, the notes under it. */
 .client-statistics { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; padding: var(--varia-space-3); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.client-statistics > .local-grid { flex: 1; min-height: 160px; }
-.client-statistics > details { flex: none; }
+/* The header and a row over the scroll bar: a short output pane still holds the tools and the notes too, and only the grid
+   scrolls. That short, the grid leaves out its summary line (GridShell). */
+.client-statistics > .local-grid { flex: 1; min-height: 52px; }
+.client-statistics > .client-statistics-notes { flex: none; align-self: flex-start; max-width: 100%; }
+.client-statistics-notes > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.state-chip-popover.client-statistics-notes-popover { width: min(560px, calc(100vw - 16px)); max-width: none; }
+.client-statistics-notes-popover p { margin: 0; }
 .client-statistics-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-3); }
 .client-statistics-tools label { display: flex; align-items: center; gap: var(--varia-space-2); }
 .client-statistics p { color: var(--varia-descriptionForeground); margin: var(--varia-space-2) 0; }
@@ -3541,6 +3569,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connection-heading h2 { font-size: var(--varia-size-md); font-weight: 600; margin: 0; overflow-wrap: anywhere; }
 .connection-heading > .icon-button { flex: none; }
 .connection-heading + .connection-scroll { padding-top: var(--varia-space-3); }
+/* Disconnect's list of servers: what belongs to one stays together, and the gap is between them. */
+.disconnect-servers > li + li { margin-top: var(--varia-space-3); }
+.disconnect-servers p { margin: var(--varia-space-1) 0 0; }
 .connection-scroll { padding: var(--varia-space-1) var(--varia-space-4) var(--varia-space-3); overflow-y: auto; min-height: 0; }
 .connection-footer { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); flex-shrink: 0; }
 .connection-footer > span, .dialog-footer-spacer, .dialog-footer-message { flex: 1; min-width: 0; }
@@ -4008,14 +4039,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .attach-database-grid .attach-database-cell { box-sizing: border-box; width: 100%; min-width: 0; height: var(--varia-row); font-size: var(--varia-size-xs); }
 .attach-database-path { display: flex; gap: var(--varia-space-0); min-width: 0; }
 .attach-database-path > .attach-database-cell { flex: 1; }
-/* These inputs scroll to their end, the file name; with an ellipsis Chromium paints nothing of a value scrolled so. */
-.attach-database-path > .attach-database-cell { text-overflow: clip; }
 .attach-database-cell[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
-/* A path keeps its file name: only the folder gives way (a fraction of a pixel taken from the name would cut it with an ellipsis), unless the name alone is too long. */
-.attach-path { display: flex; min-width: 0; }
-.attach-path-folder, .attach-path-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attach-path-folder { flex: 0 1000 auto; }
-.attach-path-name { flex: 0 0 auto; max-width: 100%; }
 @media (forced-colors: active) {
   .attach-database-grid tr[data-selected] > td { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .attach-database-grid tr[data-selected] .attach-database-cell, .attach-database-grid tr[data-selected] .property-browse { forced-color-adjust: auto; }
@@ -4448,10 +4472,16 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 :is(.document-heading, .activity-state) > .live-pill > span:last-child { align-self: baseline; }
 /* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e5; min-width: 30px; }
+/* A state that a read brings, or that changes its words, has the room of its usual ones all along, so none of them moves the title. */
+.document-state-room { display: flex; flex: 0 1e5 auto; flex-direction: column; align-self: center; min-width: 30px; }
+.document-state-room::after { content: attr(data-room) / ''; height: 0; padding-inline: calc(var(--varia-space-2) + var(--varia-glyph-sm) + var(--varia-space-1)) var(--varia-space-2); overflow: hidden; overflow-wrap: anywhere; visibility: hidden; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.document-state-room > .status-pill, .document-state-room > .state-chip-trigger { align-self: flex-start; min-width: 30px; max-width: 100%; }
 /* A pill without an icon would leave a cut letter, so its word or two stay whole. */
 .document-heading > .status-pill:not(:has(> .icon, > .codicon)) { flex-shrink: 0; }
+.document-state-room:has(> .status-pill):not(:has(> .status-pill > .icon, > .status-pill > .codicon)) { min-width: min-content; }
 /* As tall as a state pill, so a header without buttons does not grow with it. */
 .document-heading > .state-chip-trigger.document-kept-chip { height: 20px; }
+.document-state-room > .state-chip-trigger.document-kept-chip { height: 20px; }
 .document-kept-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The gap before it, inside it so that it goes with it. */
 .document-subtitle::before { content: ''; display: inline-block; width: var(--varia-space-2); }
@@ -4459,6 +4489,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
    progress comes and goes. Without room for the pill the spinner stands alone in the gap before the controls. */
 .document-progress { container: document-progress / inline-size; position: relative; display: flex; flex: 1 1 0; align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); }
 .document-progress > .status-pill { flex: 0 1 auto; margin-inline-start: var(--varia-space-2); }
+/* In the place of the state it waits for, with what the header has left over as well. */
+.document-state-room:has(> .document-progress) { flex-grow: 1; }
+.document-state-room > .document-progress { flex: none; align-self: stretch; }
 @container document-progress (max-width: 35px) {
   .document-progress > .status-pill { position: absolute; inset-inline-start: var(--varia-space-0); max-width: none; margin: 0; padding: 0; border: 0; background: transparent; }
   .document-progress .status-pill-label { display: none; }
@@ -4483,6 +4516,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .document-facts > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
 .document-facts dt { flex: none; color: var(--varia-descriptionForeground); }
 .document-facts dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
+.document-facts dd[data-reserve]::after { content: attr(data-reserve) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; }
 .document-frame > .document-body, .document-frame > .document-content { border-top: 1px solid var(--varia-panel-border); }
 .document-body { flex: 1; min-height: 0; display: flex; }
 .document-content { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
@@ -4628,6 +4662,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-start-reviews ul { list-style: none; max-height: 40vh; overflow: auto; padding: 0; }
 .agent-start-reviews li { padding: var(--varia-space-2) 0; border-top: 1px solid var(--varia-widget-border); }
 .agent-start-reviews button { margin: var(--varia-space-1) var(--varia-space-2) 0 0; }
+/* A New Job being opened: it holds the focus until its start panel takes it. */
+.agent-job-awaited { padding: var(--varia-space-4); }
+.agent-job-awaited:focus-visible { outline: none; }
 .agent-job-start { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 560px; padding: var(--varia-space-4); }
 .agent-job-start-choice { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-3); text-align: left; white-space: normal; border-color: var(--varia-widget-border); }
 .agent-job-start-choice > span { display: flex; flex-direction: column; gap: var(--varia-space-0); }
@@ -4899,6 +4936,11 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   .document-heading { flex: 1 1 auto; }
   .document-crumbs ol { height: auto; }
   .document-crumbs ~ .document-title, .document-crumbs ~ :where(button):not(.visually-hidden), .document-crumbs ~ :where(span):not(.visually-hidden) { inset-inline-start: auto; }
+  /* A document that says its state there keeps one line, with its path cut as in a wide one, always over the row of its verbs: a state
+     that comes, changes or goes would otherwise start a line and push the page down. */
+  .document-heading:has(> .document-progress, > .document-state-room) { flex: 1 1 100%; flex-wrap: nowrap; }
+  .document-heading:has(> .document-progress, > .document-state-room) > .document-crumbs ol { height: var(--varia-line-sm); }
+  .document-heading:has(> .document-progress, > .document-state-room) > .document-crumbs ~ .document-title, .document-heading:has(> .document-progress, > .document-state-room) > .document-crumbs ~ :where(button):not(.visually-hidden), .document-heading:has(> .document-progress, > .document-state-room) > .document-crumbs ~ :where(span):not(.visually-hidden) { inset-inline-start: calc(-1 * var(--document-path-gap, 0px)); }
   .document-body { flex-direction: column; }
   /* Thinner than the standard bar, so the horizontal strip does not crowd the current section's underline. */
   .document-nav { flex: none; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0 var(--varia-space-2); border-right: 0; border-bottom: 1px solid var(--varia-panel-border); }
@@ -4906,6 +4948,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   @media (forced-colors: active) { .document-nav { scrollbar-width: thin; } }
   .document-nav-item[aria-current="location"], .document-nav-item[aria-current="location"]:hover:not(:disabled) { box-shadow: inset 0 -2px 0 var(--varia-panelTitle-activeBorder); }
   .document-actions { flex: 0 1 auto; margin-left: 0; }
+  /* While they run, New Database and Restore have Stop in place of two verbs. The verbs' row is always their own, so that one less
+     never takes a row from the header and moves the form. */
+  .document-frame:is([data-new-database], [data-restore]) .document-actions { flex: 1 1 100%; }
 }
 @media (forced-colors: active) {
   /* Forced colors would box every item as a button and drop the current one's fill and edge: the list keeps no borders,
@@ -4929,8 +4974,10 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
    document that cannot read again, or whose lists stop short). */
 .document-banner { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: 0 var(--varia-space-4) var(--varia-space-2); }
 .document-banner:empty { display: none; }
+/* Under the content, which gives up its lower end for it: the page keeps its place, and a long message scrolls. */
+.document-outcome { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); box-sizing: border-box; max-height: 40%; overflow-y: auto; padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-panel-border); }
 .document-status { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
-.document-banner > .inline-error { padding: 0; }
+:is(.document-banner, .document-outcome) > .inline-error { padding: 0; }
 /* Property sheets (Database Properties as a document): label and control side by side, the note and error under the
    control. A field's description shows whole in the hint strip under the sections while its row is hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
@@ -5025,6 +5072,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    horizontal scroll. The columns of a few short words (types, sizes, counts, Yes or No) never wrap. */
 .properties-table > .object-dialog-grid { table-layout: auto; }
 .properties-table > .object-dialog-grid th, .properties-table > .object-dialog-grid td { white-space: normal; overflow-wrap: break-word; text-overflow: clip; }
+/* A row's name, value and bin stay level when the name has a line, or the room for one, under it. */
+.properties-extended .object-dialog-grid td { vertical-align: top; }
+.properties-extended .object-dialog-grid td > button { box-sizing: border-box; height: var(--varia-control); padding-block: 0; }
 .properties-table > .object-dialog-grid [data-wrap="anywhere"] { overflow-wrap: anywhere; }
 .properties-table > .object-dialog-grid [data-wrap="never"] { white-space: nowrap; }
 .properties-table + .field-note, .properties-filegroups > .field-note { margin-top: var(--varia-space-2); }
@@ -5035,18 +5085,14 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    stop), the Select backup devices list and the Backup Timeline. The timeline draws in CSS pixels; its marks take chart
    series colours from the page (ChartView's keys) and, under forced colours, system colours from here, with shapes that
    tell them apart either way. */
-/* Restore Database's run (D1f): the confirm bar, the Run panel at the top of the document, and the sections' summaries while it runs. */
-.restore-confirm { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.restore-confirm > .codicon, .restore-confirm > .icon { margin-top: 2px; }
-.restore-confirm-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.restore-confirm-text > p { margin: 0; }
-.restore-confirm-text > p + p { margin-top: var(--varia-space-1); }
-.restore-confirm button { flex: none; color: inherit; border-color: currentColor; }
-.restore-confirm button.danger, .restore-confirm button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
-/* The bar's buttons read danger first, safe last (as SSIS's Stop Operation bar), and the safe one is the default: filled and
-   ringed whether or not focus is visible, so Enter's answer shows before any key is pressed. */
-.restore-confirm button.default { background: var(--varia-editor-background); border-color: var(--varia-button-border); box-shadow: 0 0 0 1px currentColor; }
-@media (forced-colors: active) { .restore-confirm button.default { outline: 2px solid Highlight; outline-offset: 1px; } }
+/* Restore Database's run (D1f): its questions, the Run panel at the top of the document, and the sections' summaries while it runs. */
+.restore-question-text { min-width: 0; overflow-wrap: anywhere; }
+.restore-question-text > p { margin: 0; }
+.restore-question-text > p + p { margin-top: var(--varia-space-1); }
+/* The buttons read danger first, safe last (as SSIS's Stop Operation), and the safe one is the default: ringed whether or not
+   focus is visible, so Enter's answer shows before any key is pressed. */
+.restore-question button.default { border-color: var(--varia-button-border); box-shadow: 0 0 0 1px currentColor; }
+@media (forced-colors: active) { .restore-question button.default { outline: 2px solid Highlight; outline-offset: 1px; } }
 .restore-run { display: grid; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .restore-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); }
 .restore-run-title { flex: 1 1 0; min-width: 0; margin: 0; font-size: var(--varia-size-md); font-weight: 600; overflow-wrap: anywhere; }
@@ -5088,7 +5134,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .restore-media { display: flex; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .restore-media > .list-box { flex: 1; min-width: 0; }
 .restore-media-buttons { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.connection-modal.sub-dialog.restore-timeline { width: min(560px, calc(100vw - 48px)); }
+.connection-modal.sub-dialog:is(.restore-timeline, .restore-devices) { width: min(560px, calc(100vw - 48px)); }
 .restore-timeline-mode { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0 0 var(--varia-space-2); padding: 0; border: 0; }
 .restore-timeline-mode > legend { margin-bottom: var(--varia-space-1); padding: 0; font-size: var(--varia-size-xs); }
 .restore-recovery { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: var(--varia-space-2) 0; padding: 0; border: 0; min-width: 0; }
@@ -5116,7 +5162,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* New Database (D1b): its grids edit in place, so a cell holds a borderless field that fills it; the File Name's
    default shows as an italic placeholder, as SSMS shows <default> names. */
 .new-database-cell { width: 100%; min-width: 0; height: var(--varia-row); padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
-.new-database-cell:hover:not(:disabled), .new-database-cell:focus { border-color: var(--varia-input-border); background: var(--varia-input-background); }
+.new-database-cell:hover:not(:disabled, [aria-invalid="true"]), .new-database-cell:focus { border-color: var(--varia-input-border); background: var(--varia-input-background); }
 .new-database-cell[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
 .new-database-number { min-width: 9ch; font-variant-numeric: tabular-nums; }
 .new-database-file-name::placeholder { font-style: italic; color: var(--varia-descriptionForeground); }
@@ -5124,10 +5170,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .new-database-browse { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
 .new-database-browse > .new-database-cell, .new-database-growth { flex: 1; min-width: 0; }
 /* Each field keeps room for a readable name or path at any width: past that the grid scrolls (.properties-table) rather
-   than squeezing a field to a few letters. Its title shows the whole value. */
-.new-database-cell.new-database-name { min-width: 16ch; }
-.new-database-cell.new-database-file-name { min-width: 20ch; }
-.new-database-browse > .new-database-path { min-width: 24ch; }
+   than squeezing a field to a few letters. The names get more than the path, which most rows share, and each shows its end
+   (EndInput); its title shows the whole value. */
+.new-database-cell.new-database-name { min-width: 22ch; }
+.new-database-cell.new-database-file-name { min-width: 24ch; }
+.new-database-browse > .new-database-path { min-width: 18ch; }
 /* A select also holds its arrow: File Type takes its longest choice, and Filegroup, whose names are free, room for PRIMARY. */
 .new-database-cell.new-database-type { min-width: max-content; }
 .new-database-cell.new-database-filegroup { min-width: 14ch; }
@@ -5573,6 +5620,7 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .pivot-section > select { width: 100%; }
 .pivot-section h3 { margin: 0 0 4px; }
 .pivot-hint { margin: 2px 0 4px; color: var(--varia-descriptionForeground); }
+.pivot-body .profile-note { padding-inline: 0; }
 .pivot-list { margin: 0 0 4px; padding: 0; list-style: none; }
 .pivot-list li { display: flex; align-items: center; gap: 2px; min-width: 0; margin-bottom: 3px; }
 .pivot-list .icon-button { width: 22px; height: 22px; padding: 3px; }
@@ -5584,10 +5632,6 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .pivot-foot > button { align-self: flex-end; }
 /* One button that keeps the focus as Build Pivot and Cancel take turns, so neither fades from the other's fill. */
 .pivot-foot > button:hover:not(:disabled) { transition: none; }
-/* A short results pane (dragged towards its minimum) has no room for the builder's explanations beside its rows: they go
-   so Build Pivot or Cancel stays whole. Its errors and waiting notes stay. */
-.pivot-panel { container: pivot-panel / size; }
-@container pivot-panel (max-height: 200px) { .pivot-aside { display: none; } }
 
 /* Bundled guides: normal document chrome and bounded, synthetic teaching illustrations. */
 .help-home, .help-intro, .help-prose { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
@@ -6228,6 +6272,10 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .inspector-kpi-value[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
 /* A value alone takes the room of both columns, not the gap before a second one too. */
 .inspector-kpi-value[data-reserve] > :where(span):only-child { grid-column: 1 / -1; }
+/* Where it wraps is decided by the room it asks for, never by its value: the same while the value is read. */
+.inspector-kpi-item[data-fill] { flex: 1 1 20ch; }
+.inspector-kpi-item[data-fill] > .inspector-kpi-value { min-width: 0; }
+.inspector-kpi-item[data-fill] > .inspector-kpi-value > :where(span):not(.inspector-kpi-wait) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-kpi-wait { position: relative; display: inline-block; width: 6ch; }
 /* As a page's placeholder rows: held back, so a quick read shows none. */
 .inspector-kpi-wait::before { content: ''; position: absolute; top: calc(50% - 4px); left: 0; width: 100%; height: 8px; border-radius: var(--varia-radius-sm); background: var(--varia-skeleton-background); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both; }
@@ -6762,6 +6810,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .state-chip-trigger.ssis-state-chip[data-pill="warning"], .state-chip-trigger.ssis-state-chip[data-pill="warning"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .state-chip-trigger.ssis-state-chip[data-pill="critical"], .state-chip-trigger.ssis-state-chip[data-pill="critical"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 .state-chip-popover:is(.ssis-stop-popover, .ssis-state-popover) { width: max-content; max-width: min(400px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* A question fits its document beside another one (StateChipPopover), down to the width its two answers need. */
+.state-chip-popover.ssis-stop-popover { max-width: min(400px, calc(100vw - 16px), max(240px, var(--document-room, 100vw))); }
 .ssis-state-popover > .inline-error { padding: 0; }
 .ssis-stop-question { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-2); }
 .ssis-stop-question > p { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
@@ -7094,7 +7144,6 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
   .peek-dep-item .peek-follow { color: LinkText; }
 }
 /* Table Properties unified inspector (OP-3b): consumes OP-0 .inspector-*, .fact-grid, .cap-chip and .ratio-bar rules. */
-.table-inspector-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .table-inspector-heading:first-child { margin-top: 0; }
 .table-inspector-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .table-inspector-toolbar-btn { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
@@ -15329,13 +15378,18 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 [data-fits] > .monaco-diff-editor .diffOverview .diffViewport { visibility: hidden; }
 /* Text comparisons. The tints of added and removed lines are faint, so that comments stay readable on them. The kind also
    shows in the + and - signs, in a bar in the margin as in a results comparison (side by side only: inline, the two margins
-   sit next to each other), and in a thin mark where text went in or out between two characters. A tinted line keeps the current line's highlight in the margin alone. */
+   sit next to each other), in a line under the text that changed within them, and in a thin mark where text went in or
+   out between two characters. A line that is on one side only, all of it new or gone, has no line under it: Monaco draws it
+   as changed text as wide as the editor or, for a removed line in the inline view, on every word of it. A tinted line keeps the current line's highlight in the margin alone. */
 .monaco-diff-editor .view-overlays > div:has(> .line-insert, > .line-delete) > .current-line { background: none; }
 @media (forced-colors: none) {
   .monaco-diff-editor .insert-sign { color: var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor .delete-sign { color: var(--varia-diffEditorOverview-removedForeground); }
   .monaco-diff-editor.side-by-side .gutter-insert { box-shadow: inset 3px 0 0 var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor.side-by-side .gutter-delete { box-shadow: inset 3px 0 0 var(--varia-diffEditorOverview-removedForeground); }
+  .monaco-diff-editor .monaco-editor .cdr.char-insert:not(.diff-range-empty, [style*="width:100%"]) { box-shadow: inset 0 -2px 0 var(--varia-diffEditorOverview-insertedForeground); }
+  .monaco-diff-editor .monaco-editor .cdr.char-delete:not(.diff-range-empty, [style*="width:100%"]),
+  .monaco-diff-editor .monaco-editor .view-line > span:has(:not(.char-delete)) > .char-delete { box-shadow: inset 0 -2px 0 var(--varia-diffEditorOverview-removedForeground); }
   .monaco-diff-editor .monaco-editor .char-insert.diff-range-empty { border-left: 2px solid var(--varia-diffEditorOverview-insertedForeground); }
   .monaco-diff-editor .monaco-editor .char-delete.diff-range-empty { border-left: 2px solid var(--varia-diffEditorOverview-removedForeground); }
 }

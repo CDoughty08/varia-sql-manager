@@ -38,7 +38,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import { gridTarget } from '../grid/anchor'
 import { formatCount } from '../results/status'
 import {
-  canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, focusOperations, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
+  canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, firstWorkingControl, focusOperations, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
   type SsisArrival, type SsisOperationsFilters, type SsisOperationsState, type SsisStepFrom, type TextFilter
 } from './SsisOperationsService'
 import { freshEnterOnly } from './CatalogPanel'
@@ -751,7 +751,7 @@ function StepFocus({ root, documentId, place, shadowed, arrival }: {
     const reading = operations.connected(documentId) && !shadowed && (handle
       ? live.status !== 'ended' && probe !== 'unavailable' && probe !== 'failing' && !handle.table(operationsProbe, 0)
       : !read || (read.loading && !read.model))
-    const target = reading ? null : root.querySelector<HTMLElement>('[role="grid"]') ?? root.querySelector<HTMLElement>('.document-actions button:not(:disabled)')
+    const target = reading ? null : root.querySelector<HTMLElement>('[role="grid"]') ?? root.querySelector<HTMLElement>(firstWorkingControl)
     // A page never read before its server went has neither until it is back.
     if (!target) {
       parkFocus(root)
@@ -793,29 +793,24 @@ function heldFor(steps: RunSteps, id: number, read: SsisRunState | undefined, co
  * Older run and Newer run, icons with their words in the tooltip: the header's room goes to which run this is. Always
  * focusable (aria-disabled at either end, while nothing is known and, for the reason in `unavailable`, without the server the
  * next run is read from), so a run can be stepped to with Enter after Enter; a held Enter steps once. While the run `id` is
- * read, an arrow to a run only its answer names is on, and `onAhead` keeps its presses. They go with a run read
- * again from nothing (its server is back): `keep` is told which of them had the focus.
+ * read, an arrow to a run only its answer names is on, and `onAhead` keeps its presses; with no run known beside it (a first
+ * read, or one again from nothing as its server is back: `neighbours` undefined) both wait, and one of them that has the focus keeps it.
  */
-function StepButtons({ id: here, reading, packageName, neighbours, unavailable, onStep, onAhead, keep, olderRef, newerRef }: {
-  readonly id: number; readonly reading: boolean; readonly packageName: string; readonly neighbours: RunNeighbours; readonly unavailable?: string
-  readonly onStep: (id: number, from: StepFrom) => void; readonly onAhead: (from: 'older' | 'newer') => void; readonly keep: (from: StepFrom) => void
+function StepButtons({ id: here, reading, packageName, neighbours, unavailable, onStep, onAhead, olderRef, newerRef }: {
+  readonly id: number; readonly reading: boolean; readonly packageName: string; readonly neighbours?: RunNeighbours; readonly unavailable?: string
+  readonly onStep: (id: number, from: StepFrom) => void; readonly onAhead: (from: 'older' | 'newer') => void
   readonly olderRef: RefObject<HTMLButtonElement | null>; readonly newerRef: RefObject<HTMLButtonElement | null>
 }) {
-  const { older, newer, unread } = neighbours
-  const kept = useRef(keep)
-  kept.current = keep
+  const { older, newer, unread } = neighbours ?? {}
   useLayoutEffect(() => {
     const buttons = [olderRef.current, newerRef.current], root = buttons[0]?.closest<HTMLElement>('.ssis-document')
     return () => {
-      const at = buttons.indexOf(windows.activeElement() as HTMLButtonElement)
-      if (at < 0) return
-      kept.current(at === 0 ? 'older' : 'newer')
-      parkFocus(root)
+      if (buttons.includes(windows.activeElement() as HTMLButtonElement)) parkFocus(root)
     }
   }, [olderRef, newerRef])
   const button = (from: 'older' | 'newer', id: number | undefined, title: string) => {
     const ahead = unread === from && reading, off = !!unavailable || (id === undefined && !ahead)
-    const words = unread !== from ? title : reading ? `Reading execution ${here}` : `Execution ${here} was not read, so the run ${from === 'older' ? 'before' : 'after'} it is not known`
+    const words = !neighbours ? reading ? `Reading execution ${here}` : `Execution ${here} was not read, so the runs beside it are not known` : unread !== from ? title : reading ? `Reading execution ${here}` : `Execution ${here} was not read, so the run ${from === 'older' ? 'before' : 'after'} it is not known`
     return <button key={from} ref={from === 'older' ? olderRef : newerRef} type="button" className="ssis-tool ssis-step"
       aria-label={from === 'older' ? 'Older run' : 'Newer run'} title={id === undefined && unread !== from ? words : unavailable ?? words} aria-disabled={off || undefined}
       onClick={() => { if (off) return; if (id === undefined) onAhead(from); else onStep(id, from) }}><Icon name={from === 'older' ? 'arrow-left' : 'arrow-right'} /></button>
@@ -826,6 +821,10 @@ function StepButtons({ id: here, reading, packageName, neighbours, unavailable, 
   </span>
 }
 
+/** The facts every run has, with the room their values usually take: before the run is read each is a dash there. */
+const factRoom = { Started: '0000-00-00 00:00:00 +00:00', Duration: '00:00:00 (usual 00:00:00)', Tasks: '0 of 0', Errors: '00', Warnings: '00', Caller: 'DOMAIN\\account' } as const
+const factOf = (label: keyof typeof factRoom, value: string, title?: string): Fact => ({ label, value, reserve: factRoom[label], ...title === undefined ? {} : { title } })
+const awaitedFacts = (Object.keys(factRoom) as (keyof typeof factRoom)[]).map(label => factOf(label, '—'))
 /** What the monitor gives the run it previews: the verbs act on the run, whatever the list beside it has selected. */
 interface Previewed {
   /** Where the run stands against the list ("Not in current results"). */
@@ -980,16 +979,16 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   useLayoutEffect(() => { if (ownModel && next) steps.current.held = { place: here, read: next, model: ownModel } }, [steps, here, next, ownModel])
   // A step from the preview, a bar of the run history or anywhere in the page lands on a page without that control: its twin
   // here takes the focus, unless the user has gone elsewhere since.
-  const twin = useRef<Twin | undefined>(undefined), arrow = useRef<StepFrom | undefined>(undefined)
+  const twin = useRef<Twin | undefined>(undefined)
   useLayoutEffect(() => {
-    const led = state.arrival?.from, from = steps.current.from ?? (led === 'rows' ? undefined : led) ?? arrow.current, kept: Twin | undefined = from === 'history' ? { selector: '.ssis-history-bar', words: '' } : twin.current
+    const led = state.arrival?.from, from = steps.current.from ?? (led === 'rows' ? undefined : led), kept: Twin | undefined = from === 'history' ? { selector: '.ssis-history-bar', words: '' } : twin.current
     if ((!from && !kept) || preview) return
     const header = from === 'older' || from === 'newer'
     if (!header && (held || (!ownModel && next?.loading))) return
-    // A run that cannot be read has only its header.
-    const target = from === 'older' ? older.current : from === 'newer' ? newer.current : (page.current && kept ? findTwin(page.current, kept) : null) ?? older.current
+    // A run that cannot be read, with none known beside it, has nothing of this: its first button that works takes the focus.
+    const target = !effectiveModel && !known ? null : from === 'older' ? older.current : from === 'newer' ? newer.current : (page.current && kept ? findTwin(page.current, kept) : null) ?? older.current
     if (!target && next?.loading) return
-    steps.current.from = twin.current = arrow.current = undefined
+    steps.current.from = twin.current = undefined
     const root = target?.closest<HTMLElement>('.ssis-document')
     if (root && focusLost(root, state.arrival?.source)) target!.focus({ preventScroll: true })
   })
@@ -1030,7 +1029,9 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const parameters = useMemo(() => effectiveModel ? parametersTable(effectiveModel.parameters) : undefined, [effectiveModel?.parameters])
   // A run seen open keeps its live controls, greyed, once it has ended: the header does not lay out again under the pointer.
   const live = useRef<string | undefined>(undefined)
-  if (effectiveModel && !held && (isLive || executionRunning(effectiveModel.overview.status))) live.current = here.key
+  // Before the first read of a run chosen in the list, its row says what runs, and whether it does.
+  const listed = !effectiveModel && state.selected?.id === here.executionId ? state.selected : undefined
+  if (listed ? listed.status !== undefined && executionRunning(listed.status) : effectiveModel && !held && (isLive || executionRunning(effectiveModel.overview.status))) live.current = here.key
   const wasLive = live.current === here.key
   const locked = !!state.confirm, still = !connected || locked
   const paused = previewed ? execLive.pausedBy === 'user' : operations.paused(documentId)
@@ -1050,16 +1051,29 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const problem = <ReadProblem error={next?.error} gone={!!next?.gone} connected={connected} server={state.label} context={`Reading execution ${here.executionId} on ${state.label}`}
     onRetry={() => operations.refreshPlace(documentId)} onBack={!preview && canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined} />
   const attributes = { 'data-ssis-operations': documentId, 'data-ssis-run': wasLive ? 'live' : 'done', ...held ? { 'data-ssis-reading': '' } : {} }
-  const stepButtons = (packageName: string, neighbours: RunNeighbours) =>
-    <StepButtons key="steps" id={here.executionId} reading={!ownModel && !!next?.loading} packageName={packageName} neighbours={neighbours} unavailable={runsOffline} onStep={open} onAhead={stepAhead} keep={from => { arrow.current = from }} olderRef={older} newerRef={newer} />
+  const stepButtons = (packageName: string, neighbours?: RunNeighbours) =>
+    <StepButtons key="steps" id={here.executionId} reading={!ownModel && !!next?.loading} packageName={packageName} neighbours={neighbours} unavailable={runsOffline} onStep={open} onAhead={stepAhead} olderRef={older} newerRef={newer} />
+  const runTools = (packageName: string, steps: ReactNode, actions?: { readonly rerun: () => void; readonly openInStudio: () => void }) => <>
+    {wasLive && <select key="interval" className="ssis-interval-select" aria-label="Live update interval" disabled={!isLive} value={state.executionIntervalMs}
+      onChange={event => operations.setExecutionInterval(documentId, Number(event.target.value))}>
+      {executionIntervals.map(ms => <option key={ms} value={ms}>{`${ms / 1000} s`}</option>)}
+    </select>}
+    <button key="rerun" type="button" className="ssis-tool" disabled={!actions || !connected || !!held || !!read?.error || read?.loading} title={`Re-run ${packageName} with this run's settings`} onClick={actions?.rerun}><Icon name="play" />Re-run…</button>
+    <button key="studio" type="button" className="ssis-tool" disabled={!actions || !!held} title={`Open ${packageName} in SSIS Studio with Execution #${here.executionId} Heat Map overlay`} onClick={actions?.openInStudio}>
+      <Icon name="ssis-package" />Open in SSIS Studio
+    </button>
+    {steps}
+  </>
   if (!effectiveModel) {
     const body = <div className="ssis-page" data-ssis-page="execution">
       {problem}
       {connected && (!read || read.loading) && <Skeleton rows={8} label={`Reading execution ${place.executionId}`} />}
     </div>
-    // A run that cannot be read still leads to the ones beside it, from the button that led here.
+    // The header a read run has, with what is not known yet off or a dash, so its arrival moves nothing. A run that cannot be read still
+    // leads to the ones beside it, from the button that led here.
+    const expected = listed?.expectedExecution, packageName = known?.model.overview.package ?? expected?.package ?? 'the package'
     return <DocumentFrame id={frame} title={`Execution ${here.executionId}`} state={<>{readState(documentId, next, connected, problem)}{previewEnd}</>} verbs={verbs} body={body} attributes={attributes}
-      tools={known && <>{stepButtons(known.model.overview.package, runNeighbours(known.model, here.executionId)!)}</>} />
+      subtitle={expected && pathText(expected.folder, expected.project, expected.package)} facts={awaitedFacts} tools={runTools(packageName, stepButtons(packageName, known && runNeighbours(known.model, here.executionId)))} />
   }
   const { overview } = effectiveModel
   const usual = usualSeconds(effectiveModel.runs, overview.id)
@@ -1070,12 +1084,13 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const completedTasks = taskRows.filter(row => row.left !== undefined && !row.running).length
   const totalRows = overlay ? overlay.totalRows : flowList.reduce((acc, item) => acc + item.rowsSent, 0)
   const facts: Fact[] = [
-    { label: 'Started', value: ssisTime(overview.started ?? overview.created) || '—' },
-    { label: 'Duration', value: (duration || '—') + (usual !== undefined && duration ? ` (usual ${durationText(usual)})` : '') },
-    ...totalTasks > 0 ? [{ label: 'Tasks', value: `${completedTasks} of ${totalTasks}` }] : [],
+    factOf('Started', ssisTime(overview.started ?? overview.created) || '—'),
+    factOf('Duration', (duration || '—') + (usual !== undefined && duration ? ` (usual ${durationText(usual)})` : '')),
+    factOf('Tasks', totalTasks > 0 ? `${completedTasks} of ${totalTasks}` : '—'),
+    factOf('Errors', errors.toLocaleString('en-US')), factOf('Warnings', warnings.toLocaleString('en-US')),
+    factOf('Caller', displayText(overview.caller), overview.caller),
+    // Only some runs have these: last, where they move no other fact as the run is read.
     ...totalRows > 0 ? [{ label: 'Rows', value: formatCount(totalRows) }] : [],
-    { label: 'Errors', value: errors.toLocaleString('en-US') }, { label: 'Warnings', value: warnings.toLocaleString('en-US') },
-    { label: 'Caller', value: displayText(overview.caller), title: overview.caller },
     ...environment ? [{ label: 'Environment', value: displayText(environment), title: environment }] : []
   ]
   const rerun = () => {
@@ -1119,17 +1134,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
       openTimeline: true
     })
   }
-  const tools = <>
-    {wasLive && <select key="interval" className="ssis-interval-select" aria-label="Live update interval" disabled={!isLive} value={state.executionIntervalMs}
-      onChange={event => operations.setExecutionInterval(documentId, Number(event.target.value))}>
-      {executionIntervals.map(ms => <option key={ms} value={ms}>{`${ms / 1000} s`}</option>)}
-    </select>}
-    <button key="rerun" type="button" className="ssis-tool" disabled={!connected || !!held || !!read?.error || read?.loading} title={`Re-run ${overview.package} with this run's settings`} onClick={rerun}><Icon name="play" />Re-run…</button>
-    <button key="studio" type="button" className="ssis-tool" disabled={!!held} title={`Open ${overview.package} in SSIS Studio with Execution #${overview.id} Heat Map overlay`} onClick={() => openInStudio()}>
-      <Icon name="ssis-package" />Open in SSIS Studio
-    </button>
-    {stepButtons(overview.package, runNeighbours(effectiveModel, here.executionId) ?? {})}
-  </>
+  const tools = runTools(overview.package, stepButtons(overview.package, runNeighbours(effectiveModel, here.executionId) ?? {}), { rerun, openInStudio: () => openInStudio() })
   const history = historyOf(effectiveModel)
   const historyTitle = (name?: string) => runHistoryTitle(effectiveModel.runs.filter(run => run.id !== overview.id).length, effectiveModel.newer !== undefined, name)
   const verdict = runVerdict(history)

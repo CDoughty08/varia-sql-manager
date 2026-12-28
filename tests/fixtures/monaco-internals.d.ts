@@ -40,3 +40,29 @@ declare module 'monaco-editor/editor/common/core/wordHelper.js' {
   export const DEFAULT_WORD_REGEXP: RegExp
   export function getWordAtText(column: number, wordDefinition: RegExp, text: string, textOffset: number): { word: string; startColumn: number; endColumn: number } | null
 }
+declare module 'monaco-editor/editor/common/diff/linesDiffComputers.js' {
+  import type { Range } from 'monaco-editor/editor/common/core/range.js'
+  interface Lines { readonly startLineNumber: number; readonly endLineNumberExclusive: number }
+  interface LinesDiffComputer {
+    computeDiff(original: readonly string[], modified: readonly string[], options: { ignoreTrimWhitespace: boolean; maxComputationTimeMs: number; computeMoves: boolean }):
+      { readonly changes: readonly { readonly original: Lines; readonly modified: Lines; readonly innerChanges?: readonly { readonly originalRange: Range & { delta(lines: number): Range } }[] }[] }
+  }
+  export const linesDiffComputers: { getDefault(): LinesDiffComputer }
+}
+declare module 'monaco-editor/editor/common/tokens/lineTokens.js' {
+  export class LineTokens { static createFromTextAndMetadata(data: readonly { text: string; metadata: number }[], decoder: undefined): LineTokens }
+}
+declare module 'monaco-editor/editor/common/viewModel/inlineDecorations.js' {
+  import type { Range } from 'monaco-editor/editor/common/core/range.js'
+  export class InlineDecoration { constructor(range: Range, inlineClassName: string, type: number) }
+}
+declare module 'monaco-editor/editor/browser/widget/diffEditor/components/diffEditorViewZones/renderLines.js' {
+  import type { LineTokens } from 'monaco-editor/editor/common/tokens/lineTokens.js'
+  import type { InlineDecoration } from 'monaco-editor/editor/common/viewModel/inlineDecorations.js'
+  export class LineSource { constructor(lineTokens: readonly LineTokens[]) }
+  export class RenderOptions {
+    constructor(tabSize: number, fontInfo: object, disableMonospaceOptimizations: boolean, typicalHalfwidthCharacterWidth: number, scrollBeyondLastColumn: number, lineHeight: number, lineDecorationsWidth: number,
+      stopRenderingLineAfter: number, renderWhitespace: string, renderControlCharacters: boolean, fontLigatures: string, verticalScrollbarSize: number)
+  }
+  export function renderLines(source: LineSource, options: RenderOptions, decorations: readonly InlineDecoration[], domNode: HTMLElement): void
+}

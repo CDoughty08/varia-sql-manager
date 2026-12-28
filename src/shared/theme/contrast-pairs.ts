@@ -235,7 +235,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['resultsGrid.truncationForeground', 'resultsMessages.foreground', 'textPreformat.foreground', 'warningForeground'], panel),
   ...text([...sqlScopes.map(scope => `syntax:${scope}` as const), ...brackets], editor, ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.selectionHighlightBackground'], ['editor.background', 'editor.wordHighlightBackground']),
   // A text comparison: all of the editor's text on the tint of its line and on the added or removed text over it, line
-  // numbers on the tinted margin, and the marks of the overview ruler and of a place where text went in or out.
+  // numbers on the tinted margin, and the marks of the overview ruler, under changed text and where text went in or out.
   ...(['inserted', 'removed'] as const).flatMap(kind => [
     ...text([...sqlScopes.map(scope => `syntax:${scope}` as const), ...brackets, 'editor.foreground'], ['editor.background', `diffEditor.${kind}LineBackground`], ['editor.background', `diffEditor.${kind}LineBackground`, `diffEditor.${kind}TextBackground`]),
     ...text(['editorLineNumber.foreground'], ['editor.background', `diffEditor.${kind}LineBackground`]),

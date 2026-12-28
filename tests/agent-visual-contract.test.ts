@@ -107,6 +107,28 @@ describe('The popovers of the job monitors and documents', () => {
     // What follows takes the room they leave.
     expect(winner(path, 'h1', 'inset-inline-start')).toBe('calc(-1 * var(--document-path-gap, 0px))')
   })
+  /** What the rules for exactly these selectors declare. */
+  const declared = (selector: string, at?: string) => Object.fromEntries(rules.filter(rule => rule.at.join() === (at ?? '') && selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
+  it('keeps a narrow header that says its state on one line above its verbs, so no state that comes or goes moves the page', () => {
+    const narrow = '@container (max-width: 640px)', heading = '.document-heading:has(> .document-progress, > .document-state-room)'
+    expect(declared(heading, narrow)).toEqual({ flex: '1 1 100%', 'flex-wrap': 'nowrap' })
+    // Its path is cut on that line, as in a wide one, and never wraps to more.
+    expect(declared(`${heading} > .document-crumbs ol`, narrow).height).toBe(declared('.document-crumbs ol').height)
+    for (const after of ['.document-title', ':where(span):not(.visually-hidden)']) {
+      expect(declared(`${heading} > .document-crumbs ~ ${after}`, narrow)).toEqual({ 'inset-inline-start': declared(`.document-crumbs ~ ${after}`)['inset-inline-start'] })
+    }
+    // A header without a state wraps to show its whole path.
+    expect(declared('.document-heading', narrow)).toMatchObject({ 'flex-wrap': 'wrap' })
+  })
+  it('gives a state its room all along, which shrinks with the state before the title does', () => {
+    expect(declared('.document-state-room')).toMatchObject({ flex: '0 1e5 auto', 'min-width': '30px' })
+    expect(declared('.document-state-room > .status-pill')).toMatchObject({ 'max-width': '100%' })
+    // Without an icon a cut pill says nothing: it stays whole here too.
+    expect(declared('.document-state-room:has(> .status-pill):not(:has(> .status-pill > .icon, > .status-pill > .codicon))')).toEqual({ 'min-width': 'min-content' })
+    // While it is awaited, what the header is doing has the place and all the room behind it.
+    expect(declared('.document-state-room:has(> .document-progress)')).toEqual({ 'flex-grow': '1' })
+    expect(declared('.document-state-room::after')).toMatchObject({ content: "attr(data-room) / ''", height: '0' })
+  })
   it('puts Execute Package\'s state under the title where a narrow document has no room beside it, after a path or not', () => {
     const narrow = ['@container (640px < width <= 960px)'], title = '<h1 class="document-title"></h1><span class="ssis-exec-state"></span></div>'
     const path = '<div class="document-heading"><nav class="document-crumbs"></nav>'

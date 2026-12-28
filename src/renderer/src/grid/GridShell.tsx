@@ -106,6 +106,8 @@ export interface GridShellProps {
   readonly expired?: StripAction & { readonly text?: string; readonly shown?: boolean; readonly seen?: () => void }
   /** Drawn above the grid in its frame (a comparison's toolbar), outside the grid's own focus and keys. */
   readonly head?: ReactNode
+  /** How tall `head` is, for the room the grid under it has. */
+  readonly headHeight?: number
   /** What the render error strip calls the grid's contents. */
   readonly contents?: 'result' | 'rows'
   /** How cells show white space, when not the results setting (a grid whose menu has no White space item). */
@@ -125,7 +127,7 @@ export interface GridShellProps {
  */
 export interface GridShellBusy { readonly shown: boolean; readonly held: boolean; readonly column?: number; readonly percent?: number; readonly label: string }
 
-export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, summary, children }: GridShellProps) {
+export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, headHeight = 0, contents = 'result', whitespace: ownWhitespace, onApi, summary, children }: GridShellProps) {
   const { platform, settings } = useWorkbench()
   const setting = useServiceSelector(settings, snapshot => ownWhitespace ?? snapshot.values['queryResults.grid.whitespace'])
   const filterWidth = useServiceSelector(settings, snapshot => funnels ? snapshot.values['queryResults.grid.filterPopupWidth'] : undefined)
@@ -148,8 +150,9 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
   const [summaryFits, setSummaryFits] = useState(true)
   const hasSummary = Boolean(summary)
   const hasStrip = (!gone && (status.renderError || (status.tileError && status.expired || expired?.shown) && !!expired || !!status.tileError)) || !!strip
-  const summaryMinFrame = g.headerHeight + g.rowHeight + g.selectionSummaryHeight + (hasStrip ? g.stripHeight : 0) + (head ? g.comparisonBarHeight : 0)
-  // Hide the selection summary footer when the frame is squeezed too short to fit header + 1 row + scrollbar + footer,
+  const summaryMinFrame = g.headerHeight + (head ? 2 : 1) * g.rowHeight + g.selectionSummaryHeight + (hasStrip ? g.stripHeight : 0) + (head ? headHeight : 0)
+  // Hide the selection summary footer when the frame is squeezed too short to fit header + 1 row (2 under a head, whose bars
+  // are there to read the rows by) + scrollbar + footer,
   // preventing GridView's viewport from starving below headerHeight (which leaves zero visible rows/headers).
   useLayoutEffect(() => {
     if (!hasSummary) {

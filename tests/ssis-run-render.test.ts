@@ -359,9 +359,10 @@ it('never keeps a run read before a reconnect while the next one is read', async
   expect(host.querySelector('.document-title')!.textContent).toBe('Execution 104')
   expect(host.querySelector('.ssis-run')).toBeNull()
   expect(host.querySelector('.skeleton')).not.toBeNull()
-  expect(button(host, 'Re-run…')).toBeUndefined()
-  // The arrow goes with that run, and has its focus again once this one is read.
-  expect(document.activeElement).toBe(host.querySelector('.ssis-document'))
+  expect(button(host, 'Re-run…').disabled).toBe(true)
+  // The arrow waits with the rest of the header, and keeps its focus.
+  expect(document.activeElement).toBe(button(host, 'Older run'))
+  expect(button(host, 'Older run').getAttribute('aria-disabled')).toBe('true')
   await act(async () => answer())
   await settle()
   expect(document.activeElement).toBe(button(host, 'Older run'))
@@ -679,7 +680,7 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
   await press(host.querySelector<HTMLElement>('.ssis-history-bar[data-run="102"]')!)
   expect(title()).toBe('Execution 102')
   expect((document.activeElement as HTMLElement).dataset.run).toBe('102')
-  // A run that cannot be read has no arrows: its first button.
+  // A run that cannot be read has no run beside it to step to: its first button that works.
   await press(button(host, 'Older run'))
   expect(title()).toBe('Execution 101')
   expect(document.activeElement).toBe(button(host, 'Refresh'))
@@ -1118,6 +1119,46 @@ it('says in the preview\'s place why it shows no run: none chosen, a row that is
   await act(async () => connections.remove('source'))
   expect(said()).toContain('again to preview its executions.')
   expect(said()).not.toContain('press Space')
+})
+
+it('gives a run\'s page its whole header before it is read, so its arrival moves none of it', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  let answer = () => {}
+  api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId, executionId === 105 ? 2 : 7)) })) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const detail = () => host.querySelector<HTMLElement>('.ssis-monitor-detail')!
+  const controls = () => [...detail().querySelectorAll('.document-actions button, .document-actions select')].map(control => control.getAttribute('aria-label') ?? control.textContent)
+  const facts = () => [...detail().querySelectorAll('.document-facts dt')].map(fact => fact.textContent)
+  const enabled = () => [...detail().querySelectorAll<HTMLButtonElement>('.document-actions button')].filter(control => !control.disabled && control.getAttribute('aria-disabled') !== 'true').map(control => control.textContent)
+  await act(async () => operations.preview(id, 103))
+  expect(detail().querySelector('.skeleton')).not.toBeNull()
+  const awaited = [controls(), facts()]
+  expect(awaited[0]!.slice(0, 5)).toEqual(['Re-run…', 'Open in SSIS Studio', 'Older run', 'Newer run', 'Open'])
+  expect(enabled()).toEqual(['Open', 'Open in tab', 'Open beside'])
+  // Each dash has the room of what it stands for, so the facts wrap as they will.
+  expect([...detail().querySelectorAll('.document-facts dd')].every(fact => fact.textContent === '—' && fact.hasAttribute('data-reserve'))).toBe(true)
+  await act(async () => answer())
+  await settle()
+  expect(detail().querySelector('.skeleton')).toBeNull()
+  expect([controls(), facts()]).toEqual(awaited)
+
+  // The row it was chosen in says which package runs, and that it does: the live controls are there from the start too.
+  const row = liveProbes['ssis.operations.list'].tables![0]!.columns.map(column => ({ operationId: '105', type: 'Create and start execution', status: 'Running', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' } as Record<string, string>)[column.id] ?? '')
+  const grid = new class extends SnapshotStore<LiveGridSnapshot> { show(next: unknown) { this.publish(next as LiveGridSnapshot) } }({ newRows: 0, following: true, lost: false })
+  await act(async () => { operations.closePreview(id); operations.attachGrid(id, grid as unknown as LiveGrid) })
+  await act(async () => grid.show({ activeKey: '105', selection: { active: { row: 0 } }, table: { mode: 'snapshot', handle: { getWindow: async () => ({ count: 1, text: row }) } } }))
+  await act(() => vi.waitFor(() => expect(operations.get(id)!.selected).toMatchObject({ id: 105, status: 2 })))
+  await act(async () => operations.preview(id, 105))
+  expect(detail().querySelector('.skeleton')).not.toBeNull()
+  expect(detail().querySelector('.document-subtitle')!.textContent).toBe('Finance \\ Loads \\ Daily.dtsx')
+  const running = controls()
+  expect(running).toEqual(['Live update interval', 'Re-run…', 'Open in SSIS Studio', 'Older run', 'Newer run', 'Open', 'Open in tab', 'Open beside', 'Stop Operation', 'Pause', 'Refresh'])
+  await act(async () => answer())
+  await settle()
+  expect(controls()).toEqual(running)
 })
 
 it('heads a preview as the run\'s own page: its name once, the page\'s verbs on this run, and Close at the heading\'s end', async () => {

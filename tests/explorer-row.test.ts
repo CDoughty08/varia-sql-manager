@@ -338,7 +338,7 @@ describe('Object Explorer row visuals', () => {
     // Group names are the server's text: markers for hidden characters, in the chip and its tooltip.
     expect(markup).toContain('<span class="status-pill-label">AG⟨U+202E⟩1 partially healthy</span>')
     expect(markup).toContain('title="Availability groups\nAG⟨U+202E⟩1: partially healthy, primary"')
-    expect(markup).toContain('aria-label="localhost (SQL Server 17.0.1000.7 - sa), SQL Server Agent: 2 jobs running, Availability groups: AG⟨U+202E⟩1 partially healthy"')
+    expect(markup).toContain('aria-label="localhost (SQL Server 17.0.1000.7 - sa), Availability groups: AG⟨U+202E⟩1 partially healthy, SQL Server Agent: 2 jobs running"')
     expect(markup).toContain('<span class="oe-sublabel">17.0 · sa</span>')
   })
   it('shows the label whole, with markers for hidden characters', () => {

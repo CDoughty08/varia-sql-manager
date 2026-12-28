@@ -592,6 +592,7 @@ export function PeekBody({
       title: peekTabTitle(peekKind, tab),
       layout,
       ...(count !== undefined ? { count } : {}),
+      countRoom: isPeekListTab(tab) || tab === 'dependencies',
       content: open.tab === tab ? renderTabContent(tab) : null
     }
   }) : []

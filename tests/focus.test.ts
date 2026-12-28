@@ -42,6 +42,14 @@ describe('DOM focus adapter', () => {
     focus.restore(field)
     expect(editor.focusCalls).toBe(1)
   })
+  it('takes focus off a menubar button before the document takes it, as one that waits for the next frame leaves it to the menus', () => {
+    const { doc, file, field, editor, focus } = setup(1), at: unknown[] = []
+    editor.focus = () => { at.push(doc.activeElement) }
+    file.focus()
+    field.isConnected = false
+    focus.restore(field)
+    expect(at).toEqual([null])
+  })
   it('takes focus off a menubar button when there is no query to return to', () => {
     const { doc, file, field, editor, focus } = setup(0)
     file.focus()

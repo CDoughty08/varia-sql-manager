@@ -9,7 +9,7 @@ import { observeResize, requestFrame, windowOf, windows } from '../core/windows'
 import { typeScale } from '../../../shared/theme/metrics'
 import { monoFontFamily, uiFontFamily } from '../fonts'
 import type { ResultHandle, ResultSnapshot, RowWindow } from '../results/ResultClient'
-import type { GridViewState } from '../results/ResultsService'
+import type { GridViewState, PushedView } from '../results/ResultsService'
 import { formatCount, plural, truncationLimitFor, type CellCapLimits } from '../results/status'
 import { FLAG_ERROR, FLAG_NULL, FLAG_TRUNCATED } from '../results/worker-protocol'
 import { registerGridAnchor, registerGridTarget, type GridTarget } from './anchor'
@@ -22,7 +22,7 @@ import { UniformLayout } from './uniform-layout'
 import { displayColumns, fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, startMostWidth, typeHintChars, type StartMost } from './measure'
 import { freshRing, ringStep, rotation, slotOf, type RowRing } from './ring'
 import { RowSizes } from './row-sizes'
-import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, topRowOf, type ScrollModel } from './scroll'
+import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, toNative, topRowOf, type ScrollModel } from './scroll'
 import { columnSelection, columnTitle, covered, dragSelection, navigate, pressButton, pressSelection, rotateSelection, selectAll, windowRanges, type CellRange, type GridHit, type GridSelection, withinCap } from './selection'
 import type { GridStats } from './stats'
 import { pickedSelection, remapSelection, remapTop, sameSelection, type RowMap } from './swap'
@@ -216,8 +216,9 @@ export interface GridViewOptions {
   /** Escape outside a drag or resize: cancels the tab's copy or save; false when there was none. */
   onEscape(): boolean
   onStatus(status: GridStatus): void
-  /** Whether the columns are wider than the grid, so it shows a horizontal scroll bar when it has no vertical one; reported on change. */
-  onWide?(wide: boolean): void
+  /** Whether the columns are wider than the grid, so it shows a horizontal scroll bar when it has no vertical one; reported on
+   *  change. `sized`: false while the columns still have the widths of their types, until the first rows are measured. */
+  onWide?(wide: boolean, sized: boolean): void
   onError(error: unknown): void
   /** Opens an XML, JSON or plan value, or what a live table's link cell names; without it no cell is a link. */
   onOpenValue?(row: number, column: number): void
@@ -334,7 +335,7 @@ export class GridView {
   /** The size of the tiles the grid reads and looks cells up in. */
   private readonly tiles: TileShape
   /** Where the view's scroll offsets are kept: the grid's saved state, or its `transposed` part. */
-  private readonly offsets: { topRow: number; virtualTop: number; scrollLeft: number }
+  private readonly offsets: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView }
   /** Transposed: the column that heads the drawn columns, the state's selection and the same as drawn (turned once per
    *  change), the frozen name column's width, the highlight bands and the first drawn column of the last frame. */
   private headerColumn: number | undefined
@@ -371,7 +372,7 @@ export class GridView {
   /** Search in results' marks, while the tab has a search. */
   private searchMarks: GridMarks | undefined
   /** A search match revealed in this grid, to bring into view in the panes around it (the results stack) once painted. */
-  private outerReveal: { readonly row: number; readonly column: number; frames: number } | undefined
+  private outerReveal: { readonly row: number; readonly column: number; readonly rowOnly?: true; frames: number } | undefined
   private links: Uint8Array
   private numeric: Uint8Array
   private readonly gid = nextGridId++
@@ -433,6 +434,7 @@ export class GridView {
   /** The scroller's width with its vertical scroll bar, if any. */
   private outerWidth = 0
   private wide: boolean | undefined
+  private wideSized = false
   private viewportHeight = 0
   private outerScroller: HTMLElement | undefined
   private outerViewportHeight = 0
@@ -617,14 +619,14 @@ export class GridView {
             // Nothing is picked: the first arrow picks the first row in view rather than the one after it.
             const row = Math.min(this.viewport?.firstRow ?? 0, rows - 1)
             this.select(cellSelection(this.o.entry, row, 0))
-            this.reveal(row, 0)
+            this.revealActive(row, 0)
             return true
           }
           const current = chosen ?? firstCell(this.o.entry)
           const pageHeight = this.o.outerScroll && this.outerViewportHeight > 0 ? Math.min(this.viewportHeight, this.outerViewportHeight) : this.viewportHeight
           const next = navigate(current, action, { rows, columns, pageRows: pageStep(pageHeight - g.headerHeight) })
           this.select(next)
-          this.reveal(next.active.row, next.active.column)
+          this.revealActive(next.active.row, next.active.column)
           return true
         }
       }
@@ -1088,6 +1090,7 @@ export class GridView {
     if (o.top !== undefined) {
       state.virtualTop = Math.max(0, o.top)
       state.topRow = topRowOf(state.virtualTop)
+      state.pushed = undefined
       if (state.transposed) { state.transposed.scrollLeft = 0; state.transposed.overrides.clear() }
     }
     if (this.hovered) { this.hovered.removeAttribute('title'); this.hovered = undefined }
@@ -1342,6 +1345,13 @@ export class GridView {
     this.schedule()
   }
 
+  /** Scrolls the cell a key moved to into view, in the stack around the grid too: a stacked grid can be taller than what
+   *  shows of it. */
+  private revealActive(row: number, column: number): void {
+    this.reveal(row, column)
+    this.outerReveal = { row, column, rowOnly: true, frames: 10 }
+  }
+
   /** Finds and watches the nearest vertically scrolling ancestor for natural-height outer-scroll virtualization. */
   private bindOuterScroller(): void {
     this.stopOuterScroll?.()
@@ -1382,12 +1392,27 @@ export class GridView {
         if (this.disposed || !el.isConnected) return
         const info = this.slots.get(el)
         if (!info?.row?.shown || info.row.row !== row || !info.cell?.shown || info.cell.column !== column) return
-        if (this.needsOuterReveal(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        if (target.rowOnly) this.revealRowAround(el, row)
+        else if (this.needsOuterReveal(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       })
       return
     }
     if (--target.frames <= 0) this.outerReveal = undefined
     else this.schedule()
+  }
+
+  /** Brings a cell's row into view in what scrolls around the grid, as little as it takes, and the header with the first
+   *  row. The grid's own scroll is `reveal`'s, which knows its header and pinned columns. */
+  private revealRowAround(el: HTMLElement, row: number): void {
+    const view = windowOf(this.root)
+    for (let around = this.root.parentElement; around; around = around.parentElement) {
+      if (around.scrollHeight <= around.clientHeight + 1 || around.clientHeight <= 0) continue
+      const cell = el.getBoundingClientRect(), start = around.getBoundingClientRect().top + around.clientTop, end = start + around.clientHeight
+      const top = row === 0 ? Math.min(cell.top, this.root.getBoundingClientRect().top) : cell.top
+      const by = top < start - 0.5 ? top - start : cell.bottom > end + 0.5 ? Math.min(cell.bottom - end, top - start) : 0
+      if (by === 0 || !/^(?:auto|scroll|overlay)$/.test(view.getComputedStyle(around).overflowY)) continue
+      around.scrollTop += by < 0 ? Math.floor(by) : Math.ceil(by)
+    }
   }
 
   /** Whether `el` falls outside the visible client box of `this.scroller` or any scrollable ancestor. */
@@ -2402,15 +2427,27 @@ export class GridView {
     // Apply drag auto-scroll before scroll mapping so drag scrolling takes effect on THIS frame (zero 1-frame lag, zero mid-frame reflow).
     const dragScroll = this.dragScrollDelta(rowHeader, width, height, outerBox, scrollerRect)
     const model = scrollModel(drawnRows, height, this.cap)
+    // A view near the end that got taller had to move up. It goes back once it is shorter again (an output mounted again is
+    // taller until its Messages section opens), unless it was scrolled, its rows changed or another row was chosen meanwhile.
+    const offsets = this.offsets, activeRow = this.selection()?.active.row
+    const taller = !!previous && height > previous.viewportHeight
+    const clampedBy = taller && scrollTop < this.lastTop && Math.abs(scrollTop - Math.max(0, previous.spacerHeight - height)) < 2
+    // The browser may also bring the focused cell back into view as the grid gets shorter: part of the same way back.
+    const broughtBack = !!previous && height < previous.viewportHeight && !!offsets.pushed && scrollTop > this.lastTop && scrollTop <= toNative(model, offsets.pushed.from) + 1
+    const userScrolled = wasScrolled && Math.abs(scrollTop - this.lastTop) > 1 && !clampedBy && !broughtBack
+    if (this.pendingTop !== undefined || dragScroll.dy !== 0 || userScrolled || previous && drawnRows !== previous.rows || offsets.pushed && offsets.pushed.activeRow !== activeRow) offsets.pushed = undefined
+    if (!offsets.pushed && (taller || !previous) && this.pendingTop === undefined && !userScrolled) offsets.pushed = { from: offsets.virtualTop, activeRow }
     let virtualTop: number
     if (this.pendingTop !== undefined) virtualTop = this.pendingTop
     // Follow tail: a log opens at its newest rows, and a view at the end as rows arrive stays at the end, unless the user scrolled up.
     else if (this.o.followTail && this.atEnd && !userScrolledUp && (!previous || rows !== previous.rows)) virtualTop = Number.MAX_SAFE_INTEGER
-    else if (restore) virtualTop = this.offsets.virtualTop
+    else if (offsets.pushed && (restore || height !== previous.viewportHeight)) virtualTop = offsets.pushed.from
+    else if (restore) virtualTop = offsets.virtualTop
     else virtualTop = onNativeScroll(previous, scrollTop, this.offsets.virtualTop, this.written)
     if (dragScroll.dy !== 0) virtualTop = Math.max(0, virtualTop + dragScroll.dy)
     const mapped = remap(model, virtualTop)
     virtualTop = mapped.virtualTop
+    if (offsets.pushed && offsets.pushed.from <= virtualTop) offsets.pushed = undefined
     const scrollMoved = wasScrolled || virtualTop !== this.offsets.virtualTop
     this.pendingTop = undefined
 
@@ -2431,7 +2468,9 @@ export class GridView {
     // Against the width beside a vertical scroll bar when there is one (a card past its rows): a grid sized to its rows
     // has none, and measuring it with one it only shows while short of room would flip back and forth.
     const wide = total > Math.min(this.viewportWidth, this.outerWidth)
-    if (wide !== this.wide && this.outerWidth > 0) { this.wide = wide; this.o.onWide?.(wide) }
+    const widths = this.rotated ? this.o.state.transposed! : this.o.state
+    const sized = !!widths.sized || this.unmeasured === widths || rows <= 0
+    if ((wide !== this.wide || sized !== this.wideSized) && this.outerWidth > 0) { this.wide = wide; this.wideSized = sized; this.o.onWide?.(wide, sized) }
     if (model.spacerHeight !== this.spacerHeight) { this.spacerHeight = model.spacerHeight; this.spacer.style.height = model.spacerHeight + 'px' }
     if ((model.mode === 'virtual') !== this.wheelAttached) {
       this.wheelAttached = model.mode === 'virtual'
@@ -2462,7 +2501,6 @@ export class GridView {
     this.lastTop = top
     this.lastLeft = left
     this.model = model
-    const offsets = this.offsets
     offsets.virtualTop = virtualTop
     offsets.topRow = topRowOf(virtualTop)
     offsets.scrollLeft = left
