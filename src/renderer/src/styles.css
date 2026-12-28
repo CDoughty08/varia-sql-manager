@@ -23,6 +23,15 @@ button, select { user-select: none; }
 button, input, select, textarea { font: inherit; }
 /* A value or placeholder wider than its field ends in an ellipsis, not mid-letter. */
 input { text-overflow: ellipsis; }
+/* Scrolled to its end, the file name (EndInput); with an ellipsis Chromium paints nothing of a value scrolled so. */
+input.end-input { text-overflow: clip; }
+/* A default name (a placeholder) cannot be scrolled, so the field's direction cuts it at its start; EndInput isolates the name, which keeps its own. */
+.end-input:placeholder-shown:not(:focus) { direction: rtl; text-align: left; text-overflow: ellipsis; }
+/* A path keeps its file name (PathText): only the folder gives way (a fraction of a pixel taken from the name would cut it with an ellipsis), unless the name alone is too long. */
+.path-text { display: flex; min-width: 0; }
+.path-text-folder, .path-text-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.path-text-folder { flex: 0 1000 auto; }
+.path-text-name { flex: 0 0 auto; max-width: 100%; }
 /* A check box or option button beside its text is centered on it; a label with a rule of its own keeps that. */
 :where(label:has(> input:is([type="checkbox"], [type="radio"]):first-child)) { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 button { color: var(--varia-button-secondaryForeground); background: transparent; border: 1px solid transparent; border-radius: var(--varia-radius-sm); cursor: pointer; padding: 6px 9px; font-size: var(--varia-size-sm); line-height: 16px; white-space: nowrap; }
@@ -166,7 +175,7 @@ html, body { overflow: clip; }
 kbd { padding: 0 4px; color: var(--varia-keybindingLabel-foreground); font: var(--varia-size-xs)/14px var(--varia-font-ui); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); }
 select, input, textarea.property-input { background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-input-foreground); padding: 7px 9px; font-size: var(--varia-size-sm); line-height: 16px; }
 /* A .ui-field colors its own outline below: a border color here would also show its list's transparent side borders. */
-select:hover:not(.ui-field, :disabled, :focus-visible), input:hover:not(.ui-field, :disabled, :focus-visible), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
+select:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
 /* Selected text in a box looks as it does in the editor. High contrast keeps the system's own selection colors. */
 @media (forced-colors: none) { input::selection, textarea::selection { background: var(--varia-editor-selectionBackground); } }
@@ -3532,6 +3541,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .connection-heading h2 { font-size: var(--varia-size-md); font-weight: 600; margin: 0; overflow-wrap: anywhere; }
 .connection-heading > .icon-button { flex: none; }
 .connection-heading + .connection-scroll { padding-top: var(--varia-space-3); }
+/* Disconnect's list of servers: what belongs to one stays together, and the gap is between them. */
+.disconnect-servers > li + li { margin-top: var(--varia-space-3); }
+.disconnect-servers p { margin: var(--varia-space-1) 0 0; }
 .connection-scroll { padding: var(--varia-space-1) var(--varia-space-4) var(--varia-space-3); overflow-y: auto; min-height: 0; }
 .connection-footer { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); flex-shrink: 0; }
 .connection-footer > span, .dialog-footer-spacer, .dialog-footer-message { flex: 1; min-width: 0; }
@@ -3999,14 +4011,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .attach-database-grid .attach-database-cell { box-sizing: border-box; width: 100%; min-width: 0; height: var(--varia-row); font-size: var(--varia-size-xs); }
 .attach-database-path { display: flex; gap: var(--varia-space-0); min-width: 0; }
 .attach-database-path > .attach-database-cell { flex: 1; }
-/* These inputs scroll to their end, the file name; with an ellipsis Chromium paints nothing of a value scrolled so. */
-.attach-database-path > .attach-database-cell { text-overflow: clip; }
 .attach-database-cell[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
-/* A path keeps its file name: only the folder gives way (a fraction of a pixel taken from the name would cut it with an ellipsis), unless the name alone is too long. */
-.attach-path { display: flex; min-width: 0; }
-.attach-path-folder, .attach-path-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attach-path-folder { flex: 0 1000 auto; }
-.attach-path-name { flex: 0 0 auto; max-width: 100%; }
 @media (forced-colors: active) {
   .attach-database-grid tr[data-selected] > td { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .attach-database-grid tr[data-selected] .attach-database-cell, .attach-database-grid tr[data-selected] .property-browse { forced-color-adjust: auto; }
@@ -4897,6 +4902,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   @media (forced-colors: active) { .document-nav { scrollbar-width: thin; } }
   .document-nav-item[aria-current="location"], .document-nav-item[aria-current="location"]:hover:not(:disabled) { box-shadow: inset 0 -2px 0 var(--varia-panelTitle-activeBorder); }
   .document-actions { flex: 0 1 auto; margin-left: 0; }
+  /* While they run, New Database and Restore have Stop in place of two verbs. The verbs' row is always their own, so that one less
+     never takes a row from the header and moves the form. */
+  .document-frame:is([data-new-database], [data-restore]) .document-actions { flex: 1 1 100%; }
 }
 @media (forced-colors: active) {
   /* Forced colors would box every item as a button and drop the current one's fill and edge: the list keeps no borders,
@@ -4920,8 +4928,10 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
    document that cannot read again, or whose lists stop short). */
 .document-banner { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: 0 var(--varia-space-4) var(--varia-space-2); }
 .document-banner:empty { display: none; }
+/* Under the content, which gives up its lower end for it: the page keeps its place, and a long message scrolls. */
+.document-outcome { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); box-sizing: border-box; max-height: 40%; overflow-y: auto; padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-panel-border); }
 .document-status { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
-.document-banner > .inline-error { padding: 0; }
+:is(.document-banner, .document-outcome) > .inline-error { padding: 0; }
 /* Property sheets (Database Properties as a document): label and control side by side, the note and error under the
    control. A field's description shows whole in the hint strip under the sections while its row is hovered or holds focus. The sections column is the container the sheet's layout follows. */
 .document-sections { container: document-sections / inline-size; }
@@ -5016,6 +5026,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    horizontal scroll. The columns of a few short words (types, sizes, counts, Yes or No) never wrap. */
 .properties-table > .object-dialog-grid { table-layout: auto; }
 .properties-table > .object-dialog-grid th, .properties-table > .object-dialog-grid td { white-space: normal; overflow-wrap: break-word; text-overflow: clip; }
+/* A row's name, value and bin stay level when the name has a line, or the room for one, under it. */
+.properties-extended .object-dialog-grid td { vertical-align: top; }
+.properties-extended .object-dialog-grid td > button { box-sizing: border-box; height: var(--varia-control); padding-block: 0; }
 .properties-table > .object-dialog-grid [data-wrap="anywhere"] { overflow-wrap: anywhere; }
 .properties-table > .object-dialog-grid [data-wrap="never"] { white-space: nowrap; }
 .properties-table + .field-note, .properties-filegroups > .field-note { margin-top: var(--varia-space-2); }
@@ -5026,18 +5039,14 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    stop), the Select backup devices list and the Backup Timeline. The timeline draws in CSS pixels; its marks take chart
    series colours from the page (ChartView's keys) and, under forced colours, system colours from here, with shapes that
    tell them apart either way. */
-/* Restore Database's run (D1f): the confirm bar, the Run panel at the top of the document, and the sections' summaries while it runs. */
-.restore-confirm { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.restore-confirm > .codicon, .restore-confirm > .icon { margin-top: 2px; }
-.restore-confirm-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.restore-confirm-text > p { margin: 0; }
-.restore-confirm-text > p + p { margin-top: var(--varia-space-1); }
-.restore-confirm button { flex: none; color: inherit; border-color: currentColor; }
-.restore-confirm button.danger, .restore-confirm button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); font-weight: 600; }
-/* The bar's buttons read danger first, safe last (as SSIS's Stop Operation bar), and the safe one is the default: filled and
-   ringed whether or not focus is visible, so Enter's answer shows before any key is pressed. */
-.restore-confirm button.default { background: var(--varia-editor-background); border-color: var(--varia-button-border); box-shadow: 0 0 0 1px currentColor; }
-@media (forced-colors: active) { .restore-confirm button.default { outline: 2px solid Highlight; outline-offset: 1px; } }
+/* Restore Database's run (D1f): its questions, the Run panel at the top of the document, and the sections' summaries while it runs. */
+.restore-question-text { min-width: 0; overflow-wrap: anywhere; }
+.restore-question-text > p { margin: 0; }
+.restore-question-text > p + p { margin-top: var(--varia-space-1); }
+/* The buttons read danger first, safe last (as SSIS's Stop Operation), and the safe one is the default: ringed whether or not
+   focus is visible, so Enter's answer shows before any key is pressed. */
+.restore-question button.default { border-color: var(--varia-button-border); box-shadow: 0 0 0 1px currentColor; }
+@media (forced-colors: active) { .restore-question button.default { outline: 2px solid Highlight; outline-offset: 1px; } }
 .restore-run { display: grid; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .restore-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); }
 .restore-run-title { flex: 1 1 0; min-width: 0; margin: 0; font-size: var(--varia-size-md); font-weight: 600; overflow-wrap: anywhere; }
@@ -5079,7 +5088,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .restore-media { display: flex; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .restore-media > .list-box { flex: 1; min-width: 0; }
 .restore-media-buttons { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.connection-modal.sub-dialog.restore-timeline { width: min(560px, calc(100vw - 48px)); }
+.connection-modal.sub-dialog:is(.restore-timeline, .restore-devices) { width: min(560px, calc(100vw - 48px)); }
 .restore-timeline-mode { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0 0 var(--varia-space-2); padding: 0; border: 0; }
 .restore-timeline-mode > legend { margin-bottom: var(--varia-space-1); padding: 0; font-size: var(--varia-size-xs); }
 .restore-recovery { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: var(--varia-space-2) 0; padding: 0; border: 0; min-width: 0; }
@@ -5107,7 +5116,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* New Database (D1b): its grids edit in place, so a cell holds a borderless field that fills it; the File Name's
    default shows as an italic placeholder, as SSMS shows <default> names. */
 .new-database-cell { width: 100%; min-width: 0; height: var(--varia-row); padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
-.new-database-cell:hover:not(:disabled), .new-database-cell:focus { border-color: var(--varia-input-border); background: var(--varia-input-background); }
+.new-database-cell:hover:not(:disabled, [aria-invalid="true"]), .new-database-cell:focus { border-color: var(--varia-input-border); background: var(--varia-input-background); }
 .new-database-cell[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
 .new-database-number { min-width: 9ch; font-variant-numeric: tabular-nums; }
 .new-database-file-name::placeholder { font-style: italic; color: var(--varia-descriptionForeground); }
@@ -5115,10 +5124,11 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .new-database-browse { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; }
 .new-database-browse > .new-database-cell, .new-database-growth { flex: 1; min-width: 0; }
 /* Each field keeps room for a readable name or path at any width: past that the grid scrolls (.properties-table) rather
-   than squeezing a field to a few letters. Its title shows the whole value. */
-.new-database-cell.new-database-name { min-width: 16ch; }
-.new-database-cell.new-database-file-name { min-width: 20ch; }
-.new-database-browse > .new-database-path { min-width: 24ch; }
+   than squeezing a field to a few letters. The names get more than the path, which most rows share, and each shows its end
+   (EndInput); its title shows the whole value. */
+.new-database-cell.new-database-name { min-width: 22ch; }
+.new-database-cell.new-database-file-name { min-width: 24ch; }
+.new-database-browse > .new-database-path { min-width: 18ch; }
 /* A select also holds its arrow: File Type takes its longest choice, and Filegroup, whose names are free, room for PRIMARY. */
 .new-database-cell.new-database-type { min-width: max-content; }
 .new-database-cell.new-database-filegroup { min-width: 14ch; }
@@ -6753,6 +6763,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .state-chip-trigger.ssis-state-chip[data-pill="warning"], .state-chip-trigger.ssis-state-chip[data-pill="warning"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .state-chip-trigger.ssis-state-chip[data-pill="critical"], .state-chip-trigger.ssis-state-chip[data-pill="critical"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 .state-chip-popover:is(.ssis-stop-popover, .ssis-state-popover) { width: max-content; max-width: min(400px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* A question fits its document beside another one (StateChipPopover), down to the width its two answers need. */
+.state-chip-popover.ssis-stop-popover { max-width: min(400px, calc(100vw - 16px), max(240px, var(--document-room, 100vw))); }
 .ssis-state-popover > .inline-error { padding: 0; }
 .ssis-stop-question { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-2); }
 .ssis-stop-question > p { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
