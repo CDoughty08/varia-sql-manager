@@ -186,8 +186,8 @@ case has that.
 This shows which combinations were tried. Sixteen small graphs have together a chain, containers, a loop, a `catch` and a `finally`, transactions on
 two levels, a time limit, variables, Stages, one of them read inside a loop, *Keep going*, a switch, a comparison with blocks, a Split, and a
 condition and a loop on two levels, two alike beside each other, values that a graph,
-a sequence and a loop hand out, rows that go over several steps, and cleanup steps that undo a container or a step in it. At every place where it is possible, one side does one of these and the
-other side one of these:
+a sequence and a loop hand out, rows that go over several steps, and cleanup steps that undo a container or a step in it. At every place where it is
+possible, one side does one of these and the other side one of these:
 
 - cut a wire, add a wire, change its condition, put a step between two, add one behind another
 - wrap in a `sequence` or a loop, unwrap, move, delete
