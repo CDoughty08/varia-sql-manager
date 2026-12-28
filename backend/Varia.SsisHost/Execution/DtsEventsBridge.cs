@@ -203,7 +203,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             string executableName,
             string? executablePath,
             string kind,
-            long baseTaskRows)
+            long baseTaskRows,
+            ActiveSpanStart? enclosing)
         {
             StartedAtMs = startedAtMs;
             NodeId = nodeId;
@@ -213,6 +214,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             ExecutablePath = executablePath;
             Kind = kind;
             BaseTaskRows = baseTaskRows;
+            Enclosing = enclosing;
         }
 
         public long StartedAtMs { get; }
@@ -223,6 +225,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         public string? ExecutablePath { get; }
         public string Kind { get; }
         public long BaseTaskRows { get; }
+        /// <summary>The running container or calling task that this one started in.</summary>
+        public ActiveSpanStart? Enclosing { get; }
     }
 
     private sealed class MutableNodeStat
@@ -519,7 +523,25 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             ? Clip(parentId!.Trim(), ExecutionEventBatcher.MaxSourceChars)
             : !string.IsNullOrWhiteSpace(parentRefId)
                 ? Clip(parentRefId!.Trim(), 4096)
-                : kind == "Package" ? ClaimCallingTask() : null;
+                : null;
+        ActiveSpanStart? enclosing = null;
+        if (parentNodeId is not null)
+        {
+            if (activeSpans.TryGetValue(parentNodeId, out var parents)) parents.TryPeek(out enclosing);
+        }
+        else if (kind == "Package")
+        {
+            enclosing = ClaimCallingTask();
+            parentNodeId = enclosing?.NodeId;
+        }
+        // A package that calls itself, or a copy that kept its ids, runs inside a node of the same id, and the two are one node
+        // in the totals. It keeps the place of the outer one: under a node of its own it would be its own ancestor.
+        for (var outer = enclosing; outer is not null; outer = outer.Enclosing)
+        {
+            if (!string.Equals(outer.NodeId, nodeId, StringComparison.OrdinalIgnoreCase)) continue;
+            parentNodeId = outer.ParentNodeId;
+            break;
+        }
         var execName = Clip(string.IsNullOrWhiteSpace(name) ? nodeId : name!.Trim(), ExecutionEventBatcher.MaxSourceChars);
         var execPath = string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 4096);
         var baseRows = GetCurrentTaskRows(id, refId, name);
@@ -532,7 +554,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             executableName: execName,
             executablePath: execPath,
             kind: kind,
-            baseTaskRows: baseRows);
+            baseTaskRows: baseRows,
+            enclosing: enclosing);
         activeSpans.GetOrAdd(key!, _ => new ConcurrentStack<ActiveSpanStart>()).Push(start);
         if (callsPackage)
         {
@@ -547,7 +570,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     /// The task that runs the package starting now, or null for the package of the run. SSIS does not name it, so of several
     /// calls at once it is the latest that has no package yet.
     /// </summary>
-    private string? ClaimCallingTask()
+    private ActiveSpanStart? ClaimCallingTask()
     {
         lock (packageCalls)
         {
@@ -555,7 +578,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             if (at < 0) return null;
             var task = packageCalls[at].Task;
             packageCalls[at] = (task, true);
-            return task.NodeId;
+            return task;
         }
     }
 

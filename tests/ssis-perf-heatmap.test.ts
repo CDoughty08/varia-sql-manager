@@ -2533,13 +2533,72 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
       expect(perf.spans).toHaveLength(ssisPerfLimits.maxSpans)
       expect(perf.spansTruncated).toBe(true)
       expect(perf.totalSpanCount).toBe(ssisPerfLimits.maxSpans + 504)
-      expect(perf.warnings).toEqual(['2,000 of 2,504 spans shown. Counts and durations cover only those until the run ends.'])
+      expect(perf.warnings).toEqual(['2,000 of 2,504 spans shown. Counts and durations cover the task runs reported so far.'])
       expect(perf.nodeMetrics.find(m => m.nodeId === copyStep.nodeId)?.status).toBe('failed')
       expect(perf.peakParallelism).toBe(1)
       // The pass that runs now is shown too, in place of an earlier one.
       const next = send(4_000, at(inner, 3_002, 3_600), at(inner, 3_700))
       expect(next.rows).toContain('    Inner 2x running')
       expect(next.perf.spans).toHaveLength(ssisPerfLimits.maxSpans)
+    })
+
+    it('never takes back the count and time of a finished task when later ones fill the timeline', () => {
+      const send = start()
+      const passes = (id: string, from: number, count: number) =>
+        Array.from({ length: count }, (_, i) => at({ executableId: id, refId: `Package\\${id}`, name: id }, from + i * 2, from + i * 2 + 1))
+      const first = passes('{A}', 0, ssisPerfLimits.maxSpans)
+      first[3] = { ...first[3]!, status: 'failed' }
+      send(4_000, at(caller, 0), ...first)
+      const { perf } = send(9_000, ...passes('{B}', 4_000, 2_500))
+      const metric = (id: string) => perf.nodeMetrics.find(m => m.nodeId === id)
+      expect(metric('{A}')).toMatchObject({ executionCount: 2_000, totalDurationMs: 2_000, minStartMs: 0, maxEndMs: 3_999, status: 'failed' })
+      expect(metric('{B}')).toMatchObject({ executionCount: 2_500, totalDurationMs: 2_500, minStartMs: 4_000, maxEndMs: 8_999 })
+      expect(perf.spans).toHaveLength(ssisPerfLimits.maxSpans)
+
+      // A run that has lost some of its spans has one bar for all of them, however few are left.
+      const tasks = Array.from({ length: 20 }, (_, i) => passes(`{T${i}}`, 9_000 + i * 400, 200)).flat()
+      const full = send(17_000, ...tasks).perf
+      expect(full.spans.filter(s => s.nodeId === '{A}').length).toBeLessThan(160)
+      const host = mount(createElement(ExecutionTimelineDock, { snapshot: full }))
+      const row = [...host.querySelectorAll('.ssis-gantt-row')].find(el => el.textContent?.includes('{A}'))!
+      expect(row.querySelectorAll('.ssis-gantt-bar')).toHaveLength(1)
+      expect(row.textContent).toContain('2000x')
+      expect(row.textContent).toContain('2.00s')
+    })
+
+    it('counts the passes of a task that has a single span left in a full timeline', () => {
+      const send = start()
+      const other = Array.from({ length: ssisPerfLimits.maxSpans - 1 }, (_, i) => at({ executableId: `{N${i}}`, name: `N${i}` }, i, i + 1))
+      const { perf } = send(5_000, ...other, at({ executableId: '{A}', name: 'A' }, 10, 20), at({ executableId: '{A}', name: 'A' }, 30, 40))
+      expect(perf.nodeMetrics.find(m => m.nodeId === '{A}')).toMatchObject({ executionCount: 2, totalDurationMs: 20 })
+    })
+
+    it('still corrects a pass that no longer has a span, and keeps all figures when the run ends without totals', () => {
+      const service = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+      const send = (...updates: Update[]) => service.applyExecutionEvent({ type: 'nodeStatus', ...run, updates })
+      const task = { executableId: '{A}', name: 'A' }
+      const metric = () => service.getSnapshot().perfByPackage[run.packageId]!.nodeMetrics.find(m => m.nodeId === '{A}')
+      service.applyExecutionEvent({ type: 'started', ...run, packageName: 'Caller.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+      send(...Array.from({ length: ssisPerfLimits.maxSpans + 100 }, (_, i) => at(task, i * 2, i * 2 + 1)))
+      const other = { executableId: '{B}', name: 'B' }
+      send(...Array.from({ length: 5 }, (_, i) => at(other, 5_000 + i * 2, 5_001 + i * 2)))
+      // The last pass has made room for the other task; its host reports a later end for it.
+      send(at(task, 4_198, 4_208))
+      expect(metric()).toMatchObject({ executionCount: 2_100, totalDurationMs: 2_109, maxEndMs: 4_208 })
+      service.applyExecutionEvent({ type: 'completed', ...run, status: 'cancelled', elapsedMs: 6_000, errorCount: 0, warningCount: 0, droppedEvents: 0, message: '' })
+      expect(metric()).toMatchObject({ executionCount: 2_100, totalDurationMs: 2_109 })
+      expect(service.getSnapshot().perfByPackage[run.packageId]!.warnings).toEqual(['This run ended before its totals arrived. Counts and durations are partial, for only 2,105 task runs.'])
+      service.dispose()
+    })
+
+    it('sends a click on a row of a child package to the task that calls it, and selects only the caller\'s row', () => {
+      const { perf } = start()(100, at(caller, 0), at(work, 0), at(step, 0), at(copy, 0), at(copyWork, 1), at(copyStep, 2))
+      const onSelectNode = vi.fn()
+      const host = mount(createElement(ExecutionTimelineDock, { snapshot: perf, selectedNodeId: '{WORK}', onSelectNode }))
+      const rows = [...host.querySelectorAll('.ssis-gantt-row')]
+      expect(rows.map(row => row.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false', 'false', 'false', 'false'])
+      for (const row of rows) act(() => { row.querySelector<HTMLButtonElement>('.ssis-gantt-node-btn')!.click() })
+      expect(onSelectNode.mock.calls.map(call => call[0])).toEqual(['{P}', '{WORK}', '{STEP}', '{STEP}', '{STEP}', '{STEP}'])
     })
 
     it('does not count the tasks that call one package at the same time as work of their own', () => {
@@ -2565,6 +2624,48 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
         nodeStats: [node('{P}', 'Package', undefined), node('{A}', 'ExecutePackage', '{P}'), node('{B}', 'ExecutePackage', '{P}'), node('{SAME}', 'Package', '{A}', 2), node('{INNER}', 'Task', '{SAME}', 4_000)]
       })
       expect(perf.peakParallelism).toBe(2)
+    })
+
+    it('walks every node once for the critical path, however often packages call each other or themselves', () => {
+      const interval = (nodeId: string, parentNodeId: string | undefined, startedAtMs: number, endedAtMs: number, index = 1) =>
+        ({ spanId: `${nodeId}#${index}`, nodeId, parentNodeId, startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs })
+      // Following every way down would never end, so the walk stops where it reads a span again and again.
+      const pathOf = (spans: readonly ReturnType<typeof interval>[]) => {
+        let reads = 0
+        return computeCriticalPath(spans.map(span => ({ ...span, get durationMs() { if (++reads > spans.length * 2) throw new Error('walked twice'); return span.durationMs } })))
+      }
+      const levels = [interval('L0', undefined, 0, 100)]
+      for (let level = 1; level < 30; level++) {
+        for (const [i, call] of [`A${level}`, `B${level}`].entries()) {
+          levels.push(interval(call, `L${level - 1}`, i * 50, i * 50 + 50), interval(`L${level}`, call, i * 50, i * 50 + 50, i + 1))
+        }
+      }
+      expect(pathOf(levels).criticalPathMs).toBe(100)
+      expect(pathOf(levels).criticalNodeIds.has('L29')).toBe(true)
+
+      const twoSelfCalls = [
+        interval('P', 'C1', 1, 9), interval('C1', 'P', 0, 10), interval('P', 'C2', 11, 19, 2), interval('C2', 'P', 10, 20), interval('P', undefined, 0, 20, 3)
+      ]
+      expect(pathOf(twoSelfCalls).criticalPathMs).toBe(20)
+      expect([...pathOf(twoSelfCalls).criticalNodeIds].sort()).toEqual(['C1', 'C2', 'P'])
+    })
+
+    it('shows the totals of a package that calls itself, although they name it as its own ancestor', () => {
+      const node = (nodeId: string, kind: string, parentNodeId: string, startedAtMs: number, endedAtMs: number) =>
+        ({ nodeId, parentNodeId, executableName: nodeId, kind, status: 'succeeded' as const, startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs })
+      const inner = node('{P}', 'Package', '{CALL}', 1, 9), call = node('{CALL}', 'ExecutePackage', '{P}', 0, 10)
+      const { parentNodeId: _none, ...outer } = { ...inner, startedAtMs: 0, endedAtMs: 10, durationMs: 10 }
+      const perf = buildLocalPerfSnapshot({
+        ...run, packageName: 'Caller', status: 'succeeded', elapsedMs: 10, spansTruncated: false, totalSpanCount: 3,
+        spans: [inner, call, outer].map((span, i) => ({ ...span, spanId: `${span.nodeId}#${i}`, iterationIndex: 1 })),
+        nodeStats: [{ ...inner, executionCount: 2 }, { ...call, executionCount: 1 }].map(({ startedAtMs: _start, endedAtMs: _end, durationMs, ...n }) =>
+          ({ ...n, minStartMs: 0, maxEndMs: 10, totalDurationMs: durationMs }))
+      })
+      expect(buildTimelineRows(perf, false, new Set()).map(row => [row.depth, row.name])).toEqual([[0, '{P}'], [1, '{CALL}']])
+      expect(perf.criticalPathMs).toBe(10)
+      // Metrics that still have the loop get their rows too.
+      const looped = { ...perf, nodeMetrics: perf.nodeMetrics.map(m => m.nodeId === '{P}' ? { ...m, parentNodeId: '{CALL}' } : m) }
+      expect(buildTimelineRows(looped, true, new Set())).toHaveLength(2)
     })
 
     it('gives the same rows and peak from the totals after the run', () => {

@@ -4,6 +4,7 @@ import type {
 } from '../../../../shared/ssis-studio/execution'
 import { ssisPerfLimits } from '../../../../shared/ssis-studio/perf'
 import {
+  addHiddenRun,
   deriveLiveParentPath,
   inferLiveKind,
   type LiveNodeMeta,
@@ -71,12 +72,25 @@ function trimSyntheticClosedSpan(
   }
 }
 
+const maxRecentHiddenRuns = 16
+
+/** Keeps a run that leaves the live view in its node's figures, so that they never go down. */
+function hideRun(tracker: LivePerfRunTracker, nodeKey: string, span: MutableLiveSpan): void {
+  let hidden = tracker.hiddenRunsByNodeKey.get(nodeKey)
+  if (!hidden) { hidden = { recent: [], total: undefined }; tracker.hiddenRunsByNodeKey.set(nodeKey, hidden) }
+  hidden.recent.push(span)
+  if (hidden.recent.length <= maxRecentHiddenRuns) return
+  const last = tracker.lastClosedSpanByNodeKey.get(nodeKey), lastSynthetic = tracker.lastSyntheticSpanByNodeKey.get(nodeKey)
+  const [settled] = hidden.recent.splice(hidden.recent.findIndex(s => s !== last && s !== lastSynthetic), 1)
+  hidden.total = addHiddenRun(hidden.total, settled!)
+}
+
 /**
- * Drops one closed pass of the task with the most of them, so that a loop never keeps what runs later out of the live view.
- * The latest pass goes first, a failed one last, and a task never loses its only span.
+ * Hides one closed pass of the task with the most of them, so that a loop never keeps what runs later out of the live view.
+ * The latest pass goes first, a failed one last, and a task loses its only span just to its own next pass.
  */
-function dropRepeatedPass(tracker: LivePerfRunTracker): boolean {
-  const repeated = [...tracker.keptSpansByNodeKey].filter(([, kept]) => kept > 1).sort((a, b) => b[1] - a[1])
+function hideRepeatedPass(tracker: LivePerfRunTracker, nextNodeKey: string): boolean {
+  const repeated = [...tracker.keptSpansByNodeKey].filter(([nodeKey, kept]) => kept > 1 || (kept === 1 && nodeKey === nextNodeKey)).sort((a, b) => b[1] - a[1])
   for (const [nodeKey, kept] of repeated) {
     let at = -1
     for (let i = tracker.spans.length - 1; i >= 0; i--) {
@@ -86,7 +100,7 @@ function dropRepeatedPass(tracker: LivePerfRunTracker): boolean {
       if (span.status !== 'failed') break
     }
     if (at < 0) continue
-    tracker.spans.splice(at, 1)
+    hideRun(tracker, nodeKey, tracker.spans.splice(at, 1)[0]!)
     tracker.keptSpansByNodeKey.set(nodeKey, kept - 1)
     return true
   }
@@ -97,7 +111,7 @@ function addSpan(tracker: LivePerfRunTracker, nodeKey: string, span: MutableLive
   tracker.totalSpanCount += 1
   if (tracker.spans.length >= ssisPerfLimits.maxSpans) {
     tracker.spansTruncated = true
-    if (!dropRepeatedPass(tracker)) return
+    if (!hideRepeatedPass(tracker, nodeKey)) return
   }
   tracker.spans.push(span)
   tracker.keptSpansByNodeKey.set(nodeKey, (tracker.keptSpansByNodeKey.get(nodeKey) ?? 0) + 1)
@@ -109,7 +123,7 @@ function findClosedRun(tracker: LivePerfRunTracker, nodeKey: string, hostStartMs
     const span = tracker.spans[i]!
     if (span.nodeId.toLowerCase() === nodeKey && span.hostStartMs === hostStartMs && span.endedAtMs !== null) return span
   }
-  return undefined
+  return tracker.hiddenRunsByNodeKey.get(nodeKey)?.recent.find(span => span.hostStartMs === hostStartMs)
 }
 
 const bracedId = (id: string | null | undefined): string | undefined => {

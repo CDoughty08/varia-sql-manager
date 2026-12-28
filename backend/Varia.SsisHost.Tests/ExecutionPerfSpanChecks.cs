@@ -39,6 +39,7 @@ internal static class ExecutionPerfSpanChecks
         CheckLoopIterationAggregation(check);
         CheckPassNeverEndsAfterTheNextStarts(check);
         CheckChildPackageBelongsToItsCaller(check);
+        CheckNodeIsNeverItsOwnAncestor(check);
         CheckMaxSpansCapAndTruncation(check);
         CheckRowsPerSecAndMultiHopAccounting(check);
         CheckParentRefIdResolutionUnclosedFlushAndRetryStatus(check);
@@ -194,6 +195,47 @@ internal static class ExecutionPerfSpanChecks
             && !updates["{P}"].ContainsKey("parentNodeId"),
             "Status updates name the node that each executable runs in");
         check((string?)updates["{ONE}"]["kind"] == "ExecutePackage", "A task that runs a package has its own kind");
+    }
+
+    private static void CheckNodeIsNeverItsOwnAncestor(Action<bool, string> check)
+    {
+        // Runs the packages as nested calls: each entry starts inside the one before it, and all end in reverse.
+        static Dictionary<string, string?> ParentsAfter(params FakeExecutable[][] chains)
+        {
+            using var batcher = new ExecutionEventBatcher("run-recursion", (_, _) => { }, flushIntervalMs: 0);
+            var bridge = new DtsEventsBridge(batcher, () => false, runStartTicks: Stopwatch.GetTimestamp());
+            foreach (var chain in chains)
+            {
+                foreach (var exec in chain) bridge.Invoke("OnPreExecute", new object?[] { exec, true });
+                foreach (var exec in chain.Reverse()) bridge.Invoke("OnPostExecute", new object?[] { exec, true });
+            }
+            return bridge.GetPerformanceOutcome().NodeStats.ToDictionary(s => s.NodeId, s => s.ParentNodeId);
+        }
+        static Package Pack(string id) => new() { ID = id, RefId = @"\Package", Name = id };
+        static FakeExecutable Node(string id, FakeExecutable parent, string creationName) =>
+            new() { ID = id, RefId = parent.RefId + @"\" + id, Name = id, CreationName = creationName, Parent = parent };
+        const string call = "Microsoft.ExecutePackageTask";
+
+        var run = Pack("{P}");
+        var callSelf = Node("{CALL}", run, call);
+        var self = ParentsAfter(new[] { run, callSelf, run, callSelf, run });
+        check(self["{P}"] is null && self["{CALL}"] == "{P}", "A package that calls itself stays the package of the run");
+
+        var child = Pack("{C}");
+        var callChild = Node("{CHILD}", run, call);
+        var callAgain = Node("{AGAIN}", child, call);
+        var inner = ParentsAfter(new[] { run, callChild, child, callAgain, child });
+        check(inner["{P}"] is null && inner["{CHILD}"] == "{P}" && inner["{C}"] == "{CHILD}" && inner["{AGAIN}"] == "{C}",
+            "A child package that calls itself stays under the task that first called it");
+
+        // The copy has its own id but kept those of its loop and its task, which calls a third package.
+        var loop = Node("{LOOP}", run, "STOCK:FORLOOP");
+        var copy = Pack("{COPY}");
+        var copiedLoop = Node("{LOOP}", copy, "STOCK:FORLOOP");
+        var last = Pack("{LAST}");
+        var copied = ParentsAfter(new[] { run, loop, Node("{STEP}", loop, call), copy, copiedLoop, Node("{STEP}", copiedLoop, call), last });
+        check(copied["{P}"] is null && copied["{LOOP}"] == "{P}" && copied["{STEP}"] == "{LOOP}" && copied["{COPY}"] == "{STEP}" && copied["{LAST}"] == "{STEP}",
+            "The tasks of a copied package that kept their ids stay where the caller has them");
     }
 
     private static void CheckMaxSpansCapAndTruncation(Action<bool, string> check)
