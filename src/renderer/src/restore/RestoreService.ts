@@ -74,6 +74,10 @@ export interface RestoreState {
   readonly script: ScriptContent
   readonly scriptRevision?: number
   readonly scriptNotice?: string
+  /** The script was asked for: what the choices still need is an error from now on, until another source is chosen. */
+  readonly scriptTried?: true
+  /** The Destination field was left empty. */
+  readonly destinationLeft?: true
   /** The Databases folder it was opened from, reconciled after a run. */
   readonly folderNodeId?: number
   readonly run?: RestoreRun
@@ -346,13 +350,18 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
       if (reread || rechosen || (patch.files && patch.files.asFilegroup !== state.draft.files!.asFilegroup)) draft = { ...draft, files: { ...draft.files!, set: undefined, chosen: [] } }
       if (patch.destination !== undefined && patch.destination !== state.draft.destination) draft = { ...draft, files: { ...draft.files!, logBackup: logBackupPossible(draft, state.facts) } }
     } else if (patch.destination !== undefined || reread || rechosen) draft = { ...draft, tailLog: tailLogPossible(draft, state.facts) && (patch.tailLog ?? true) }
-    this.patch(id, { draft, revision: (this.get(id)?.revision ?? state.revision) + 1, scriptNotice: undefined, runNotice: undefined })
+    this.patch(id, { draft, revision: (this.get(id)?.revision ?? state.revision) + 1, scriptNotice: undefined, runNotice: undefined, ...draft.source !== state.draft.source ? { scriptTried: undefined } : {} })
     if (reread) void this.loadSets(id)
     else {
       this.schedulePreview(id)
       if (state.mode === 'database') void this.loadFiles(id)
       else if (rechosen) void this.loadSetFiles(id)
     }
+  }
+  /** The focus left the Destination field: an empty one is said from now on. */
+  leaveDestination(id: string): void {
+    const state = this.get(id)
+    if (state?.draft && !state.destinationLeft && !state.draft.destination.trim()) this.patch(id, { destinationLeft: true })
   }
   openDialog(id: string, dialog: RestoreSubDialog | undefined): void {
     const state = this.get(id)
@@ -363,7 +372,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     const state = this.get(id)
     if (!state || state.frame === frame) return
     const opened = frame.scriptOpen && !state.frame.scriptOpen
-    this.patch(id, { frame })
+    this.patch(id, { frame, ...opened ? { scriptTried: true } : {} })
     if (opened) this.schedulePreview(id, 0)
   }
   /** Whether Refresh can read again: nothing runs in the document, and its server is connected. */
@@ -520,7 +529,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     const text = state.script.state === 'ready' && state.scriptRevision === state.revision ? state.script.text : await this.preview(id)
     const current = this.get(id)
     if (!current || this.disposed) return
-    if (text === undefined) { this.patch(id, { scriptNotice: current.script.state === 'failed' ? current.script.error.message : current.script.state === 'idle' ? current.script.message : 'No script was produced.' }); return }
+    if (text === undefined) { this.patch(id, { scriptTried: true, scriptNotice: current.script.state === 'failed' ? current.script.error.message : current.script.state === 'idle' ? current.script.message : 'No script was produced.' }); return }
     try {
       const notice = await deliverScript({ destination, text, database: 'master', connectionId, fileName: current.mode === 'files' ? `Restore Files ${current.draft?.destination || 'and Filegroups'}.sql` : `Restore ${current.draft?.destination || 'Database'}.sql` }, this.options)
       this.patch(id, { scriptNotice: notice })

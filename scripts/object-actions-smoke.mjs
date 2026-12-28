@@ -839,12 +839,12 @@ try {
   await expect(newFiles().getByLabel('File Name of Sales', { exact: true })).toHaveAttribute('placeholder', 'Sales.mdf')
   await expect(newFiles().getByLabel('Path of Sales', { exact: true })).toHaveValue(String.raw`C:\Program Files\Microsoft SQL Server\MSSQL17.MSSQLSERVER\MSSQL\DATA`)
   await expect(newVerb('OK')).toBeEnabled()
-  // Add puts a ROWS file in PRIMARY, which needs a name before OK, with the caret in its name; Remove, named after the row it
+  // Add puts a ROWS file in PRIMARY with the caret in its name, and nothing is an error yet; Remove, named after the row it
   // takes, leaves the caret on the row before. The primary data file and the only log file cannot be removed.
   await newDatabase().getByRole('button', { name: 'Add', exact: true }).click()
   await expect(newFiles().getByRole('row')).toHaveCount(4)
   await expect(newDatabase().getByText('3 of 256 files · paths are on the server server-a', { exact: true })).toBeVisible()
-  await expect(newVerb('OK')).toBeDisabled()
+  await expect(newVerb('OK')).toBeEnabled()
   await expect(newFiles().getByLabel('Logical Name of File 3', { exact: true })).toBeFocused()
   await newFiles().getByLabel('Logical Name of File 3', { exact: true }).fill('Sales2')
   await expect(newFiles().getByLabel('File Name of Sales2', { exact: true })).toHaveAttribute('placeholder', 'Sales2.ndf')

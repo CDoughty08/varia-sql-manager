@@ -12,6 +12,9 @@
 - **Microsoft Entra MFA sign-in started by itself:** Moving into Database Name no longer opens the browser. Use the button beside the field to load the list. While it waits for the browser, the button or Escape stops it.
 - **Deleting a connection folder could not be undone:** The message now has Undo, which puts the folder back in its place with its connections.
 - **A double-click deleted two folders or connections:** The second click of a double-click on the delete button in Connect no longer removes the next one in the list.
+- **New rows showed errors before you typed:** In New Database, a file or filegroup you just added no longer shows an error or disables OK. The error appears when you leave the name empty or press OK or Script. Filegroup errors are now listed under their own table.
+- **Choosing Device in Restore Database showed an error at once:** The Device row now asks for the backup files in a plain note, and the Database and Device buttons stay in place. Restore Files and Filegroups does the same.
+- **New Property in Table Properties said "Enter a name." at once:** It now says so only when you leave the name empty or press Apply or Script.
 
 ## [0.13.2] - 2026-12-26
 

@@ -1,4 +1,6 @@
-import { createElement } from 'react'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import { actionRequestSchema, type ActionDescribeResult, type ActionExecuteResult, type ActionRequest, type ActionScriptResult } from '../src/shared/actions/schema'
@@ -27,6 +29,7 @@ import { descriptor, summaryOf } from './fixtures/results'
 import { expectStopped } from './fixtures/stopped'
 import { connectionInfo, connectionOptions, manualTimers, readyBackend, workbenchFixture } from './fixtures/workbench'
 
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -195,7 +198,36 @@ function opened(model = tableModel(), canonical = false) {
 }
 const done: ApiResult<ActionExecuteResult> = { ok: true, value: { steps: [{ status: 'done', title: 'Set lock escalation' }], messages: [], elapsedMs: 1 } }
 
+/** The document drawn in the page, for what only real focus shows. */
+function mount(fixture: ReturnType<typeof opened>): HTMLElement {
+  const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+  act(() => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, platform: 'win32' } as unknown as Workbench, children: createElement(TableProperties, { documentId: fixture.id }) })) })
+  cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
+  return container
+}
+
 describe('Table Properties as a document', () => {
+  it('says that a new property has no name once the name is left or Apply is pressed', async () => {
+    const fixture = opened(), { tableProperties, id } = fixture
+    await settled()
+    act(() => tableProperties.setFrame(id, { ...tableProperties.get(id)!.frame, section: 'extendedProperties' }))
+    const page = mount(fixture)
+    const names = () => [...page.querySelectorAll<HTMLInputElement>('input[aria-label^="Name of property"]')]
+    const shown = () => [...page.querySelectorAll('.property-field-error')].map(item => item.textContent)
+    act(() => { tableProperties.addProperty(id) })
+    names().at(-1)!.focus()
+    expect([shown(), names().at(-1)!.getAttribute('aria-invalid')]).toEqual([[], null])
+    expect(page.querySelector('.property-field-reserve')?.getAttribute('data-reserve')).toBe(tableNotes.emptyName)
+    act(() => names().at(-1)!.blur())
+    expect([shown(), names().at(-1)!.getAttribute('aria-invalid')]).toEqual([[tableNotes.emptyName], 'true'])
+    expect(page.querySelector('.property-field-reserve')).toBeNull()
+    act(() => tableProperties.discard(id))
+    act(() => { tableProperties.addProperty(id) })
+    expect(shown()).toEqual([])
+    await act(async () => { expect(await tableProperties.apply(id)).toBe(false) })
+    expect(shown()).toContain(tableNotes.emptyName)
+    expect(fixture.executes()).toEqual([])
+  })
   it('opens a tab at once, reads the table, and brings an open one forward', async () => {
     const { tableProperties, documents, id, state, api } = opened()
     expect(documents.active).toMatchObject({ id, kind: 'tableProperties', name: 'Table Properties - Sales.Orders', dirty: false, connectionId: 'c1', database: 'AppData' })

@@ -23,7 +23,7 @@ import StatusPill from '../kit/StatusPill'
 import StepList from '../kit/StepList'
 import { formatElapsed } from '../results/status'
 import {
-  checkable, destinationNote, destinationOf, deviceDatabases, draftPlan, draftProblems, fileRows, restoreToText, setCells, setColumns, setManual, setReason, sourceDatabase, sourceSets,
+  checkable, destinationNeeded, destinationNote, destinationOf, deviceDatabases, devicesNeed, draftPlan, draftProblems, fileRows, listedProblems, restoreNeeds, restoreToText, setCells, setColumns, setManual, setReason, sourceDatabase, sourceSets,
   tailLogPossible, toggleSet, type RestoreDraft
 } from './model'
 import type { RestoreRun, RestoreService, RestoreState } from './RestoreService'
@@ -46,7 +46,7 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
   const sets = [...sourceSets(draft, facts)].sort((a, b) => a.finish < b.finish ? -1 : a.finish > b.finish ? 1 : a.position - b.position)
   const sourceId = fieldId(state.id, 'source'), databaseId = fieldId(state.id, 'database'), deviceId = fieldId(state.id, 'device'), destinationId = fieldId(state.id, 'destination')
   const mediaDatabaseId = fieldId(state.id, 'mediaDatabase'), gridId = fieldId(state.id, 'sets'), planId = fieldId(state.id, 'plan')
-  const target = restoreTargetProblem(draft.destination), note = destinationNote(draft, facts)
+  const target = destinationNeeded(draft, state) ? restoreNeeds.destination : restoreTargetProblem(draft.destination), note = destinationNote(draft, facts), media = devicesNeed(draft, state)
   const mediaNote = onMedia.length > 1 ? `The backup files hold ${onMedia.length} databases; the grid lists the chosen one's sets.` : undefined
   return <div className="restore-general">
     <Problems problems={problems} />
@@ -63,9 +63,9 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
           </select>
         </PropertyField>
         : <>
-          <PropertyField id={deviceId} label="Device:">
+          <PropertyField id={deviceId} label="Device:" {...media}>
             <span className="property-input-action">
-              <input id={deviceId} className="property-input" type="text" readOnly value={draft.devices.join(', ')} title={draft.devices.join('\n')} />
+              <input id={deviceId} className="property-input" {...fieldAria(deviceId, media)} type="text" readOnly value={draft.devices.join(', ')} title={draft.devices.join('\n')} />
               <button type="button" className="property-browse" aria-label={restoreDevicePickerTitles.database} title={restoreDevicePickerTitles.database} onClick={() => service.openDialog(state.id, 'devices')}>…</button>
             </span>
           </PropertyField>
@@ -78,7 +78,7 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
     </div>
     <h3 className="properties-group-title">Destination</h3>
     <div className="properties-fields">
-      <PropertyField id={destinationId} label="Database:" error={target} note={note}>
+      <PropertyField id={destinationId} label="Database:" error={target} note={note} onLeave={() => service.leaveDestination(state.id)} {...draft.destination.trim() ? {} : { reserve: restoreNeeds.destination }}>
         <input id={destinationId} className="property-input" {...fieldAria(destinationId, { note, error: target })} type="text" list={`${destinationId}-list`} maxLength={128} spellCheck={false} value={draft.destination} onChange={event => update({ destination: event.target.value })} />
         <datalist id={`${destinationId}-list`}>{destinations.map(item => <option key={item.name} value={item.name} />)}</datalist>
       </PropertyField>
@@ -352,13 +352,15 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
   const { draft, facts, run } = state
   const files = state.mode === 'files', title = restoreModeTitles[state.mode]
   const problems: Readonly<Record<'general' | 'files' | 'options', readonly string[]>> = !draft ? { general: [], files: [], options: [] } : files ? { ...filesProblems(draft, facts), files: [] } : draftProblems(draft, facts)
+  // What a field still needs marks its section only once the field says so as an error.
+  const listed = listedProblems(problems.general), needed = !!draft && (!!devicesNeed(draft, state).error || destinationNeeded(draft, state))
   const checking = run?.phase === 'checking'
   const summaries: Readonly<Partial<Record<'general' | 'files' | 'options', string>>> | undefined = run?.phase === 'running' && draft ? files ? filesSectionSummaries(draft, facts) : sectionSummaries(draft, facts) : undefined
   const content = (section: 'general' | 'files' | 'options') => {
     if (!draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the backups" /> : <p className="field-note">Nothing to show: the backups could not be read.</p>
     // While it runs, the choices stay as they were sent: each section says them in a line, and the steps stay in view.
     if (summaries) return <p className="restore-summary">{summaries[section]}</p>
-    const props: SectionProps = { state, draft, facts, service: restore, problems: problems[section], browse }
+    const props: SectionProps = { state, draft, facts, service: restore, problems: section === 'general' ? listed : problems[section], browse }
     if (files) return section === 'general' ? <FilesGeneralSection {...props} /> : <FilesOptionsSection {...props} />
     switch (section) {
       case 'general': return <GeneralSection {...props} />
@@ -366,7 +368,7 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
       case 'options': return <OptionsSection {...props} />
     }
   }
-  const sections: FrameSection[] = (files ? restoreFilesSections : restoreSections).map(section => ({ id: section.id, title: section.title, problem: !summaries && problems[section.id].length > 0,
+  const sections: FrameSection[] = (files ? restoreFilesSections : restoreSections).map(section => ({ id: section.id, title: section.title, problem: !summaries && (section.id === 'general' ? needed || listed.length > 0 : problems[section.id].length > 0),
     // Locked as it stands while the server is read before the run, so the page keeps its height and its place.
     content: <div data-restore-section={section.id} inert={checking}>{content(section.id)}</div> }))
   const loading = state.phase === 'loading' ? 'Reading the backups…' : state.sets === 'loading' ? 'Reading the backup sets…' : checking ? 'Reading the server before the restore…' : undefined

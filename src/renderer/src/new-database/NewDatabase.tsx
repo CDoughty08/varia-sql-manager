@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
 import { useDomRowCopy } from '../grid/row-copy'
 import { actionLimits, dialogSpecs, type PageId } from '../../../shared/actions/catalog.ts'
 import { autogrowthText, fileTypeLabel, notApplicable, optionDef, type Growth } from '../../../shared/actions/database.ts'
@@ -19,7 +19,7 @@ import Skeleton from '../kit/Skeleton'
 import StepList from '../kit/StepList'
 import Switch from '../kit/Switch'
 import { OptionField, SelectOwner } from '../properties/DatabaseProperties'
-import { filegroupsFor, fileTypesFor, newDatabaseKey, newDatabaseStateProblems, rowFileName, type NewDatabaseService, type NewDatabaseState, type NewFileRow, type NewGroupRow } from './NewDatabaseService'
+import { filegroupsFor, fileTypesFor, newDatabaseKey, newDatabaseShownProblems, rowFileName, type NewDatabaseService, type NewDatabaseState, type NewFileRow, type NewGroupRow } from './NewDatabaseService'
 
 const fieldId = (documentId: string, key: string) => `new-database-${documentId}-${key}`
 /** SSMS's header fields above the other options; Collation and Containment type are CREATE DATABASE's own. */
@@ -54,8 +54,23 @@ interface SectionProps {
   readonly state: NewDatabaseState
   readonly editable: boolean
   readonly problems: readonly NewDatabaseProblem[]
+  /** Those of rows still being filled in: only their room is kept. */
+  readonly waiting: readonly NewDatabaseProblem[]
   readonly service: NewDatabaseService
 }
+
+/** The problems of a table's rows. A row still being filled in keeps its problem's room, so nothing moves under the click that leaves it. */
+function RowProblems({ id, label, problems, waiting }: { readonly id: string; readonly label: string; readonly problems: readonly NewDatabaseProblem[]; readonly waiting: readonly NewDatabaseProblem[] }) {
+  if (problems.length + waiting.length === 0) return null
+  return <ul className="new-database-problems" aria-label={label} aria-hidden={problems.length === 0 || undefined}>
+    {problems.map((problem, index) => <li key={index} id={`${id}-${index}`} className="property-field-error"><Icon name="error" />{problem.message}</li>)}
+    {waiting.map((problem, index) => <li key={`waiting-${index}`} className="property-field-note property-field-reserve" data-reserve={problem.message} aria-hidden="true" />)}
+  </ul>
+}
+/** What a name field with a problem says to a screen reader: the problem in the list with this id. */
+const problemAria = (id: string, index: number) => index < 0 ? {} : { 'aria-invalid': true as const, 'aria-describedby': `${id}-${index}` }
+/** Whether the focus left the field for another: a window that loses it keeps it here. */
+const leftField = (event: FocusEvent<HTMLElement>) => event.currentTarget.ownerDocument.activeElement !== event.currentTarget
 
 /** SSMS's Change Autogrowth: Enable Autogrowth, File Growth in percent or megabytes, and Maximum File Size, limited or unlimited. */
 export function ChangeAutogrowth({ file, onOk, onCancel }: { readonly file: NewFileRow; onOk(growth: Growth): void; onCancel(): void }) {
@@ -98,18 +113,17 @@ export function ChangeAutogrowth({ file, onOk, onCancel }: { readonly file: NewF
 const numberOf = (text: string): number | undefined => text.trim() === '' ? undefined : Number(text)
 
 /** General: the database's name and owner, and its files (SSMS's grid, editable in place). */
-function GeneralSection({ state, editable, problems, service }: SectionProps) {
+function GeneralSection({ state, editable, problems, waiting, service }: SectionProps) {
   const copyRow = useDomRowCopy()
   const model = state.model!
   const [choosing, setChoosing] = useState(false)
   const [autogrowth, setAutogrowth] = useState<number>()
   const [selected, setSelected] = useState<number>()
-  const show = state.touched
   const nameId = fieldId(state.id, 'name'), ownerId = fieldId(state.id, 'owner')
-  const nameError = show ? problems.find(problem => problem.field === 'name')?.message : undefined
-  const ownerError = show ? problems.find(problem => problem.field === 'owner')?.message : undefined
-  const fileProblems = problems.filter(problem => problem.field === 'files')
-  const cellError = (index: number, column: NewDatabaseProblem['column']) => show && fileProblems.some(problem => problem.file === index && problem.column === column) || undefined
+  const nameError = problems.find(problem => problem.field === 'name')?.message
+  const ownerError = problems.find(problem => problem.field === 'owner')?.message
+  const fileProblems = problems.filter(problem => problem.field === 'files'), fileProblemsId = fieldId(state.id, 'file-problem')
+  const cellError = (index: number, column: NewDatabaseProblem['column']) => fileProblems.some(problem => problem.file === index && problem.column === column) || undefined
   const growing = state.files.find(row => row.key === autogrowth)
   const removable = service.removable(state.id, selected)
   const selectedIndex = state.files.findIndex(row => row.key === selected)
@@ -150,7 +164,8 @@ function GeneralSection({ state, editable, problems, service }: SectionProps) {
           const primary = index === 0, label = row.name || `File ${index + 1}`, defaultName = rowFileName(state, { ...row, fileName: undefined })
           return <tr key={row.key} data-file-row={index} data-row-key={row.key} data-selected={selected === row.key || undefined} onFocus={() => setSelected(row.key)} onClick={() => setSelected(row.key)}>
             <td><input className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Logical Name of ${label}`} value={row.name} title={row.name || undefined} disabled={!editable}
-              aria-invalid={cellError(index, 'name')} onChange={event => service.setFile(state.id, row.key, { name: event.target.value })} /></td>
+              {...problemAria(fileProblemsId, fileProblems.findIndex(problem => problem.file === index && problem.column === 'name'))} onChange={event => service.setFile(state.id, row.key, { name: event.target.value })}
+              onBlur={event => { if (leftField(event)) service.leaveRow(state.id, row.key) }} /></td>
             <td data-wrap="never">{primary ? fileTypeLabel.rows
               : <select className="new-database-cell new-database-type" aria-label={`File Type of ${label}`} value={row.type} disabled={!editable} onChange={event => service.setFile(state.id, row.key, { type: event.target.value as NewFileType })}>
                 {fileTypesFor(state, row).map(type => <option key={type} value={type}>{fileTypeLabel[type]}</option>)}
@@ -186,9 +201,7 @@ function GeneralSection({ state, editable, problems, service }: SectionProps) {
       <button type="button" disabled={!editable || !removable} aria-label={removable && selectedLabel ? `Remove ${selectedLabel}` : undefined} onClick={remove}>Remove</button>
       <span className="field-note">{`${state.files.length} of ${actionLimits.newDatabaseFiles} files · paths are on the server ${state.server}`}</span>
     </div>
-    {show && fileProblems.length > 0 && <ul className="new-database-problems" aria-label="Problems with the files">
-      {fileProblems.map((problem, index) => <li key={index} className="property-field-error"><Icon name="error" />{problem.message}</li>)}
-    </ul>}
+    <RowProblems id={fileProblemsId} label="Problems with the files" problems={fileProblems} waiting={waiting.filter(problem => problem.field === 'files')} />
     {choosing && <SelectOwner logins={model.model.logins} current={state.owner} onCancel={() => setChoosing(false)} onOk={login => { setChoosing(false); service.setOwner(state.id, login) }} />}
     {growing && <ChangeAutogrowth file={growing} onCancel={() => setAutogrowth(undefined)} onOk={growth => { setAutogrowth(undefined); service.setFile(state.id, growing.key, { growth }) }} />}
   </div>
@@ -207,12 +220,12 @@ function OptionsSection({ state, editable, problems, service, baseline }: Sectio
   const model = optionModel(state, baseline), server = state.model!
   const draft: DatabaseDraft = { options: state.options, scoped: state.scoped, owner: state.owner }
   const target: ObjectRef = { kind: 'database', name: state.name || 'new' }
-  const errors = new Map(state.touched ? problems.filter(problem => problem.field === 'options' && problem.key).map(problem => [problem.key!, problem.message]) : [])
+  const errors = new Map(problems.filter(problem => problem.field === 'options' && problem.key).map(problem => [problem.key!, problem.message]))
   const fields = { documentId: state.id, idPrefix: 'new-database', model, draft, target, editable, errors, onDraft: (next: DatabaseDraft) => service.setOptions(state.id, next) }
   const keys = new Set([...newDatabaseOptionKeys, ...newDatabaseScopedKeys])
   const collationId = fieldId(state.id, 'collation'), containmentId = fieldId(state.id, 'containment'), ledgerId = fieldId(state.id, 'ledger')
-  const containmentError = state.touched ? problems.find(problem => problem.field === 'containment')?.message : undefined
-  const ledgerError = state.touched ? problems.find(problem => problem.field === 'ledger')?.message : undefined
+  const containmentError = problems.find(problem => problem.field === 'containment')?.message
+  const ledgerError = problems.find(problem => problem.field === 'ledger')?.message
   const containmentGrey = !server.model.server.containedAuthentication && state.containment !== 'PARTIAL'
   const general = problems.filter(problem => problem.field === 'options' && !problem.key)
   return <div className="properties-options">
@@ -244,17 +257,18 @@ function OptionsSection({ state, editable, problems, service, baseline }: Sectio
         <div className="properties-fields">{group.defs.map(def => <OptionField key={def.key} def={def} {...fields} />)}</div>
       </div>
     })}
-    {state.touched && general.map((problem, index) => <p key={index} className="property-field-error"><Icon name="error" />{problem.message}</p>)}
+    {general.map((problem, index) => <p key={index} className="property-field-error"><Icon name="error" />{problem.message}</p>)}
   </div>
 }
 
 /** Filegroups: SSMS's Rows, FILESTREAM and Memory Optimized Data lists, each with Add Filegroup and Remove. */
-function FilegroupsSection({ state, editable, problems, service }: SectionProps) {
+function FilegroupsSection({ state, editable, problems, waiting, service }: SectionProps) {
   const copyRow = useDomRowCopy()
   const server = state.model!
   const [selected, setSelected] = useState<number>()
   const level = server.model.server.level
-  const groupProblems = problems.filter(problem => problem.field === 'filegroups')
+  const about = (type: NewFilegroupType) => (problem: NewDatabaseProblem) => problem.field === 'filegroups' && problem.filegroup !== undefined && state.filegroups[problem.filegroup]?.type === type
+  const general = problems.filter(problem => problem.field === 'filegroups' && problem.filegroup === undefined)
   const filesIn = (group: NewGroupRow) => state.files.filter(row => row.filegroup !== undefined && row.filegroup.toLowerCase() === group.name.toLowerCase()).length
   const root = useRef<HTMLDivElement>(null), adds = useRef(new Map<NewFilegroupType, HTMLButtonElement | null>())
   const focusAfter = useFocusAfter(() => root.current)
@@ -263,6 +277,7 @@ function FilegroupsSection({ state, editable, problems, service }: SectionProps)
     const rows = state.filegroups.map((group, index) => ({ group, index })).filter(({ group }) => group.type === type)
     const unavailable = type === 'filestream' ? server.linux ? 'SQL Server on Linux has no FILESTREAM.' : server.model.server.filestreamLevel === 0 ? greyNotes.filestream : undefined : undefined
     const canAdd = editable && !unavailable && state.filegroups.length < actionLimits.newDatabaseFilegroups && !(type === 'memoryOptimized' && rows.length > 0)
+    const own = problems.filter(about(type)), problemsId = `${id}-problem`
     const chosen = rows.find(({ group }) => group.key === selected && state.filegroups[0]?.key !== group.key)
     const flag = (group: NewGroupRow, index: number, key: 'readOnly' | 'isDefault' | 'autogrowAllFiles', label: string, disabled: boolean) =>
       <td data-wrap="never"><input type="checkbox" aria-label={`${label} of ${group.name || `filegroup ${index + 1}`}`} checked={group[key]} disabled={!editable || disabled}
@@ -288,10 +303,11 @@ function FilegroupsSection({ state, editable, problems, service }: SectionProps)
             {type === 'rows' && level >= 13 && <th scope="col">Autogrow All Files</th>}
           </tr></thead>
           <tbody>{rows.map(({ group, index }) => {
-            const primary = index === 0, invalid = state.touched && groupProblems.some(problem => problem.filegroup === index) || undefined
+            const primary = index === 0
             return <tr key={group.key} data-row-key={group.key} data-selected={selected === group.key || undefined} onFocus={() => setSelected(group.key)} onClick={() => setSelected(group.key)}>
               <td>{primary ? primaryFilegroup : <input className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Name of filegroup ${index + 1}`} value={group.name}
-                title={group.name || undefined} disabled={!editable} aria-invalid={invalid} onChange={event => service.setFilegroup(state.id, group.key, { name: event.target.value })} />}</td>
+                title={group.name || undefined} disabled={!editable} {...problemAria(problemsId, own.findIndex(problem => problem.filegroup === index))}
+                onChange={event => service.setFilegroup(state.id, group.key, { name: event.target.value })} onBlur={event => { if (leftField(event)) service.leaveRow(state.id, group.key) }} />}</td>
               <td data-wrap="never">{filesIn(group)}</td>
               {type === 'rows' && flag(group, index, 'readOnly', 'Read-Only', primary)}
               {type !== 'memoryOptimized' && flag(group, index, 'isDefault', 'Default', false)}
@@ -300,6 +316,7 @@ function FilegroupsSection({ state, editable, problems, service }: SectionProps)
           })}</tbody>
         </table>
       </div>}
+      <RowProblems id={problemsId} label={`Problems with the ${title} filegroups`} problems={own} waiting={waiting.filter(about(type))} />
       <div className="new-database-grid-bar">
         <button ref={button => { adds.current.set(type, button) }} type="button" disabled={!canAdd} aria-label={`Add Filegroup to ${title}`}
           onClick={() => { const key = service.addFilegroup(state.id, type); setSelected(key); focusAfter(key) }}>Add Filegroup</button>
@@ -309,9 +326,7 @@ function FilegroupsSection({ state, editable, problems, service }: SectionProps)
   }
   return <div className="properties-filegroups" ref={root}>
     {groupTables.map(table)}
-    {state.touched && groupProblems.length > 0 && <ul className="new-database-problems" aria-label="Problems with the filegroups">
-      {groupProblems.map((problem, index) => <li key={index} className="property-field-error"><Icon name="error" />{problem.message}</li>)}
-    </ul>}
+    <RowProblems id={fieldId(state.id, 'filegroup-problem')} label="Problems with the filegroups" problems={general} waiting={[]} />
   </div>
 }
 
@@ -326,8 +341,8 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const state = documents[documentId]
   if (!state) return <div className="new-database" />
   const editable = newDatabase.canEdit(state.id)
-  const problems = state.model ? newDatabaseStateProblems(state) : []
-  const marked = new Set(state.touched ? problems.map(newDatabaseProblemSection) : [])
+  const { shown: problems, waiting } = state.model ? newDatabaseShownProblems(state) : { shown: [], waiting: [] }
+  const marked = new Set(problems.map(newDatabaseProblemSection))
   const args = { tabId: state.id }
   const verbs: Verb[] = state.phase === 'creating'
     ? [{ command: 'newDatabase.stop', args, emphasis: 'danger' }]
@@ -335,7 +350,7 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const phaseLabel = state.phase === 'loading' ? 'Reading the server…' : state.phase === 'creating' ? 'Creating the database…' : undefined
   const content = (page: PageId) => {
     if (!state.model) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the server" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the server could not be read.' : ''}</p>
-    const props: SectionProps = { state, editable, problems, service: newDatabase }
+    const props: SectionProps = { state, editable, problems, waiting, service: newDatabase }
     switch (page) {
       case 'general': return <GeneralSection {...props} />
       case 'options': return <OptionsSection {...props} baseline={newDatabaseBaseline(state.model.model)} />

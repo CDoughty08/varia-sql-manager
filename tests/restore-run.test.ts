@@ -12,9 +12,10 @@ import type { ApiResult } from '../src/shared/contracts'
 import { longRunMessages } from '../src/shared/long-runs'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { setScriptOpen } from '../src/renderer/src/kit/document-frame'
 import RestoreDatabase from '../src/renderer/src/restore/RestoreDatabase'
 import { restoreServiceMessages } from '../src/renderer/src/restore/RestoreService'
-import { closesConnections, draftProblems, sameDatabase } from '../src/renderer/src/restore/model'
+import { closesConnections, draftProblems, restoreNeeds, sameDatabase } from '../src/renderer/src/restore/model'
 import { confirmLines, confirmTabNames, outcomeOf, overallPercent, plannedSteps, restoredText, runSteps, sectionSummaries, setWhere, stopQuestion } from '../src/renderer/src/restore/run'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
@@ -137,6 +138,37 @@ describe('Restore Database\'s page while it checks', () => {
     expect(current()).toBe(marked)
     await act(async () => { pending.resolve(reply({ steps: [{ status: 'failed', title: restoreStepTitles.full }], error: { code: 'SQL_ERROR', message: 'The database is in use.', retryable: true } })); await settled() })
     expect([state().run?.phase, current(), column.scrollTop]).toEqual(['failed', marked, order.indexOf(marked) * 600])
+  })
+})
+
+describe('what a restore still needs', () => {
+  it('asks for the backup files in the Device row, as an error only once the script was asked for', async () => {
+    const fixture = await opened(), { restore, id, state } = fixture, page = mount(fixture)
+    const device = () => page.querySelector<HTMLElement>(`[data-field="restore-${id}-device"]`)!
+    const marks = () => [...page.querySelectorAll<HTMLElement>('.document-nav [data-section]')].filter(item => item.querySelector('[data-icon="error"], .codicon-error')).length
+    act(() => restore.updateDraft(id, { source: 'device' }))
+    // Nothing goes above the switch that was just pressed, so it stays under the pointer.
+    expect(page.querySelector('.restore-problems')).toBeNull()
+    expect([device().querySelector('.property-field-note')?.textContent, device().querySelector('.property-field-error'), marks()]).toEqual([restoreNeeds.devices, null, 0])
+    act(() => restore.setFrame(id, setScriptOpen(state().frame, true)))
+    expect([device().querySelector('.property-field-note'), device().querySelector('.property-field-error')?.textContent, marks()]).toEqual([null, restoreNeeds.devices, 1])
+    expect(page.querySelector('.restore-problems')).toBeNull()
+    // Another source starts again.
+    act(() => restore.updateDraft(id, { source: 'database' }))
+    act(() => restore.updateDraft(id, { source: 'device' }))
+    expect([device().querySelector('.property-field-note')?.textContent, marks()]).toEqual([restoreNeeds.devices, 0])
+  })
+  it('says that the destination is empty once its field is left', async () => {
+    const fixture = await opened(), { restore, id } = fixture, page = mount(fixture)
+    const field = () => page.querySelector<HTMLElement>(`[data-field="restore-${id}-destination"]`)!
+    const input = field().querySelector('input')!
+    input.focus()
+    act(() => restore.updateDraft(id, { destination: '' }))
+    expect([field().querySelector('.property-field-error'), field().querySelector('.property-field-reserve')?.getAttribute('data-reserve')]).toEqual([null, restoreNeeds.destination])
+    act(() => input.blur())
+    expect(field().querySelector('.property-field-error')?.textContent).toBe(restoreNeeds.destination)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(page.querySelector('[data-restore-section="general"] .restore-problems')).toBeNull()
   })
 })
 

@@ -177,6 +177,10 @@ OK runs the action; Cancel reads Stop while it runs, and Stop cancels the statem
 
 A dialog's messages (an error, a refusal, a notice) and a run's steps show under the page, so none of them moves its fields. When OK or
 Script finds something to correct, the dialog opens the page it is on and, in New Login and Login Properties, focuses and marks the field.
+In New Database, Restore and Table Properties, a field that is still to be filled in (a new file's or filegroup's name, the
+backup files under Device, the destination, a new property's name) is an error only once it is left empty or OK, Apply or
+Script is pressed. Until then OK stays available, and the page keeps the room of the message. A problem with a filegroup is
+listed under its own table.
 New Login opens with the caret in Login name, and its notes keep the room of the longest, so no choice moves a field.
 A notice goes with the next edit. A run you stop is shown with a stop icon in the warning color, never as an error, here and in the documents.
 
