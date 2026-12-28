@@ -5,6 +5,8 @@ export interface SsisExpressionVariableRef {
   readonly name: string
   readonly dataType: string
   readonly valuePreview?: string
+  /** The saved package does not have it like this, so it is evaluated with this value. */
+  readonly unsaved?: true
 }
 
 export interface SsisExpressionEditorRequest {

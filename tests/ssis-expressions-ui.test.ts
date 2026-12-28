@@ -15,6 +15,7 @@ import {
   type SsisProjectParamsSnapshot,
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
+import { expressionOverrides } from '../src/shared/ssis-studio/expression-overrides'
 import { expressionVariableRefs, nearestScopeId, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
 import type { SsisEventHandlerDto, SsisExecutableDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
 import { reparentExecutables, type PackageDesignerModel } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
@@ -375,6 +376,65 @@ describe('VariablesDock', () => {
     expect(saveVariables).toHaveBeenCalledTimes(1)
     expect(saveVariables.mock.calls[0]![0].variables.find(v => v.name === 'ArchivePath')?.expression)
       .toBe('"\\\\new\\\\" + @[$Project::TargetBatchDate]')
+  })
+})
+
+describe('Unsaved variables in an expression', () => {
+  const evaluated = (resultValue: string): SsisEvaluateExpressionResult => ({ valid: true, resultType: 'DT_WSTR(8)', resultValue, isNull: false, tokens: [], diagnostics: [], referencedVariables: [] })
+
+  it('evaluates with the values the grid shows, in the editor and after Apply', async () => {
+    const evaluateExpression = vi.fn(async (input: SsisEvaluateExpressionInput) => evaluated(`${input.overrides?.['@[User::StagingRowCount]']?.value ?? 'saved'} rows`))
+    const expression = '(DT_WSTR, 10) @[User::StagingRowCount] + " rows"'
+    const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: true, expression }))
+    cleanups.push(registerExpressionEditorHook(exprHook))
+    const host = mount(createElement(VariablesDock, {
+      projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad.dtsx',
+      loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot, evaluateExpression
+    }))
+    await act(async () => { await Promise.resolve() })
+    const openArchivePath = () => act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::ArchivePath"]')!.click()
+      await Promise.resolve(); await Promise.resolve()
+    })
+    await openArchivePath()
+    expect(exprHook.mock.lastCall![0].variables!.filter(variable => variable.unsaved)).toEqual([])
+    expect(evaluateExpression.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']).toBeUndefined()
+
+    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for StagingRowCount"]')!, '999') })
+    await openArchivePath()
+    expect(exprHook.mock.lastCall![0].variables!.find(variable => variable.name === 'StagingRowCount')).toEqual({ scope: 'User', name: 'StagingRowCount', dataType: 'DT_I4', valuePreview: '999', unsaved: true })
+    expect(evaluateExpression.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']).toEqual({ value: '999', isNull: false, dataType: 'DT_I4' })
+    expect(host.querySelector('tr[data-var-name="User::ArchivePath"] .ssis-eval-preview-text')!.textContent).toBe('999 rows')
+
+    vi.useFakeTimers()
+    const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput) => evaluated('999 rows'))
+    mount(createElement(ExpressionEditorModal, { request: { ...exprHook.mock.lastCall![0], initialExpression: expression }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+    await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
+    expect(evaluate.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']?.value).toBe('999')
+  })
+
+  it('marks what the saved package has otherwise, and leaves its expressions to the backend', () => {
+    const [count, path] = varsSnapshot.variables
+    const unsaved = (variables: Parameters<typeof expressionVariableRefs>[2]) => expressionVariableRefs(varsSnapshot, { scopeId: 'Package\\Seq' }, variables).filter(variable => variable.unsaved).map(variable => variable.name)
+    expect(unsaved([...varsSnapshot.variables])).toEqual([])
+    expect(unsaved([{ ...count!, ssisType: 'DT_I8' }, path!])).toEqual(['StagingRowCount'])
+    expect(unsaved([{ ...count!, name: 'Renamed' }, path!])).toEqual(['Renamed'])
+    expect(unsaved([{ ...count!, scopeId: 'Package\\Seq' }, path!])).toEqual([])
+    expect(unsaved([count!, { ...path!, evaluatedPreview: 'other' }])).toEqual([])
+    expect(unsaved([count!, { ...path!, expression: '"new"' }])).toEqual(['ArchivePath'])
+    expect(unsaved([count!, { ...path!, evaluateAsExpression: false, expression: '' }])).toEqual(['ArchivePath'])
+    expect(unsaved([{ ...count!, sensitive: true, value: null }, path!])).toEqual([])
+  })
+
+  it('lets a test value win however the variable is spelled, and stays within the limits of a request', () => {
+    const variable = (name: string, valuePreview = '1') => ({ scope: 'User', name, dataType: 'DT_I4', valuePreview, unsaved: true as const })
+    for (const token of ['@[user::x]', '@X', '@[X]']) {
+      expect(expressionOverrides({ expression: token, variables: [variable('X')], savedPackage: true, typed: { [token]: { value: '7' } } })).toEqual({ [token]: { value: '7' } })
+    }
+    const many = expressionOverrides({ expression: '@[User::Last]', variables: [...Array.from({ length: 200 }, (_, index) => variable(`V${index}`)), variable('Last'), variable('Long', 'x'.repeat(5_000))], savedPackage: true })
+    expect(Object.keys(many)).toHaveLength(128)
+    expect(many['@[User::Last]']).toBeDefined()
+    expect(expressionOverrides({ expression: '@[User::Long]', variables: [variable('Long', 'x'.repeat(5_000))], savedPackage: true })).toEqual({})
   })
 })
 

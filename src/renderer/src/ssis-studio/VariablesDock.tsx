@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
+import { expressionOverrides } from '../../../shared/ssis-studio/expression-overrides'
 import { expressionVariableRefs } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisVariableTypes,
@@ -178,6 +179,12 @@ export default function VariablesDock({
     activeStore.removeVariable(packageId, localKey)
   }
 
+  /** What an expression of this scope can use, with the edits as they are now. */
+  const variablesFor = (scopeId: string) => {
+    const now = activeStore.get(packageId)
+    return now?.snapshot ? expressionVariableRefs(now.snapshot, { scopeId }, now.rows) : []
+  }
+
   const openFxForRow = async (row: EditableVariableRow) => {
     const result = await openExpressionEditor({
       projectId: projectId ?? '',
@@ -186,7 +193,7 @@ export default function VariablesDock({
       targetLabel: `${row.namespace}::${row.name}`,
       propertyName: row.ssisType,
       initialExpression: row.expression,
-      variables: snapshot ? expressionVariableRefs(snapshot, { scopeId: row.scopeId }, rows) : []
+      variables: variablesFor(row.scopeId)
     })
     if (!result.accepted) return
     const trimmed = result.expression.trim()
@@ -206,12 +213,14 @@ export default function VariablesDock({
       const requestedPkg = packageId
       const evalSeq = (evalSeqByRowRef.current.get(row.localKey) ?? 0) + 1
       evalSeqByRowRef.current.set(row.localKey, evalSeq)
+      const overrides = expressionOverrides({ expression: result.expression, variables: variablesFor(row.scopeId), savedPackage: true })
       try {
         const evalRes = await evalFn({
           ...(projectId ? { projectId } : {}),
           packageId,
           scopeId: row.scopeId,
-          expression: result.expression
+          expression: result.expression,
+          ...(Object.keys(overrides).length > 0 ? { overrides } : {})
         })
         if (activePackageRef.current !== requestedPkg || evalSeqByRowRef.current.get(row.localKey) !== evalSeq) return
         const firstErr = evalRes.diagnostics.find(d => d.severity === 'error')?.message ?? null

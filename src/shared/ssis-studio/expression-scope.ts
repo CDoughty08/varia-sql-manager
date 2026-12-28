@@ -12,6 +12,8 @@ export interface SsisScopedVariable {
   readonly sensitive: boolean
   readonly value?: string | null
   readonly evaluatedPreview?: string | null
+  readonly evaluateAsExpression?: boolean
+  readonly expression?: string
 }
 
 /** Where an expression stands among the scopes of the saved package: absent for the package's own. */
@@ -98,6 +100,29 @@ const parameterRef = (scope: '$Project' | '$Package') => (parameter: SsisParamRe
   scope, name: parameter.name, dataType: parameter.ssisType, valuePreview: parameter.sensitive ? '[SENSITIVE]' : (parameter.previewValue ?? '')
 })
 
+const variableKey = (variable: SsisScopedVariable): string => `${variable.namespace.toLowerCase()}::${variable.name.toLowerCase()}`
+
+/** The variables in scope by name: an inner one hides an outer one. */
+function variablesInScope(variables: readonly SsisScopedVariable[], depthByScope: ReadonlyMap<string, number>): ReadonlyMap<string, SsisScopedVariable> {
+  const scoped = new Map<string, { readonly depth: number; readonly variable: SsisScopedVariable }>()
+  for (const variable of variables) {
+    const depth = depthByScope.get(variable.scopeId.toLowerCase())
+    if (depth === undefined) continue
+    const existing = scoped.get(variableKey(variable))
+    if (!existing || depth >= existing.depth) scoped.set(variableKey(variable), { depth, variable })
+  }
+  return new Map([...scoped].map(([key, entry]) => [key, entry.variable]))
+}
+
+/** Whether the saved package gives an expression another value for it. One that is a saved expression is evaluated anew, so its value does not count. */
+function isUnsaved(variable: SsisScopedVariable, saved: SsisScopedVariable | undefined): boolean {
+  if (variable.sensitive || !variable.name.trim()) return false
+  if (!saved || saved.sensitive || saved.ssisType !== variable.ssisType) return true
+  const expressionOf = ({ evaluateAsExpression, expression }: SsisScopedVariable) => evaluateAsExpression ? expression?.trim() ?? '' : ''
+  const expression = expressionOf(variable)
+  return expression !== expressionOf(saved) || (!expression && (variable.value ?? '') !== (saved.value ?? ''))
+}
+
 /** The parameters, the variables of the scope and those around it, and the system variables. */
 export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, { scopeId, parentScopeIds }: SsisScopePosition, variables: readonly SsisScopedVariable[] = snapshot.variables): readonly SsisExpressionVariableRef[] {
   const { scopes } = snapshot
@@ -106,22 +131,18 @@ export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, {
   if (scopes[0] && !chain.includes(scopes[0].id)) chain.push(scopes[0].id)
   const depthByScope = new Map(chain.reverse().map((id, depth) => [id.toLowerCase(), depth]))
 
-  const scoped = new Map<string, { readonly depth: number; readonly ref: SsisExpressionVariableRef }>()
-  for (const variable of variables) {
-    const depth = depthByScope.get(variable.scopeId.toLowerCase())
-    if (depth === undefined) continue
-    const key = `${variable.namespace.toLowerCase()}::${variable.name.toLowerCase()}`
-    const existing = scoped.get(key)
-    if (existing && depth < existing.depth) continue
-    scoped.set(key, {
-      depth,
-      ref: { scope: variable.namespace, name: variable.name, dataType: variable.ssisType, valuePreview: variable.sensitive ? '[SENSITIVE]' : (variable.evaluatedPreview ?? variable.value ?? '') }
-    })
-  }
+  const scoped = variablesInScope(variables, depthByScope)
+  const saved = variables === snapshot.variables ? scoped : variablesInScope(snapshot.variables, depthByScope)
   return [
     ...snapshot.projectParameters.map(parameterRef('$Project')),
     ...snapshot.packageParameters.map(parameterRef('$Package')),
-    ...[...scoped.values()].map(entry => entry.ref),
+    ...[...scoped].map(([key, variable]): SsisExpressionVariableRef => ({
+      scope: variable.namespace,
+      name: variable.name,
+      dataType: variable.ssisType,
+      valuePreview: variable.sensitive ? '[SENSITIVE]' : (variable.evaluatedPreview ?? variable.value ?? ''),
+      ...(isUnsaved(variable, saved.get(key)) ? { unsaved: true } : {})
+    })),
     ...snapshot.systemVariables.map(variable => ({ scope: 'System', name: variable.name, dataType: variable.ssisType, valuePreview: variable.previewValue }))
   ]
 }

@@ -67,6 +67,7 @@
 - **No way to choose a package after changing a job step to SSIS package:** The step kept its old text, and the package fields came only once you had deleted it. A Choose a package… button now clears the text and opens the fields. Undo in the message puts the text back until the step has a command again.
 - **The first letter typed in a shared schedule moved the field:** The notice about the other jobs now shows as soon as you select the schedule, in the Schedules page and in Job Properties, and becomes the warning in the same place when you change something. It keeps its height while the job names load and when you attach another job. The columns of the schedule list no longer move either, and a dot after the name marks unsaved changes instead of the word "edited".
 - **Recent Expensive Queries filled up with Varia's own queries:** In Activity Monitor, the queries Varia runs by itself to monitor and browse the server are left out of Recent Expensive Queries, and the places go to other queries. The status line says so, and Show, Varia's own lists them again. Queries that an older version of Varia ran still show until SQL Server drops them from its plan cache.
+- **Expression previews used the last saved variable values:** A value you changed in Package Variables without saving was shown in the grid, but the Expression Editor opened from there and the Evaluated Preview still calculated with the old one. Both now use the values in the grid.
 
 ## [0.13.2] - 2026-12-26
 
