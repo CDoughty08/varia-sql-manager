@@ -199,7 +199,8 @@ describe('The schedule editor\'s fields', () => {
     const weekdays = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === 'Weekdays at…')!
     for (const preset of schedulePresets.filter(item => !item.more)) {
       await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(chip => chip.textContent === preset.label)!.click() })
-      expect(kept(), preset.id).toContain(sentence().textContent)
+      // In the wording with an end date, the longer one, which No end date may bring at any time.
+      expect(kept(), preset.id).toContain(sentence().textContent!.replace(/starting on (\S+)\.$/, 'between $1 and 2027-11-22.'))
     }
     await act(async () => { weekdays.click() })
     expect(sentence().textContent).toContain('Monday, Tuesday, Wednesday, Thursday, Friday')
@@ -244,7 +245,11 @@ describe('The schedule editor\'s end date', () => {
     const ended: number[] = []
     const host = await mount(createElement(Editor, { seen: [], ended }))
     expect([none(host).checked, box(host).disabled, box(host).value]).toEqual([true, true, ''])
+    // The room of the sentence above is the same either way, so the box stays under the pointer.
+    const room = () => [...host.querySelectorAll<HTMLElement>('.agent-schedule-sentence > [data-reserve]')].map(item => item.dataset.reserve), before = room()
+    expect(before.some(words => words!.includes('between 2026-11-22 and 2027-11-22'))).toBe(true)
     await act(async () => { none(host).click() })
+    expect(room()).toEqual(before)
     expect(ended).toEqual([20271122])
     expect([none(host).checked, box(host).disabled, box(host).value]).toEqual([false, false, '2027-11-22'])
     await act(async () => { none(host).click() })

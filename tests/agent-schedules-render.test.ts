@@ -258,9 +258,19 @@ describe('The Schedules grid', () => {
     // So does its row in the list.
     expect(host.querySelector('.agent-schedules-row[aria-current] > .agent-schedules-row-name')!.closest('td')!.title).toBe(heading.textContent)
     expect(stylesheetRules().filter(rule => rule.selector === '.agent-schedules-row-name').flatMap(rule => rule.declarations)).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
+    // The dot of an edit lies in room that every row keeps after its name, so it cuts nothing off the name.
+    const row = () => host.querySelector('.agent-schedules-row[aria-current]')!
+    expect(row().querySelector('.dirty-dot')).toBeNull()
+    expect(rules('.agent-schedules-row')).toContainEqual({ property: 'padding-inline-end', value: 'calc(6px + var(--varia-space-1))' })
+    expect(rules('.agent-schedules-row > .dirty-dot')).toEqual([{ property: 'margin-inline-end', value: 'calc(-6px - var(--varia-space-1))' }])
     const draft = fixture.schedules.draft(id)!
     await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
+    expect([row().textContent, row().lastElementChild!.className, row().lastElementChild!.getAttribute('aria-label')]).toEqual([heading.textContent, 'dirty-dot', 'Unsaved changes'])
     expect(line()).toBe(wordings[1])
+    // Typed back to what was read, there is nothing to save and no dot.
+    await act(async () => { fixture.schedules.update(id, draft.fields) })
+    expect([row().querySelector('.dirty-dot'), fixture.schedules.isDirty(id)]).toEqual([null, false])
+    await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
     expect(keptWords(banner())).toEqual(room)
     expect([banner()!.hasAttribute('data-edited'), banner()!.querySelector('[role="alert"]')?.textContent, newButton().disabled]).toEqual([true, 'Shared by 2 jobs. Saving changes when all of them run.', false])
     expect(save().textContent).toBe('Save · changes 2 jobs')

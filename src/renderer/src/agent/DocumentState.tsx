@@ -65,11 +65,13 @@ interface NoticeAction {
   readonly disabled?: boolean
   readonly run: () => void
 }
-/** What a document waits for, as a chip in its header whose popover says it in full: nothing below the header moves. */
+/** What a document waits for, as a chip in its header whose popover says it in full: nothing below the header moves. It goes by itself once that
+ *  has come, and the focus it had goes to its document. */
 export function NoticeChip({ label, about, text, action }: { readonly label: string; readonly about: string; readonly text: string; readonly action?: NoticeAction }) {
+  const { documents } = useWorkbench()
   const [open, setOpen] = useState(false)
   return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={text}
-    popoverAriaLabel={about} autoFocusOnKeyboard
+    popoverAriaLabel={about} autoFocusOnKeyboard onFocusLost={() => documents.focusAfterRead(documents.getSnapshot().activeId)}
     triggerContent={<><Icon name="warning" /><span>{label}</span></>}>
     {dismiss => <>
       <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{text}</p></div>
@@ -85,7 +87,7 @@ export function DisconnectedChip({ label = 'Disconnected', text }: { readonly la
   return <ReconnectChip label={label} about="Server disconnected" text={text} />
 }
 
-/** A NoticeChip about the document's server being gone: Reconnect connects it again, and the focus stays with the document. */
+/** A NoticeChip about the document's server being gone: Reconnect connects it again. */
 export function ReconnectChip(props: { readonly label: string; readonly about: string; readonly text: string }) {
   const { commands } = useWorkbench()
   const enabled = useCommandEnabled('connection.reconnect')

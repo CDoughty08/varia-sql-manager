@@ -55,6 +55,7 @@ internal static class OwnSessionChecks
         // No connect timeout and a server that never answers the login: looking for its session ends all the same.
         var endless = service.Register(server.ConnectionString.Replace("Connect Timeout=30", "Connect Timeout=0", StringComparison.Ordinal) + ";Workstation ID=endless", ServerProfile.Fallback("16.00.1000"), "master");
         service.LeftoverBudget = TimeSpan.FromMilliseconds(250);
+        var searches = service.LeftoverSearches;
         var silent = server.HoldLogins();
         using (var cancel = new CancellationTokenSource())
         {
@@ -65,7 +66,7 @@ internal static class OwnSessionChecks
             try { await open.WaitAsync(TimeSpan.FromSeconds(30)); }
             catch (OperationCanceledException) { }
         }
-        var looked = service.FindingLeftovers;
+        var looked = service.LeftoverSearches - searches;
         var ended = SpinWait.SpinUntil(() => service.FindingLeftovers == 0, 30_000);
         check(looked == 1 && ended && server.Sessions.Count == 2, $"the session of a login that is never answered is not looked for without end: {looked}, {service.FindingLeftovers}");
         silent.TrySetResult();

@@ -627,6 +627,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private const int LeftoverLimit = 8;
     /// <summary>How long finding one may take in all: a profile's connect timeout may be 0, no limit, or an hour. The checks set it.</summary>
     internal TimeSpan LeftoverBudget { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>How often one has been looked for, for the checks: a search may be over before they look at <see cref="FindingLeftovers"/>.</summary>
+    internal int LeftoverSearches { get; private set; }
     /// <summary>The pools whose left-over session is being looked for (the checks wait for none).</summary>
     internal int FindingLeftovers { get { lock (leftovers) return leftovers.Count; } }
 
@@ -641,6 +643,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         {
             if (leftovers.ContainsKey(key)) { leftovers[key] = true; return; }
             leftovers[key] = false;
+            LeftoverSearches++;
         }
         _ = Task.Run(async () =>
         {

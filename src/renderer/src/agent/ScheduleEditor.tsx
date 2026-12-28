@@ -154,6 +154,10 @@ const roomType = <select className="property-input agent-schedule-type" disabled
 const frequencyRoom = [freq.weekly, freq.relative].map(type => <FrequencyRow key={type} fields={withFrequency(roomFields, type, 20000103)} set={() => {}} disabled room>{roomType}</FrequencyRow>)
 const dailyRoom = { ...roomFields, freqSubdayType: subday.hours, freqSubdayInterval: 1 }
 
+/** The fields with an end date whether or not they have one: "between X and Y" is the longer wording, so its room is kept for both. */
+const ending = (fields: AgentScheduleFields, base: AgentScheduleFields | undefined, today: number): AgentScheduleFields =>
+  fields.activeEndDate >= noEndDate ? { ...fields, activeEndDate: firstEndDate(fields, base, today) } : fields
+
 /** The longest sentence of each frequency: repeating in the day, weekly on all seven days and "the second weekend day" of a month. */
 const longestSentences = (fields: AgentScheduleFields, today: number) => recurringTypes.map(type => scheduleSentence({
   ...withFrequency(fields, type, today), freqSubdayType: subday.minutes, freqSubdayInterval: 15, activeStartTime: 0, activeEndTime: endOfDay,
@@ -183,10 +187,11 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
   const runs = nextRuns(fields, now, 5, anchor && base && sameTiming(fields, base) && fields.enabled === base.enabled ? anchor : undefined)
   const reason = runs.length ? undefined : noRunsReason(fields, now)
   const occurs = frequencyTypes.find(type => type.code === fields.freqType)?.label
+  const kept = ending(fields, base, now.date)
   return <div className="agent-schedule-editor">
-    {/* Every preset's sentence and each frequency's longest lie hidden under it, so it is as tall as the one that wraps most at this width and choosing one moves none of the fields. */}
+    {/* Every preset's sentence and each frequency's longest lie hidden under it, so it is as tall as the one that wraps most at this width: neither choosing one nor No end date moves any of the fields. */}
     <p className="agent-schedule-sentence" aria-live="polite"><strong>{scheduleSentence(fields)}</strong>
-      {[...presets.map(preset => scheduleSentence(preset.apply(fields, now.date))), ...longestSentences(fields, now.date)].map((sentence, index) => <span key={index} data-reserve={sentence} aria-hidden="true" />)}</p>
+      {[...presets.map(preset => scheduleSentence(preset.apply(kept, now.date))), ...longestSentences(kept, now.date)].map((sentence, index) => <span key={index} data-reserve={sentence} aria-hidden="true" />)}</p>
     <div className="properties-fields">
       {/* Every schedule keeps the room for the error, so creating one and going between a new one and a saved one move no field. */}
       <PropertyField id={id('name')} label="Name" changed={changed('name')} {...name} {...onLeaveName ? { onLeave: onLeaveName } : {}} reserve={scheduleText.nameRequired}>

@@ -7934,11 +7934,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-grid-wrap { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 0; }
 .agent-schedules-note { padding: var(--varia-space-3) var(--varia-space-2); }
 .agent-schedules-grid th { font-weight: 600; }
-/* The three columns of words share what the others leave, whatever their texts and the mark of an edited name take: they ask for no width, so an
+/* The three columns of words share what the others leave, whatever their texts and the dot of an edited name take: they ask for no width, so an
    edit moves no column and long texts are cut (their tooltips have them) before the last columns leave the view. */
-.agent-schedules-grid .agent-schedules-name { width: 22%; min-width: 14ch; max-width: 0; }
-.agent-schedules-grid .agent-schedules-when { width: 26%; min-width: 16ch; max-width: 0; }
-.agent-schedules-grid .agent-schedules-usedby { width: 22%; min-width: 12ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-name { width: 25%; min-width: 17ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-when { width: 25%; min-width: 15ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-usedby { width: 20%; min-width: 10ch; max-width: 0; }
 .agent-schedules-grid .agent-schedules-owner { max-width: 16ch; }
 /* As wide as a run's date and time, so switching a schedule off or on does not move the columns before it. */
 .agent-schedules-grid .agent-schedules-next { min-width: 22ch; }
@@ -7946,9 +7946,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .agent-schedules-grid tbody tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
   .agent-schedules-grid tbody tr[data-disabled]:not([aria-selected="true"]) { color: var(--varia-descriptionForeground); }
 }
-.agent-schedules-row { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; overflow: hidden; transition: none; }
+/* Every row keeps the room of the dot of unsaved changes, so an edit cuts nothing off the name. */
+.agent-schedules-row { display: inline-flex; align-items: center; gap: var(--varia-space-1); box-sizing: border-box; max-width: 100%; padding-inline-end: calc(6px + var(--varia-space-1)); overflow: hidden; transition: none; }
+.agent-schedules-row > .dirty-dot { margin-inline-end: calc(-6px - var(--varia-space-1)); }
 .agent-schedules-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.agent-schedules-row > .agent-schedule-tag { flex: none; }
 .agent-schedules-rail { background: var(--varia-sideBar-background); }
 .agent-schedules-detail { flex: 1; min-height: 0; gap: 0; padding: 0; border-left: 0; overflow: hidden; }
 .agent-schedules-detail-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
@@ -8000,6 +8001,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .agent-schedules-grid tbody tr:hover:not([aria-selected="true"]) { background: transparent; }
   .agent-schedules-grid tbody tr[aria-selected="true"]:hover,
   .agent-schedules-grid tbody tr[aria-selected="true"][data-disabled] { background: Highlight; color: HighlightText; }
+  .agent-schedules-grid tr[aria-selected="true"] .dirty-dot { background: HighlightText; }
   .agent-timeline-overlaps-head { border: 1px solid ButtonText; }
   .agent-timeline-overlaps-head:focus-visible { outline-color: Highlight; }
 }

@@ -221,6 +221,19 @@ describe('an Agent document\'s header', () => {
     await act(async () => { fixture.connect(connectionInfo('c1', 2)); await settled() })
     expect([headerButton(host, 'Disconnected'), said()]).toEqual([undefined, false])
   })
+  it.each([...documentCases, ...livePages.filter(({ title }) => title !== 'Fleet Job Activity')])('of $title keeps the focus of its Disconnected chip in the page once the server is back', async ({ title, document, open }) => {
+    const fixture = workbench(), id = open(fixture)
+    await settled()
+    if (title === 'New Job') fixture.jobDocuments.startBlank(id)
+    const host = await mount(fixture, document, id), chip = () => headerButton(host, 'Disconnected')!
+    for (const [round, focus] of [() => chip().focus(), async () => (await reconnectOf(host, 'Disconnected', 'Server disconnected'))!.focus()].entries()) {
+      await act(async () => { fixture.connections.markLostBefore(round + 2); await settled() })
+      await focus()
+      await act(async () => { fixture.connect(connectionInfo('c1', round + 2)); await settled() })
+      expect(chip()).toBeUndefined()
+      expect(host.contains(window.document.activeElement), round ? 'from its popover' : 'from the chip').toBe(true)
+    }
+  })
   it('turns Duplicate off with New schedule while the server is gone', async () => {
     const schedule: AgentScheduleRecord = { ...defaultSchedule(20261122, 'Nightly'), id: 4, jobCount: 0, owner: 'sa', version: 1, modified: '2026-11-20T01:02:03.456' }
     const fixture = workbench({ agentSchedules: { ...schedulesModel, schedules: [schedule] } }), id = fixture.schedules.open('c1')

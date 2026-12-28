@@ -114,7 +114,7 @@ keep their place.
   document waits for.
 - **Disconnected** takes the place of the object's own state while the server is not connected, in the header and in a job's
   Vitals, and of the live state in Job Activity Monitor, the overview, the Log File Viewer and a run's page. Its popover, like
-  Kept from last session's then, has **Reconnect…**. What was last read and unsaved changes stay; the lists of Job Activity
+  Kept from last session's then, has **Reconnect…**. A chip that goes once the server is back leaves its focus in the document. What was last read and unsaved changes stay; the lists of Job Activity
   Monitor and the Log File Viewer are read again once the server is back.
 - **Commands in the header** follow their own document, also while a tab in another group or window is the active one
   (`document-args.ts`).
@@ -847,7 +847,7 @@ connection ("Schedules - server"), in place of SSMS's Manage Schedules dialog. T
 `Grid | Timeline` switch, All, Unused and Disabled views, and a filter that matches schedule names, job names (sysadmin,
 whose read has the links) and when schedules run.
 
-- **Grid**: name, when, an Enabled switch that saves at once, the Jobs count, **Used by** (the first job and how many
+- **Grid**: name (a dot after it marks unsaved changes), when, an Enabled switch that saves at once, the Jobs count, **Used by** (the first job and how many
   more, with a **Shared** tag where more than one job uses it; all of them in its tooltip and for screen readers; below
   sysadmin the count, until the schedule is selected and its jobs read), **Next Run** and owner.
 - **Detail**: the selected schedule's editor (the job document's), its next five runs and the jobs using it, with Attach

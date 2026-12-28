@@ -527,7 +527,8 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const state = this.get(id)
     return !!state && Object.keys(state.drafts).some(key => this.draftChanged(id, key))
   }
-  private draftChanged(id: string, key: string): boolean {
+  /** Whether a schedule has something to save: a draft typed back to what was read has not. */
+  draftChanged(id: string, key: string): boolean {
     const draft = this.get(id)?.drafts[key]
     if (!draft) return false
     if (key === newScheduleKey) return !draft.blank || draft.jobs.length > 0 || JSON.stringify(draft.fields) !== JSON.stringify(draft.blank)

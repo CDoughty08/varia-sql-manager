@@ -303,6 +303,8 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...graphic(['connection.default', ...connectionColorNames.map(name => `connection.${name}` as ColorKey)], ...serverMarkSurfaces),
   ...graphic(['connection.favoriteForeground'], widget),
   ...graphic(['tab.activeBorderTop', 'documentTabs.modifiedIndicator', 'documentTabs.closeForeground'], strip),
+  // The same dot after the name of an edited schedule, on its row's every state.
+  ...graphic(['documentTabs.modifiedIndicator'], editor, [...editor, 'list.hoverBackground'], [...editor, 'list.inactiveSelectionBackground']),
   ...graphic(['panelTitle.activeBorder'], panelTitle, widget),
   ...graphic(['resultsGrid.activeCellBorder'], panel, [...grid, 'resultsGrid.selectionOverlay'], [...striped, 'resultsGrid.hitOverlay', 'resultsGrid.selectionOverlay']),
   ...graphic(['resultsGrid.truncationForeground', 'resultsGrid.splitterBackground'], panel),

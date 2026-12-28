@@ -129,7 +129,7 @@ interface GridProps {
   readonly documentId: string
   readonly rows: readonly AgentScheduleRecord[]
   readonly selected?: string
-  /** The ids with a draft, joined, so a keystroke in the editor leaves the grid as it is. */
+  /** The ids with unsaved changes, joined, so a keystroke in the editor leaves the grid as it is. */
   readonly edited: string
   readonly busy: boolean
   readonly service: SchedulesService
@@ -173,7 +173,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
         const next = nextRunText(record, model, now)
         return <tr key={key} aria-selected={selected} data-disabled={record.enabled ? undefined : true} onClick={() => service.select(documentId, key)}>
           <td className="agent-schedules-name" title={record.name}><button type="button" className="agent-schedules-row" aria-current={selected || undefined} onClick={event => { event.stopPropagation(); service.select(documentId, key) }}>
-            <span className="agent-schedules-row-name">{record.name}</span>{drafts.has(key) && <span className="agent-schedule-tag"> · edited</span>}</button></td>
+            <span className="agent-schedules-row-name">{record.name}</span>{drafts.has(key) && <span className="dirty-dot" role="img" aria-label="Unsaved changes" title="Unsaved changes" />}</button></td>
           <td className="agent-schedules-when" title={scheduleWhen(record)}>{scheduleWhen(record)}</td>
           <td onClick={event => event.stopPropagation()}>
             <label htmlFor={switchId} className="visually-hidden">{`Enabled: ${record.name}`}</label>
@@ -250,7 +250,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
         storageKey="agent.schedules.detail" side="right" defaultWidth={472} minWidth={360} maxWidth={660} minOtherWidth={340} narrowStackWidth={680}
         label="Resize schedule detail" railLabel="Schedule detail" rail={<Detail key={state.selected ?? ''} state={state} service={service} />}>
         <div className="agent-schedules-grid-wrap">
-          <ScheduleGrid documentId={documentId} rows={rows} {...state.selected ? { selected: state.selected } : {}} edited={Object.keys(state.drafts).sort().join(',')} busy={busy}
+          <ScheduleGrid documentId={documentId} rows={rows} {...state.selected ? { selected: state.selected } : {}} edited={Object.keys(state.drafts).filter(key => service.draftChanged(documentId, key)).sort().join(',')} busy={busy}
             service={service} model={model} operatorRole={!!state.operatorRole} jobNames={jobNames} />
           {!rows.length && (model.schedules.length
             ? <EmptyState icon="agent-schedule" title="No schedules match the filters" detail={`Clear the filter box and choose All to see every schedule.${state.view === 'unused' ? ` ${schedulesText.unusedNote}` : ''}`}
