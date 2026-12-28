@@ -63,6 +63,26 @@ sealed class PostgresPair(Box a, Box b) : Pair(a, b)
 
     protected override Task PromoteAsync(Side side) => Copy.ShellAsync($"pg_ctl --pgdata={Folder}{side.Name} --timeout=60 --wait promote > /dev/null");
 
+    /// <summary>Stops the copy that has taken over and starts it again, as after a change of its settings.</summary>
+    public Task RestartCopyAsync(Side side) => Copy.ShellAsync($"pg_ctl --pgdata={Folder}{side.Name} --mode=fast --wait stop > /dev/null; {Start(side.Name)}");
+
+    /// <summary>The copy that took over dies too. The old main server comes back as a copy that never reached it, and takes over from there.</summary>
+    public async Task OldMainTakesOverAsync()
+    {
+        await Copy.KillAsync();
+        await Main.StartAsync();
+        await Task.WhenAll(Sides.Select(async side =>
+        {
+            string folder = Folder + side.Name;
+            await Main.ShellAsync($"echo \"primary_conninfo = ''\" > {folder}/postgresql.auto.conf; touch {folder}/standby.signal");
+            await OpenOldAsync(side);
+            await Main.ShellAsync($"pg_ctl --pgdata={folder} --timeout=60 --wait promote > /dev/null");
+            side.Address.TargetPort = Direct(Main, side).Port;
+        }));
+        // Nothing in it runs by itself, so it can become the copy again.
+        await Copy.StartAsync();
+    }
+
     // Its container only sleeps, so nothing in it has started by itself.
     protected override Task OpenOldAsync(Side side) => Main.ShellAsync($"rm -f {Folder}{side.Name}/postmaster.pid /var/run/postgresql/.s.PGSQL.{Port(side.Name)}*; {Start(side.Name)}");
 

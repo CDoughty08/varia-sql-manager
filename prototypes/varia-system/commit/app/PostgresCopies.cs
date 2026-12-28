@@ -137,11 +137,11 @@ static class PostgresCopies
             await Task.WhenAll(ended).WaitAsync(TimeSpan.FromSeconds(90));
             return some;
         }
-        // How many still wait for an answer.
+        // How many are not settled. Without the right to ask, Rune may look before the connection is ended. Then it finds no rows, and a person is asked at once.
         async Task<int> OpenAsync(IEnumerable<(StepRun Run, Way Way, Task Running)> some)
         {
             int open = 0;
-            foreach (var one in some) if (await coordinator.ReadAsync(one.Run.Attempts[0]) is { State: State.Unknown, Decision: Decision.None } && !one.Running.IsCompleted) open++;
+            foreach (var one in some) if (await coordinator.ReadAsync(one.Run.Attempts[0]) is { State: State.Unknown, Decision: Decision.None }) open++;
             return open;
         }
         async Task<(Verdict Verdict, string What)[]> JudgeAsync(IEnumerable<(StepRun Run, Way Way, Task Running)> some)
@@ -182,4 +182,54 @@ static class PostgresCopies
         proof.Case("left out: the connection of a commit that waits for its copy is ended, Rune believes the server, and the load is lost without a word", forgetsOpen == 0 && lost.All(one => one is { Verdict: Verdict.Wrong } && one.What.Contains("counts as loaded and has no rows")), $"{lost.Count(one => one.Verdict == Verdict.Wrong)} of {Loads}, such as: {lost[0].What}");
         await pair.OldMainComesBackAsync();
     }
+
+    /// <summary>A server that takes over counts on from the last timeline that it knows. One that never heard of the last failover takes the same number again.</summary>
+    public static async Task SameTimelineAsync(Proof proof, PostgresPair pair)
+    {
+        const int rounds = 3;
+        int loads = 0, there = 0, gone = 0, sameTimeline = 0, otherStart = 0, otherStatistics = 0, restarted = 0;
+        for (int i = 0; i < rounds; i++)
+        {
+            await pair.LinkAsync();
+            await pair.Main.KillAsync();
+            await pair.TakeOverAsync();
+            var confirmed = new List<(Side Side, string Step, OldTransaction Old)>();
+            foreach (var side in pair.Sides)
+            {
+                string step = Guid.NewGuid().ToString("N");
+                var sees = new PostgresTarget(side.Sees);
+                await using (var load = await sees.BeginAsync(step, step))
+                {
+                    await load.AddRowsAsync(0, WorkerSettings.Rows);
+                    var old = (await load.LookInsideAsync()).Old;
+                    if ((await load.CommitAsync()).Outcome == Outcome.Committed) confirmed.Add((side, step, old));
+                }
+                if (await sees.CountAsync(step) == WorkerSettings.Rows) there++;
+                loads++;
+            }
+            foreach (var (side, _, old) in confirmed)
+            {
+                await pair.RestartCopyAsync(side);
+                var sees = new PostgresTarget(side.Sees);
+                if ((await sees.WhatChangedAsync(old)).SequenceEqual(["start"]) && await StatisticsAsync(sees) == Statistics(old)) restarted++;
+            }
+            await pair.OldMainTakesOverAsync();
+            foreach (var (side, step, old) in confirmed)
+            {
+                var sees = new PostgresTarget(side.Sees);
+                if (await sees.CountAsync(step) == 0) gone++;
+                string[] changed = await sees.WhatChangedAsync(old);
+                if (!changed.Contains("timeline") && !changed.Contains("system identifier")) sameTimeline++;
+                if (changed.Contains("start")) otherStart++;
+                if (await StatisticsAsync(sees) != Statistics(old)) otherStatistics++;
+            }
+        }
+        proof.Case("an ordinary restart changes the start of the server and keeps the beginning of its statistics", restarted == loads, $"{restarted} of {loads}");
+        proof.Case("a limit: the old main server never heard of the copy that took over, and takes over again: a confirmed load is gone and the timeline is the same", there == loads && gone == loads && sameTimeline == loads, $"{there} of {loads} were there before, {gone} are gone, {sameTimeline} with the same timeline and system identifier");
+        proof.Case("the beginning of the statistics reveals a load that is gone although the timeline is the same", otherStatistics == loads && otherStart == loads, $"{otherStatistics} of {loads}, and the start {otherStart}");
+    }
+
+    // OldTransaction has the start and the beginning of the statistics in one text.
+    private static string Statistics(OldTransaction old) => old.Started!.Split(' ')[1];
+    private static async Task<string> StatisticsAsync(PostgresTarget target) => (string)(await target.ScalarAsync($"SELECT {PostgresTarget.Crash}"))!;
 }

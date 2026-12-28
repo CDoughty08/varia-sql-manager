@@ -55,6 +55,7 @@ sealed class Failover(Proof proof, Pair pair)
         if (pair is not PostgresPair postgres) return;
         await PostgresCopies.WaitingAsync(proof, postgres);
         await PostgresCopies.EndedAsync(proof, postgres, coordinator);
+        await PostgresCopies.SameTimelineAsync(proof, postgres);
     }
 
     private const string LateMistake = StepRun.CountsLate, NumberMistake = StepRun.TrustsNumber;

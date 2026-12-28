@@ -15,7 +15,7 @@ This page is the answer of three tasks: S0-15 (SQL Server), S0-16 (PostgreSQL) a
 | --- | --- | --- |
 | **SQL Server** 2022 and 2025 | **Change** | Permission to commit does what the page says. SQL of your own and triggers can commit without Rune. The owner has decided a rule for each, and all are built and tested here. [Details](#sql-server) |
 | **PostgreSQL** 19 | **Change** | It can say how a transaction ended, so most lost replies need no person. Four things have to be added, and some of the rules for SQL Server are a choice here. [Details](#postgresql) |
-| **A failover,** on both | **Change** | Nothing was doubled or lost in silence among the loads whose reply was cut off. Two rules have to be added. [A result counts only if the same server still answers](#a-result-that-comes-late). And on PostgreSQL [the word of the server counts only once its copy has the load too](#a-commit-that-waits-for-its-copy-on-postgresql). **Loads that were confirmed before can be gone** if the copy was behind. The restore marker of SQL Server reveals each of them. On PostgreSQL the timeline says only that a copy took over. [Details](#a-failover) |
+| **A failover,** on both | **Change** | Nothing was doubled or lost in silence among the loads whose reply was cut off. Two rules have to be added. [A result counts only if the same server still answers](#a-result-that-comes-late). And on PostgreSQL [the word of the server counts only once its copy has the load too](#a-commit-that-waits-for-its-copy-on-postgresql). **Loads that were confirmed before can be gone** if the copy was behind. The restore marker of SQL Server reveals each of them. On PostgreSQL the timeline says only that a copy took over, and [after two failovers it can miss even that](#two-failovers-with-the-same-timeline). [Details](#a-failover) |
 
 *Change* means that a rule fails, but asking a person makes it safe. *Drop* would mean that a closed attempt can still
 commit. That happened in one case only: a person took the mark away from SQL that has a `COMMIT`. The owner knows it,
@@ -75,8 +75,8 @@ another verdict in the end.
 52227449329](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52227449329), in the combinations on SQL
 Server. The machine was slow in its first seconds. 5 of 1,080 loads on 2022 and 6 on 2025 lost contact before their
 fault could strike, and 3 of those on 2025 ended in another state than the page says. None was doubled or lost in
-silence, and the second try was green. Since then 48 loads run before the count begins. That should prevent it, but two
-green runs do not prove it.
+silence, and the second try was green. Since then 48 loads run before the count begins. That should prevent it. The next
+four runs were green there on the first try, which does not prove it.
 
 **One run broke while it set up a copy:** [run
 52249162118](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52249162118), in the failover on SQL Server
@@ -84,10 +84,10 @@ green runs do not prove it.
 mistake of its own. That is repaired, and the test now sets up the copy again. The test judges the loads at the end, so
 the 10 failovers before it say nothing.
 
-**Two cases are newer than the last full run** and not in its numbers: a [commit whose copy is given
-up](#a-commit-that-waits-for-its-copy-on-postgresql), and a connection that is ended in a database with
-`synchronous_commit = off`. Their numbers on this page are from PostgreSQL 18.6 on a PC. The workflow runs both on
-PostgreSQL 19, so the failover has 93 cases now.
+**Five cases are newer than the last full run** and not in its numbers: a [commit whose copy is given
+up](#a-commit-that-waits-for-its-copy-on-postgresql), a connection that is ended in a database with `synchronous_commit
+= off`, and three about [two failovers with the same timeline](#two-failovers-with-the-same-timeline). Their numbers on
+this page are from PostgreSQL 18.6 on a PC. The workflow runs them on PostgreSQL 19, so the failover has 96 cases now.
 
 ### The failover
 
@@ -253,14 +253,16 @@ attempt that got permission first: its SQL may have gone on.
 - A copy that is behind only because the line is slow. Here it had stopped receiving. If it has everything by chance, a
   new `recovery_fork_guid` on SQL Server may ask about loads that are there
 - If the point where the copy took over could say which loads are missing. SQL Server has it as `fork_point_lsn`, and
-  PostgreSQL in the history of its timelines. The load would have to read its own position in the log
+  PostgreSQL in the history of its timelines. The load would have to read its own position in the log. On PostgreSQL that
+  point can be [the same for two failovers](#two-failovers-with-the-same-timeline)
 - A line between the two servers that breaks while both live. Then both may take loads
 - An old main server that comes back and still answers under the same address. Here nobody could reach it there any more
 - On SQL Server, a commit that waits for its copy and is cancelled or ended by an administrator. On PostgreSQL that
   [lost loads](#a-commit-that-waits-for-its-copy-on-postgresql) until Rune asked for the copy, so the build has to try
   it
 - What the look before each result costs. It is one small query, here with a new connection
-- PostgreSQL with `synchronous_commit = remote_apply` or `remote_write`, more than one copy, and logical replication
+- PostgreSQL with `synchronous_commit = remote_apply` or `remote_write`, more than one copy, and logical replication.
+  Two copies were tried by hand for [the timeline](#two-failovers-with-the-same-timeline) only
 - Marked SQL that had already ended its own transaction, and a step that replaces its rows with a lock, during a
   failover
 
@@ -288,7 +290,7 @@ attempt that got permission first: its SQL may have gone on.
 
 - PostgreSQL before 19, and services such as Azure, Amazon RDS or a connection pooler in between, where the number of a
   process and the settings of a connection mean something else
-- An ordinary restart. The server was always killed
+- An ordinary restart while a load runs. There the server was always killed
 - PostgreSQL on Windows. That it refuses `client_connection_check_interval` is from the manual, not from a run
 - A trigger that waits for the commit (`DEFERRABLE INITIALLY DEFERRED`) and switches `synchronous_commit` off there. It
   runs after Rune's last statement, so Rune may not be able to prevent it
@@ -316,8 +318,10 @@ All are for [platform-recovery.md](../../../docs/platform-recovery.md), unless a
 2. [Wait until the old attempt is
    over](../../../docs/platform-recovery.md#wait-until-the-old-attempt-is-over-then-look): *On SQL Server it also reads
    what a restore would change*. Add: and on PostgreSQL the timeline, as
-   `left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)`. Every login can read it. Nothing else there reveals a copy
-   that took over after the load was confirmed.
+   `left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)`. Every login can read it. It reveals a failover only if the
+   new main server knew the one before. To [close that gap](#two-failovers-with-the-same-timeline), compare the beginning
+   of the statistics too (`stats_reset` of `pg_stat_wal`). The price: a person is also asked about the loads from before
+   each crash of the server or of one of its processes.
 3. [Was the target restored](../../../docs/platform-executions.md#was-the-target-restored) in platform-executions.md: *A
    failover to a copy that was behind should count as a restore. Until that is tested, check the target yourself after
    one*. It is tested now, on SQL Server 2022 and 2025 on Linux: the copy that was behind had a new `recovery_fork_guid`
@@ -326,7 +330,9 @@ All are for [platform-recovery.md](../../../docs/platform-recovery.md), unless a
 4. The same section, *Another server: a person is asked*: say that this is so after every failover, also if nothing is
    missing. The screen could add that the guid is the same, which here meant that the copy had everything.
 5. The same section is about SQL Server only. For PostgreSQL say that another timeline or another system identifier asks
-   a person too, and that neither can say if something is missing.
+   a person too, and so does another beginning of the statistics if Rune compares it. None of them can say if something
+   is missing. If Rune does not compare the statistics, say that a second failover [can go
+   unseen](#two-failovers-with-the-same-timeline).
 6. [Ask before committing](../../../docs/platform-recovery.md#ask-before-committing): on PostgreSQL, a commit that comes
    back with a warning about its copy is *committed* with a note, and Rune sets no time limit for a commit. No warning
    comes if an administrator tells the server to stop waiting for copies. And in [Wait until the old attempt is
@@ -459,12 +465,49 @@ numbers.
   main server had backed up its log after the copy fell behind.
 - **The same guid on another server** means here that the copy had everything. So after a failover to a complete copy
   Rune asks about each load, because the server is another one, although nothing is missing.
-- **On PostgreSQL** the timeline changes with every failover (110 of 110 after a second one). It says that a copy took
-  over, not if something is missing. So on PostgreSQL a person has to look after every failover.
+- **On PostgreSQL** the timeline changes with every failover, if the new main server knew the one before. The test always
+  made the new copy from the current main server, so it did (110 of 110 after a second failover). It says that a copy
+  took over, not if something is missing. So on PostgreSQL a person has to look after every failover. If the new main
+  server did not know the one before, [the timeline can be the same](#two-failovers-with-the-same-timeline).
 - **The old main server** can have a new guid too when it comes back, although it lost nothing. That was so in 7 of 80
   failovers.
 
-The page does not yet ask PostgreSQL for a timeline. Without it nothing reveals a lost load there.
+The design page does not yet ask PostgreSQL for a timeline. Without it, or the beginning of the statistics, nothing
+reveals a lost load there.
+
+### Two failovers with the same timeline
+
+A copy of PostgreSQL that takes over gets the next number after the last timeline **that it knows**. If it never heard of
+the failover before, it takes the same number again. Then a load that was confirmed between the two is gone, and the
+timeline does not show it:
+
+- **With two servers:** A dies, and B takes over. A load is confirmed on B. A comes back as a copy but never reaches B.
+  Then B dies, and A takes over.
+- **With three servers:** B and C are copies of A. A dies, and B takes over. A load is confirmed on B. B dies before C
+  was pointed to it, and C takes over.
+
+The test does the first one. The second was tried by hand, with SQL and `pg_ctl` only. In both, the system identifier and
+the timeline were the same as on B. So a look before a retry that compares only these two skips a load that is gone, and
+nobody is asked:
+
+| | Two servers | Three servers, by hand |
+| --- | --- | --- |
+| The load is gone, and the timeline is the same | 6 of 6 | 3 of 3 |
+| The beginning of the statistics is another one | 6 of 6 | 3 of 3 |
+| The point where the timeline began is the same (by hand) | 3 of 3 | 3 of 3 |
+
+- **What closes it:** Rune also compares the beginning of the statistics, `stats_reset` of `pg_stat_wal`, which the
+  worker reads anyway. An ordinary restart keeps it, 6 of 6, so that asks nobody. The start of the server would tell too,
+  but it changes with every restart.
+- **The price:** it also changes if the server or one of its processes crashes, or if an administrator resets it. Then a
+  person is asked about every load from before that, although nothing is missing.
+- **What it still misses:** files that were copied while the server was stopped and are put back later. They hold the
+  same statistics, 3 of 3 by hand. Only the start tells there.
+- **The point where the timeline began does not help.** Both copies had received the same log, so both began at the same
+  place. An ordinary login cannot read it either.
+- **A result that comes late** is not affected. That look compares the start too, which was another one, 6 of 6.
+
+The proof has no look before a retry of its own. It compares what that look would read, and counts the rows.
 
 ### A result that comes late
 
@@ -496,8 +539,10 @@ usual, so it could also ask a person. That is not built.
   statistics. Then a person was asked each time, 3 of 3 for each row of the table. Without the look 3 of 3 loads were
   lost, tried for an attempt that still runs. The price: if the server restarts, or an administrator resets its
   statistics, just while a result is on its way, a person is asked too.
-- **The look before a retry cannot do that,** because it would ask about every load after each restart. So old files
-  under the same address stay unseen there. That is a limit.
+- **The look before a retry cannot compare the start,** because it would ask about every load after each restart. With
+  the timeline alone, old files under the same address stay unseen there. The beginning of the statistics [shows most of
+  them](#two-failovers-with-the-same-timeline), but not files that were copied while the server was stopped. That is a
+  limit.
 
 ### A commit that waits for its copy, on PostgreSQL
 
@@ -531,7 +576,7 @@ commit is confirmed without a warning, the copy has every commit before it:
 | --- | --- | --- |
 | The copy receives again | 0 of 5 | Settled by the server without a person, 5 of 5, and the rows are there |
 | The copy takes over without the load | 0 of 5 | A person is asked, 5 of 5 |
-| The same with *My own check*, which sees the rows, and without the right to ask | 0 of 5 | A person is asked, 5 of 5 |
+| The same with *My own check*, which can see the rows, and without the right to ask | 0 of 5 | A person is asked, 5 of 5. If Rune looks before the connection is ended, it finds no rows and asks at once |
 | The copy takes over without the load, and the database has `synchronous_commit = off` | 0 of 5 | A person is asked, 5 of 5 |
 
 - **The small commit has to wait in the same way as the load did.** If the database has `synchronous_commit = off`, a
@@ -831,7 +876,8 @@ itself*, not for *acts somewhere else*.
 ### Which server is it
 
 A number means something only on the server that gave it, and only until it is given again. All of these ran on purpose
-behind the same address, and each gave the old number to another transaction, which it then called *committed*:
+behind the same address. All but the last two gave the old number to another transaction and then called it *committed*.
+The last two were only compared:
 
 | | System identifier | Timeline | Start | Address | Beginning of the statistics |
 | --- | --- | --- | --- | --- | --- |
@@ -840,11 +886,13 @@ behind the same address, and each gave the old number to another transaction, wh
 | A copy that took over | same | differs | differs | same | differs |
 | The same server, killed and started again | same | same | differs | same | differs |
 | The same server, after one of its processes crashed | same | same | **same** | same | differs |
+| The same server, after an ordinary restart | same | same | differs | not read | **same** |
+| An old main server that takes over again and [never heard of the copy](#two-failovers-with-the-same-timeline) | same | **same** | differs | not read | differs |
 
 - **Enough are** the start (`pg_postmaster_start_time()`) and the beginning of the statistics (`stats_reset` of
   `pg_stat_wal`), together. The start alone misses the crash. The proof also compares the system identifier
   (`pg_control_system()`), so that Rune can say if it is another server. For this question the timeline and the address
-  add nothing. For [another one](#loads-that-were-confirmed-and-are-gone) the timeline is needed.
+  add nothing. For [another one](#loads-that-were-confirmed-and-are-gone) the timeline helps.
 - **A copy from a backup** differs only in the start and the statistics. [A late result](#a-result-that-comes-late)
   needs them for that.
 - **They must be read in one statement with the status.** Then no restart fits in between.
