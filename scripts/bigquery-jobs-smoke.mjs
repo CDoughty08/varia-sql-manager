@@ -646,6 +646,9 @@ try {
   await jobCard.getByRole('button', { name: 'Job details' }).click()
   await expect(jobCard.getByText('Job ID', { exact: true })).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  await jobCard.getByRole('button', { name: 'Hide job info' }).click()
+  await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
+  await expect(jobsBar).toBeInViewport({ ratio: 1 })
   // Beside the query the card is at its narrowest: its buttons take another row, and none leaves it.
   await outputPosition(page).click()
   await expect.poll(async () => (await jobCard.boundingBox())?.width ?? 0).toBeLessThan(480)
@@ -653,9 +656,6 @@ try {
   await expect(jobCard.getByRole('button', { name: 'Inspect Properties' })).toHaveCount(1)
   await expect.poll(pastCard).toEqual([])
   await outputPosition(page).click()
-  await jobCard.getByRole('button', { name: 'Hide job info' }).click()
-  await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
-  await expect(jobsBar).toBeInViewport({ ratio: 1 })
   await resizeContent(app, page, ...initialSize)
   console.log('Output Execution plan passed: running a query renders BigQueryPlanViewer toolbar and inspector in OutputPane.')
 
