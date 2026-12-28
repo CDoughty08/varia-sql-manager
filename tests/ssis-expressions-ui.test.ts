@@ -26,6 +26,7 @@ import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioSer
 import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEditorModal'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
+import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 
 const cleanups: (() => void)[] = []
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -431,7 +432,7 @@ describe('Unsaved variables in an expression', () => {
       const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: false, expression: '' }))
       exprHook.mockResolvedValueOnce({ accepted: true, expression: '"inner " + @StagingRowCount' })
       cleanups.push(registerExpressionEditorHook(exprHook))
-      const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', loadVariables: async () => snapshot, saveVariables: async () => snapshot, evaluateExpression }))
+      const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', loadVariables: async () => snapshot, saveVariables: async () => ({ ...snapshot }), evaluateExpression }))
       const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
       await settle()
       expect(evaluateExpression).not.toHaveBeenCalled()
@@ -443,7 +444,8 @@ describe('Unsaved variables in an expression', () => {
       await settle()
       evaluateExpression.mockClear()
       return {
-        evaluateExpression, settle, openEditor,
+        evaluateExpression, exprHook, settle, openEditor,
+        save: () => act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('Sav'))!.click(); await vi.advanceTimersByTimeAsync(0) }),
         type: (value: string) => act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for StagingRowCount"]')!, value) }),
         preview: (name: string) => host.querySelector(`tr[data-var-name="User::${name}"] .ssis-eval-preview-text`)?.textContent
       }
@@ -467,10 +469,66 @@ describe('Unsaved variables in an expression', () => {
       expect(evaluateExpression).toHaveBeenCalledTimes(4)
     })
 
-    it('are listed with their current values in an editor that opens right after an edit', async () => {
-      const { type, openEditor } = await openGrid()
+    it('do not hold up the editor, which lists them as they are calculated', async () => {
+      const { type, openEditor, evaluateExpression, exprHook, settle } = await openGrid()
+      const answers: (() => void)[] = []
+      evaluateExpression.mockImplementation(input => new Promise(resolve => { answers.push(() => resolve(evaluated(input.expression.includes('Inner') ? 'inner 9!' : 'inner 9'))) }))
       type('9')
-      expect((await openEditor('Alone')).find(variable => variable.name === 'Inner')).toMatchObject({ valuePreview: 'inner 9', unsaved: true })
+      const variables = await openEditor('Alone')
+      expect(answers).toHaveLength(1)
+      // Not the value of before the edit.
+      expect(variables.find(variable => variable.name === 'Inner')).toMatchObject({ valuePreview: '', unsaved: true, expression: '"inner " + @StagingRowCount' })
+      expect(variables.find(variable => variable.name === 'Alone')).toMatchObject({ valuePreview: 'alone' })
+      const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput) => evaluated('alone'))
+      mount(createElement(ExpressionEditorModal, { request: { ...exprHook.mock.lastCall![0], initialExpression: '@[User::Inner]' }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+      await settle()
+      const listed = (name: string) => [...document.querySelectorAll('.ssis-expr-ref-item')].find(item => item.querySelector('code')!.textContent === `@[User::${name}]`)!.querySelector('.ssis-expr-ref-meta')!.textContent
+      expect([listed('Inner'), listed('Outer'), listed('Alone')]).toEqual([path!.ssisType, path!.ssisType, 'alone'])
+      for (let next = 0; next < answers.length; next++) await act(async () => { answers[next]!(); await vi.advanceTimersByTimeAsync(300) })
+      expect([listed('Inner'), listed('Outer'), listed('Alone')]).toEqual(['inner 9', 'inner 9!', 'alone'])
+      expect(evaluate).toHaveBeenCalledTimes(1)
+    })
+
+    it('are listed by an open editor from the values it opened with, or as a save left them', async () => {
+      const { type, openEditor, evaluateExpression, exprHook, settle, save } = await openGrid()
+      evaluateExpression.mockImplementation(() => new Promise(() => {}))
+      type('1')
+      await openEditor('Alone')
+      const shown = vi.fn((_previews: ReadonlyMap<string, string>) => {})
+      cleanups.push(exprHook.mock.lastCall![0].followPreviews!(shown))
+      type('2')
+      await settle()
+      expect([...shown.mock.lastCall![0]]).toEqual([])
+      await save()
+      expect([...shown.mock.lastCall![0]]).toEqual([['User::Outer', 'old!'], ['User::Inner', 'old']])
+    })
+
+    it('are shown together when there are many, without another round for each', async () => {
+      vi.useFakeTimers()
+      const many = { ...varsSnapshot, variables: [count!, ...Array.from({ length: 200 }, (_, index) => expression(`c${index}`, `Chain${index}`, index ? `@[User::Chain${index - 1}] + "x"` : '@[User::StagingRowCount]', 'old'))] } as SsisPackageVariablesSnapshot
+      const store = new VariablesSessionStore({ loadVariables: async () => many, saveVariables: async () => many, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+      const evaluateExpression = vi.fn(async (_input: SsisEvaluateExpressionInput) => { await new Promise(resolve => setTimeout(resolve, 10)); return evaluated('new') })
+      mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', sessionStore: store, loadVariables: async () => many, saveVariables: async () => many, evaluateExpression }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      act(() => store.updateRow('pkg-1', store.get('pkg-1')!.rows[0]!.localKey, { value: '5' }))
+      const changed = vi.fn()
+      cleanups.push(store.subscribe('pkg-1', changed))
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(evaluateExpression).toHaveBeenCalledTimes(200)
+      expect(store.get('pkg-1')!.rows.slice(1).every(row => row.evaluatedPreview === 'new')).toBe(true)
+      // Two seconds of answers.
+      expect(changed.mock.calls.length).toBeGreaterThan(3)
+      expect(changed.mock.calls.length).toBeLessThan(15)
+    })
+
+    it('begin with the variable that was just given its expression', async () => {
+      const { type, openEditor, evaluateExpression, exprHook, settle } = await openGrid()
+      exprHook.mockResolvedValueOnce({ accepted: true, expression: '"mine"' })
+      type('3')
+      evaluateExpression.mockImplementationOnce(() => new Promise(resolve => { setTimeout(() => resolve(evaluated('late')), 50) }))
+      await openEditor('Alone')
+      await settle()
+      expect(evaluateExpression.mock.calls.map(([input]) => input.expression)[1]).toBe('"mine"')
     })
 
     it('are taken from the latest edit, also when it comes while they are calculated', async () => {

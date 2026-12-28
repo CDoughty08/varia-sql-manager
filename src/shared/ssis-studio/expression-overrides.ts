@@ -20,10 +20,12 @@ function overrideKey(token: string): string {
 /** The names an expression uses: its own and those in the expressions of the variables it names. */
 function usedNames(expression: string, variables: readonly SsisExpressionVariableRef[]): ReadonlySet<string> {
   const used = new Set(namesInExpression(expression))
-  const waiting = variables.filter(variable => variable.expression)
-  for (let next: number; (next = waiting.findIndex(variable => namesVariable(used, variable))) >= 0;) {
-    for (const name of namesInExpression(waiting.splice(next, 1)[0]!.expression!)) used.add(name)
+  const expressionsByName = new Map<string, string[]>()
+  for (const { scope, name, expression: own } of variables) {
+    if (own) for (const key of [`${scope}::${name}`, name]) expressionsByName.set(key.toLowerCase(), [...expressionsByName.get(key.toLowerCase()) ?? [], own])
   }
+  // Goes on with the names added on the way.
+  for (const name of used) for (const own of expressionsByName.get(name) ?? []) for (const other of namesInExpression(own)) used.add(other)
   return used
 }
 

@@ -81,7 +81,15 @@ export default function ExpressionEditorModal({
     )
     return () => { stale = true }
   }, [loadScope, loadsScope, request])
-  const variables = useMemo(() => [...request.variables ?? [], ...scope.variables], [request.variables, scope.variables])
+  const [laterPreviews, setLaterPreviews] = useState<ReadonlyMap<string, string>>(() => new Map())
+  useEffect(() => {
+    setLaterPreviews(shown => shown.size ? new Map() : shown)
+    return request.followPreviews?.(setLaterPreviews)
+  }, [request])
+  const variables = useMemo(() => [...(request.variables ?? []).map(variable => {
+    const later = laterPreviews.get(`${variable.scope}::${variable.name}`)
+    return later === undefined ? variable : { ...variable, valuePreview: later }
+  }), ...scope.variables], [laterPreviews, request.variables, scope.variables])
 
   const highlightRef = useRef<HTMLDivElement | null>(null)
   const evalSeqRef = useRef(0)

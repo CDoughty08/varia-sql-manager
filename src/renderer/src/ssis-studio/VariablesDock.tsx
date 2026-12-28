@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
-import { expressionVariableRefs, removedVariables } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisVariableTypes,
   type SsisEvaluateExpressionInput,
@@ -16,7 +15,7 @@ import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
-import { useVariablePreviews } from './variables/variable-previews'
+import { gridExpressionScope, useVariablePreviews } from './variables/variable-previews'
 import {
   VariablesSessionStore,
   type EditableVariableRow
@@ -172,17 +171,12 @@ export default function VariablesDock({
     activeStore.removeVariable(packageId, localKey)
   }
 
-  /** What an expression of this scope can use, with the edits as they are now. */
-  const variablesFor = (scopeId: string) => {
-    const now = activeStore.get(packageId)
-    return now?.snapshot ? { variables: expressionVariableRefs(now.snapshot, { scopeId }, now.rows), removedVariables: removedVariables(now.snapshot, { scopeId }, now.rows) } : { variables: [] }
-  }
-
   const openFxForRow = async ({ localKey }: EditableVariableRow) => {
-    // The other variables are listed with their previews, which can still be those of before the last edit.
-    await settlePreviews()
-    const row = activeStore.get(packageId)?.rows.find(item => item.localKey === localKey)
+    const currentRow = () => activeStore.get(packageId)?.rows.find(item => item.localKey === localKey)
+    const row = currentRow()
     if (!row) return
+    // The editor does not wait for the previews it lists: a package can have hundreds of them to calculate.
+    void settlePreviews()
     const result = await openExpressionEditor({
       projectId: projectId ?? '',
       packageId,
@@ -190,17 +184,15 @@ export default function VariablesDock({
       targetLabel: `${row.namespace}::${row.name}`,
       propertyName: row.ssisType,
       initialExpression: row.expression,
-      ...variablesFor(row.scopeId)
+      ...gridExpressionScope(activeStore, packageId, row.scopeId)
     })
     if (!result.accepted) return
     const trimmed = result.expression.trim()
-    const fallbackPreview = trimmed.length === 0
-      ? (row.sensitive ? (row.hasValue ? '[SENSITIVE]' : '(empty)') : (row.value ?? ''))
-      : row.evaluatedPreview
+    const { sensitive, hasValue, value } = currentRow() ?? row
     activeStore.updateRow(packageId, row.localKey, {
       expression: result.expression,
       evaluateAsExpression: trimmed.length > 0,
-      evaluatedPreview: fallbackPreview,
+      ...(trimmed ? {} : { evaluatedPreview: sensitive ? (hasValue ? '[SENSITIVE]' : '(empty)') : (value ?? '') }),
       evaluationError: null,
       previewBasis: null
     })

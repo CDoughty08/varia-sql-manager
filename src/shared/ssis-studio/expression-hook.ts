@@ -26,6 +26,8 @@ export interface SsisExpressionEditorRequest {
   readonly variables?: readonly SsisExpressionVariableRef[]
   /** Those of the saved package that are not among them any more, as `User::Name`. */
   readonly removedVariables?: readonly string[]
+  /** Reports the previews that `variables` came without, by `User::Name`: at once those there are, then more as they are calculated. */
+  readonly followPreviews?: (show: (previews: ReadonlyMap<string, string>) => void) => () => void
 }
 
 export interface SsisExpressionEditorResult {

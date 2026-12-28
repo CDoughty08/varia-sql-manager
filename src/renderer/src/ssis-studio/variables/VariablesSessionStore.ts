@@ -403,12 +403,19 @@ export class VariablesSessionStore implements Disposable {
     }
   }
 
-  updateRow(packageId: string, localKey: string, patch: Partial<EditableVariableRow>, markAsDirty = true): void {
+  updateRow(packageId: string, localKey: string, patch: Partial<EditableVariableRow>): void {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return
     session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...patch } : row)
-    if (markAsDirty) this.markDirty(session)
-    else this.notify(packageId)
+    this.markDirty(session)
+  }
+
+  /** The rows as they are but for their previews, which are no edit. */
+  showPreviews(packageId: string, rows: readonly EditableVariableRow[]): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed) return
+    session.rows = rows
+    this.notify(packageId)
   }
 
   addVariable(packageId: string): void {

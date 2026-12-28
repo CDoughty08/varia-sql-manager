@@ -158,7 +158,7 @@ export function expressionReferences<T extends SsisScopedVariable>(expression: s
 }
 
 /** The value to list: that of its own expression, or its design value where that has none. */
-function previewOf(variable: SsisScopedVariable): string {
+export function previewOf(variable: SsisScopedVariable): string {
   if (variable.sensitive) return '[SENSITIVE]'
   return (expressionOf(variable) && variable.evaluationError ? undefined : variable.evaluatedPreview) ?? variable.value ?? ''
 }
