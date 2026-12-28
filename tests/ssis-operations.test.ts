@@ -46,8 +46,11 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   copy = vi.fn(async (_headers: boolean) => ({ ok: true as const, value: { rows: 1, bytes: 1, truncatedCells: 0, partial: false } }))
   cells: string[] = []
   cleared = 0
+  /** The state its owner keeps for it, where a real grid notes that nothing is selected. */
+  state?: { cleared?: boolean }
   clearSelection() {
     this.cleared++
+    if (this.state) this.state.cleared = true
     this.publish({ ...this.getSnapshot(), activeKey: undefined, selection: undefined })
   }
   setKey(activeKey?: string) { this.publish({ ...this.getSnapshot(), activeKey }) }
@@ -518,6 +521,52 @@ describe('Integration Services Operations documents', () => {
     expect(copies.map(command => [commands.isEnabled(command, target), commands.unavailableReason(command, target)])).toEqual(copies.map(() => [false, operationsText.copyNothing]))
     grid.snapshot('103')
     expect(copies.map(command => commands.isEnabled(command, target))).toEqual([true, true])
+  })
+  it('acts on whatever row the user selects next, by any key or a column header, and still on none a refresh moved to', async () => {
+    for (const preset of ['operations', 'executions'] as const) {
+      const { operations: service, handle, commands, context } = operations()
+      const id = service.open('c1', preset)
+      handle().set({ status: 'live' })
+      const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+      grid.state = service.gridState(id)
+      service.attachGrid(id, grid as unknown as LiveGrid)
+      vi.spyOn(handle(), 'table').mockImplementation(() => grid.getSnapshot().table)
+      const offered = () => [commands.isEnabled('ssis.openExecution'), context.getState().ssisOperationStoppable]
+      /** Left or Right, Select All or a header's press: the grid selects, and nothing else tells the service. */
+      const select = (key: string) => { grid.state!.cleared = undefined; grid.move(key) }
+      vi.useFakeTimers()
+      try {
+        grid.snapshot('103')
+        service.choosePreview(id, 'context')
+        await vi.advanceTimersByTimeAsync(10)
+        service.setFilters(id, { ...service.get(id)!.filters, statuses: [2] })
+        handle().applyArgs('ssis.operations.list')
+        grid.snapshot('108')
+        expect([grid.cleared, grid.getSnapshot().selection, offered()]).toEqual([1, undefined, [false, false]])
+        select('108')
+        expect(offered()).toEqual([true, true])
+        grid.setKey('108')
+        await vi.advanceTimersByTimeAsync(400)
+        expect([service.get(id)?.selected?.id, offered()]).toEqual([108, [true, true]])
+        // In a list that previews the chosen run, this one is previewed as after any other key.
+        expect(service.get(id)?.preview?.executionId).toBe(preset === 'executions' ? 108 : undefined)
+        // It stays chosen through a refresh; a row the refresh moves to instead is not chosen, until the user goes to another.
+        grid.snapshot('108')
+        expect(offered()).toEqual([true, true])
+        grid.snapshot('107')
+        expect(offered()).toEqual([false, false])
+        select('105')
+        grid.setKey('105')
+        await vi.advanceTimersByTimeAsync(400)
+        expect([service.get(id)?.selected?.id, offered()]).toEqual([105, [true, true]])
+        // Selected, but not read before the next refresh put another row in its place.
+        select('104')
+        grid.unread('102')
+        await vi.advanceTimersByTimeAsync(10)
+        grid.setKey('102')
+        expect(offered()).toEqual([false, false])
+      } finally { vi.useRealTimers() }
+    }
   })
   it('grays Stop Operation and Open in an open row menu once the row turns out to be one they do not fit', async () => {
     const { operations: service, handle, commands, menus } = operations()

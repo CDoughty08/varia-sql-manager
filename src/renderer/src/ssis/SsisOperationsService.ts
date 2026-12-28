@@ -360,7 +360,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly leftViews = new Map<string, { readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void }>()
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
-  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; shown?: { readonly table?: object; readonly key?: string } }>()
+  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; shown?: { readonly table?: object; readonly key?: string; readonly row?: number; readonly cleared: boolean } }>()
   // A stop outlives its initiating tab. Request IDs remain unique even across a reconnect.
   private readonly stopRequests = new Map<string, { connectionId: string; generation: number; targetId?: string; operationId: number }>()
   private readonly watches = new Map<string, () => void>()
@@ -1490,7 +1490,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const state = this.get(id)
     const current = state?.selected
     const read = ++entry.read, last = entry.shown
-    entry.shown = { table, key }
+    entry.shown = { table, key, row, cleared: !!this.gridState(id).cleared }
     if (table && state?.preview) {
       const expected = String(state.preview.executionId)
       const at = table.tracked?.keys?.indexOf(expected) ?? -1
@@ -1506,6 +1506,13 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (refiltered && (row === undefined || this.placed(table, key))) {
         this.refiltered.delete(id)
         if (!table.descriptor.rowsAvailable) entry.grid.clearSelection()
+      }
+      // Only a swap moves the highlight by itself, so another row of the same revision is the user's choice, however it was
+      // made (Left or Right, Select All, a column's header). The first cell of a fresh list comes from no row, and is not.
+      if (row !== undefined && last?.table === table && last.row !== row && (last.row !== undefined || last.cleared) && this.intent.get(id)?.table !== table) {
+        this.protect(id)
+        this.cancelPreviewChoice(id)
+        this.intent.set(id, { table, ...last.cleared && state?.preset === 'executions' ? { pending: { table, row, delay: 350 } } : {} })
       }
       let guard = this.intent.get(id)
       // A gesture on the row already active changes no selection: it chose what its revision last showed.
