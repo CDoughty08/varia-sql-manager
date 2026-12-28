@@ -77,7 +77,6 @@ export default function ProjectParamsTab({
 }: ProjectParamsTabProps) {
   const workbench = useOptionalWorkbench()
   const sectionRef = useRef<HTMLElement | null>(null)
-  const [invalidFocus, setInvalidFocus] = useState(0)
   const loadParamsRef = useRef(loadParams)
   loadParamsRef.current = loadParams
   const saveParamsRef = useRef(saveParams)
@@ -173,14 +172,7 @@ export default function ProjectParamsTab({
     await refresh(true)
   }, [activeStore, onConfirmDirtyReload, projectId, refresh])
 
-  const handleSave = useCallback(async (): Promise<boolean> => {
-    const ok = await activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) })
-    if (!ok) {
-      const cur = activeStore.get(projectId)
-      if (cur && validateProjectParamRows(cur.rows).marked) setInvalidFocus(request => request + 1)
-    }
-    return ok
-  }, [activeStore, projectId])
+  const handleSave = useCallback((): Promise<boolean> => activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) }), [activeStore, projectId])
 
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
@@ -196,21 +188,23 @@ export default function ProjectParamsTab({
     error,
     notice,
     filter,
-    envPreset
+    envPreset,
+    showRefusal
   } = session
   const validation = useMemo(() => validateProjectParamRows(rows), [rows])
 
-  // Once the marks of a refused save are drawn: a row refused before it may no longer be marked, and a filter may hide the one that is.
+  // Once the marks of a refused save are drawn. A filter may hide the marked row: this runs again when it is cleared.
   useEffect(() => {
-    if (invalidFocus === 0) return
+    if (!showRefusal) return
     const field = sectionRef.current?.querySelector<HTMLElement>(invalidField)
-    if (field) field.focus()
-    else if (session.filter) {
+    if (!field && validation.marked && filter) {
       activeStore.setFilter(projectId, '')
-      setInvalidFocus(request => request + 1)
+      return
     }
-    // Only a request moves the focus, not a later edit or filter.
-  }, [invalidFocus])
+    activeStore.refusalShown(projectId)
+    field?.focus()
+    // Only a refusal moves the focus, not a later edit.
+  }, [showRefusal, filter])
   const envPresets = [
     ...(ssisdbEnvName && ssisdbOverrides ? [{ value: 'custom', label: `SSISDB Ref: ${ssisdbEnvName}` }] : []),
     { value: 'none', label: 'Design Defaults (Local)' },

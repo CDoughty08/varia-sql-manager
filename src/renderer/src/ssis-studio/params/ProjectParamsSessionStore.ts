@@ -89,6 +89,8 @@ export interface ProjectParamsSession {
   error: string
   /** The user has been told of a refused save or secret. */
   refused: boolean
+  /** The pane still has to bring what the last save refused into view; a new object for each refusal. */
+  showRefusal?: object
   notice: string
   filter: string
   envPreset: string
@@ -189,14 +191,31 @@ export class ProjectParamsSessionStore implements Disposable {
     }
   }
 
+  /** Replaces what the pane still says of an earlier attempt. */
   private refuse(session: ProjectParamsSession, message: string): void {
     session.refused = true
+    session.error = ''
+    session.notice = ''
     this.host.reportRefusal?.(session.projectId, message)
+    this.notify(session.projectId)
+  }
+
+  /** Whoever asked for the save: its button, a shortcut or the question on closing. */
+  private refuseSave(session: ProjectParamsSession, message: string): void {
+    session.showRefusal = {}
+    this.refuse(session, message)
+  }
+
+  /** The pane has shown what the last save refused. */
+  refusalShown(projectId: string): void {
+    const session = this.sessions.get(projectId)
+    if (session) session.showRefusal = undefined
   }
 
   private endRefusal(session: ProjectParamsSession): void {
     if (!session.refused) return
     session.refused = false
+    session.showRefusal = undefined
     this.host.reportRefusal?.(session.projectId)
   }
 
@@ -260,7 +279,7 @@ export class ProjectParamsSessionStore implements Disposable {
     if (!session || session.disposed) return true
     const { issues } = validateProjectParamRows(session.rows)
     if (issues.length > 0) {
-      this.refuse(session, formatValidationSummary('Project.params', issues))
+      this.refuseSave(session, formatValidationSummary('Project.params', issues))
       return false
     }
     const sent = session.rows
@@ -311,7 +330,7 @@ export class ProjectParamsSessionStore implements Disposable {
         if (refused) {
           // A row edited while the save ran is no longer the one refused.
           session.rows = session.rows.map(row => row === refused.row ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
-          this.refuse(session, formatValidationSummary('Project.params', [{ label: `$Project::${refused.row.name.trim()}`, message: refused.refusal.message }]))
+          this.refuseSave(session, formatValidationSummary('Project.params', [{ label: `$Project::${refused.row.name.trim()}`, message: refused.refusal.message }]))
         } else {
           this.endRefusal(session)
           session.error = err instanceof Error ? err.message : 'Failed to save Project.params.'

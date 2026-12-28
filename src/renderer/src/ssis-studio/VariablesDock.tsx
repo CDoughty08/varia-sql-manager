@@ -72,7 +72,6 @@ export default function VariablesDock({
 }: VariablesDockProps) {
   const workbench = useOptionalWorkbench()
   const sectionRef = useRef<HTMLElement | null>(null)
-  const [invalidFocus, setInvalidFocus] = useState(0)
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
   activePackageRef.current = packageId
@@ -138,14 +137,7 @@ export default function VariablesDock({
     await refresh(true)
   }, [activeStore, onConfirmDirtyReload, packageId, refresh])
 
-  const handleSave = useCallback(async (): Promise<boolean> => {
-    const ok = await activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) })
-    if (!ok) {
-      const cur = activeStore.get(packageId)
-      if (cur && validateVariableRows(cur.rows).marked) setInvalidFocus(request => request + 1)
-    }
-    return ok
-  }, [activeStore, packageId])
+  const handleSave = useCallback((): Promise<boolean> => activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) }), [activeStore, packageId])
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
 
@@ -159,23 +151,25 @@ export default function VariablesDock({
     saving,
     dirty,
     dirtyRevision,
-    error
+    error,
+    showRefusal
   } = session
 
   const validation = useMemo(() => validateVariableRows(rows), [rows])
 
-  // Once the marks of a refused save are drawn: a row refused before it may no longer be marked, and a filter may hide the one that is.
+  // Once the marks of a refused save are drawn. A filter may hide the marked row: this runs again when it is cleared.
   useEffect(() => {
-    if (invalidFocus === 0) return
+    if (!showRefusal) return
     const field = sectionRef.current?.querySelector<HTMLElement>(invalidField)
-    if (field) field.focus()
-    else if (session.filter || session.scopeFilter !== 'all') {
+    if (!field && validation.marked && (filter || scopeFilter !== 'all')) {
       activeStore.setScopeFilter(packageId, 'all')
       activeStore.setFilter(packageId, '')
-      setInvalidFocus(request => request + 1)
+      return
     }
-    // Only a request moves the focus, not a later edit or filter.
-  }, [invalidFocus])
+    activeStore.refusalShown(packageId)
+    field?.focus()
+    // Only a refusal moves the focus, not a later edit.
+  }, [showRefusal, filter, scopeFilter])
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)

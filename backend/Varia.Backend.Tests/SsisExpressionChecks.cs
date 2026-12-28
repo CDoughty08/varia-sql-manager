@@ -1037,6 +1037,77 @@ internal static class SsisExpressionChecks
             check(cipherSaved.Parameters.Single() is { Name: "CipherPort", Description: "edited" } && !CipherCached(),
                 "saveProjectParams neither checks nor keeps a value that is still encrypted");
 
+            // UserKey (DPAPI) ciphertext has only the Encrypted mark. The save is refused for the protection, not for the value.
+            var userKeyDoc = new ProjectParamsDocument();
+            userKeyDoc.Parameters.Add(new SsisProjectParameter
+            {
+                Id = "{F3333333-1111-1111-1111-111111111111}", Name = "UserKeyPort", DataType = 9, Sensitive = true, Value = "U1lOVEhFVElDX0RQQVBJ",
+                UnknownValueAttributes = { ["Encrypted"] = "1" }
+            });
+            File.WriteAllText(cleanParamsPath, ProjectParamsSerializer.Write(userKeyDoc, stripSensitive: false));
+            var cleanProjectXml = File.ReadAllText(cleanCreated.ProjectPath);
+            var userKeyProjectXml = cleanProjectXml.Replace("DontSaveSensitive", "EncryptSensitiveWithUserKey", StringComparison.Ordinal);
+            check(userKeyProjectXml != cleanProjectXml, "The UserKey fixture changes the project's protection level");
+            File.WriteAllText(cleanCreated.ProjectPath, userKeyProjectXml);
+            bool UserKeyCached() => state.HasSecret(cleanCreated.SolutionSessionId, cleanCreated.ProjectGuid, "projectParam", "Project.params", "UserKeyPort");
+            await dispatcher.DispatchAsync("ssisStudio.getProjectParams", JsonSerializer.SerializeToElement(new SsisStudioGetProjectParamsArgs(
+                cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid), json), json, CancellationToken.None);
+            async Task<RequestException?> SaveUserKeyParamAsync(string? level)
+            {
+                try
+                {
+                    await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                        cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid, level,
+                        [new("{F3333333-1111-1111-1111-111111111111}", "UserKeyPort", null, 9, true, false, null, false, "edited")]), json), json, CancellationToken.None);
+                    return null;
+                }
+                catch (RequestException ex)
+                {
+                    return ex;
+                }
+            }
+            var userKeyParamError = await SaveUserKeyParamAsync(null);
+            check(userKeyParamError is { Code: SsisCryptoErrorCodes.UnsupportedProtectionLevel } && userKeyParamError.Message.Contains("DPAPI UserKey", StringComparison.Ordinal) && !UserKeyCached(),
+                "saveProjectParams refuses a UserKey-encrypted Int32 for its protection, not as a wrong value");
+            File.WriteAllText(cleanCreated.ProjectPath, cleanProjectXml);
+            check(await SaveUserKeyParamAsync("DontSaveSensitive") is null && !UserKeyCached() && !File.ReadAllText(cleanParamsPath).Contains("U1lOVEhFVElDX0RQQVBJ", StringComparison.Ordinal),
+                "saveProjectParams under DontSaveSensitive drops a value that is still UserKey-encrypted");
+
+            foreach (var (level, refused) in new[] { (SsisProtectionLevel.EncryptSensitiveWithUserKey, true), (SsisProtectionLevel.DontSaveSensitive, false) })
+            {
+                var userKeyPkg = new DtsxPackage
+                {
+                    ObjectName = "LoadSales",
+                    RefId = "Package",
+                    DtsId = "{CCCCCCCC-1111-2222-3333-444444444444}",
+                    ProtectionLevel = level,
+                    Variables =
+                    [
+                        new DtsxVariable
+                        {
+                            DtsId = "{D6666666-1111-1111-1111-111111111111}", RefId = "Package.Variables[User::UserKeyPort]", ObjectName = "UserKeyPort", Namespace = "User", DataType = 3,
+                            Sensitive = true, Value = "U1lOVEhFVElDX0RQQVBJ", UnknownValueAttributes = { ["Encrypted"] = "1" }
+                        }
+                    ]
+                };
+                File.WriteAllText(cleanPkgPath, DtsxSerializer.Write(userKeyPkg, DtsxSaveMode.CleanGit, stripSensitive: false));
+                RequestException? userKeyVarError = null;
+                try
+                {
+                    await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                        cleanCreated.SolutionSessionId, cleanDir, cleanPkgPath, cleanCreated.ProjectPath, cleanCreated.ProjectGuid,
+                        [new("{D6666666-1111-1111-1111-111111111111}", "Package", "User", "UserKeyPort", 3, null, true, false, false, false, false, "")]), json), json, CancellationToken.None);
+                }
+                catch (RequestException ex)
+                {
+                    userKeyVarError = ex;
+                }
+                check(refused
+                        ? userKeyVarError is { Code: SsisCryptoErrorCodes.UnsupportedProtectionLevel } && userKeyVarError.Message.Contains("DPAPI UserKey", StringComparison.Ordinal)
+                        : userKeyVarError is null,
+                    $"savePackageVariables does not judge UserKey ciphertext as an Int32 under {level}");
+            }
+
             // 7. The names and design values the editors take (tests/ssis-expressions-ui.test.ts, tests/ssis-values.test.ts)
             check(new[] { "_ok_1", "Übersicht_2", "Order Count", "Load-Date", "Rows#", "a:b", "😀", new string('a', 256) }.All(name => SsisDesignValidation.ValidateName(name, "Name") is null)
                 && new[] { "", " ", new string('a', 257), "Row]Bad", "Row[Bad", "a::b", "a\u0001b", "\uD800", "\uFFFF" }.All(name => SsisDesignValidation.ValidateName(name, "Name") is not null),

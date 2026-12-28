@@ -98,6 +98,8 @@ export interface VariablesPackageSession {
   error: string
   /** The user has been told of a refused save. */
   refused: boolean
+  /** The pane still has to bring what the last save refused into view; a new object for each refusal. */
+  showRefusal?: object
   counter: number
   loadSeq: number
   dirtyDisposer: Disposable | null
@@ -220,14 +222,30 @@ export class VariablesSessionStore implements Disposable {
     }
   }
 
+  /** Replaces what the pane still says of an earlier attempt. */
   private refuse(session: VariablesPackageSession, message: string): void {
     session.refused = true
+    session.error = ''
     this.host.reportRefusal?.(session.packageId, message)
+    this.notify(session.packageId)
+  }
+
+  /** Whoever asked for the save: its button, a shortcut or the question on closing. */
+  private refuseSave(session: VariablesPackageSession, message: string): void {
+    session.showRefusal = {}
+    this.refuse(session, message)
+  }
+
+  /** The pane has shown what the last save refused. */
+  refusalShown(packageId: string): void {
+    const session = this.sessions.get(packageId)
+    if (session) session.showRefusal = undefined
   }
 
   private endRefusal(session: VariablesPackageSession): void {
     if (!session.refused) return
     session.refused = false
+    session.showRefusal = undefined
     this.host.reportRefusal?.(session.packageId)
   }
 
@@ -374,7 +392,7 @@ export class VariablesSessionStore implements Disposable {
     if (!session || session.disposed) return true
     const { issues } = validateVariableRows(session.rows)
     if (issues.length > 0) {
-      this.refuse(session, formatValidationSummary('package variables', issues))
+      this.refuseSave(session, formatValidationSummary('package variables', issues))
       return false
     }
     const sent = session.rows
@@ -419,7 +437,7 @@ export class VariablesSessionStore implements Disposable {
         if (refused) {
           // A row edited while the save ran is no longer the one refused.
           session.rows = session.rows.map(row => row === refused.row ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
-          this.refuse(session, formatValidationSummary('package variables', [{ label: `${refused.row.namespace}::${refused.row.name.trim()}`, message: refused.refusal.message }]))
+          this.refuseSave(session, formatValidationSummary('package variables', [{ label: `${refused.row.namespace}::${refused.row.name.trim()}`, message: refused.refusal.message }]))
         } else {
           this.endRefusal(session)
           session.error = saveFailureText(err, 'Could not save package variables.')

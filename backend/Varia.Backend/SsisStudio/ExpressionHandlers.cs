@@ -674,8 +674,7 @@ internal sealed class GetProjectParamsHandler(SsisStudioWorkspaceState state) : 
         {
             foreach (var p in paramsDoc.Parameters)
             {
-                if (p.Sensitive && !string.IsNullOrEmpty(p.Value) && p.RawEncryptedValueElement is null
-                    && string.IsNullOrEmpty(p.Salt) && string.IsNullOrEmpty(p.Iv)
+                if (p.Sensitive && !string.IsNullOrEmpty(p.Value) && !p.IsCiphertext
                     && !state.HasSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", p.Name))
                 {
                     state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", p.Name, p.Value);
@@ -812,7 +811,7 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
             else if (!string.IsNullOrWhiteSpace(item.PreviousName)
                 && state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName, out var renamedSecret))
                 resolvedSecret = renamedSecret;
-            else if (prev is not null && prev.RawEncryptedValueElement is null && string.IsNullOrEmpty(prev.Salt) && string.IsNullOrEmpty(prev.Iv))
+            else if (prev is not null && !prev.IsCiphertext)
                 resolvedSecret = prev.Value;
 
             if (!string.IsNullOrEmpty(resolvedSecret))
@@ -895,8 +894,7 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
                     param.RawEncryptedValueElement = prev.RawEncryptedValueElement is not null
                         ? new System.Xml.Linq.XElement(prev.RawEncryptedValueElement)
                         : null;
-                    if (!string.IsNullOrEmpty(prev.Value) && prev.RawEncryptedValueElement is null
-                        && string.IsNullOrEmpty(prev.Salt) && string.IsNullOrEmpty(prev.Iv))
+                    if (!string.IsNullOrEmpty(prev.Value) && !prev.IsCiphertext)
                     {
                         state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName, prev.Value);
                     }
@@ -1190,7 +1188,7 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             else if (!string.IsNullOrEmpty(projectKey) && prev is not null && prevScopeId is not null
                 && state.TryGetSecret(args.SolutionSessionId, projectKey, "variable", prevScopeId, prev.ObjectName, out var movedStaged))
                 resolvedSecret = movedStaged;
-            else if (prev is not null && prev.RawEncryptedElement is null && string.IsNullOrEmpty(prev.Salt) && string.IsNullOrEmpty(prev.Iv))
+            else if (prev is not null && !prev.IsCiphertext)
                 resolvedSecret = prev.Value;
 
             if (!string.IsNullOrEmpty(resolvedSecret))
