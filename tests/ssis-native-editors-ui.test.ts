@@ -340,6 +340,30 @@ describe('An expression that is missing', () => {
   })
 })
 
+describe('A shared script that cannot be linked', () => {
+  it.each([
+    ['there is none', 'CSharp', [], 'There is no shared script to link.'],
+    ['the task is Visual Basic', 'VisualBasic', [{ name: 'Audit', kind: 'scriptTask', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: '', usages: [] }], 'Only a C# script can be linked, and this one is Visual Basic.']
+  ])('keeps the Script Task editor open and says that %s', async (_name, language, sharedScripts, message) => {
+    const onApply = vi.fn(), onClose = vi.fn()
+    const executable = makeExec({ kind: 'ScriptTask', creationName: 'Microsoft.ScriptTask', objectDataXml: `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_1" Language="${language}" EntryPoint="Main" /></DTS:ObjectData>` })
+    const { host } = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable, onApply }, packageId: 'pkg-1', connections: [], sharedScripts: sharedScripts as unknown as Parameters<typeof SsisEditorModal>[0]['sharedScripts'], onLinkSharedTaskScript: vi.fn(), onClose
+    }))
+    const card = (name: string) => [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.textContent?.includes(name))!
+    const apply = () => act(async () => [...host.querySelectorAll<HTMLElement>('.ssis-ed-footer button')].find(item => item.textContent === 'Apply')!.click())
+    act(() => card('Link Shared Script').click())
+    act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent?.includes('Expressions'))!.click())
+    await apply()
+    expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0])
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(message)
+    expect(document.activeElement).toBe(card('Link Shared Script'))
+    act(() => card('Package-Local Script').click())
+    await apply()
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('Rows added to a mapping or a column list', () => {
   const availableVariables = [
     { name: 'User::BatchDate', dataType: 'String', readOnly: false },

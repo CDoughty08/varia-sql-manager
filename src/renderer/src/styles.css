@@ -9482,6 +9482,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-label { display: inline-flex; align-items: center; height: 22px; min-height: 22px; line-height: var(--varia-line-xs); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ssis-ed-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 22px; min-height: 22px; min-width: 0; }
 .ssis-ed-label-row > .ssis-ed-label { height: auto; min-height: 0; min-width: 0; }
+.ssis-ed-label-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-ed-label-row:has(> .ssis-ed-label-hint) > .ssis-ed-label { flex: none; }
 .ssis-ed-grow { flex: 1; min-width: 0; }
 .ssis-ed-conn-row { display: flex; align-items: flex-end; gap: var(--varia-space-2); flex-wrap: wrap; }
 .ssis-ed-workbench-btn { flex: none; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }

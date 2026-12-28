@@ -1709,7 +1709,7 @@ export default function DataFlowView({
     }
   }, [model, selectedComponents, taskMeta, saveLogicalDataFlow, ssisStudio, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
 
-  const handleLinkSharedScriptComponent = useCallback(async (comp: SsisDataFlowComponentDto, sharedSourcePath: string) => {
+  const handleLinkSharedScriptComponent = useCallback(async (comp: SsisDataFlowComponentDto, sharedSourcePath: string): Promise<SsisDataFlowComponentDto> => {
     setSaveError('')
     if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
       const pkgOk = await onEnsurePackageSavedRef.current()
@@ -1730,10 +1730,26 @@ export default function DataFlowView({
       sharedSourcePath,
       cleanGitMode: !readAuthoritativeSidecar().seededFromDesignTime
     })
-    if (mountedRef.current) {
-      setRefreshNotice({ kind: 'ok', text: `Linked "${canonicalComp.name}" to shared script ${sharedSourcePath}.` })
+    if (!mountedRef.current) return canonicalComp
+    // The link writes a script project into a component without one, so the editor goes on from the component that is in the package now.
+    const hist = historyRef.current, taskId = currentSessionTaskIdRef.current, revision = hist?.logicalRevision
+    if (!hist || !taskId) return canonicalComp
+    const loaded = ofOpenTask(await ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId }))
+    if (!mountedRef.current || historyRef.current !== hist || hist.logicalRevision !== revision) return canonicalComp
+    hist.replaceCanonicalModelInPlace({ components: loaded.components, paths: loaded.paths, tracesByLineageId: loaded.tracesByLineageId, diagnostics: loaded.diagnostics })
+    const sess = taskSessionsRef.current.get(taskId)
+    if (sess) {
+      sess.tracesByLineageId = loaded.tracesByLineageId
+      sess.diagnostics = loaded.diagnostics
+      if (loaded.fileSha256) sess.fileSha256 = loaded.fileSha256
     }
-  }, [saveLogicalDataFlow, ssisStudio, packageGraph.projectId, packageGraph.packageId, readAuthoritativeSidecar])
+    setModel(hist.current)
+    setTracesByLineageId(loaded.tracesByLineageId)
+    setDiagnostics(loaded.diagnostics)
+    setRevisionTick(t => t + 1)
+    setRefreshNotice({ kind: 'ok', text: `Linked "${canonicalComp.name}" to shared script ${sharedSourcePath}.` })
+    return loaded.components.find(c => c.id === canonicalComp.id || c.refId === canonicalComp.refId) ?? canonicalComp
+  }, [ofOpenTask, saveLogicalDataFlow, ssisStudio, packageGraph.projectId, packageGraph.packageId, readAuthoritativeSidecar])
 
   const handleOpenPromoteScriptComp = useCallback((targetCompId?: string) => {
     const liveModel = historyRef.current?.current ?? model
@@ -3748,14 +3764,12 @@ export default function DataFlowView({
         ? initialTierByCompRef.current.get(editorTarget.component.id)
         : undefined}
       onEditScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
-        ? async opts => {
-            await handleEditScriptComponent(editorTarget.component.id, opts, { throwOnError: true })
+        ? async (opts, itemId) => {
+            await handleEditScriptComponent(itemId, opts, { throwOnError: true })
           }
         : undefined}
-      onLinkSharedScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
-        ? async sharedSourcePath => {
-            await handleLinkSharedScriptComponent(editorTarget.component, sharedSourcePath)
-          }
+      onLinkSharedComponentScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
+        ? sharedSourcePath => handleLinkSharedScriptComponent(editorTarget.component, sharedSourcePath)
         : undefined}
       onPromoteScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
         ? () => {

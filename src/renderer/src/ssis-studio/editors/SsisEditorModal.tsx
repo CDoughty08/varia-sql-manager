@@ -87,8 +87,10 @@ export interface SsisEditorModalProps {
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly hasConnectedPaths?: boolean
   readonly initialScriptTier?: SsisScriptTier
-  readonly onEditScript?: (opts: SsisEditScriptRequest) => Promise<void> | void
-  readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
+  /** `itemId` is the task or component as it was just applied. */
+  readonly onEditScript?: (opts: SsisEditScriptRequest, itemId: string) => Promise<void> | void
+  readonly onLinkSharedTaskScript?: (sharedSourcePath: string) => Promise<SsisExecutableDto>
+  readonly onLinkSharedComponentScript?: (sharedSourcePath: string) => Promise<SsisDataFlowComponentDto>
   readonly onPromoteScript?: () => void
   readonly onExtractProtectedScript?: () => Promise<boolean>
 }
@@ -108,7 +110,8 @@ export default function SsisEditorModal({
   hasConnectedPaths,
   initialScriptTier,
   onEditScript,
-  onLinkSharedScript,
+  onLinkSharedTaskScript,
+  onLinkSharedComponentScript,
   onPromoteScript,
   onExtractProtectedScript
 }: SsisEditorModalProps) {
@@ -124,18 +127,21 @@ export default function SsisEditorModal({
   const [showPropertyGrid, setShowPropertyGrid] = useState(
     (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
   )
-  const [dirty, setDirty] = useState(false)
+  const [edited, setEdited] = useState(false)
+  /** A shared script is chosen that Apply still has to link; choosing another one takes this back. */
+  const [linkPending, setLinkPending] = useState(false)
+  const dirty = edited || linkPending
   const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | null>(null)
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setShowPropertyGrid((target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false)
-    setDirty(false)
+    setEdited(false)
     setPendingAction(null)
   }, [targetKey, target.kind === 'executable' || target.kind === 'component' ? target.forceGeneric : false])
 
   const markDirty = useCallback((isDirty: boolean) => {
-    setDirty(prev => prev || isDirty)
+    setEdited(prev => prev || isDirty)
   }, [])
 
   useEffect(() => {
@@ -151,11 +157,11 @@ export default function SsisEditorModal({
   const noteEdit = (event: FormEvent) => {
     const field = event.target as HTMLInputElement | null
     if (field?.type === 'search' || field?.dataset?.ssisNonDirty === 'true') return
-    setDirty(true)
+    setEdited(true)
   }
 
   const forceClose = () => {
-    setDirty(false)
+    setEdited(false)
     setPendingAction(null)
     onClose()
     returnFocusTo(returnFocus)
@@ -190,7 +196,7 @@ export default function SsisEditorModal({
   const confirmPendingAction = () => {
     const action = pendingAction
     setPendingAction(null)
-    setDirty(false)
+    setEdited(false)
     if (action === 'toggleView') {
       setShowPropertyGrid(v => !v)
     } else if (action === 'openWinForms') {
@@ -327,11 +333,12 @@ export default function SsisEditorModal({
         onApply={updated => { target.onApply(updated); forceClose() }}
         onApplyAndEditScript={onEditScript ? async (updated, opts) => {
           target.onApply(updated)
-          setDirty(false)
-          await onEditScript(opts)
+          setEdited(false)
+          await onEditScript(opts, updated.id)
           forceClose()
         } : undefined}
-        onLinkSharedScript={onLinkSharedScript}
+        onLinkPendingChange={setLinkPending}
+        onLinkSharedScript={onLinkSharedTaskScript}
         onPromoteScript={onPromoteScript}
         onExtractProtectedScript={onExtractProtectedScript}
         onCancel={requestClose}
@@ -412,11 +419,12 @@ export default function SsisEditorModal({
         onApply={updated => { target.onApply(updated); forceClose() }}
         onApplyAndEditScript={onEditScript ? async (updated, opts) => {
           target.onApply(updated)
-          setDirty(false)
-          await onEditScript(opts)
+          setEdited(false)
+          await onEditScript(opts, updated.id)
           forceClose()
         } : undefined}
-        onLinkSharedScript={onLinkSharedScript}
+        onLinkPendingChange={setLinkPending}
+        onLinkSharedScript={onLinkSharedComponentScript}
         onPromoteScript={onPromoteScript}
         onCancel={requestClose}
       /> : (route.editor === 'oleDbSource' || route.editor === 'oleDbDestination') ? <OleDbEditor

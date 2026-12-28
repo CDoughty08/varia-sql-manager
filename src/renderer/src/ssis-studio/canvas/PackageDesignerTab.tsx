@@ -1641,7 +1641,7 @@ export default function PackageDesignerTab({
     }
   }, [activeScope, selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
 
-  const handleLinkSharedScriptTask = useCallback(async (exec: SsisExecutableDto, sharedSourcePath: string) => {
+  const handleLinkSharedScriptTask = useCallback(async (exec: SsisExecutableDto, sharedSourcePath: string): Promise<SsisExecutableDto> => {
     setSaveError('')
     const saved = await ensureAllPackageChangesSaved()
     if (!saved) {
@@ -1655,11 +1655,14 @@ export default function PackageDesignerTab({
       sharedSourcePath,
       cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
     })
-    if (!mountedRef.current) return
-    await reloadPackageGraph().catch(() => {})
+    if (!mountedRef.current) return exec
+    // The link writes the package, so the editor goes on from the task that is in it now. Without it the older one would undo the link.
+    await reloadPackageGraph()
     if (mountedRef.current) {
       setWinFormsNotice(`Linked "${exec.objectName}" to shared script ${sharedSourcePath}.`)
     }
+    const reloaded = historyRef.current?.current
+    return (reloaded && findExecutableAnywhere(reloaded, exec.id)?.executable) ?? exec
   }, [ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
 
   const handleExtractProtectedScriptTask = useCallback(async (exec: SsisExecutableDto): Promise<boolean> => {
@@ -3999,14 +4002,12 @@ export default function PackageDesignerTab({
       sharedScripts={sharedScripts}
       onClose={() => setEditorTarget(null)}
       onEditScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? async opts => {
-            await handleEditScriptTask(editorTarget.executable.id, opts, { throwOnError: true })
+        ? async (opts, itemId) => {
+            await handleEditScriptTask(itemId, opts, { throwOnError: true })
           }
         : undefined}
-      onLinkSharedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? async sharedSourcePath => {
-            await handleLinkSharedScriptTask(editorTarget.executable, sharedSourcePath)
-          }
+      onLinkSharedTaskScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? sharedSourcePath => handleLinkSharedScriptTask(editorTarget.executable, sharedSourcePath)
         : undefined}
       onPromoteScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
         ? () => {

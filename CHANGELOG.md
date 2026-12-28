@@ -77,6 +77,7 @@
 - **Connecting two tasks rearranged the diagram:** In a package without a saved layout, a new precedence constraint moved the tasks and resized their container. It now only adds the line, and deleting a task or a constraint leaves the others where they are. Paths and components of a Data Flow do the same.
 - **A constraint could wait for an expression that was not there:** When the operation of a precedence constraint uses an expression, Apply Changes now asks for one if the field is empty. The For Loop editor does the same for EvalExpression. The samples in these fields start with e.g., so they are not taken for values.
 - **The bar over the canvas said Success for a constraint that uses only its expression:** It now says Expression, and Success · fx when both count.
+- **Choosing a shared script and pressing Apply linked nothing:** Apply and Edit Script… in the Script Task and Script Component editors now link the chosen script first. If that fails, the editor stays open and says why. The script a task runs now is marked Current instead of Active.
 
 ## [0.13.2] - 2026-12-26
 
