@@ -37,6 +37,8 @@
 - **Open Job and Stop Job offered for sessions that run no job:** The first right-click on a session in Activity Monitor offered both, and choosing one gave an error. They are now off from the first click unless the session runs a job.
 - **Activity Monitor listing one of Varia's own sessions:** With Varia's own off, a sleeping session of the monitor itself could stay in the list for minutes. It is now hidden like the others.
 - **The No end date button of a schedule added an end date:** It is now a checkbox beside the end date. Uncheck it to set one: the date starts a year ahead instead of today, which would have ended the schedule at once.
+- **Save and Reload dimmed in an Agent tab beside the active one:** With two tabs side by side, a job, alert, operator, schedule, proxy or credential with changes looked as if it could not be saved until you clicked in it. The buttons in its header, and Refresh in the other Agent pages, now depend only on that tab.
+- **Agent pages looking connected after a disconnect:** Job Properties, Schedules, alerts, operators, proxies and credentials kept their last state. They now show Disconnected, which opens a message with Reconnect. New schedule and Duplicate are off until the server is back.
 
 ## [0.13.2] - 2026-12-26
 

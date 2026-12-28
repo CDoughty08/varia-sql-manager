@@ -18,9 +18,10 @@ import Skeleton from '../kit/Skeleton'
 import TimeField from '../kit/TimeField'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
-import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import { operatorSections, type AgentObjectState, type OperatorDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
 
@@ -158,6 +159,7 @@ function NotificationsSection({ state, model, draft, editable, problems, service
 export default function OperatorDocument({ documentId }: { documentId: string }) {
   const { operatorDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(operatorDocuments)
+  const live = useDocumentLive(operatorDocuments, documentId)
   const state = documents[documentId]
   useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="agent-operator-document" />
@@ -165,7 +167,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   const editable = operatorDocuments.canEdit(state.id), problems = operatorDocuments.shownProblems(state.id) as readonly AgentOperatorProblem[]
   const marked = operatorDocuments.markedProblems(state.id) as readonly AgentOperatorProblem[]
   const changed = model?.operator && state.base && draft ? new Set<AgentOperatorField>(changedAgentOperatorFields(state.base, draft)) : new Set<AgentOperatorField>()
-  const args = { tabId: state.id }
+  const args = agentDocumentArgs(state.id, 'activeDocumentIsAgentOperator')
   const verbs: Verb[] = [{ command: 'agentOperator.reload', args, label: 'Reload' }, { command: 'agentOperator.save', args, ...saveVerbLabel(!!model?.operator, state.changes), reason: operatorDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const sectionFields: Readonly<Record<string, readonly AgentOperatorField[]>> = { general: ['name', 'enabled', 'email', 'pager', 'netSend'], duty: ['duty'], notifications: ['notify'] }
   const content = (section: string) => {
@@ -193,7 +195,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   const pill = !model ? null : !model.operator ? <StatusPill tone="neutral" label="Not saved yet" /> : <StatusPill tone={model.operator.enabled ? 'success' : 'neutral'} label={model.operator.enabled ? 'Enabled' : 'Disabled'} />
   return <FieldHints resetKey={state.frame.section}><ObjectInspectorFrame id={`agent-operator-${state.id}`} surface="full" title={name} subtitle={model?.operator || saved ? 'Operator Properties' : 'New Operator'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-    state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'operator', operatorDocuments.live(state.id))}>{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
+    state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'operator', live)}>{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
     onSelectTab={id => operatorDocuments.setFrame(state.id, selectSection(state.frame, operatorSections, id))}
     attributes={{ 'data-agent-operator': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorDocuments.deliver(state.id, destination) }}

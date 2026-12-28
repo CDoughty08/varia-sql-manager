@@ -19,9 +19,10 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
-import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import { proxySections, type ProxyDocumentService, type ProxyDocumentState } from './ProxyDocumentService'
 
 const fieldId = (documentId: string, key: string) => `agent-proxy-${documentId}-${key}`
@@ -199,13 +200,14 @@ function ReferencesSection({ model }: Pick<SectionProps, 'model'>) {
 export default function ProxyDocument({ documentId }: { documentId: string }) {
   const { proxyDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(proxyDocuments)
+  const live = useDocumentLive(proxyDocuments, documentId)
   const state = documents[documentId]
   useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="agent-proxy-document" />
   const { model, draft } = state
   const editable = proxyDocuments.canEdit(state.id), problems = proxyDocuments.shownProblems(state.id), problemSections = proxyDocuments.problemSections(state.id)
   const changed = new Set<AgentProxyField>(model?.proxy && draft ? changedAgentProxyFields(initialAgentProxyDraft(model), draft) : [])
-  const args = { tabId: state.id }
+  const args = agentDocumentArgs(state.id, 'activeDocumentIsAgentProxy')
   const verbs: Verb[] = [{ command: 'agentProxy.reload', args, label: 'Reload' }, { command: 'agentProxy.save', args, ...saveVerbLabel(!!model?.proxy, state.changes), reason: proxyDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the proxy…' : state.phase === 'saving' ? 'Saving the proxy…' : undefined
   const activeTab = state.frame.section === 'subsystems' ? 'proxy' : state.frame.section
@@ -259,7 +261,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
   </>
   const pill = model ? model.proxy ? <StatusPill tone={model.proxy.enabled ? 'success' : 'neutral'} label={model.proxy.enabled ? 'Enabled' : 'Disabled'} /> : <StatusPill tone="neutral" label="Not saved yet" /> : null
   const header = { title: name, subtitle: model?.proxy || saved ? 'Proxy Account Properties' : 'New Proxy', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Proxies' }] }
-  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`agent-proxy-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'proxy', proxyDocuments.live(state.id))}>{pill}</DocumentState>} verbs={verbs} banner={banner}
+  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`agent-proxy-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'proxy', live)}>{pill}</DocumentState>} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => proxyDocuments.setFrame(state.id, selectSection(state.frame, proxySections, id))}
     attributes={{ 'data-agent-proxy': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void proxyDocuments.deliver(state.id, destination) }}

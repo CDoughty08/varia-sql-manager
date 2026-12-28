@@ -32,6 +32,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { stylesheetRules } from './fixtures/css-rules'
 import { dropDisabledFocus } from './fixtures/focus'
+import { disconnectedText } from '../src/renderer/src/agent/DocumentState'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -129,6 +130,57 @@ const nightly = {
   jobId: '11111111-2222-3333-4444-555555555555', name: 'Nightly', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
   netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1, lastOutcome: 5
 }
+
+/** Every Agent document with a header of its own for its server's state. */
+const documentCases: readonly Pick<Case, 'title' | 'document' | 'open'>[] = [
+  ...cases,
+  { title: 'Operators and Notifications', document: OperatorsDocument, open: f => f.operatorsDocuments.open('c1', { kind: 'agent' }) },
+  { title: 'Schedules', document: SchedulesDocument, open: f => f.schedules.open('c1') }
+]
+const headerButton = (host: HTMLElement, text: string) => [...host.querySelectorAll<HTMLButtonElement>('.document-header button')].find(button => button.textContent === text)
+
+describe('an Agent document\'s header', () => {
+  async function shown({ title, document, open }: (typeof documentCases)[number]) {
+    const fixture = workbench(), id = open(fixture)
+    await settled()
+    if (title === 'New Job') fixture.jobDocuments.startBlank(id)
+    return { fixture, id, host: await mount(fixture, document, id) }
+  }
+  it.each(documentCases)('of $title keeps its commands while a document of another kind and engine is active beside it', async item => {
+    const { fixture, id, host } = await shown(item)
+    const read = headerButton(host, item.title === 'Schedules' ? 'Refresh' : 'Reload')!
+    expect(read.disabled).toBe(false)
+    await act(async () => { fixture.documents.newQuery('', undefined, null, undefined, false, 'bigquery'); await settled() })
+    expect(fixture.documents.active?.id).not.toBe(id)
+    expect(fixture.context.get().activeDocumentProvider).toBe('bigquery')
+    expect(read.disabled).toBe(false)
+    const reads = fixture.api.describeObject.mock.calls.length
+    await act(async () => { read.click(); await settled() })
+    expect(fixture.api.describeObject.mock.calls.length).toBeGreaterThan(reads)
+  })
+  it('offers Save on a changed job while another document is active', async () => {
+    const { fixture, id, host } = await shown(documentCases.find(({ title }) => title === 'New Job')!)
+    await act(async () => { fixture.jobDocuments.updateDraft(id, { name: 'Fresh' }); fixture.documents.newQuery(); await settled() })
+    expect(headerButton(host, 'Create')!.disabled).toBe(false)
+  })
+  it.each(documentCases)('of $title says that its server was disconnected, with Reconnect, until it is back', async item => {
+    const { fixture, host } = await shown(item)
+    const heading = host.querySelector<HTMLElement>('.document-heading')!, before = heading.textContent
+    expect(before).not.toContain('Disconnected')
+    await act(async () => { fixture.connections.markLostBefore(2); await settled() })
+    const chip = headerButton(host, 'Disconnected')!
+    expect(heading.querySelectorAll('.status-pill')).toHaveLength(0)
+    expect(heading.querySelector('[role="status"]')?.textContent).toBe(disconnectedText)
+    if (item.title === 'Schedules') expect(headerButton(host, 'New schedule')!.disabled).toBe(true)
+    await act(async () => { chip.click(); await settled() })
+    const reconnect = [...window.document.querySelectorAll<HTMLButtonElement>('[aria-label="Server disconnected"] button')].find(button => button.textContent === 'Reconnect…')!
+    expect(reconnect.disabled).toBe(false)
+    await act(async () => { reconnect.click(); await settled() })
+    expect(fixture.host.reconnect).toHaveBeenCalledWith('c1', { keepFocus: true })
+    await act(async () => { fixture.connect(connectionInfo('c1', 2)); await settled() })
+    expect(heading.textContent).toBe(before)
+  })
+})
 
 describe('a document a command opens', () => {
   /** Opens with the server still reading, as a command does, and lets the read land. */

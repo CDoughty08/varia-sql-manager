@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { keptAgentText } from '../../../shared/agent/kept'
 import type { IconId } from '../../../shared/icons'
+import { useCommandEnabled } from '../core/useCommand'
+import { useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
@@ -13,7 +15,21 @@ interface Props {
   readonly unreadLabel?: string
   /** The unsaved changes are last session's, on the object as read then: what they wait for. */
   readonly kept?: string
+  /** False while the document's server is not connected (useDocumentLive): the header says so, with Reconnect. */
+  readonly live?: boolean
   readonly children?: ReactNode
+}
+export const disconnectedText = 'The server was disconnected. This is what was last read from it, and your changes stay here.'
+
+/** Whether the document's server is connected, kept current: a disconnect changes nothing of the document's own. */
+export function useDocumentLive(service: { live(id: string): boolean }, id: string): boolean {
+  const { connections, documents } = useWorkbench()
+  const subscribe = useCallback((listener: () => void) => {
+    const stops = [connections.subscribe(listener), documents.subscribe(listener)]
+    return () => stops.forEach(stop => stop())
+  }, [connections, documents])
+  const live = () => service.live(id)
+  return useSyncExternalStore(subscribe, live, live)
 }
 /** The last save is not read back, and no read is under way that may still do it (as after every save): the header says so until one lands. */
 export const unreadNotice = (state: { readonly unread?: boolean; readonly phase: string; readonly busy?: string }): boolean => !!state.unread && !state.busy && state.phase !== 'loading'
@@ -26,15 +42,17 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
  * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
  */
-export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, children }: Props) {
+export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live = true, children }: Props) {
   return <>
-    {kept ? <NoticeChip label="Kept from last session" about="Unsaved changes from last session" text={kept} />
+    {kept ? live ? <NoticeChip {...keptChip} text={kept} /> : <ReconnectChip {...keptChip} text={kept} />
+      : !live ? <ReconnectChip label="Disconnected" about="Server disconnected" text={disconnectedText} />
       : unread ? <StatusPill tone="warning" label={unreadLabel} title={`${unreadLabel}: this could not be read again after the last save, so it may not show what the server has now.`} />
       : children}
     <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
-    <span className="visually-hidden" role="status">{progress ?? ''}</span>
+    <span className="visually-hidden" role="status">{progress ?? (live || kept ? '' : disconnectedText)}</span>
   </>
 }
+const keptChip = { label: 'Kept from last session', about: 'Unsaved changes from last session' }
 
 interface NoticeAction {
   readonly label: string
@@ -56,4 +74,11 @@ export function NoticeChip({ label, about, text, action }: { readonly label: str
       </button></div>}
     </>}
   </StateChipPopover>
+}
+
+/** A NoticeChip about the document's server being gone: Reconnect connects it again, and the focus stays with the document. */
+export function ReconnectChip(props: { readonly label: string; readonly about: string; readonly text: string }) {
+  const { commands } = useWorkbench()
+  const enabled = useCommandEnabled('connection.reconnect')
+  return <NoticeChip {...props} action={{ label: 'Reconnect…', icon: 'plug', disabled: !enabled, run: () => void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }} />
 }

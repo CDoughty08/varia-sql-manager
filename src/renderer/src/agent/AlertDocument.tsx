@@ -20,9 +20,10 @@ import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
-import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import { type AgentObjectState, type AlertDocumentService } from './AlertOperatorDocumentService'
 
 type State = AgentObjectState<AgentAlertDocumentModel, AgentAlertDraft>
@@ -241,13 +242,14 @@ function History({ model }: { readonly model?: AgentAlertDocumentModel }) {
 export default function AlertDocument({ documentId }: { documentId: string }) {
   const { alertDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(alertDocuments)
+  const live = useDocumentLive(alertDocuments, documentId)
   const state = documents[documentId]
   useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="agent-alert-document" />
   const { model, draft } = state
   const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.shownProblems(state.id) as readonly AgentAlertProblem[]
   const changed = model?.alert && state.base && draft ? new Set<AgentAlertField>(changedAgentAlertFields(state.base, draft)) : new Set<AgentAlertField>()
-  const args = { tabId: state.id }
+  const args = agentDocumentArgs(state.id, 'activeDocumentIsAgentAlert')
   const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert, state.changes), reason: alertDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const flowContent = !model || !draft
     ? state.phase === 'loading' ? <Skeleton rows={4} label="Reading the alert" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the alert could not be read.' : ''}</p>
@@ -285,7 +287,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   </>
   return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert || saved ? 'Alert Properties' : 'New Alert'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Alerts' }]}
-    state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'alert', alertDocuments.live(state.id))}><History {...model ? { model } : {}} /></DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
+    state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'alert', live)}><History {...model ? { model } : {}} /></DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
     attributes={{ 'data-agent-alert': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void alertDocuments.deliver(state.id, destination) }}
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

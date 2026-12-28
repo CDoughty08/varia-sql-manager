@@ -112,6 +112,10 @@ keep their place.
   Schedules, whose other schedules can still be edited). It stays after the notification is dismissed.
 - **Kept from last session** shows until the server connects and the document is read again; its popover says what the
   document waits for.
+- **Disconnected** takes the place of the object's own state while the server is not connected, in the header and in a job's
+  Vitals. Its popover, like Kept from last session's then, has **Reconnect…**. What was last read and unsaved changes stay.
+- **Commands in the header** follow their own document, also while a tab in another group or window is the active one
+  (`document-args.ts`).
 - **Narrow headers** give way in order: the path a step at a time (the server's name last), the words after the title,
   the state's words down to its icon, then the title. A job's **Compare…** and **Copy to Server…** become icons.
 - **Something new opens clean**, the same for New Job, New Alert, New Operator, New Proxy, New Credential and a new

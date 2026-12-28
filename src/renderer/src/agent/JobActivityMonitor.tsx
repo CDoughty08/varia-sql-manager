@@ -41,6 +41,7 @@ import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
+import { agentDocumentArgs } from './document-args'
 import { NoticeChip } from './DocumentState'
 import { activeFilters, listProblems, type ExpandedJob, type JobActivityService } from './JobActivityService'
 import JobBulkForm from './JobBulkForms'
@@ -423,7 +424,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
     clear: () => service.clearColumnFilters(documentId),
     maxValues: agentJobFilterLimits.values
   }
-  const verbs = [{ command: 'agent.refreshJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
+  const verbs = [{ command: 'agent.refreshJobs' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsJobActivity'), label: 'Refresh' }]
   const pillProbe = live.probes[agentJobsProbe] ? agentJobsProbe : agentServiceProbe
   // While Agent cannot run jobs its chip stands in place of the interval: the list's rows are msdb's last reading.
   const pill = end?.denied ? <span className="live-pill" data-state="paused"><Icon name="lock" /><span>No access</span></span>

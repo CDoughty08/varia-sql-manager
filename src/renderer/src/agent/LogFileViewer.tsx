@@ -28,6 +28,7 @@ import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
+import { agentDocumentArgs } from './document-args'
 import { NoticeChip } from './DocumentState'
 import { JobToolbarMenu, type JobMenuItem } from './JobToolbar'
 import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
@@ -787,8 +788,8 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const stepsTable = handle?.table(agentHistoryProbe, 1)
   const windowId = `lfv-${documentId}-window`
   const verbs = [
-    { command: 'agent.refreshHistory' as const, args: { tabId: documentId }, label: 'Refresh' },
-    ...state.hasAgent ? [{ command: 'agent.deleteHistory' as const, args: { tabId: documentId }, label: 'Delete History…' }] : []
+    { command: 'agent.refreshHistory' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsLogViewer'), label: 'Refresh' },
+    ...state.hasAgent ? [{ command: 'agent.deleteHistory' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsLogViewer'), label: 'Delete History…' }] : []
   ]
   // Both logs in one menu that always shows, so the header's buttons stay put as the sources change. An item says why it waits.
   const recycleAgentWhy = state.hasAgent ? service.recycleUnavailable(documentId) : 'SQL Server Agent does not run on this server.'

@@ -21,8 +21,9 @@ import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import SearchField from '../kit/SearchField'
 import { formatCount, plural } from '../results/status'
+import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
-import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import ScheduleEditor from './ScheduleEditor'
 import SchedulesTimeline from './SchedulesTimeline'
 import { newScheduleKey, scheduleJobNames, schedulesText, timelineFiltered, visibleSchedules, type SchedulesMode, type SchedulesService, type SchedulesState, type SchedulesView } from './SchedulesService'
@@ -191,6 +192,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
 export default function SchedulesDocument({ documentId }: { readonly documentId: string }) {
   const service = useWorkbench().schedules
   const { documents } = useServiceSnapshot(service)
+  const live = useDocumentLive(service, documentId)
   const state = documents[documentId]
   const model = state?.model
   const rows = useMemo(() => visibleSchedules(model, state?.view ?? 'all', state?.filter ?? '', state?.scheduleJobs), [model, state?.view, state?.filter, state?.scheduleJobs])
@@ -198,7 +200,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const timelineFilter = useDeferredValue(state?.filter ?? '')
   const timelineRead = useMemo(() => model && timelineFiltered(model, timelineFilter), [model, timelineFilter])
   const jobNames = useMemo(() => scheduleJobNames(model, state?.scheduleJobs), [model, state?.scheduleJobs])
-  const refreshVerbs = useHeaderVerbs([{ command: 'agentSchedules.refresh', args: { tabId: documentId }, label: 'Refresh' }])
+  const refreshVerbs = useHeaderVerbs([{ command: 'agentSchedules.refresh', args: agentDocumentArgs(documentId, 'activeDocumentIsAgentSchedules'), label: 'Refresh' }])
   const filterBox = useRef<HTMLInputElement>(null), root = useRef<HTMLDivElement>(null)
   // A save turns the fields off, and a created or deleted schedule takes the one being edited away: the focus goes to the selected one's row.
   const heldFocus = useHeldFocus(root, () => state?.busy ? undefined : root.current?.querySelector<HTMLElement>('.agent-schedules-row[aria-current]') ?? filterBox.current)
@@ -215,7 +217,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
     title: 'New schedule',
     icon: 'add',
     emphasis: 'primary',
-    disabled: busy || !model,
+    disabled: busy || !model || !live,
     run: () => service.newSchedule(documentId)
   }
   const tools = <>
@@ -234,7 +236,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
         <Segmented id={`${viewId}-seg`} labelledBy={viewId} value={state.view} onChange={value => service.setView(documentId, value as SchedulesView)}
           segments={[{ value: 'all', label: `All ${counts.all}` }, { value: 'unused', label: `Unused ${counts.unused}` }, { value: 'disabled', label: `Disabled ${counts.disabled}` }]} />
         <span className="activity-tools-separator" aria-hidden="true" />
-        <button type="button" className="activity-tool" disabled={busy || !service.draft(documentId)} onClick={() => service.duplicate(documentId)}><Icon name="copy" />Duplicate</button>
+        <button type="button" className="activity-tool" disabled={busy || !live || !service.draft(documentId)} onClick={() => service.duplicate(documentId)}><Icon name="copy" />Duplicate</button>
         <button type="button" className="activity-tool danger" disabled={!service.canDelete(documentId)} onClick={() => service.askDelete(documentId)}><Icon name="trash" />Delete</button>
       </>}
       <span className="field-note agent-schedules-time">Times are server time</span>
@@ -259,7 +261,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   </div>
   return <DocumentFrameView id={`agent-schedules-${documentId}`} title="Schedules"
     crumbs={[{ label: state.server }, { label: 'SQL Server Agent' }]}
-    state={<DocumentState progress={progress} unread={unreadNotice(state)} unreadLabel={schedulesText.unreadLabel} kept={keptNotice(state, 'schedules', service.live(documentId))}>
+    state={<DocumentState progress={progress} unread={unreadNotice(state)} unreadLabel={schedulesText.unreadLabel} live={live} kept={keptNotice(state, 'schedules', live)}>
       {model && <StatusPill tone="neutral" icon={null} label={`${formatCount(model.schedules.length)} ${plural(model.schedules.length, 'schedule')}`} />}
     </DocumentState>}
     tools={tools} verbs={[...refreshVerbs, newScheduleVerb]} attributes={{ 'data-agent-schedules': documentId }} body={body} />
