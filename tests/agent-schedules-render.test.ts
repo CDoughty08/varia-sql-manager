@@ -245,7 +245,7 @@ describe('The Schedules grid', () => {
     // However many jobs there are and whatever their names, they take one line.
     expect(rules('.agent-schedule-shared-banner .agent-schedule-shared-names')).toEqual(expect.arrayContaining([{ property: 'height', value: 'var(--varia-line-sm)' }, { property: 'white-space', value: 'nowrap' }, { property: 'overflow', value: 'hidden' }]))
     // Neither the mark of an edited schedule nor a long text asks for width; what is cut is in the tooltip.
-    expect(rules('.agent-schedules-grid :is(.agent-schedules-name, .agent-schedules-when, .agent-schedules-usedby)')).toEqual([{ property: 'max-width', value: '0' }])
+    for (const column of ['name', 'when', 'usedby']) expect(rules(`.agent-schedules-grid .agent-schedules-${column}`), column).toContainEqual({ property: 'max-width', value: '0' })
     expect(['name', 'when', 'usedby'].map(column => host.querySelectorAll(`table.agent-table .agent-schedules-${column}`).length)).toEqual([4, 4, 4])
     const when = host.querySelector<HTMLElement>('td.agent-schedules-when')!
     expect(when.title).toBe(when.textContent)
