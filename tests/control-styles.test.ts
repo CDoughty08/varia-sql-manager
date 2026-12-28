@@ -627,6 +627,19 @@ describe('shared control styles', () => {
     expect([value('.connect-folder-summary > .ui-summary-text', 'display'), value('.connect-folder-summary > .ui-summary-text', 'justify-content')]).toEqual(['flex', 'space-between'])
   })
 
+  it('gives a plan comparison\'s inputs more of their row than the counts, and a narrow outline\'s operator count a line of its own', () => {
+    const own = (selector: string, property: string) => allRules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    const grown = (selector: string) => { const [grow, , basis] = own(selector, 'flex')!.split(' '); return [Number(grow), parseFloat(basis)] }
+    const [inputGrow, input] = grown('.comparison-input'), [pairGrow, pair] = grown('.comparison-pair')
+    // Beside Object Explorer in a 1440 px window the row has 1160 px: a line then has room for "Right · Actual · Mode unavailable · completed · Partial execution".
+    const free = 1160 - 2 * input - pair
+    expect(free).toBeGreaterThanOrEqual(0)
+    expect(input + free * inputGrow / (2 * inputGrow + pairGrow)).toBeGreaterThanOrEqual(345)
+    expect(own('.comparison-input > span:last-child', 'text-overflow')).toBe('ellipsis')
+    expect([own('.plan-outline-meta', 'container-type'), own('.plan-outline-meta', 'flex-wrap')]).toEqual(['inline-size', 'wrap'])
+    expect(allRules.find(({ selector, at }) => selector === '.plan-outline-meta .plan-outline-summary' && at.length)?.declarations).toContainEqual({ property: 'flex-basis', value: '100%' })
+  })
+
   it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {
     expect(value('.connect-swatch-btn > .codicon', 'color')).toBe('var(--varia-editorWidget-background)')
     expect(['display', 'align-items', 'justify-content'].map(property => value('.connect-swatch-btn', property))).toEqual(['inline-flex', 'center', 'center'])

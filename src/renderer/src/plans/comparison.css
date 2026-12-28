@@ -11,11 +11,11 @@
    say how each capture ended, so they get more of the row than the counts. */
 .comparison-provenance { flex: none; border-block: 1px solid var(--varia-panel-border); }
 .comparison-inputs { display: flex; flex-wrap: wrap; align-items: center; }
-.comparison-input { display: flex; flex: 1 1 280px; align-items: center; gap: var(--varia-space-1); min-width: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 0; background: transparent; font-size: inherit; text-align: start; }
+.comparison-input { display: flex; flex: 1 1 320px; align-items: center; gap: var(--varia-space-1); min-width: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 0; background: transparent; font-size: inherit; text-align: start; }
 .comparison-input > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comparison-inputs-opened { display: flex; max-height: 20vh; overflow: auto; }
 .comparison-inputs-opened > div { flex: 1 1 0; min-width: 0; padding: 0 var(--varia-space-2) var(--varia-space-1); overflow-wrap: anywhere; }
-.comparison-pair { flex: 1 1 480px; flex-wrap: nowrap; min-width: 0; min-height: calc(var(--varia-control) + var(--varia-space-1) * 2); }
+.comparison-pair { flex: 1 1 420px; flex-wrap: nowrap; min-width: 0; min-height: calc(var(--varia-control) + var(--varia-space-1) * 2); }
 .comparison-pair > label:has(> select) { flex: 0 1 240px; }
 .comparison-counts { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comparison-provenance dd { margin: 0; }
