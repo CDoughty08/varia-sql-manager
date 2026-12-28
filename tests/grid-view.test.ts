@@ -242,6 +242,42 @@ describe('a grid whose rows are what commands act on', () => {
     again.view.dispose(); second.root.remove()
   })
 
+  it('scrolls the stack around it to the row a key moves to, and to the header with the first row', async () => {
+    // The stack shows 100 px of a grid that is 300 px tall, so none of its own rows need it to scroll.
+    const stack = document.createElement('div'), root = document.createElement('div'), scroller = document.createElement('div')
+    stack.style.overflowY = 'auto'
+    document.body.append(stack)
+    for (const [name, value] of [['clientHeight', 100], ['scrollHeight', 300]] as const) Object.defineProperty(stack, name, { value })
+    for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
+    const box = (top: number, height: number) => new DOMRect(0, top, 900, height)
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === stack) return box(0, 100)
+      const row = this.closest('[aria-rowindex]')
+      return row && root.contains(row) ? box(gridLimits.headerHeight + (Number(row.getAttribute('aria-rowindex')) - 2) * gridLimits.rowHeight - stack.scrollTop, gridLimits.rowHeight) : box(-stack.scrollTop, 300)
+    })
+    const grid = mount({ rows: 12, columns: 3, on: { root, scroller } })
+    stack.append(root)
+    const settle = async () => { await grid.frame(); await grid.frame() }
+    try {
+      await settle()
+      const down = async (times: number) => { for (let at = 0; at < times; at++) { grid.key('ArrowDown'); await settle() } }
+      await down(2)
+      expect(stack.scrollTop).toBe(0)
+      // The fourth row ends at 102 px, the sixth at 142.
+      await down(1)
+      expect(stack.scrollTop).toBe(2)
+      await down(2)
+      expect(stack.scrollTop).toBe(42)
+      grid.key('Home', { ctrlKey: true })
+      await settle()
+      expect(stack.scrollTop).toBe(0)
+      // An ancestor that only clips is not scrolled.
+      stack.style.overflowY = 'hidden'
+      await down(6)
+      expect(stack.scrollTop).toBe(0)
+    } finally { rects.mockRestore(); grid.view.dispose(); stack.remove() }
+  })
+
   it('keeps the picked row in view while a form takes the lower rows, and goes back to where the list was once it closes', async () => {
     const root = document.createElement('div'), scroller = document.createElement('div')
     let height = 300

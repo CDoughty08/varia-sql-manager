@@ -3113,10 +3113,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The header and a row over the scroll bar: a short output pane still holds the tools and the notes too, and only the grid
    scrolls. That short, the grid leaves out its summary line (GridShell). */
 .client-statistics > .local-grid { flex: 1; min-height: 52px; }
-.client-statistics > details { flex: none; }
-/* Open, the notes only add to what the pane scrolls: they take no room from the grid, so the line pressed stays put. */
-.client-statistics > details::details-content { display: flow-root; height: 0; }
-.client-statistics > details > p:last-child { padding-bottom: var(--varia-space-3); }
+.client-statistics > .client-statistics-notes { flex: none; align-self: flex-start; max-width: 100%; }
+.client-statistics-notes > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.state-chip-popover.client-statistics-notes-popover { width: min(560px, calc(100vw - 16px)); max-width: none; }
+.client-statistics-notes-popover p { margin: 0; }
 .client-statistics-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-3); }
 .client-statistics-tools label { display: flex; align-items: center; gap: var(--varia-space-2); }
 .client-statistics p { color: var(--varia-descriptionForeground); margin: var(--varia-space-2) 0; }

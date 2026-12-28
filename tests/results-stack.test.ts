@@ -285,6 +285,61 @@ describe('the stacked results', () => {
     expect(container!.querySelector<HTMLElement>('.rs-content')!.style.height).toBe('200px')
   })
 
+  it('keep every toolbar in its place while a comparison shows something else, until the pane changes', () => {
+    const { results, compare, draw, heights, all } = fixture()
+    let notices = 1
+    const listeners = new Set<() => void>()
+    vi.spyOn(compare, 'subscribe').mockImplementation(listener => { listeners.add(listener); return () => listeners.delete(listener) })
+    vi.spyOn(compare, 'noticeCount').mockImplementation(entry => entry.descriptor.kind === 'diff' ? notices : 0)
+    const say = (count: number) => { act(() => { notices = count; for (const listener of [...listeners]) listener() }) }
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    const tops = () => all('.rs-item').map(item => item.style.top), total = () => parseFloat(all('.rs-content')[0].style.height)
+    const replace = (id: number, rows: number) => { results.replaceComparison('t1', key, diff(id, rows), 'Differences: Result 1 → Result 2', ['1:1', '1:2'], { moved: new Map() }); draw() }
+    // More room than the least, so the results above would take what the comparison gives up.
+    paneHeight = 1000
+    draw()
+    const key = results.addSet('t1', diff(901, 4), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    draw()
+    const before = tops(), sizes = heights(), height = total()
+    // Exact text takes its notice away, and Changes only most of its rows: neither the results above nor the stack's end move.
+    say(0)
+    expect([tops(), heights(), total()]).toEqual([before, sizes, height])
+    replace(902, 1)
+    expect([tops(), heights(), total()]).toEqual([before, sizes, height])
+    // All rows of a longer comparison: it grows downwards.
+    replace(903, 500)
+    expect(tops()).toEqual(before)
+    expect(heights().slice(0, -1)).toEqual(sizes.slice(0, -1))
+    expect(heights().at(-1)).toBeGreaterThanOrEqual(sizes.at(-1)!)
+    // A pane of another size shares its room anew.
+    replace(904, 1)
+    paneHeight = 1200
+    draw(true, false, false)
+    draw()
+    expect(heights().at(-1)).toBeLessThan(sizes.at(-1)!)
+    expect(total()).toBe(1200)
+  })
+
+  it('scroll to a comparison that is there already when it is asked for again', async () => {
+    const { results, compare, keys, draw, all } = fixture()
+    paneHeight = 450
+    const key = results.addSet('t1', descriptor(901, { index: 0, kind: 'diff', rowsRead: 5, rowsStored: 5, rowsAvailable: 5 }), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    const made = results.getSnapshot().t1.sets.find(entry => entry.key === key)
+    vi.spyOn(compare, 'previousOf').mockImplementation(() => results.getSnapshot().t1.sets[0])
+    vi.spyOn(compare, 'existing').mockImplementation(() => made)
+    draw()
+    const stack = all('.rs-stack')[0]
+    for (const again of [() => compare.compare('t1', keys[1]), () => compare.comparePair('t1', keys[0], keys[1], { exact: false })]) {
+      act(() => { stack.scrollTop = 0; stack.dispatchEvent(new Event('scroll')) })
+      draw()
+      await act(async () => { await again() })
+      draw()
+      const item = all('.rs-item').at(-1)!
+      expect(item.querySelector('[data-grid]')?.getAttribute('data-grid')).toBe(key)
+      expect(stack.scrollTop).toBe(parseFloat(item.style.top))
+    }
+  })
+
   it('close a view by its caption\'s button, a Table\'s closing its group, moving the focus to the next caption, then the Results tab', () => {
     const { results, client, keys, draw, names, grids, splitters } = fixture()
     const [one, two, three, pivot] = keys

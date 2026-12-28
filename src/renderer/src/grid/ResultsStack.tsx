@@ -13,7 +13,7 @@ import ResultGrid from './ResultGrid'
 import { combinedTargetCount, stackReveals } from './result-picker'
 import { visibleColumnCount } from './hidden-columns'
 import { scrollbarSize } from './scrollbar'
-import { contentHeight, dragSplitter, minGridHeight, gridInView, mountedRange, revealLeft, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from './stack'
+import { contentHeight, dragSplitter, minGridHeight, gridInView, heldLayout, mountedRange, revealLeft, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum, type StackLayout } from './stack'
 
 export { scrollbarSize }
 
@@ -481,7 +481,21 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const used = [focusedEntry, tab.focused].find(key => key !== undefined && sets.some(entry => entry.key === key)), focused = used ?? sets[0]?.key
   // A lone set fills the stack, however short, so only its grid scrolls.
   const extraMin = useMemo(() => multi || count > 1 ? sets.map(entry => entryChromeHeight({ ...tab, comparisonNotices }, entry)) : undefined, [multi, count, sets, tab, comparisonNotices])
-  const layout = useMemo(() => stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} }), [paneHeight, count, weights, minHeight, content, collapsed, extraMin, multi])
+  // Sized anew when the pane, the sets, their shares or a result's own rows change. A comparison that shows something else
+  // (its options pressed, a notice dismissed) keeps the rest in place (`heldLayout`), until one of those changes again.
+  const placed = useRef<{ readonly by: readonly unknown[]; readonly layout: StackLayout; readonly shows: readonly string[]; readonly changed: ReadonlySet<EntryKey> }>(undefined)
+  const next = useMemo(() => {
+    const layout = stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} })
+    const by = [view, paneHeight, entryWeights, collapsedEntries, multi, ...sets.flatMap((entry, at) => entry.descriptor.kind === 'diff' ? [entry.key] : [entry.key, content[at], extraMin?.[at]])]
+    const shows = sets.map(entry => entry.descriptor.kind === 'diff' ? `${setKey(entry.descriptor)} ${comparisonNotices.get(entry.key) ?? 0}` : '')
+    const was = placed.current
+    if (paneHeight <= 0 || !was || was.by.length !== by.length || was.by.some((value, at) => value !== by[at])) return { by, layout, shows, changed: new Set<EntryKey>() }
+    const changed = new Set([...was.changed, ...sets.flatMap((entry, at) => shows[at] === was.shows[at] ? [] : [entry.key])])
+    // A new comparison still settles (its grid says whether its columns fit) as any other result does.
+    return { by, layout: changed.size === 0 ? layout : heldLayout(was.layout, layout, new Set(sets.flatMap((entry, at) => changed.has(entry.key) ? [at] : [])), paneHeight), shows, changed }
+  }, [view, paneHeight, count, weights, entryWeights, minHeight, content, collapsed, collapsedEntries, extraMin, multi, sets, comparisonNotices])
+  useLayoutEffect(() => { placed.current = next }, [next])
+  const layout = next.layout
   const floors = useMemo(() => setFloors(count, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {} }), [count, minHeight, content, collapsed, extraMin])
   const bare = !multi && count === 1 && !collapsed.has(0) && paneHeight > 0 && paneHeight < minHeight
   const effectiveScrollTop = paneHeight > 0 ? Math.min(scrollTopRef.current, Math.max(0, layout.total - paneHeight)) : scrollTopRef.current

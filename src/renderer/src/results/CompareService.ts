@@ -10,6 +10,7 @@ import { comparedNames, comparisonColumns, comparisonName, entryName, entryNumbe
 import { ResultError, type ResultClient, type ResultHandle } from './ResultClient'
 import { formatCount } from './status'
 import { landingFor, noneShownText, noPartnerText, partnerHiddenText, partnerKind, positionText, rowUnits, stepWithin, type DiffUnit } from '../grid/diff-navigation'
+import { stackReveals } from '../grid/result-picker'
 
 /** What a diff set compared, for its grid's strip. */
 export interface CompareInfo {
@@ -966,6 +967,12 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     return closed ? (closed.baseline ? `${closed.name} was unpinned` : `${closed.name} is closed`) : undefined
   }
 
+  /** Makes a comparison the run's focused result: Tabs selects it, and Stacked scrolls to it and opens it. */
+  private show(tabId: string, key: EntryKey): void {
+    this.results.focusEntry(tabId, key)
+    stackReveals.request(tabId, key)
+  }
+
   /** The popover's Compare: shows the comparison of its sides when the run has it, else starts it. Once the comparison is
    *  there, while the popover still shows that pair and holds the focus (`holdsFocus`, asked then), the popover closes and
    *  the comparison takes the focus. Closed meanwhile (Escape, Close, a press or key elsewhere) or moved to another pair,
@@ -979,7 +986,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const shown = this.existing(tabId, oldId, newId)
     // Show It on a pair the run has applies the popover's Exact text (D13): it only focuses the comparison when that
     // matches, else Update replaces it, with its progress, Cancel and failure in the popover as a first run's are.
-    if (shown && this.stateOf(tabId, shown)?.exact === picker.exact && o.context === undefined) { this.remember(tabId, picker, false); this.close(tabId); this.results.focusEntry(tabId, shown.key); return shown.key }
+    if (shown && this.stateOf(tabId, shown)?.exact === picker.exact && o.context === undefined) { this.remember(tabId, picker, false); this.close(tabId); this.show(tabId, shown.key); return shown.key }
     this.choose(tabId, { error: undefined, cancelled: false, refusedRows: false }, false)
     const context = o.context === undefined ? {} : { context: o.context }
     // A first run from the popover takes the match remembered for its pair of names.
@@ -999,7 +1006,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     }
     if (outcome === undefined || !same || (o.holdsFocus && !o.holdsFocus())) return undefined
     this.close(tabId)
-    this.results.focusEntry(tabId, outcome.key)
+    this.show(tabId, outcome.key)
     return outcome.key
   }
 
@@ -1039,7 +1046,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     // The run's comparison of the pair is focused and never turned Exact text off; the Exact Text variant turns it on (D13).
     const shown = this.existing(tabId, from.key, key)
     if (!shown) { await this.comparePair(tabId, from.key, key, { exact, remember: true }); return }
-    this.results.focusEntry(tabId, shown.key)
+    this.show(tabId, shown.key)
     if (o.exact && !this.stateOf(tabId, shown)?.exact) await this.replace(tabId, shown.key, { exact: true })
   }
 
@@ -1059,10 +1066,10 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const from = fromSide.entry, to = toSide.entry
     // One comparison per ordered pair: the run's is focused, not made again.
     const shown = this.existing(tabId, old, neu)
-    if (shown) { this.results.focusEntry(tabId, shown.key); return { key: shown.key } }
+    if (shown) { this.show(tabId, shown.key); return { key: shown.key } }
     // Its comparison is being swapped away: that one is focused, with its Cancel, until the swap settles.
     const leaving = this.leaving(tabId, old, neu)
-    if (leaving !== undefined) { this.results.focusEntry(tabId, leaving); return undefined }
+    if (leaving !== undefined) { this.show(tabId, leaving); return undefined }
     const pairing = pairColumns(from.descriptor.columns, to.descriptor.columns), pairs = pairing.pairs.length
     const { layout, fallback } = layoutFor(o.layout ?? this.layout(), pairs)
     const [fromName, toName] = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
@@ -1128,7 +1135,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       if (abort.signal.aborted) { this.results.discard(result.descriptor); return undefined }
       // A comparison that came back to this pair meanwhile (its swap cancelled or failed) is the pair's (D9).
       const already = this.existing(tabId, old, neu)
-      if (already) { this.results.discard(result.descriptor); this.results.focusEntry(tabId, already.key); return { key: already.key } }
+      if (already) { this.results.discard(result.descriptor); this.show(tabId, already.key); return { key: already.key } }
       const label = comparisonName(fromName, toName, o.exact)
       const externalSources = crossBudget ? [toExternalRef(fromSide, fromName), toExternalRef(toSide, toName)] : undefined
       // Only the run that holds both sets takes the diff; otherwise (a re-run, a closed tab) it is released, and the strip
@@ -1186,7 +1193,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (old !== info.left || neu !== info.right) {
       // The pair's comparison, or another one swapping into it, is focused instead (D9).
       const other = this.existing(tabId, old, neu)
-      if (other && other.key !== key) { this.results.focusEntry(tabId, other.key); return { key: other.key } }
+      if (other && other.key !== key) { this.show(tabId, other.key); return { key: other.key } }
       // The pair's first run is in flight: it will be the pair's comparison, so this one stays as it is, and says why.
       const first = items?.get(pairId(old, neu))
       if (first && !first.abort.signal.aborted) {
@@ -1555,7 +1562,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (!notice || this.actionableReason(tabId) !== undefined) return undefined
     this.clearActionable(tabId)
     const outcome = await this.comparePair(tabId, notice.old, notice.neu, { ...notice.options, context: 0 })
-    if (outcome && 'key' in outcome) { this.results.focusEntry(tabId, outcome.key); return outcome.key }
+    if (outcome && 'key' in outcome) { this.show(tabId, outcome.key); return outcome.key }
     return undefined
   }
 

@@ -92,6 +92,19 @@ export function stackLayout(paneHeight: number, count: number, weights: readonly
 }
 
 /**
+ * The layout after only `changed` sets (comparisons whose options were pressed) show something else. Nothing above the
+ * control just pressed may move, and the stack may not get shorter, which would clamp its scroll and move it too: every
+ * other set keeps its height, and a changed one only grows, downwards.
+ */
+export function heldLayout(before: StackLayout, next: StackLayout, changed: ReadonlySet<number>, paneHeight: number): StackLayout {
+  const heights = before.heights.map((height, index) => changed.has(index) ? Math.max(height, next.heights[index]) : height)
+  const offsets: number[] = []
+  let top = 0
+  for (const height of heights) { offsets.push(top); top += height + g.splitter }
+  return { heights, offsets, total: Math.max(Math.floor(paneHeight), top - g.splitter) }
+}
+
+/**
  * The shortest each set may be: a collapsed set its caption, one sized to its rows those rows (when fewer than the minimum),
  * any other the minimum. The layout and the splitters keep to the same floors, so a splitter never moves a set the other way.
  */

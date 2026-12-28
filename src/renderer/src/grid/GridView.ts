@@ -371,7 +371,7 @@ export class GridView {
   /** Search in results' marks, while the tab has a search. */
   private searchMarks: GridMarks | undefined
   /** A search match revealed in this grid, to bring into view in the panes around it (the results stack) once painted. */
-  private outerReveal: { readonly row: number; readonly column: number; frames: number } | undefined
+  private outerReveal: { readonly row: number; readonly column: number; readonly rowOnly?: true; frames: number } | undefined
   private links: Uint8Array
   private numeric: Uint8Array
   private readonly gid = nextGridId++
@@ -617,14 +617,14 @@ export class GridView {
             // Nothing is picked: the first arrow picks the first row in view rather than the one after it.
             const row = Math.min(this.viewport?.firstRow ?? 0, rows - 1)
             this.select(cellSelection(this.o.entry, row, 0))
-            this.reveal(row, 0)
+            this.revealActive(row, 0)
             return true
           }
           const current = chosen ?? firstCell(this.o.entry)
           const pageHeight = this.o.outerScroll && this.outerViewportHeight > 0 ? Math.min(this.viewportHeight, this.outerViewportHeight) : this.viewportHeight
           const next = navigate(current, action, { rows, columns, pageRows: pageStep(pageHeight - g.headerHeight) })
           this.select(next)
-          this.reveal(next.active.row, next.active.column)
+          this.revealActive(next.active.row, next.active.column)
           return true
         }
       }
@@ -1342,6 +1342,13 @@ export class GridView {
     this.schedule()
   }
 
+  /** Scrolls the cell a key moved to into view, in the stack around the grid too: a stacked grid can be taller than what
+   *  shows of it. */
+  private revealActive(row: number, column: number): void {
+    this.reveal(row, column)
+    this.outerReveal = { row, column, rowOnly: true, frames: 10 }
+  }
+
   /** Finds and watches the nearest vertically scrolling ancestor for natural-height outer-scroll virtualization. */
   private bindOuterScroller(): void {
     this.stopOuterScroll?.()
@@ -1382,12 +1389,27 @@ export class GridView {
         if (this.disposed || !el.isConnected) return
         const info = this.slots.get(el)
         if (!info?.row?.shown || info.row.row !== row || !info.cell?.shown || info.cell.column !== column) return
-        if (this.needsOuterReveal(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        if (target.rowOnly) this.revealRowAround(el, row)
+        else if (this.needsOuterReveal(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       })
       return
     }
     if (--target.frames <= 0) this.outerReveal = undefined
     else this.schedule()
+  }
+
+  /** Brings a cell's row into view in what scrolls around the grid, as little as it takes, and the header with the first
+   *  row. The grid's own scroll is `reveal`'s, which knows its header and pinned columns. */
+  private revealRowAround(el: HTMLElement, row: number): void {
+    const view = windowOf(this.root)
+    for (let around = this.root.parentElement; around; around = around.parentElement) {
+      if (around.scrollHeight <= around.clientHeight + 1 || around.clientHeight <= 0) continue
+      const cell = el.getBoundingClientRect(), start = around.getBoundingClientRect().top + around.clientTop, end = start + around.clientHeight
+      const top = row === 0 ? Math.min(cell.top, this.root.getBoundingClientRect().top) : cell.top
+      const by = top < start - 0.5 ? top - start : cell.bottom > end + 0.5 ? Math.min(cell.bottom - end, top - start) : 0
+      if (by === 0 || !/^(?:auto|scroll|overlay)$/.test(view.getComputedStyle(around).overflowY)) continue
+      around.scrollTop += by < 0 ? Math.floor(by) : Math.ceil(by)
+    }
   }
 
   /** Whether `el` falls outside the visible client box of `this.scroller` or any scrollable ancestor. */
