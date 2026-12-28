@@ -219,7 +219,7 @@ import { ProfilePeekService } from '../results/ProfilePeekService'
 import { gesturesFor, type GestureService } from './gestures'
 import { ShortcutsService } from './ShortcutsService'
 import { MenuStatePublisher } from './menu-state'
-import { focusHeld, focusWhenDrawn, modalOpen, openModal } from './modal'
+import { focusHeld, focusWhenDrawn, focusYields, modalOpen, openModal } from './modal'
 import { nextFrame as frame } from './frame'
 import { registerMonacoWindow } from './monaco-windows'
 import { requestFrame, windows, type PopoutWindowKind, type WindowRegistry } from './windows'
@@ -892,7 +892,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // has drawn them.
   const ssisFocusHost = (attribute: string): SsisFocusHost => ({
     root: id => findInWindows(`[${attribute}="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
-    focusHeld, input: () => windows.inputRevision, frame
+    focusHeld, yields: focusYields, input: () => windows.inputRevision, frame
   })
   const ssisFocus = ssisFocuser({ get: id => ssisProperties.get(id), subscribe: listener => ssisProperties.subscribe(listener) }, ssisFocusHost('data-ssis-document'))
   const ssisCatalogFocus = ssisFocuser({

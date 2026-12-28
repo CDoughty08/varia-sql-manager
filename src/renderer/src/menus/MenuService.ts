@@ -11,8 +11,10 @@ import type { ThemeState } from '../../../shared/theme/types'
 import type { WorkspaceId } from '../../../shared/workspace'
 import type { CommandService } from '../core/commands'
 import { onUnexpectedError } from '../core/errors'
-import { isElement, type FocusAdapter } from '../core/focus'
+import { Emitter } from '../core/events'
+import { isElement, isNode, type FocusAdapter } from '../core/focus'
 import type { KeyDownEvent } from '../core/keybindings'
+import { focusUnlessTaken } from '../core/modal'
 import { SnapshotStore } from '../core/store'
 import type { Timers } from '../core/timers'
 import type { CommandArgs, Disposable } from '../core/types'
@@ -172,6 +174,7 @@ export class MenuService implements Disposable {
   private dismissed?: BeforeTabMenu
   /** The document of the tab the open context menu is for. */
   private tab?: string
+  private readonly leaveTab = new Emitter<Element>()
   /** The latest non-DOM focus token outside the menus, the menubar, and the quick input (for stateless fixtures). */
   private lastFocus: unknown
   /** The latest focused DOM element per window Document, so Main's menubar never restores focus to a popout window. */
@@ -273,6 +276,8 @@ export class MenuService implements Disposable {
   }
   ownsKeyboard(): boolean { return this.controller.ownsKeyboard() }
   menuTab(): string | undefined { return this.tab }
+  /** Fires as focus is given back from a tab that had it only for its menu: the tab is not where the user was. */
+  onDidLeaveTab(listener: (tab: Element) => void): Disposable { return this.leaveTab.subscribe(listener) }
   /** The DOM element focus will return to when the currently open menu closes, if any. */
   restoreElement(): Element | undefined { return this.ownsKeyboard() && isElement(this.restoreTarget) ? this.restoreTarget : undefined }
   close(reason: CloseReason): void { this.controller.close(reason) }
@@ -609,12 +614,19 @@ export class MenuService implements Disposable {
     if (reason !== 'activate' && reason !== 'focus') this.giveBack(dismissed && reason !== 'shortcut' ? dismissed : { focus: this.restoreTarget, tab: this.restoreTab })
   }
   /** Returns focus. When that place was nowhere, or cannot have it any more, the document shown beside a tab pressed for its
-   *  menu gets it: it would be nowhere, or still on that tab, which the next Backspace would close. */
+   *  menu gets it: it would be nowhere, or still on that tab, which the next Backspace would close. A press that closed the
+   *  menu has yet to focus what it lands on, which keeps the focus. */
   private giveBack({ focus, tab }: BeforeTabMenu): void {
-    this.options.focus.restore(focus)
-    if (!tab || this.options.modalOpen()) return
-    const now = this.options.focus.capture()
-    if (now === undefined || now !== focus && tab.element.contains(now as Node)) this.options.focusBeside?.(tab)
+    focusUnlessTaken(() => {
+      this.options.focus.restore(focus)
+      if (!tab || this.options.modalOpen()) return
+      const now = this.options.focus.capture()
+      if (now !== undefined && (now === focus || !tab.element.contains(now as Node))) return
+      this.options.focusBeside?.(tab)
+      // A document that takes the focus a frame later: the tab must not hold it meanwhile.
+      if (isElement(now) && this.options.focus.capture() === now) now.blur()
+    })
+    if (tab && !(isNode(focus) && tab.element.contains(focus))) this.leaveTab.emit(tab.element)
   }
   dispose(): void {
     for (const detach of [...this.detachers]) detach()
@@ -622,6 +634,7 @@ export class MenuService implements Disposable {
     this.unmarkNative()
     this.menuFor.clear()
     this.controller.dispose()
+    this.leaveTab.dispose()
     this.subscriptions.forEach(subscription => subscription.dispose())
     this.access.dispose()
   }
