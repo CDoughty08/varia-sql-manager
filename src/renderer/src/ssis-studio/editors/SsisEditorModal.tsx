@@ -354,7 +354,7 @@ export default function SsisEditorModal({
       revision: dirtyRevision,
       name: dirtyDocName,
       projectId,
-      dispose: () => disp.dispose()
+      dispose: () => disp?.dispose?.()
     }
     existing?.dispose()
   }, [ssisStudio, dirty, dirtyRevision, editorDocId, dirtyDocName, projectId, packageId, clearDirtyRegistration])
@@ -368,7 +368,7 @@ export default function SsisEditorModal({
     const disp = ssisStudio.onDidDiscardDirtyDocument(docId => {
       if (docId === editorDocId) forceCloseRef.current()
     })
-    return () => disp.dispose()
+    return () => disp?.dispose?.()
   }, [ssisStudio, editorDocId])
 
   return <DialogWindow

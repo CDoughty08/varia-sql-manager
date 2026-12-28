@@ -359,7 +359,7 @@ export default function PackageDesignerTab({
   const workspaceKind = ownerSolution.kind
   const standalonePackageId = ownerSolution.standalonePackage?.id
   const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
-  const hasDirtyOpenEditor = useServiceSelector(ssisStudio, s => s.dirtyDocuments.some(doc => isSsisEditorDirtyDoc(doc.id, packageId)))
+  const hasDirtyOpenEditor = useServiceSelector(ssisStudio, s => s.dirtyDocuments?.some(doc => isSsisEditorDirtyDoc(doc.id, packageId)) ?? false)
   const allConnections = useServiceSnapshot(connections)
   const sqlServerConnections = useMemo(
     () => allConnections
@@ -979,17 +979,20 @@ export default function PackageDesignerTab({
   }, [durableStore, packageId, saveLogicalPackage])
 
   const saveOpenEditorsAndPackage = useCallback(async (): Promise<boolean> => {
-    const editorDocs = ssisStudio.getSnapshot().dirtyDocuments.filter(doc => isSsisEditorDirtyDoc(doc.id, packageId))
+    const editorDocs = (ssisStudio.getSnapshot().dirtyDocuments ?? []).filter(doc => isSsisEditorDirtyDoc(doc.id, packageId))
     for (const doc of editorDocs) {
-      const applied = await ssisStudio.dirtyCloseGuard.saveDocument(doc.id)
+      const applied = ssisStudio.dirtyCloseGuard ? await ssisStudio.dirtyCloseGuard.saveDocument(doc.id) : true
       if (!applied || !mountedRef.current) return false
     }
     return ensureAllPackageChangesSaved()
   }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
 
   const confirmOpenEditorsThenSavePackage = useCallback(async (): Promise<boolean> => {
-    const confirmed = await ssisStudio.confirmPackageEditorsDirty(packageId)
-    if (!confirmed || !mountedRef.current) return false
+    const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(doc => isSsisEditorDirtyDoc(doc.id, packageId))
+    if (hasDirtyEditors) {
+      const confirmed = await ssisStudio.confirmPackageEditorsDirty(packageId)
+      if (!confirmed || !mountedRef.current) return false
+    }
     return ensureAllPackageChangesSaved()
   }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
 
@@ -3003,7 +3006,7 @@ export default function PackageDesignerTab({
       },
       isDirty: () => Boolean(historyRef.current?.isLogicalDirty)
         || (durableStore ? durableStore.isAnyDataFlowDirty(packageId) : false)
-        || ssisStudio.getSnapshot().dirtyDocuments.some(doc => isSsisEditorDirtyDoc(doc.id, packageId)),
+        || (ssisStudio.getSnapshot().dirtyDocuments?.some(doc => isSsisEditorDirtyDoc(doc.id, packageId)) ?? false),
       save: () => propSourceStateRef.current.saveOpenEditorsAndPackage(),
       editExecutable: id => propSourceStateRef.current.openExecutableEditor(id, { forceModal: true }),
       editConstraint: id => propSourceStateRef.current.openConstraintEditor(id)
