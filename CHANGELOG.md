@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changes to everyday use
+
+- **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
+
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
@@ -45,6 +49,11 @@
 - **Property pages changed shape while loading:** A job, a table, a database or the Integration Services catalog now opens with its buttons in their final places, and what is being read is shown in the header, as it is in New Database and Restore Database. Jobs and tables also show all their tabs and facts at once. The title stays where it is when a job's state arrives, and in a narrow tab a state in the header no longer starts a second line that pushes the page down. New Job no longer shows a job's tabs before its start panel.
 - **A read-only page moved down when it finished loading:** The reason a table, a database, the Integration Services catalog or a SQL Server Agent page is read-only was a line above the page. It is now a Read-only label in the header, and a click on it shows the reason. New Database says there in the same way that you do not have permission to create one.
 - **Buttons moved when an SSIS run preview loaded:** The preview in All Executions has its whole header from the start, so Open and Refresh stay where they are when the run arrives.
+- **New Query was not connected when no query was open:** It now uses the server and database selected in Object Explorer, or the only connected server.
+- **A key pressed after closing a tab's menu could close the tab:** Right-clicking a tab left the keyboard on it, so Backspace or Delete closed it. If you choose nothing in the menu, the keyboard now goes back to where it was.
+- **The keyboard was lost when a panel closed, opened or moved:** Typing and F5 did nothing until you clicked. The keyboard now goes to a panel that is still open, or to the one you opened or moved, in SSIS Studio too.
+- **Typing did nothing right after Varia started:** The query on screen now has the keyboard, also when your last tabs are restored.
+- **Tab names cut off the table or database:** Tabs of the table designer, Properties, Restore, comparisons and SQL Server Agent now shorten the name of the page first, so you can tell two tables apart.
 
 ## [0.13.2] - 2026-12-26
 

@@ -70,8 +70,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   and unpinned shelves stay visible while at least one tab is open (closing the last tab reveals the workspace
   watermark cleanly), and each group is a region named "Editor group: " plus its shown document's name. Cross-workspace
   tab drags are isolated so SQL and SSIS tabs never drop into the opposite workspace.
-- **Tab keys.** Left, Right, Home and End on a focused tab choose the tab they reach (focus restored by a closing menu, or
-  a right-click, chooses nothing); Delete or Backspace is File › Close. These are catalogue keys KeybindingService takes
+- **Tab keys.** Left, Right, Home and End on a focused tab choose the tab they reach (a right-click chooses nothing, and
+  closing its menu without a choice returns the keyboard to where it was before the click); Delete or Backspace is File › Close. These are catalogue keys KeybindingService takes
   before Dockview. Keys on a focused tab (Delete, Ctrl+W, F2, Split Editor, the moves) act on that tab, shown or not:
   KeybindingService passes it as `tabId` (`keyArgs`) to the query tab menu's commands only (`actsOnTab`,
   `EditorGroupService.focusedDocument`). Other keys, such as F5, follow the shown document; menus and the palette act on
@@ -152,7 +152,8 @@ Last Query, or results while focus is in the results pane):
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).
-- **Close All But This** and **Close to the Right** leave pinned tabs open.
+- **Close All But This** and **Close to the Right** act on the tab's own editor group and leave pinned tabs open. **Close
+  All** closes the tabs of every group and window.
 - **Closing several unsaved documents** in SQL Workbench (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
   lists them with their files, all checked. Save Selected saves the checked ones and closes the rest without saving,
   Don't Save Any closes them all, and Cancel closes nothing. Canceling a file dialog on the way stops there. A single
@@ -169,7 +170,8 @@ Last Query, or results while focus is in the results pane):
   for a modifier with it (`documentTabs.close`).
 - **New query.** Each group's **+**, or a double-click on empty strip space, opens a new query there with the shown
   document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works, and
-  takes the keyboard from a focused tab or Object Explorer.
+  takes the keyboard from a focused tab or Object Explorer. With no document open, the new query uses the server and
+  database selected in Object Explorer, or the only connected server.
 - **Reopen Closed Query** (File or a tab's menu; Ctrl+Shift+T, Cmd+Shift+T on macOS) reopens the last successfully closed
   SQL query as an **unsaved, disconnected copy** with its name, text, first caret, line ending and database, but no saved
   file, SQL session, transaction or results (Save asks for a file). Reconnecting to its remembered server keeps the
@@ -236,6 +238,9 @@ or loads. Saving under a name already in use replaces that layout, and the dialo
 **Reset Window Layout** returns Object Explorer to the left of Query editor. Loading a named layout restores
 those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences
 alone. A layout with both panels closed stays empty. Use the Window menu to reopen either panel.
+
+When a panel closes or moves into a window of its own, the keyboard goes to a panel that still shows, the query first, or
+to the empty workspace's button. A panel you open or move has it. SSIS Studio's panels do the same.
 
 Varia keeps SQL layouts in `workspace-layouts-v4.json`. On upgrade, Varia reads the older `workspace-layouts.json`
 once and leaves it in place for older versions. Changes made there after upgrading stay separate. Loading an

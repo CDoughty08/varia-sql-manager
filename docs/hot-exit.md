@@ -23,7 +23,8 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
   before eligible targets reconnect.
 - Queries reopen with output hidden. Showing it again uses your last [output position and sizes](editor-groups.md#in-the-editor).
   The session keeps no output preferences, results or Plan History document. Restoring a query never reopens a
-  closed Query editor panel or takes the foreground from Object Explorer.
+  closed Query editor panel or takes the foreground from Object Explorer. The query shown after a start has the keyboard,
+  unless you pressed a key or clicked before it was ready.
 - If the renderer crashes while reopening tabs (at startup or after Reload Window), Reload in the crash dialog retries
   the same checkpoint, unsaved text included.
 
