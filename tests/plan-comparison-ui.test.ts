@@ -72,8 +72,9 @@ const click = (name: string) => act(async () => Array.from(host.querySelectorAll
 const documents = { registerProvider: () => ({ dispose() {} }), getSnapshot: () => docState, subscribe: () => () => {},
   get: (id: string) => docState.documents.find(d => d.id === id), isFilling: () => false,
   getModel: (id: string) => ({ getValue: () => '<' + id + '/>', getValueLength: () => 4, getVersionId: () => 1 }) } as unknown as Workbench['documents']
+const execute = vi.fn()
 async function render(show = true, active = true) {
-  const workbench = { retainedPlans: history, planPreparation: cache, planHistory, documents, files: { open: vi.fn() } } as unknown as Workbench
+  const workbench = { retainedPlans: history, planPreparation: cache, planHistory, documents, commands: { execute } } as unknown as Workbench
   await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: show ? createElement(PlanComparison, { close, active }) : null })))
 }
 beforeEach(() => {
@@ -609,4 +610,11 @@ it('says in words how the run behind each retained snapshot ended', async () => 
   const sides = lines.map(line => host.ownerDocument.getElementById(line.getAttribute('aria-controls')!)!)
   expect(lines.map(line => line.textContent)).toEqual([expect.stringContaining(' · canceled'), expect.stringContaining(' · completed with errors')])
   expect(sides.map(side => side.querySelector('dd')!.textContent)).toEqual(['cancelled · canceled', 'completedWithErrors · completed with errors'])
+})
+
+it('opens a saved plan through the command, which puts the keyboard in it', async () => {
+  await render()
+  execute.mockClear()
+  await click('Open saved plan…')
+  expect(execute.mock.calls).toEqual([['file.open', undefined, 'toolbar']])
 })
