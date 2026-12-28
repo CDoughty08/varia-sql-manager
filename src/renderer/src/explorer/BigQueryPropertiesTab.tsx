@@ -23,6 +23,7 @@ import ObjectInspectorFrame, { ObjectInspectorFrameView, type InspectorTab } fro
 import type { InspectorSurface } from '../kit/object-inspector'
 import RatioBar from '../kit/RatioBar'
 import Skeleton from '../kit/Skeleton'
+import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import SearchField from '../kit/SearchField'
 import { googleSqlLanguageId } from '../languages/googlesql'
@@ -180,6 +181,15 @@ export interface BigQueryInspectorController {
   readonly reloadPreview: () => void
   readonly cancelPreview: () => void
   readonly onFollow?: (target: ObjectRef, label: string) => void
+}
+
+/** A read that failed over properties that were read before, as a chip in the header: the tabs and the page below keep their place. */
+function RefreshFailedChip({ message, context, retry }: { readonly message: string; readonly context: string; readonly retry?: () => void }) {
+  const [open, setOpen] = useState(false)
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={message}
+    popoverAriaLabel="Refresh failed" autoFocusOnKeyboard triggerContent={<><Icon name="warning" /><span>Refresh failed</span></>}>
+    {dismiss => <InlineError role="status" message={message} context={context} actions={retry ? [{ label: 'Retry', run: () => { dismiss(); retry() } }] : []} />}
+  </StateChipPopover>
 }
 
 /** A tab whose properties have not arrived, or could not be read. */
@@ -631,10 +641,25 @@ export function BigQueryInspectorBody({
     : undefined
   const subtitle = formatBigQuerySubtitle(view.kind, value?.type, view.subtype)
   const pills = bigQueryHeaderPills(view.kind, value, view.subtype)
-  const state = <span className="bq-props-pills">
-    <StatusPill tone="neutral" variant="tag" size="small" label="BigQuery" />
-    {pills.map(pill => <StatusPill key={pill.id} tone={pill.tone} size="small" icon={null} label={pill.label} title={pill.title} />)}
-  </span>
+  const errorContext = view.kind === 'bqDataset'
+    ? `BigQuery Properties - ${view.project}.${view.dataset}`
+    : `BigQuery Properties - ${view.project}.${view.dataset}.${view.name}`
+  const retry = live ? () => controller.refresh({ keepDdl: true }) : undefined
+  const refreshFailed = value && view.error
+  // In a document the kind stands with the pills, so a failed refresh's chip finds its room among them and the path and the name keep theirs.
+  const full = surface === 'full'
+  const state = <>
+    <span className="bq-props-state" style={{ '--bq-props-more-pills': pills.length } as CSSProperties}>
+      {full && <span className="document-subtitle">{subtitle}</span>}
+      <span className="bq-props-pills">
+        <StatusPill tone="neutral" variant="tag" size="small" label="BigQuery" />
+        {pills.map(pill => <StatusPill key={pill.id} tone={pill.tone} size="small" icon={null} label={pill.label} title={pill.title} />)}
+      </span>
+      {refreshFailed && <span className="bq-props-failed"><RefreshFailedChip message={refreshFailed} context={errorContext} retry={retry} /></span>}
+    </span>
+    {/* There before the failure is, or a screen reader would not announce it. */}
+    <span className="visually-hidden" role="status">{refreshFailed ? `Refresh failed. ${refreshFailed}` : ''}</span>
+  </>
 
   const anonymousTemp = view.kind === 'bqTable' && view.dataset.startsWith('_')
   const node = explorerNodeFor(view, live)
@@ -708,18 +733,15 @@ export function BigQueryInspectorBody({
     || bigQueryLifecycleFacts(value).length > 0
   )
 
-  const errorContext = view.kind === 'bqDataset'
-    ? `BigQuery Properties - ${view.project}.${view.dataset}`
-    : `BigQuery Properties - ${view.project}.${view.dataset}.${view.name}`
-  const banner = view.error
-    ? <InlineError message={view.error} context={errorContext}
-      actions={live ? [{ label: 'Retry', run: () => controller.refresh({ keepDdl: true }) }] : []} />
+  // Only over a page with nothing on it: once there are properties, a failed read is the header's chip.
+  const banner = view.error && !value
+    ? <InlineError message={view.error} context={errorContext} actions={retry ? [{ label: 'Retry', run: retry }] : []} />
     : undefined
 
   const frameProps = {
     id: idPrefix,
     title: displayText(view.name),
-    subtitle,
+    subtitle: full ? undefined : subtitle,
     crumbs,
     state,
     tools,

@@ -1626,6 +1626,25 @@ describe('P1-26, P2-02, P2-04, P2-08: Interactive SchemaPropagationDrawer, Colum
     }
   })
 
+  it('says that the columns and diagnostics of a Data Flow are loading, or could not be loaded, rather than that it has none', () => {
+    const panel = (unread: 'loading' | 'failed' | undefined) => {
+      const host = document.createElement('div'), root = createRoot(host)
+      act(() => root.render(createElement(ColumnLineagePanel, { unread, components: [], tracesByLineageId: {}, diagnostics: [], activeLineageId: null, selectedComponentId: null, onSelectLineage: vi.fn(), onFocusComponent: vi.fn() })))
+      const columns = host.querySelector('.ssis-lineage-empty')!.textContent, count = [...host.querySelectorAll('.ssis-sub-tab-count')].map(item => [item.textContent, item.getAttribute('data-room'), item.getAttribute('aria-hidden')])
+      act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent!.includes('Diagnostics'))!.click())
+      const diagnostics = host.querySelector('.ssis-lineage-body')!.textContent
+      act(() => root.unmount())
+      return [columns, count, diagnostics]
+    }
+    expect(panel('loading')).toEqual(['Loading columns…', [['', 'empty', 'true']], 'Loading diagnostics…'])
+    expect(panel('failed')).toEqual(['This Data Flow could not be loaded, so its columns are not known.', [['', 'empty', 'true']], 'This Data Flow could not be loaded, so its diagnostics are not known.'])
+    expect(panel(undefined)).toEqual([expect.stringContaining('No columns in this Data Flow yet'), [['0', '', null]], expect.stringContaining('0')])
+    // The count is out of sight then, in the room it will take, so the Diagnostics tab does not move when it comes.
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\.ssis-sub-tab-count\[data-room\] \{[^}]*min-width: calc\(2ch/)
+    expect(css).toMatch(/\.ssis-sub-tab-count\[data-room="empty"\] \{ visibility: hidden; \}/)
+  })
+
   it('P2-04: Toolbox & DataFlowToolbox trim whitespace queries, dismiss popover on Escape/outside-click, and honor Shift+Double-Click', () => {
     const onInsertShared = vi.fn()
     const host = document.createElement('div')
