@@ -48,11 +48,10 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
     private async Task LinkAsync(Side side)
     {
         string database = side.Database, mode = side.Behind ? "ASYNCHRONOUS_COMMIT" : "SYNCHRONOUS_COMMIT";
-        string Replica(Box box) => $"N'{_names[box]}' WITH (ENDPOINT_URL = 'tcp://{box.Name}:5022', AVAILABILITY_MODE = {mode}, FAILOVER_MODE = MANUAL, SEEDING_MODE = AUTOMATIC, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL))";
+        string Replica(Box box) => $"N'{_names[box]}' WITH (ENDPOINT_URL = 'tcp://{box.Name}:5022', AVAILABILITY_MODE = {mode}, FAILOVER_MODE = MANUAL, SEEDING_MODE = AUTOMATIC, SESSION_TIMEOUT = 5, SECONDARY_ROLE (ALLOW_CONNECTIONS = ALL))";
         await Master(Main).ScalarAsync($"BACKUP DATABASE [{database}] TO DISK = 'NUL'");
         await Master(Main).ScalarAsync($"CREATE AVAILABILITY GROUP [{database}] WITH (CLUSTER_TYPE = NONE) FOR REPLICA ON {Replica(Main)}, {Replica(Copy)}");
-        await UntilAsync("the copy joins", async () => { await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] JOIN WITH (CLUSTER_TYPE = NONE)"); return true; });
-        await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] GRANT CREATE ANY DATABASE");
+        await UntilAsync("the copy joins", async () => { await Master(Copy).ScalarAsync($"IF NOT EXISTS (SELECT * FROM sys.availability_groups WHERE name = '{database}') ALTER AVAILABILITY GROUP [{database}] JOIN WITH (CLUSTER_TYPE = NONE)"); await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] GRANT CREATE ANY DATABASE"); return true; });
         // Only now, because a copy that may not make a database yet gives up, and nothing tries again by itself.
         await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] ADD DATABASE [{database}]");
         var waited = Stopwatch.StartNew();
@@ -75,7 +74,7 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
     private static async Task<string> SeedingAsync(Box box, string database) => $"{await Master(box).ScalarAsync($"""
         SELECT CONCAT((SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(s.start_time, ' ', s.current_state, ' ', s.failure_state_desc, ' ', s.error_code, ' tried ', s.number_of_attempts)), '; ') FROM sys.dm_hadr_automatic_seeding AS s JOIN sys.availability_groups AS g ON g.group_id = s.ag_id WHERE g.name = '{database}'),
           ' / replicas: ', (SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(role_desc, ' ', connected_state_desc, ' ', last_connect_error_number)), '; ') FROM sys.dm_hadr_availability_replica_states AS r JOIN sys.availability_groups AS g ON g.group_id = r.group_id WHERE g.name = '{database}'),
-          ' / database: ', (SELECT CONCAT(state_desc, ' ', DATABASEPROPERTYEX(name, 'Updateability')) FROM sys.databases WHERE name = '{database}'),
+          ' / database: ', (SELECT CONCAT(state_desc, ' ', CONVERT(nvarchar(20), DATABASEPROPERTYEX(name, 'Updateability'))) FROM sys.databases WHERE name = '{database}'),
           ' / states: ', (SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(is_local, ' ', synchronization_state_desc, ' ', suspend_reason_desc)), '; ') FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID('{database}')))
         """)}";
 
