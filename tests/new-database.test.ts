@@ -1,4 +1,6 @@
-import { createElement } from 'react'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { actionLimits } from '../src/shared/actions/catalog'
@@ -13,12 +15,13 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { setScriptOpen } from '../src/renderer/src/kit/document-frame'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import NewDatabase from '../src/renderer/src/new-database/NewDatabase'
-import { filegroupsFor, fileTypesFor, newDatabaseDesign, newDatabaseKey, newDatabaseMessages, newDatabaseStateProblems, previewDelayMs } from '../src/renderer/src/new-database/NewDatabaseService'
+import { filegroupsFor, fileTypesFor, newDatabaseDesign, newDatabaseKey, newDatabaseMessages, newDatabaseShownProblems, newDatabaseStateProblems, previewDelayMs } from '../src/renderer/src/new-database/NewDatabaseService'
 import { databaseModel } from './fixtures/database-properties'
 import { deferred } from './fixtures/documents'
 import { expectStopped } from './fixtures/stopped'
 import { connectionInfo, manualTimers, workbenchFixture } from './fixtures/workbench'
 
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -172,7 +175,126 @@ function opened(model = newDatabaseModel(), readFails = false) {
   return { ...fixture, newDatabase, documents, id, state, executes, clock, reconcile, begin }
 }
 
+/** The document drawn in the page, for what only real focus shows. */
+function mount(fixture: ReturnType<typeof opened>): HTMLElement {
+  const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+  act(() => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, platform: 'win32' } as unknown as Workbench, children: createElement(NewDatabase, { documentId: fixture.id }) })) })
+  cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
+  return container
+}
+
 describe('New Database as a document', () => {
+  it('says what is wrong with an added row once its name is left or OK is pressed, at its own table', async () => {
+    const fixture = opened(), { newDatabase, id, state } = fixture
+    await settled()
+    const page = mount(fixture)
+    const shown = () => [...page.querySelectorAll('.property-field-error')].map(item => item.textContent)
+    const marks = () => [...page.querySelectorAll<HTMLElement>('.document-nav [data-section]')].filter(item => item.querySelector('[data-icon="error"], .codicon-error')).map(item => item.dataset.section)
+    const field = (label: string) => page.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const press = (label: string) => act(async () => { [...page.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === label)!.click() })
+    // The end of a name that does not fit shows, as of a path.
+    expect([...page.querySelectorAll('input[aria-label^="Logical Name of"]')].map(input => input.classList.contains('end-input'))).toEqual([true, true])
+    // The database's name is not an error either while another field is filled in first, but it is once it is left empty: OK
+    // waits for it. The files that follow it say nothing of their own.
+    act(() => newDatabase.setOwner(id, 'sa'))
+    expect([shown(), newDatabase.canCreate(id)]).toEqual([[], false])
+    const name = page.querySelector<HTMLInputElement>('[data-new-database-focus]')!, room = () => name.closest('.property-field')!.querySelector('.property-field-reserve')?.getAttribute('data-reserve')
+    expect(room()).toBe('Enter a database name.')
+    act(() => name.focus())
+    act(() => name.blur())
+    expect([shown(), marks(), room(), page.querySelectorAll('.new-database-problems').length]).toEqual([['Enter a database name.'], ['general'], undefined, 0])
+    expect(name.getAttribute('aria-invalid')).toBe('true')
+    // What is wrong with their other fields is said, name or not.
+    const [data, log] = state().files
+    act(() => { newDatabase.setFile(id, data.key, { sizeMb: 0 }); newDatabase.setFile(id, log.key, { path: 'relative' }) })
+    expect(shown()).toEqual(['Enter a database name.', 'File 1: the initial size is a whole number of MB from 1 to 16,777,215.', expect.stringContaining('_log: Enter a full path')])
+    expect([...page.querySelectorAll('table [aria-invalid="true"]')].map(item => item.getAttribute('aria-label'))).toEqual(['Initial Size (MB) of File 1', 'Path of _log'])
+    act(() => { newDatabase.setFile(id, data.key, { sizeMb: data.sizeMb }); newDatabase.setFile(id, log.key, { path: log.path }) })
+    expect(shown()).toEqual(['Enter a database name.'])
+    act(() => newDatabase.setName(id, 'Sales'))
+    expect([shown(), room()]).toEqual([[], 'Enter a database name.'])
+    await press('Add Filegroup to Rows')
+    expect(document.activeElement).toBe(field('Name of filegroup 2'))
+    expect([shown(), marks(), newDatabase.canCreate(id)]).toEqual([[], [], true])
+    // The line's room is there already, in the words it will have, so the click that leaves the field finds everything in place.
+    const rows = () => page.querySelector(`[aria-labelledby="${id}-new-filegroups-rows"][role="group"]`)!
+    expect(rows().querySelector('.property-field-reserve')?.getAttribute('data-reserve')).toBe('Enter a name for the filegroup.')
+    act(() => field('Name of filegroup 2').blur())
+    expect(shown()).toEqual(['Enter a name for the filegroup.'])
+    expect(rows().textContent).toContain('Enter a name for the filegroup.')
+    expect(rows().querySelector('.property-field-reserve')).toBeNull()
+    const described = field('Name of filegroup 2').getAttribute('aria-describedby')!
+    expect(document.getElementById(described)?.textContent).toBe('Enter a name for the filegroup.')
+    // A press on OK leaves the field first, so OK stays for it, and goes to what is wrong.
+    expect([marks(), newDatabase.canCreate(id)]).toEqual([['filegroups'], true])
+    const ok = () => page.querySelector<HTMLButtonElement>('[data-command="newDatabase.ok"]')!
+    expect(ok().disabled).toBe(false)
+    act(() => ok().focus())
+    await act(async () => { ok().click(); await new Promise(resolve => requestAnimationFrame(resolve)) })
+    expect(document.activeElement).toBe(field('Name of filegroup 2'))
+    act(() => newDatabase.removeFilegroup(id, state().filegroups[1].key))
+    // An added file alike; OK, pressed with the caret still in the row, says it too.
+    await press('Add')
+    expect([document.activeElement === field('Logical Name of File 3'), shown(), marks(), newDatabase.canCreate(id)]).toEqual([true, [], [], true])
+    await act(async () => { expect(await newDatabase.create(id)).toBe(false) })
+    expect(fixture.executes()).toEqual([])
+    expect(shown()).toEqual(['File 3: enter a logical name.'])
+    expect(marks()).toEqual(['general'])
+    // Once on the whole page: at the files, and not under the form too.
+    expect([page.textContent!.split('File 3: enter a logical name.').length - 1, page.querySelector('.document-outcome')]).toEqual([1, null])
+    // And so does Script.
+    act(() => newDatabase.removeFile(id, state().files[2].key))
+    await press('Add')
+    expect(shown()).toEqual([])
+    act(() => newDatabase.setFrame(id, setScriptOpen(state().frame, true)))
+    expect(shown()).toEqual(['File 3: enter a logical name.'])
+  })
+  it('says a failure once, under the form, lists the steps by title from two, and dismisses all of it', async () => {
+    const fixture = opened(), { newDatabase, id, api, state } = fixture
+    const page = mount(fixture), header = () => page.querySelector('.document-header')!.textContent
+    expect(header()).toContain('Reading the server…')
+    await act(async () => { await settled() })
+    expect(header()).not.toContain('Reading the server…')
+    act(() => newDatabase.setName(id, 'Sales'))
+    const message = 'Directory lookup for the file failed with the operating system error 2.', error = { code: 'SQL_ERROR' as const, message, retryable: false }
+    const run = async (steps: ActionExecuteResult['steps']) => {
+      const answer = deferred<ApiResult<ActionExecuteResult>>()
+      api.executeObjectAction.mockReturnValueOnce(answer.promise)
+      let ran!: Promise<boolean>
+      await act(async () => { ran = newDatabase.create(id); await settled() })
+      expect(header()).toContain('Creating the database…')
+      expect(page.querySelector('.document-banner, .document-outcome')).toBeNull()
+      await act(async () => { answer.resolve({ ok: true, value: { steps, messages: [], elapsedMs: 1, error } }); await ran })
+    }
+    const count = () => page.textContent!.split(message).length - 1
+    const outcome = () => page.querySelector('.document-outcome')
+    const steps = () => [...outcome()!.querySelectorAll('li')].map(item => item.textContent)
+    const dismiss = () => act(() => { [...outcome()!.querySelectorAll('button')].find(button => button.textContent === 'Dismiss')!.click() })
+    await run([{ status: 'failed', title: 'Create the database', message }])
+    expect([count(), steps(), page.querySelector('.document-banner')]).toEqual([1, [], null])
+    expect(page.querySelector('.document-body')!.compareDocumentPosition(outcome()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    dismiss()
+    expect([count(), outcome(), state().steps]).toEqual([0, null, undefined])
+    expect(document.activeElement).toBe(page.querySelector('.document-sections'))
+    await run([{ status: 'done', title: 'Create the database' }, { status: 'failed', title: 'Set the owner', message }])
+    expect(count()).toBe(1)
+    expect(steps()).toEqual([expect.stringContaining('Create the database'), expect.stringContaining('Set the owner')])
+    // Both stay while what failed is corrected, until something else is said.
+    act(() => newDatabase.setOwner(id, 'sa'))
+    expect([count(), steps().length]).toEqual([1, 2])
+    // Here a name OK finds missing, which its field says.
+    let added: number | undefined
+    act(() => { added = newDatabase.addFile(id) })
+    await act(async () => { expect(await newDatabase.create(id)).toBe(false) })
+    expect([outcome(), state().steps, page.textContent!.includes('enter a logical name.')]).toEqual([null, undefined, true])
+    act(() => newDatabase.removeFile(id, added!))
+    await run([{ status: 'done', title: 'Create the database' }, { status: 'failed', title: 'Set the owner', message }])
+    act(() => { const key = newDatabase.addFilegroup(id, 'rows')!; newDatabase.setFilegroup(id, key, { name: 'Archive' }); newDatabase.setFile(id, newDatabase.addFile(id)!, { filegroup: 'Archive' }); newDatabase.removeFilegroup(id, key) })
+    expect([outcome()!.textContent?.includes(newDatabaseMessages.emptyFilegroup), count(), steps()]).toEqual([true, 0, []])
+    // What the document itself refused goes with the next edit.
+    act(() => newDatabase.setOwner(id, 'dba'))
+    expect(outcome()).toBeNull()
+  })
   it('opens a tab on master at once, reads model in master, and starts from model\'s files in the default folders', async () => {
     const { newDatabase, documents, id, state, api } = opened()
     expect(documents.active).toMatchObject({ id, kind: 'newDatabase', name: 'New Database', dirty: false, connectionId: 'c1', database: 'master' })
@@ -247,7 +369,8 @@ describe('New Database as a document', () => {
     await settled()
     expect(await newDatabase.create(id)).toBe(false)
     expect(executes()).toEqual([])
-    expect(state()).toMatchObject({ touched: true, error: { message: 'Enter a database name.' } })
+    expect(state()).toMatchObject({ touched: true, fresh: [] })
+    expect([state().error, newDatabaseShownProblems(state()).shown.map(problem => problem.message)]).toEqual([undefined, ['Enter a database name.']])
     newDatabase.setName(id, 'Sales')
     const answer = deferred<ApiResult<ActionExecuteResult>>()
     api.executeObjectAction.mockReturnValueOnce(answer.promise)
@@ -258,6 +381,25 @@ describe('New Database as a document', () => {
     expect(await running).toBe(false)
     expect(state()).toMatchObject({ phase: 'ready', error: { code: 'CANCELLED', message: newDatabaseMessages.stopped } })
     expectStopped(renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(NewDatabase, { documentId: id }) })), newDatabaseMessages.stopped)
+  })
+  it('does not take the second press of a double-click on OK for Stop, which can stand in its place', async () => {
+    const fixture = opened(), { newDatabase, id, state, api } = fixture
+    await settled()
+    newDatabase.setName(id, 'Sales')
+    const answer = deferred<ApiResult<ActionExecuteResult>>()
+    api.executeObjectAction.mockReturnValueOnce(answer.promise)
+    const page = mount(fixture)
+    act(() => { void newDatabase.create(id) })
+    const stop = vi.fn()
+    ;(fixture.commands as { execute: unknown }).execute = stop
+    const press = (detail: number) => act(() => { page.querySelector('[data-command="newDatabase.stop"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })) })
+    press(2)
+    expect([stop.mock.calls.length, state().phase]).toEqual([0, 'creating'])
+    // One press, and Enter or Space on it (no press at all), stop the run.
+    press(1)
+    press(0)
+    expect(stop.mock.calls.map(([command]) => command)).toEqual(['newDatabase.stop', 'newDatabase.stop'])
+    await act(async () => { answer.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }); await settled() })
   })
   it('gives the File Type and Filegroup of an added file the classes that keep their words whole', async () => {
     const fixture = opened(), { newDatabase, id } = fixture

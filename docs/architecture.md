@@ -1510,8 +1510,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A popover whose trigger is in a
     query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
-    popover on the verb's own button (`anchor`), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
+    popover on the verb's own button (`anchor`; Restore's two questions as well), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.
+    One asked while the other workspace covers its document (after a read) is drawn, and takes the focus, once the user is back.
+    It stays over its own document beside another one, and leaves the focus to a menu that closes it.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
     Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login and
     offers Refresh for every failure but a missing catalog.
@@ -1562,7 +1564,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     the user is in, or as they return to it, and raises none.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
-    `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.
+    `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced. A form
+    with editable grids (New Database, Restore) says what it is doing in its header (`DocumentState`) and what an action said
+    in `DocumentFrame.outcome`, the strip under its sections, once and without a toast; only Restore's Run panel is a banner.
 - **A dock shell and the editor's slot clip; they never scroll.** The dock shells (`.workbench`,
   `.ssis-studio-shell`) and the editor's slot (`.editor-container`) use `overflow: clip`, not `hidden`: a box that only
   hides its overflow is still scrolled by the browser when it reveals the caret or a focused element, and nothing scrolls
