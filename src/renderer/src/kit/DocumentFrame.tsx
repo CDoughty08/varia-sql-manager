@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { menuTitle } from '../../../shared/commands/menus'
@@ -11,13 +11,18 @@ import { observeResize } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
+import { useHeldFocus } from './held-focus'
 import ScriptDrawer, { type ScriptDrawerProps } from './ScriptDrawer'
 import { PillTooltips } from './StatusPill'
 
 /** One step of the path to the document's object: the server (connection), a folder, a database. Its tooltip is `title`, or the label, which may be cut. */
 export interface Crumb { readonly label: string; readonly title?: string }
 /** A fact in the line under the header ("Folder Warehouse", "Started 22:41:07 +01:00"). Its tooltip is `title`, or the fact itself, whose value may be cut. */
-export interface Fact { readonly label: string; readonly value: string; readonly title?: string }
+export interface Fact {
+  readonly label: string; readonly value: string; readonly title?: string
+  /** The longest value it usually shows: it keeps room for that, so a value that arrives later moves none of the ones after it. */
+  readonly reserve?: string
+}
 /**
  * A header button, always a catalogue command, so the palette, menus and keys offer the same verb. Verbs are borderless
  * by default; `primary` is the document's one filled button (Save, Execute), `outline` gives a secondary verb a border,
@@ -97,6 +102,31 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
     const watch = observeResize(shown, () => placeAfterPath(shown))
     return () => watch.dispose()
   }, [steps])
+  // A run takes the button that began it away for Stop, and Stop for the buttons it had: the focus goes on to what stands in its place, so
+  // Enter and the document's own keys still work. That is the same command where it was only drawn anew, else the primary verb or the only one.
+  const actions = useRef<HTMLDivElement>(null), left = useRef<string>(undefined)
+  const [waiting, setWaiting] = useState<string>()
+  // After the document's own controls.
+  const verbButtons = () => ([...actions.current?.children ?? []] as HTMLElement[]).slice(-verbs.length)
+  const held = useHeldFocus(actions, () => {
+    const next = verbs.find(verb => verb.command !== undefined && verb.command === left.current) ?? verbs[primary] ?? (verbs.length === 1 ? verbs[0] : undefined)
+    if (!next) return undefined
+    const button = verbButtons()[verbs.indexOf(next)] as HTMLButtonElement | undefined
+    // Apply has nothing to apply once it has run: it takes the focus all the same, as a verb that is turned off under it keeps it. It can at
+    // once, before the frame around the header looks for another place.
+    if (next.disabled && button) {
+      setWaiting(next.key)
+      button.disabled = false
+    }
+    return button
+  })
+  const focused = (event: FocusEvent<HTMLElement>) => {
+    const verb = verbs[verbButtons().indexOf(event.target as HTMLElement)]
+    if (!verb) return
+    left.current = verb.command
+    setWaiting(undefined)
+    held.onFocusCapture(event)
+  }
   return <header className="document-header">
     <div className="document-heading">
       {crumbs.length > 0 && <nav ref={path} className="document-crumbs" aria-label="Location">
@@ -109,23 +139,27 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
       {subtitle && subtitle !== title && !crumbs.some(crumb => crumb.label === subtitle) && <span className="document-subtitle">{subtitle}</span>}
       {state && <PillTooltips.Provider value={true}>{state}</PillTooltips.Provider>}
     </div>
-    {(tools || verbs.length > 0) && <div className="document-actions" role="group" aria-label={`${title} actions`}>
+    {(tools || verbs.length > 0) && <div ref={actions} className="document-actions" role="group" aria-label={`${title} actions`} onFocusCapture={focused} onBlurCapture={held.onBlurCapture}>
       {tools}
-      {verbs.map((verb, index) => <VerbButton key={verb.key} verb={verb} className={index === primary ? 'document-verb primary' : verb.emphasis && verb.emphasis !== 'primary' ? `document-verb ${verb.emphasis}` : 'document-verb'} />)}
+      {verbs.map((verb, index) => <VerbButton key={verb.key} verb={verb} waiting={verb.key === waiting} className={index === primary ? 'document-verb primary' : verb.emphasis && verb.emphasis !== 'primary' ? `document-verb ${verb.emphasis}` : 'document-verb'} />)}
     </div>}
   </header>
 }
 
 /**
  * One verb's button. A verb that stops being available while it has the focus (Save as it saves, and after) stays focusable until the focus
- * leaves it: disabled for real, it would drop the focus to the page and the document's keys with it.
+ * leaves it: disabled for real, it would drop the focus to the page and the document's keys with it. `waiting` for the focus, it can take it too.
  */
-export function VerbButton({ verb, className }: { readonly verb: Omit<HeaderVerb, 'key'>; readonly className: string }) {
+export function VerbButton({ verb, className, waiting = false }: { readonly verb: Omit<HeaderVerb, 'key'>; readonly className: string; readonly waiting?: boolean }) {
   const [focused, setFocused] = useState(false)
-  const held = verb.disabled && focused
+  const held = verb.disabled && (focused || waiting)
   const words = verb.short === undefined ? verb.label : <>{verb.short}<span className="visually-hidden">{verb.label.slice(verb.short.length)}</span></>
   return <button type="button" className={className} data-command={verb.command} data-reserve={verb.reserve} title={verb.title} aria-pressed={verb.pressed}
-    disabled={verb.disabled && !held} aria-disabled={held || undefined} onClick={() => { if (!verb.disabled) verb.run() }}
+    disabled={verb.disabled && !held} aria-disabled={held || undefined}
+    // A verb that replaces the one just pressed (New Database's OK, then Stop) can appear under the pointer: the second press of a double-click is not for it.
+    onClick={event => { if (!verb.disabled && !(verb.emphasis === 'danger' && event.detail > 1)) verb.run() }}
+    // Enter still down from the button before this one (OK, then Stop in its place) does not press it.
+    onKeyDown={event => { if (event.repeat && event.key === 'Enter') event.preventDefault() }}
     onFocus={() => setFocused(true)}
     onBlur={event => { if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) setFocused(false) /* else its window lost the focus */ }}>
     {/* A verb with an icon holds its words apart, so a narrow document can show the icon alone (they stay its name). */}
@@ -133,10 +167,16 @@ export function VerbButton({ verb, className }: { readonly verb: Omit<HeaderVerb
   </button>
 }
 
+/** The Stop that a frame's header has alone while a run goes on. */
+export function runStop(frame: HTMLElement | null): HTMLElement | undefined {
+  const verbs = frame?.querySelectorAll<HTMLElement>('.document-header > .document-actions > .document-verb[data-command]')
+  return verbs?.length === 1 && verbs[0].classList.contains('danger') ? verbs[0] : undefined
+}
+
 /** The fact line under the header, label and value pairs that wrap; a long value is cut, so each pair has a tooltip. */
 export function FactLine({ facts }: { readonly facts: readonly Fact[] }) {
   return <dl className="document-facts">
-    {facts.map((fact, index) => <div key={index} title={fact.title ?? `${fact.label} ${fact.value}`}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}
+    {facts.map((fact, index) => <div key={index} title={fact.title ?? `${fact.label} ${fact.value}`}><dt>{fact.label}</dt><dd data-reserve={fact.reserve}>{fact.value}</dd></div>)}
   </dl>
 }
 
@@ -242,6 +282,8 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
   /** Content with its own scrolling structure (for example lazy sections), keeping the header mounted while it loads. */
   readonly body?: ReactNode
   readonly children?: ReactNode
+  /** What the last action left (a failure with its actions, the steps of the run) or what holds the document back, in a strip under the content, so that it moves nothing above it. */
+  readonly outcome?: ReactNode
   /** Between the content and the Script drawer: a property sheet's FieldHintStrip. */
   readonly hint?: ReactNode
   /** The document's frame state (its service keeps it); needed with sections or a Script drawer. */
@@ -261,13 +303,16 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
  * service, and every change goes back through `onFrame`.
  */
 export function DocumentFrameView(props: DocumentFrameViewProps) {
-  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, hint, frame, onFrame, script, attributes, onKeyDown } = props
+  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, outcome, hint, frame, onFrame, script, attributes, onKeyDown } = props
   const change = onFrame ?? (() => {})
-  return <div className="document-frame" role="region" aria-labelledby={`${id}-title`} data-document-frame={id} {...attributes} onKeyDown={onKeyDown}>
+  // A run begun from a field (Enter in New Database, Ctrl+S) turns the fields off: Stop has the focus until the field can take it back.
+  const root = useRef<HTMLDivElement>(null), heldFocus = useHeldFocus(root, () => undefined, () => runStop(root.current))
+  return <div ref={root} className="document-frame" role="region" aria-labelledby={`${id}-title`} data-document-frame={id} {...attributes} onKeyDown={onKeyDown} {...heldFocus}>
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={tools} verbs={verbs} />
     {facts.length > 0 && <FactLine facts={facts} />}
     {banner && <div className="document-banner">{banner}</div>}
     {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
+    {outcome && <div className="document-outcome">{outcome}</div>}
     {!body && hint}
     {script && frame && <ScriptDrawer id={id} open={frame.scriptOpen} size={frame.scriptSize} {...script}
       onToggle={() => change(setScriptOpen(frame, !frame.scriptOpen))} onResize={size => change(resizeScript(frame, size))} />}
@@ -406,12 +451,13 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
 /** `headerVerbs` for a rendered header, kept current as commands become available and toggles change. */
 export function useHeaderVerbs(verbs: readonly Verb[]): readonly HeaderVerb[] {
   const workbench = useWorkbench()
-  const enabled = useCommandsEnabled(verbs.map(verb => ({ id: verb.command, args: verb.args })))
-  const toggled = useCommandsToggled(verbs.map(verb => verb.command))
+  // A page's buttons say what works on that page, also while a document in another group is the active one.
+  const own = verbs.map(({ command, args }) => ({ id: command, args: args?.tabId === undefined ? args : { ...args, judgedBy: args.tabId } }))
+  const enabled = useCommandsEnabled(own), toggled = useCommandsToggled(own)
   const { values } = useServiceSnapshot(workbench.settings)
   // Tooltips name each verb's key, which the Shortcuts page can change.
   useKeybindingsRevision()
-  return headerVerbs(verbs, { platform: workbench.platform, settings: values, enabled, toggled, keyOf: id => workbench.keybindings.lookup(id), execute: (id, args) => void workbench.commands.execute(id, args, 'toolbar') })
+  return headerVerbs(verbs, { platform: workbench.platform, settings: values, enabled, toggled, keyOf: id => workbench.keybindings.lookup(id), execute: (id, args) => void workbench.commands.execute(id, args?.tabId === undefined ? args : { ...args, judgedBy: args.tabId }, 'toolbar') })
 }
 
 export interface DocumentFrameProps extends Omit<DocumentFrameViewProps, 'verbs'> { readonly verbs?: readonly Verb[] }

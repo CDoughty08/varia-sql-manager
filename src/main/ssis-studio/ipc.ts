@@ -1,7 +1,6 @@
 import { dirname, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisCancelSchema,
   ssisCloseSolutionSchema,
@@ -70,6 +69,7 @@ import { registerSsisStudioPerfIpc } from './perf'
 import { registerSsisStudioPortabilityIpc, type SsisPortabilityService } from './portability'
 import { registerSsisStudioPluginsIpc, type SsisPluginsService } from './plugins'
 import { registerSsisStudioRemoteHostsIpc, type SsisStudioRemoteHostsIpcDeps } from './remote-hosts-ipc'
+import { asFailure } from './failure'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -99,14 +99,6 @@ export interface SsisStudioIpcDeps {
   readonly fileChangePrompts?: SsisFileChangePrompts
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 /** Prompts the user explicitly before adding an external sibling `.dtproj` outside the solution directory. */

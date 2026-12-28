@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, caretStatus, connectDialogWindow, documentTab, editorDiagnosticMarks, editorGroupForDocument, editorGroups, editorHover, editorSurface, editorText, editorTextbox, queryDatabase, queryServer, sqlQueryIssues, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, connectDialogWindow, documentTab, editorDiagnosticMarks, editorGroupForDocument, editorGroups, editorHover, editorSurface, editorText, editorTextbox, encodingStatus, inputModeStatus, lineEndingStatus, queryDatabase, queryServer, sqlQueryIssues, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -164,8 +164,12 @@ async function fakeChecks() {
   // H27: edits preserve existing markers and ready status counts while re-checking so squiggles never flicker blank.
   await expect(editorDiagnosticMarks(page)).toHaveCount(1)
   await expect(sqlQueryIssues(page)).toHaveText('SQL: 1 error, 1 warning')
+  // The caret's place, INS, the line ending and the encoding stay where they are while the check's words change.
+  const places = () => Promise.all([caretStatus, inputModeStatus, lineEndingStatus, encodingStatus].map(async item => Math.round((await item(page).boundingBox()).x)))
+  const placed = await places()
   await rm(join(control, 'hold', 'language.diagnostics'))
   await clean()
+  expect(await places()).toEqual(placed)
 
   await writeFile(join(control, 'hold', 'language.diagnostics'), '')
   const before = (await analyses()).length

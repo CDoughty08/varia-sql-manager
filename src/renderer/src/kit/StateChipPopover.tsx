@@ -2,7 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEve
 import { createPortal } from 'react-dom'
 import { isNode } from '../core/focus'
 import { modalOpen } from '../core/modal'
-import { observeResize, watchModals, windows } from '../core/windows'
+import { coveredLayer, observeResize, watchCovered, watchModals, windows } from '../core/windows'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import {
   getStatePopoverStackOffset,
@@ -11,6 +11,7 @@ import {
   type StatePopoverEdge,
   type StatePopoverPlacement
 } from './state-popover-coordinator'
+import { handOnFrom } from './focus-lost'
 import { popoverMoved, useToastClearance } from './toast-clearance'
 
 export type StateChipTone = 'info' | 'success' | 'warning' | 'error'
@@ -32,8 +33,9 @@ export interface StateChipPopoverProps {
   readonly portalTarget?: HTMLElement | null
   /**
    * The control the popover belongs to when that is not a chip of its own (a header's Stop Operation, whose question this
-   * is): no trigger is drawn, Tab stays among the popover's own controls, and the popover closes when the control goes out
-   * of sight. Called as the popover opens.
+   * is): no trigger is drawn, Tab stays among the popover's own controls, the popover keeps to the control's document, not
+   * the one beside it, and it closes when the control goes out of sight. One opened while the other workspace covers the
+   * control (Restore's question, asked after a read) waits until that workspace is left. Called as the popover opens.
    */
   readonly anchor?: () => HTMLElement | null
   /** Draws the trigger as a button instead of a chip, with its neighbouring buttons' metrics; 'verb' is a header's borderless one. */
@@ -58,6 +60,8 @@ export interface StateChipPopoverProps {
   readonly autoFocusOnKeyboard?: boolean
   /** When true, Tab past either end closes the popover and returns focus to the trigger, as Escape does. */
   readonly tabCloses?: boolean
+  /** For a chip that goes away by itself: places the focus that it or its open popover had, which would otherwise be left on the page. */
+  readonly onFocusLost?: () => void
   /** Form actions can dismiss and return focus to the trigger just like Escape. */
   readonly children: ReactNode | ((dismiss: () => void) => ReactNode)
 }
@@ -67,6 +71,12 @@ const TRIGGER_GAP = 6
 const focusableIn = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"]):not([data-popover-edge])'
 /** Tab walks through the parts of these (day, year, hour) before it leaves them. */
 const partedInput = 'input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"])'
+
+/** The document a control is in; a preview's frame is within its document's. */
+function documentOf(control: Element): Element | null {
+  const own = control.closest('[data-document-frame]')
+  return own?.parentElement?.closest('[data-document-frame]') ?? own
+}
 
 /**
  * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
@@ -100,6 +110,7 @@ export default function StateChipPopover({
   autoFocusPopover = false,
   autoFocusOnKeyboard = false,
   tabCloses = false,
+  onFocusLost,
   children
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
@@ -121,12 +132,25 @@ export default function StateChipPopover({
   onOpenChangeRef.current = onOpenChange
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
+  const onFocusLostRef = useRef(onFocusLost)
+  onFocusLostRef.current = onFocusLost
+  // Both are still on the page here, whichever of them has the focus.
+  useLayoutEffect(() => () => { if (onFocusLostRef.current) handOnFrom([triggerRef.current, popoverRef.current], onFocusLostRef.current) }, [])
   const anchored = anchor !== undefined
+  const [covered, setCovered] = useState(false)
   // Before the effects below, which read the trigger.
   useLayoutEffect(() => {
     if (!anchored || !open) return
-    setTriggerNode(anchorRef.current?.() ?? null)
-    return () => setTriggerNode(null)
+    const place = () => {
+      const node = anchorRef.current?.() ?? null, layer = node?.closest('.workspace-layer')
+      setTriggerNode(node)
+      setCovered(coveredLayer(layer))
+      return layer
+    }
+    const layer = place()
+    const switched = layer && typeof MutationObserver === 'function' ? new MutationObserver(place) : undefined
+    if (layer) switched?.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
+    return () => { switched?.disconnect(); setTriggerNode(null); setCovered(false) }
   }, [anchored, open, setTriggerNode])
 
   const close = useCallback((restoreFocus: boolean, pressed?: boolean) => {
@@ -146,13 +170,17 @@ export default function StateChipPopover({
     const vw = view.innerWidth || 1024
     const vh = view.innerHeight || 700
     const tr = trigger.getBoundingClientRect()
+    const frame = anchorRef.current ? documentOf(trigger)?.getBoundingClientRect() : undefined, page = frame?.width ? frame : undefined
+    // Before it is measured: a question no wider than its document (`.ssis-stop-popover`).
+    if (page) popover.style.setProperty('--document-room', `${Math.floor(page.width - 2 * VIEWPORT_MARGIN)}px`)
     const pr = popover.getBoundingClientRect()
     const popW = pr.width || popover.offsetWidth || 260
     const popH = pr.height || popover.offsetHeight || 64
     updateStatePopoverHeight(doc, popoverId, popH)
     const stackOffset = getStatePopoverStackOffset(doc, popoverId)
 
-    const rawLeft = align === 'end' ? tr.right - popW : tr.left
+    const besideTrigger = align === 'end' ? tr.right - popW : tr.left
+    const rawLeft = page ? Math.max(page.left + VIEWPORT_MARGIN, Math.min(besideTrigger, page.right - popW - VIEWPORT_MARGIN)) : besideTrigger
     const maxLeft = Math.max(VIEWPORT_MARGIN, vw - popW - VIEWPORT_MARGIN)
     const left = Math.round(Math.min(Math.max(VIEWPORT_MARGIN, rawLeft), maxLeft))
     popover.style.left = `${left}px`
@@ -174,7 +202,7 @@ export default function StateChipPopover({
   }, [align, placement, popoverId])
 
   const target = portalTarget === null ? null : (portalTarget ?? portalRoot)
-  const effectiveOpen = open && !triggerDisabled
+  const effectiveOpen = open && !triggerDisabled && !covered
   const canRenderPopover = effectiveOpen && (portalTarget === null || target !== null)
   useToastClearance(popoverRef, canRenderPopover && placement === 'above')
   const wasPopoverOpenRef = useRef(false)
@@ -292,12 +320,8 @@ export default function StateChipPopover({
       disposers.push(() => adoption.dispose())
 
       // The popover is outside the workspace of its trigger, which keeps its place while the other workspace covers it.
-      const layer = trigger?.closest('.workspace-layer')
-      if (layer && typeof MutationObserver === 'function') {
-        const switched = new MutationObserver(() => { if (layer.getAttribute('data-workspace-hidden') === 'true') close(false) })
-        switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
-        disposers.push(() => switched.disconnect())
-      }
+      const switched = watchCovered(trigger, () => close(false))
+      disposers.push(() => switched.dispose())
     }
 
     if (dismissOnModal) {

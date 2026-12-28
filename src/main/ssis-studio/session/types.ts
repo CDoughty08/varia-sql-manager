@@ -102,6 +102,8 @@ export interface StagedSecretSlot {
   readonly ownerId: string
   readonly secretName: string
   readonly buffer: Buffer
+  /** A save has used it since the user set it. */
+  readonly saved?: boolean
 }
 
 export interface SsisResolvedConnectionProject {

@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import { ssisGraphLimits, type SsisExecutableDto, type SsisPackageGraphDto, type SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
-import { buildExecutablePropertyDescriptors, type SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
+import { buildExecutablePropertyDescriptors, buildPackagePropertyDescriptors, type SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
 import {
   ControlFlowHistory,
   type PackageDesignerModel
@@ -26,6 +26,7 @@ import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { SsisConnectionsAndPackagesController } from '../src/renderer/src/ssis-studio/services/connections-and-packages'
 import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
 import { emptySsisWorkspace, initialSsisStudioSnapshot, type DirtyEntry, type SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
+import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 
 // The stores behind the package name in the header: no documents are open.
@@ -309,6 +310,44 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
 })
 
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
+  it('keeps the keyboard as the focused property goes with the target, and at the row whose Reset goes', () => {
+    const store = new SsisPropertiesStore(), listeners = new Set<() => void>()
+    let maxConcurrentExecutables = 4, revision = 1
+    store.registerLiveSource({
+      key: liveSourceKeyForPackage('pkg-1'), packageId: 'pkg-1', packageName: 'LoadSales', revision: () => revision, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
+      describe: (target: { kind: string }) => target.kind === 'package' ? buildPackagePropertyDescriptors({ ...samplePackageProps(), maxConcurrentExecutables }) : buildExecutablePropertyDescriptors(sampleModel().executables[0]),
+      labelOf: () => 'LoadSales', supportsCustomAttributes: () => false, isDirty: () => false, objects: () => [], expressionScopeId: () => undefined, valueProblem: () => null,
+      apply: () => { maxConcurrentExecutables = -1; revision++; for (const listener of [...listeners]) listener() }
+    } as unknown as SsisLivePropertySource)
+    const select = (target: object) => act(() => { store.select(target as Parameters<typeof store.select>[0]) })
+    const onPackage = { kind: 'package', packageId: 'pkg-1', packageName: 'LoadSales' }, onTask = { kind: 'executable', packageId: 'pkg-1', executableId: 'exec-1' }
+    select(onPackage)
+    const snapshot = initialSsisStudioSnapshot()
+    const workbench = {
+      ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+      panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
+      menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
+    }
+    const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+    Object.assign(host.dataset, { pane: 'properties', paneWorkspace: 'ssis' })
+    const control = (name: string) => host.querySelector<HTMLElement>(`.ssis-props-row [aria-label="${name}"]`)
+    // Its Reset goes with the change; the row stays.
+    control('Reset MaxConcurrentExecutables')!.focus()
+    act(() => control('Reset MaxConcurrentExecutables')!.click())
+    expect(control('Reset MaxConcurrentExecutables')).toBeNull()
+    expect(document.activeElement).toBe(control('MaxConcurrentExecutables'))
+    // A task has no such row.
+    control('VersionBuild')!.focus()
+    select(onTask)
+    expect(control('VersionBuild')).toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('.ssis-properties-pane'))
+    // Focus elsewhere is left alone.
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    elsewhere.focus()
+    select(onPackage)
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
   it('edits the expression of an Expression Task as an assignment, and a property expression as a value', async () => {
     const requests: SsisExpressionEditorRequest[] = [], apply = vi.fn()
     let accepted = false
@@ -748,6 +787,169 @@ describe('PR 2 round-1 review regression guards', () => {
     await Promise.resolve()
     expect(discarded).toContain('ssis-props:package:pkg-1')
     expect(snap.openPackages.map(p => p.id)).toEqual(['pkg-1'])
+
+    // 5. A package that has a tab, which a restored one has unknown to `openPackages`, comes to the front unasked, its edit kept
+    snap = { ...snap, openPackages: [], activePackageId: null }
+    ctrl.registerDirtyDocument({ id: 'ssis-props:package:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 3 }, saveClosedPkg)
+    ctrl.registerPackageTabProvider(id => id === 'pkg-1')
+    const asked = confirmClose.mock.calls.length, activations = snap.packageActivationSeq
+    ctrl.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1' })
+    expect([confirmClose.mock.calls.length, snap.activePackageId, snap.packageActivationSeq]).toEqual([asked, 'pkg-1', activations + 1])
+    expect(dirtyMap.has('ssis-props:package:pkg-1')).toBe(true)
+  })
+
+  it('keeps the properties of the file until the designer has loaded the package, and says an object is gone only then', async () => {
+    const target = { kind: 'package' as const, packageId: 'pkg-1', packageName: 'LoadSales.dtsx' }
+    const snapshot = { ...initialSsisStudioSnapshot(), workspace: emptySsisWorkspace() }
+    const reads: ((value: unknown) => void)[] = [], notify = vi.fn(), shownBeforeRead: (string | undefined)[] = []
+    const ssisStudio = {
+      getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn(), markDocumentClean: vi.fn(),
+      getPackageProperties: () => new Promise(resolve => { shownBeforeRead.push(document.querySelector('.ssis-props-body')?.textContent ?? undefined); reads.push(resolve) })
+    }
+    const documents = new SsisDocumentService({ ssisStudio, monaco: {} } as never), store = documents.properties
+    // As a tab restored at startup opens: the studio service's own list of opened packages does not have it.
+    const openTab = () => act(() => { documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false }) })
+    const workbench = {
+      ssisStudio, ssisDocuments: documents, ssisPanes: noPanes, ssisEditorGroups: noGroups, panes: { location: () => 'grid' }, notifications: { notify }, menuTargets: { register: () => {} },
+      menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
+    }
+    const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+    // Everything the pane says on its way, not only what is left at the end.
+    const said = new Set<string>()
+    const look = () => {
+      said.add(host.querySelector('.ssis-props-body .empty-state')?.textContent ?? 'properties')
+      if (/Synced with package\.dtsx/.test(host.textContent!)) said.add('a made-up name')
+    }
+    const observer = new MutationObserver(look)
+    observer.observe(host, { childList: true, subtree: true, characterData: true })
+    cleanups.push(() => observer.disconnect())
+    const saidSince = () => { const all = [...said]; said.clear(); return all }
+
+    act(() => store.select(target))
+    expect(host.textContent).toContain('Loading LoadSales')
+    await act(async () => { reads.shift()!({ packageName: 'LoadSales', properties: samplePackageProps() }); await Promise.resolve() })
+    const description = () => host.querySelector<HTMLInputElement>('[aria-label="Description"]')
+    expect(description()?.value).toBe('Initial package description')
+    saidSince()
+
+    // Opened, not loaded yet: the same field stays, and does not take what could not be saved.
+    openTab()
+    const field = description()!
+    act(() => { setFieldValue(field, 'Typed too early') })
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Description: Not changed: the designer was still opening this package.')
+    expect(store.draft('package:pkg-1')?.dirty).toBe(false)
+
+    // Once the designer has failed, nothing is opening: the file's properties can only be read, and an object inside the package is not awaited.
+    const task = { kind: 'executable' as const, packageId: 'pkg-1', executableId: 'nowhere', executableName: 'Prepare' }
+    let failed!: { dispose(): void }
+    act(() => { failed = store.registerLoadFailure('pkg-1', 'The package is not valid XML.') })
+    expect([description()!.readOnly || description()!.disabled, host.querySelector('.ssis-props-footer')!.textContent]).toEqual([true, 'The designer could not open LoadSales.dtsx'])
+    act(() => store.select(task))
+    expect(host.querySelector('.ssis-props-body')!.textContent).toBe('Could not load propertiesThe package is not valid XML.')
+    // Its Retry starts over.
+    act(() => failed.dispose())
+    expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Loading Prepare')
+    act(() => store.select(target))
+    expect(description()!.readOnly || description()!.disabled).toBe(false)
+    saidSince()
+
+    const history = new ControlFlowHistory(sampleModel())
+    const source = createPackageLivePropertySource({
+      packageId: 'pkg-1', getModel: () => history.current, getGraphMeta: () => ({ packageName: 'LoadSales', relativePath: 'LoadSales.dtsx', dtsId: '{1}', refId: 'Package', protectionLevel: 'DontSaveSensitive', packageProperties: samplePackageProps() }),
+      getAuthoritativeDataFlows: () => ({}), getProjectProtectionLevel: () => undefined, getRevision: () => 1, subscribe: never, commitModel: next => { history.pushLogical(next) }, isDirty: () => history.isLogicalDirty, save: async () => true
+    })
+    let registration!: { dispose(): void }
+    await act(async () => { registration = store.registerLiveSource(source); await Promise.resolve() })
+    expect(host.textContent).toContain('Synced with LoadSales.dtsx')
+    expect(store.draft('package:pkg-1')).toBeUndefined()
+    expect(saidSince()).toEqual(['properties'])
+
+    // Without properties to keep, loading is all it says; an object that a loaded package does not hold is gone.
+    await act(async () => { registration.dispose(); store.select(task); await Promise.resolve() })
+    expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Loading Prepare')
+    await act(async () => { registration = store.registerLiveSource(source); await Promise.resolve() })
+    expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Selected object is no longer available')
+
+    // Closing it goes back to the file, which is loading again from the first moment.
+    act(() => store.select(target))
+    act(() => registration.dispose())
+    expect(shownBeforeRead).toEqual(['Loading LoadSales.dtsx…', 'Loading LoadSales.dtsx…'])
+    documents.dispose()
+  })
+
+  it('never writes the file of a package a restored tab has open, and hands an edit made before to its designer', async () => {
+    const savePackageProperties = vi.fn(async (_input: unknown) => ({ saved: true, packageName: 'LoadSales', dtsId: '{1}', refId: 'Package', properties: samplePackageProps() })), dirty = new Map<string, () => Promise<boolean>>(), key = 'package:pkg-1'
+    const shown = new Map<string, string>(), notify = vi.fn((toast: { key: string; message: string }) => { shown.set(toast.key, toast.message) }), dismissNotice = (shownKey: string) => { shown.delete(shownKey) }
+    const refusal = 'LoadSales.dtsx is open in a designer. Change its properties there, or close its tab to save them here.', says = () => [...shown.values()]
+    let hasTab!: (packageId: string) => boolean
+    const ssisStudio = {
+      getSnapshot: initialSsisStudioSnapshot, subscribe: never, savePackageProperties, registerPackageTabProvider: (provider: typeof hasTab) => { hasTab = provider; return { dispose: () => {} } },
+      registerDirtyDocument: (doc: { id: string }, save: () => Promise<boolean>) => { dirty.set(doc.id, save); return { dispose: () => { dirty.delete(doc.id) } } }, markDocumentClean: (id: string) => { dirty.delete(id) }
+    }
+    const documents = new SsisDocumentService({ ssisStudio, monaco: {}, notify, dismissNotice } as never), store = documents.properties
+    cleanups.push(() => documents.dispose())
+    const read = { packageName: 'LoadSales', properties: samplePackageProps() }
+    const edit = { ...read, properties: { ...read.properties, description: 'Typed before the tab was back' } }
+    const draft = { targetKey: key, target: { kind: 'package' as const, packageId: 'pkg-1', packageName: 'LoadSales.dtsx' }, label: 'LoadSales.dtsx', base: read, value: edit, dirty: true, saving: false }
+    store.setDraft(draft)
+    documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+    // The studio, which asks before it opens a package with such an edit, learns of the tab.
+    expect([hasTab('pkg-1'), hasTab('pkg-2')]).toEqual([true, false])
+
+    // Still loading, or never loaded: the edit stays, and saving says why it did not happen.
+    expect(await dirty.get(propertiesDirtyDocId(key))!()).toBe(false)
+    expect(savePackageProperties).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error', message: refusal }))
+    expect(store.draft(key)?.dirty).toBe(true)
+
+    // Closing the tab, as it says, takes the message back and keeps the edit, which can now be saved.
+    expect(await documents.close('ssis-pkg:pkg-1')).toBe(true)
+    expect([says(), store.draft(key)?.dirty, hasTab('pkg-1')]).toEqual([[], true, false])
+    expect(await store.saveDraft(key)).toBe(true)
+    expect([savePackageProperties.mock.calls.length, says()]).toEqual([1, ['Saved LoadSales.dtsx properties.']])
+
+    // So does a revert; and a failure of another kind stays until its save succeeds, whatever happens to a tab.
+    shown.clear()
+    store.setDraft(draft)
+    documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+    await store.saveDraft(key)
+    expect(says()).toEqual([refusal])
+    store.revertDraft(key, { silent: true })
+    expect(says()).toEqual([])
+    await documents.close('ssis-pkg:pkg-1')
+    store.setDraft(draft)
+    savePackageProperties.mockRejectedValueOnce(new Error('The file is read-only.'))
+    expect(await store.saveDraft(key)).toBe(false)
+    documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+    await documents.close('ssis-pkg:pkg-1')
+    expect(says()).toEqual(['The file is read-only.'])
+    expect(await store.saveDraft(key)).toBe(true)
+    expect(says()).toEqual(['Saved LoadSales.dtsx properties.'])
+
+    shown.clear()
+    store.setDraft(draft)
+    documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+    await store.saveDraft(key)
+    expect(says()).toEqual([refusal])
+
+    // Loaded: the edit is the designer's, as one step beside what the file has by now, and nothing of it is left behind.
+    const model = sampleModel(), history = new ControlFlowHistory({ ...model, packageProperties: { ...samplePackageProps(), localeId: 1031 } }), save = vi.fn(async () => true)
+    const source = createPackageLivePropertySource({
+      packageId: 'pkg-1', getModel: () => history.current, getGraphMeta: () => ({ packageName: 'LoadSales', relativePath: 'LoadSales.dtsx', dtsId: '{1}', refId: 'Package', protectionLevel: 'DontSaveSensitive', packageProperties: samplePackageProps() }),
+      getAuthoritativeDataFlows: () => ({}), getProjectProtectionLevel: () => undefined, getRevision: () => 1, subscribe: never, commitModel: next => { history.pushLogical(next) }, isDirty: () => history.isLogicalDirty, save
+    })
+    store.registerLiveSource(source)
+    const inDesigner = () => [history.current.packageProperties?.description, history.current.packageProperties?.localeId]
+    expect(inDesigner()).toEqual(['Typed before the tab was back', 1031])
+    expect([store.draft(key), dirty.size, history.isLogicalDirty, says()]).toEqual([undefined, 0, true, []])
+    history.undo()
+    expect(inDesigner()).toEqual(['Initial package description', 1031])
+
+    // A save under way when the designer came, and failed since, does not report the designer's save as its own.
+    store.setDraft(draft)
+    expect(await store.saveDraft(key)).toBe(true)
+    expect([inDesigner(), save.mock.calls.length, store.draft(key)]).toEqual([['Typed before the tab was back', 1031], 1, undefined])
   })
 
   it('refreshes clean project/connection drafts on unlock/reload, opens fx editor on pc:expression, and lists Data Flow objects for parent task (#5, #6, #9, #10)', async () => {
@@ -900,7 +1102,8 @@ describe('PR 2 round-1 review regression guards', () => {
         icon: 'ssis-dataflow'
       }],
       isDirty: () => false,
-      save: async () => true
+      save: async () => true,
+      selectOnSurface: vi.fn()
     }
     let dispPkg!: { dispose(): void }
     let dispDf!: { dispose(): void }
@@ -911,6 +1114,14 @@ describe('PR 2 round-1 review regression guards', () => {
     })
     const pickerSelect = host.querySelector('select[aria-label="Inspected SSIS object"]') as HTMLSelectElement
     expect([...pickerSelect.options].some(o => o.textContent?.includes('OLE DB Source'))).toBe(true)
+    // Choosing one there tells the open designer to select it too, but not while pinned.
+    const choose = (value: string) => act(() => { pickerSelect.value = value; pickerSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    choose('dfc:pkg-1:exec-1:comp-1')
+    expect(dfLive.selectOnSurface).toHaveBeenCalledExactlyOnceWith(dfLive.objects()[0]!.target)
+    act(() => { store.setPinned(true) })
+    choose([...pickerSelect.options].find(option => option.textContent?.includes('(Package)'))!.value)
+    expect([store.target?.kind, vi.mocked(dfLive.selectOnSurface!).mock.calls.length]).toEqual(['package', 1])
+    act(() => { store.setPinned(false) })
 
     // #9: Clicking fx on precedence constraint Expression opens Expression Editor and commits pc.expression
     const disposeFx = registerExpressionEditorHook(async req => {

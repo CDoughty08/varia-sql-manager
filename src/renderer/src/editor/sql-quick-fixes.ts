@@ -58,21 +58,27 @@ export interface QuickFixMonaco {
   readonly editor: QuickFixMonacoEditorApi
 }
 
-export type BigQueryStarQueries = Pick<QueryService, 'getSnapshot' | 'executionVersion' | 'sessionLocation' | 'subscribe'>
+export type BigQueryStarQueries = Pick<QueryService, 'getSnapshot' | 'executionVersion' | 'sessionLocation' | 'sessionNamesChanged' | 'subscribe'>
 
 const sessionEpochs = new WeakMap<object, number>()
 let nextSessionEpoch = 0
 
-/** A session snapshot does not certify complete defaults or temporary-table history. Only
- * an unused tab or a fresh run can rely on its tab defaults without a backend proof. */
+/** Whether a table name without its project still means what the tab's own project and dataset make it (`implicit`). A
+ * session snapshot does not certify complete defaults or temporary-table history, so any run that may have changed
+ * them, a session adopted from a job, or a job still to be followed there, takes that away until the session ends.
+ * While they hold, the key stays the same across runs: nothing that relied on them has to be checked again. */
 export function bigQueryStarSession(queries: BigQueryStarQueries | undefined, id: string, mode: BigQueryMode) {
   const state = queries?.getSnapshot()[id], session = state?.bigQuerySession
   const version = queries?.executionVersion(id) ?? 0
   if (session && !sessionEpochs.has(session)) sessionEpochs.set(session, ++nextSessionEpoch)
+  const info = session?.info
+  const implicit = mode === 'fresh' && !session || !(queries?.sessionNamesChanged(id) || state?.running?.kind === 'attach' || state?.resettingBigQuery ||
+    state?.jobs?.length || info && (info.defaultProject || info.defaultProjectSet || info.defaultDataset || info.tempTableCount))
+  if (implicit) return { key: JSON.stringify([mode]), implicit }
   const busy = !!(state?.running || state?.resettingBigQuery || state?.jobs?.length || state?.transaction?.actionInFlight)
   return {
     key: JSON.stringify([mode, version, busy, session && sessionEpochs.get(session), queries?.sessionLocation(id)]),
-    implicit: !busy && !session && (mode === 'fresh' || version === 0)
+    implicit
   }
 }
 

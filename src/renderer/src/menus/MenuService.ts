@@ -11,8 +11,10 @@ import type { ThemeState } from '../../../shared/theme/types'
 import type { WorkspaceId } from '../../../shared/workspace'
 import type { CommandService } from '../core/commands'
 import { onUnexpectedError } from '../core/errors'
-import { isElement, type FocusAdapter } from '../core/focus'
+import { Emitter } from '../core/events'
+import { isElement, isNode, type FocusAdapter } from '../core/focus'
 import type { KeyDownEvent } from '../core/keybindings'
+import { focusUnlessTaken } from '../core/modal'
 import { SnapshotStore } from '../core/store'
 import type { Timers } from '../core/timers'
 import type { CommandArgs, Disposable } from '../core/types'
@@ -54,9 +56,13 @@ export function themeMenuItems(theme: Pick<ThemeState, 'preference' | 'themes'>)
   return map(themeMenuModel(theme))
 }
 
+/** Where focus was before a press opened a menu, and the tab the menu is for, if it is for one. */
+interface BeforeTabMenu { readonly focus: unknown; readonly tab?: TabPlace }
+interface TabPlace { readonly id: string; readonly element: Element }
+
 export interface MenuServiceOptions {
   readonly platform: Platform
-  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'> & Partial<Pick<CommandService, 'titleFor'>>
+  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'> & Partial<Pick<CommandService, 'titleFor' | 'unavailableReason' | 'reportWarning'>>
   /** Static and state keys, for menu conditions and enablement. */
   readonly context: { getState(workspace?: WorkspaceId): ContextKeys }
   /** Main window's workspace, so the menubar never flips when an opposite-workspace popout has focus. */
@@ -70,6 +76,10 @@ export interface MenuServiceOptions {
   /** The settings titles follow (Select Top <n> Rows). */
   readonly settings?: () => SettingsValues
   readonly focus: FocusAdapter
+  /** Whether a key runs, with the focus where it is now, a command that acts on the focused tab. */
+  readonly keyActsOnTab?: (event: KeyDownEvent) => boolean
+  /** Gives the keyboard to the document shown in the tab's window, while that is the window in use. */
+  readonly focusBeside?: (tab: TabPlace) => void
   readonly modalOpen: () => boolean
   /** Whether focus is in the query editor's find widget, where Alt+W toggles Whole Word instead of opening Window. */
   readonly findWidgetFocused?: () => boolean
@@ -77,6 +87,8 @@ export interface MenuServiceOptions {
   readonly menubarRect?: (id: MenubarId) => Rect | undefined
   /** What context menus are for; without it, no context menu opens. */
   readonly targets?: MenuTargetService
+  /** A target's menu is about to open, with the focus there: what its commands act on is settled before they are judged. */
+  readonly opens?: (target: MenuTarget) => void
   /** For a target whose facts are still being read as its menu opens: the target with them, once they are (undefined when they could not be). */
   readonly settled?: (target: MenuTarget) => Promise<MenuTarget | undefined> | undefined
   /** The query editor's caret line, scrolled into view: a keyboard-opened editor menu opens below it. */
@@ -155,6 +167,16 @@ export class MenuService implements Disposable {
   private tabbedIn = false
   /** Where focus goes back to: captured when the menus take the keyboard. */
   private restoreTarget: unknown
+  /** The tab whose menu the open one replaced, which may still have the focus. */
+  private restoreTab?: BeforeTabMenu['tab']
+  /** Where focus was as the latest press began: the browser gives it to a pressed tab before the tab's menu opens. */
+  private pressed?: { readonly focus: unknown }
+  /** Where a tab's pointer menu closed without a choice returns focus: a right-click on a tab, shown or not, is not a move
+   *  to it, and the next Backspace there would close it. A chosen command still finds its tab focused. */
+  private dismissed?: BeforeTabMenu
+  /** The document of the tab the open context menu is for. */
+  private tab?: string
+  private readonly leaveTab = new Emitter<Element>()
   /** The latest non-DOM focus token outside the menus, the menubar, and the quick input (for stateless fixtures). */
   private lastFocus: unknown
   /** The latest focused DOM element per window Document, so Main's menubar never restores focus to a popout window. */
@@ -189,7 +211,7 @@ export class MenuService implements Disposable {
       closed: reason => this.closed(reason)
     })
     this.access = new MenubarAccess(options.platform)
-    if (options.style === 'native' && options.api) this.native = new NativeMenuPresenter({ api: options.api, commands: options.commands, ...(options.timers ? { timers: options.timers } : {}) })
+    if (options.style === 'native' && options.api) this.native = new NativeMenuPresenter({ api: options.api, commands: { execute: async (id, args, source) => !this.refused(id, args) && options.commands.execute(id, args, source) }, ...(options.timers ? { timers: options.timers } : {}) })
     const unsubscribe = this.controller.subscribe(() => this.ownershipChanged())
     this.subscriptions = [
       { dispose: unsubscribe },
@@ -255,6 +277,9 @@ export class MenuService implements Disposable {
     })
   }
   ownsKeyboard(): boolean { return this.controller.ownsKeyboard() }
+  menuTab(): string | undefined { return this.tab }
+  /** Fires as focus is given back from a tab that had it only for its menu: the tab is not where the user was. */
+  onDidLeaveTab(listener: (tab: Element) => void): Disposable { return this.leaveTab.subscribe(listener) }
   /** The DOM element focus will return to when the currently open menu closes, if any. */
   restoreElement(): Element | undefined { return this.ownsKeyboard() && isElement(this.restoreTarget) ? this.restoreTarget : undefined }
   close(reason: CloseReason): void { this.controller.close(reason) }
@@ -271,7 +296,11 @@ export class MenuService implements Disposable {
       return 'passthrough'
     }
     // Holding F10 must not toggle the menubar on every repeat.
+    const { dismissed } = this
     const result = event.repeat && event.key === 'F10' ? 'consumed' : this.controller.key(menuKey(event, this.options.platform))
+    // A shortcut pressed over a tab's menu is for that tab, as an item chosen in it is, when its command acts on one: it finds
+    // the tab focused. Any other finds the focus where it was before the menu.
+    if (result === 'passthrough' && dismissed && !this.options.keyActsOnTab?.(event)) this.giveBack(dismissed)
     if (result === 'consumed') { event.preventDefault(); event.stopPropagation() }
     return result
   }
@@ -312,7 +341,14 @@ export class MenuService implements Disposable {
     event.preventDefault()
     // Windows sends the context-menu key's event on its release, to the menu its press has already opened.
     if (inside(event.target, '.menu-layer')) return
-    this.openFor(event.target as Element | null, { kind: 'point', x: event.clientX, y: event.clientY }, false)
+    const from = this.pressed ?? { focus: this.options.focus.capture() }
+    this.pressed = undefined
+    this.openFor(event.target as Element | null, { kind: 'point', x: event.clientX, y: event.clientY }, false, undefined, from)
+  }
+  /** What has focus in `page`: a press in a window that was not in front can come before focus does. */
+  private focusIn(page: Document): unknown {
+    const focused = this.options.focus.capture()
+    return isElement(focused) && focused.ownerDocument !== page ? this.lastFocusByDocument.get(page) : focused
   }
   /**
    * An element's menu, below it. Shift+F10 and the context-menu key open the focused element's, with its first item
@@ -343,6 +379,7 @@ export class MenuService implements Disposable {
       this.access.disarm()
       // The menus and the menubar buttons handle their own presses.
       if (this.ownsKeyboard() && !inside(event.target, '.menu-layer, .title-bar-menus')) this.close('outside')
+      if (!inside(event.target, '.menu-layer')) this.pressed = { focus: this.focusIn(target.document) }
     })
     const pointerUp = (event: Event) => guard(() => {
       const pointer = event as PointerEvent
@@ -421,9 +458,10 @@ export class MenuService implements Disposable {
   /**
    * Opens the context menu for `element`: at `anchor` for the pointer, else below the element (the caret in the query
    * editor) with its first item active. While a dialog is open only text fields in it have menus. Focus moves to what
-   * the menu is for first, so the menu returns it there and its commands act on it.
+   * the menu is for first, so the menu returns it there and its commands act on it; a tab's menu closed without a choice
+   * returns it to where it was before the press (`from`).
    */
-  private openFor(element: Element | null, anchor: Anchor | undefined, keyboard: boolean, widget?: Element): boolean {
+  private openFor(element: Element | null, anchor: Anchor | undefined, keyboard: boolean, widget?: Element, from?: { readonly focus: unknown }): boolean {
     const { targets } = this.options
     if (!targets || !element) return false
     const hit = targets.targetFor(element)
@@ -435,18 +473,20 @@ export class MenuService implements Disposable {
     // synchronously before resolve() reads activeDocumentProvider.
     if (hit.onFocus) hit.onFocus()
     else hit.focus?.focus({ preventScroll: true })
+    this.options.opens?.(hit.target)
     const target = targets.refresh(hit.target), menu = menuForTarget[target.kind]
     const items = this.resolve(menu, target, hit.element.ownerDocument)
     if (!hasItems(items)) return false
-    const at = anchor ?? this.keyboardAnchor(hit, widget)
+    const at = anchor ?? this.keyboardAnchor(hit, widget), before = target.kind === 'documentTab' && from ? { ...from, tab: { id: target.tabId, element: hit.element } } : undefined
     const open = () => {
       const positions = scrollPositions(hit.element, element, hit.anchor)
       if (!this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)) return false
+      this.dismissed = before
       this.scrolled = positions
       return true
     }
     if (!this.native) return open()
-    this.showNative(this.native, menu, items, at, hit.mark, open)
+    this.showNative(this.native, menu, items, at, hit, before, open)
     return true
   }
   private openContext(menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, keyboard: boolean, mark: Element | undefined, surface?: Document, target?: MenuTarget): boolean {
@@ -455,19 +495,33 @@ export class MenuService implements Disposable {
     if (this.controller.view.source !== 'context') return false
     if (mark) { mark.setAttribute('data-menu-target', ''); this.marked = mark }
     this.menuFor.set(mark)
+    this.tab = target?.kind === 'documentTab' ? target.tabId : undefined
     const { id } = this.controller.view.levels[0]
     if (target) void this.options.settled?.(target)?.then(read => { if (read) this.controller.refreshContext(id, this.resolve(menu, read, surface)) }).catch(onUnexpectedError)
     return true
   }
   /** Main shows the menu at the pointer, or below what a keyboard-opened menu is for; if it cannot, `fallback` does. */
-  private showNative(native: NativeMenuPresenter, menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, mark: Element | undefined, fallback: () => void): void {
+  private showNative(native: NativeMenuPresenter, menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, { mark, element, focus }: TargetHit, before: BeforeTabMenu | undefined, fallback: () => void): void {
     this.unmarkNative()
     mark?.setAttribute('data-menu-target', '')
     this.nativeMarked = mark
     this.menuFor.set(mark)
     const at = anchor.kind === 'point' ? anchor : anchor.kind === 'below' ? { x: anchor.rect.left, y: anchor.rect.bottom } : { x: anchor.rect.right, y: anchor.rect.top }
     const unmark = () => { if (mark && this.nativeMarked === mark) this.unmarkNative() }
-    native.show(menu, items, at, { closed: unmark, failed: () => { unmark(); fallback() } })
+    let settled = false, returned = false
+    native.show(menu, items, at, {
+      closed: () => {
+        const latest = this.nativeMarked === mark, focused = this.options.focus.capture()
+        unmark()
+        // Unless a choice came first, another menu opened since, or the user has moved on.
+        if (settled || !before || !latest || !element.contains((focused ?? null) as Node | null)) return
+        returned = true
+        this.giveBack(before)
+      },
+      // macOS reports the close before the choice, whose command finds the tab focused all the same.
+      chosen: () => { settled = true; if (returned) focus?.focus({ preventScroll: true }) },
+      failed: () => { unmark(); fallback() }
+    })
   }
   private unmarkNative(): void {
     this.nativeMarked?.removeAttribute('data-menu-target')
@@ -511,6 +565,7 @@ export class MenuService implements Disposable {
       const doc = this.controller.view.source === 'context' ? (this.surface ?? mainDocument()) : mainDocument()
       const crossDocReplace = this.replacing && !!doc && isElement(this.restoreTarget) && this.restoreTarget.ownerDocument !== doc
       if (!this.replacing || crossDocReplace) {
+        this.restoreTab = undefined
         const focused = this.options.focus.capture()
         if (focused !== undefined) {
           if (isElement(focused)) {
@@ -542,20 +597,47 @@ export class MenuService implements Disposable {
    * banner says so rather than the choice doing nothing.
    */
   private activate(item: ResolvedCommandItem, source: 'menubar' | 'context' | null): void {
-    this.options.focus.restore(this.restoreTarget)
+    this.giveBack({ focus: this.restoreTarget, tab: this.restoreTab })
     if (source === 'menubar') this.options.onMenubarCommand?.(item.id)
-    if (this.options.commands.isEnabled(item.id, item.args)) void this.options.commands.execute(item.id, item.args, 'menu')
-    else this.options.commands.reportError(unavailableMessage(item.title))
+    const { commands } = this.options
+    if (commands.isEnabled(item.id, item.args)) void commands.execute(item.id, item.args, 'menu')
+    else if (!this.refused(item.id, item.args)) commands.reportError(unavailableMessage(item.title))
+  }
+  /** Whether a chosen item does not apply and its command says why: what the menu is for was still being read as it showed. */
+  private refused(id: CommandId, args: CommandArgs | undefined): boolean {
+    const { commands } = this.options, reason = commands.isEnabled(id, args) ? undefined : commands.unavailableReason?.(id, args)
+    if (!reason || !commands.reportWarning) return false
+    commands.reportWarning(reason)
+    return true
   }
   private closed(reason: CloseReason): void {
     this.tabbedIn = false
+    this.tab = undefined
     this.scrolled = undefined
     this.marked?.removeAttribute('data-menu-target')
     if (this.marked && this.menuFor.getSnapshot() === this.marked) this.menuFor.set(undefined)
     this.marked = undefined
     // Activation restores focus itself, just before its command; a menu replacing this one keeps the original target.
-    if (reason === 'replace') { this.replacing = true; return }
-    if (reason !== 'activate' && reason !== 'focus') this.options.focus.restore(this.restoreTarget)
+    const dismissed = this.dismissed
+    this.dismissed = undefined
+    if (reason === 'replace') { if (dismissed) { this.restoreTarget = dismissed.focus; this.restoreTab = dismissed.tab } this.replacing = true; return }
+    // `handleKeyDown` decides whether a shortcut leaves the tab focused, once it is.
+    if (reason !== 'activate' && reason !== 'focus') this.giveBack(dismissed && reason !== 'shortcut' ? dismissed : { focus: this.restoreTarget, tab: this.restoreTab })
+  }
+  /** Returns focus. When that place was nowhere, or cannot have it any more, the document shown beside a tab pressed for its
+   *  menu gets it: it would be nowhere, or still on that tab, which the next Backspace would close. A press that closed the
+   *  menu has yet to focus what it lands on, which keeps the focus. */
+  private giveBack({ focus, tab }: BeforeTabMenu): void {
+    focusUnlessTaken(() => {
+      this.options.focus.restore(focus)
+      if (!tab || this.options.modalOpen()) return
+      const now = this.options.focus.capture()
+      if (now !== undefined && (now === focus || !tab.element.contains(now as Node))) return
+      this.options.focusBeside?.(tab)
+      // A document that takes the focus a frame later: the tab must not hold it meanwhile.
+      if (isElement(now) && this.options.focus.capture() === now) now.blur()
+    })
+    if (tab && !(isNode(focus) && tab.element.contains(focus))) this.leaveTab.emit(tab.element)
   }
   dispose(): void {
     for (const detach of [...this.detachers]) detach()
@@ -563,6 +645,7 @@ export class MenuService implements Disposable {
     this.unmarkNative()
     this.menuFor.clear()
     this.controller.dispose()
+    this.leaveTab.dispose()
     this.subscriptions.forEach(subscription => subscription.dispose())
     this.access.dispose()
   }

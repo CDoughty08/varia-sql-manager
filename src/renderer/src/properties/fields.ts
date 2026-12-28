@@ -55,9 +55,9 @@ export function switchStates(def: DatabaseOptionDef): { readonly on: string; rea
   return { on: def.choices?.find(choice => choice.token === 'true')?.label ?? booleanStates.on, off: def.choices?.find(choice => choice.token === 'false')?.label ?? booleanStates.off }
 }
 
-/** A property document's Apply, which says how many values it would change. */
-export const applyVerb = (command: 'databaseProperties.apply' | 'tableProperties.apply', args: CommandArgs, changes: number): Verb =>
-  ({ command, args, label: changes > 0 ? `Apply · ${changes}` : 'Apply', emphasis: 'primary', reserve: 'Apply · 10' })
+/** A property document's Apply, which says how many values it would change, and `reason` while it cannot. */
+export const applyVerb = (command: 'databaseProperties.apply' | 'tableProperties.apply', args: CommandArgs, changes: number, reason?: string): Verb =>
+  ({ command, args, label: changes > 0 ? `Apply · ${changes}` : 'Apply', emphasis: 'primary', reserve: 'Apply · 10', reason })
 
 /** "16.00 MB": two decimals in the person's locale, as SSMS shows sizes; unknown as blank. */
 export const megabytes = (value: number | undefined) => value === undefined ? '' : `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MB`

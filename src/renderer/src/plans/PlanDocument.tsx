@@ -83,6 +83,11 @@ export default function PlanDocument({ documentId, place: group, source, onSourc
     return length > planLimits.characters
   }, [model, version])
   useEffect(() => { if (tooLargeForGraph && !source) onSource(true) }, [tooLargeForGraph, source, onSource])
+  // The graph an opened file's focus went to is gone once the file proves too large for one: its XML takes the focus.
+  useLayoutEffect(() => {
+    const page = tooLargeForGraph && source ? documents.editorOf(documentId)?.getContainerDomNode?.().ownerDocument : undefined
+    if (page?.hasFocus() && (!page.activeElement || page.activeElement === page.body) && documents.getSnapshot().activeId === documentId) documents.focusActive()
+  }, [tooLargeForGraph, source, documents, documentId])
   // An explicit XML target handed to a remounting document is a navigation, like Go to XML: it replaces kept bookkeeping.
   useEffect(() => { if (xmlTarget) { kept.preserve = false; kept.entry = undefined; onSource(true) } }, [])
   useEffect(() => { if (source && kept.preserve && !kept.entry) kept.entry = xmlPosition() }, [source])

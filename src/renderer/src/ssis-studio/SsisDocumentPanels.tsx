@@ -26,6 +26,7 @@ import {
   solutionForProject
 } from './services/workspace-collection'
 import { isExecutionActive, type SsisSolutionAppearanceTarget, type SsisStudioSnapshot } from './services/types'
+import { focusContent, handOnFocus } from './document-focus'
 import SolutionOverviewTab from './SolutionOverviewTab'
 import type { SsisDocument } from './SsisDocumentService'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
@@ -437,7 +438,6 @@ function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; reado
     onCompare={input => ssisStudio.computeSemanticDiff(input)}
     onTrustWorkspace={shell.trustWorkspace}
     onUnlockProject={shell.openUnlockModal}
-    onClose={() => { void ssisDocuments.close(doc.id) }}
   />
 }
 
@@ -452,8 +452,20 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
     const disp = api.onDidVisibilityChange(event => setPanelVisible(event.isVisible))
     return () => disp.dispose()
   }, [api])
+  const handOn = useRef<{ dispose(): void } | undefined>(undefined)
+  useEffect(() => () => handOn.current?.dispose(), [])
   if (!doc) return null
-  return <div className="document-view ssis-doc-panel" data-ssis-doc-panel={doc.id} tabIndex={-1}>
+  return <div
+    className="document-view ssis-doc-panel"
+    data-ssis-doc-panel={doc.id}
+    data-focus-stand-in
+    tabIndex={-1}
+    onFocus={event => {
+      if (event.target !== event.currentTarget) return
+      handOn.current?.dispose()
+      handOn.current = handOnFocus(event.currentTarget)
+    }}
+  >
     {doc.kind === 'package' && doc.packageId && <PackageDesignerTab
       packageId={doc.packageId}
       packageName={doc.name}
@@ -679,8 +691,7 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
         if (!panel) continue
         if (windows.active() !== view) view.focus()
         if (ssisDocuments.scripts.focusEditorIn(panel)) return
-        const target = panel.querySelector<HTMLElement>('[data-ssis-canvas], button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? panel
-        target.focus()
+        if (!focusContent(panel)) panel.focus()
         return
       }
     },

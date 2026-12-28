@@ -9,6 +9,7 @@
 // it and notifies an operator, and the palette's Operators and Notifications grid saves a changed cell as one agentAlert action and sends a
 // test e-mail through the fake backend (nothing is sent). Screenshots in Dark and Light go to artifacts/.
 import { electron, expect } from './fixtures/smoke.mjs'
+import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
@@ -298,6 +299,11 @@ try {
   await expect(documentTab(page, 'Schedules - server-a')).toHaveAttribute('aria-selected', 'true')
   const grid = page.getByRole('table', { name: 'Schedules', exact: true })
   await expect(grid.getByRole('button', { name: 'Weekly reports', exact: true })).toBeVisible()
+  // Every column fits beside the details in a 1440 px window.
+  const gridSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1440, 900)
+  await expect.poll(() => grid.evaluate(table => table.offsetWidth - table.parentElement.clientWidth), { message: 'the schedules list needs no sideways scroll at 1440 px' }).toBeLessThanOrEqual(0)
+  await resizeContent(app, page, ...gridSize)
   const nightlySwitch = grid.getByRole('switch', { name: 'Enabled: Nightly 02:30', exact: true })
   // Saving…, the outcome and the read after it all appear beside the grid, never above it: the switch stays under the pointer.
   await nightlySwitch.scrollIntoViewIfNeeded()
@@ -665,6 +671,14 @@ try {
   await quickInputRows(page).filter({ hasText: 'Operators and Notifications…' }).first().click()
   await expect(documentTab(page, 'Operators and Notifications - server-a')).toHaveAttribute('aria-selected', 'true')
   const operators = documentFrame(page, 'Operators and notifications')
+  // This document has no state of its own: the room its header keeps for the Disconnected chip never cuts the title.
+  await expect(operators.getByRole('button', { name: 'New Operator', exact: true })).toBeVisible()
+  const operatorsSize = await page.evaluate(() => [innerWidth, innerHeight])
+  for (const width of [1100, 1060, 1024, 1000]) {
+    await resizeContent(app, page, width, 900)
+    await expect.poll(async () => (await documentHeadingProblems(operators)).filter(problem => /chevron|is cut beside/.test(problem)), { message: `the operators header at ${width} px` }).toEqual([])
+  }
+  await resizeContent(app, page, ...operatorsSize)
   await operators.getByRole('button', { name: 'Severity 017, On Call: not notified', exact: true }).click()
   await expect(operators.getByRole('button', { name: 'Severity 017, On Call: E-mail', exact: true })).toBeVisible()
   await documentVerb(operators, 'Operators and notifications', 'Save · 1 change').click()
@@ -884,8 +898,9 @@ try {
   console.log('Timeline passed: an overlap flagged and explained, the keyboard walks runs and opens the job, Next 7 days, a bar click, zoom keeping focus and Open schedule focusing the row.')
 
   step = 'shared schedule'
-  // Nightly 02:30 is now Nightly's and Backup's. The grid names its jobs; an edit to it warns, naming both, and Save says how many jobs it
-  // changes; Save as new schedule moves the edit to a new schedule. The job document warns the same way and offers Copy for this job only.
+  // Nightly 02:30 is now Nightly's and Backup's. The grid names its jobs; its notice names both and an edit makes it a warning, moving neither
+  // the fields nor the grid's columns, and Save says how many jobs it changes; Save as new schedule moves the edit to a new schedule. The job
+  // document's notice does the same and offers Copy for this job only.
   await documentTab(page, 'Schedules - server-a').click()
   await page.getByRole('radio', { name: 'Grid', exact: true }).click()
   const sharedRow = scheduleGrid.getByRole('row').filter({ has: page.getByRole('button', { name: 'Nightly 02:30', exact: true }) })
@@ -893,13 +908,22 @@ try {
   await sharedRow.getByRole('button', { name: 'Nightly 02:30', exact: true }).click()
   const sharedDetail = page.getByRole('region', { name: 'Schedule Nightly 02:30', exact: true })
   const sharedBanner = sharedDetail.getByRole('group', { name: 'Shared schedule', exact: true })
-  await expect(sharedBanner).toHaveCount(0)
-  await sharedDetail.getByLabel('Name', { exact: true }).fill('Nightly 03:00')
-  await expect(sharedBanner).toContainText('Shared by 2 jobs.')
+  const saveAsNew = sharedBanner.getByRole('button', { name: 'Save as new schedule', exact: true })
+  await expect(sharedBanner.getByText('A change here applies to all of them').first()).toBeVisible()
+  await expect(sharedBanner.getByRole('button', { name: 'Backup', exact: true })).toBeVisible()
+  await expect(saveAsNew).toBeDisabled()
+  const topOf = async locator => Math.round((await locator.boundingBox()).y)
+  const columns = () => scheduleGrid.getByRole('columnheader').evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().left)))
+  const sharedName = sharedDetail.getByLabel('Name', { exact: true })
+  const still = [await topOf(sharedName), await columns()]
+  await sharedName.fill('Nightly 03:00')
+  await expect(sharedBanner.getByText('Renaming it renames it for all of them').first()).toBeVisible()
+  await expect(saveAsNew).toBeEnabled()
+  assert.deepEqual([await topOf(sharedName), await columns()], still, 'the first edit of a shared schedule moves neither the field nor the columns')
   await expect(sharedBanner.getByRole('button', { name: 'Backup', exact: true })).toBeVisible()
   await expect(sharedDetail.getByRole('button', { name: 'Save · changes 2 jobs', exact: true })).toBeVisible()
   await page.screenshot({ path: 'artifacts/agent-schedules-shared-dark.png' })
-  await sharedBanner.getByRole('button', { name: 'Save as new schedule', exact: true }).click()
+  await saveAsNew.click()
   const savedAsNew = page.getByRole('region', { name: 'New schedule', exact: true })
   await expect(savedAsNew.getByLabel('Name', { exact: true })).toHaveValue('Nightly 03:00')
   await seeToast(page, 'Nightly 02:30 keeps its settings')
@@ -913,9 +937,11 @@ try {
   const jobSchedules = inspectorPanel(job('Nightly'))
   await jobSchedules.getByRole('button', { name: /^Nightly 02:30/ }).click()
   const jobBanner = jobSchedules.getByRole('group', { name: 'Shared schedule', exact: true })
-  await expect(jobBanner).toHaveCount(0)
-  await jobSchedules.getByLabel('Name', { exact: true }).fill('Nightly 03:00')
-  await expect(jobBanner).toContainText('Also used by one other job. Renaming it renames it for that job too: Backup.')
+  await expect(jobBanner.getByText('A change here applies to it too').first()).toBeVisible()
+  const jobName = jobSchedules.getByLabel('Name', { exact: true }), jobNameTop = await topOf(jobName)
+  await jobName.fill('Nightly 03:00')
+  await expect(jobBanner.getByRole('alert')).toHaveText('Also used by one other job. Renaming it renames it for that job too.')
+  assert.equal(await topOf(jobName), jobNameTop, 'the first edit of a shared schedule moves no field of the job')
   await jobBanner.getByRole('button', { name: 'Copy for this job only', exact: true }).click()
   await expect(jobBanner).toHaveCount(0)
   await expect(jobSchedules.getByLabel('Name', { exact: true })).toHaveValue('Nightly 03:00')

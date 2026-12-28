@@ -1255,7 +1255,7 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     const createDiffEditor = vi.fn(() => ({
       createViewModel,
       getModifiedEditor: () => modified.editor,
-      getOriginalEditor: () => ({ getLayoutInfo: () => ({ width: leftWidth }), onDidLayoutChange: (listener: () => void) => { laidOut = listener; return { dispose: vi.fn() } } }),
+      getOriginalEditor: () => ({ updateOptions: vi.fn(), getLayoutInfo: () => ({ width: leftWidth }), onDidLayoutChange: (listener: () => void) => { laidOut = listener; return { dispose: vi.fn() } } }),
       setModel: vi.fn((model: unknown) => {
         setModelCalls.push(model)
         if (model === null) teardownOrder.push('diff.setModel(null)')
@@ -1451,7 +1451,7 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
           ...fixture.monaco.editor,
           createDiffEditor: vi.fn(() => ({
             getModifiedEditor: () => modifiedPane().editor,
-            getOriginalEditor: () => ({ getLayoutInfo: () => ({ width: 0 }), onDidLayoutChange: () => ({ dispose: vi.fn() }) }),
+            getOriginalEditor: () => ({ updateOptions: vi.fn(), getLayoutInfo: () => ({ width: 0 }), onDidLayoutChange: () => ({ dispose: vi.fn() }) }),
             createViewModel: vi.fn(() => ({ dispose: vi.fn() })),
             setModel: vi.fn(),
             updateOptions: vi.fn(),

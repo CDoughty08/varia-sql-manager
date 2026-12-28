@@ -153,7 +153,7 @@ vi.mock('../src/renderer/src/core/windows', () => ({
   windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) }
 }))
 
-import { Container, TextStyle, Texture } from 'pixi.js'
+import { Container, Graphics, TextStyle, Texture } from 'pixi.js'
 import {
   PixiCanvasHost,
   computeTextResolution,
@@ -164,7 +164,11 @@ import {
   snapWorldPosition
 } from '../src/renderer/src/core/pixi-canvas'
 import { buildControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
-import { SsisCanvasEngine, type SsisCanvasColors } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
+import { ssisSystemColors } from '../src/renderer/src/ssis-studio/canvas/canvas-colors'
+import { buildDataFlowScene } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { SsisCanvasEngine, type SsisCanvasColors, type SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
+import type { SsisDataFlowComponentDto, SsisDataFlowPathDto } from '../src/shared/ssis-studio/dataflow'
+import { ssisExecutableKinds } from '../src/shared/ssis-studio/graph'
 
 beforeEach(() => {
   gpu.limit = 0
@@ -625,5 +629,133 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
       engine.dispose()
       raf.mockRestore()
     }
+  })
+
+  it('SsisCanvasEngine writes a disabled task in the contrast theme\'s gray instead of fading it, and draws each badge over every line', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1200 })
+    Object.defineProperty(root, 'clientHeight', { value: 700 })
+    const task = (id: string, disabled: boolean) => ({
+      id, refId: `Package\\${id}`, dtsId: id, objectName: id, creationName: 'Microsoft.ExecuteSQLTask', kind: 'ExecuteSql' as const, isContainer: false, disabled, delayValidation: false,
+      hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: []
+    })
+    const after = (toId: string) => ({
+      id: `to ${toId}`, refId: toId, dtsId: toId, objectName: toId, fromId: 'Load', toId, fromRefId: 'Package\\Load', toRefId: `Package\\${toId}`, value: 'Failure' as const, evalOp: 'Constraint' as const, logicalAnd: true, disabled: false
+    })
+    const scene = buildControlFlowScene([task('Load', false), task('On', false), task('Off', true)], [after('On'), after('Off')], { nodes: {}, annotations: [] }, 'Package', undefined, true)
+    const system = ssisSystemColors({ text: 'rgb(1, 1, 1)', canvas: 'rgb(2, 2, 2)', gray: 'rgb(3, 3, 3)', highlight: 'rgb(4, 4, 4)' })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors: system, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select',
+      onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {}, onPreviewDrag() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {},
+      onFailed() { throw new Error('SsisCanvasEngine failed unexpectedly') }
+    })
+    const internals = engine as unknown as {
+      draw(): void
+      drawConstraint(...args: unknown[]): void
+      drawConstraintBadge(...args: unknown[]): void
+      pool: { active: Map<string, { alpha: number; style: { fill: string } }> }
+    }
+    try {
+      await Promise.resolve()
+      const lines = vi.spyOn(internals, 'drawConstraint'), badges = vi.spyOn(internals, 'drawConstraintBadge')
+      internals.draw()
+      const title = (id: string) => { const { alpha, style } = internals.pool.active.get(`t:${id}`)!; return { alpha, fill: style.fill } }
+      expect([title('On'), title('Off')]).toEqual([{ alpha: 1, fill: system.text }, { alpha: 1, fill: system.faded!.text }])
+      expect([lines.mock.calls.length, badges.mock.calls.length]).toEqual([2, 2])
+      expect(Math.max(...lines.mock.invocationCallOrder)).toBeLessThan(Math.min(...badges.mock.invocationCallOrder))
+      engine.colors({ ...system, faded: undefined })
+      internals.draw()
+      expect(title('Off').fill).toBe(system.text)
+      expect(title('Off').alpha).toBeLessThan(1)
+    } finally {
+      engine.dispose()
+      raf.mockRestore()
+    }
+  })
+
+  /** What an SSIS canvas in the system colors strokes and writes, for what `options` say. */
+  const contrastDrawing = async (options: Partial<SsisCanvasOptions>, scale = 1) => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1200 })
+    Object.defineProperty(root, 'clientHeight', { value: 700 })
+    const engine = new SsisCanvasEngine({
+      root, scene: buildControlFlowScene([], [], { nodes: {}, annotations: [] }), colors: contrast, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale }, interactionMode: 'select',
+      onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {},
+      onFailed() { throw new Error('SsisCanvasEngine failed unexpectedly') }, ...options
+    })
+    const stroke = vi.spyOn(Graphics.prototype, 'stroke')
+    try {
+      await Promise.resolve()
+      const { draw, pool } = engine as unknown as { draw(): void; pool: { active: Map<string, { text: string; style: { fill: string } }> } }
+      stroke.mockClear()
+      draw.call(engine)
+      return { strokes: stroke.mock.calls.map(([style]) => style as { color: string; width: number; alpha?: number }), labels: new Map([...pool.active].map(([key, { text, style }]) => [key, { text, fill: style.fill }])) }
+    } finally {
+      stroke.mockRestore()
+      engine.dispose()
+      raf.mockRestore()
+    }
+  }
+  const contrast = ssisSystemColors({ text: 'rgb(1, 1, 1)', canvas: 'rgb(2, 2, 2)', gray: 'rgb(3, 3, 3)', highlight: 'rgb(4, 4, 4)' })
+  const contrastTask = (id: string, more: object = {}) => ({
+    id, refId: `Package\\${id}`, dtsId: id, objectName: id, creationName: 'Microsoft.ExecuteSQLTask', kind: 'ExecuteSql' as const, isContainer: false, disabled: false, delayValidation: false,
+    hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: [], ...more
+  })
+  const contrastConstraint = (value: 'Success' | 'Failure' | 'Completion', disabled = false) => ({
+    id: 'c', refId: 'c', dtsId: 'c', objectName: 'c', fromId: 'Load', toId: 'Next', fromRefId: 'Package\\Load', toRefId: 'Package\\Next', value, evalOp: 'Constraint' as const, logicalAnd: true, disabled
+  })
+  const heat = { Load: { nodeId: 'Load', durationMs: 5, durationShare: 1, intensity: 1, heatTier: 'critical' as const, isCriticalPath: true, executionCount: 1, status: 'succeeded' } }
+  const rings = (strokes: readonly { color: string; width: number; alpha?: number }[]) => strokes.filter(({ width }) => width === 3).map(({ color, alpha }) => [color, alpha])
+
+  it('SsisCanvasEngine rings the selected card in the contrast theme\'s solid selection color, whatever its status, change or heat', async () => {
+    const states: Partial<SsisCanvasOptions>[] = [
+      {}, ...(['running', 'succeeded', 'failed', 'skipped'] as const).map(status => ({ nodeExecutionStatuses: { Load: status } })),
+      ...(['added', 'modified', 'removed'] as const).map(change => ({ diffOverlays: { Load: change } })), { heatMapMetrics: heat }
+    ]
+    const solid = [[contrast.accent, 1]]
+    for (const more of [{}, { kind: 'Sequence', isContainer: true, executables: [contrastTask('Inner')] }]) {
+      const scene = buildControlFlowScene([contrastTask('Load', more), contrastTask('Next')], [], { nodes: {}, annotations: [] })
+      for (const state of states) {
+        expect(rings((await contrastDrawing({ ...state, scene, selectedNodes: new Set(['Load']) })).strokes), JSON.stringify([more, state])).toEqual(solid)
+        // Nothing else takes the selection's color for its frame.
+        expect((await contrastDrawing({ ...state, scene })).strokes.filter(({ color }) => color === contrast.accent), JSON.stringify([more, state])).toEqual([])
+      }
+    }
+    const component = (id: string) => ({ id, refId: id, name: id, componentClassId: '', role: 'Transform', kind: 'Sort', displayLabel: 'Sort', inputs: [], outputs: [], columns: [], properties: [], connections: [] }) as unknown as SsisDataFlowComponentDto
+    const flow = buildDataFlowScene([component('Load'), component('Next')], [], { nodes: {}, annotations: [] })
+    const wrong = { ...flow, components: flow.components.map(placed => ({ ...placed, errorCount: 1 })) }
+    for (const state of [{ scene: flow }, { scene: wrong }, { scene: flow, diffOverlays: { Load: 'modified' } }, { scene: flow, heatMapMetrics: heat }]) {
+      const dataFlow = { selectedComponents: new Set(['Load']), selectedPaths: new Set(), activeLineage: null, selectedLineageId: null, ...state } as unknown as SsisCanvasOptions['dataFlow']
+      expect(rings((await contrastDrawing({ dataFlow })).strokes), Object.keys(state).join()).toEqual(solid)
+    }
+  })
+
+  it('SsisCanvasEngine draws what is disabled or beside the traced column in the contrast theme\'s gray, and no type in the selection\'s color', async () => {
+    const nodes = [contrastTask('Load', { kind: 'DataFlow' }), contrastTask('Next')]
+    const line = async (disabled: boolean) => (await contrastDrawing({ scene: buildControlFlowScene(nodes, [contrastConstraint('Success', disabled)], { nodes: {}, annotations: [] }) })).strokes.filter(({ width }) => width === 1.9).map(({ color, alpha }) => `${color} ${alpha}`)
+    expect(new Set(await line(false))).toEqual(new Set([`${contrast.text} 1`]))
+    expect(new Set(await line(true))).toEqual(new Set([`${contrast.faded!.text} 1`]))
+
+    // Every type of task, since the theme gives some of them its accent.
+    for (const kind of ssisExecutableKinds) {
+      const { strokes } = await contrastDrawing({ scene: buildControlFlowScene([contrastTask('Load', { kind })], [], { nodes: {}, annotations: [] }) })
+      expect(strokes.filter(({ color }) => color === contrast.accent), kind).toEqual([])
+    }
+
+    const component = (id: string) => ({ id, refId: id, name: id, componentClassId: '', role: 'Transform', kind: 'Sort', displayLabel: 'Sort', inputs: [], outputs: [], columns: [], properties: [], connections: [] }) as unknown as SsisDataFlowComponentDto
+    const path = { id: 'p', refId: 'p', name: 'p', sourceComponentId: 'Load', targetComponentId: 'Next', isErrorOutput: false, carriedLineageIds: [] } as unknown as SsisDataFlowPathDto
+    const traced = { scene: buildDataFlowScene([component('Load'), component('Next')], [path], { nodes: {}, annotations: [] }), selectedComponents: new Set(), selectedPaths: new Set(), selectedLineageId: '1' }
+    const paths = async (activeLineage: object | null) => (await contrastDrawing({ dataFlow: { ...traced, activeLineage } as unknown as SsisCanvasOptions['dataFlow'] })).strokes.filter(({ width }) => width === 1.9).map(({ color, alpha }) => [color, alpha])
+    expect(await paths(null)).toEqual([[contrast.text, 1]])
+    expect(await paths({ highlightedComponentIds: ['Load'], highlightedPathIds: [], errorBranchPathIds: [], highlightedLineageIds: ['1'] })).toEqual([[contrast.faded!.text, 1]])
+  })
+
+  it('SsisCanvasEngine keeps the word of an outcome at every zoom in a contrast theme, and drops the other badges far out', async () => {
+    const badge = async (value: 'Success' | 'Failure' | 'Completion', logicalAnd: boolean, colors = contrast) =>
+      (await contrastDrawing({ colors, scene: buildControlFlowScene([contrastTask('Load'), contrastTask('Next')], [{ ...contrastConstraint(value), logicalAnd }], { nodes: {}, annotations: [] }, 'Package', undefined, !!colors.faded) }, 0.2)).labels.get('eb:c')?.text
+    expect([await badge('Failure', true), await badge('Completion', true), await badge('Success', false)]).toEqual(['Failure', 'Completion', undefined])
+    expect(await badge('Failure', false, { ...contrast, faded: undefined })).toBeUndefined()
   })
 })

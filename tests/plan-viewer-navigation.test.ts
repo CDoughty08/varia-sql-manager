@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => {
 // The first import of the canvas module stays pending until a test releases it.
 vi.mock('../src/renderer/src/plans/PlanCanvas', async () => {
   await mocks.imported
-  return { PlanCanvas: class { constructor(options: unknown) { mocks.canvas(options) } select() {} preferences() {} setFilter() {} update() {} colors() {} dispose() {} restoreCamera() {} } }
+  return { PlanCanvas: class { constructor(options: unknown) { mocks.canvas(options) } select() {} preferences() {} setFilter() {} update() {} colors() {} dispose() {} restoreCamera() {} openingTargetChanged() {} } }
 })
 vi.mock('../src/renderer/src/core/windows', () => ({
   observeIntersection: (_element: Element, callback: (entries: { isIntersecting: boolean }[]) => void) => {

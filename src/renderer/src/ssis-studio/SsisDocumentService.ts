@@ -56,7 +56,8 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   constructor(private readonly deps: SsisDocumentServiceDeps) {
     super({ documents: [], activeId: '', busy: false })
     const { ssisStudio } = deps
-    const stores = createSsisSessionStores(deps, packageId => this.getSnapshot().documents.some(doc => doc.kind === 'package' && doc.packageId === packageId))
+    const hasPackageTab = (packageId: string) => this.getSnapshot().documents.some(doc => doc.kind === 'package' && doc.packageId === packageId)
+    const stores = createSsisSessionStores(deps, hasPackageTab)
     this.packages = stores.packages
     this.scripts = stores.scripts
     this.projectParams = stores.projectParams
@@ -92,6 +93,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     }
     if (ssisStudio.registerActivePropertiesTargetProvider) {
       const disp = ssisStudio.registerActivePropertiesTargetProvider(() => this.properties.activeTargetSaveDescriptor())
+      this.unsubscribers.push(() => disp.dispose())
+    }
+    if (ssisStudio.registerPackageTabProvider) {
+      const disp = ssisStudio.registerPackageTabProvider(hasPackageTab)
       this.unsubscribers.push(() => disp.dispose())
     }
   }
@@ -209,10 +214,6 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     readonly navigationRequest?: SsisPackageNavigationRequest
     readonly activate?: boolean
   }): SsisDocument {
-    const closedPkgDraftKey = `package:${input.id}`
-    if (this.properties.draft(closedPkgDraftKey)?.dirty === false) {
-      this.properties.clearDraft(closedPkgDraftKey)
-    }
     this.packages.ensure(input.id, input.name, input.projectId, input.initialSubTab)
     const doc = this.upsertDocument({
       id: ssisPackageDocId(input.id),
@@ -476,6 +477,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     disposeSsisStoreEntryForDocument(latest, this)
     this.publish({ ...snap, documents: nextDocs, activeId: nextActive })
     if (latest.kind === 'package' && latest.packageId) {
+      this.properties.packageClosed(latest.packageId)
       this.deps.ssisStudio.closePackage?.(latest.packageId)
     } else if (latest.kind === 'semanticDiff' && !nextDocs.some(d => d.kind === 'semanticDiff')) {
       this.deps.ssisStudio.closeSemanticDiff?.()
@@ -490,7 +492,6 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     return true
   }
   closeIds(ids: readonly string[], options?: { readonly force?: boolean }): Promise<boolean> { return this.closeMany(ids, options) }
-  closeOthers(keepId: string): Promise<boolean> { return this.closeMany(this.getSnapshot().documents.filter(d => d.id !== keepId && !d.pinned).map(d => d.id)) }
   closeToRight(id: string): Promise<boolean> {
     const docs = this.getSnapshot().documents, idx = docs.findIndex(d => d.id === id)
     return idx < 0 ? Promise.resolve(true) : this.closeMany(docs.slice(idx + 1).filter(d => !d.pinned).map(d => d.id))

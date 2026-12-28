@@ -1613,13 +1613,13 @@
         },
         "diffEditorOverview.insertedForeground": {
           "$ref": "#/definitions/value",
-          "description": "(VS Code) Added lines in the overview ruler of a text comparison, and the mark where text was added between two characters. Default $success (Dark #74d19c, Light #146f3b).",
-          "markdownDescription": "(VS Code) Added lines in the overview ruler of a text comparison, and the mark where text was added between two characters. Default `$success` (Dark `#74d19c`, Light `#146f3b`)."
+          "description": "(VS Code) Added lines in the overview ruler of a text comparison, the line under added text, and the mark where text was added between two characters. Default $success (Dark #74d19c, Light #146f3b).",
+          "markdownDescription": "(VS Code) Added lines in the overview ruler of a text comparison, the line under added text, and the mark where text was added between two characters. Default `$success` (Dark `#74d19c`, Light `#146f3b`)."
         },
         "diffEditorOverview.removedForeground": {
           "$ref": "#/definitions/value",
-          "description": "(VS Code) Removed lines in the overview ruler of a text comparison, and the mark where text was removed between two characters. Default $error (Dark #f39a9a, Light #b42229).",
-          "markdownDescription": "(VS Code) Removed lines in the overview ruler of a text comparison, and the mark where text was removed between two characters. Default `$error` (Dark `#f39a9a`, Light `#b42229`)."
+          "description": "(VS Code) Removed lines in the overview ruler of a text comparison, the line under removed text, and the mark where text was removed between two characters. Default $error (Dark #f39a9a, Light #b42229).",
+          "markdownDescription": "(VS Code) Removed lines in the overview ruler of a text comparison, the line under removed text, and the mark where text was removed between two characters. Default `$error` (Dark `#f39a9a`, Light `#b42229`)."
         },
         "editorWidget.background": {
           "$ref": "#/definitions/value",

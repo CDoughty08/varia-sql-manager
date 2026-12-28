@@ -66,13 +66,15 @@ function StateChip({ label, icon, detail }: { label: string; icon: 'lock' | 'his
 
 const Toolbar = memo(function Toolbar({ id, propertiesVisible, phase, notice }: { id: string; propertiesVisible: boolean; phase: DesignerState['phase']; notice?: string }) {
   const { commands: service, designers } = useWorkbench()
-  const removable = useCommandsEnabled([{ id: 'tableDesigner.removePrimaryKey' }])[0]
+  // Its buttons say what works in this designer, also while a document in another group is the active one.
+  const args = { tabId: id, judgedBy: id }
+  const removable = useCommandsEnabled([{ id: 'tableDesigner.removePrimaryKey', args }])[0]
   const ids: DesignerCommandId[] = designerToolbar.map(cmd => cmd === 'tableDesigner.setPrimaryKey' && removable ? 'tableDesigner.removePrimaryKey' : cmd)
-  const enabled = useCommandsEnabled(ids.map(cmd => ({ id: cmd, args: { tabId: id } })))
+  const enabled = useCommandsEnabled(ids.map(cmd => ({ id: cmd, args })))
   const properties = useKeybindingLabel('tableDesigner.properties')
   return <div className="table-designer-toolbar" role="toolbar" aria-label="Table Designer">
     {ids.map((cmd, index) => <button key={cmd} className="icon-button" aria-label={commands[cmd].title} title={commands[cmd].title} disabled={!enabled[index]}
-      onClick={() => void service.execute(cmd, { tabId: id }, 'toolbar')}>{commands[cmd].icon && <Icon name={commands[cmd].icon} />}</button>)}
+      onClick={() => void service.execute(cmd, args, 'toolbar')}>{commands[cmd].icon && <Icon name={commands[cmd].icon} />}</button>)}
     <span className="toolbar-divider" />
     <button className="icon-button" aria-label="Properties" aria-pressed={propertiesVisible} title={properties ? `Properties (${properties.text})` : 'Properties'}
       onClick={() => void service.execute('tableDesigner.properties', { tabId: id }, 'toolbar')}><Icon name="settings-gear" /></button>
