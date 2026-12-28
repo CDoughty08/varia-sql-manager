@@ -17,6 +17,7 @@ const ssisScope = ':is([data-workspace="ssis"], [data-workspace="ssis-popout"])'
 export const part = {
   menubar: '[role="menubar"][aria-label="Application menu"]',
   toolbar: '[role="toolbar"][aria-label="Standard"]',
+  saveDirtyDot: '.save-dirty-dot',
   queryBar: '[role="toolbar"][aria-label="SQL Editor"]',
   queryScope: '.query-scope',
   documentTabs: '[role="tablist"][aria-label="Query documents"]',
@@ -459,6 +460,7 @@ export const menubar = page => page.getByRole('menubar', { name: 'Application me
  */
 export const toolbar = page => page.getByRole('toolbar', { name: 'Standard', exact: true })
 export const toolbarButton = (page, name) => toolbar(page).getByRole('button', named(name))
+export const saveToolbarDot = page => toolbarButton(page, 'Save').locator(part.saveDirtyDot)
 const activeQuerySurface = page => page.locator(part.activeEditorGroup)
 /** A query's own bar (SSMS's SQL Editor toolbar): Execute (morphing to Cancel while running), scope pill, unified Plan menu and Connection group. Scopes to the active group when given a page, or to a specific group locator. */
 export const queryBar = scope => ('mainFrame' in scope ? scope.locator(part.activeEditorGroup) : scope).getByRole('toolbar', { name: 'SQL Editor', exact: true })

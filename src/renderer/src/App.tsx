@@ -606,7 +606,7 @@ export default function App() {
     const subscription = workbench.events.subscribe(event => {
       // Session replay doesn't navigate. This must also hold while Dockview queues reveals before mount.
       if (!documents.restoring) {
-        if (event.type === 'documents.activated' && !workbench.editorGroups.isPoppedOut(event.tabId)) workspaceRef.current?.reveal('editor')
+        if (event.type === 'documents.activated' && event.reveal !== false && !workbench.editorGroups.isPoppedOut(event.tabId)) workspaceRef.current?.reveal('editor')
         if (event.type === 'documents.closed' && !workbench.editorGroups.isPoppedOut(documents.getSnapshot().activeId)) workspaceRef.current?.reveal('editor')
       }
       // Execute on a query with no connection: connect first, as SSMS does, then run it.

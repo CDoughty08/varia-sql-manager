@@ -59,8 +59,8 @@ export interface EditorGroupHost {
   focusGroup(group: string): void
   /** Uncovers the activated document and raises its OS window without choosing a keyboard focus target. */
   revealDocument?(id: string): boolean
-  /** Every document in `windowId` (undefined for Main, or active window when omitted) into its first group, in order. */
-  join(windowId?: string): void
+  /** Every document in `windowId` (`null` for Main, or active window when omitted) into its first group, in order. */
+  join(windowId?: string | null): void
   /** Docks every OS query popout window back into the main window. */
   moveAllToMain?(): void
   /** The groups as hot exit keeps them, each document by `place(id)`. */
@@ -75,6 +75,10 @@ export interface EditorGroupHost {
   focusedDocument(): string | undefined
   /** Moves keyboard focus to a document's native tab after it is activated, foregrounding its OS window when needed. */
   focusTab(id: string): void
+  /** The document currently shown in the main window for this workspace, if available. */
+  mainShownDocument?(): string | undefined
+  /** Synchronizes the active document to what the main window shows when a menu command runs while main is active. */
+  activateMainWindow?(options?: { readonly force?: boolean }): void
 }
 
 /** The document the main window shows: the active one, or while that is in a query window the one its own active group shows ('' when it has none). */
@@ -155,6 +159,10 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
   }
   groupOf(id: string): EditorGroupInfo | undefined { return groupOf(this.view(), id) }
   revealDocument(id: string): boolean { return this.host?.revealDocument?.(id) ?? false }
+  /** The document currently shown in the main window for this workspace, if available. */
+  mainShownDocument(): string | undefined { return this.host?.mainShownDocument?.() }
+  /** Synchronizes the active document to what the main window shows when main owns OS focus without prior renderer input (e.g. macOS Cmd+` or Window menu commands). */
+  activateMainWindow(options?: { readonly force?: boolean }): void { this.host?.activateMainWindow?.(options) }
   /** The OS query popout window ID holding document `id`, or undefined when it is in the main window. */
   windowOf(id: string): string | undefined { return this.groupOf(id)?.windowId }
   /** Whether document `id` currently lives in an OS query popout window. */
@@ -316,19 +324,19 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     const sibling = siblings[groupIndex + 1] ?? siblings[groupIndex - 1]
     return sibling && sibling.id !== group.id ? (sibling.active ?? sibling.documents[0]) : undefined
   }
-  private activeWindowForJoin(): { readonly windowId?: string } | undefined {
+  private activeWindowForJoin(tabId?: string): { readonly windowId?: string } | undefined {
     if (!this.host) return undefined
     const view = this.view()
-    const active = view.groups.find(group => group.id === view.activeGroup) ?? view.groups[0]
+    const active = tabId ? groupOf(view, tabId) : (view.groups.find(group => group.id === view.activeGroup) ?? view.groups[0])
     if (!active || this.groupsInWindow(active.windowId).length <= 1) return undefined
     return { windowId: active.windowId }
   }
-  /** Whether Join All Editor Groups can join splits in the active window. */
-  canJoin(): boolean { return this.activeWindowForJoin() !== undefined }
-  /** Join All Editor Groups (scoped to the active window). */
-  join(): void {
-    const target = this.activeWindowForJoin()
-    if (target) this.host!.join(target.windowId)
+  /** Whether Join All Editor Groups can join splits in the active window (or the window holding `tabId`). */
+  canJoin(tabId?: string): boolean { return this.activeWindowForJoin(tabId) !== undefined }
+  /** Join All Editor Groups (scoped to the active window, or the window holding `tabId`). */
+  join(tabId?: string): void {
+    const target = this.activeWindowForJoin(tabId)
+    if (target) this.host!.join(target.windowId ?? null)
   }
 
   /** The groups as hot exit keeps them; an ordinary single docked group needs only the documents' order. */

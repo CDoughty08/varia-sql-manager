@@ -13,7 +13,10 @@ export interface FocusAdapter { capture(): unknown; restore(target: unknown): vo
  * no longer the open one, the active document (the query editor, or a table designer) gets focus instead, unless a dialog is open. With no query either, a menubar
  * button or menu item gives focus up: once the menus have closed, nothing acts on its keys.
  */
-export function domFocusAdapter(documents: Pick<DocumentService, 'getSnapshot' | 'focusActive'>): FocusAdapter {
+export function domFocusAdapter(
+  documents: Pick<DocumentService, 'getSnapshot' | 'focusActive'> & Partial<Pick<DocumentService, 'editorOf'>>,
+  isActiveInWindow?: (activeId: string) => boolean
+): FocusAdapter {
   return {
     // In the window the user is in: a popout's focused element is in its own document.
     capture: () => {
@@ -35,9 +38,19 @@ export function domFocusAdapter(documents: Pick<DocumentService, 'getSnapshot' |
           if (target.ownerDocument.activeElement === target) return
         }
       }
-      // The active document: the query editor, or a table designer's grid (never behind an open modal over Main or a query popout; modeless DialogWindows only block while active via modalOpen()).
+      // The active document: the query editor, or a table designer's grid (never behind an open modal over Main or a
+      // query popout; modeless DialogWindows only block while active via modalOpen()). Only fall back when the active
+      // window is SQL Workbench and the active document lives in that same OS window so closing a menu never raises
+      // another OS window over the user.
       const anyModal = !!mainModal || modalOpen() || windows.all().some(view => !dialogWindowKind(view.name ?? '') && !!topModalOf(view.document))
-      if (!anyModal && documents.getSnapshot().documents.length) { documents.focusActive(); return }
+      const activeView = windows.active()
+      const sqlWorkspaceActive = !windows.hasMainWorkspace() || windows.activeWorkspace() === 'sql'
+      const activeId = documents.getSnapshot().activeId
+      const activeEditorView = activeId ? documents.editorOf?.(activeId)?.getContainerDomNode?.()?.ownerDocument?.defaultView : undefined
+      const sameWindow = isActiveInWindow
+        ? (!activeId || isActiveInWindow(activeId))
+        : (!activeView || (activeEditorView ? activeEditorView === activeView : (!windows.main || activeView === windows.main)))
+      if (!anyModal && sqlWorkspaceActive && sameWindow && documents.getSnapshot().documents.length) { documents.focusActive(); return }
       const element = windows.activeElement()
       if (isElement(element) && element.closest('.menu-layer, .title-bar-menus')) element.blur()
     }

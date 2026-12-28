@@ -1,4 +1,5 @@
 import type { WorkspaceId } from '../../../shared/workspace'
+import { onUnexpectedError } from './errors'
 import type { Disposable } from './types'
 
 export type PopoutWindowKind = 'panel' | 'editor'
@@ -23,6 +24,7 @@ export class WindowRegistry {
   private readonly adoptions = new Set<() => void>()
   private readonly windowListeners = new Set<() => void>()
   private readonly activeListeners = new Set<() => void>()
+  private readonly inputListeners = new Set<(target: Window, event?: Event) => void>()
   private notifiedActive: Window | undefined
   constructor(readonly main: Window | undefined) {
     if (main) this.add(main)
@@ -64,7 +66,15 @@ export class WindowRegistry {
     if (options?.popoutKind) this.popoutKinds.set(target, options.popoutKind)
     // The user's input, not focus: code focusing an element (a dialog opening in the main window) is not the user moving
     // there, and the windows' own focus is read from document.hasFocus().
-    const used = () => { this.last = target; this.inputVersion++; this.notifyActive() }
+    const used = (event?: Event) => {
+      this.last = target
+      this.inputVersion++
+      this.notifyActive()
+      for (const listener of [...this.inputListeners]) {
+        if (!this.inputListeners.has(listener)) continue
+        try { listener(target, event) } catch (error) { onUnexpectedError(error) }
+      }
+    }
     const focused = () => { this.focusVersion++; this.notifyActive() }
     const events = ['pointerdown', 'keydown'] as const
     for (const event of events) target.addEventListener(event, used, true)
@@ -91,6 +101,11 @@ export class WindowRegistry {
   onDidChangeActive(listener: () => void): Disposable {
     this.activeListeners.add(listener)
     return { dispose: () => { this.activeListeners.delete(listener) } }
+  }
+  /** Fires on capture-phase user input (`pointerdown` or `keydown`) in a tracked window, before keybindings and menus. */
+  onDidInput(listener: (target: Window, event?: Event) => void): Disposable {
+    this.inputListeners.add(listener)
+    return { dispose: () => { this.inputListeners.delete(listener) } }
   }
   /** Changes only for user input, so deferred focus can yield to a newer interaction in any workbench window. */
   get inputRevision(): number { return this.inputVersion }

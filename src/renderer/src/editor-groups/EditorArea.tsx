@@ -254,7 +254,7 @@ export function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost
       const tab = workbench.documents.get(id)
       return tab ? toItem(tab) : undefined
     },
-    activate: id => { workbench.documents.activate(id) },
+    activate: (id, options) => { workbench.documents.activate(id, options) },
     reorder: ids => { workbench.documents.reorder(ids) },
     close: (id, source) => { void workbench.commands.execute('file.close', { tabId: id }, source) },
     setPinned: (id, pinned) => workbench.documents.setPinned(id, pinned),

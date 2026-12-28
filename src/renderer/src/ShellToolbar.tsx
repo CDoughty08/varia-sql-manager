@@ -4,6 +4,10 @@ import type { CommandArgs, CommandId } from './core/types'
 import type { IconId } from '../../shared/icons'
 import Icon from './Icon'
 import { withKey } from './query-context'
+import { mainWindowDocument, type EditorGroupSnapshot } from './services/editor-groups'
+
+const emptyGroups: EditorGroupSnapshot = { groups: [], activeGroup: '' }
+const noGroups = { subscribe: () => () => {}, getSnapshot: () => emptyGroups }
 
 /**
  * The header's search box (the command centre): it opens Search, which finds open queries, commands and the servers'
@@ -33,8 +37,10 @@ function ToolButton({ id, icon, name, title, className, args, dirty, fold }: { i
  * catalogue command, and those with `fold` give way in a narrow title bar, 1 first. `covered`, it only holds its place, for the toolbar of SSIS Studio over it.
  */
 export default function StandardToolbar({ covered = false }: { readonly covered?: boolean }) {
-  const { documents } = useWorkbench()
-  const dirty = useServiceSelector(documents, snapshot => !!snapshot.documents.find(doc => doc.id === snapshot.activeId)?.dirty)
+  const { documents, editorGroups } = useWorkbench()
+  const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
+  const shownId = useServiceSelector(editorGroups ?? noGroups, snapshot => mainWindowDocument(snapshot, activeId))
+  const dirty = useServiceSelector(documents, snapshot => !!shownId && !!snapshot.documents.find(doc => doc.id === shownId)?.dirty)
 
   return <div className="header-toolbar" role="toolbar" aria-label="Standard" inert={covered}>
     <ToolButton id="connection.connect" icon="plug" name="Connect" title="Connect to Server…" />

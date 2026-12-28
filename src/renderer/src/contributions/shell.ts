@@ -163,6 +163,13 @@ export const shellFaultAllowedCommands: ReadonlySet<CommandId> = new Set([
   'edit.selectAll'
 ])
 
+/** Commands delivered over `api.onCommand` that must not switch the active document before running (lifecycle, workspace switches, SSIS follower panes, and developer tools). */
+export const passiveMainChannelCommands: ReadonlySet<CommandId> = new Set<CommandId>([
+  'window.close', 'file.autoRecoverNow', 'workspace.switchSql', 'workspace.switchSsis', 'workspace.toggle',
+  'ssisWindow.variables', 'ssisWindow.properties', 'ssisWindow.columnLineage',
+  'developer.reloadWindow', 'developer.toggleDevTools'
+])
+
 /**
  * Subscribes to main's file-open and command channels for the workbench's full lifetime (outside React) so a render
  * fault never drops `rendererReady` or `window.close`. Once `isFaulted()` is true, only recovery/exit commands run
@@ -170,7 +177,7 @@ export const shellFaultAllowedCommands: ReadonlySet<CommandId> = new Set([
  */
 export function bindMainChannel(
   api: Pick<VariaApi, 'onFilesOpened' | 'onCommand'>,
-  { commands, files }: { readonly commands: Pick<Workbench['commands'], 'execute'>; readonly files: Pick<Workbench['files'], 'adopt' | 'release'> },
+  { commands, files, onMenuCommand }: { readonly commands: Pick<Workbench['commands'], 'execute'>; readonly files: Pick<Workbench['files'], 'adopt' | 'release'>; readonly onMenuCommand?: (id: CommandId) => void },
   isFaulted: () => boolean
 ): Disposable {
   // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes first.
@@ -180,7 +187,9 @@ export function bindMainChannel(
   })
   const stopCommands = api.onCommand(id => {
     if (!isCommandId(id)) return
-    if (isFaulted() && !shellFaultAllowedCommands.has(id)) return
+    const faulted = isFaulted()
+    if (faulted && !shellFaultAllowedCommands.has(id)) return
+    if (!faulted && !passiveMainChannelCommands.has(id)) onMenuCommand?.(id)
     void commands.execute(id, undefined, 'menu')
   })
   return { dispose: () => { stopCommands(); stopFilesOpened() } }

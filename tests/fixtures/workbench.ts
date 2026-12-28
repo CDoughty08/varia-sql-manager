@@ -703,6 +703,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
     workspace,
     ssisStudio: ssisStudio.context,
     ssisDocuments,
+    editorGroups,
     ssisEditorGroups,
     shell: shellOptions,
     quickInput: quickInput.visibility,

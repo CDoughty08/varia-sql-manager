@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { IDockviewPanelProps, IWatermarkPanelProps } from 'dockview-react'
+import { chordFromEvent } from '../../../shared/commands/keybindings'
 import { editorGroupLimits } from '../../../shared/editor-groups'
 import type { IconId } from '../../../shared/icons'
 import type { SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
+import { isElement } from '../core/focus'
 import { windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -548,6 +550,35 @@ function SsisWatermark({ group, windowId, restored }: { readonly group?: IWaterm
   </div>
 }
 
+const ssisFollowerPaneTabSelector = [
+  '[data-pane-workspace="ssis"][data-pane-tab="variables"]',
+  '[data-pane-workspace="ssis"][data-pane-tab="properties"]',
+  '[data-pane-workspace="ssis"][data-pane-tab="columnLineage"]'
+].join(', ')
+
+const ssisFollowerPaneBodySelector = [
+  '[data-pane-workspace="ssis"][data-pane="variables"]',
+  '[data-pane-workspace="ssis"][data-pane="properties"]',
+  '[data-pane-workspace="ssis"][data-pane="columnLineage"]',
+  ssisFollowerPaneTabSelector,
+  '.ssis-variables-dock',
+  '.ssis-properties-pane',
+  '.ssis-column-lineage-pane',
+  '[data-ssis-follower-menu]'
+].join(', ')
+
+/**
+ * True for elements belonging to SSIS Studio's main-window panes that follow the active package or selection across
+ * windows (Variables, Properties, Column Lineage), including Dockview's focusable `.dv-tab` wrapper around their
+ * `PaneTab` and overflow menus opened from them.
+ */
+function isSsisFollowerElement(target: Element | null | undefined): boolean {
+  if (!target) return false
+  if (target.closest(ssisFollowerPaneBodySelector)) return true
+  const dvTab = target.closest('.dv-tab')
+  return !!dvTab && !!dvTab.querySelector(ssisFollowerPaneTabSelector)
+}
+
 /** Builds the `TabDocumentAdapter` plugging `SsisDocumentService` + `ssisEditorGroups` into shared `WorkbenchEditorArea`. */
 export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
   const { ssisDocuments, ssisEditorGroups, ssisStudio } = workbench
@@ -654,6 +685,45 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
       }
     },
     canPopOut: id => ssisDocuments.canPopOut(id),
+    keepsActiveDocument: (target, event) => {
+      const page = target.ownerDocument
+      // While the HTML menubar or a dropdown in this document owns focus, the true pre-menu focus is `menus.restoreElement()`.
+      const activeFocus = () => (
+        workbench.menus?.ownsKeyboard?.()
+        && (!workbench.menus.surfaceDocument || workbench.menus.surfaceDocument() === page)
+      )
+        ? workbench.menus.restoreElement?.()
+        : (isElement(page?.activeElement) ? page.activeElement : target)
+      if (!event) return isSsisFollowerElement(activeFocus())
+      if (isSsisFollowerElement(target)) return true
+      if (event.type === 'keydown' && workbench.platform !== 'darwin') {
+        const chord = chordFromEvent(event as KeyboardEvent, workbench.platform)
+        if (chord === 'alt+w' || chord === 'f10') return true
+      }
+      // On Windows/Linux, opening the Window menu (to reveal Variables/Properties/Column Lineage) or using menubar
+      // actions while focus belongs to a follower pane keeps the popped-out package; MenuService.onMenubarOpen and
+      // onMenubarCommand synchronize main's document right before resolving or running non-passive commands.
+      if (target.closest('[role="menubar"]')) {
+        if (event.type === 'keydown') {
+          const keyEvent = event as KeyboardEvent
+          if (keyEvent.ctrlKey || keyEvent.metaKey || keyEvent.key === 'Tab') return isSsisFollowerElement(activeFocus())
+          if (workbench.menus?.ownsKeyboard?.()) return true
+        }
+        if (target.closest('#menubar-window')) return true
+        if (isSsisFollowerElement(activeFocus())) return true
+      }
+      if (target.closest('.menu-layer [role="menu"]')) {
+        if (workbench.menus?.controller?.view?.source === 'menubar') {
+          if (event.type === 'keydown') {
+            const keyEvent = event as KeyboardEvent
+            if (keyEvent.ctrlKey || keyEvent.metaKey) return isSsisFollowerElement(activeFocus())
+          }
+          return true
+        }
+        if (isSsisFollowerElement(workbench.menus?.menuFor?.getSnapshot?.())) return true
+      }
+      return false
+    },
     contextMenuTarget: (id, popout) => ssisDocuments.get(id)
       ? { kind: 'documentTab', tabId: id, workspace: 'ssis', ...(popout ? { popout: true } : {}) }
       : null,

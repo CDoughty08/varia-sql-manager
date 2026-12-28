@@ -1803,6 +1803,121 @@ try {
     return !!box && box.width > 100 && box.height > 100
   }, { timeout: 20_000 }).toBe(true)
 
+  // With CrossPlatformDemo.dtsx in Main and LoadSales.dtsx popped out, clicking inside main's docked Variables
+  // (or Properties) pane must keep LoadSales active so clicking User::BatchDate focuses it on the first click instead
+  // of switching the pane to CrossPlatformDemo and remounting under the pointer.
+  await page.bringToFront()
+  const cpRowForPopoutVars = page.getByRole('treeitem', { name: /CrossPlatformDemo\.dtsx/ }).first()
+  await expect(cpRowForPopoutVars).toBeVisible({ timeout: 10_000 })
+  await cpRowForPopoutVars.dblclick()
+  await expect(page.getByRole('toolbar', { name: /CrossPlatformDemo.*designer toolbar/ })).toBeVisible({ timeout: 20_000 })
+  await nativeLayout('ssisWindow.variables')
+  await expect(ssisPane(page, 'variables')).toBeVisible({ timeout: 10_000 })
+  if (await ssisPaneTab(page, 'editor').isVisible()) {
+    await ssisPaneMenuButton(page, 'variables').click()
+    const varsMoveMenu = openMenus(page).first()
+    await expect(varsMoveMenu).toBeVisible()
+    await varsMoveMenu.getByRole('menuitem', { name: 'Dock Bottom', exact: true }).click()
+    await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first()).toBeVisible({ timeout: 10_000 })
+  }
+  await expect(page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true })).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByLabel('Variable name BatchTag', { exact: true })).toBeVisible({ timeout: 10_000 })
+
+  // Click the popped-out LoadSales canvas so docked Variables and Properties follow LoadSales.
+  await dtsxPopout.bringToFront()
+  await popoutCfCanvas.click({ position: { x: 40, y: 40 } })
+  const loadSalesVarsRegion = page.getByRole('region', { name: 'Package Variables — LoadSales.dtsx', exact: true })
+  await expect(loadSalesVarsRegion).toBeVisible({ timeout: 10_000 })
+  const batchDateInput = loadSalesVarsRegion.getByLabel('Variable name BatchDate', { exact: true })
+  await expect(batchDateInput).toBeVisible({ timeout: 10_000 })
+
+  // Returning straight to Main and opening the Window menu must enable Split Editor Right and Split Editor Down for
+  // Main's multi-tab editor group (Solution Overview + CrossPlatformDemo) without switching Variables off LoadSales.
+  await page.bringToFront()
+  if (process.platform !== 'darwin') {
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const winMenuCheck = openMenus(page).first()
+    await expect(winMenuCheck).toBeVisible()
+    await expect(winMenuCheck.getByRole('menuitem', { name: 'Split Editor Right', exact: true })).not.toHaveAttribute('aria-disabled', 'true')
+    await expect(winMenuCheck.getByRole('menuitem', { name: 'Split Editor Down', exact: true })).not.toHaveAttribute('aria-disabled', 'true')
+    await expect(loadSalesVarsRegion).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(openMenus(page)).toHaveCount(0)
+    await expect(loadSalesVarsRegion).toBeVisible()
+  }
+
+  // First click AND second click on User::BatchDate in main's docked Variables pane must stay on LoadSales and focus BatchDate.
+  await batchDateInput.click()
+  await expect(loadSalesVarsRegion).toBeVisible()
+  await expect(batchDateInput).toBeFocused()
+  await expect(page.getByLabel('Variable name BatchTag', { exact: true })).toHaveCount(0)
+  await batchDateInput.click()
+  await expect(loadSalesVarsRegion).toBeVisible()
+  await expect(batchDateInput).toBeFocused()
+
+  // Same for the docked Properties pane opened through the Window menu: opening and clicking inside it keeps
+  // LoadSales inspected instead of switching to CrossPlatformDemo.
+  if (process.platform === 'darwin') {
+    await nativeLayout('ssisWindow.properties')
+  } else {
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const winMenuPopout = openMenus(page).first()
+    await expect(winMenuPopout).toBeVisible()
+    await winMenuPopout.getByRole('menuitem', { name: 'Properties', exact: true }).click()
+  }
+  const propsRegionPopout = ssisPane(page, 'properties')
+  await expect(propsRegionPopout).toBeVisible({ timeout: 10_000 })
+  const propsPickerPopout = propsRegionPopout.getByLabel('Inspected SSIS object', { exact: true })
+  await expect(propsPickerPopout.locator('option:checked')).toContainText(/LoadSales/)
+  await propsRegionPopout.getByRole('button', { name: 'Pin Properties target', exact: true }).click()
+  await expect(propsRegionPopout.getByRole('button', { name: 'Unpin Properties target', exact: true })).toBeVisible()
+  await expect(propsPickerPopout.locator('option:checked')).toContainText(/LoadSales/)
+  await expect(loadSalesVarsRegion).toBeVisible()
+  await propsRegionPopout.getByRole('button', { name: 'Unpin Properties target', exact: true }).click()
+  await expect(propsRegionPopout.getByRole('button', { name: 'Pin Properties target', exact: true })).toBeVisible()
+  await expect(propsPickerPopout.locator('option:checked')).toContainText(/LoadSales/)
+  await expect(loadSalesVarsRegion).toBeVisible()
+
+  // Clicking CrossPlatformDemo's editor tab in main DOES switch active package and Variables back to CrossPlatformDemo.
+  await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().click()
+  await expect(page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true })).toBeVisible({ timeout: 10_000 })
+
+  // Choosing Window > Split Editor Right straight after returning from the LoadSales popout splits Main's editor,
+  // and returning from LoadSales again enables Window > Join All Editor Groups to join Main back to one group.
+  if (process.platform !== 'darwin') {
+    await dtsxPopout.bringToFront()
+    await popoutCfCanvas.click({ position: { x: 40, y: 40 } })
+    await expect(loadSalesVarsRegion).toBeVisible({ timeout: 10_000 })
+    await page.bringToFront()
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const winSplitMenu = openMenus(page).first()
+    await expect(winSplitMenu).toBeVisible()
+    await winSplitMenu.getByRole('menuitem', { name: 'Split Editor Right', exact: true }).click()
+    await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+    await expect(page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true })).toBeVisible({ timeout: 10_000 })
+
+    await dtsxPopout.bringToFront()
+    await popoutCfCanvas.click({ position: { x: 40, y: 40 } })
+    await expect(loadSalesVarsRegion).toBeVisible({ timeout: 10_000 })
+    await page.bringToFront()
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const winJoinMenu = openMenus(page).first()
+    await expect(winJoinMenu).toBeVisible()
+    await expect(winJoinMenu.getByRole('menuitem', { name: 'Split Editor Right', exact: true })).toHaveAttribute('aria-disabled', 'true')
+    const joinItem = winJoinMenu.getByRole('menuitem', { name: 'Join All Editor Groups', exact: true })
+    await expect(joinItem).not.toHaveAttribute('aria-disabled', 'true')
+    await joinItem.click()
+    await expect(ssisEditorGroups(page)).toHaveCount(1, { timeout: 10_000 })
+    await expect(page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true })).toBeVisible({ timeout: 10_000 })
+  }
+
+  await page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true }).getByRole('button', { name: 'Close Variables', exact: true }).click()
+  await expect(ssisPane(page, 'variables')).toBeHidden({ timeout: 10_000 })
+  await propsRegionPopout.getByRole('button', { name: 'Close Properties', exact: true }).click()
+  await expect(propsRegionPopout).toBeHidden({ timeout: 10_000 })
+  await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().getByRole('button', { name: /^Close / }).click()
+  await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/)).toHaveCount(0)
+
   // Open ScriptMain.cs and pop it out into its own OS popout window as well.
   const popoutScriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
   if ((await popoutScriptsFolder.getAttribute('aria-expanded')) !== 'true') {

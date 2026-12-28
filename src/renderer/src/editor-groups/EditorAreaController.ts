@@ -16,6 +16,8 @@ import type { EditorPopoutRecord, EditorPopoutWindowActions, TabDocumentAdapter,
 
 export type EditorAreaWorkbench = PopoutWorkbench & Pick<Workbench, 'gestures'>
 
+const modifierKeys = new Set(['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'])
+
 /**
  * Coordinates the Main Window editor area and every open OS editor popout window for one workspace's `TabDocumentAdapter`
  * and `EditorGroupService`: document-to-window ownership, deterministic new-document routing, asynchronous popout mount
@@ -86,7 +88,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
   }
 
   /** Activates `windowId`'s clicked/focused group (or its active panel) in the adapter. */
-  activateWindow(windowId: string | undefined, target?: EventTarget | null): void {
+  activateWindow(windowId: string | undefined, target?: EventTarget | null, options?: { readonly reveal?: boolean }): void {
     if (this.disposed || this.reconciling) return
     const pane = this.paneFor(windowId)
     if (pane && isElement(target)) {
@@ -98,10 +100,36 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     const changed = this.adapter.store.getSnapshot().activeId !== activePanelId
     if (changed) {
       this.publish(activePanelId)
-      this.adapter.activate(activePanelId)
+      this.adapter.activate(activePanelId, options)
     }
     this.adapter.onPaneStateChanged?.()
     if (changed) this.publish()
+  }
+
+  /** The document currently shown in the main window for this workspace, or undefined when unavailable or blocked by a modal. */
+  mainShownDocument(): string | undefined {
+    if (this.disposed || this.reconciling) return undefined
+    const pane = this.paneFor(undefined)
+    if (!pane) return undefined
+    if (this.workbench.workspace && this.workbench.workspace.active !== this.adapter.workspace) return undefined
+    const page = pane.root.ownerDocument
+    if (page.querySelector('[aria-modal="true"]')) return undefined
+    return pane.api.activePanel?.id || undefined
+  }
+
+  /** Synchronizes the active document to what the main window shows when a menu command runs while main is active (e.g. macOS Cmd+` or Window menu commands). */
+  activateMainWindow(options?: { readonly force?: boolean }): void {
+    const shown = this.mainShownDocument()
+    if (!shown || this.adapter.store.getSnapshot().activeId === shown) return
+    const pane = this.paneFor(undefined)
+    const page = pane?.root.ownerDocument
+    const view = page?.defaultView
+    if (!pane || !page || !view || windows.active() !== view) return
+    if (!options?.force) {
+      const focusTarget = isElement(page.activeElement) ? page.activeElement : pane.root
+      if (this.adapter.keepsActiveDocument?.(focusTarget)) return
+    }
+    this.activateWindow(undefined, undefined, { reveal: false })
   }
 
   /** Gives the keyboard to what this window shows, which need not be the active document: the user may have left that one in another window. */
@@ -169,6 +197,78 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       const page = root.ownerDocument
       page.addEventListener('visibilitychange', refreshVisibility)
       pane.disposables.push({ dispose: () => page.removeEventListener('visibilitychange', refreshVisibility) })
+    }
+    if (view) {
+      const hasBlockingModal = (page: Document) => !!page.querySelector('[aria-modal="true"]')
+        || (typeof document !== 'undefined' && page !== document && !!document.querySelector('[aria-modal="true"]'))
+      // User input, not focus: code focusing an element (such as a dialog opening in main) is not the user moving back.
+      // Subscribing through WindowRegistry runs in capture phase before KeybindingService and MenuService, so the very
+      // first shortcut (Ctrl+S, F5, F6) or menubar press acts on the document this window shows.
+      const onWindowInput = (event?: Event) => {
+        if (this.disposed || this.reconciling || this.panes.get(key) !== pane) return
+        if (!windowId && this.workbench.workspace && this.workbench.workspace.active !== this.adapter.workspace) return
+        const page = root.ownerDocument
+        if (hasBlockingModal(page)) return
+        if (!windowId && event?.type === 'keydown' && modifierKeys.has((event as KeyboardEvent).key)) return
+        const target = event?.target
+        if (isElement(target)) {
+          if (target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return
+          if (!windowId && this.adapter.keepsActiveDocument?.(target, event)) return
+          // Switching away from this workspace in the switcher (primary click on the other tab, or unmodified
+          // navigation/activation keys) leaves it rather than returning to its document; shortcuts pressed there still activate.
+          if (!windowId && target.closest('.workspace-switcher')) {
+            const onOtherTab = !!target.closest('[role="tab"]') && !target.closest(`#workspace-tab-${this.adapter.workspace}`)
+            if (event?.type === 'pointerdown') {
+              if ((event as PointerEvent).button === 0 && onOtherTab) return
+            } else if (event?.type === 'keydown') {
+              const keyEvent = event as KeyboardEvent
+              const unmodified = !keyEvent.ctrlKey && !keyEvent.altKey && !keyEvent.metaKey
+              const keyPressed = keyEvent.key
+              const leaving = unmodified && (
+                keyPressed === 'ArrowLeft' || keyPressed === 'ArrowRight'
+                || (keyPressed === 'Home' && this.adapter.workspace !== 'sql')
+                || (keyPressed === 'End' && this.adapter.workspace !== 'ssis')
+                || (onOtherTab && (keyPressed === 'Enter' || keyPressed === ' '))
+              )
+              if (leaving) return
+            }
+          }
+        }
+        const shown = pane.api.activePanel?.id
+        if (!shown || this.adapter.store.getSnapshot().activeId === shown) return
+        const insideEditor = isElement(target) && root.contains(target)
+        const groupTarget = event?.type === 'pointerdown'
+          && (event as PointerEvent).button === 0
+          && insideEditor
+          && !target.closest('.tab-close, .tab-pin, .tab-rename')
+          ? target
+          : undefined
+        // Input outside the editor area (Object Explorer, toolbar, menubar) synchronizes ownership passively so an
+        // outer maximized/tabbed Object Explorer panel is never un-maximized or hidden under the user's pointer.
+        this.activateWindow(windowId, groupTarget, !windowId && !insideEditor ? { reveal: false } : undefined)
+      }
+      if (windows.has(view)) {
+        pane.disposables.push(windows.onDidInput((target, event) => { if (target === view) onWindowInput(event) }))
+      } else {
+        const events = ['pointerdown', 'keydown'] as const
+        for (const type of events) view.addEventListener(type, onWindowInput, true)
+        pane.disposables.push({ dispose: () => { for (const type of events) view.removeEventListener(type, onWindowInput, true) } })
+      }
+      // Entering this workspace in the main window (e.g. clicking SQL Workbench after SSIS Studio) immediately makes
+      // main's shown document active so focus restoration, native menus and toolbar state agree without a second input.
+      if (!windowId && typeof this.workbench.workspace?.subscribe === 'function') {
+        let lastWorkspace = this.workbench.workspace.active
+        const unsubscribeWorkspace = this.workbench.workspace.subscribe(() => {
+          const next = this.workbench.workspace!.active
+          const entered = next === this.adapter.workspace && lastWorkspace !== next
+          lastWorkspace = next
+          if (!entered || this.disposed || this.reconciling || this.panes.get(key) !== pane) return
+          if (hasBlockingModal(root.ownerDocument) || windows.active() !== view) return
+          const shown = pane.api.activePanel?.id
+          if (shown && this.adapter.store.getSnapshot().activeId !== shown) this.activateWindow(undefined, undefined, { reveal: false })
+        })
+        pane.disposables.push({ dispose: unsubscribeWorkspace })
+      }
     }
     const adapterMount = this.adapter.onPaneMounted?.({ key, windowId, api, root, localStatus })
     pane.disposables.push(
@@ -557,8 +657,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     }
   }
 
-  join(windowId?: string): void {
-    const pane = windowId !== undefined ? this.paneFor(windowId) : this.activePane()
+  join(windowId?: string | null): void {
+    const pane = windowId !== undefined ? this.paneFor(windowId ?? undefined) : this.activePane()
     if (!pane) return
     const groups = groupsOf(pane.api.toJSON(), pane.windowId)
     const first = pane.api.groups.find(item => item.id === parseWindowGroupId(groups[0]?.id ?? '').localId)

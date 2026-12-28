@@ -157,6 +157,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
   if (items.length === 0) return null
 
   const portalHost = triggerRef.current?.ownerDocument.body ?? (typeof document !== 'undefined' ? document.body : null)
+  const followerMenu = Boolean(triggerRef.current?.closest('.ssis-variables-dock, .ssis-properties-pane, .ssis-column-lineage-pane, [data-pane-workspace="ssis"][data-pane="variables"], [data-pane-workspace="ssis"][data-pane="properties"], [data-pane-workspace="ssis"][data-pane="columnLineage"]'))
 
   return <>
     <button
@@ -189,6 +190,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
         role="menu"
         tabIndex={-1}
         aria-label="More actions"
+        data-ssis-follower-menu={followerMenu ? '' : undefined}
         style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
         onPointerDown={event => { event.stopPropagation() }}
         onKeyDown={event => {

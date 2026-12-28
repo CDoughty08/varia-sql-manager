@@ -3,6 +3,7 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import type { ThemeSummary } from '../src/shared/theme/types'
 import type { FocusAdapter } from '../src/renderer/src/core/focus'
 import type { KeyDownEvent } from '../src/renderer/src/core/keybindings'
+import { computeMenuState } from '../src/renderer/src/core/menu-state'
 import { MenuService, themeMenuItems } from '../src/renderer/src/menus/MenuService'
 import type { ResolvedMenuItem } from '../src/renderer/src/menus/resolve'
 import { MenuTargetService } from '../src/renderer/src/menus/targets'
@@ -684,6 +685,151 @@ describe('context menus', () => {
     expect(level(menus).label).toBe('Query tab')
     attached.dispose()
     expect(listeners.has('contextmenu')).toBe(false)
+  })
+  it('runs onMenubarOpen before resolving, runs onMenubarCommand after restoring focus, and never restores a popout element from Main menubar', () => {
+    const { fixture, one, targets, event } = setup()
+    const order: string[] = []
+    const menus = new MenuService({
+      platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme,
+      focus: { capture: () => 'saved', restore: target => { order.push(`restore:${target}`) } },
+      modalOpen: () => false, targets,
+      menubarRect: () => ({ left: 0, top: 0, right: 40, bottom: 24, width: 40, height: 24 }),
+      onMenubarOpen: id => { order.push(`open:${id}`) },
+      onMenubarCommand: id => { order.push(`menubar:${id}`) }
+    })
+    cleanups.push(() => menus.dispose())
+    const stopExec = fixture.commands.onWillExecute(({ id, source }) => { order.push(`exec:${id}:${source}`) })
+    cleanups.push(() => stopExec.dispose())
+
+    menus.controller.menubarPointerDown('window', { x: 10, y: 10 })
+    menus.controller.menubarPointerEnter('file')
+    const fileItems = menus.controller.view.levels[0]!.items
+    menus.controller.click(0, indexOf(fileItems, 'file.new'))
+    expect(order).toEqual(['open:window', 'open:file', 'restore:saved', 'menubar:file.new', 'exec:file.new:menu'])
+
+    order.length = 0
+    menus.openFromEvent(event(one.button))
+    const ctxItems = menus.controller.view.levels[0]!.items
+    const ctxIndex = ctxItems.findIndex(item => item.kind === 'command' && item.enabled)
+    expect(ctxIndex).toBeGreaterThanOrEqual(0)
+    menus.controller.click(0, ctxIndex)
+    expect(order.some(entry => entry.startsWith('exec:'))).toBe(true)
+    expect(order.some(entry => entry.startsWith('menubar:'))).toBe(false)
+
+    // Cross-document focus isolation: a popout element focused before clicking Main's menubar must never become Main's restoreTarget.
+    const mainDoc = fakeDocument()
+    const popDoc = fakeDocument()
+    const popField = new FakeElement(popDoc, 'input')
+    vi.stubGlobal('HTMLElement', FakeElement)
+    vi.stubGlobal('document', mainDoc)
+    try {
+      const restored: unknown[] = []
+      let currentFocus: unknown = popField.dom
+      const isolated = new MenuService({
+        platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme,
+        focus: { capture: () => currentFocus, restore: target => { restored.push(target) } },
+        modalOpen: () => false, targets,
+        menubarRect: () => ({ left: 0, top: 0, right: 40, bottom: 24, width: 40, height: 24 })
+      })
+      cleanups.push(() => isolated.dispose())
+      const popListeners = new Map<string, (e: unknown) => void>()
+      const popWin = { document: Object.assign(popDoc, { addEventListener: () => {}, removeEventListener: () => {} }), addEventListener: (t: string, fn: (e: unknown) => void) => popListeners.set(t, fn), removeEventListener: () => {} }
+      const detachPop = isolated.attach(popWin as unknown as Window)
+      cleanups.push(() => detachPop.dispose())
+      popListeners.get('focusin')?.({ target: { closest: () => null } })
+      currentFocus = undefined
+      isolated.controller.menubarPointerDown('file', { x: 10, y: 10 })
+      expect(isolated.restoreElement()).toBeUndefined()
+      isolated.close('escape')
+      expect(restored).toEqual([undefined])
+
+      // Cross-document menu replacement: replacing an open popout context menu with Main's menubar must NOT retain popField.
+      restored.length = 0
+      const popTargets = new MenuTargetService()
+      popTargets.register(popField.dom, () => ({ kind: 'documentTab', tabId: fixture.documents.getSnapshot().activeId, popout: true }))
+      const repl = new MenuService({
+        platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme,
+        focus: { capture: () => currentFocus, restore: target => { restored.push(target) } },
+        modalOpen: () => false, targets: popTargets,
+        menubarRect: () => ({ left: 0, top: 0, right: 40, bottom: 24, width: 40, height: 24 })
+      })
+      cleanups.push(() => repl.dispose())
+      currentFocus = popField.dom
+      repl.openFromEvent(event(popField))
+      expect(repl.restoreElement()).toBe(popField.dom)
+      repl.controller.menubarPointerDown('file', { x: 10, y: 10 })
+      expect(repl.restoreElement()).toBeUndefined()
+      repl.close('escape')
+      expect(restored).toEqual([undefined])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('resolves Window split/join enablement for main\'s shown document via menubarCommandArgs and computeMenuState without switching activeId', () => {
+    const { fixture, doc, line } = setup()
+    const third = fixture.documents.create('three.sql', 'SELECT 3', 'master')
+    // Pop third out alone into its own window while first + second share Main's group, and leave third active.
+    const host = {
+      move: vi.fn(),
+      focusGroup: vi.fn(),
+      join: vi.fn(),
+      capture: () => undefined,
+      restore: () => {},
+      focusedDocument: () => undefined,
+      focusTab: () => {}
+    }
+    const detachHost = fixture.editorGroups.attach(host)
+    cleanups.push(() => detachHost.dispose())
+    fixture.editorGroups.update({
+      groups: [
+        { id: 'main:g1', documents: [fixture.documents.getSnapshot().documents[0].id, fixture.documents.getSnapshot().documents[1].id], active: fixture.documents.getSnapshot().documents[1].id, activeInWindow: true },
+        { id: 'w1:g1', documents: [third.id], active: third.id, windowId: 'w1', activeInWindow: true }
+      ],
+      activeGroup: 'w1:g1'
+    })
+    fixture.documents.activate(third.id)
+    const mainShown = fixture.documents.getSnapshot().documents[1].id
+    const windowGroupCommands = new Set(['editor.splitRight', 'editor.splitDown', 'editor.joinGroups'])
+    const menus = new MenuService({
+      platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme,
+      focus: { capture: () => line, restore: () => {} },
+      modalOpen: () => false,
+      menubarCommandArgs: (menu, id) => menu === 'window' && windowGroupCommands.has(id) ? { tabId: mainShown } : undefined
+    })
+    cleanups.push(() => menus.dispose())
+    const windowItems = menus.resolve('window')
+    const item = (id: string) => windowItems.find(entry => entry.kind === 'command' && entry.id === id)
+    expect(item('editor.splitRight')).toMatchObject({ enabled: true, args: { tabId: mainShown } })
+    expect(item('editor.splitDown')).toMatchObject({ enabled: true, args: { tabId: mainShown } })
+    expect(item('editor.joinGroups')).toMatchObject({ enabled: false, args: { tabId: mainShown } })
+    const nextItem = item('document.next')
+    expect(nextItem).toMatchObject({ enabled: true })
+    expect(nextItem?.kind === 'command' ? nextItem.args?.tabId : undefined).toBeUndefined()
+    // Active document stays on the popped-out query while Window menu resolves.
+    expect(fixture.documents.getSnapshot().activeId).toBe(third.id)
+
+    // Native menu state (macOS MenuStatePublisher) gets the same enablement via commandArgs.
+    const withoutArgs = computeMenuState(fixture.commands)
+    expect(withoutArgs.disabled).toContain('editor.splitRight')
+    expect(withoutArgs.disabled).toContain('editor.splitDown')
+    const withArgs = computeMenuState(fixture.commands, undefined, id => windowGroupCommands.has(id) ? { tabId: mainShown } : undefined)
+    expect(withArgs.disabled).not.toContain('editor.splitRight')
+    expect(withArgs.disabled).not.toContain('editor.splitDown')
+
+    // Split Main into two groups while third remains active in popout: Join All Editor Groups enables for Main's window.
+    fixture.editorGroups.update({
+      groups: [
+        { id: 'main:g1', documents: [fixture.documents.getSnapshot().documents[0].id], active: fixture.documents.getSnapshot().documents[0].id },
+        { id: 'main:g2', documents: [mainShown], active: mainShown, activeInWindow: true },
+        { id: 'w1:g1', documents: [third.id], active: third.id, windowId: 'w1', activeInWindow: true }
+      ],
+      activeGroup: 'w1:g1'
+    })
+    const splitWindowItems = menus.resolve('window')
+    expect(splitWindowItems.find(entry => entry.kind === 'command' && entry.id === 'editor.splitRight')).toMatchObject({ enabled: false, args: { tabId: mainShown } })
+    expect(splitWindowItems.find(entry => entry.kind === 'command' && entry.id === 'editor.joinGroups')).toMatchObject({ enabled: true, args: { tabId: mainShown } })
+    expect(doc.activeElement).toBe(line)
   })
 })
 

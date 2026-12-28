@@ -201,9 +201,9 @@ export function editorContribution({ commands, documents, editorOptions, editorG
     commands.register('editor.focusNextGroup', { run: args => activeContext(args).groups.focusGroup(1) }),
     commands.register('editor.focusPreviousGroup', { run: args => activeContext(args).groups.focusGroup(-1) }),
     commands.register('editor.joinGroups', {
-      when: args => activeContext(args).groups.canJoin(),
+      when: args => activeContext(args).groups.canJoin(args?.tabId),
       unavailable: args => activeContext(args).groups.count >= 2 ? 'Split the editor in this window first.' : undefined,
-      run: args => activeContext(args).groups.join()
+      run: args => activeContext(args).groups.join(args?.tabId)
     }),
     commands.register('editor.increaseTabRows', {
       when: args => activeContext(args).groups.canChangeTabRows(tab(args), 1),

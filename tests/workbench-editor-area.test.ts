@@ -925,4 +925,289 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     })
     expect(focusSpy).toHaveBeenCalledTimes(1)
   })
+
+  it('activates the main window\'s shown document on the first pointer press or key outside dialogs, never on focus or dialog input', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q-1', 'SQLQuery1.sql'), makeDoc('q-2', 'SQLQuery2.sql'), makeDoc('q-3', 'SQLQuery3.sql')])
+    const onPaneStateChanged = vi.fn()
+    f.adapter.onPaneStateChanged = onPaneStateChanged
+    const activations: { id: string; reveal?: boolean }[] = []
+    const origActivate = f.adapter.activate
+    f.adapter.activate = (id, options) => { activations.push({ id, reveal: options?.reveal }); origActivate(id, options) }
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    if (!windows.has(window)) windows.add(window)
+    vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+    // Pop q-1 out to a query window, leaving q-2 and q-3 in main.
+    await act(async () => { f.editorGroups.popOut('q-1') })
+    const popId = controller.popoutCoordinator.records[0].id
+    const shownMain = () => controller.paneFor(undefined)!.api.activePanel?.id
+    expect(shownMain()).toBeTruthy()
+    const mainDocId = shownMain()!
+
+    const activatePopout = async () => {
+      await act(async () => { controller.activateWindow(popId) })
+      expect(f.store.getSnapshot().activeId).toBe('q-1')
+    }
+
+    // 1. Focus event alone in main does NOT steal activation from the popout (dialogs/scripts can move focus).
+    await activatePopout()
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+
+    // 2. Pointer press and key inside an open modal dialog (or its backdrop) do NOT activate main's document.
+    const backdrop = document.createElement('div')
+    const modal = document.createElement('div')
+    modal.setAttribute('aria-modal', 'true')
+    const modalInput = document.createElement('input')
+    modal.append(modalInput)
+    backdrop.append(modal)
+    document.body.append(backdrop)
+    cleanups.push(() => backdrop.remove())
+    await act(async () => {
+      modalInput.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      backdrop.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      modalInput.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 's', ctrlKey: true }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    backdrop.remove()
+
+    // 3. Non-modal dialog (role="dialog" / role="alertdialog") does NOT steal activation either.
+    const nonModal = document.createElement('div')
+    nonModal.setAttribute('role', 'dialog')
+    const dialogBtn = document.createElement('button')
+    nonModal.append(dialogBtn)
+    document.body.append(nonModal)
+    cleanups.push(() => nonModal.remove())
+    await act(async () => {
+      dialogBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      dialogBtn.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    nonModal.remove()
+
+    // 4. Clicking outside the editor (e.g. Object Explorer) in main activates main's shown document passively (reveal: false).
+    const explorer = document.createElement('div')
+    explorer.className = 'explorer-tree'
+    document.body.append(explorer)
+    cleanups.push(() => explorer.remove())
+    activations.length = 0
+    await act(async () => {
+      explorer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+    expect(activations).toEqual([{ id: mainDocId, reveal: false }])
+
+    // 5. Subsequent inputs while main's shown document is already active are a no-op (no onPaneStateChanged churn).
+    onPaneStateChanged.mockClear()
+    await act(async () => {
+      explorer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      explorer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }))
+    })
+    expect(onPaneStateChanged).not.toHaveBeenCalled()
+
+    // 6. Bare modifier keys (Alt/Meta/Control/Shift) do NOT steal activation, while a real key press in main activates
+    //    main's shown document BEFORE a later capture-phase keydown listener (KeybindingService).
+    await activatePopout()
+    await act(async () => {
+      for (const key of ['Alt', 'Meta', 'Control', 'Shift']) {
+        explorer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key }))
+      }
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    let activeDuringKeybinding: string | undefined
+    const laterKeyListener = () => { activeDuringKeybinding = f.store.getSnapshot().activeId }
+    window.addEventListener('keydown', laterKeyListener, true)
+    cleanups.push(() => window.removeEventListener('keydown', laterKeyListener, true))
+    await act(async () => {
+      explorer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 's', ctrlKey: true }))
+    })
+    expect(activeDuringKeybinding).toBe(mainDocId)
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+
+    // 7. Leaving this workspace via WorkspaceSwitcher (primary click on opposite tab, or unmodified ArrowRight/End/Enter/Space)
+    //    does NOT steal activation; shortcuts (Ctrl+S) pressed even on the opposite tab after a canceled press DO activate.
+    await activatePopout()
+    const switcher = document.createElement('div')
+    switcher.className = 'workspace-switcher'
+    const sqlTab = document.createElement('button')
+    sqlTab.id = 'workspace-tab-sql'
+    sqlTab.setAttribute('role', 'tab')
+    const ssisTab = document.createElement('button')
+    ssisTab.id = 'workspace-tab-ssis'
+    ssisTab.setAttribute('role', 'tab')
+    switcher.append(sqlTab, ssisTab)
+    document.body.append(switcher)
+    cleanups.push(() => switcher.remove())
+    await act(async () => {
+      ssisTab.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      ssisTab.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
+      ssisTab.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }))
+      sqlTab.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }))
+      sqlTab.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'End' }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    // Shortcut pressed on #workspace-tab-ssis (e.g. after a canceled click left focus there), right-click on it,
+    // click on switcher padding, and Home on #workspace-tab-sql all activate main's shown document passively.
+    await act(async () => {
+      ssisTab.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 's', ctrlKey: true }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+    await activatePopout()
+    await act(async () => { ssisTab.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 })) })
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+    await activatePopout()
+    await act(async () => { switcher.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })) })
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+    await activatePopout()
+    await act(async () => { sqlTab.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Home' })) })
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+    switcher.remove()
+
+    // 8. When the opposite workspace is active in main, input in main does NOT activate this hidden workspace's document;
+    //    switching back to SQL in the active main window immediately activates main's shown document passively.
+    await activatePopout()
+    await act(async () => { f.workbench.workspace.switchTo('ssis') })
+    await act(async () => {
+      explorer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      explorer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 's', ctrlKey: true }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    const activeWinSpy = vi.spyOn(windows, 'active').mockReturnValue(window)
+    cleanups.push(() => activeWinSpy.mockRestore())
+    activations.length = 0
+    await act(async () => { f.workbench.workspace.switchTo('sql') })
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+    expect(activations).toEqual([{ id: mainDocId, reveal: false }])
+    activeWinSpy.mockRestore()
+
+    // 8b. activateMainWindow() (used before native macOS menu commands without prior renderer input) activates main's
+    //     shown document passively when main is the active OS window, and stays a no-op while a popout is active.
+    const popWin = controller.popoutCoordinator.records[0].window
+    await activatePopout()
+    const popActiveSpy = vi.spyOn(windows, 'active').mockReturnValue(popWin)
+    cleanups.push(() => popActiveSpy.mockRestore())
+    await act(async () => { f.editorGroups.activateMainWindow() })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    popActiveSpy.mockReturnValue(window)
+    activations.length = 0
+    await act(async () => { f.editorGroups.activateMainWindow() })
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+    expect(activations).toEqual([{ id: mainDocId, reveal: false }])
+    popActiveSpy.mockRestore()
+
+    // 9. A key press in the popout window activates the popout's shown document before a later keydown listener,
+    //    unless a main-window [aria-modal="true"] dialog is open (main modals hold popouts too).
+    const mainModal = document.createElement('div')
+    mainModal.setAttribute('aria-modal', 'true')
+    document.body.append(mainModal)
+    cleanups.push(() => mainModal.remove())
+    await act(async () => {
+      popWin.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'F6' }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe(mainDocId)
+    mainModal.remove()
+
+    let activeDuringPopKey: string | undefined
+    const laterPopKey = () => { activeDuringPopKey = f.store.getSnapshot().activeId }
+    popWin.addEventListener('keydown', laterPopKey, true)
+    cleanups.push(() => popWin.removeEventListener('keydown', laterPopKey, true))
+    await act(async () => {
+      popWin.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'F6' }))
+    })
+    expect(activeDuringPopKey).toBe('q-1')
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+
+    // 10. Split groups in main: primary click in Group 2 activates Group 2 directly (normal reveal); right-click or
+    //     .tab-close in Group 2 keeps Group 1 as main's active group.
+    await act(async () => { f.editorGroups.split('q-3', 'right') })
+    const mainPane = controller.paneFor(undefined)!
+    expect(mainPane.api.groups).toHaveLength(2)
+    const group1 = mainPane.api.groups.find(g => g.panels.some(p => p.id === 'q-2'))!
+    const group2 = mainPane.api.groups.find(g => g.panels.some(p => p.id === 'q-3'))!
+    await act(async () => { group1.api.setActive() })
+    expect(shownMain()).toBe('q-2')
+    await activatePopout()
+    const g2Close = group2.element.querySelector<HTMLElement>('.tab-close')!
+    await act(async () => {
+      g2Close.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-2')
+    expect(mainPane.api.activeGroup).toBe(group1)
+
+    await activatePopout()
+    await act(async () => {
+      group2.element.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-2')
+    expect(mainPane.api.activeGroup).toBe(group1)
+
+    await activatePopout()
+    activations.length = 0
+    const g2Content = group2.element.querySelector<HTMLElement>('.content-container') ?? group2.element
+    await act(async () => {
+      g2Content.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-3')
+    expect(mainPane.api.activeGroup).toBe(group2)
+    expect(activations).toEqual([{ id: 'q-3', reveal: undefined }])
+
+    // 11. Adapter keepsActiveDocument() (SSIS Variables, Properties, Column Lineage panes) keeps the popped-out
+    //     document active on both pointer/key input and activateMainWindow() while focus is inside the follower pane.
+    const followerPane = document.createElement('section')
+    followerPane.setAttribute('data-follower-pane', '')
+    const followerInput = document.createElement('input')
+    followerPane.append(followerInput)
+    document.body.append(followerPane)
+    cleanups.push(() => followerPane.remove())
+    const adapterWithKeep = f.adapter as TabDocumentAdapter & { keepsActiveDocument?: (target: Element) => boolean }
+    adapterWithKeep.keepsActiveDocument = target => !!target.closest('[data-follower-pane]')
+    cleanups.push(() => { adapterWithKeep.keepsActiveDocument = undefined })
+    await activatePopout()
+    await act(async () => {
+      followerInput.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      followerInput.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 's', ctrlKey: true }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    followerInput.focus()
+    const mainActiveSpy = vi.spyOn(windows, 'active').mockReturnValue(window)
+    cleanups.push(() => mainActiveSpy.mockRestore())
+    await act(async () => { f.editorGroups.activateMainWindow() })
+    expect(f.store.getSnapshot().activeId).toBe('q-1')
+    // Main's shown document and tab-scoped join still report Main's split groups while the popped-out document is active.
+    expect(f.editorGroups.mainShownDocument()).toBe('q-3')
+    expect(f.editorGroups.canJoin()).toBe(false)
+    expect(f.editorGroups.canJoin('q-3')).toBe(true)
+    // Forced activation (used by Window > Split / Join commands) switches to Main's shown document even if focus was in a follower pane.
+    await act(async () => { f.editorGroups.activateMainWindow({ force: true }) })
+    expect(f.store.getSnapshot().activeId).toBe('q-3')
+    // Joining with Main's shown tabId while the popped-out document is active merges Main's split groups, making Main splittable again.
+    await activatePopout()
+    await act(async () => { f.editorGroups.join('q-3') })
+    expect(mainPane.api.groups).toHaveLength(1)
+    expect(f.editorGroups.canSplit('q-1')).toBe(false)
+    expect(f.editorGroups.canSplit('q-3')).toBe(true)
+    mainActiveSpy.mockRestore()
+    await act(async () => {
+      explorer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-3')
+    followerPane.remove()
+
+    // 12. With 0 open tabs in main (all popped out), input in main is a safe no-op leaving the popout active.
+    await act(async () => { f.editorGroups.moveToWindow('q-2', popId); f.editorGroups.moveToWindow('q-3', popId) })
+    expect(mainPane.api.activePanel).toBeUndefined()
+    expect(f.store.getSnapshot().activeId).toBe('q-3')
+    await act(async () => {
+      explorer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      explorer.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 's', ctrlKey: true }))
+    })
+    expect(f.store.getSnapshot().activeId).toBe('q-3')
+  })
 })

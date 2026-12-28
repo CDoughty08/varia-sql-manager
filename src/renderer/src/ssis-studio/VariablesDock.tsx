@@ -262,7 +262,7 @@ export default function VariablesDock({
     })
   }, [filter, showSystem, snapshot])
 
-  return <section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`}>
+  return <section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />

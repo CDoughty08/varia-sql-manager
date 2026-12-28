@@ -60,3 +60,142 @@ it('names that package in Properties, Column Lineage and Variables, and gives wa
   expect(render([main('overview', ['overview', 'pkg:sales'])])).toEqual(['LoadSales.dtsx', 'PropertiesLoadSales.dtsx', false])
   expect(render([main('pkg:demo'), { id: 'g2', documents: ['pkg:sales'], active: 'pkg:sales', windowId: 'w1' }])).toEqual(['LoadSales.dtsx, in another window', 'PropertiesLoadSales.dtsx, in another window', false])
 })
+
+it('keeps the active popped-out package when interacting with docked SSIS follower panes, .dv-tab headers, follower-owned menus, and menubar', async () => {
+  const { createSsisTabAdapter } = await import('../src/renderer/src/ssis-studio/SsisDocumentPanels')
+  const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+  let menuSource: 'menubar' | 'context' | null = null
+  let menuAnchor: Element | undefined
+  let menuOwnsKeyboard = false
+  let menuRestore: Element | undefined
+  let menuSurface: Document | undefined = document
+  const adapter = createSsisTabAdapter({
+    platform: 'win32',
+    ssisDocuments: { ...store({ documents: [], activeId: '', busy: false }), get: () => undefined, canPopOut: () => true },
+    ssisEditorGroups: store({ groups: [], activeGroup: '' }),
+    ssisStudio: store(initialSsisStudioSnapshot()),
+    menus: {
+      controller: { get view() { return { source: menuSource } } },
+      menuFor: { getSnapshot: () => menuAnchor },
+      ownsKeyboard: () => menuOwnsKeyboard,
+      restoreElement: () => menuRestore,
+      surfaceDocument: () => menuSurface
+    }
+  } as never)
+  expect(adapter.keepsActiveDocument).toBeTypeOf('function')
+  const make = (html: string) => {
+    const host = document.createElement('div')
+    host.innerHTML = html
+    document.body.append(host)
+    return { host, probe: host.querySelector<HTMLElement>('[data-probe]')! }
+  }
+  const pointerDown = () => new MouseEvent('pointerdown', { bubbles: true, button: 0 })
+  const check = (html: string, expected: boolean, event: Event | undefined = pointerDown()) => {
+    const { host, probe } = make(html)
+    try { expect(adapter.keepsActiveDocument!(probe, event), html).toBe(expected) }
+    finally { host.remove() }
+  }
+  for (const html of [
+    '<div class="dock-pane" data-pane="variables" data-pane-workspace="ssis"><input data-probe /></div>',
+    '<div class="dock-pane" data-pane="properties" data-pane-workspace="ssis"><input data-probe /></div>',
+    '<div class="dock-pane" data-pane="columnLineage" data-pane-workspace="ssis"><button data-probe></button></div>',
+    '<div class="pane-tab" data-pane-tab="variables" data-pane-workspace="ssis"><span data-probe>Variables</span></div>',
+    '<div class="pane-tab" data-pane-tab="properties" data-pane-workspace="ssis"><span data-probe>Properties</span></div>',
+    '<div class="pane-tab" data-pane-tab="columnLineage" data-pane-workspace="ssis"><span data-probe>Column Lineage</span></div>',
+    // Dockview's focusable .dv-tab sits ABOVE .pane-tab (keyboard focus / ArrowLeft / ArrowRight / Shift+F10).
+    '<div class="dv-tab" role="tab" tabindex="0" data-probe><div class="pane-tab" data-pane-tab="variables" data-pane-workspace="ssis">Variables</div></div>',
+    '<div class="dv-tab" role="tab" tabindex="0" data-probe><div class="pane-tab" data-pane-tab="properties" data-pane-workspace="ssis">Properties</div></div>',
+    '<div class="dv-tab" role="tab" tabindex="0" data-probe><div class="pane-tab" data-pane-tab="columnLineage" data-pane-workspace="ssis">Column Lineage</div></div>',
+    '<section class="ssis-variables-dock" tabindex="-1"><input data-probe /></section>',
+    '<section class="ssis-properties-pane" tabindex="-1"><input data-probe /></section>',
+    '<section class="ssis-column-lineage-pane" tabindex="-1"><button data-probe></button></section>',
+    '<div class="ssis-selection-overflow" role="menu" data-ssis-follower-menu><button role="menuitem" data-probe>Reload</button></div>',
+    '<div role="menubar"><button id="menubar-window" role="menuitem" data-probe>Window</button></div>'
+  ]) {
+    check(html, true)
+  }
+  for (const html of [
+    '<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><div role="treeitem" data-probe></div></div>',
+    '<div class="dv-tab" role="tab" tabindex="0" data-probe><div class="pane-tab" data-pane-tab="solutionExplorer" data-pane-workspace="ssis">Solution Explorer</div></div>',
+    '<div class="dock-pane" data-pane="search" data-pane-workspace="ssis"><input data-probe /></div>',
+    '<div role="menubar"><button id="menubar-file" role="menuitem" data-probe>File</button></div>',
+    '<div class="ssis-run-target-menu" role="menu"><button role="menuitem" data-probe>Local</button></div>',
+    '<div class="dock-pane" data-pane="explorer" data-pane-workspace="sql"><div data-probe></div></div>'
+  ]) {
+    check(html, false)
+  }
+
+  // Alt+W (including non-Latin layouts by physical code) and bare F10 keep the active popped-out package on
+  // Windows/Linux, while AltGraph+W, Alt+Shift+W, and Shift+F10 do not.
+  // happy-dom treats every Alt as AltGraph, so override getModifierState to match a real keyboard.
+  const keyDown = (init: KeyboardEventInit, altGraph = false) => {
+    const event = new KeyboardEvent('keydown', init)
+    Object.defineProperty(event, 'getModifierState', { value: (name: string) => name === 'AltGraph' && altGraph })
+    return event
+  }
+  check('<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><div data-probe></div></div>', true, keyDown({ key: 'w', code: 'KeyW', altKey: true }))
+  check('<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><div data-probe></div></div>', true, keyDown({ key: 'ц', code: 'KeyW', altKey: true }))
+  check('<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><div data-probe></div></div>', true, keyDown({ key: 'F10', code: 'F10' }))
+  check('<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><div data-probe></div></div>', false, keyDown({ key: 'w', code: 'KeyW', altKey: true }, true))
+  check('<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><div data-probe></div></div>', false, keyDown({ key: 'W', code: 'KeyW', altKey: true, shiftKey: true }))
+  check('<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><div data-probe></div></div>', false, keyDown({ key: 'F10', code: 'F10', shiftKey: true }))
+
+  // While focus is inside a follower pane (or menubar owns focus with restoreElement in a follower pane, e.g. F10 or
+  // clicking #menubar-file twice), File/Edit menubar buttons and activateMainWindow() keep the active package.
+  const vars = make('<section class="ssis-variables-dock"><input data-probe /></section>')
+  const se = make('<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><button data-probe>Node</button></div>')
+  try {
+    vars.probe.focus()
+    check('<div role="menubar"><button id="menubar-file" role="menuitem" data-probe>File</button></div>', true)
+    check('<div role="menubar"><button id="menubar-edit" role="menuitem" data-probe>Edit</button></div>', true)
+    // Simulate F10 / menubar taking focus while restoreElement still points at Variables input.
+    menuOwnsKeyboard = true
+    menuRestore = vars.probe
+    se.probe.focus()
+    check('<div role="menubar"><button id="menubar-file" role="menuitem" data-probe>File</button></div>', true)
+    check('<div role="menubar"><button id="menubar-file" role="menuitem" data-probe>File</button></div>', true, new KeyboardEvent('keydown', { key: 'ArrowRight' }))
+    check('<div role="menubar"><button id="menubar-window" role="menuitem" data-probe>Window</button></div>', true, new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    expect(adapter.keepsActiveDocument!(document.body)).toBe(true)
+
+    // When a menu is open in ANOTHER document (a popout context menu), its restoreElement does not override Main's focus.
+    menuSurface = document.implementation.createHTMLDocument('popout')
+    expect(adapter.keepsActiveDocument!(document.body)).toBe(false)
+    check('<div role="menubar"><button id="menubar-file" role="menuitem" data-probe>File</button></div>', false)
+    menuSurface = document
+
+    // When restoreElement is outside follower panes (Solution Explorer):
+    // - activateMainWindow() (no event) returns false so hovering Window -> File switches to Main's document,
+    // - sequential menubar navigation (Alt tap -> W / ArrowLeft) keeps active package until a non-Window menu opens,
+    // - Ctrl+S / Tab passthrough on #menubar-window or inside a menubar dropdown switches to Main's document.
+    menuRestore = se.probe
+    menuSource = 'menubar'
+    expect(adapter.keepsActiveDocument!(document.body)).toBe(false)
+    check('<div role="menubar"><button id="menubar-file" role="menuitem" data-probe>File</button></div>', true, new KeyboardEvent('keydown', { key: 'w' }))
+    check('<div role="menubar"><button id="menubar-window" role="menuitem" data-probe>Window</button></div>', false, new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    check('<div role="menubar"><button id="menubar-window" role="menuitem" data-probe>Window</button></div>', false, new KeyboardEvent('keydown', { key: 'Tab' }))
+    check('<div class="menu-layer"><div role="menu"><button role="menuitem" data-probe>Variables</button></div></div>', true)
+    check('<div class="menu-layer"><div role="menu"><button role="menuitem" data-probe>Variables</button></div></div>', false, new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    menuRestore = vars.probe
+    check('<div class="menu-layer"><div role="menu"><button role="menuitem" data-probe>Variables</button></div></div>', true, new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+  } finally {
+    menuOwnsKeyboard = false
+    menuRestore = undefined
+    menuSurface = document
+    vars.host.remove()
+    se.host.remove()
+  }
+
+  // Context menus in MenuLayer keep the active package only when anchored in a follower pane.
+  menuSource = 'context'
+  const varsAnchor = make('<section class="ssis-variables-dock"><button data-probe>Menu</button></section>')
+  const seAnchor = make('<div class="dock-pane" data-pane="solutionExplorer" data-pane-workspace="ssis"><div data-probe>Node</div></div>')
+  try {
+    menuAnchor = varsAnchor.probe
+    check('<div class="menu-layer"><div role="menu"><button role="menuitem" data-probe>Move into New Window</button></div></div>', true)
+    menuAnchor = seAnchor.probe
+    check('<div class="menu-layer"><div role="menu"><button role="menuitem" data-probe>Open</button></div></div>', false)
+  } finally {
+    varsAnchor.host.remove()
+    seAnchor.host.remove()
+  }
+})

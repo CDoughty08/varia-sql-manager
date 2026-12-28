@@ -27,7 +27,7 @@ export interface MenuControllerOptions {
   /** Visible menubar menus in display order; defaults to every menu in `menubarIds`. */
   menubarIds?(): readonly MenubarId[]
   /** Runs a chosen command; the menus have already closed with reason 'activate'. */
-  activate(item: ResolvedCommandItem): void
+  activate(item: ResolvedCommandItem, source: MenuView['source']): void
   /**
    * The menus no longer own the keyboard: every menu closed and the menubar lost focus. A dropdown that closes back to
    * its focused menubar button does not count.
@@ -272,8 +272,9 @@ export class MenuController extends SnapshotStore<MenuView> {
     this.update([...levels.slice(0, level + 1), this.level(item.items, { kind: 'right', rect }, item.title, keyboard ? indexes[0] ?? -1 : -1)])
   }
   private activateItem(item: ResolvedCommandItem): void {
+    const source = this.view.source
     this.close('activate')
-    try { this.options.activate(item) } catch (error) { onUnexpectedError(error) }
+    try { this.options.activate(item, source) } catch (error) { onUnexpectedError(error) }
   }
   private choose(level: number, index: number, keyboard: boolean): void {
     const item = this.view.levels[level]?.items[index]
