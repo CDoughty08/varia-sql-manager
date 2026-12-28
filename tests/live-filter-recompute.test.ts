@@ -237,6 +237,28 @@ describe('Live filter recompute & UI interaction regressions', () => {
     expect([service.get(id)?.confirm, document.querySelector('[role="alertdialog"]'), answer.mock.calls.every(call => call[1] === false), answer.mock.calls.length > 0]).toEqual([undefined, null, true, true])
   })
 
+  it('says on the paused Operations page that its filters wait, and that there is no match only once they are read', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.operations.open('c1', 'operations')
+    const handle = fixture.live.handles.at(-1) as FakeLiveHandle
+    handle.set({ status: 'live' })
+    handle.tables.set('ssis.operations.list:0', { mode: 'snapshot', descriptor: { rowsAvailable: 0, truncated: false, columns: [] }, handle: { getSnapshot: () => ({ rowsAvailable: 0, state: 'complete' }), subscribe: () => () => {} } } as unknown as LiveTable)
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SsisOperations, { documentId: id }) })); await settled() })
+    const said = () => [host.querySelector('.live-pill')?.textContent, host.querySelector('.ssis-operations-empty')?.textContent]
+    await act(async () => { fixture.operations.togglePause(id) })
+    expect(host.querySelector('button[data-command="ssis.refreshOperations"]')).toMatchObject({ disabled: true, title: expect.stringContaining('Resume first') })
+    expect(said()[0]).toBe('Paused')
+    await act(async () => { fixture.operations.update(id, filters => ({ ...filters, statuses: [4] })) })
+    expect(said()).toEqual(['Paused · filters apply when you resume', expect.stringContaining('Operations are paused')])
+    await act(async () => { handle.applyArgs('ssis.operations.list'); fixture.operations.togglePause(id) })
+    expect(said()[1]).toContain('No operations match the filters')
+  })
+
   it('H14: SSIS Operations Clear filters covers uncommitted drafts and chip clicks merge drafts in a single update', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

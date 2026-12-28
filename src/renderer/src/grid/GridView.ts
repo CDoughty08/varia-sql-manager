@@ -615,7 +615,7 @@ export class GridView {
           const rows = this.drawnRows(), columns = this.drawnColumns()
           if (rows <= 0 || columns <= 0) return true
           const chosen = this.selection()
-          if (!chosen && this.o.pickedRows && action.type === 'move' && ['up', 'down', 'left', 'right'].includes(action.move)) {
+          if (!chosen && (this.o.pickedRows || this.o.state.cleared) && action.type === 'move' && ['up', 'down', 'left', 'right'].includes(action.move)) {
             // Nothing is picked: the first arrow picks the first row in view rather than the one after it.
             const row = Math.min(this.viewport?.firstRow ?? 0, rows - 1)
             this.select(cellSelection(this.o.entry, row, 0))
@@ -1130,6 +1130,16 @@ export class GridView {
   }
   /** The grid's selection, when it is in this grid. */
   currentSelection(): GridSelection | undefined { return this.sourceSelection() }
+  /** Nothing is selected, not even the first cell, until a press or a key selects: the row that was chosen is gone, and no
+   *  other was chosen in its place. */
+  clearSelection(): void {
+    const { state } = this.o
+    if (state.cleared && !state.selection) return
+    state.cleared = true
+    state.selection = state.drawnSelection = undefined
+    this.o.onSelection(undefined)
+    this.schedule()
+  }
   /** What the last frame showed. */
   lastViewport(): GridViewport | undefined { return this.viewport }
   /**
@@ -1254,6 +1264,7 @@ export class GridView {
   }
   /** Takes a selection as drawn; the state and the owner get it in the result's rows and columns. */
   private select(selection: GridSelection): void {
+    this.o.state.cleared = undefined
     if (!this.rotated) {
       if (this.columnView.isDefault) {
         if (selection === this.o.state.selection) return
@@ -1470,14 +1481,14 @@ export class GridView {
 
   /**
    * What a keyboard-opened menu opens below: the active cell, else the first cell in view, else the header row. With
-   * `pickedRows` and none picked, the header row: the menu is about no row. A frame still pending (a click or key just moved
+   * `pickedRows` or a cleared selection and none picked, the header row: the menu is about no row. A frame still pending (a click or key just moved
    * the active cell) is painted first.
    */
   private menuAnchor(): Element {
     this.flushFrame()
     if (this.activeEl) return this.activeEl
     const range = this.lastRange
-    if (range && this.rowSlots.length > 0 && this.ring && !this.o.pickedRows) {
+    if (range && this.rowSlots.length > 0 && this.ring && !this.o.pickedRows && !this.o.state.cleared) {
       const slot = this.rowSlots[slotOf(this.ring, range.firstRow, this.rowSlots.length)]
       const first = slot.shown && slot.row === range.firstRow
         ? (slot.pinnedCells?.find(cell => cell.shown) ?? slot.cells.find(cell => cell.shown && cell.column === range.firstColumn))
@@ -2525,7 +2536,7 @@ export class GridView {
     const pinnedSpan = nextPinnedCount > 0 ? { count: nextPinnedCount, width: nextPinnedWidth } : undefined
     // SSMS's current cell: once rows arrive, the first cell is selected until another is chosen, so Copy, Shift+click
     // and the keys start from it and screen readers hear it. It is not announced as a selection change.
-    if (drawnRows > 0 && drawnColumns > 0 && !this.o.pickedRows && !this.sourceSelection()) {
+    if (drawnRows > 0 && drawnColumns > 0 && !this.o.pickedRows && !state.cleared && !this.sourceSelection()) {
       const initial = firstCell(this.o.entry)
       if (!this.rotated && !this.columnView.isDefault) {
         state.drawnSelection = initial

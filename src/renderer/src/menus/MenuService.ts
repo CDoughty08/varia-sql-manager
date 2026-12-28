@@ -77,6 +77,8 @@ export interface MenuServiceOptions {
   readonly menubarRect?: (id: MenubarId) => Rect | undefined
   /** What context menus are for; without it, no context menu opens. */
   readonly targets?: MenuTargetService
+  /** A target's menu is about to open, with the focus there: what its commands act on is settled before they are judged. */
+  readonly opens?: (target: MenuTarget) => void
   /** For a target whose facts are still being read as its menu opens: the target with them, once they are (undefined when they could not be). */
   readonly settled?: (target: MenuTarget) => Promise<MenuTarget | undefined> | undefined
   /** The query editor's caret line, scrolled into view: a keyboard-opened editor menu opens below it. */
@@ -435,6 +437,7 @@ export class MenuService implements Disposable {
     // synchronously before resolve() reads activeDocumentProvider.
     if (hit.onFocus) hit.onFocus()
     else hit.focus?.focus({ preventScroll: true })
+    this.options.opens?.(hit.target)
     const target = targets.refresh(hit.target), menu = menuForTarget[target.kind]
     const items = this.resolve(menu, target, hit.element.ownerDocument)
     if (!hasItems(items)) return false

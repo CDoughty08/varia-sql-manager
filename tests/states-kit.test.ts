@@ -41,6 +41,7 @@ describe('states kit words', () => {
     // Slowed to no more than the chosen interval is just live.
     expect(liveLabel({ state: 'slowed', intervalMs: 2000, effectiveMs: 2000 })).toBe('Live · every 2 s')
     expect(liveLabel({ state: 'paused', intervalMs: 2000 })).toBe('Paused')
+    expect(liveLabel({ state: 'paused', intervalMs: 2000, pausedBy: 'user', filtersWait: true })).toBe('Paused · filters apply when you resume')
     // Every status the live layer reports has its own words, and only a collecting view shows the dot.
     const statuses: LiveStatus[] = [{ state: 'connecting', intervalMs: 2000 }, { state: 'paused', intervalMs: 2000, pausedBy: 'user' }, { state: 'paused', intervalMs: 2000, pausedBy: 'hidden' },
       { state: 'dormant', intervalMs: 2000, pausedBy: 'hidden' }, { state: 'lost', intervalMs: 2000 }, { state: 'ended', intervalMs: 2000, ended: 'sourceEnded' },

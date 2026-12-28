@@ -53,6 +53,8 @@ export interface LiveStatus {
   /** Who paused it: the person, or the view being hidden (which the live layer resumes by itself). */
   readonly pausedBy?: 'hidden' | 'user'
   readonly ended?: LiveEndReason
+  /** Paused by the person with filters its rows do not answer: they are read under them once it resumes. */
+  readonly filtersWait?: true
   /** Slowed because its server's live views read in turn: how many share it (the live layer's `LiveSnapshot.shared`). */
   readonly shared?: number
   /** Dormant because no live slot was free: it starts by itself when one frees. */
@@ -64,10 +66,10 @@ export interface LiveStatus {
  * "Stopped while hidden" (dormant: it starts again when shown), "Stopped · backend unavailable" once the backend was
  * lost, and for an ended view "Finished", "Disconnected", "Stopped · failed" or "Stopped".
  */
-export function liveLabel({ state, intervalMs, effectiveMs, pausedBy, ended, waiting }: LiveStatus): string {
+export function liveLabel({ state, intervalMs, effectiveMs, pausedBy, ended, waiting, filtersWait }: LiveStatus): string {
   switch (state) {
     case 'connecting': return 'Starting…'
-    case 'paused': return pausedBy === 'hidden' ? 'Paused while hidden' : 'Paused'
+    case 'paused': return pausedBy === 'hidden' ? 'Paused while hidden' : filtersWait ? 'Paused · filters apply when you resume' : 'Paused'
     case 'dormant': return waiting ? 'Waiting for a live slot' : 'Stopped while hidden'
     case 'lost': return 'Stopped · backend unavailable'
     case 'ended': return ended === 'sourceEnded' ? 'Finished' : ended === 'disconnected' ? 'Disconnected' : ended === 'failed' ? 'Stopped · failed' : 'Stopped'
