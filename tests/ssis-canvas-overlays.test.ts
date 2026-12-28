@@ -575,7 +575,7 @@ describe('designer layout rules', () => {
         expect(hud.slice(0, hud.indexOf('>')), file).toContain('data-overflow-toolbar=""')
         expect(hud, file).toContain('<ToolbarOverflow')
       }
-      const kinds = [...view.matchAll(/<strong className="ssis-sel-title" title=(.*)>.*<\/strong>\n\s*<span className="ssis-sel-kind"( \{\.\.\.overflowText\})?>/g)]
+      const kinds = [...view.matchAll(/<strong className="ssis-sel-title"(?: aria-live="polite")? title=(.*)>.*<\/strong>\n\s*<span className="ssis-sel-kind"( \{\.\.\.overflowText\})?>/g)]
       expect(kinds.length, file).toBe(view.split('"ssis-sel-kind"').length - 1)
       // A kind with room for less than a word goes, and the tooltip of the name still has it.
       for (const [, title, goes] of kinds) {

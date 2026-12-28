@@ -577,6 +577,8 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     expect(await step(() => canvas.selectBeside!(1))).toEqual(['b'])
     expect(engine.cameras.length).toBeGreaterThan(cameras)
     expect(host.querySelector('.ssis-sel-title')?.textContent).toBe(engine.options.dataFlow ? 'b' : 'Prepare')
+    // Read out, since the focus stays on the canvas.
+    expect(host.querySelector('.ssis-sel-title')?.getAttribute('aria-live')).toBe('polite')
     // Nothing follows the last one.
     expect(await step(() => canvas.selectBeside!(1))).toEqual(['b'])
     expect(await step(() => canvas.selectBeside!(-1))).toEqual(['a'])
