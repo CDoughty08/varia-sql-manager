@@ -1524,7 +1524,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`useQueryPromptFocus`). It goes with the document into any window and shifts nothing.
     It is never `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert
     (`guardModals`) and raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its
-    document (not its tab strip) or nowhere in its window (in a window the user is not in, only focus that was with its
+    document (of its tab strip only its own tab, for a run started since the query came into view) or nowhere in its window (in a window the user is not in, only focus that was with its
     document, without raising the window). Focus returns (`returnFocusTo`, after a closing modal's `inert` lifts; a dismissed toast's), output
     focus (`focusOutput`), editor commands (`focusedEditor`, `promptHolds`), Query Output, pane and run commands (`outputHeld`, the
     `CommandService`'s `held`), bookmarks (`BookmarkService`'s `waiting`) and the Query Bar's cost-hint actions
