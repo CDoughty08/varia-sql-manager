@@ -576,6 +576,8 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   }, [target, isLockedProject, liveSource, draft, targetLabel, ssisStudio])
 
   const liveDirty = Boolean(liveSource?.isDirty())
+  // What a file holds is about to be read when there is neither a draft nor a designer: that is loading, not an object that is gone.
+  const notRead = !descriptors && !liveSource && (opening || target?.kind === 'package' || target?.kind === 'project' || target?.kind === 'connection')
 
   const handleFocusCapture = useCallback(() => {
     ssisStudio.setActivePanel('ssis-properties-dock')
@@ -647,7 +649,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         icon="list-flat"
         title="No object selected"
         detail="Click a project, package, canvas background, task, constraint, or connection manager to inspect its properties."
-      /> : loadingKey === targetKey || (opening && !descriptors && !loadError) ? <EmptyState
+      /> : loadingKey === targetKey || (notRead && !loadError) ? <EmptyState
         className="ssis-properties-empty"
         icon="loading"
         title={`Loading ${targetLabel}…`}

@@ -755,7 +755,7 @@ describe('PR 2 round-1 review regression guards', () => {
     let openPackages: { id: string; name: string }[] = []
     const base = { ...initialSsisStudioSnapshot(), workspace: emptySsisWorkspace() }
     let snapshot = { ...base, openPackages }
-    const listeners = new Set<() => void>(), reads: ((value: unknown) => void)[] = [], notify = vi.fn()
+    const listeners = new Set<() => void>(), reads: ((value: unknown) => void)[] = [], notify = vi.fn(), shownBeforeRead: (string | undefined)[] = []
     const setOpen = (open: boolean) => act(() => {
       openPackages = open ? [{ id: 'pkg-1', name: 'LoadSales.dtsx' }] : []
       snapshot = { ...base, openPackages }
@@ -764,7 +764,7 @@ describe('PR 2 round-1 review regression guards', () => {
     const workbench = {
       ssisStudio: {
         getSnapshot: () => snapshot, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }, activeProjectId: () => undefined, setActivePanel: vi.fn(),
-        getPackageProperties: () => new Promise(resolve => { reads.push(resolve) })
+        getPackageProperties: () => new Promise(resolve => { shownBeforeRead.push(document.querySelector('.ssis-props-body')?.textContent ?? undefined); reads.push(resolve) })
       },
       ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups, panes: { location: () => 'grid' }, notifications: { notify }, menuTargets: { register: () => {} },
       menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
@@ -813,7 +813,11 @@ describe('PR 2 round-1 review regression guards', () => {
     expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Loading Prepare')
     await act(async () => { registration = store.registerLiveSource(source); await Promise.resolve() })
     expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Selected object is no longer available')
+
+    // Closing it goes back to the file, which is loading again from the first moment.
+    act(() => store.select(target))
     act(() => registration.dispose())
+    expect(shownBeforeRead).toEqual(['Loading LoadSales.dtsx…', 'Loading LoadSales.dtsx…'])
     store.dispose()
   })
 
