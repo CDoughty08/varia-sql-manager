@@ -42,6 +42,8 @@ export const ssisProtectionLevels = [
   'ServerStorage'
 ] as const
 export type SsisProtectionLevel = typeof ssisProtectionLevels[number]
+/** Whether files saved with this level leave the values of sensitive parameters out. */
+export const ssisLeavesSecretsOut = (level: SsisProtectionLevel): boolean => level === 'DontSaveSensitive' || level === 'ServerStorage'
 
 export const ssisProjectStates = ['loaded', 'locked', 'unloaded', 'error'] as const
 export type SsisProjectState = typeof ssisProjectStates[number]

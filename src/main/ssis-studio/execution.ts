@@ -3,7 +3,6 @@ import { promises as fs } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, SaveDialogOptions } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import { localColumnPages, localPage } from '../../shared/results/local-table'
 import { exportText, type PageAt, type TextColumn, type TextFormat, type WriteChunk } from '../../shared/results/text-writer'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
@@ -37,6 +36,7 @@ import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
 import { materializeProjectStream } from './project-stream'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export class SsisExecutionUntrustedError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
@@ -92,14 +92,6 @@ function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTa
   if (version === 'SQLServer2019') return '15.0'
   if (version === 'SQLServer2025') return '17.0'
   return '16.0'
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 function toTextColumns(columns: readonly SsisDataViewerColumn[]): TextColumn[] {

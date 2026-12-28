@@ -28,6 +28,7 @@ import {
   popoutTab,
   popoutTabs,
   searchBox,
+  ssisDiffFit,
   ssisDocumentTab,
   ssisDocumentTabs,
   ssisEditorGroups,
@@ -860,7 +861,7 @@ try {
   await expect(paramsGrid).toBeVisible()
   await expect(paramsGrid.getByLabel('Parameter name BatchName')).toHaveValue('BatchName')
   await expect(paramsGrid.getByLabel('Parameter name ApiToken')).toHaveValue('ApiToken')
-  await expect(paramsGrid.getByText('Masked (has value)', { exact: true })).toBeVisible()
+  await expect(paramsGrid.getByText('Has value, not saved to file', { exact: true })).toBeVisible()
   expect(await paramsGrid.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
   // Verify Design Value input expands well past legacy 122px cap on wide 1600x1000 viewport and secret editor buttons stay contained inside their cell.
   const batchValBox = await paramsGrid.getByLabel('Value for BatchName').boundingBox()
@@ -1710,7 +1711,6 @@ try {
   await diffView.getByRole('button', { name: 'Compare Offline', exact: true }).click()
   await expect(diffView.getByLabel('Diff overlay legend')).toBeVisible({ timeout: 15_000 })
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
-  await expect(diffView.getByTestId('ssis-semantic-diff-close')).toBeVisible()
   // A narrow pane has less room than the canvas's legend and zoom controls want: the legend gives way, and neither is cut off.
   const cutOff = await diffView.getByTestId('ssis-diff-canvas').evaluate(pane => {
     pane.style.maxWidth = '300px'
@@ -1720,6 +1720,11 @@ try {
     return { width: right - left, count: items.length, cut: items.filter(({ box }) => box.left < left || box.right > right).map(({ name }) => name) }
   })
   expect(cutOff).toEqual({ width: 300, count: 7, cut: [] })
+  // At the smallest usual window both side panes leave the comparison about this much: every control fits and the code can be read.
+  await diffView.evaluate(view => { view.style.maxWidth = '414px' })
+  await expect(diffView.getByRole('combobox', { name: 'Filter semantic changes' })).toBeVisible()
+  expect(await ssisDiffFit(diffView)).toEqual({ cut: [], countsOnOneLine: true })
+  await diffView.evaluate(view => { view.style.maxWidth = '' })
 
   // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through & durable diff restore.
   await overviewTab.click()
@@ -1740,12 +1745,12 @@ try {
   await expect(editorSurface(page).first()).toBeVisible()
   await expect.poll(async () => diffView.evaluate(el => getComputedStyle(el).visibility)).toBe('hidden')
 
-  // Switch back to SSIS Studio and close Semantic Diff via explicit header Close button.
+  // Switch back to SSIS Studio and close the comparison with its tab's Close button, the only one it has.
   await page.keyboard.press('ControlOrMeta+Shift+w')
   await expect(diffView).toBeVisible()
-  await diffView.getByTestId('ssis-semantic-diff-close').click()
+  await diffTab.getByRole('button', { name: /^Close/ }).click()
   await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0, { timeout: 10_000 })
-  console.log('SSIS Studio smoke [10/12]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch & Close button (#13) verified.')
+  console.log('SSIS Studio smoke [10/12]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch and closing with its tab verified.')
 
   // 10b. Unified WorkbenchEditorArea TabShelves: pin, split side-by-side, join, close all down to 0 tabs -> clean StartPage watermark (zero stuck last tab).
   await overviewTab.click()

@@ -630,6 +630,62 @@ internal static class SsisStudioExpressionHelpers
             pkgParamRefs);
     }
 
+    /// <summary>
+    /// Finds what each row of a save was in the file: by id, then by the names given, in that order. Nothing stored is given to two rows,
+    /// so a new row that takes the name of one renamed in the same save stays new. Stored items that share an id are told apart by the
+    /// first name a row gives, what the file calls it; a row that fits none of them is new, as a guess could hand it another one's secret.
+    /// </summary>
+    internal static TStored?[] MatchStored<TRow, TStored>(
+        IReadOnlyList<TRow> rows,
+        IReadOnlyList<TStored> stored,
+        Func<TRow, string?> rowId,
+        Func<TStored, string?> storedId,
+        Func<TStored, string> storedName,
+        params Func<TRow, string?>[] rowNames) where TStored : class
+    {
+        var matches = new TStored?[rows.Count];
+        var taken = new HashSet<TStored>(ReferenceEqualityComparer.Instance);
+        var unknown = new HashSet<int>();
+        var byId = stored.Where(s => !string.IsNullOrWhiteSpace(storedId(s))).ToLookup(s => storedId(s)!, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rowId(rows[i]) is not { } id || string.IsNullOrWhiteSpace(id)) continue;
+            var sharing = byId[id].ToList();
+            if (sharing.Count > 1)
+            {
+                var known = rowNames.Select(name => name(rows[i])).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
+                sharing = sharing.Where(s => !taken.Contains(s) && storedName(s).Equals(known, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (sharing.Count == 0) unknown.Add(i);
+            }
+            if (sharing.FirstOrDefault() is { } hit && taken.Add(hit)) matches[i] = hit;
+        }
+
+        var byName = new Dictionary<string, TStored>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in stored) byName.TryAdd(storedName(s), s);
+        foreach (var name in rowNames)
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (matches[i] is null && !unknown.Contains(i) && name(rows[i]) is { } key && byName.TryGetValue(key, out var hit) && taken.Add(hit)) matches[i] = hit;
+            }
+        }
+        return matches;
+    }
+
+    /// <summary>The first of these ids that is there and free, or else a new one, so that no two items are written with one id.</summary>
+    internal static string ClaimId(HashSet<string> written, string? rowId, string? storedId)
+    {
+        var id = !string.IsNullOrWhiteSpace(rowId) ? rowId : storedId;
+        if (string.IsNullOrWhiteSpace(id) || !written.Add(id))
+        {
+            id = Guid.NewGuid().ToString("B").ToUpperInvariant();
+            written.Add(id);
+        }
+        return id;
+    }
+
+    internal sealed record StoredVariable(string ScopeId, DtsxVariable Variable);
+
     internal sealed record ScopeEntry(
         string Id,
         string RefId,
@@ -760,33 +816,36 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
         }
 
         var existingDoc = SsisStudioExpressionHelpers.LoadProjectParams(state, canonicalProjectDir, needsPassword, password);
-        var existingById = existingDoc.Parameters
-            .Where(p => !string.IsNullOrWhiteSpace(p.Id))
-            .ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
-        var existingByName = existingDoc.Parameters
-            .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        var stored = SsisStudioExpressionHelpers.MatchStored(
+            args.Parameters, existingDoc.Parameters, p => p.Id, p => p.Id, p => p.Name, p => p.PreviousName, p => p.Name.Trim());
 
         var updatedDoc = new ProjectParamsDocument();
         updatedDoc.UnknownElements.AddRange(existingDoc.UnknownElements);
 
-        var keptNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in args.Parameters)
+        var formerNames = args.Parameters.Select(p => p.PreviousName).Where(p => !string.IsNullOrWhiteSpace(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string? SlotOf(string name) => state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", name, out var secret) ? secret : null;
+
+        // A secret is kept under a name, which until this save is done can be that of another parameter of the file, renamed or deleted by it,
+        // or the one under which the secret of a parameter was set before its last rename.
+        string? SecretOf(SsisStudioProjectParamWriteDto item, SsisProjectParameter? prev)
+        {
+            var name = item.Name.Trim();
+            var former = string.IsNullOrWhiteSpace(item.PreviousName) ? null : item.PreviousName;
+            // A former name that is not the one in the file is where a new value was put before the last rename.
+            if (former is not null && !former.Equals(prev?.Name, StringComparison.OrdinalIgnoreCase) && SlotOf(former) is { } staged) return staged;
+            var anothers = existingDoc.Parameters.Any(p => !ReferenceEquals(p, prev) && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                || (!name.Equals(former, StringComparison.OrdinalIgnoreCase) && formerNames.Contains(name));
+            return (anothers ? null : SlotOf(name)) ?? (former is null ? null : SlotOf(former));
+        }
+
+        var writtenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (index, item) in args.Parameters.Index())
         {
             var trimmedName = item.Name.Trim();
-            keptNames.Add(trimmedName);
-
-            SsisProjectParameter? prev = null;
-            if (!string.IsNullOrWhiteSpace(item.Id)) existingById.TryGetValue(item.Id, out prev);
-            if (prev is null && !string.IsNullOrWhiteSpace(item.PreviousName)) existingByName.TryGetValue(item.PreviousName, out prev);
-            if (prev is null) existingByName.TryGetValue(trimmedName, out prev);
-
+            var prev = stored[index];
             var param = new SsisProjectParameter
             {
-                Id = !string.IsNullOrWhiteSpace(item.Id)
-                    ? item.Id
-                    : !string.IsNullOrWhiteSpace(prev?.Id)
-                        ? prev.Id
-                        : Guid.NewGuid().ToString("B").ToUpperInvariant(),
+                Id = SsisStudioExpressionHelpers.ClaimId(writtenIds, item.Id, prev?.Id),
                 Name = trimmedName,
                 DataType = item.DataType,
                 Sensitive = item.Sensitive,
@@ -803,29 +862,11 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
             {
                 if (item.ClearSecret)
                 {
-                    state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName);
-                    if (!string.IsNullOrWhiteSpace(item.PreviousName))
-                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName);
-                    if (prev is not null && !prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
-                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
                     param.Value = null;
                 }
-                else if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName, out var staged))
+                else if (SecretOf(item, prev) is { } secret)
                 {
-                    if (!string.IsNullOrWhiteSpace(item.PreviousName) && !item.PreviousName.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
-                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName);
-                    if (prev is not null && !prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
-                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
-                    param.Value = staged;
-                }
-                else if (!string.IsNullOrWhiteSpace(item.PreviousName)
-                    && state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName, out var renamedSecret))
-                {
-                    state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName, renamedSecret);
-                    state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName);
-                    if (prev is not null && !prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
-                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
-                    param.Value = renamedSecret;
+                    param.Value = secret;
                 }
                 else if (prev is not null)
                 {
@@ -839,37 +880,14 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
                     param.RawEncryptedValueElement = prev.RawEncryptedValueElement is not null
                         ? new System.Xml.Linq.XElement(prev.RawEncryptedValueElement)
                         : null;
-                    if (!string.IsNullOrEmpty(prev.Value) && prev.RawEncryptedValueElement is null)
-                    {
-                        state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName, prev.Value);
-                    }
-                    if (!prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
-                    }
                 }
             }
             else
             {
-                // Switched off Sensitive or non-sensitive param: scrub any stale secret slots (including renamed previous name).
-                state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", trimmedName);
-                if (!string.IsNullOrWhiteSpace(item.PreviousName))
-                    state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", item.PreviousName);
-                if (prev is not null && !prev.Name.Equals(trimmedName, StringComparison.OrdinalIgnoreCase))
-                    state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", prev.Name);
                 param.Value = item.Value ?? string.Empty;
             }
 
             updatedDoc.Parameters.Add(param);
-        }
-
-        // Scrub deleted parameters' secrets from session memory.
-        foreach (var old in existingDoc.Parameters)
-        {
-            if (old.Sensitive && !keptNames.Contains(old.Name))
-            {
-                state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", old.Name);
-            }
         }
 
         var hasUnencryptedSensitiveParam = updatedDoc.Parameters.Any(p =>
@@ -937,6 +955,16 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
         }
 
         SsisProjectProtectionCascade.ExecuteAtomicWritePlan(writePlan);
+
+        // Only now, so that a save that failed can be repeated: each secret moves to its parameter's name, and those of no parameter are scrubbed.
+        foreach (var name in existingDoc.Parameters.Select(p => p.Name).Concat(args.Parameters.SelectMany(p => new[] { p.Name.Trim(), p.PreviousName })))
+        {
+            if (!string.IsNullOrWhiteSpace(name)) state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", name);
+        }
+        foreach (var param in updatedDoc.Parameters.Where(p => p.Sensitive && !string.IsNullOrEmpty(p.Value) && p.RawEncryptedValueElement is null))
+        {
+            state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", param.Name, param.Value!);
+        }
 
         var result = SsisStudioExpressionHelpers.BuildRedactedParamsResult(
             state, args.SolutionSessionId, args.ProjectKey, project, updatedDoc, nextNeedsPassword, locked: false);
@@ -1016,6 +1044,12 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             SsisStudioLimits.RequireBounded(item.ScopeId, "variable.scopeId", SsisStudioLimits.MaxPathChars);
             SsisStudioLimits.RequireBounded(item.Namespace, "variable.namespace", SsisStudioLimits.MaxNameChars);
             SsisStudioLimits.RequireBounded(item.Name, "variable.name", SsisStudioLimits.MaxNameChars);
+            if (item.Previous is { } previous)
+            {
+                SsisStudioLimits.RequireBounded(previous.ScopeId, "variable.previous.scopeId", SsisStudioLimits.MaxPathChars, allowEmpty: true);
+                SsisStudioLimits.RequireBounded(previous.Namespace, "variable.previous.namespace", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+                SsisStudioLimits.RequireBounded(previous.Name, "variable.previous.name", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+            }
             if (!SsisDataType.IsValidDtsxVariableTypeCode(item.DataType))
                 throw new RequestException("INVALID_PARAMS", $"Unsupported variable dataType code {item.DataType}.");
             if (item.Namespace.Equals("System", StringComparison.OrdinalIgnoreCase))
@@ -1070,50 +1104,40 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
         var scopes = SsisStudioExpressionHelpers.CollectScopes(package);
         var scopesById = scopes.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
 
-        // Snapshot existing variables by DtsId and scoped key to preserve unknown attributes/elements,
+        // Snapshot existing variables to preserve unknown attributes/elements,
         // track old sensitive slots for scrubbing, and detect scope/namespace/name changes for RefId recomputation.
-        var existingByDtsId = new Dictionary<string, (string ScopeId, DtsxVariable Variable)>(StringComparer.OrdinalIgnoreCase);
-        var existingByScopedName = new Dictionary<string, (string ScopeId, DtsxVariable Variable)>(StringComparer.OrdinalIgnoreCase);
+        var existing = new List<SsisStudioExpressionHelpers.StoredVariable>();
         var oldSensitiveSlots = new List<(string ScopeId, string ObjectName)>();
         foreach (var scope in scopes)
         {
             foreach (var v in scope.Variables)
             {
-                if (!string.IsNullOrWhiteSpace(v.DtsId)) existingByDtsId[v.DtsId] = (scope.Id, v);
-                existingByScopedName[$"{scope.Id}\0{v.Namespace}\0{v.ObjectName}"] = (scope.Id, v);
+                existing.Add(new(scope.Id, v));
                 if (v.Sensitive) oldSensitiveSlots.Add((scope.Id, v.ObjectName));
             }
             scope.Variables.Clear();
         }
 
+        static string NamespaceOf(string? value) => string.IsNullOrWhiteSpace(value) ? "User" : value.Trim();
+        static string KeyOf(string scopeId, string? ns, string name) => $"{scopeId}\0{NamespaceOf(ns)}\0{name}";
+        var stored = SsisStudioExpressionHelpers.MatchStored(
+            args.Variables, existing, v => v.DtsId, s => s.Variable.DtsId,
+            s => KeyOf(s.ScopeId, s.Variable.Namespace, s.Variable.ObjectName),
+            v => v.Previous is { } previous ? KeyOf(previous.ScopeId, previous.Namespace, previous.Name) : null, v => KeyOf(v.ScopeId, v.Namespace, v.Name.Trim()));
+
         var projectKey = args.ProjectKey ?? package.DtsId;
         var keptSensitiveSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in args.Variables)
+        var writtenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (index, item) in args.Variables.Index())
         {
             if (!scopesById.TryGetValue(item.ScopeId, out var targetScope))
                 throw new RequestException("INVALID_PARAMS", $"Scope '{item.ScopeId}' does not exist in package '{package.ObjectName}'.");
 
             var trimmedName = item.Name.Trim();
-            var ns = string.IsNullOrWhiteSpace(item.Namespace) ? "User" : item.Namespace.Trim();
-
-            string? prevScopeId = null;
-            DtsxVariable? prev = null;
-            if (!string.IsNullOrWhiteSpace(item.DtsId) && existingByDtsId.TryGetValue(item.DtsId, out var byIdHit))
-            {
-                prevScopeId = byIdHit.ScopeId;
-                prev = byIdHit.Variable;
-            }
-            else if (existingByScopedName.TryGetValue($"{item.ScopeId}\0{ns}\0{trimmedName}", out var byScopedHit))
-            {
-                prevScopeId = byScopedHit.ScopeId;
-                prev = byScopedHit.Variable;
-            }
-
-            var dtsId = !string.IsNullOrWhiteSpace(item.DtsId)
-                ? item.DtsId
-                : !string.IsNullOrWhiteSpace(prev?.DtsId)
-                    ? prev.DtsId
-                    : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+            var ns = NamespaceOf(item.Namespace);
+            var prevScopeId = stored[index]?.ScopeId;
+            var prev = stored[index]?.Variable;
+            var dtsId = SsisStudioExpressionHelpers.ClaimId(writtenIds, item.DtsId, prev?.DtsId);
 
             var identityChanged = prev is null
                 || !string.Equals(prevScopeId, targetScope.Id, StringComparison.OrdinalIgnoreCase)

@@ -2890,6 +2890,21 @@ export default function PackageDesignerTab({
     return findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
   }, [activeScope, selectedConstraints])
 
+  /** What the Properties pane's list chose. Only the shown surface follows, and an object that is elsewhere changes nothing. */
+  const selectOnSurface = (target: SsisPropertyTarget) => {
+    if (!active || !activeScope) return
+    const { executables, precedenceConstraints } = activeScope.state
+    const id = target.kind === 'executable' && findExecutableById(executables, target.executableId) ? target.executableId
+      : target.kind === 'constraint' && findConstraintById(executables, precedenceConstraints, target.constraintId) ? target.constraintId
+        : undefined
+    // Nothing selected stands for the surface itself: the package, or the event handler.
+    const surface = target.kind === 'package' ? subTab === 'controlFlow' : target.kind === 'eventHandler' && target.eventHandlerId === activeScope.handlerId
+    if (!id && !surface) return
+    setSelectedNodes(new Set(id && target.kind === 'executable' ? [id] : []))
+    setSelectedConstraints(new Set(id && target.kind === 'constraint' ? [id] : []))
+    if (id) getActiveCanvasHandle()?.revealItem(id)
+  }
+
   // Unified Properties Pane live source + selection publishing (Control Flow & Event Handlers)
   const propSourceListenersRef = useRef(new Set<() => void>())
   const propSourceStateRef = useRef({
@@ -2900,6 +2915,7 @@ export default function PackageDesignerTab({
     projectProtectionLevel: ownerProject?.protectionLevel,
     openExecutableEditor,
     openConstraintEditor,
+    selectOnSurface,
     ensureAllPackageChangesSaved
   })
   propSourceStateRef.current = {
@@ -2910,6 +2926,7 @@ export default function PackageDesignerTab({
     projectProtectionLevel: ownerProject?.protectionLevel,
     openExecutableEditor,
     openConstraintEditor,
+    selectOnSurface,
     ensureAllPackageChangesSaved
   }
 
@@ -2917,8 +2934,9 @@ export default function PackageDesignerTab({
     for (const listener of [...propSourceListenersRef.current]) listener()
   }, [model, graphMeta, revisionTick, availableConnections, ownerProject?.protectionLevel])
 
+  const packageLoaded = Boolean(model && graphMeta)
   useEffect(() => {
-    if (!ssisDocuments) return
+    if (!ssisDocuments || !packageLoaded) return
     const source = createPackageLivePropertySource({
       packageId,
       ...(projectId ? { projectId } : {}),
@@ -2950,12 +2968,19 @@ export default function PackageDesignerTab({
       },
       isDirty: () => Boolean(historyRef.current?.isLogicalDirty) || (durableStore ? durableStore.isAnyDataFlowDirty(packageId) : false),
       save: () => propSourceStateRef.current.ensureAllPackageChangesSaved(),
+      selectOnSurface: target => propSourceStateRef.current.selectOnSurface(target),
       editExecutable: id => propSourceStateRef.current.openExecutableEditor(id, { forceModal: true }),
       editConstraint: id => propSourceStateRef.current.openConstraintEditor(id)
     })
     const disp = ssisDocuments.properties.registerLiveSource(source)
     return () => disp.dispose()
-  }, [ssisDocuments, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
+  }, [ssisDocuments, packageLoaded, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
+
+  useEffect(() => {
+    if (!ssisDocuments || packageLoaded || !loadError) return
+    const failure = ssisDocuments.properties.registerLoadFailure(packageId, loadError)
+    return () => failure.dispose()
+  }, [ssisDocuments, packageLoaded, packageId, loadError])
 
   const resolveCanvasPropertyTarget = useCallback((nodeId?: string, constraintId?: string): SsisPropertyTarget | null => {
     if (!model || !graphMeta) return null
