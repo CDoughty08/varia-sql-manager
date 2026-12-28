@@ -165,6 +165,12 @@ const run = (id: number, status = 7) => ({ ok: true as const, value: { elapsedMs
 const type = (field: HTMLInputElement, text: string) => act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text); field.dispatchEvent(new Event('input', { bubbles: true })) })
 const button = (root: ParentNode, name: string) => [...root.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
 const settle = () => act(() => settled(6))
+/** How the page's title may shrink: the shared rule, or the last one after it that matches this title. */
+const titleFlex = (host: HTMLElement) => {
+  const title = host.querySelector('.document-title')!
+  return stylesheetRules().filter(rule => rule.at.length === 0 && rule.selector.includes('.document-title') && title.matches(rule.selector))
+    .flatMap(rule => rule.declarations).filter(({ property }) => property === 'flex').at(-1)!.value
+}
 /** Enter on the first row of a package's Runs. */
 const openRow = async (host: HTMLElement) => {
   const rows = host.querySelector<HTMLElement>('[role="grid"][aria-label="Runs"]')!
@@ -942,7 +948,7 @@ it('keeps room in the heading for a stop on its way, so its chip moves nothing t
   expect(css('.document-heading .ssis-stopping-room')).toMatchObject({ flex: 'none', width: least['min-width'] })
   for (const heading of ['.ssis-monitor-list .document-heading', '.document-frame[data-ssis-run] .document-heading']) expect(css(heading)['flex-wrap']).toBe('nowrap')
   // In a narrow page the live state's words give way, never the name of the list or run.
-  expect(css('.document-frame[data-ssis-operations] .document-title')).toMatchObject({ flex: 'none' })
+  expect(titleFlex(host)).toBe('none')
   expect(css('.ssis-run-state-pills > .live-pill')).toMatchObject({ flex: '0 1 auto' })
   expect(css('.ssis-run-state-pills > .live-pill > span:last-child')).toMatchObject({ 'min-width': '0', 'text-overflow': 'ellipsis' })
 })
@@ -1494,6 +1500,21 @@ it('leaves the messages room beside a long source name, in the page\'s grid as i
   const before = 224 + 98, narrow = 520 - before
   expect(startMostWidth(messagesMost.Source, 900 - before)).toBe(200)
   expect(narrow - startMostWidth(messagesMost.Source, narrow)!).toBeGreaterThanOrEqual(100)
+})
+
+it('keeps the title of Operations whole, and lets a long package name end in an ellipsis before the buttons', async () => {
+  const { operations, api, host, mount } = setup()
+  const name = `${'ReconcileCarrierInvoices'.repeat(4)}.dtsx`
+  api.packageRunsSsis.mockImplementation((async () => ({ ok: true, value: { elapsedMs: 1, model: { folder: 'Finance', project: 'Loads', package: name, runs: run(105).value.model.runs, truncated: false, now: '2026-05-01T10:00:05Z' } } })) as never)
+  const id = operations.openPackage('source', 'Finance', 'Loads', name)
+  await mount([id])
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe(name)
+  expect(titleFlex(host)).toBe('0 1 auto')
+  await act(async () => operations.go(id, { kind: 'list' }))
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe('Operations')
+  expect(titleFlex(host)).toBe('none')
 })
 
 it('makes room in a package\'s runs for a status and a caller a refresh brings, and leads to a run with its path', async () => {

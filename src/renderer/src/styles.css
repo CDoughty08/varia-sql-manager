@@ -6816,8 +6816,9 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-stopping { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; padding: 0; list-style: none; }
 .ssis-stopping > li { display: flex; align-items: center; gap: var(--varia-space-3); }
 .ssis-stopping span { flex: 1; min-width: 0; }
-/* Which list or run this is stays whole in the header: the words beside it give way first, then the live state's. */
-.document-frame[data-ssis-operations] .document-title { flex: none; }
+/* Which list or run this is stays whole in the header: the words beside it give way first, then the live state's. A package's
+   page is named after the package, which can be long, so that title may still be cut. */
+.ssis-monitor-list .document-title, .document-frame[data-ssis-run] .document-title { flex: none; }
 .ssis-steps { display: inline-flex; gap: var(--varia-space-1); }
 .ssis-step { justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; }
 /* The run stepped from, while the next is read: dimmed once that takes longer than a moment. */
