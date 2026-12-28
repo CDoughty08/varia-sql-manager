@@ -525,7 +525,9 @@ so Varia never writes a cut command or a renumbering it could not see.
 ##### SSIS package steps
 
 One scroll with the package, its parameters, environment, 32-bit runtime and logging. A command Varia cannot read field
-by field is edited as text.
+by field, such as the T-SQL of a step whose type you changed, is edited as text. **Choose a package…** beside it clears
+the text and opens the fields on the package; the notification's Undo puts the text back. Once the text can be read,
+the button is **Show as fields**.
 
 The package is one combobox (`SsisPackagePicker`) holding its `\SSISDB\Folder\Project\Package` path.
 

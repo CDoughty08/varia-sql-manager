@@ -240,6 +240,52 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     await act(async () => { fields.focus(); fields.click(); await settled() })
     expect(document.activeElement).toBe(host.querySelector('.agent-step-ssis [role="combobox"]'))
   })
+
+  it("reaches the package straight after a step with other text becomes an SSIS package, and Undo gives the text back", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const model = {
+      login: 'sa', sysadmin: true, platform: 'windows', categories: ['[Uncategorized (Local)]'], owners: ['sa'], operators: [], proxies: [], databases: ['master'], jobs: [], steps: [], schedules: [],
+      mail: { checked: false, sysadmin: true }, subsystems: ['TSQL', 'SSIS']
+    } as unknown as AgentJobDocumentModel
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: model, elapsedMs: 1 } as ActionDescribeResult }))
+    const service = fixture.jobDocuments, id = service.newJob('c1')
+    await settled()
+    service.startBlank(id)
+    service.setFrame(id, { ...service.get(id)!.frame, section: 'steps' })
+    service.addStepOf(id, 'TSQL')
+    const step = () => service.get(id)!.draft!.steps.steps[0]!
+    service.updateStep(id, step().key, { name: 'Update statistics', command: 'SELECT 3;' })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const wb = { ...fixture, theme: { getSnapshot: () => fixture.theme.state, subscribe: () => () => {} }, monaco: fakeMonaco(), platform: 'win32' } as unknown as Workbench
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(JobDocument, { documentId: id }) })); await settled() })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const button = (label: string) => [...host.querySelectorAll('button')].find(item => item.textContent === label)
+    const offer = () => fixture.notifications.getSnapshot().visible.find(item => item.message.includes("Cleared the command of step 1 'Update statistics'"))
+    const picker = () => host.querySelector('.agent-step-ssis [role="combobox"]')
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-label="SSIS package"]')!.click(); await settled() })
+    expect([step().command, picker(), button('Show as fields')]).toEqual(['SELECT 3;', null, undefined])
+    await act(async () => { button('Choose a package…')!.focus(); button('Choose a package…')!.click(); await settled() })
+    expect(step().command).toBe('')
+    expect(picker()).not.toBeNull()
+    expect(document.activeElement).toBe(picker())
+    await act(async () => { fixture.notifications.run(offer()!.id, offer()!.actions![0]!); await settled() })
+    expect([step().command, picker(), offer()]).toEqual(['SELECT 3;', null, undefined])
+    // The text is text again: emptying it to write another does not swap the editor for the fields.
+    await act(async () => { service.updateStep(id, step().key, { command: '' }); await settled() })
+    expect(picker()).toBeNull()
+    expect(button('Show as fields')).toBeDefined()
+    // A deleted step takes its offer along.
+    await act(async () => { service.updateStep(id, step().key, { command: 'SELECT 3;' }); await settled() })
+    await act(async () => { button('Choose a package…')!.click(); await settled() })
+    expect(offer()).toBeDefined()
+    await act(async () => { service.deleteStepOf(id, step().key); await settled() })
+    expect(offer()).toBeUndefined()
+  })
 })
 
 /** The value styles.css gives a property of an element outside any at-rule: the matching rule that outranks the others, the later of equals. */
