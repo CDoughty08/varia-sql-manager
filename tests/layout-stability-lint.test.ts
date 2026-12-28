@@ -80,7 +80,9 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
   it("says what New Database is doing in its header and what came of it under its form, never above it", () => {
     const src = read('src', 'renderer', 'src', 'new-database', 'NewDatabase.tsx')
     const frame = sliceBetween(src, '<DocumentFrame id={`new-database-', '</FieldHints>', 'NewDatabase.tsx')
-    expect(frame).toContain('state={<DocumentState progress={progress} />}')
+    // Its server's state and a missing permission are in the header too, and nowhere else.
+    expect(frame).toMatch(/state=\{<DocumentState progress=\{progress\}><ServerState [^\n]*>\s*\{forbidden && <NoticeChip label="No permission"[^\n]*\/>\}\s*<\/ServerState><\/DocumentState>\}/)
+    expect(sliceBetween(src, 'const outcome = ', '\n  </>\n', 'NewDatabase.tsx')).not.toMatch(/canCreate|forbidden|disconnected/)
     expect(frame).toContain('outcome={outcome}')
     expect(frame).not.toContain('banner=')
   })
