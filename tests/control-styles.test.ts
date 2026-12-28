@@ -955,9 +955,13 @@ describe('forced colors', () => {
     expect(['.rs-splitter', '.table-designer-splitter'].map(splitter => computed([splitter], true).get('--splitter-line'))).toEqual(Array(2).fill(`${line} center / 100% 1px no-repeat`))
     expect(computed(['.output-sash'], true).get('background-image')).toBe(line)
     // The others lie on their pane's own border.
-    const sash = (...state: string[]) => computed(['.dv-sash', ...state], true, [['.varia-dock'], ['.dv-split-view-container', '.dv-horizontal'], ['.dv-sash-container']])
-    expect([sash().get('background-image'), sash().get('background-size'), sash().get('--dv-active-sash-color'), sash().get('forced-color-adjust')]).toEqual([line, '1px 100%', 'Highlight', 'none'])
-    expect(sash(':hover').get('background-image')).toBe('none')
+    for (const [direction, size, position] of [['.dv-horizontal', '1px 100%', '2px 0'], ['.dv-vertical', '100% 1px', '0 2px']]) {
+      const sash = (...state: string[]) => computed(['.dv-sash', ...state], true, [['.varia-dock'], ['.dv-split-view-container', direction], ['.dv-sash-container']])
+      const style = sash()
+      // On the first pixel of the pane after it, whose own lines it then meets.
+      expect([style.get('background-image'), style.get('background-size'), style.get('background-position')], direction).toEqual([line, size, position])
+      expect([style.get('--dv-active-sash-color'), style.get('forced-color-adjust'), sash(':hover').get('background-image')], direction).toEqual(['Highlight', 'none', 'none'])
+    }
   })
 
   it('writes the query hints in system colors, although the editor opts out of forced colors', () => {
@@ -967,6 +971,13 @@ describe('forced colors', () => {
     const button = (...state: string[]) => { const style = computed(['button', '.query-hint-action', ...state], true, [['.query-hint-row']]); return [style.get('color'), style.get('background-color')] }
     expect(button()).toEqual(['ButtonText', 'ButtonFace'])
     expect(button(':hover', ':not(:disabled)')).toEqual(['HighlightText', 'Highlight'])
+    // The marks of a traced column, whose fill would keep the theme's color.
+    const mark = (...names: string[]) => { const style = computed(names, true, [['.monaco-editor']]); return [style.get('background-color'), style.get('box-shadow')] }
+    const frame = 'inset 0 0 0 1px Highlight'
+    expect(mark('.query-hint-trace-background')).toEqual(['transparent', frame])
+    expect(mark('.query-hint-trace-background', '.query-hint-trace-origin')).toEqual(['transparent', frame])
+    expect(mark('.query-hint-trace-outline')).toEqual([undefined, frame])
+    expect(mark('.query-hint-trace-underline')).toEqual([undefined, 'inset 0 -2px Highlight'])
   })
 
   it('marks only the open one of the document and panel tabs', () => {

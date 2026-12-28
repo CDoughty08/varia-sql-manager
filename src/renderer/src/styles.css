@@ -6481,13 +6481,14 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
   .page-tab[aria-selected="true"] > .inspector-tab-count, .page-tab[aria-selected="true"] > .inspector-tab-mark > .codicon { color: inherit; }
   .page-tab[aria-selected="true"] > .connect-tab-badge, .page-tab[aria-selected="true"] > .ssis-ed-badge, .page-tab[aria-selected="true"] > .ssis-sub-tab-count, .page-tab[aria-selected="true"] > .agent-job-diff-badge, .page-tab[aria-selected="true"] .inspector-tab-idx { forced-color-adjust: auto; }
   /* Splitters are drawn with a background only, which forced colors would drop: a 1 px line through each at rest, unless it
-     lies on the border of its pane, and the selection's color over all of it while hovered, focused or dragged. */
+     lies on the border of its pane, and the selection's color over all of it while hovered, focused or dragged. A dock's line
+     covers the first pixel of the pane after it, dockview's separator, which would part it from that pane's own lines. */
   .varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash {
     --dv-sash-color: transparent; --dv-active-sash-color: Highlight; --dv-active-sash-transition-duration: 0s; --dv-active-sash-transition-delay: 0s;
-    background-image: linear-gradient(CanvasText, CanvasText); background-position: 1px 1px; background-repeat: no-repeat; forced-color-adjust: none;
+    background-image: linear-gradient(CanvasText, CanvasText); background-repeat: no-repeat; forced-color-adjust: none;
   }
-  .varia-dock .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash { background-size: 1px 100%; background-position-y: 0; }
-  .varia-dock .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash { background-size: 100% 1px; background-position-x: 0; }
+  .varia-dock .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash { background-position: 2px 0; background-size: 1px 100%; }
+  .varia-dock .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash { background-position: 0 2px; background-size: 100% 1px; }
   .varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash:is(:hover, :active) { background-image: none; }
   .rs-splitter, .table-designer-splitter { --splitter-line: linear-gradient(CanvasText, CanvasText) center / 100% 1px no-repeat; forced-color-adjust: none; }
   .output-sash { background-image: linear-gradient(CanvasText, CanvasText); forced-color-adjust: none; }
