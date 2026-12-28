@@ -60,7 +60,7 @@ import {
   resolveDataFlowPropertySelection,
   type DataFlowLivePropertySourceHandle
 } from './dataflow-properties'
-import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect, type CanvasCamera } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeRevealItemsCamera, measureCanvasOverlays, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import type { SelectionOverflowItem } from './CanvasSelectionOverflow'
 import DesignerSaveState from './DesignerSaveState'
@@ -2722,10 +2722,10 @@ export default function DataFlowView({
     }
     const added = pendingRevealRef.current
     if (eng && eng.isReady() && added) {
-      const bounds = unionRect(added.flatMap(id => scene.componentById.get(id) ?? []))
-      if (bounds) {
+      const items = added.flatMap(id => scene.componentById.get(id) ?? [])
+      if (items.length > 0) {
         pendingRevealRef.current = null
-        const next = computeRevealCamera(bounds, eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current))
+        const next = computeRevealItemsCamera(items, eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current))
         if (next) eng.setCamera(next, true)
       }
     }
@@ -2901,20 +2901,31 @@ export default function DataFlowView({
     ssisDocuments
   ])
 
+  /** What the Properties pane's list chose; a Data Flow that is not shown keeps its selection. */
+  const selectOnSurface = ({ componentId, pathId }: { readonly componentId?: string; readonly pathId?: string }) => {
+    if (!active) return
+    const path = pathId ? scene.pathById.get(pathId)?.path : undefined
+    setSelectedComponents(new Set(componentId ? [componentId] : []))
+    setSelectedPaths(new Set(pathId ? [pathId] : []))
+    pendingRevealRef.current = componentId ? [componentId] : path ? [path.sourceComponentId, path.targetComponentId] : null
+  }
+
   // Register live property source for this Data Flow task while mounted with a loaded model.
   const livePropsHostRef = useRef({
     attachedViewerPathIds,
     commitMutation,
     handleAttachDataViewer,
     saveAllDataFlowAndPackage,
-    openComponentEditor
+    openComponentEditor,
+    selectOnSurface
   })
   livePropsHostRef.current = {
     attachedViewerPathIds,
     commitMutation,
     handleAttachDataViewer,
     saveAllDataFlowAndPackage,
-    openComponentEditor
+    openComponentEditor,
+    selectOnSurface
   }
   const livePropSourceHandleRef = useRef<DataFlowLivePropertySourceHandle | null>(null)
 
@@ -2944,6 +2955,9 @@ export default function DataFlowView({
       openComponentEditor: componentId => {
         if (currentSessionTaskIdRef.current !== targetTaskId) return
         livePropsHostRef.current.openComponentEditor(componentId)
+      },
+      selectOnSurface: selection => {
+        if (currentSessionTaskIdRef.current === targetTaskId) livePropsHostRef.current.selectOnSurface(selection)
       }
     })
     livePropSourceHandleRef.current = handle

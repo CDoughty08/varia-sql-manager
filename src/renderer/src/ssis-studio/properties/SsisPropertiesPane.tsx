@@ -620,7 +620,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       targetKindLabel={meta.kindLabel}
       targetIcon={meta.icon}
       options={pickerOptions}
-      onSelectOption={picked => store.select(picked, 'explicit')}
+      onSelectOption={picked => store.pick(picked)}
       actionLabel={pickerAction?.label}
       actionIcon={pickerAction?.icon}
       actionTitle={pickerAction?.title}

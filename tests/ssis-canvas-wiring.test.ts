@@ -8,6 +8,7 @@ import type { SsisDataFlowComponentDto, SsisDataFlowGraphDto } from '../src/shar
 import { scopeItemsAround, scopePosition } from '../src/shared/ssis-studio/expression-scope'
 import type { SsisPackageScopeView } from '../src/shared/ssis-studio/expressions'
 import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
+import type { SsisPropertyTarget } from '../src/shared/ssis-studio/properties'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { MenuTarget } from '../src/renderer/src/menus/targets'
@@ -24,12 +25,13 @@ import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/sr
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean }
+interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean }
 const engines = vi.hoisted((): FakeEngine[] => [])
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     items: readonly Placed[]
     selected: ReadonlySet<string> = new Set()
+    lines: ReadonlySet<string> = new Set()
     readonly cameras: Camera[] = []
     runReveals = 0
     revealPending = false
@@ -47,8 +49,8 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     cancelRunReveal() { this.revealPending = false }
     zoomToFit() {}
     setRunActive(active: boolean) { this.runActive = active }
-    update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected }
-    updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
+    update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected; this.lines = lines }
+    updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.components; this.selected = selected; this.lines = lines }
     hitTestClient() { return { kind: 'canvas' } }
     hitTestDataFlowClient() { return { kind: 'canvas' } }
     setColors() {}
@@ -598,6 +600,72 @@ describe('what the designers pass on', () => {
     expect(button('Toggle Minimap').disabled).toBe(false)
     resize(243)
     expect(button('Toggle Minimap').disabled).toBe(true)
+  })
+
+  it('selects what is chosen in the list of Properties, in view, unless Properties is pinned', async () => {
+    const line = (id: string, from: string, to: string) => ({ id, refId: id, dtsId: id, objectName: id, fromRefId: from, toRefId: to, value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false }) as const
+    const inBox = (id: string): SsisExecutableDto => ({ ...task(id, id, 'ExecuteSql'), refId: `Package\\Box\\${id}` })
+    const box: SsisExecutableDto = { ...task('box', 'Box', 'Sequence'), isContainer: true, executables: [inBox('c'), inBox('d')], precedenceConstraints: [line('inner', 'Package\\Box\\c', 'Package\\Box\\d')] }
+    const handler = { id: 'eh', refId: 'Package.EventHandlers[OnError]', dtsId: 'eh', eventName: 'OnError', creationName: 'OnError', disabled: false, executables: [task('mail', 'Mail', 'SendMail')], precedenceConstraints: [], propertyExpressions: [], variables: [] } as unknown as SsisPackageGraphDto['eventHandlers'][number]
+    const graph = {
+      ...nightly, executables: [...nightly.executables, box], precedenceConstraints: [line('outer', 'Package\\Child', 'Package\\Prepare')], eventHandlers: [handler],
+      layout: { ...nightly.layout, controlFlow: { nodes: { 'Package\\Child': saved(60, 80), 'Package\\Prepare': saved(1_400, 900), 'Package\\Box': { ...saved(2_600, 80), collapsed: true } }, annotations: [] } }
+    } as SsisPackageGraphDto
+    const { engine, properties } = await mountDesigner('Control Flow', graph, 3)
+    const executable = (executableId: string) => ({ kind: 'executable', packageId, executableId, executableName: executableId }) as const
+    const constraint = (constraintId: string) => ({ kind: 'constraint', packageId, constraintId, constraintName: constraintId }) as const
+    const pick = (target: SsisPropertyTarget) => { engine.cameras.length = 0; act(() => properties.pick(target)) }
+    const selection = () => [[...engine.selected], [...engine.lines]]
+    const inView = (id: string) => { const item = engine.items.find(placed => placed.id === id)!, camera = engine.cameras.at(-1)!; return item.x + camera.x >= 0 && item.y + camera.y >= 0 && item.x + item.width + camera.x <= 320 && item.y + item.height + camera.y <= 240 }
+
+    pick(executable('b'))
+    expect(selection()).toEqual([['b'], []])
+    expect(inView('b')).toBe(true)
+    expect(properties.target).toMatchObject({ kind: 'executable', executableId: 'b' })
+    pick(constraint('outer'))
+    expect(selection()).toEqual([[], ['outer']])
+    // What a collapsed container hides stays hidden; the container is what comes into view.
+    pick(executable('c'))
+    expect(selection()).toEqual([['c'], []])
+    expect(inView('box')).toBe(true)
+    pick(constraint('inner'))
+    expect(selection()).toEqual([[], ['inner']])
+    expect(inView('box')).toBe(true)
+
+    // The package is the empty canvas. A task of an event handler is on another surface, which is not opened.
+    pick({ kind: 'package', packageId, packageName: 'Nightly' })
+    expect(selection()).toEqual([[], []])
+    pick(executable('b'))
+    pick(executable('mail'))
+    expect(selection()).toEqual([['b'], []])
+    expect(properties.target).toMatchObject({ kind: 'executable', executableId: 'mail' })
+
+    act(() => properties.setPinned(true))
+    pick(executable('a'))
+    expect(selection()).toEqual([['b'], []])
+    expect(engine.cameras).toEqual([])
+    expect([properties.target, properties.getSnapshot().pinned]).toEqual([executable('a'), true])
+  })
+
+  it('selects a component or path chosen in the list of Properties in the Data Flow that is shown', async () => {
+    const path = { id: 'p', refId: 'p', name: 'Rows', startId: '', endId: '', sourceComponentId: 'a', sourceOutputId: '', sourceOutputName: '', targetComponentId: 'b', targetInputId: '', targetInputName: '', isErrorOutput: false, carriedLineageIds: [] }
+    const far = { ...flow, paths: [path], taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, 80), [`${flowRef}\\b`]: saved(1_400, 900) }, annotations: [] } }
+    const { engine, properties, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow: async () => far } })
+    const inFlow = { packageId, taskId: flowId }
+    const pick = (target: SsisPropertyTarget) => { engine.cameras.length = 0; act(() => properties.pick(target)) }
+    const selection = () => [[...engine.selected], [...engine.lines]]
+    pick({ kind: 'dfComponent', ...inFlow, componentId: 'b', componentName: 'b' })
+    expect(selection()).toEqual([['b'], []])
+    expect(engine.cameras).toHaveLength(1)
+    pick({ kind: 'dfPath', ...inFlow, pathId: 'p', pathName: 'Rows' })
+    expect(selection()).toEqual([[], ['p']])
+    // The empty Data Flow stands for its task.
+    pick({ kind: 'executable', packageId, executableId: flowId, executableName: 'Load' })
+    expect(selection()).toEqual([[], []])
+
+    changeView({ active: false })
+    pick({ kind: 'dfComponent', ...inFlow, componentId: 'b', componentName: 'b' })
+    expect(selection()).toEqual([[], []])
   })
 
   it('offers the package\'s connections in Properties', async () => {

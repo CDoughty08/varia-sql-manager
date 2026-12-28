@@ -66,6 +66,8 @@ export interface SsisLivePropertySource {
   objects(): readonly SsisPropertyObjectOption[]
   isDirty(): boolean
   save(): Promise<boolean>
+  /** Selects `target` on the design surface that is shown, in view. An object that is not on it leaves the surface alone. */
+  selectOnSurface?(target: SsisPropertyTarget): void
   /** Opens the rich editor (double-click equivalent) for the target, when one exists. */
   editRich?(target: SsisPropertyTarget): void
   /** The RefId of the package item whose variables an expression on `target` can use; absent for the package itself. */
@@ -226,6 +228,15 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       return
     }
     this.publish({ ...snap, target })
+  }
+
+  /** Shows the object chosen in the pane, and selects it in its open designer too. While pinned, only the pane changes. */
+  pick(target: SsisPropertyTarget): void {
+    if (this.disposed) return
+    const { pinned } = this.getSnapshot()
+    this.select(target, 'explicit')
+    if (pinned || target.kind === 'project') return
+    for (const source of [...this.sources.values()]) if (source.packageId === target.packageId) source.selectOnSurface?.(target)
   }
 
   /** Explicit open: retargets (even when pinned, which it clears) and asks the shell to reveal the pane. */

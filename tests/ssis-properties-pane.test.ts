@@ -900,7 +900,8 @@ describe('PR 2 round-1 review regression guards', () => {
         icon: 'ssis-dataflow'
       }],
       isDirty: () => false,
-      save: async () => true
+      save: async () => true,
+      selectOnSurface: vi.fn()
     }
     let dispPkg!: { dispose(): void }
     let dispDf!: { dispose(): void }
@@ -911,6 +912,14 @@ describe('PR 2 round-1 review regression guards', () => {
     })
     const pickerSelect = host.querySelector('select[aria-label="Inspected SSIS object"]') as HTMLSelectElement
     expect([...pickerSelect.options].some(o => o.textContent?.includes('OLE DB Source'))).toBe(true)
+    // Choosing one there tells the open designer to select it too, but not while pinned.
+    const choose = (value: string) => act(() => { pickerSelect.value = value; pickerSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    choose('dfc:pkg-1:exec-1:comp-1')
+    expect(dfLive.selectOnSurface).toHaveBeenCalledExactlyOnceWith(dfLive.objects()[0]!.target)
+    act(() => { store.setPinned(true) })
+    choose([...pickerSelect.options].find(option => option.textContent?.includes('(Package)'))!.value)
+    expect([store.target?.kind, vi.mocked(dfLive.selectOnSurface!).mock.calls.length]).toEqual(['package', 1])
+    act(() => { store.setPinned(false) })
 
     // #9: Clicking fx on precedence constraint Expression opens Expression Editor and commits pc.expression
     const disposeFx = registerExpressionEditorHook(async req => {

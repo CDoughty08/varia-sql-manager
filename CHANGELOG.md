@@ -83,6 +83,7 @@
 - **Errors in New SSIS Project half hidden behind the buttons:** Each error now stands under its field, and the first field with one gets the focus. A project or solution name with characters such as `/` or `?` is refused in the form, in plain words.
 - **`Project.params` promising to keep a secret that is not saved:** Projects with `DontSaveSensitive` or `ServerStorage` never write secrets to the file. The tab now shows **Has value, not saved to file** for them, says so after **Set Secret**, and a save tells you how many secrets were not written.
 - **A name typed after Add Variable or Add Parameter lost:** The focus stayed on the button, so a space in the name added a second row. The new row's name is now selected, ready to type over, and a filter that would hide the row is cleared. With the variables filtered to one kind of scope, the new variable goes into a scope of that kind.
+- **An object chosen in the list of SSIS Properties not selected on the canvas:** The pane showed one task while **Edit**, **Rename** and **Disable** on the canvas still acted on another. Choosing a task, constraint, component or path there now also selects it on the design surface that is shown and brings it into view. While Properties is pinned, only the pane changes.
 
 ## [0.13.2] - 2026-12-26
 

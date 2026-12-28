@@ -317,6 +317,7 @@ export interface PackageLivePropertySourceDeps {
   readonly commitModel: (nextModel: PackageDesignerModel, rekeyedDataFlows?: boolean) => void
   readonly isDirty: () => boolean
   readonly save: () => Promise<boolean>
+  readonly selectOnSurface?: (target: SsisPropertyTarget) => void
   readonly editExecutable?: (executableId: string) => void
   readonly editConstraint?: (constraintId: string) => void
 }
@@ -362,6 +363,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
     ...(deps.projectId ? { projectId: deps.projectId } : {}),
     revision: () => deps.getRevision(),
     subscribe: listener => deps.subscribe(listener),
+    ...(deps.selectOnSurface ? { selectOnSurface: deps.selectOnSurface } : {}),
 
     describe(target: SsisPropertyTarget): readonly SsisPropertyDescriptor[] | null {
       const model = deps.getModel()

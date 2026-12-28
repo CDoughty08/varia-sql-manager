@@ -1036,6 +1036,23 @@ export function findAncestorContainerIds(list: readonly SsisExecutableDto[], tar
   return []
 }
 
+/** The shown nodes that stand for a task or constraint: itself, a constraint's two ends, or the innermost shown container around it. */
+export function shownNodesFor(scene: ControlFlowScene, executables: readonly SsisExecutableDto[], id: string): readonly string[] {
+  const constraint = scene.constraintById.get(id)
+  if (constraint) return [constraint.fromId, constraint.toId]
+  if (scene.nodeById.has(id)) return [id]
+  const containersAround = (list: readonly SsisExecutableDto[]): readonly string[] | undefined => {
+    for (const exec of list) {
+      if (exec.precedenceConstraints.some(pc => pc.id === id) || exec.executables.some(child => child.id === id)) return [exec.id]
+      const inner = containersAround(exec.executables)
+      if (inner) return [...inner, exec.id]
+    }
+    return undefined
+  }
+  const shown = containersAround(executables)?.find(container => scene.nodeById.has(container))
+  return shown ? [shown] : []
+}
+
 export function collectDescendantIds(exec: SsisExecutableDto, out = new Set<string>()): Set<string> {
   for (const child of exec.executables) {
     out.add(child.id)
