@@ -152,6 +152,9 @@ describe('shared control styles', () => {
     expect(compare(specificity(search), specificity(hover))).toBeGreaterThan(0)
     expect(value('.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible)', 'box-shadow')).toContain(red)
   })
+  it('lets the actions of a BigQuery job card take another row before they leave the card', () => {
+    for (const row of ['.bq-job-card-actions', '.bq-job-dest-actions']) expect([value(row, 'flex-wrap'), value(row, 'flex-shrink'), value(row, 'flex'), value(row, 'min-width')], row).toEqual(['wrap', undefined, undefined, '0'])
+  })
   it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
     expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')

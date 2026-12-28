@@ -2930,7 +2930,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .bq-job-card-head[data-scrolls] { position: static; }
 .bq-job-card[data-has-body] > .bq-job-card-head { border-bottom: 1px solid var(--varia-panel-border); margin-bottom: -1px; }
 .bq-job-card-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); flex: 1 1 320px; min-width: 0; font-size: var(--varia-size-xs); }
-.bq-job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.bq-job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }
 .bq-job-id { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 110px; max-width: 240px; color: var(--varia-foreground); user-select: text; }
 .bq-job-id-prefix { color: var(--varia-descriptionForeground); flex-shrink: 0; white-space: pre; }
 .bq-job-id-value { font-family: var(--varia-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2959,7 +2959,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .bq-job-table-link { display: inline-block; vertical-align: bottom; max-width: 100%; padding: 1px var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-resultsGrid-linkForeground); font: var(--varia-size-xs)/1.45 var(--varia-font-mono); text-decoration: underline; text-underline-offset: 2px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; user-select: text; }
 .bq-job-table-link:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .bq-job-table-link:disabled { opacity: 0.6; cursor: default; text-decoration: none; }
-.bq-job-dest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.bq-job-dest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); min-width: 0; }
 
 .bq-job-children { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-statusPill-infoBackground); }
 .bq-job-children[data-expired] { background: var(--varia-statusPill-criticalBackground); }

@@ -318,6 +318,25 @@ describe('a choice of one', () => {
     act(() => { options(popover)[1]!.click() })
     expect(setMode).toHaveBeenCalledWith('t', 'fresh')
     expect([document.querySelector('.bigquery-session-popover'), document.activeElement]).toEqual([null, chip])
+    // A mouse press on any part of the popover leaves the focus where it is, in the query, where F5 and typing go on.
+    const query = document.createElement('textarea'), click = (element: Element) => act(() => {
+      const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+      element.dispatchEvent(down)
+      expect(down.defaultPrevented, element.textContent!).toBe(true)
+      element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    })
+    const shown = () => document.querySelector<HTMLElement>('.bigquery-session-popover')!, closeButton = () => [...shown().querySelectorAll('button')].find(button => button.textContent === 'Close')!
+    document.body.append(query); query.focus()
+    for (const pressed of [() => options(shown())[1]!, closeButton]) {
+      click(chip); click(shown().querySelector('.bigquery-session-key')!); click(pressed())
+      expect([shown(), document.activeElement]).toEqual([null, query])
+    }
+    // Opened by a key, the popover holds the focus: a click that closes it gives it to the chip.
+    act(() => { chip.focus(); chip.click() })
+    expect(shown().contains(document.activeElement)).toBe(true)
+    click(closeButton())
+    expect([shown(), document.activeElement]).toEqual([null, chip])
+    query.remove()
   })
   it('waits for a deliberate pick where it writes files, goes back to a server or rebuilds a graph', () => {
     // Each control by its label or, where the page has others that filter what is held, by what its choice calls.

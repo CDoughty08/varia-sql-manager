@@ -51,7 +51,7 @@ export function sessionChipModel(info: BigQuerySessionInfo | undefined, fresh: b
 export const sessionCommandArgs = (tabId: string, live: boolean, running: boolean): CommandArgs =>
   ({ tabId, state: { activeDocumentIsQuery: true, activeDocumentProvider: 'bigquery', activeDocumentConnected: live, activeDocumentIsMultiServer: false, queryRunning: running } })
 
-const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button === 0) event.preventDefault() }
+const keepFocus = (event: PointerEvent<HTMLElement>) => { if (event.button === 0) event.preventDefault() }
 declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | undefined
 
 /** The tab, its session as last reported on its live connection, its billing project and its mode. */
@@ -119,6 +119,8 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
   const trigger = useRef<HTMLButtonElement>(null), popover = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false), [coords, setCoords] = useState<{ top: number; left: number } | undefined>()
   const keyboard = useRef(false)
+  /** The focus also goes back to the chip when it is in the popover, which goes with it: a key opened that one, a click closes it. */
+  const closeFrom = (byKey: boolean) => close(byKey || !!popover.current?.contains(popover.current.ownerDocument.activeElement))
   const close = (returnFocus = false) => {
     setOpen(false); setCoords(undefined)
     if (returnFocus) trigger.current?.focus({ preventScroll: true })
@@ -170,7 +172,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
   const override = datasetOverride(info, billing, tab.database)
   const setMode = (mode: BigQueryMode, keyboardUsed: boolean) => {
     if (mode === (fresh ? 'fresh' : 'session')) return
-    close(keyboardUsed)
+    closeFrom(keyboardUsed)
     void targets.setBigQueryMode(tab.id, mode)
   }
   const popoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -203,7 +205,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
     </button>
     {open && host && createPortal(
       <div ref={popover} id={popoverId} className="bigquery-session-popover" role="dialog" aria-label={fresh ? 'Fresh each run' : 'Tab session'}
-        style={coords ? { top: `${coords.top}px`, left: `${coords.left}px` } : { visibility: 'hidden' }} onKeyDown={popoverKeyDown}>
+        style={coords ? { top: `${coords.top}px`, left: `${coords.left}px` } : { visibility: 'hidden' }} onPointerDown={keepFocus} onKeyDown={popoverKeyDown}>
         <div className="bigquery-session-head"><strong>{fresh ? 'Fresh each run' : 'Tab session'}</strong>
           <span>{fresh ? 'No session kept' : info ? 'Kept between Executes' : 'Opens at the next Execute'}</span></div>
         {fresh ? <div className="bigquery-session-row">
@@ -242,8 +244,8 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
         <div className="bigquery-session-foot">
           {/* Offered whenever a session is open: a procedure or a stopped run may have set the defaults unseen. */}
           {!fresh && info && <button type="button" className="ui-button" disabled={running}
-            onClick={event => { close(event.detail === 0); void commands.execute('query.resetBigQuerySessionDefaults', args, 'toolbar') }}>Reset Project and Dataset</button>}
-          <button type="button" className="ui-button" onClick={event => close(event.detail === 0)}>Close</button>
+            onClick={event => { closeFrom(event.detail === 0); void commands.execute('query.resetBigQuerySessionDefaults', args, 'toolbar') }}>Reset Project and Dataset</button>}
+          <button type="button" className="ui-button" onClick={event => closeFrom(event.detail === 0)}>Close</button>
         </div>
       </div>,
       host
