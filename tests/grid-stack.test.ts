@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import { selectorAlternatives } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from '../src/renderer/src/grid/stack'
+import { contentHeight, dragSplitter, gridInView, minGridHeight, mountedRange, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from '../src/renderer/src/grid/stack'
 import { cpuNow } from './fixtures/cpu-clock'
 
 const min = minGridHeight(15)
@@ -255,6 +255,17 @@ describe('stacked result sets', () => {
 
   // #349: a stack mounted with a pending reveal has no height for its first layout; a scroll made then is undone by the
   // saved position restored once the pane has its height, so the reveal waits for it.
+  it('says which grid the view shows: the one last used while any of it shows, else the one that fills most of it', () => {
+    const layout = { heights: [300, 300, 300], offsets: [0, 304, 608] }
+    expect(gridInView(layout, 0, 400, 0)).toBe(0)
+    expect(gridInView(layout, 0, 400, 1)).toBe(1)
+    expect(gridInView(layout, 0, 400, 2)).toBe(0)
+    // Scrolled away from the first grid, though it was the one used.
+    expect(gridInView(layout, 400, 400, 0)).toBe(1)
+    expect(gridInView(layout, 400, 400, 0, new Set([1]))).toBe(2)
+    expect(gridInView(layout, 0, 0, -1)).toBeUndefined()
+  })
+
   it('scrolls a revealed grid into view, as little as it takes, only once the stack has a height', () => {
     const layout = stackLayout(300, 4, undefined, min)
     expect(revealScrollTop(stackLayout(0, 4, undefined, min), 3, 0, 0)).toBeUndefined()

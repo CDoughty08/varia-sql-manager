@@ -182,6 +182,19 @@ export function revealScrollTop(layout: Pick<StackLayout, 'heights' | 'offsets'>
   return undefined
 }
 
+/**
+ * The grid the stack has on screen: the one last used (`preferred`) while any of it shows below its caption, else the one
+ * that fills most of the view. Collapsed sets show no grid. Undefined when none shows.
+ */
+export function gridInView(layout: Pick<StackLayout, 'heights' | 'offsets'>, scrollTop: number, viewportHeight: number, preferred: number, collapsed?: ReadonlySet<number>): number | undefined {
+  const shown = (index: number) => collapsed?.has(index) ? 0
+    : Math.min(layout.offsets[index] + layout.heights[index], scrollTop + viewportHeight) - Math.max(layout.offsets[index] + g.captionHeight, scrollTop)
+  if (preferred >= 0 && preferred < layout.offsets.length && shown(preferred) > 0) return preferred
+  let best: number | undefined, most = 0
+  for (let index = 0; index < layout.offsets.length; index++) if (shown(index) > most) { best = index; most = shown(index) }
+  return best
+}
+
 /** A row's scroll offset that shows an item (a tab, a filter's button) from `start` to `start + width` whole, moving as little as it can (an item
  *  wider than the row shows its start). */
 export function revealLeft(scrollLeft: number, viewWidth: number, start: number, width: number): number {

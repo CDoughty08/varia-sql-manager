@@ -13,7 +13,7 @@ import ResultGrid from './ResultGrid'
 import { combinedTargetCount, stackReveals } from './result-picker'
 import { visibleColumnCount } from './hidden-columns'
 import { scrollbarSize } from './scrollbar'
-import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealLeft, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from './stack'
+import { contentHeight, dragSplitter, minGridHeight, gridInView, mountedRange, revealLeft, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from './stack'
 
 export { scrollbarSize }
 
@@ -636,6 +636,17 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     if (collapsedEntries.has(revealEntry)) toggle(revealEntry)
     stackReveal.current = revealEntry
   }, [visible, revealSeq, revealEntry])
+  // A new search starts in the grid on screen, which the stack may have scrolled to without it being used.
+  const inView = useRef<() => EntryKey | undefined>(() => undefined)
+  inView.current = () => {
+    const index = gridInView(layout, scrollTopRef.current, paneHeight, sets.findIndex(entry => entry.key === focused), collapsed)
+    return index === undefined ? undefined : sets[index]?.key
+  }
+  useEffect(() => {
+    if (!visible) return
+    const shown = resultsSearch.trackShown(tabId, () => inView.current())
+    return () => shown.dispose()
+  }, [visible, resultsSearch, tabId])
   const revealAtMount = useRef(revealFocused)
   useLayoutEffect(() => {
     const key = tab.focused

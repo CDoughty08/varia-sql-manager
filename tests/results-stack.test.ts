@@ -74,7 +74,7 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   let search: Record<string, Partial<TabSearch>> = {}
   const resultsSearch = {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }, getSnapshot: () => search,
-    pendingReveal: (_tabId: string, key: string) => search.t1?.revealEntry === key
+    pendingReveal: (_tabId: string, key: string) => search.t1?.revealEntry === key, trackShown: () => ({ dispose() {} })
   }
   const reveal = (key: string) => act(() => { search = { t1: { reveal: (search.t1?.reveal ?? 0) + 1, revealEntry: key, marks: new Map() } }; for (const listener of [...listeners]) listener() })
   const commands = { execute: vi.fn(async () => true) }
@@ -420,7 +420,7 @@ describe('the stacked results', () => {
     const results = new ResultsService({ client, api, events, frame: callback => callback() })
     results.begin('peek', 'q1', undefined, { bare: true })
     void results.finish('peek', 'q1', { summary: summaryOf([descriptor(1)]) })
-    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
+    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
     const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
@@ -705,7 +705,7 @@ describe('Round 5 multi-server statement-filtered close focus', () => {
       }
     })
 
-    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
+    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
     const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
@@ -783,7 +783,7 @@ describe('Round 6 multi-server statement filter focus', () => {
       }
     })
 
-    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
+    const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
     const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
