@@ -3220,7 +3220,37 @@ export default function DataFlowView({
 
   void revisionTick
 
-  if (dataFlowTasks.length === 0) {
+  const editedComponent = (opened: SsisDataFlowComponentDto) => editedComponentRef.current?.live() ?? opened
+  // Shown without any Data Flow Task too: the key keeps the editor, with what is typed in it, when its task is deleted or comes back.
+  // Its script can be linked or promoted only while there is one.
+  const componentEditor = editorTarget?.kind === 'component' && <SsisEditorModal
+    key="component-editor"
+    target={editorTarget}
+    projectId={packageGraph.projectId}
+    packageId={packageGraph.packageId}
+    connections={availableConnections}
+    trusted={workspaceTrusted}
+    availableVariables={availableScriptVariables}
+    sharedScripts={sharedScripts}
+    hasConnectedPaths={Boolean(model?.paths.some(p => [p.sourceComponentId, p.targetComponentId].includes(editedComponent(editorTarget.component).id)))}
+    initialScriptTier={initialTierByCompRef.current.get(editorTarget.component.id)}
+    onEditScript={editorTarget.component.kind === 'ScriptComponent'
+      ? async opts => {
+          await handleEditScriptComponent(editedComponent(editorTarget.component).id, opts, { throwOnError: true })
+        }
+      : undefined}
+    onLinkSharedScript={hasTasks && editorTarget.component.kind === 'ScriptComponent'
+      ? async sharedSourcePath => {
+          await handleLinkSharedScriptComponent(editedComponent(editorTarget.component), sharedSourcePath)
+        }
+      : undefined}
+    onPromoteScript={hasTasks && editorTarget.component.kind === 'ScriptComponent'
+      ? () => promoteScript(editedComponent(editorTarget.component))
+      : undefined}
+    onClose={() => setEditorTarget(null)}
+  />
+
+  if (!hasTasks) {
     return <div className="ssis-eh-empty">
       <div className="ssis-eh-empty-card">
         <div className="ssis-eh-empty-icon" aria-hidden="true">
@@ -3231,12 +3261,12 @@ export default function DataFlowView({
           Add a <strong>Data Flow Task</strong> from the SSIS Toolbox on the Control Flow tab, then double-click it to inspect its pipeline and column lineage here.
         </p>
       </div>
+      {componentEditor}
     </div>
   }
 
   const taskText = (task: (typeof dataFlowTasks)[number]) => `${task.objectName}${taskSessionsRef.current.get(task.id)?.history.isLogicalDirty ? unsavedMark : ''}`
   const anyDataFlowDirty = isLogicalDirty || hasDirtyComponentEditor
-  const editedComponent = (opened: SsisDataFlowComponentDto) => editedComponentRef.current?.live() ?? opened
 
   return <div
     className="ssis-df-view"
@@ -3935,31 +3965,7 @@ export default function DataFlowView({
       onCancel={() => setPendingScriptDrop(null)}
     /></ModalPortal>}
 
-    {editorTarget?.kind === 'component' && <SsisEditorModal
-      target={editorTarget}
-      projectId={packageGraph.projectId}
-      packageId={packageGraph.packageId}
-      connections={availableConnections}
-      trusted={workspaceTrusted}
-      availableVariables={availableScriptVariables}
-      sharedScripts={sharedScripts}
-      hasConnectedPaths={Boolean(model?.paths.some(p => [p.sourceComponentId, p.targetComponentId].includes(editedComponent(editorTarget.component).id)))}
-      initialScriptTier={initialTierByCompRef.current.get(editorTarget.component.id)}
-      onEditScript={editorTarget.component.kind === 'ScriptComponent'
-        ? async opts => {
-            await handleEditScriptComponent(editedComponent(editorTarget.component).id, opts, { throwOnError: true })
-          }
-        : undefined}
-      onLinkSharedScript={editorTarget.component.kind === 'ScriptComponent'
-        ? async sharedSourcePath => {
-            await handleLinkSharedScriptComponent(editedComponent(editorTarget.component), sharedSourcePath)
-          }
-        : undefined}
-      onPromoteScript={editorTarget.component.kind === 'ScriptComponent'
-        ? () => promoteScript(editedComponent(editorTarget.component))
-        : undefined}
-      onClose={() => setEditorTarget(null)}
-    />}
+    {componentEditor}
 
     {promoteScriptComp && <ModalPortal><PromoteSharedScriptModal
       scriptName={promoteScriptComp.name}
