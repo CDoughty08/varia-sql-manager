@@ -1541,7 +1541,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
   - **The keyboard always has a place.** `startFocus` (`src/renderer/src/core/start-focus.ts`) gives it to the shown document
     once the start or restore is done, unless its editor panel is closed. A window a saved layout or session opened gets its
-    place the same way (`firstFocus`) once the user comes to it: a panel window its shown panel, a query window its query. An SSIS document's panel is drawn before its content
+    place the same way (`firstFocus`) once the user comes to it: a panel window its shown panel, a query window its query. A dialog that is open then, such as the one the layout was loaded in, only puts
+    it off until it has closed. An SSIS document's panel is drawn before its content
     and holds the focus only until something in it can (`data-focus-stand-in`, `handOnFocus` in
     `src/renderer/src/ssis-studio/document-focus.ts`), its visible canvas first. `DockShell` (`focusPane`, `focusRemaining`,
     `focusReturned`, `focusCovered`, `focusRelaid`, and `focusLeft` in a panel window) keeps the keyboard in a panel that shows as panels close, open and move and as a layout is reset or

@@ -91,6 +91,27 @@ describe('the keyboard at the start', () => {
     frames()
     expect(document.activeElement).toBe(editor)
   })
+  it('is put off by a dialog, and by what is pressed in it, until that has closed', async () => {
+    const { first, editor, focusMain, draw, frames } = start(), dialog = document.createElement('div'), field = document.createElement('input')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.append(field)
+    document.body.append(dialog)
+    field.focus()
+    draw()
+    first.begin()
+    frames()
+    window.dispatchEvent(new Event('keydown'))
+    // Another dialog follows the first one.
+    const next = dialog.cloneNode() as HTMLElement
+    dialog.replaceWith(next)
+    await Promise.resolve()
+    frames()
+    expect(focusMain).not.toHaveBeenCalled()
+    next.remove()
+    await Promise.resolve()
+    frames()
+    expect(document.activeElement).toBe(editor)
+  })
   it('does not open an editor panel the user had closed', () => {
     const { first, state, editor, focusMain, draw, frames } = start({ panel: false })
     draw()

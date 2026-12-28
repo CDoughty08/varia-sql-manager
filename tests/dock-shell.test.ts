@@ -391,7 +391,10 @@ describe('DockShell shared outer dock', () => {
     // Its button opens the panel and enters it.
     expect(await run(() => empty()!.click())).toBe(focusables.get('solutionExplorer'))
   })
-  it('does not take the user out of another window as a panel closes from there, and has a place for them on the way back', async () => {
+  it.each([
+    ['', false],
+    [', once the dialog that brought them back has closed', true]
+  ])('does not take the user out of another window as a panel closes from there, and has a place for them on the way back%s', async (_name, asked) => {
     const { f, handleRef, host } = mountSsisDockShell()
     await flushMicrotasks()
     act(() => handleRef.current!.reveal('properties'))
@@ -410,10 +413,19 @@ describe('DockShell shared outer dock', () => {
     expect(focusMain).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(document.body)
     // Back in the main window without a press.
+    const dialog = document.createElement('div')
+    dialog.setAttribute('aria-modal', 'true')
+    if (asked) document.body.append(dialog)
     other.state.front = false
     mainFocus.mockReturnValue(true)
     window.dispatchEvent(new Event('focus'))
     await drawFrames()
+    if (asked) {
+      expect(focusMain).not.toHaveBeenCalled()
+      window.dispatchEvent(new Event('keydown'))
+      dialog.remove()
+      await drawFrames()
+    }
     expect(focusMain).toHaveBeenCalled()
     expect(document.activeElement).toBe(buttons.get('editor'))
   })
@@ -512,6 +524,39 @@ describe('DockShell shared outer dock', () => {
     child.fire('focus')
     await drawFrames()
     expect(child.page.activeElement?.localName).toBe(place)
+    expect(child.view.focus).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['behind the main window', false],
+    ['in front of it', true]
+  ])('gives a window that a layout loaded in the dialog opened %s the keyboard once the user comes to it', async (_name, opensInFront) => {
+    const child = childWindow(), layout = defaultSsisLayout(1280, 800)
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const main = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const { f, handleRef } = mountSsisDockShell({ allowPopout: true, saved: [{ id: crypto.randomUUID(), name: 'Search beside', layout: { ...layout, windows: [{ id: crypto.randomUUID(), panes: ['search'], active: 'search', bounds: { x: 100, y: 100, width: 600, height: 400 } }] } }] })
+    f.attachWindow.mockImplementation(((target: Window) => windows.add(target, { workspace: 'ssis', popoutKind: 'panel' })) as never)
+    await flushMicrotasks()
+    cleanups.push(() => act(() => handleRef.current!.forceClose('search')))
+    const come = async (there: boolean) => { main.mockReturnValue(!there); child.state.front = there; if (there) child.fire('focus'); else window.dispatchEvent(new Event('focus')); await drawFrames() }
+    const press = async (name: string) => { window.dispatchEvent(new Event('pointerdown')); act(() => [...document.querySelectorAll<HTMLButtonElement>('.layout-dialog button')].find(button => button.textContent === name)!.click()); await flushMicrotasks() }
+    act(() => handleRef.current!.manage('load'))
+    await press('Load layout')
+    child.page.querySelector('[data-testid="search"]')!.append(child.page.createElement('button'))
+    await drawFrames()
+    if (opensInFront) {
+      await come(true)
+      // The dialog holds this window too, and a press here is not yet the user's work in it.
+      child.fire('pointerdown')
+      await drawFrames()
+      await come(false)
+    }
+    expect(document.querySelector('.layout-dialog')).toBeTruthy()
+    expect(child.page.activeElement).toBe(child.page.body)
+    await press('Done')
+    await drawFrames()
+    expect(child.page.activeElement).toBe(child.page.body)
+    await come(true)
+    expect(child.page.activeElement?.localName).toBe('button')
     expect(child.view.focus).not.toHaveBeenCalled()
   })
   it('keeps the keyboard in a window as the tab that had it closes or docks its panel', async () => {

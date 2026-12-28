@@ -8,6 +8,7 @@ import { focusNowhere, focusToReturn, focusWindowOf, returnFocusTo } from '../co
 import { nextFrame } from '../core/frame'
 import { focusHeld } from '../core/modal'
 import { firstFocus } from '../core/start-focus'
+import type { Disposable } from '../core/types'
 import { observeResize, windows } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { DockingGuides } from '../docking-guides'
@@ -84,7 +85,7 @@ function DockShellInner<
   const closingPanes = useRef(new Set<TPaneId>())
   const applyInFlight = useRef(false)
   const focusTurns = useRef({ dock: 0, window: 0 })
-  const stopWaitingForMain = useRef<(() => void) | undefined>(undefined)
+  const mainReturn = useRef<Disposable | undefined>(undefined)
 
   useLayoutEffect(() => {
     for (const host of Object.values(paneHosts.hosts)) if (!host.parentElement) parking.current?.append(host)
@@ -344,15 +345,10 @@ function DockShellInner<
 
   /** Focus left nowhere here while another window is in use gets its place once the user comes back without a press. */
   function focusOnReturn() {
-    const main = windows.main
-    if (!main || stopWaitingForMain.current) return
-    const back = () => {
-      stopWaitingForMain.current?.()
-      const input = windows.inputRevision
-      nextFrame(() => { if (input === windows.inputRevision && !focusHeld()) focusRemaining([]) })
-    }
-    main.addEventListener('focus', back)
-    stopWaitingForMain.current = () => { stopWaitingForMain.current = undefined; main.removeEventListener('focus', back) }
+    mainReturn.current?.dispose()
+    const first = firstFocus(windows.main, () => focusRemaining([]))
+    first.wait()
+    mainReturn.current = first
   }
 
   /** Focus that went with the panes `gone` moves to one still shown, the editor first, else to the empty workspace's button.
@@ -605,7 +601,7 @@ function DockShellInner<
       // A real unmount removes the host before this passive cleanup runs.
       if (host?.isConnected) return
       cancelTimer()
-      stopWaitingForMain.current?.()
+      mainReturn.current?.dispose()
       subscription.current?.dispose()
       guides.current?.dispose()
       ready.current = false
