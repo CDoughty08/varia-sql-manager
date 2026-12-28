@@ -738,9 +738,11 @@ try {
   }
   // A click on its tab leaves the keyboard on the tab; the prompt that Execute, pressed with the mouse, opens takes it.
   const localTab = documentTab(page, local.name)
-  // The tab beside it: the strip has scrolled the first ones away.
-  await localTab.locator('xpath=preceding-sibling::*[@role="tab"][1]').click()
-  await localTab.click()
+  // The keyboard shows the tab beside it first: a narrow window's strip has room for one tab, and the others can share a name.
+  await localTab.focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(localTab).toHaveAttribute('aria-selected', 'false')
+  await selectOpenDocument(page, local.name)
   await expect(localTab).toBeFocused()
   await queryBarButton(localGroup, 'Execute').click()
   await expect(costPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
