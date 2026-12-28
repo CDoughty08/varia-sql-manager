@@ -9,7 +9,7 @@ import { observeResize, requestFrame, windowOf, windows } from '../core/windows'
 import { typeScale } from '../../../shared/theme/metrics'
 import { monoFontFamily, uiFontFamily } from '../fonts'
 import type { ResultHandle, ResultSnapshot, RowWindow } from '../results/ResultClient'
-import type { GridViewState } from '../results/ResultsService'
+import type { GridViewState, PushedView } from '../results/ResultsService'
 import { formatCount, plural, truncationLimitFor, type CellCapLimits } from '../results/status'
 import { FLAG_ERROR, FLAG_NULL, FLAG_TRUNCATED } from '../results/worker-protocol'
 import { registerGridAnchor, registerGridTarget, type GridTarget } from './anchor'
@@ -22,7 +22,7 @@ import { UniformLayout } from './uniform-layout'
 import { displayColumns, fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, startMostWidth, typeHintChars, type StartMost } from './measure'
 import { freshRing, ringStep, rotation, slotOf, type RowRing } from './ring'
 import { RowSizes } from './row-sizes'
-import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, topRowOf, type ScrollModel } from './scroll'
+import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, toNative, topRowOf, type ScrollModel } from './scroll'
 import { columnSelection, columnTitle, covered, dragSelection, navigate, pressButton, pressSelection, rotateSelection, selectAll, windowRanges, type CellRange, type GridHit, type GridSelection, withinCap } from './selection'
 import type { GridStats } from './stats'
 import { pickedSelection, remapSelection, remapTop, sameSelection, type RowMap } from './swap'
@@ -334,7 +334,7 @@ export class GridView {
   /** The size of the tiles the grid reads and looks cells up in. */
   private readonly tiles: TileShape
   /** Where the view's scroll offsets are kept: the grid's saved state, or its `transposed` part. */
-  private readonly offsets: { topRow: number; virtualTop: number; scrollLeft: number }
+  private readonly offsets: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView }
   /** Transposed: the column that heads the drawn columns, the state's selection and the same as drawn (turned once per
    *  change), the frozen name column's width, the highlight bands and the first drawn column of the last frame. */
   private headerColumn: number | undefined
@@ -2402,15 +2402,27 @@ export class GridView {
     // Apply drag auto-scroll before scroll mapping so drag scrolling takes effect on THIS frame (zero 1-frame lag, zero mid-frame reflow).
     const dragScroll = this.dragScrollDelta(rowHeader, width, height, outerBox, scrollerRect)
     const model = scrollModel(drawnRows, height, this.cap)
+    // A view near the end that got taller had to move up. It goes back once it is shorter again (an output mounted again is
+    // taller until its Messages section opens), unless it was scrolled, its rows changed or another row was chosen meanwhile.
+    const offsets = this.offsets, activeRow = this.selection()?.active.row
+    const taller = !!previous && height > previous.viewportHeight
+    const clampedBy = taller && scrollTop < this.lastTop && Math.abs(scrollTop - Math.max(0, previous.spacerHeight - height)) < 2
+    // The browser may also bring the focused cell back into view as the grid gets shorter: part of the same way back.
+    const broughtBack = !!previous && height < previous.viewportHeight && !!offsets.pushed && scrollTop > this.lastTop && scrollTop <= toNative(model, offsets.pushed.from) + 1
+    const userScrolled = wasScrolled && Math.abs(scrollTop - this.lastTop) > 1 && !clampedBy && !broughtBack
+    if (this.pendingTop !== undefined || dragScroll.dy !== 0 || userScrolled || previous && drawnRows !== previous.rows || offsets.pushed && offsets.pushed.activeRow !== activeRow) offsets.pushed = undefined
+    if (!offsets.pushed && (taller || !previous) && this.pendingTop === undefined && !userScrolled) offsets.pushed = { from: offsets.virtualTop, activeRow }
     let virtualTop: number
     if (this.pendingTop !== undefined) virtualTop = this.pendingTop
     // Follow tail: a log opens at its newest rows, and a view at the end as rows arrive stays at the end, unless the user scrolled up.
     else if (this.o.followTail && this.atEnd && !userScrolledUp && (!previous || rows !== previous.rows)) virtualTop = Number.MAX_SAFE_INTEGER
-    else if (restore) virtualTop = this.offsets.virtualTop
+    else if (offsets.pushed && (restore || height !== previous.viewportHeight)) virtualTop = offsets.pushed.from
+    else if (restore) virtualTop = offsets.virtualTop
     else virtualTop = onNativeScroll(previous, scrollTop, this.offsets.virtualTop, this.written)
     if (dragScroll.dy !== 0) virtualTop = Math.max(0, virtualTop + dragScroll.dy)
     const mapped = remap(model, virtualTop)
     virtualTop = mapped.virtualTop
+    if (offsets.pushed && offsets.pushed.from <= virtualTop) offsets.pushed = undefined
     const scrollMoved = wasScrolled || virtualTop !== this.offsets.virtualTop
     this.pendingTop = undefined
 
@@ -2462,7 +2474,6 @@ export class GridView {
     this.lastTop = top
     this.lastLeft = left
     this.model = model
-    const offsets = this.offsets
     offsets.virtualTop = virtualTop
     offsets.topRow = topRowOf(virtualTop)
     offsets.scrollLeft = left

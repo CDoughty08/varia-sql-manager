@@ -354,6 +354,47 @@ describe('the stacked results', () => {
     }
   })
 
+  it('go back to where they were scrolled when a pane that got taller, which moves them up, is shorter again, unless another grid was used', () => {
+    // An offset kept within the content, with a scroll event when it moves, as Chromium's.
+    const offsets = new Map<HTMLElement, number>(), before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop')
+    const total = (element: HTMLElement) => parseFloat(element.querySelector<HTMLElement>('.rs-content')?.style.height ?? '') || 0
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', { configurable: true, get(this: HTMLElement) { return offsets.get(this) ?? 0 }, set(this: HTMLElement, value: number) {
+      const next = Math.min(Math.max(0, value), Math.max(0, total(this) - this.clientHeight))
+      if (next === (offsets.get(this) ?? 0)) return
+      offsets.set(this, next)
+      if (this.classList.contains('rs-stack')) this.dispatchEvent(new Event('scroll'))
+    } })
+    const observers = new Set<() => void>()
+    vi.stubGlobal('ResizeObserver', class { constructor(private readonly notify: () => void) {} observe() { observers.add(this.notify) } unobserve() {} disconnect() { observers.delete(this.notify) } })
+    try {
+      paneHeight = 200
+      const { all, draw, grid, keys } = fixture()
+      draw()
+      const stack = all('.rs-stack')[0]
+      const resize = (to: number) => {
+        act(() => { paneHeight = to; stack.scrollTop = stack.scrollTop; for (const notify of [...observers]) notify() })
+        // The grids now in view mount, two a frame.
+        for (let frame = 0; frame < 4; frame++) act(() => { vi.advanceTimersByTime(50) })
+      }
+      act(() => { stack.scrollTop = Number.MAX_SAFE_INTEGER })
+      const end = stack.scrollTop
+      expect(end).toBeGreaterThan(0)
+      resize(2000)
+      expect(stack.scrollTop).toBe(0)
+      resize(200)
+      expect(stack.scrollTop).toBe(end)
+      act(() => { grid(keys[3])!.click() })
+      resize(2000)
+      act(() => { grid(keys[0])!.click() })
+      resize(200)
+      expect(stack.scrollTop).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+      if (before) Object.defineProperty(HTMLElement.prototype, 'scrollTop', before)
+      else delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop
+    }
+  })
+
   it('scroll to and open the view Next Result or Go to Result N selects, taking the focus along from a grid only', () => {
     const scrolled = new WeakMap<Element, number>()
     const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')

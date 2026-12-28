@@ -182,6 +182,66 @@ describe('a grid whose rows are what commands act on', () => {
     grid.view.dispose(); root.remove()
   })
 
+  it('goes back to the last rows when a view that had to move up for being taller is shorter again, unless it was used meanwhile', async () => {
+    // A scroller that keeps its offset within its content, and says it moved, as Chromium does.
+    const scrolling = (size: { height: number }) => {
+      const root = document.createElement('div'), scroller = document.createElement('div')
+      let held = 0
+      const most = () => Math.max(0, (parseFloat(scroller.querySelector<HTMLElement>('.rg-spacer')?.style.height ?? '') || 0) - size.height)
+      const settle = (to: number) => { const next = Math.min(Math.max(0, to), most()); if (next !== held) { held = next; scroller.dispatchEvent(new Event('scroll')) } }
+      Object.defineProperties(scroller, { clientWidth: { value: 900 }, offsetWidth: { value: 900 }, clientHeight: { get: () => size.height }, scrollTop: { get: () => held, set: settle } })
+      return { root, scroller, resize: (to: number) => { size.height = to; settle(held) } }
+    }
+    const whole = (row: number, grid: { state: GridViewState }, height: number) => { const top = row * gridLimits.rowHeight - grid.state.virtualTop; return top >= 0 && top + gridLimits.rowHeight <= height - gridLimits.headerHeight }
+    const rows = 5_000, last = rows - 1
+    const first = scrolling({ height: 208 }), grid = mount({ rows, columns: 3, on: first })
+    await grid.frame()
+    grid.key('End', { ctrlKey: true })
+    await grid.frame()
+    const end = grid.state.virtualTop
+    expect(whole(last, grid, 208)).toBe(true)
+    // Taller, then the size it had: while it stays mounted (the output moved to the right and back).
+    first.resize(675)
+    await grid.frame()
+    expect(grid.state.virtualTop).toBeLessThan(end)
+    // A little shorter as the Messages section opens there, with the browser bringing the focused last row back into view.
+    first.resize(647)
+    first.scroller.scrollTop = Number.MAX_SAFE_INTEGER
+    await grid.frame()
+    first.resize(208)
+    await grid.frame()
+    expect(grid.state.virtualTop).toBe(end)
+    grid.view.dispose(); first.root.remove()
+    // Mounted again, taller for its first frame, before the Messages section under it opens.
+    const second = scrolling({ height: 280 }), again = mount({ rows, columns: 3, on: second, state: grid.state })
+    await again.frame()
+    expect(again.state.virtualTop).toBe(end - 72)
+    second.resize(208)
+    await again.frame()
+    expect(again.state.virtualTop).toBe(end)
+    expect(whole(last, again, 208)).toBe(true)
+    // Scrolled while it was taller, it stays where it was scrolled to.
+    second.resize(280)
+    await again.frame()
+    second.scroller.scrollTop = 5_000
+    await again.frame()
+    second.resize(208)
+    await again.frame()
+    expect(again.state.virtualTop).toBe(5_000)
+    // Another row chosen while it was taller stays in view.
+    again.key('End', { ctrlKey: true })
+    await again.frame()
+    second.resize(675)
+    await again.frame()
+    const top = again.state.virtualTop, row = Math.ceil(top / gridLimits.rowHeight)
+    again.state.selection = cells([row, 0])
+    await again.frame()
+    second.resize(208)
+    await again.frame()
+    expect(again.state.virtualTop).toBe(top)
+    again.view.dispose(); second.root.remove()
+  })
+
   it('keeps the picked row in view while a form takes the lower rows, and goes back to where the list was once it closes', async () => {
     const root = document.createElement('div'), scroller = document.createElement('div')
     let height = 300

@@ -404,9 +404,13 @@ export interface TabResults {
   /** Combined result entries currently rebuilding via `results.combine`. */
   readonly combining?: ReadonlySet<EntryKey>
 }
+/** Where a grid near its end was scrolled to before it got taller, which moved it up, and the active row then: it goes back
+ *  there when it is shorter again. */
+export interface PushedView { readonly from: number; readonly activeRow: number | undefined }
 /** One grid's view, outside React and never in a snapshot: it survives tab switches, Ctrl+R and unmounting. */
 export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
+  pushed?: PushedView
   userSized?: Set<number>; sized: boolean;
   /** The widths the first rows asked for, without the user's own (NaN for a column sized before them): what a re-run's grid
    *  starts from (ResultsService.keepWidths). */
@@ -427,7 +431,7 @@ export interface GridViewState {
   /** What the transposed view keeps apart from the table's: its scroll offsets, the width its drawn columns share and the
    *  columns sized apart from it (grid/uniform-layout.ts), whether the first rows have set that width, and the name column's
    *  width once the user has sized it. The selection is the one above, in the result's rows and columns, in both. */
-  transposed?: { topRow: number; virtualTop: number; scrollLeft: number; width: number; overrides: Map<number, number>; sized: boolean; nameWidth?: number }
+  transposed?: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView; width: number; overrides: Map<number, number>; sized: boolean; nameWidth?: number }
   /** Per-result-entry pinned, hidden and reordered column layout (independent of `hidden-columns.ts` protocol suffixes). */
   columnLayout?: ColumnLayoutState
   /** Display-coordinate selection while `columnLayout` is non-default, kept in sync with descriptor-space `selection`. */

@@ -558,6 +558,8 @@ fold in [narrow panes](#narrow-and-short-panes).
 - While running, the first result stays selected unless you pick one; after a re-run the same number is selected.
 - Find Next onto another view selects it; from a grid (F3) that grid takes focus with the match active.
 - Tab close buttons work as caption ones; closing the selected view selects and focuses its Table (after a Pivot), else
+  When a taller pane moves a grid up from its last rows, such as with the output on the right, the grid goes back to them
+  once the pane is shorter again, unless you scrolled or chose another row meanwhile. Stacked results do the same.
   the next tab, else the previous (or the Results tab).
 - Arrow keys, Home and End move and select; each row is one Tab stop. No scroll bar wraps the grid; the Messages strip
   opens itself when both tab rows, the grid's minimum height (or a small finished result's) and the strip fit.

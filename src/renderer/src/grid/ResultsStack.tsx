@@ -487,6 +487,8 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
       setScrollRange([nextFirst, nextLast])
     }
   }, [])
+  /** The stack's height when it was last scrolled to a place of its own (`view.stackScrollTop`). */
+  const placedAt = useRef(0)
   const drag = useRef<{ index: number; pointerId: number; startY: number; heights: readonly number[]; floors: readonly number[]; frame?: () => void; y: number } | undefined>(undefined)
   const setWeights = (next: number[] | undefined) => {
     const byEntry = next && new Map(sets.map((entry, place): [EntryKey, number] => [entry.key, next[place]]))
@@ -589,7 +591,13 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     target?.focus({ preventScroll: true })
   })
 
-  const focus = useCallback((key: EntryKey) => { results.focusEntry(tabId, key); setFocused(key) }, [results, tabId])
+  const focus = useCallback((key: EntryKey) => {
+    // Another grid used while the stack is taller stays where it is seen, rather than the place kept from before.
+    const element = stackRef.current
+    if (element && view.focused !== undefined && view.focused !== key) { view.stackScrollTop = element.scrollTop; placedAt.current = element.clientHeight }
+    results.focusEntry(tabId, key)
+    setFocused(key)
+  }, [results, tabId, view])
   const captionless = !!tab.bare && count === 1 && !collapsed.has(0) && !tab.sorts.get(sets[0].key)?.filters.length
   const hadCaption = useRef(!captionless), captionFocus = useRef(false)
   const trackFocus = (event: FocusEvent<HTMLDivElement>) => { captionFocus.current = !!(event.target as Element).closest?.('.rs-caption') }
@@ -628,14 +636,6 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     setCollapsedState(next)
     results.setCollapsed(tabId, next)
   }, [view, results, tabId])
-  const revealSeq = search?.reveal ?? 0, revealEntry = search?.revealEntry
-  const stackReveal = useRef<EntryKey | undefined>(undefined)
-  useLayoutEffect(() => {
-    if (!visible || revealEntry === undefined || !tab.sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
-    if (!sets.some(entry => entry.key === revealEntry) && effectiveStmt !== 'all') setSelectedStmt('all')
-    if (collapsedEntries.has(revealEntry)) toggle(revealEntry)
-    stackReveal.current = revealEntry
-  }, [visible, revealSeq, revealEntry])
   // A new search starts in the grid on screen, which the stack may have scrolled to without it being used.
   const inView = useRef<() => EntryKey | undefined>(() => undefined)
   inView.current = () => {
@@ -647,6 +647,14 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     const shown = resultsSearch.trackShown(tabId, () => inView.current())
     return () => shown.dispose()
   }, [visible, resultsSearch, tabId])
+  const revealSeq = search?.reveal ?? 0, revealEntry = search?.revealEntry
+  const stackReveal = useRef<EntryKey | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (!visible || revealEntry === undefined || !tab.sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
+    if (!sets.some(entry => entry.key === revealEntry) && effectiveStmt !== 'all') setSelectedStmt('all')
+    if (collapsedEntries.has(revealEntry)) toggle(revealEntry)
+    stackReveal.current = revealEntry
+  }, [visible, revealSeq, revealEntry])
   const revealAtMount = useRef(revealFocused)
   useLayoutEffect(() => {
     const key = tab.focused
@@ -796,8 +804,14 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   }
 
   const stackEl = <div ref={stackRef} className="rs-stack" onFocus={trackFocus} onBlur={trackBlur} onScroll={event => {
-    const nextTop = event.currentTarget.scrollTop
-    view.stackScrollTop = nextTop
+    const { scrollTop: nextTop, clientHeight: height } = event.currentTarget
+    // A stack near its end that got taller (the output moved to the right, or drawn before its Messages section opens) is
+    // moved up by the browser: the place it had is kept for when it is shorter again.
+    const pushed = height > placedAt.current && nextTop < view.stackScrollTop && nextTop >= Math.max(0, layoutRef.current.total - height) - 1
+    if (!pushed) {
+      view.stackScrollTop = nextTop
+      placedAt.current = height
+    }
     syncScrollRange(nextTop)
   }}>
     <div className="rs-content" style={{ height: layout.total }}>{items}</div>
