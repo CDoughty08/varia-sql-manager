@@ -168,7 +168,9 @@ Last Query, or results while focus is in the results pane):
   for a modifier with it (`documentTabs.close`).
 - **New query.** Each group's **+**, or a double-click on empty strip space, opens a new query there with the shown
   document's server and database and focuses it (double-clicking a tab renames it). Ctrl+N (Cmd+N on macOS) also works, and
-  takes the keyboard from a focused tab or Object Explorer.
+  takes the keyboard from a focused tab or Object Explorer. With no open query (or from a non-query tab without a live
+  connection), New Query uses the server and database selected in Object Explorer, or the only connected server; an active
+  SQL query that was disconnected stays disconnected unless Object Explorer has focus.
 - **Reopen Closed Query** (File or a tab's menu; Ctrl+Shift+T, Cmd+Shift+T on macOS) reopens the last successfully closed
   SQL query as an **unsaved, disconnected copy** with its name, text, first caret, line ending and database, but no saved
   file, SQL session, transaction or results (Save asks for a file). Reconnecting to its remembered server keeps the

@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **New query opening disconnected when no query is open:** Creating a new query from the empty editor area, the Standard toolbar, or `Ctrl+N` (`⌘N` on macOS) with no open query (or from a non-query tab without a live connection) now connects to the server and database selected in Object Explorer, or to the only connected server. An intentionally disconnected active query still passes its disconnected state to new queries.
 
 ## [0.13.2] - 2026-12-26
 
