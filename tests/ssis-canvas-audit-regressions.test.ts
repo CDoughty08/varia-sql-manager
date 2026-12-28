@@ -727,6 +727,43 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     raf.mockRestore()
   })
 
+  it('marks a container for a drag from the Toolbox as it does for a task that is moved into it', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    root.setPointerCapture = () => {}
+    const scene = buildControlFlowScene([{ ...makeTask('box', 'Box'), kind: 'Sequence' as const, isContainer: true }, makeTask('t1', 'Alpha')], [], {
+      nodes: { 'Package\\Box': { x: 300, y: 100, width: 340, height: 220 }, 'Package\\Alpha': { x: 20, y: 150, width: 228, height: 64 } }, annotations: []
+    })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    /** The boxes on the overlay in the colour that says something is taken. */
+    const marks = () => {
+      const drawn: number[][] = []
+      let box: number[] = []
+      const layer: Record<string, unknown> = new Proxy({}, { get: (_, key) => key === 'roundRect' ? (...rect: number[]) => { box = rect; return layer } : key === 'fill' ? (style: { color: string }) => { if (style.color === colors.success) drawn.push(box); return layer } : () => layer })
+      const inner = engine as unknown as { overlayLayer: unknown; drawOverlay(c: typeof colors): void }
+      inner.overlayLayer = layer
+      inner.drawOverlay(colors)
+      inner.overlayLayer = undefined
+      return drawn
+    }
+    expect(marks()).toEqual([])
+    engine.setDropContainer('box')
+    const fromToolbox = marks()
+    expect(fromToolbox).toHaveLength(1)
+    engine.setDropContainer(null)
+    expect(marks()).toEqual([])
+
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, button: 0, buttons: 1, clientX: 100, clientY: 180 }))
+    root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, buttons: 1, clientX: 450, clientY: 210 }))
+    expect(marks()).toContainEqual(fromToolbox[0])
+    engine.dispose()
+    raf.mockRestore()
+  })
+
   it('paints the slowest task of a run red in the Heat Map only when it failed', () => {
     for (const intensity of [1, 60, 30, 5]) {
       const { heatTier } = computeHeatScore(intensity, 100, 'succeeded', true)

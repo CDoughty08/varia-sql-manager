@@ -710,6 +710,11 @@ export default function ControlFlowCanvasView({
   }, [canvasHandleRef, applyPendingReveal])
 
   const handleResetZoom = useCallback(() => { engineRef.current?.resetZoom() }, [])
+  /** Where a drag from outside the canvas is, and the container that takes what is dropped there. */
+  const dropAt = (event: { readonly clientX: number; readonly clientY: number }) => {
+    const world = engineRef.current?.clientToWorld(event.clientX, event.clientY) ?? { x: 120, y: 100 }
+    return { world, container: findContainerAtPoint(scene, world.x, world.y) }
+  }
   const handleMinimapNavigate = useCallback((nextCam: Camera) => { engineRef.current?.setCamera(nextCam, true) }, [])
 
   return <div
@@ -740,23 +745,24 @@ export default function ControlFlowCanvasView({
         event.preventDefault()
         event.dataTransfer.dropEffect = 'copy'
         if (!dropActive) setDropActive(true)
+        engineRef.current?.setDropContainer(dropAt(event).container?.id ?? null)
       }
     }}
     onDragLeave={event => {
       if (dropActive && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
         setDropActive(false)
+        engineRef.current?.setDropContainer(null)
       }
     }}
     onDrop={event => {
       setDropActive(false)
+      engineRef.current?.setDropContainer(null)
       const bpRaw = event.dataTransfer.getData(SSIS_TOOLBOX_BLUEPRINT_MIME)
       if (bpRaw && onDropBlueprint) {
         const parsed = parseBlueprintDragPayload(bpRaw)
         if (parsed) {
           event.preventDefault()
-          const eng = engineRef.current
-          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-          const container = findContainerAtPoint(scene, world.x, world.y)
+          const { world, container } = dropAt(event)
           onDropBlueprint(parsed, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
           return
         }
@@ -766,9 +772,7 @@ export default function ControlFlowCanvasView({
         const parsed = parseSharedScriptDragPayload(scriptRaw)
         if (parsed) {
           event.preventDefault()
-          const eng = engineRef.current
-          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-          const container = findContainerAtPoint(scene, world.x, world.y)
+          const { world, container } = dropAt(event)
           const effectivePayload: SsisSharedScriptDragPayload = gestures.matches('ssisLibrary.insertCopy', event)
             ? { ...parsed, mode: 'copy' }
             : parsed
@@ -781,9 +785,7 @@ export default function ControlFlowCanvasView({
         const parsed = parseExtensionTaskDragPayload(extRaw)
         if (parsed) {
           event.preventDefault()
-          const eng = engineRef.current
-          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-          const container = findContainerAtPoint(scene, world.x, world.y)
+          const { world, container } = dropAt(event)
           onDropExtensionTask(parsed, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
           return
         }
@@ -792,9 +794,7 @@ export default function ControlFlowCanvasView({
       if (!executableKindSet.has(raw)) return
       event.preventDefault()
       const kind = raw as SsisExecutableKind
-      const eng = engineRef.current
-      const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-      const container = findContainerAtPoint(scene, world.x, world.y)
+      const { world, container } = dropAt(event)
       onDropToolboxItem(kind, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
     }}
   >

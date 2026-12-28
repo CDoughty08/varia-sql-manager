@@ -71,6 +71,8 @@
 - **New mapping rows named variables that do not exist:** Add Parameter, Add Result Mapping and Add Mapping filled in User::Param1, User::ResultSet or User::CurrentItem. A new row in the Execute SQL Task and Foreach Loop editors now starts empty and suggests the variables of the package, and the field is marked when the package has no variable of that name.
 - **Two new columns with the same name in Derived Column:** After you deleted a row, Add Derived Column could give the new one a name that was already there. It now takes a free name, as do a new branch in Conditional Split and a new connection in the Script Component editor.
 - **ADO.NET Source and Destination did not say that their connection cannot be set:** Their editors now say at the top that the connection and the columns have to be set in Visual Studio, as other components do.
+- **Dragging a task into a container removed its precedence constraint without a word:** A constraint cannot cross a container border, so moving a task into or out of a container removes its constraints to the tasks it leaves behind. A message now says how many were removed, with an Undo button.
+- **A task dragged from the Toolbox did not show which container takes it:** The container under the pointer now turns green, as it does when you move a task that is already on the canvas. Shared scripts and blueprints do the same.
 
 ## [0.13.2] - 2026-12-26
 

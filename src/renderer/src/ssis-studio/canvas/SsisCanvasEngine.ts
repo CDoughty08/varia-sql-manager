@@ -258,6 +258,9 @@ export class SsisCanvasEngine {
   private marqueeDrag?: { readonly id: number; startWorld: Point; curWorld: Point; additive: boolean }
   private connectDrag?: { readonly id: number; readonly fromNodeId: string; readonly isErrorOutput?: boolean; x: number; y: number; overNodeId: string | null }
 
+  /** The container that takes what is dragged over the canvas from outside it, such as from the Toolbox. */
+  private dropContainerId: string | null = null
+
   private lastSize?: { readonly width: number; readonly height: number }
   private runRevealPending = false
   private runActive = false
@@ -454,6 +457,14 @@ export class SsisCanvasEngine {
   /** Brings the first task a starting run reaches into view, once, unless the user pans or zooms first. */
   revealNextRunningTask(): void {
     this.runRevealPending = true
+  }
+
+  /** Marks the container that would take what is being dragged over the canvas, as for a node that is moved; null for none. */
+  setDropContainer(containerId: string | null): void {
+    if (this.dropContainerId === containerId) return
+    this.dropContainerId = containerId
+    this.overlayDirty = true
+    this.invalidate()
   }
 
   cancelRunReveal(): void {
@@ -1516,6 +1527,12 @@ export class SsisCanvasEngine {
     prunePixiTextCache(app)
   }
 
+  private drawDropContainer(g: Graphics, container: Rect, c: SsisCanvasColors): void {
+    g.roundRect(container.x - 3, container.y - 3, container.width + 6, container.height + 6, radii.lg.px + 3)
+      .fill({ color: c.success, alpha: c.isDark ? 0.14 : 0.1 })
+      .stroke({ color: c.success, width: 2.5, alpha: 0.95 })
+  }
+
   private drawOverlay(c: SsisCanvasColors): void {
     const g = this.overlayLayer
     if (!g) return
@@ -1663,14 +1680,14 @@ export class SsisCanvasEngine {
         }
       }
 
+      const dropContainer = this.dropContainerId ? scene.nodeById.get(this.dropContainerId) : undefined
+      if (dropContainer) this.drawDropContainer(g, dropContainer, c)
+
       // P1-34 + P1-13: Engine-side drag translation preview + SSDT drop-target container highlight (zero React round-trips!)
       if (this.nodeDrag?.moved) {
         const { lastDx, lastDy, draggedIds, reparentTarget } = this.nodeDrag
         if (reparentTarget?.targetContainer) {
-          const tc = reparentTarget.targetContainer
-          g.roundRect(tc.x - 3, tc.y - 3, tc.width + 6, tc.height + 6, r + 3)
-            .fill({ color: c.success, alpha: c.isDark ? 0.14 : 0.1 })
-            .stroke({ color: c.success, width: 2.5, alpha: 0.95 })
+          this.drawDropContainer(g, reparentTarget.targetContainer, c)
         } else if (reparentTarget?.leavingContainer) {
           const lc = reparentTarget.leavingContainer
           this.drawDashedRoundRect(g, lc.x - 2, lc.y - 2, lc.width + 4, lc.height + 4, c.warning, 2, 0.85)

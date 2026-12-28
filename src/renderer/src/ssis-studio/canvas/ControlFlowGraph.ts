@@ -1643,6 +1643,8 @@ export interface ReparentResult {
   readonly state: GraphScopeState
   readonly reparentedIds: readonly string[]
   readonly refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[]
+  /** Constraints between a moved item and one that stayed: a constraint cannot cross a container border. */
+  readonly removedConstraints: number
 }
 
 /**
@@ -1659,7 +1661,7 @@ export function reparentExecutables(
   dy: number,
   rootScopeRefId = 'Package'
 ): ReparentResult {
-  if (selectedIds.size === 0) return { state, reparentedIds: [], refIdChanges: [] }
+  if (selectedIds.size === 0) return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
 
   // Index parentId and executable by id across the tree
   const parentById = new Map<string, string | null>()
@@ -1687,7 +1689,7 @@ export function reparentExecutables(
     }
     if (!ancestorSelected) topSelected.push(exec)
   }
-  if (topSelected.length === 0) return { state, reparentedIds: [], refIdChanges: [] }
+  if (topSelected.length === 0) return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
 
   // Cycle & target container validity guard
   const forbidden = new Set<string>()
@@ -1697,16 +1699,16 @@ export function reparentExecutables(
   }
   let targetContainer: SsisExecutableDto | undefined
   if (targetContainerId !== null) {
-    if (forbidden.has(targetContainerId)) return { state, reparentedIds: [], refIdChanges: [] }
+    if (forbidden.has(targetContainerId)) return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
     targetContainer = execById.get(targetContainerId)
     if (!targetContainer || !(targetContainer.isContainer || isContainerKind(targetContainer.kind))) {
-      return { state, reparentedIds: [], refIdChanges: [] }
+      return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
     }
   }
 
   // Only reparent nodes whose parent actually changes
   const movingNodes = topSelected.filter(exec => (parentById.get(exec.id) ?? null) !== targetContainerId)
-  if (movingNodes.length === 0) return { state, reparentedIds: [], refIdChanges: [] }
+  if (movingNodes.length === 0) return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
 
   const movingIdSet = new Set(movingNodes.map(n => n.id))
   const oldParentIds = new Set<string>()
@@ -1780,6 +1782,7 @@ export function reparentExecutables(
 
   // Step 3: Extract moving nodes from their source scopes, collecting intra-selection constraints and pruning cross-scope ones
   const transferredConstraints: SsisPrecedenceConstraintDto[] = []
+  let removedConstraints = 0
   const isMovedEndpoint = (ref: string): boolean => movedOldToNewRef.has(ref)
 
   const partitionConstraints = (
@@ -1795,8 +1798,10 @@ export function reparentExecutables(
         transferredConstraints.push(pc)
       } else if (!fromMoved && !toMoved) {
         kept.push(pc)
+      } else {
+        // Cross-scope (only one endpoint moved): intentionally pruned!
+        removedConstraints++
       }
-      // Cross-scope (only one endpoint moved): intentionally pruned!
     }
     return kept
   }
@@ -1900,7 +1905,8 @@ export function reparentExecutables(
       layout: { ...movedLayout, nodes: nextLayoutNodes }
     },
     reparentedIds: movingNodes.map(n => n.id),
-    refIdChanges
+    refIdChanges,
+    removedConstraints
   }
 }
 

@@ -1264,6 +1264,41 @@ export default function PackageDesignerTab({
     }
   }, [durableSession, durableStore, packageId, syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
 
+  const handleUndoRef = useRef(handleUndo)
+  handleUndoRef.current = handleUndo
+  // The move that the notice about removed constraints is about, by its place in the history.
+  const constraintNoticeRef = useRef<{ readonly history: ControlFlowHistory; readonly revision: number } | null>(null)
+  const constraintNoticeKey = `ssis:constraints:${packageId}`
+  const noticeRemovedConstraints = useCallback((count: number) => {
+    const history = historyRef.current
+    if (!history) return
+    const revision = history.layoutRevision
+    constraintNoticeRef.current = { history, revision }
+    notifications?.notify({
+      key: constraintNoticeKey,
+      severity: 'info',
+      message: count === 1
+        ? '1 precedence constraint removed. It cannot cross a container border.'
+        : `${count} precedence constraints removed. They cannot cross a container border.`,
+      actions: [{
+        label: 'Undo',
+        run: () => { if (historyRef.current === history && history.layoutRevision === revision) handleUndoRef.current() }
+      }]
+    })
+  }, [notifications, constraintNoticeKey])
+
+  // Its Undo would take back another change after the next one, and the notice is no longer true once the move is undone.
+  useEffect(() => {
+    const notice = constraintNoticeRef.current, history = historyRef.current
+    if (!notice || (history === notice.history && history.layoutRevision === notice.revision)) return
+    constraintNoticeRef.current = null
+    if (history === notice.history && history.layoutRevision > notice.revision) notifications?.dropActions(constraintNoticeKey)
+    else notifications?.dismissByKey(constraintNoticeKey, { silent: true })
+  }, [model, revisionTick, notifications, constraintNoticeKey])
+  useEffect(() => () => {
+    if (constraintNoticeRef.current) notifications?.dropActions(constraintNoticeKey)
+  }, [notifications, constraintNoticeKey])
+
   /** Selects items just added to the canvas and brings them into view. */
   const selectAdded = useCallback((ids: readonly string[]) => {
     setSelectedNodes(new Set(ids))
@@ -1348,12 +1383,13 @@ export default function PackageDesignerTab({
     // A drag gives way to the nodes it is dropped on. A nudge from the keyboard goes where it is told.
     const settle = (scope: GraphScopeState, next: GraphScopeState, scopeKey: string) => draggedIds?.size ? settleDroppedNodes(scope, next, ids, scopeKey) : next
     if (reparentTarget?.reparent) {
-      let refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[] = []
+      let refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[] = [], removedConstraints = 0
       commitScopeMutation(
         'logical',
         (scope, scopeKey) => {
           const res = reparentExecutables(scope, ids, reparentTarget.targetContainerId, dx, dy, scopeKey)
           refIdChanges = res.refIdChanges
+          removedConstraints = res.removedConstraints
           if (res.reparentedIds.length === 0) {
             return settle(scope, {
               ...scope,
@@ -1370,6 +1406,7 @@ export default function PackageDesignerTab({
           return next
         }
       )
+      if (removedConstraints > 0) noticeRemovedConstraints(removedConstraints)
       return
     }
     const move = draggedIds?.size ? moveNodesLayoutOnly : nudgeNodesLayoutOnly
@@ -1377,7 +1414,7 @@ export default function PackageDesignerTab({
       ...scope,
       layout: move(scope.executables, scope.precedenceConstraints, scope.layout, ids, dx, dy, scopeKey)
     }, scopeKey))
-  }, [selectedNodes, commitScopeMutation])
+  }, [selectedNodes, commitScopeMutation, noticeRemovedConstraints])
 
   const handleToggleContainerCollapse = useCallback((containerId: string) => {
     commitScopeMutation('layout', (scope, scopeKey) => ({

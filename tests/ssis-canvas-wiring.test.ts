@@ -24,7 +24,7 @@ import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/sr
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean }
+interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
 const engines = vi.hoisted((): FakeEngine[] => [])
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
@@ -34,6 +34,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     runReveals = 0
     revealPending = false
     runActive = false
+    dropContainer: string | null = null
     constructor(readonly options: SsisCanvasOptions) {
       this.items = options.dataFlow?.scene.components ?? options.scene.nodes
       engines.push(this)
@@ -44,10 +45,12 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     getViewportSize() { return { width: 320, height: 240 } }
     setCamera(camera: Camera) { this.cameras.push(camera) }
     revealNextRunningTask() { this.runReveals++; this.revealPending = true }
+    setDropContainer(id: string | null) { this.dropContainer = id }
+    clientToWorld(x: number, y: number) { return { x, y } }
     cancelRunReveal() { this.revealPending = false }
     zoomToFit() {}
     setRunActive(active: boolean) { this.runActive = active }
-    update(scene: { nodes: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.nodes; this.selected = selected }
+    update(scene: SsisCanvasOptions['scene'], selected: ReadonlySet<string>) { this.options.scene = scene; this.items = scene.nodes; this.selected = selected }
     updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
     hitTestClient() { return { kind: 'canvas' } }
     hitTestDataFlowClient() { return { kind: 'canvas' } }
@@ -144,7 +147,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     return engines.findLast(item => item.items.length === items) ?? expect.fail('No canvas shows the two items.')
   })
   return {
-    host, engine, properties, columnLineage, menus, unmount,
+    host, engine, properties, columnLineage, menus, unmount, notifications: workbench.notifications as unknown as Record<'notify' | 'dismissByKey' | 'dropActions', ReturnType<typeof vi.fn>>,
     changeView: (change: object) => { view = { ...view, ...change }; render() },
     press: (name: string) => act(async () => { [...document.querySelectorAll('button')].filter(button => button.textContent?.includes(name)).at(-1)!.click() }),
     changeStudio: (change: object) => act(() => { snapshot = { ...snapshot, ...change }; for (const listener of [...studioListeners]) listener() }),
@@ -301,6 +304,68 @@ describe('a run of the package designer', () => {
     expect(heat().querySelector('.ssis-sub-tab-count')?.textContent).toContain('77')
     changeStudio(perf('local'))
     expect(heat().querySelector('.ssis-sub-tab-count')).toBeNull()
+  })
+})
+
+describe('a container of the Control Flow', () => {
+  const link = (id: string, from: string, to: string) => ({ id, refId: `Package.PrecedenceConstraints[${id}]`, objectName: id, fromRefId: `Package\\${from}`, toRefId: `Package\\${to}`, value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false })
+  const box = { ...task('box', 'Box', 'Sequence'), isContainer: true }
+  const graph = {
+    ...nightly, executables: [...nightly.executables, box], precedenceConstraints: [link('One', 'Child', 'Prepare'), link('Two', 'Prepare', 'Box')],
+    layout: { ...nightly.layout, controlFlow: { nodes: { ...nightly.layout.controlFlow.nodes, 'Package\\Box': { x: 400, y: 80, width: 340, height: 220 } }, annotations: [] } }
+  } as unknown as SsisPackageGraphDto
+  const into = (id: string | null) => ({ reparent: true, targetContainerId: id }) as const
+  const notice = (count: string) => expect.objectContaining({ message: expect.stringContaining(count), actions: [expect.objectContaining({ label: 'Undo' })] })
+
+  it('says that a constraint is removed with the task that is dragged into it, and undoes that', async () => {
+    const { engine, notifications } = await mountDesigner('Control Flow', graph, 3)
+    const count = () => engine.options.scene.constraints.length
+    const parentOf = (id: string) => (engine.items.find(item => item.id === id) as unknown as { parentId: string | null }).parentId
+    expect(count()).toBe(2)
+    const drag = (id: string, target: string | null, dx: number) => act(async () => { engine.options.onCommitDrag(dx, 0, into(target), new Set([id])) })
+    await drag('b', 'box', 400)
+    expect(parentOf('b')).toBe('box')
+    expect(notifications.notify).toHaveBeenCalledTimes(1)
+    expect(notifications.notify).toHaveBeenLastCalledWith(notice('2 precedence constraints removed.'))
+    expect(notifications.dropActions).not.toHaveBeenCalledWith(expect.stringMatching(/^ssis:constraints:/))
+    const undo = notifications.notify.mock.lastCall![0].actions[0].run as () => void
+    await act(async () => { undo() })
+    expect(parentOf('b')).toBeNull()
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(notifications.notify.mock.lastCall![0].key, { silent: true })
+
+    await drag('a', 'box', 400)
+    expect(notifications.notify).toHaveBeenLastCalledWith(notice('1 precedence constraint removed.'))
+    const { key, actions } = notifications.notify.mock.lastCall![0]
+    // Another change follows, so its Undo would take that one back. Moving the task out of the container removes no other constraint.
+    await drag('a', null, -400)
+    expect(notifications.notify).toHaveBeenCalledTimes(2)
+    expect(notifications.dropActions).toHaveBeenCalledWith(key)
+    await act(async () => { actions[0].run() })
+    expect(parentOf('a')).toBeNull()
+  })
+
+  it.each(['application/x-varia-ssis-kind', 'application/x-varia-ssis-ext-task', 'application/x-varia-ssis-shared-script', 'application/x-varia-ssis-blueprint'])('is marked while something of the kind %s is dragged over it', async mime => {
+    const { host, engine } = await mountDesigner('Control Flow', graph, 3)
+    const shell = host.querySelector('[data-ssis-canvas]')!, inside = engine.items.find(item => item.id === 'box')!
+    const drag = (type: string, x: number, y: number) => act(async () => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y })
+      Object.defineProperty(event, 'dataTransfer', { value: { types: [mime], dropEffect: 'none', getData: (wanted: string) => wanted === mime && mime.endsWith('-kind') ? 'ScriptTask' : '' } })
+      shell.dispatchEvent(event)
+    })
+    const x = inside.x + inside.width / 2, y = inside.y + inside.height - 20
+    await drag('dragover', x, y)
+    expect(engine.dropContainer).toBe('box')
+    await drag('dragover', 5, 5)
+    expect(engine.dropContainer).toBeNull()
+    await drag('dragover', x, y)
+    await drag('dragleave', x, y)
+    expect(engine.dropContainer).toBeNull()
+    await drag('dragover', x, y)
+    await drag('drop', x, y)
+    expect(engine.dropContainer).toBeNull()
+    if (!mime.endsWith('-kind')) return
+    expect(engine.items).toHaveLength(4)
+    expect((engine.items.find(item => !['a', 'b', 'box'].includes(item.id)) as unknown as { parentId: string }).parentId).toBe('box')
   })
 })
 
