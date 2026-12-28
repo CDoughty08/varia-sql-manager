@@ -341,6 +341,24 @@ describe('StateChipPopover', () => {
     expect(document.activeElement).toBe(tool)
   })
 
+  it('hands on the focus it or its popover had when it goes away by itself, and leaves a focus elsewhere alone', async () => {
+    const next = document.createElement('button')
+    document.body.append(next)
+    const onFocusLost = vi.fn(() => next.focus())
+    const chip = createElement(StateChipPopover, { open: true, onOpenChange: () => {}, tone: 'warning', triggerContent: 'Chip', onFocusLost, children: createElement('button', { type: 'button' }, 'Inside') })
+    for (const focused of ['Chip', 'Inside', '']) {
+      onFocusLost.mockClear()
+      const { root } = mountIn(document, chip), other = document.createElement('input')
+      document.body.append(other)
+      const target = focused ? [...document.querySelectorAll('button')].find(button => button.textContent === focused)! : other
+      target.focus()
+      expect(document.activeElement).toBe(target)
+      act(() => { root.render(null) })
+      await settle()
+      expect([onFocusLost.mock.calls.length, document.activeElement === (focused ? next : other)], focused).toEqual([focused ? 1 : 0, true])
+    }
+  })
+
   it('respects pinned vs transient outside-click, partial-mock menus.controller, modalOpen, and focus-safe Escape', () => {
     const menuListeners = new Set<() => void>()
     const menuState = { levels: [] as unknown[], menubar: { open: null as string | null } }

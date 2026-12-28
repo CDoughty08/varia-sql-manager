@@ -26,7 +26,7 @@ internal sealed record FilterColumns(string? Name = null, string? Schema = null,
 internal static partial class CatalogSql
 {
     /// <summary>Browsing never waits more than 5 s behind another session's uncommitted DDL, and loses deadlocks.</summary>
-    public const string Prologue = "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;\n";
+    public const string Prologue = OwnSql.Marker + "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;\n";
     /// <summary>One declaration list for every statement, so the scope wrapper's text is constant.</summary>
     /// <summary>@ssis_folder and @ssis_project carry the owner's SSIS folder and project, @ssis_catalog the SSIS Catalog's
     /// database (SSISDB); @kb is the bigint keyset key; @offset is where a page of Peek's module text starts. @k1 holds up to 260

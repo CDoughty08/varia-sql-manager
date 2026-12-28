@@ -135,6 +135,28 @@ describe("the Log File Viewer's Agent error logs", () => {
     expect(errorLog()!.disposed).toBe(false)
     expect(errorLog()!.spec.args).toMatchObject({ logs: [2] })
   })
+  it('replaces the checked error logs when job history is asked of an open viewer, and keeps them on a server without Agent', async () => {
+    const { logViewer, errorLog, handles, api, connect } = viewer()
+    api.agentProfile.mockResolvedValue(sysadmin)
+    const id = logViewer.open('c1', { errorLog: 0 })
+    await settled()
+    const job = '00000000-0000-0000-0000-000000000001'
+    for (const where of [{}, { jobs: [job] }, { jobName: 'Nightly' }]) {
+      logViewer.toggleLog(id, 1)
+      logViewer.toggleServerLog(id, 0)
+      expect(logViewer.get(id)).toMatchObject({ logs: expect.arrayContaining([1]), serverLogs: [0] })
+      expect(logViewer.open('c1', where)).toBe(id)
+      expect(logViewer.get(id)).toMatchObject({ logs: [], serverLogs: [] })
+      expect(logViewer.get(id)?.pendingJob).toBe((where as { jobName?: string }).jobName)
+      expect(errorLog()!.disposed).toBe(true)
+      expect(handles().filter(item => item.spec.source === 'server.errorLog').at(-1)!.disposed).toBe(true)
+    }
+    connect({ ...connectionInfo('express'), engineEdition: 4 })
+    const express = logViewer.open('express')
+    expect(logViewer.get(express)).toMatchObject({ hasAgent: false, serverLogs: [0] })
+    logViewer.open('express')
+    expect(logViewer.get(express)?.serverLogs).toEqual([0])
+  })
   it("says why the log view stopped, a terminal error included, and keeps the viewer's jobs when Recycle opens on it", async () => {
     const { logViewer, api, errorLog } = viewer()
     api.agentProfile.mockResolvedValue(sysadmin)

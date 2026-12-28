@@ -253,6 +253,8 @@ internal static class LiveSchedulerChecks
             ["order by only in a subquery"] = LiveSql.UncommittedPrologue + "SELECT TOP (@cap) x.session_id FROM (SELECT TOP (10) s.session_id FROM sys.dm_exec_sessions AS s ORDER BY s.session_id) AS x;",
             ["apostrophe in a comment hides a write"] = LiveSql.UncommittedPrologue + "SELECT 1 AS a -- don't\n; DELETE FROM dbo.t; SELECT 'x' AS b;",
             ["block comment"] = LiveSql.UncommittedPrologue + "SELECT 1 AS a /* the server's clock */;",
+            ["Varia's own comment after the prologue"] = LiveSql.UncommittedPrologue + OwnSql.Marker + "SELECT 1 AS a;",
+            ["Varia's own comment twice"] = OwnSql.Marker + LiveSql.UncommittedPrologue + "SELECT 1 AS a;",
             ["unclosed block comment"] = LiveSql.UncommittedPrologue + "SELECT 1 AS a /* open;",
             ["built-in with a space"] = LiveSql.UncommittedPrologue + "SELECT OBJECT_NAME (p.object_id) FROM sys.dm_exec_procedure_stats AS p;",
             ["quote in a bracketed name hides a write"] = LiveSql.UncommittedPrologue + "SELECT 1 AS [it's]; DELETE FROM dbo.t; SELECT 'x' AS b;",

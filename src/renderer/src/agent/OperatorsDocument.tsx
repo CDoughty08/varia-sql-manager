@@ -18,9 +18,10 @@ import PropertyField from '../kit/PropertyField'
 import ResizableSplit from '../kit/ResizableSplit'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
+import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
-import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import { agentObjectText, type AgentObjectState, type OperatorsDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
 
@@ -210,6 +211,7 @@ function JobsTable({ state, jobs }: { readonly state: State; readonly jobs: read
 export default function OperatorsDocument({ documentId }: { documentId: string }) {
   const { operatorsDocuments, documents: openDocuments, commands } = useWorkbench()
   const { documents } = useServiceSnapshot(operatorsDocuments)
+  const live = useDocumentLive(operatorsDocuments, documentId)
   const [selected, setSelected] = useState<string>()
   const [activeTab, setActiveTab] = useState<'matrix' | 'jobs'>('matrix')
   const [chosen, setDialog] = useState<'delete' | 'recommended'>()
@@ -226,7 +228,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   if (!state) return <div className="agent-operators-document" />
   const { model, draft } = state
   const editable = operatorsDocuments.canEdit(state.id)
-  const args = { tabId: state.id }
+  const args = agentDocumentArgs(state.id, 'activeDocumentIsAgentOperators')
   const verbs: Verb[] = [{ command: 'agentOperators.reload', args, label: 'Reload' }, { command: 'agentOperators.save', args, ...saveVerbLabel(true, state.changes), emphasis: 'primary' }]
   const operator = model?.operators.find(item => item.name === selected) ?? model?.operators[0]
   const notifyingJobs = (model?.jobs ?? []).filter(job => job.email || job.page || job.netSend)
@@ -263,12 +265,12 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   </>
   const tools = model?.sysadmin ? <span className="agent-operators-tools">
     <button type="button" disabled={!operatorsDocuments.canReload(state.id) || !model.alerts || state.changes > 0} title={state.changes > 0 ? agentObjectText.saveFirst : undefined} onClick={() => setDialog('recommended')}><Icon name="add" />Add Recommended Alerts…</button>
-    <button type="button" onClick={() => void commands.execute('agent.newOperator', { tabId: state.id }, 'toolbar')}><Icon name="add" />New Operator</button>
+    <button type="button" disabled={!live} onClick={() => void commands.execute('agent.newOperator', { tabId: state.id }, 'toolbar')}><Icon name="add" />New Operator</button>
   </span> : null
   return <>
     <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications"
       crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-      state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} kept={keptNotice(state, 'notifications', operatorsDocuments.live(state.id))} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
+      state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'notifications', live)} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
       attributes={{ 'data-agent-operators': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorsDocuments.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

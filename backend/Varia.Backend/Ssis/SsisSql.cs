@@ -15,11 +15,11 @@ internal static partial class SsisSql
 {
     /// <summary>The profile's role checks read as the live reads do (owner decision 4): IS_MEMBER waits on an uncommitted change to
     /// a role's members even under READ UNCOMMITTED (docs/integration-services.md), so they get the short lock timeout.</summary>
-    public const string ProfilePrologue = "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
+    public const string ProfilePrologue = OwnSql.Marker + "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
 
     /// <summary>Describe reads (D-ssis 4.2): READ COMMITTED when SSISDB runs RCSI (it then reads committed rows without
     /// waiting), otherwise READ UNCOMMITTED, which the catalog's own writes and nightly cleanup cannot block for long.</summary>
-    public static string ReadPrologue(bool rcsi) => "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL " + (rcsi ? "READ COMMITTED" : "READ UNCOMMITTED") + "; SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;\n";
+    public static string ReadPrologue(bool rcsi) => OwnSql.Marker + "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL " + (rcsi ? "READ COMMITTED" : "READ UNCOMMITTED") + "; SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;\n";
 
     /// <summary>The catalog's database state and user access, read on a connection outside it when opening it fails (4060): no
     /// row when it does not exist.</summary>

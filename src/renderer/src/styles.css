@@ -4472,9 +4472,14 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 :is(.document-heading, .activity-state) > .live-pill > span:last-child { align-self: baseline; }
 /* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e5; min-width: 30px; }
-/* A state that a read brings, or that changes its words, has the room of its usual ones all along, so none of them moves the title. */
+/* A state that a read brings, or that changes its words, has the room of its usual ones all along, and of the chip that says its server
+   was disconnected, so none of them moves the title. */
 .document-state-room { display: flex; flex: 0 1e5 auto; flex-direction: column; align-self: center; min-width: 30px; }
-.document-state-room::after { content: attr(data-room) / ''; height: 0; padding-inline: calc(var(--varia-space-2) + var(--varia-glyph-sm) + var(--varia-space-1)) var(--varia-space-2); overflow: hidden; overflow-wrap: anywhere; visibility: hidden; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+/* A document without a state of its own keeps only the chip's room, which gives all of itself up before the title is cut. */
+.document-state-room:not([data-room], :has(> :not(.document-progress))) { min-width: 0; }
+.document-state-room::before, .document-state-room::after { height: 0; padding-inline: calc(var(--varia-space-2) + var(--varia-glyph-sm) + var(--varia-space-1)) var(--varia-space-2); overflow: hidden; overflow-wrap: anywhere; visibility: hidden; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.document-state-room::before { content: attr(data-notice) / ''; border-inline: 1px solid transparent; /* the chip's */ }
+.document-state-room::after { content: attr(data-room) / ''; }
 .document-state-room > .status-pill, .document-state-room > .state-chip-trigger { align-self: flex-start; min-width: 30px; max-width: 100%; }
 /* A pill without an icon would leave a cut letter, so its word or two stay whole. */
 .document-heading > .status-pill:not(:has(> .icon, > .codicon)) { flex-shrink: 0; }
@@ -6155,11 +6160,21 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .agent-schedules-attach { display: flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .agent-schedules-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-left: 2px solid var(--varia-errorForeground); }
 .agent-schedules-confirm p { flex-basis: 100%; margin: 0; }
-/* A shared schedule once edited: the jobs the change moves, with the way out (Save as new schedule, or Copy for this job only). */
-.agent-schedule-shared-banner { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); }
-.agent-schedule-shared-banner > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-warningForeground); }
+/* A shared schedule: the jobs a change moves, a warning once there is one, with the way out (Save as new schedule, or Copy for this job only).
+   Its sentence lies over the unseen wordings of the other states and the jobs keep to one line, so neither an edit nor what is read or
+   attached changes its height and the fields' place.
+   Positioned, so that its hidden alert scrolls with it rather than lengthening the page. */
+.agent-schedule-shared-banner { position: relative; display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); box-shadow: inset 0 0 0 1px var(--varia-panel-border); font-size: var(--varia-size-sm); }
+.agent-schedule-shared-banner[data-edited] { box-shadow: none; background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.agent-schedule-shared-banner > [data-icon] { flex: none; margin-top: 2px; }
+.agent-schedule-shared-banner[data-edited] > [data-icon] { color: var(--varia-warningForeground); }
+.agent-schedule-shared-lines { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; }
+.agent-schedule-shared-lines > p { grid-area: 1 / 1; }
+.agent-schedule-shared-lines > [data-kept] { visibility: hidden; }
 .agent-schedule-shared-banner > div { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); min-width: 0; }
 .agent-schedule-shared-banner p { margin: 0; overflow-wrap: anywhere; }
+/* The room at its ends is for the focus ring of a link, which the cut would take. */
+.agent-schedule-shared-banner .agent-schedule-shared-names { box-sizing: content-box; width: 100%; height: var(--varia-line-sm); margin: -3px; padding: 3px; overflow: hidden; line-height: var(--varia-line-sm); white-space: nowrap; text-overflow: ellipsis; }
 .agent-schedules-link.inline { margin-left: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; }
 .agent-schedule-shared { display: inline-flex; align-items: center; height: 16px; margin-right: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); vertical-align: middle; }
 .agent-schedule-shared-note { color: var(--varia-warningForeground); }
@@ -7970,15 +7985,22 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-grid-wrap { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 0; }
 .agent-schedules-note { padding: var(--varia-space-3) var(--varia-space-2); }
 .agent-schedules-grid th { font-weight: 600; }
+/* The three columns of words share what the others leave, whatever their texts and the dot of an edited name take: they ask for no width, so an
+   edit moves no column and long texts are cut (their tooltips have them) before the last columns leave the view. */
+.agent-schedules-grid .agent-schedules-name { width: 25%; min-width: 17ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-when { width: 25%; min-width: 15ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-usedby { width: 20%; min-width: 10ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-owner { max-width: 16ch; }
 /* As wide as a run's date and time, so switching a schedule off or on does not move the columns before it. */
 .agent-schedules-grid .agent-schedules-next { min-width: 22ch; }
 @media (forced-colors: none) {
   .agent-schedules-grid tbody tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
   .agent-schedules-grid tbody tr[data-disabled]:not([aria-selected="true"]) { color: var(--varia-descriptionForeground); }
 }
-.agent-schedules-row { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; overflow: hidden; transition: none; }
+/* Every row keeps the room of the dot of unsaved changes, so an edit cuts nothing off the name. */
+.agent-schedules-row { display: inline-flex; align-items: center; gap: var(--varia-space-1); box-sizing: border-box; max-width: 100%; padding-inline-end: calc(6px + var(--varia-space-1)); overflow: hidden; transition: none; }
+.agent-schedules-row > .dirty-dot { margin-inline-end: calc(-6px - var(--varia-space-1)); }
 .agent-schedules-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.agent-schedules-row > .agent-schedule-tag { flex: none; }
 .agent-schedules-rail { background: var(--varia-sideBar-background); }
 .agent-schedules-detail { flex: 1; min-height: 0; gap: 0; padding: 0; border-left: 0; overflow: hidden; }
 .agent-schedules-detail-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
@@ -8030,6 +8052,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .agent-schedules-grid tbody tr:hover:not([aria-selected="true"]) { background: transparent; }
   .agent-schedules-grid tbody tr[aria-selected="true"]:hover,
   .agent-schedules-grid tbody tr[aria-selected="true"][data-disabled] { background: Highlight; color: HighlightText; }
+  .agent-schedules-grid tr[aria-selected="true"] .dirty-dot { background: HighlightText; }
   .agent-timeline-overlaps-head { border: 1px solid ButtonText; }
   .agent-timeline-overlaps-head:focus-visible { outline-color: Highlight; }
 }
