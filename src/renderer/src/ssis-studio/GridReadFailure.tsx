@@ -11,7 +11,8 @@ export interface GridReadFailure {
 /**
  * Why the grid of document `id` is empty, or null. `failure` is what the last read said while there are no rows,
  * `reading` a read that has shown none yet. While Retry reads again the message stays, so the button keeps the focus; once
- * rows take its place, the focus goes to their first field, unless the pane itself has taken it (`PaneKeyboard`).
+ * rows take its place, the focus goes to their first field, unless `PaneKeyboard` has given it to the
+ * pane's own first control before that, as in Package Variables.
  */
 export function useGridReadFailure(section: RefObject<HTMLElement | null>, { id, failure, reading, retry }: {
   readonly id: string

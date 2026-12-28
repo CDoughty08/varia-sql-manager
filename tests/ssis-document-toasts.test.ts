@@ -32,8 +32,10 @@ const toasts = () => notifications.getSnapshot().visible.map(({ severity, messag
 const settle = () => act(async () => { for (let turn = 0; turn < 4; turn++) await Promise.resolve() })
 
 /** Renders the document in a workbench that holds the notifications. */
-async function mount(element: ReactNode) {
+async function mount(element: ReactNode, pane?: string) {
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+  // What the dock puts around a pane, which PaneKeyboard finds it by.
+  if (pane) Object.assign(host.dataset, { pane, paneWorkspace: 'ssis' })
   let mounted = true
   const unmount = () => { if (mounted) act(() => root.unmount()); mounted = false; host.remove() }
   cleanups.push(unmount)
@@ -239,11 +241,11 @@ describe('a grid document of SSIS Studio', () => {
   })
 
   it.each([
-    ['variables', 'Loading variables…', 'Variable name BatchDate', (read: () => Promise<unknown>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: read as never, saveVariables: async () => variables })],
+    ['variables', 'Loading variables…', 'Filter package variables', (read: () => Promise<unknown>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: read as never, saveVariables: async () => variables })],
     ['parameters', 'Loading Project.params…', 'Parameter name BatchName', (read: () => Promise<unknown>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: read as never, saveParams: async () => batchParams, setSecret: async () => true })]
-  ])('keeps the focus on Retry while the %s are read again, and hands it to the first field once they are there', async (name, loadingText, field, element) => {
+  ])('keeps the focus on Retry while the %s are read again, and hands it on once they are there', async (name, loadingText, field, element) => {
     const reads: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = []
-    const { host, button, press } = await mount(element(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }) })))
+    const { host, button, press } = await mount(element(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }) })), name === 'variables' ? name : undefined)
     const failed = async () => { reads.at(-1)!.reject(new Error('The file is in use.')); await settle() }
     await failed()
     const retry = button('Retry')
