@@ -2,7 +2,7 @@ import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'rea
 import { keptAgentText } from '../../../shared/agent/kept'
 import type { IconId } from '../../../shared/icons'
 import { useCommandEnabled } from '../core/useCommand'
-import { useWorkbench } from '../core/WorkbenchContext'
+import { useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
@@ -68,10 +68,10 @@ interface NoticeAction {
 /** What a document waits for, as a chip in its header whose popover says it in full: nothing below the header moves. It goes by itself once that
  *  has come, and the focus it had goes to its document. */
 export function NoticeChip({ label, about, text, action }: { readonly label: string; readonly about: string; readonly text: string; readonly action?: NoticeAction }) {
-  const { documents } = useWorkbench()
+  const documents = useOptionalWorkbench()?.documents
   const [open, setOpen] = useState(false)
   return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={text}
-    popoverAriaLabel={about} autoFocusOnKeyboard onFocusLost={() => documents.focusAfterRead(documents.getSnapshot().activeId)}
+    popoverAriaLabel={about} autoFocusOnKeyboard onFocusLost={() => documents?.focusAfterRead(documents.getSnapshot().activeId)}
     triggerContent={<><Icon name="warning" /><span>{label}</span></>}>
     {dismiss => <>
       <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{text}</p></div>
