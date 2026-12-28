@@ -778,7 +778,7 @@ Messages).
   windows can each show their prompt at once; within one query a second prompt waits its turn (a windowed result's sort
   whose estimate arrives while Execute asks, say), and takes the first's place, announced, with focus on its Cancel
   if it was on the first. It takes focus (on Cancel) when focus is with that query (its editor,
-  output or Query Bar, or a popover its output opened; not its group's tabs, so arrowing through them passes a waiting query by)
+  output or Query Bar, or a popover its output opened; of its group's tabs only its own, for a run started since the query came into view, so arrowing through them passes a waiting query by)
   or nowhere in its window, in a window the user is in, with its title and cost in view in a query shorter than it (it
   scrolls). When the user is in another
   window or application but that window's focus was with the query, focus moves to the prompt there, without bringing

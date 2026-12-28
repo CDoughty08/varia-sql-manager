@@ -10,7 +10,7 @@ import { basename, resolve } from 'node:path'
 import { expandExplorerPath, explorerMenu, explorerRow, explorerStatics, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
-  documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, menubar, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
+  documentTab, documentTabId, documentTabs, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, menubar, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus, pageSelected,
   pinDocumentButton, pressToClose, queryBarButton, queryStatus, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, saveToolbarDot, selectOpenDocument,
   queryFacts, queryHintLabels, serverTypeChoice, statusBar, statusFactsRead, statusTransactionChip, submitConnect, tabNameBox, toolbarButton,
@@ -736,6 +736,16 @@ try {
     await expect(executingMark(documentTab(target, name))).toHaveCount(0)
     await expect(queryBarButton(group, 'Execute')).toBeEnabled()
   }
+  // A click on its tab leaves the keyboard on the tab; the prompt that Execute, pressed with the mouse, opens takes it.
+  const localTab = documentTab(page, local.name)
+  await documentTabs(page).getByRole('tab').first().click()
+  await localTab.click()
+  await expect(localTab).toBeFocused()
+  await queryBarButton(localGroup, 'Execute').click()
+  await expect(costPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(costPrompt(page)).toHaveCount(0)
+  await expect(localTab).toBeFocused()
   expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(executesBeforeCost)
   await application.evaluate(() => { globalThis.__qpState.dryRunBytes = undefined })
   await dockQueryPopoutBack(bqPop)
