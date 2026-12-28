@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
+import { Window as HappyWindow } from 'happy-dom'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import SsisColumnLineagePane from '../src/renderer/src/ssis-studio/properties/SsisColumnLineagePane'
 import SsisPropertiesPane from '../src/renderer/src/ssis-studio/properties/SsisPropertiesPane'
@@ -80,6 +82,68 @@ it('saves what is edited in Properties and Variables while the focus is there', 
   act(() => { root.unmount() })
   expect(activePanelId).toBeNull()
   host.remove()
+})
+
+it('goes back to saving the document once the user leaves Properties or Variables without the focus going straight to another element', async () => {
+  const { SsisDirtyAndPanelsController } = await import('../src/renderer/src/ssis-studio/services/dirty-and-panels')
+  for (const id of ['ssis-properties-dock', 'ssis-variables-dock'] as const) {
+    let snapshot = { ...initialSsisStudioSnapshot(), activePackageId: 'a', openPackages: [{ id: 'a' }], dirtyDocuments: [{ id: 'pkg:a' }, { id: 'ssis-vars:a' }] }
+    const controller = new SsisDirtyAndPanelsController({ getSnapshot: () => snapshot, patch: (next: object) => { snapshot = { ...snapshot, ...next } }, dirtyMap: new Map() } as never, undefined as never, undefined as never)
+    const ssisStudio = { getSnapshot: () => snapshot, setActivePanel: (panel: string | null) => controller.setActivePanel(panel) }
+    const Pane = () => createElement('section', { ...useSavePane(ssisStudio as never, id) }, createElement('input'))
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    act(() => { root.render([createElement(Pane, { key: 'p' }), createElement('div', { key: 'c', className: 'canvas', tabIndex: 0 }), createElement('div', { key: 's', className: 'splitter' }), createElement('div', { key: 'm', role: 'menubar' })]) })
+    const input = host.querySelector('input')!
+    const canvas = host.querySelector<HTMLElement>('.canvas')!
+    const splitter = host.querySelector('.splitter')!
+    const press = (element: Element, type = 'pointerdown') => { act(() => { element.dispatchEvent(new Event(type, { bubbles: true })) }) }
+    const edit = () => { act(() => { input.blur(); input.focus() }); expect(snapshot.activePanelId).toBe(id) }
+
+    // The focused control is gone, and the pane stays the one to save until the focus lands elsewhere.
+    edit()
+    act(() => input.blur())
+    press(document.body, 'keydown')
+    press(host.querySelector('[role=menubar]')!)
+    expect(snapshot.activePanelId).toBe(id)
+    act(() => canvas.focus())
+    expect(snapshot.activePanelId).toBeNull()
+
+    // A press on something that takes no focus leaves too, whether the focus goes with it or had gone before.
+    edit()
+    press(splitter)
+    expect(snapshot.activePanelId, 'the focus is still in the pane').toBe(id)
+    act(() => input.blur())
+    expect(snapshot.activePanelId).toBeNull()
+    edit()
+    act(() => input.blur())
+    press(splitter)
+    expect(snapshot.activePanelId).toBeNull()
+
+    // Another window of the workbench, where nothing has the focus.
+    const other = new HappyWindow() as unknown as Window
+    const popout = windows.add(other)
+    for (const leave of [
+      () => press(other.document.body, 'keydown'),
+      () => { const button = other.document.createElement('button'); other.document.body.append(button); button.focus() }
+    ]) {
+      edit()
+      act(leave)
+      expect(snapshot.activePanelId).toBeNull()
+    }
+    popout.dispose()
+
+    edit()
+    act(() => input.blur())
+    act(() => canvas.focus())
+    const saved: string[] = []
+    ;(controller as unknown as { dirtyCloseGuard: unknown }).dirtyCloseGuard = { saveDocument: async (doc: string) => { saved.push(doc); return true } }
+    await controller.saveActive()
+    expect(saved).toContain('pkg:a')
+    act(() => { root.unmount() })
+    host.remove()
+  }
 })
 
 it('keeps the active popped-out package when interacting with docked SSIS follower panes, .dv-tab headers, follower-owned menus, and menubar', async () => {
