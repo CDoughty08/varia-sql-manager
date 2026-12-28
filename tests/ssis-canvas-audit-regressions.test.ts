@@ -1481,8 +1481,8 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     // With the margin a designer leaves around its diagram, names would be harder to read.
     if (height > 180) {
       expect(camera.scale).toBeGreaterThan(computeFitCamera(scene.bounds, 520, height, { top: 34 }).scale * 1.1)
-      // Not flush with the legend or the edge either.
-      expect(Math.min(Math.min(...tops) - 34, height - Math.max(...ends))).toBeGreaterThan(2)
+      // It still leaves a little around the cards, 8 on each side at full size.
+      expect(camera.scale).toBeCloseTo(computeFitCamera({ x: 92, y: 92, width: 444, height: 300 }, 520, height, { top: 34 }).scale)
     }
     engine.dispose()
     raf.mockRestore()
