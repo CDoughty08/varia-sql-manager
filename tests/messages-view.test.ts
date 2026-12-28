@@ -77,6 +77,8 @@ describe('Messages and the status line', () => {
     // While it runs: hh:mm:ss as it ticks, no end time; batches for a script of several.
     expect(text(runSummary({ ...base, status: 'running', elapsedMs: 3000, rows: 1, completedBatches: 1, totalBatches: 3 }))).toBe('Executing · 1 row · 00:00:03 · 1/3 batches')
     expect(runSummary({ ...base, status: 'running' })).toMatchObject({ tone: 'running', icon: 'loading' })
+    expect(runSummary({ ...base, status: 'running', canceling: true })).toMatchObject({ tone: 'running', icon: 'loading', outcome: 'Canceling…', sentence: expect.stringMatching(/^Canceling query… · 204 rows · /) })
+    expect(runSummary({ ...base, status: 'cancelled', canceling: true }).outcome).toBe('Canceled')
     expect(runSummary({ ...base, status: 'completedWithErrors', completedBatches: 3, totalBatches: 3 })).toMatchObject({ outcome: 'Completed with errors', tone: 'warning', icon: 'warning', facts: ['204 rows', '0.184 s', 'at 22:44:51', '3/3 batches'] })
     expect(runSummary({ ...base, status: 'failed' })).toMatchObject({ outcome: 'Failed', tone: 'error', icon: 'error' })
     expect(runSummary({ ...base, status: 'cancelled' })).toMatchObject({ outcome: 'Canceled', tone: 'warning', icon: 'debug-stop' })

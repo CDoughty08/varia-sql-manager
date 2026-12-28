@@ -18,7 +18,8 @@ import { compareDetails, compareSources, compareText, type CompareInfo } from '.
 import { highlightText, type SetHighlights } from '../results/HighlightsService'
 import ComparisonToolbar from '../results/ComparisonToolbar'
 import { pivotStrip, type PivotInfo } from '../results/pivot'
-import { formatBytes, formatCount } from '../results/status'
+import { cancelingLabel, formatBytes, formatCount } from '../results/status'
+import { useCanceling } from '../results/use-canceling'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridShellBusy, type GridSpec, type StripLead } from './GridShell'
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
 import { gridOperation, operationNoun } from '../results/operations'
@@ -163,7 +164,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const runningId = useSyncExternalStore(queries.subscribe, () => queries.getSnapshot()[tabId]?.running?.queryId)
   const resultsRun = useSyncExternalStore(results.subscribe, () => { const run = results.getSnapshot()[tabId]; return run?.status === 'running' ? run.queryId : undefined })
   const previewed = useSyncExternalStore(results.subscribe, () => !!results.getSnapshot()[tabId]?.preview)
-  const running = runningId !== undefined && runningId === resultsRun
+  const running = runningId !== undefined && runningId === resultsRun, canceling = useCanceling(tabId, runningId)
   const gridArgs = { tabId, outputEntry: { key: entry.key, result: entry.handle.key } }
   const current = () => results.currentEntry(tabId, entry.key)?.handle === entry.handle
   const cancelKey = useKeybindingLabel('query.cancel')
@@ -555,7 +556,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   // While the query that filled the budget still runs, the strip can stop it: the catalogue's Cancel Executing Query, for this
   // grid's tab, whose running state stands in for the active tab's in the command's precondition.
   const stop = running && other !== undefined && other === truncation && stopsQuery(snapshot.truncated)
-    ? { label: 'Stop query', icon: commandDescriptor('query.cancel').icon, title: withKey(commandDescriptor('query.cancel').title, cancelKey), keys: cancelKey?.aria,
+    ? { label: canceling ? cancelingLabel : 'Stop query', icon: commandDescriptor('query.cancel').icon, title: withKey(commandDescriptor('query.cancel').title, cancelKey), keys: cancelKey?.aria,
       run: () => void commands.execute('query.cancel', { tabId, outputQueryId: runningId, state: { queryRunning: running } }, 'toolbar') }
     : undefined
   const offer = loadOffer({ loading, loadable, other, stopping: !!stop, sampleable })

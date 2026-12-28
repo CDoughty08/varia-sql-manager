@@ -56,6 +56,8 @@ export const parseStatusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, stri
   cancelled: 'Parse was canceled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
   detached: 'Parse was canceled.', superseded: 'Parse was canceled.'
 }
+/** A running query's sentence once Cancel was pressed, until the server has stopped it. */
+export const cancelingLead = (parseOnly = false): string => parseOnly ? 'Canceling parse…' : 'Canceling query…'
 const lostSentence = (parseOnly = false): string => `The SQL backend stopped while this query was ${parseOnly ? 'parsing' : 'running'}.`
 
 /** What the live region says when a run ends. */
@@ -92,6 +94,8 @@ const outcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>>
 const parseOutcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
   running: 'Parsing', completed: 'Parsed', completedWithErrors: 'Parsed with errors', failed: 'Parse failed', cancelled: 'Canceled', timedOut: 'Timed out', detached: 'Canceled', superseded: 'Canceled'
 }
+/** `outcomes.running` once Cancel was pressed; the Cancel button and a multi-server run's summary say the same. */
+export const cancelingLabel = 'Canceling…'
 /** A run's status as words inside a line of facts ("Run 3: completed with errors"). The status itself is a code. */
 export const runStatusWords: Readonly<Record<QueryStatus | 'lost', string>> = {
   completed: 'completed', completedWithErrors: 'completed with errors', failed: 'failed', cancelled: 'canceled', timedOut: 'timed out', detached: 'left running', superseded: 're-attached elsewhere', lost: 'connection lost'
@@ -112,10 +116,10 @@ export const endedStatus = (status: StatusKind, closedFrom?: Exclude<StatusKind,
  * how long it took (hh:mm:ss, ticking, while it runs) and when it ended. Results closed to free memory keep how the run
  * ended (`closedFrom`); a run the backend lost says only that, closed or not.
  */
-export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean }): RunSummary {
+export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean; canceling?: boolean }): RunSummary {
   const status = endedStatus(o.status, o.closedFrom)
   if (status === 'lost') { const lost = lostSentence(o.parseOnly); return { tone: 'error', icon: 'error', outcome: lost, facts: [], sentence: lost } }
-  const running = status === 'running', [tone, icon] = tones[status]
+  const running = status === 'running', canceling = running && !!o.canceling, [tone, icon] = tones[status]
   const facts = o.parseOnly
     ? [running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
     : [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`, running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
@@ -124,8 +128,8 @@ export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusK
   const time = running ? '' : endedAt(o.completedAt)
   if (time) facts.push(time)
   if (o.totalBatches > 1) facts.push(`${o.completedBatches}/${o.totalBatches} batches`)
-  const sentence = [(o.parseOnly ? parseStatusLeads : statusLeads)[status], ...facts.map(fact => time && fact === time ? `ended ${time}` : fact)].join(' · ')
-  return { tone, icon, outcome: o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
+  const sentence = [canceling ? cancelingLead(o.parseOnly) : (o.parseOnly ? parseStatusLeads : statusLeads)[status], ...facts.map(fact => time && fact === time ? `ended ${time}` : fact)].join(' · ')
+  return { tone, icon, outcome: canceling ? cancelingLabel : o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
 }
 
 /**

@@ -6,7 +6,7 @@ import { multiQueryTargetStatuses } from '../../../shared/contracts'
 import type { ProviderId } from '../../../shared/providers'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { RunStatus } from './ResultsService'
-import { endedStatus, formatCount, formatElapsed, multiRowsText, parseStatusLeads, plural, statusLeads } from './status'
+import { cancelingLead, endedStatus, formatCount, formatElapsed, multiRowsText, parseStatusLeads, plural, statusLeads } from './status'
 
 /** What a run waits for while Varia checks its safety or estimates its cost, before anything is sent. */
 export const checkingRun = 'Checking the query'
@@ -42,6 +42,8 @@ export interface QueryStatusInput {
   readonly session?: { readonly login?: string; readonly spid: number }
   readonly run?: QueryStatusRun
   readonly running: boolean
+  /** Cancel was pressed and the server has not stopped the run yet. */
+  readonly canceling?: boolean
   /** What a run that has sent nothing yet waits for (`useUnsentRunWaiting`); it is not `running` then. */
   readonly waiting?: string
   /** Multi-server or cross-engine mode and target states; when set, formats multi-target summary and outcomes. */
@@ -169,7 +171,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
       icon = 'loading'
       const withPhases = enabled.filter(target => target.phase !== undefined)
       const done = withPhases.filter(target => terminalMultiPhases.has(target.phase!)).length
-      text = withPhases.length ? `Executing on ${withPhases.length} ${plural(withPhases.length, 'target')} (${done}/${withPhases.length} settled)…` : statusLeads.running
+      text = input.canceling ? cancelingLead() : withPhases.length ? `Executing on ${withPhases.length} ${plural(withPhases.length, 'target')} (${done}/${withPhases.length} settled)…` : statusLeads.running
     } else if (bar && input.waiting) {
       ({ tone, icon, text } = waitingLine(input.waiting))
     } else if (bar && input.multiStatus && !input.running) {
@@ -209,7 +211,7 @@ export function queryStatusModel(input: QueryStatusInput): QueryStatusModel {
   const ended = bar && run && !input.running ? endedStatus(run.status, run.closedFrom ?? run.summary?.status) : undefined
   const leads = run?.parseOnly ? parseStatusLeads : statusLeads
   let tone: QueryStatusTone, icon: QueryStatusIcon, text: string, connectionSaid = false
-  if (input.running && bar) { tone = 'executing'; icon = 'loading'; text = leads.running }
+  if (input.running && bar) { tone = 'executing'; icon = 'loading'; text = input.canceling ? cancelingLead(run?.parseOnly) : leads.running }
   else if (bar && input.waiting) ({ tone, icon, text } = waitingLine(input.waiting))
   else if (connection?.lost) { tone = 'error'; icon = 'debug-disconnect'; text = 'Connection lost.'; connectionSaid = true }
   else if (ended && ended !== 'running') { tone = failed.has(ended) ? 'error' : 'ready'; icon = ended === 'lost' ? 'error' : icons[ended]; text = ended === 'lost' ? leads.failed : leads[ended] }

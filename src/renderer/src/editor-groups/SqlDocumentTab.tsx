@@ -14,6 +14,7 @@ import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { useQueryPromptWaiting, useUnsentRunWaiting } from '../query-prompts'
+import { useCanceling } from '../results/use-canceling'
 import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
 import { queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
@@ -96,8 +97,9 @@ function useTabConnection(workbench: Workbench, tab: QueryTab | undefined) {
  *  and is marked here too, for a tab not in view (`asking`). Until it is sent, the checks around the prompt are not execution either. */
 function useTabRun(workbench: Workbench, id: string) {
   const running = useServiceSelector(workbench.queries, snapshot => !!snapshot[id]?.running)
+  const canceling = useCanceling(id)
   const prompt = useQueryPromptWaiting(id), unsent = useUnsentRunWaiting(id)
-  return { executing: running && !unsent, asking: !!prompt, state: prompt ?? unsent ?? (running ? 'Executing' : undefined) }
+  return { executing: running && !unsent, asking: !!prompt, state: prompt ?? unsent ?? (running ? canceling ? 'Canceling' : 'Executing' : undefined) }
 }
 
 /** The language that tints a query tab's icon; undefined for any other document. */

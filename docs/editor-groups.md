@@ -19,7 +19,9 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   Once the query is sent, the button becomes a red **Cancel** with a live timer (`1.4s`), in the same place and with the
   keyboard focus it had. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost
   question waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query**
-  or what it waits for instead of **Executing**. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
+  or what it waits for instead of **Executing**. After you press Cancel, the button, the output's status line, the status
+  bar and the tab say **Canceling…** until the server has stopped the query; more presses do nothing. If the server found
+  nothing to stop, Cancel comes back. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
   Plan** and **Display Estimated Plan**, with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live
   Plan`, or `Actual + Live`) in the room of the longest one, so a choice moves no button after it; it returns focus to the
   query (`QueryBar.tsx`).
@@ -29,7 +31,7 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   its button says **Plan** in every state. At 960 px or less the key hint on Execute and the words of **Parse**, **Client
   Statistics** and **Read-Only** go, while the room of the scope label shrinks. In a bar of 700 px or less the scope
   label goes too, then the **Plan** label and the long words (**Run Selection** becomes **Run**, Cancel shows only its
-  time), and in the narrowest splits every button is an icon. Beside a BigQuery query's **Parameters** button the scope
+  time, and a query being canceled a spinner), and in the narrowest splits every button is an icon. Beside a BigQuery query's **Parameters** button the scope
   label goes at 860 px, so the estimate keeps its price. Wherever the label may be missing, a ring around Execute says
   that only the selection runs.
 - **Open transaction.** Its chip appears in the scope label's room, so no button moves when a transaction starts or ends:

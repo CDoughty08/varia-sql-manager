@@ -34,6 +34,8 @@ export interface RunningQuery {
   readonly mode?: MultiQueryMode
   /** Before dispatch (safety check, dry run or a prompt): nothing of the run was sent yet; Cancel stops locally. */
   readonly gated?: true
+  /** Asked to stop, until it ends or the request fails: the server can take a while (a rollback, a slow network). */
+  readonly canceling?: true
   readonly startedAt: number
   readonly kind?: 'estimate' | 'parse' | 'attach' | 'preview'
   readonly estimateMode?: EstimatedPlanMode
@@ -307,10 +309,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private readonly subscription: Disposable
   /** Each BigQuery query's session location, from its last job: a dataset in another location ends the session. */
   private readonly locations = new Map<string, string>()
-  /** Shows a note whose query has closed, as a notification. Set once the workbench is built. */
-  notify?: (text: string) => void
   /** Tabs whose BigQuery session a run may have given other default names, or a temporary table that hides one. */
   private readonly namesChanged = new Set<string>()
+  /** Shows a note whose query has closed, as a notification. Set once the workbench is built. */
+  notify?: (text: string) => void
   /** BigQuery's estimate and cost prompts before a run (BigQueryCostService.beforeExecute); resolves whether to run. */
   private costGate?: CostGate
   statementEstimate?: import('./bigquery-cost').BigQueryCostService['approveStatement']
@@ -383,11 +385,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   }
   /** The location of a BigQuery query's session, while it has one Varia knows of. */
   sessionLocation(id: string): string | undefined { return this.locations.get(id) }
-  /** Appends a line to the query's Messages at once, outside any execution (a messages-only view when no results are open). */
-  addSessionMessage(tabId: string, text: string, kind: 'info' | 'error' = 'info', direct = false): void {
   /** Whether a table name without its project may mean another table in this BigQuery query's session than the tab's project and
    *  dataset say, by what its runs sent or because the session was adopted from a job. */
   sessionNamesChanged(id: string): boolean { return this.namesChanged.has(id) }
+  /** Appends a line to the query's Messages at once, outside any execution (a messages-only view when no results are open). */
+  addSessionMessage(tabId: string, text: string, kind: 'info' | 'error' = 'info', direct = false): void {
     if (!this.disposed && this.documents.get(tabId)) this.results.addMessage?.(tabId, text, kind, direct)
   }
   /** Shows a BigQuery close's note: in the query's Messages while it is open, else as a notification naming it (`name`,
@@ -913,9 +915,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.requestedAttach.delete(id)
     this.statistics.sessionEnded(id)
     this.locations.delete(id)
+    this.namesChanged.delete(id)
     this.clearTxnWarningTimer(id)
     this.txnWarnedOpenedAt.delete(id)
-    this.namesChanged.delete(id)
     const state = this.getSnapshot()[id]
     if (state?.session || state?.bigQuerySession || state?.transaction)
       this.update(id, { ...state, session: undefined, bigQuerySession: undefined, transaction: undefined })
@@ -1853,12 +1855,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         }
       }
       submitted = true
-      const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, origin === 'recover')
-        : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
       if (bigQuery && !attach && !preview && !fresh && !this.namesChanged.has(tabId) && mayChangeSessionNames(sql)) {
         this.namesChanged.add(tabId)
         this.publish(this.getSnapshot())
       }
+      const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, origin === 'recover')
+        : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
         ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {}, ...fresh ? { noSession: true as const } : {},
         ...readOnly ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {},
@@ -2017,11 +2019,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const reportedBigQuery = summary?.bigQuerySession ? { connectionId: connection.id, info: summary.bigQuerySession }
       : fresh || attach?.adopt === false || preview || summary?.status === 'superseded' ? currentBigQuery : summary || sessionGone.has(code) ? undefined : currentBigQuery
     const bigQuerySession = this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId) && reportedBigQuery?.connectionId === connection.id ? reportedBigQuery : undefined
-    // A re-attach that adopted its job's session (a tab restored after a restart) runs in that session from now on, whatever
-    // the setting says for new tabs.
     // What an adopted session ran before is not known. One that is gone took its names with it.
     if (attach && bigQuerySession) this.namesChanged.add(tabId)
     else if (!bigQuerySession && !jobs.length && !lostInSummary && (summary && summary.status !== 'superseded' || sessionGone.has(code))) this.namesChanged.delete(tabId)
+    // A re-attach that adopted its job's session (a tab restored after a restart) runs in that session from now on, whatever
+    // the setting says for new tabs.
     if (attach && bigQuerySession && !this.documents.get(tabId)?.bigQueryMode) this.documents.update(tabId, { bigQueryMode: 'session' })
     const prevTabTxn = before?.transaction?.connectionId === connection.id ? before.transaction : undefined
     let liveTxn: TransactionIndicatorState | undefined
@@ -2136,7 +2138,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (this.getSnapshot()[tabId]?.running?.queryId === running.queryId) {
       const leave = answer === 'leave'
       try {
-        const response = leave ? await this.api.cancel(running.queryId, { detach: true }) : await this.api.cancel(running.queryId)
+        const response = leave ? await this.api.cancel(running.queryId, { detach: true }) : await this.sendCancel(tabId, running.queryId)
         if (!response.ok) throw new Error(response.error)
         if (!response.value.cancelled) throw new Error('The backend no longer has this query running.')
       } catch (error) { this.notify?.(`Close Results: the job could not be ${leave ? 'left running' : 'canceled'}. ${errorText(error)}`); return false }
@@ -2148,20 +2150,37 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** Cancels the active query, or the one running in `tabId`. */
   async cancel(tabId = this.documents.getSnapshot().activeId): Promise<void> {
     const running = this.getSnapshot()[tabId]?.running
-    if (!running || this.disposed) return
+    if (!running || running.canceling || this.disposed) return
     this.runEvidence?.invalidate(tabId)
     // Still waiting on its estimate or cost prompt: nothing was sent, so stopping it is local.
     if (this.stopGated(tabId, running.queryId)) return
     const pending = this.dispatchingStatements.get(running.queryId)
     if (pending) { pending.abort(); return }
+    this.results.announce?.(tabId, 'Canceling the query.')
     try {
-      const response = await this.api.cancel(running.queryId)
+      const response = await this.sendCancel(tabId, running.queryId)
       if (!response.ok) throw new Error(response.error)
     } catch (error) {
       const state = this.getSnapshot()[tabId]
       if (!this.disposed && state?.running?.queryId === running.queryId) this.update(tabId, { ...state, error: errorText(error) })
     }
     // A cancel acknowledgement is not completion; keep running until execute settles.
+  }
+  /** Sends the cancel, with the run marked as stopping at once. A request that fails, or finds nothing to stop, takes the mark back. */
+  private async sendCancel(tabId: string, queryId: string): ReturnType<QueryApi['cancel']> {
+    const mark = (canceling: boolean) => {
+      const state = this.getSnapshot()[tabId]
+      if (this.disposed || state?.running?.queryId !== queryId || !!state.running.canceling === canceling) return
+      const { canceling: _canceling, ...running } = state.running
+      this.update(tabId, { ...state, running: canceling ? { ...running, canceling } : running })
+    }
+    mark(true)
+    let accepted = false
+    try {
+      const response = await this.api.cancel(queryId)
+      accepted = response.ok && response.value.cancelled
+      return response
+    } finally { if (!accepted) mark(false) }
   }
   /**
    * Before sessions end (`action`), reads the open transaction of each idle query among `tabIds` from its session (a few
@@ -2335,7 +2354,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         if (!strict) { await this.cancel(tab.id); return }
         if (this.stopGated(tab.id, tab.queryId)) return
         try {
-          const response = await this.api.cancel(tab.queryId)
+          const response = await this.sendCancel(tab.id, tab.queryId)
           if (!response.ok) throw new Error(response.error)
         } catch (error) { throw new Error(`Query cancellation failed: ${errorText(error)} The execution outcome may be unknown; no tabs were closed.`) }
       }))

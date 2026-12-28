@@ -11,6 +11,7 @@ import { useTicker } from '../core/useTicker'
 import { observeResize, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { useCanceling } from './use-canceling'
 import { useGridSetting } from './useGridSetting'
 import { gridLimits as g } from '../grid/constants'
 import ResultsStack, { scrollbarSize, stackRoom } from '../grid/ResultsStack'
@@ -81,13 +82,14 @@ function RunStatus({ tab, tone, sentence, icon, outcome, facts }: { tab: TabResu
 
 /** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence with every fact is its tooltip.
  *  A run that ended without a summary took until it ended, not until now. */
-function RunSummaryView({ tab }: { tab: TabResults }) {
+function RunSummaryView({ tabId, tab }: { tabId: string; tab: TabResults }) {
   const { settings } = useWorkbench()
   const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
+  const canceling = useCanceling(tabId, tab.queryId)
   const now = useTicker(tab.status === 'running')
   const elapsedMs = tab.status === 'running' ? now - tab.startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   if (hasMultiSummary(tab)) {
-    const outcome = multiOutcomeInfo(tab)
+    const outcome = multiOutcomeInfo(tab, canceling)
     const tone = outcome.tone === 'ok' ? 'success' : outcome.tone === 'warn' ? 'warning' : outcome.tone === 'err' ? 'error' : 'running'
     const bytes = aggregateBytesProcessed(tab.multi!.targets)
     const facts = multiCounts(tab)
@@ -100,7 +102,7 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
   }
   const summary = runSummary({
     status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
-    bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly
+    bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly, canceling
   })
   return <RunStatus tab={tab} tone={summary.tone} sentence={summary.sentence} icon={summary.icon} outcome={summary.outcome} facts={summary.facts} />
 }
@@ -680,7 +682,7 @@ function OutputPane(props: Props) {
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} onFocusLost={toolsFocusLost} />}
       {pane === 'plan' && estimated ? <EstimatedPlanChip state={estimated} tabId={tabId} />
-        : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
+        : tab && !tab.messagesOnly ? <RunSummaryView tabId={tabId} tab={tab} /> : <span className="output-spacer" />}
       {tab?.jobNotice && <div className="job-strip job-notice" title={tab.jobNotice}>{tab.jobNotice}</div>}
       <OutputTools {...props} tab={tab} pane={pane} />
     </div>

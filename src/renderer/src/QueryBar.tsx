@@ -23,6 +23,8 @@ import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import StateChipPopover from './kit/StateChipPopover'
 import type { ReadOnlyBlockedState } from './services/queries'
 import { useUnsentRunWaiting } from './query-prompts'
+import { cancelingLabel } from './results/status'
+import { useCanceling } from './results/use-canceling'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
 
@@ -455,7 +457,10 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const canCancel = useCommandEnabled('query.cancel', commandArgs)
   // Reserved, but nothing is sent until its checks pass and its prompt is answered: Cancel stays, without the running color and time.
   const waiting = useUnsentRunWaiting(queryKey)
-  const timed = startedAt !== undefined && !waiting
+  // Cancel was pressed: the button says so until the server has stopped the query, and takes no more presses. Not disabled,
+  // which would lose the keyboard focus.
+  const canceling = useCanceling(queryKey)
+  const timed = startedAt !== undefined && !waiting && !canceling
   const keys = { execute: useKeybindingLabel('query.execute'), cancel: useKeybindingLabel('query.cancel') }
   const accent = useConnectionAccent(model.color)
   const accentStyle = accent ? { '--query-bar-accent': accent } as CSSProperties : undefined
@@ -538,18 +543,20 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
         className={`ui-button query-bar-action query-run ${running ? 'cancel' : 'execute primary'}`}
         data-waiting={waiting && running ? '' : undefined}
         data-selection={scope.selected && !running ? '' : undefined}
-        aria-label={running ? 'Cancel' : scope.label}
+        aria-label={running ? canceling ? cancelingLabel : 'Cancel' : scope.label}
+        aria-disabled={running && canceling || undefined}
         aria-keyshortcuts={running ? keys.cancel?.aria : keys.execute?.aria}
         disabled={running ? !canCancel : !canExecute}
         title={running
-          ? waiting ? withKey(`${waiting} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
+          ? canceling ? 'Canceling: waiting for the server to stop the query' : waiting ? withKey(`${waiting} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
           : isMulti && !model.live
             ? multiUnreadyHint
             : model.connection?.lost ? lostHint : withKey(scope.selected ? `${scope.label} · ${scope.detail}` : scope.label, keys.execute)}
         onPointerDown={keepFocus}
-        onClick={() => { beforeButtonExecute(); void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar') }}>
+        onClick={() => { beforeButtonExecute(); if (!(running && canceling)) void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar') }}>
         <span className="query-run-face">{running
-          ? <><Icon name="debug-stop" /><span className="query-bar-label" data-long={timed ? '' : undefined}>Cancel</span>{timed && <QueryElapsed startedAt={startedAt} />}</>
+          ? canceling ? <><Icon name="loading" spin /><span className="query-bar-label" data-long="">{cancelingLabel}</span></>
+            : <><Icon name="debug-stop" /><span className="query-bar-label" data-long={timed ? '' : undefined}>Cancel</span>{timed && <QueryElapsed startedAt={startedAt} />}</>
           : <><Icon name="play" /><span className="query-bar-label">{scope.selected ? <>Run<span data-long=""> Selection</span></> : scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}</span>
         <RunButtonRoom executeKey={keys.execute?.text} />
       </button>

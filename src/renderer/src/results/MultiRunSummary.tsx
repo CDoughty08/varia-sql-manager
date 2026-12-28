@@ -7,7 +7,8 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import type { MultiTargetLiveState, TabResults } from './ResultsService'
-import { formatCount, formatDuration, formatElapsed, multiRowsText, plural } from './status'
+import { cancelingLabel, formatCount, formatDuration, formatElapsed, multiRowsText, plural } from './status'
+import { useCanceling } from './use-canceling'
 
 export type MultiTone = 'running' | 'ok' | 'warn' | 'err' | 'muted'
 
@@ -20,9 +21,9 @@ export function multiModeLabel(mode: MultiQueryMode): string {
   }
 }
 
-/** Overall outcome label, tone, and icon for a multi-server run (live or settled). */
-export function multiOutcomeInfo(tab: Pick<TabResults, 'status' | 'closedFrom' | 'multi'>): { readonly label: string; readonly tone: MultiTone; readonly icon: IconId } {
-  if (tab.status === 'running') return { label: 'Running', tone: 'running', icon: 'loading' }
+/** Overall outcome label, tone, and icon for a multi-server run (live, `canceling` once asked to stop, or settled). */
+export function multiOutcomeInfo(tab: Pick<TabResults, 'status' | 'closedFrom' | 'multi'>, canceling = false): { readonly label: string; readonly tone: MultiTone; readonly icon: IconId } {
+  if (tab.status === 'running') return { label: canceling ? cancelingLabel : 'Running', tone: 'running', icon: 'loading' }
   if (tab.status === 'lost' || tab.closedFrom === 'lost') return { label: 'Backend stopped', tone: 'err', icon: 'error' }
   const mode = tab.multi?.mode
   const status: QueryMultiStatus | undefined = tab.multi?.status
@@ -108,6 +109,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
   const { results, output, queries, documents, settings } = useWorkbench()
   const prices = useServiceSnapshot(settings).values['queryExecution.bigQuery.showCost'] !== 'bytes'
   const now = useTicker(tab.status === 'running' && !compact)
+  const canceling = useCanceling(tabId, tab.queryId)
   const subscribe = useCallback((listener: () => void) => {
     const content = documents.onDidChangeContent?.(tabId, listener) ?? documents.getModel?.(tabId)?.onDidChangeContent(listener)
     const changed = documents.subscribe?.(listener)
@@ -118,7 +120,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
   const multi = tab.multi
   if (!multi || multi.targets.length === 0) return null
 
-  const outcome = multiOutcomeInfo(tab)
+  const outcome = multiOutcomeInfo(tab, canceling)
   const modeText = multiModeLabel(multi.mode)
   const elapsedMs = tab.status === 'running'
     ? Math.max(0, now - tab.startedAt)

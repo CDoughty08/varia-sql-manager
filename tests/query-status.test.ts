@@ -51,6 +51,8 @@ describe('the query status bar', () => {
     expect(lead({})).toEqual(['ready', 'plug', 'Connected.'])
     expect(lead({ connection: undefined })).toEqual(['disconnected', 'debug-disconnect', 'Disconnected.'])
     expect(lead({ running: true, run: run('running') })).toEqual(['executing', 'loading', 'Executing query…'])
+    expect(lead({ running: true, canceling: true, run: run('running') })).toEqual(['executing', 'loading', 'Canceling query…'])
+    expect(lead({ running: true, canceling: true, run: run('running'), multiMode: 'same', multiTargets: [{ provider: 'sqlserver', connected: true, enabled: true, phase: 'running' }] })).toEqual(['executing', 'loading', 'Canceling query…'])
     expect(lead({ run: run('completedWithErrors') })).toEqual(['ready', 'warning', 'Query completed with errors.'])
     expect(lead({ run: run('failed') })).toEqual(['error', 'error', 'Query failed.'])
     expect(lead({ run: run('cancelled') })).toEqual(['error', 'debug-stop', 'Query was canceled.'])
