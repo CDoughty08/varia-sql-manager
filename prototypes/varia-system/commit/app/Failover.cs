@@ -52,7 +52,6 @@ sealed class Failover(Proof proof, Pair pair)
         var failover = new Failover(proof, pair) { _coordinator = coordinator, _hasty = hasty };
         await failover.EachMomentAsync(rounds);
         await failover.MistakesAsync();
-        if (pair is SqlServerPair servers) await SqlServerMarks.PlannedAsync(proof, servers);
         if (pair is PostgresPair postgres) await PostgresCopies.WaitingAsync(proof, postgres);
     }
 

@@ -38,7 +38,7 @@ static class Cost
         return Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
 
-    public static async Task MeasureAsync(SqlServerTarget target, int rounds, Action<string> say, Action<string, bool, string?> give)
+    public static async Task MeasureAsync(SqlServerTarget target, int rounds, Action<string> say, Action<string, bool, string?> give, SqlServerTarget? ordinary = null)
     {
         // Many tables, half of them with a trigger, so that the look has something to search.
         await target.ScalarAsync($"""
@@ -111,5 +111,19 @@ static class Cost
                 many.Add(tookAll);
             }
         give("the cost of the look for triggers is measured", right, $"among {Tables} tables, reading the SQL included: one table {Times(looks)}; {Names} tables {Times(many)}");
+        if (ordinary is null) return;
+        // An administrator sees everything. For another login the server checks its rights on each trigger and table.
+        List<double>[] both = [[], []];
+        await using (var administrators = await target.BeginAsync("look", "look"))
+        await using (var ordinarys = await ordinary.BeginAsync("look", "look"))
+            for (int i = 0; i < rounds * 2; i++)
+            {
+                string? found = null;
+                string sql = $"INSERT dbo.Many{i % (Tables / 2) * 2 + 1} VALUES (1, 1, 1)";
+                double took = await TimeAsync(async () => found = await (i % 2 == 0 ? administrators : ordinarys).WhyAskFirstAsync(null, false, sql));
+                right &= found is null;
+                if (i >= 40) both[i % 2].Add(took);
+            }
+        give("the cost of the look for triggers is measured for an ordinary login", right, $"one table among {Tables}, by turns: an administrator {Times(both[0])}; a login that may write to every table of the schema {Times(both[1])}");
     }
 }

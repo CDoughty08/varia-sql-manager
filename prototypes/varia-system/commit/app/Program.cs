@@ -14,7 +14,7 @@ switch (args[0])
     case "servers": await Proof.RunAsync(args[1..], PostgresServers.AllAsync); break;
     case "safeguards": await Proof.RunAsync(args[1..], Safeguards.AllAsync); break;
     case "failover": await Proof.RunPairsAsync(args[2..], (proof, a, b) => Failover.AllAsync(proof, a, b, int.Parse(args[1]))); break;
-    case "cost": await Proof.RunAsync(args[1..], proof => Cost.MeasureAsync((SqlServerTarget)proof.Target, 400, proof.Say, proof.Case)); break;
+    case "cost": await Proof.RunAsync(args[1..], proof => Cost.MeasureAsync((SqlServerTarget)proof.Target, 400, proof.Say, proof.Case, new SqlServerTarget(proof.Sees))); break;
     case "cost-here": await Cost.HereAsync(); break;
     case "time": await Proof.RunAsync([], Sentences.TimeAsync); break;
     default: throw new ArgumentException($"Unknown part {args[0]}.");
@@ -41,7 +41,9 @@ sealed class Proof
     public static Task RunPairsAsync(string[] pairs, Func<Proof, Box, Box, Task> part) => RunAsync(pairs, [.. pairs.Select(async pair =>
     {
         var proof = new Proof { _name = $"{pair}: " };
-        await part(proof, new Box($"{pair}-a"), new Box($"{pair}-b"));
+        // The others go on for many minutes, and their end would otherwise come before this error.
+        try { await part(proof, new Box($"{pair}-a"), new Box($"{pair}-b")); }
+        catch (Exception error) { proof.Say($"broke: {error}"); throw; }
         return proof;
     })]);
 

@@ -183,6 +183,12 @@ sealed class PostgresTarget(Server server) : ITarget
             CREATE FUNCTION elsewhere(step text, attempt text) RETURNS text LANGUAGE sql SECURITY DEFINER AS $$
               SELECT dblink_exec('host=/var/run/postgresql user=postgres dbname={server.Database}', format('INSERT INTO loaded (step, attempt, n, note) VALUES (%L, %L, 1, '''')', step, attempt)) $$
             """);
+        // The same, without waiting for its end.
+        await ScalarAsync($"""
+            CREATE FUNCTION later(step text, attempt text) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$
+              SELECT dblink_connect('later', 'host=/var/run/postgresql user=postgres dbname={server.Database}');
+              SELECT dblink_send_query('later', format('SELECT pg_sleep(3); INSERT INTO loaded (step, attempt, n, note) VALUES (%L, %L, 1, '''')', step, attempt)) $$
+            """);
         await ScalarAsync("CREATE PROCEDURE fails_elsewhere(step text, attempt text) LANGUAGE plpgsql AS $$ BEGIN PERFORM elsewhere(step, attempt); RAISE EXCEPTION 'no'; END $$");
         await ScalarAsync("""
             CREATE FUNCTION does() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -306,12 +312,16 @@ sealed class PostgresTarget(Server server) : ITarget
         /// <summary>An ERROR ends the transaction and not the connection. FATAL and PANIC end the connection, and can come after a commit.</summary>
         private static bool Lives(PostgresException error) => error.InvariantSeverity == "ERROR";
 
+        private string? _notLikeAsked;
+
         public async Task<(Outcome, string?)> CommitAsync()
         {
+            // If something ends the waiting for the copy, the commit succeeds all the same, and only a warning tells.
+            connection.Notice += (_, said) => { if (said.Notice.InvariantSeverity == "WARNING") _notLikeAsked = $"warning {said.Notice.SqlState}: {said.Notice.MessageText}, {said.Notice.Detail}"; };
             try
             {
                 await transaction.CommitAsync();
-                return (Outcome.Committed, null);
+                return (Outcome.Committed, _notLikeAsked);
             }
             catch (PostgresException error) when (Lives(error)) { return (Outcome.Failed, $"error {error.SqlState}"); }
             catch (PostgresException error) { return (Outcome.NoAnswer, $"error {error.SqlState}, {error.InvariantSeverity}"); }

@@ -61,6 +61,7 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             if (waited.Elapsed.TotalSeconds > 25)
             {
                 waited.Restart();
+                Console.WriteLine($"  {Main.Name}: {database} is not copied yet: {await SeedingAsync(Main, database)} | {await SeedingAsync(Copy, database)}");
                 await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] MODIFY REPLICA ON N'{_names[Copy]}' WITH (SEEDING_MODE = AUTOMATIC)");
             }
             return (int)(await Master(Main).ScalarAsync("SELECT count(*) FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID(@database) AND is_local = 0 AND synchronization_state_desc = @state",
@@ -70,6 +71,13 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         if (!side.Behind) await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{database}] SET (REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 1)");
         await UntilAsync($"the copy of {database} can be read", async () => { await new SqlServerTarget(Direct(Copy, side)).CountAsync(""); return true; });
     }
+
+    private static async Task<string> SeedingAsync(Box box, string database) => $"{await Master(box).ScalarAsync($"""
+        SELECT CONCAT((SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(s.start_time, ' ', s.current_state, ' ', s.failure_state_desc, ' ', s.error_code, ' tried ', s.number_of_attempts)), '; ') FROM sys.dm_hadr_automatic_seeding AS s JOIN sys.availability_groups AS g ON g.group_id = s.ag_id WHERE g.name = '{database}'),
+          ' / replicas: ', (SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(role_desc, ' ', connected_state_desc, ' ', last_connect_error_number)), '; ') FROM sys.dm_hadr_availability_replica_states AS r JOIN sys.availability_groups AS g ON g.group_id = r.group_id WHERE g.name = '{database}'),
+          ' / database: ', (SELECT CONCAT(state_desc, ' ', DATABASEPROPERTYEX(name, 'Updateability')) FROM sys.databases WHERE name = '{database}'),
+          ' / states: ', (SELECT STRING_AGG(CONVERT(nvarchar(max), CONCAT(is_local, ' ', synchronization_state_desc, ' ', suspend_reason_desc)), '; ') FROM sys.dm_hadr_database_replica_states WHERE database_id = DB_ID('{database}')))
+        """)}";
 
     public override Task FallBehindAsync(Side side) => Master(Main).ScalarAsync($"ALTER DATABASE [{side.Database}] SET HADR SUSPEND");
 
@@ -86,15 +94,6 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         if (!side.Behind) await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] SET (REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 0)");
         await UntilAsync($"{side.Database} can be written", async () => (string)(await new SqlServerTarget(Direct(Copy, side)).ScalarAsync("SELECT CONVERT(varchar(20), DATABASEPROPERTYEX(DB_NAME(), 'Updateability'))"))! == "READ_WRITE");
         _marks[side] = _marks[side] with { After = await ReadMarkAsync(Copy, side) };
-    }
-
-    /// <summary>The main server gives its part away, and the copy takes it. Nothing is killed.</summary>
-    public async Task<T> PlannedAsync<T>(Side side, Func<SqlServerMarks.Mark, SqlServerMarks.Mark, SqlServerMarks.Mark, T> result)
-    {
-        await BeforeTheKillAsync(side);
-        await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] SET (ROLE = SECONDARY)");
-        await PromoteAsync(side);
-        return result(_marks[side].Main, _marks[side].Copy, _marks[side].After);
     }
 
     protected override async Task OpenOldAsync(Side side)

@@ -14,20 +14,22 @@ static class PostgresCopies
         await pair.FallBehindAsync(side);
         var admin = (PostgresTarget)side.Target;
         const string local = "SET synchronous_commit = local";
-        (string Name, string? Sql, bool Looks, int Timeout, string? Ends)[] ways =
+        const string switches = "SQL of your own switches the waiting off";
+        // Warned: the server confirms it, and only a warning tells that the copy may not have it.
+        (string Name, string? Sql, bool Looks, int Timeout, string? Ends, bool Confirmed, bool Warned)[] ways =
         [
-            ("nothing ends the waiting", null, true, 30, null),
-            ("SQL of your own switches the waiting off, and Rune does not set it back", local, false, 30, null),
-            ("SQL of your own switches the waiting off, and Rune sets it back before the commit", local, true, 30, null),
-            ("an administrator cancels the request", null, true, 30, "pg_cancel_backend"),
-            ("an administrator ends the connection", null, true, 30, "pg_terminate_backend"),
-            ("the driver's own time runs out", null, true, 2, null)
+            ("a commit that waits for its copy is not confirmed", null, true, 30, null, false, false),
+            ($"{switches}, and Rune sets it back before the commit", local, true, 30, null, false, false),
+            ($"left out: {switches}, and the commit is confirmed without the copy", local, false, 30, null, true, false),
+            ("a commit that waits for its copy is not confirmed if an administrator ends its connection", null, true, 30, "pg_terminate_backend", false, false),
+            ("a limit: an administrator cancels a commit that waits for its copy, and it is confirmed with a warning", null, true, 30, "pg_cancel_backend", true, true),
+            ("a limit: the driver's own time runs out for a commit that waits for its copy, and it is confirmed with a warning", null, true, 2, null, true, true)
         ];
         var loads = new List<(int Way, string Step, ILoad Load, Task<(Outcome Outcome, string? Why)> Commit)>();
         for (int way = 0; way < ways.Length; way++)
             for (int i = 0; i < Loads; i++)
             {
-                var (_, sql, looks, timeout, ends) = ways[way];
+                var (_, sql, looks, timeout, ends, _, _) = ways[way];
                 string step = Guid.NewGuid().ToString("N");
                 var load = await new PostgresTarget(side.Sees) { Timeout = timeout }.BeginAsync(step, step);
                 await load.AddRowsAsync(0, WorkerSettings.Rows);
@@ -51,16 +53,17 @@ static class PostgresCopies
         await pair.TakeOverAsync();
         for (int way = 0; way < ways.Length; way++)
         {
-            int confirmed = 0, before = 0, there = 0;
+            int confirmed = 0, warned = 0, there = 0;
+            string? said = null;
             for (int i = 0; i < loads.Count; i++)
             {
                 if (loads[i].Way != way) continue;
-                if (ended[i].Outcome == Outcome.Committed) confirmed++;
-                if (early[i]) before++;
+                // Only what was said while the main server lived.
+                if (early[i] && ended[i].Outcome == Outcome.Committed) confirmed++;
+                if (ended[i] is { Outcome: Outcome.Committed, Why: { } why }) { warned++; said = why; }
                 if (await admin.CountAsync(loads[i].Step) > 0) there++;
             }
-            string detail = $"{confirmed} of {Loads} confirmed, {before} ended before the kill, {there} on the copy";
-            proof.Say($"a commit waits for its copy, {ways[way].Name}: {detail}, such as {ended[loads.FindIndex(one => one.Way == way)]}");
+            proof.Case(ways[way].Name, confirmed == (ways[way].Confirmed ? Loads : 0) && warned == (ways[way].Warned ? Loads : 0) && there == 0, $"{confirmed} of {Loads} confirmed, {warned} with a warning, {there} on the copy{(said is null ? "" : $"; {said}")}");
         }
         foreach (var one in loads) await one.Load.DisposeAsync();
         await pair.OldMainComesBackAsync();

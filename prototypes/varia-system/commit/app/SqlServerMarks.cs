@@ -26,17 +26,4 @@ sealed class SqlServerMarks(Proof proof)
             proof.Case(group.Key.Behind ? "behind: a failover to a copy that was behind gives the database a new recovery_fork_guid" : "complete: a failover to a complete copy keeps the recovery_fork_guid",
                 group.Count() == rounds && group.All(one => one.Main.Fork != "" && one.Main.Fork != one.After.Fork == group.Key.Behind), Describe(group));
     }
-
-    /// <summary>A failover without a kill, once for each target: the main server gives its part away first.</summary>
-    public static async Task PlannedAsync(Proof proof, SqlServerPair pair)
-    {
-        var marks = new SqlServerMarks(proof);
-        await pair.LinkAsync();
-        foreach (var side in pair.Sides)
-        {
-            await pair.BackUpLogAsync(side);
-            marks._all.Add(await pair.PlannedAsync(side, (main, copy, after) => new Around(side, main, copy, after, main)));
-        }
-        foreach (var one in marks._all) proof.Say($"a planned failover, {(one.Side.Behind ? "without waiting for the copy, which had everything" : "with a copy that each commit waits for")}: {Describe([one])}");
-    }
 }
