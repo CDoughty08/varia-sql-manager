@@ -5,7 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { CARD_BADGE_HEIGHT, CARD_FIRST_BADGE_MIDDLE, CARD_SECOND_BADGE_MIDDLE, secondBadgeFits, TASK_HEIGHT } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { buildDataFlowScene, DF_CARD_HEADER_HEIGHT, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
@@ -207,6 +207,21 @@ describe('bringing added items into view', () => {
   it('shows the first of several items that do not fit, where the corner of the rectangle around them is empty', () => {
     const next = computeRevealItemsCamera([card(3000, 0), card(0, 2000)], { x: 0, y: -900, scale: 1 }, view, overlays)!
     expect(meets(onScreen(card(3000, 0), next), { x: 0, y: CANVAS_TOP_INSET, ...view })).toBe(true)
+  })
+
+  it('shows a line between two cards that do not fit together, or at least its label', () => {
+    const ends = [card(0, 200), card(330, 200)], y = 232, zoomed = { x: 0, y: -400, scale: 2.5 }
+    const line = [{ x: 228, y }, { x: 330, y }], label = { x: 224, y: y - 9, width: 110, height: 18 }
+    const shown = (rect: Rect, camera: Camera) => { const box = onScreen(rect, camera); return box.x >= 0 && box.x + box.width <= 600 && box.y >= CANVAS_TOP_INSET && box.y + box.height <= 700 }
+    const small = { width: 600, height: 700 }, near = computeRevealLineCamera(ends, line, label, zoomed, small, overlays)!
+    expect([shown(label, near), near.scale]).toEqual([true, 2.5])
+    // It stays where it is once the line can be seen, and both ends come first where they fit.
+    expect(computeRevealLineCamera(ends, line, label, near, small, overlays)).toBeNull()
+    const both = computeRevealLineCamera(ends, line, label, { x: -900, y: 0, scale: 1 }, small, overlays)!
+    expect(ends.map(end => shown(end, both))).toEqual([true, true])
+    // A line longer than the canvas shows its middle.
+    const long = computeRevealLineCamera([card(0, 200), card(4000, 200)], [{ x: 228, y }, { x: 4000, y }], { ...label, x: 2060 }, { x: 0, y: 0, scale: 1 }, small, overlays)!
+    expect(shown({ ...label, x: 2060 }, long)).toBe(true)
   })
 
   it('takes several items as one rectangle', () => {

@@ -47,6 +47,8 @@ export interface DataFlowLivePropertySourceHost {
   toggleLiveDataViewer(pathId: string): void
   save(): Promise<boolean>
   openComponentEditor(componentId: string): void
+  /** Selects one component or path, in view; without either, clears the selection, which stands for the task itself. */
+  selectOnSurface?(selection: { readonly componentId?: string; readonly pathId?: string }): void
 }
 
 export interface DataFlowLivePropertySourceHandle {
@@ -337,6 +339,10 @@ export function createDataFlowLivePropertySource(
     },
     isDirty: () => host.isDirty(),
     save: () => host.save(),
+    selectOnSurface: target => {
+      if (target.kind === 'executable' && target.executableId === host.taskId) host.selectOnSurface?.({})
+      else if (ownsTarget(target)) host.selectOnSurface?.(target.kind === 'dfComponent' ? { componentId: target.componentId } : { pathId: target.pathId })
+    },
     editRich: target => {
       if (target.kind === 'dfComponent' && ownsTarget(target)) {
         host.openComponentEditor(target.componentId)

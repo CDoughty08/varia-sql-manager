@@ -265,6 +265,14 @@ describe('PR 3 — SsisDocumentService', () => {
     expect(docs.variables.boundTarget?.packageId).toBe(docs.active?.packageId)
   })
 
+  it('keeps the properties read from the file while the package opens', () => {
+    const { docs } = createHarness()
+    const properties = { packageName: 'Main', properties: {} }
+    docs.properties.setDraft({ targetKey: 'package:pkg-1', target: { kind: 'package', packageId: 'pkg-1', packageName: 'Main.dtsx' }, label: 'Main.dtsx', base: properties, value: properties, dirty: false, saving: false })
+    docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    expect(docs.properties.draft('package:pkg-1')?.value).toBe(properties)
+  })
+
   it('keeps the Variables pane on the active package when an unloaded project takes its tabs away', () => {
     const base = makeWorkspace().projects[0]!
     const second = { ...base, id: 'proj-2', projectKey: 'proj-2', name: 'OpsEtl', packages: [{ ...base.packages[0]!, id: 'ops-1', name: 'Ops.dtsx' }] }
@@ -284,7 +292,7 @@ describe('PR 3 — SsisDocumentService', () => {
     const { docs, pushWorkspace } = createHarness({ initialWorkspace: makeWorkspace({ projects: [base, second] }) })
     docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
     await docs.variables.load('proj-1', 'pkg-1', 'Main.dtsx')
-    docs.variables.updateRow('pkg-1', 'none', {}) // An unsaved edit.
+    docs.variables.removeVariable('pkg-1', 'none') // An unsaved edit.
     const ops = docs.openPackage({ id: 'ops-1', name: 'Ops.dtsx', projectId: 'proj-2', solutionId: 'sol-1' })
     expect(docs.variables.boundTarget?.packageId).toBe('pkg-1')
     docs.activate(docs.openOverview('sol-1', 'Sales.sln').id)

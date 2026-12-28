@@ -342,6 +342,7 @@ export interface PackageLivePropertySourceDeps {
   readonly commitModel: (nextModel: PackageDesignerModel, rekeyedDataFlows?: boolean) => void
   readonly isDirty: () => boolean
   readonly save: () => Promise<boolean>
+  readonly selectOnSurface?: (target: SsisPropertyTarget) => void
   readonly editExecutable?: (executableId: string) => void
   readonly editConstraint?: (constraintId: string) => void
 }
@@ -387,6 +388,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
     ...(deps.projectId ? { projectId: deps.projectId } : {}),
     revision: () => deps.getRevision(),
     subscribe: listener => deps.subscribe(listener),
+    ...(deps.selectOnSurface ? { selectOnSurface: deps.selectOnSurface } : {}),
 
     describe(target: SsisPropertyTarget): readonly SsisPropertyDescriptor[] | null {
       const model = deps.getModel()
@@ -538,6 +540,18 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
         default:
           return false
       }
+    },
+
+    takeFileEdits(base: SsisPackagePropertiesDto, value: SsisPackagePropertiesDto): boolean {
+      const model = deps.getModel()
+      const meta = deps.getGraphMeta()
+      if (!model || !meta) return false
+      const prev = effectivePackageProps(model, meta)
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+      const keys = [...new Set([...Object.keys(base), ...Object.keys(value)])] as (keyof SsisPackagePropertiesDto)[]
+      const edits = keys.filter(key => !same(base[key], value[key]) && !same(prev[key], value[key])).map(key => [key, value[key]])
+      if (edits.length > 0) deps.commitModel({ ...model, packageProperties: { ...prev, ...Object.fromEntries(edits) }, layout: { ...model.layout, dataFlows: deps.getAuthoritativeDataFlows() } })
+      return true
     },
 
     valueProblem(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): string | null {

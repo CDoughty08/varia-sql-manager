@@ -34,11 +34,11 @@ import { stylesheetRules } from './fixtures/css-rules'
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 // The comparison's canvas needs WebGL; its zoom controls only need what they call and what the camera reports.
-const diffEngine = vi.hoisted(() => ({ camera: undefined as ((camera: { x: number; y: number; scale: number }) => void) | undefined, zoom: vi.fn(), resetZoom: vi.fn(), zoomToFit: vi.fn() }))
+const diffEngine = vi.hoisted(() => ({ camera: undefined as ((camera: { x: number; y: number; scale: number }) => void) | undefined, overlays: undefined as (() => unknown) | undefined, zoom: vi.fn(), resetZoom: vi.fn(), zoomToFit: vi.fn() }))
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     zoom = diffEngine.zoom; resetZoom = diffEngine.resetZoom; zoomToFit = diffEngine.zoomToFit
-    constructor(options: { onCameraChanged: NonNullable<typeof diffEngine.camera> }) { diffEngine.camera = options.onCameraChanged }
+    constructor(options: { onCameraChanged: NonNullable<typeof diffEngine.camera>; overlays?: () => unknown }) { diffEngine.camera = options.onCameraChanged; diffEngine.overlays = options.overlays }
     update() {} updateDataFlow() {} setRunActive() {} colors() {} dispose() {}
   }
 }))
@@ -102,6 +102,10 @@ describe('zoom controls', () => {
     expect(diffEngine.zoom.mock.calls.map(([factor]) => factor > 1)).toEqual([false, true])
     expect(diffEngine.resetZoom).toHaveBeenCalledOnce()
     expect(diffEngine.zoomToFit).toHaveBeenLastCalledWith()
+    // The legend and these buttons are never away, so their row is taken in a low canvas too.
+    const bar = host.querySelector<HTMLElement>('.ssis-diff-canvas-toolbar')!
+    Object.defineProperties(bar, { offsetTop: { value: 8 }, offsetHeight: { value: 26 } })
+    expect(diffEngine.overlays!()).toEqual({ top: 34, bar: 34 })
   })
   it('reads out, percentage, in and fit, and the percentage resets the zoom', () => {
     const store = new ZoomStore(0.66), zoom = vi.fn(), reset = vi.fn(), fit = vi.fn()

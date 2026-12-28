@@ -481,13 +481,11 @@ describe('SSIS Studio wide-screen and narrow-pane parameter and variable editor 
   })
 })
 
-describe('SSIS Studio PR Diff visibility containment and Close button', () => {
-  it('hides SemanticDiffView when visible={false} and wires explicit Close button', () => {
-    const onClose = vi.fn()
+describe('SSIS Studio PR Diff visibility containment', () => {
+  it('hides SemanticDiffView when visible={false} and leaves closing to the document tab', () => {
     const { host, rerender } = mount(createElement(SemanticDiffView, {
       workspace: sampleWorkspace,
-      visible: true,
-      onClose
+      visible: true
     }))
 
     const root = host.querySelector('[data-testid="ssis-semantic-diff-view"]') as HTMLElement
@@ -495,15 +493,11 @@ describe('SSIS Studio PR Diff visibility containment and Close button', () => {
     expect(root.classList.contains('is-hidden')).toBe(false)
     expect(root.getAttribute('aria-hidden')).toBeNull()
 
-    const closeBtn = host.querySelector('[data-testid="ssis-semantic-diff-close"]') as HTMLButtonElement
-    expect(closeBtn).not.toBeNull()
-    act(() => { closeBtn.click() })
-    expect(onClose).toHaveBeenCalledTimes(1)
+    expect([...host.querySelectorAll('button')].filter(button => /close/i.test(`${button.textContent} ${button.getAttribute('aria-label')}`))).toEqual([])
 
     rerender(createElement(SemanticDiffView, {
       workspace: sampleWorkspace,
-      visible: false,
-      onClose
+      visible: false
     }))
     expect(root.classList.contains('is-hidden')).toBe(true)
     expect(root.getAttribute('aria-hidden')).toBe('true')

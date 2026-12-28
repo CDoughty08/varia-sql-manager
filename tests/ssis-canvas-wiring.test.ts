@@ -8,6 +8,7 @@ import type { SsisDataFlowComponentDto, SsisDataFlowGraphDto } from '../src/shar
 import { scopeItemsAround, scopePosition } from '../src/shared/ssis-studio/expression-scope'
 import type { SsisPackageScopeView } from '../src/shared/ssis-studio/expressions'
 import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
+import type { SsisPropertyTarget } from '../src/shared/ssis-studio/properties'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { MenuTarget } from '../src/renderer/src/menus/targets'
@@ -19,12 +20,14 @@ import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/c
 import { PackageDesignerSessionStore, type PackageDesignerStoreHost } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import { minimapVisibilityStore } from '../src/renderer/src/ssis-studio/canvas/minimap-visibility'
 import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
+import { CANVAS_TOP_INSET } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
+interface Line { readonly id: string; readonly mid: { readonly x: number; readonly y: number } }
+interface FakeEngine { readonly options: SsisCanvasOptions; drawn: readonly Line[]; items: readonly Placed[]; selected: ReadonlySet<string>; lines: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
 const engines = vi.hoisted((): FakeEngine[] => [])
 /** While `held`, a canvas is not laid out, like that of a tab in the background. `release` shows it. */
 const layout = vi.hoisted(() => ({ held: false, waiting: [] as (() => void)[] }))
@@ -33,6 +36,8 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     items: readonly Placed[]
     selected: ReadonlySet<string> = new Set()
+    lines: ReadonlySet<string> = new Set()
+    drawn: readonly Line[] = []
     readonly cameras: Camera[] = []
     runReveals = 0
     fits = 0
@@ -58,8 +63,8 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     cancelRunReveal() { this.revealPending = false }
     zoomToFit() { this.fits++ }
     setRunActive(active: boolean) { this.runActive = active }
-    update(scene: SsisCanvasOptions['scene'], selected: ReadonlySet<string>) { this.options.scene = scene; this.items = scene.nodes; this.selected = selected }
-    updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
+    update(scene: SsisCanvasOptions['scene'], selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.options.scene = scene; this.items = scene.nodes; this.drawn = scene.constraints; this.selected = selected; this.lines = lines }
+    updateDataFlow(scene: { components: readonly Placed[]; paths: readonly Line[] }, selected: ReadonlySet<string>, lines: ReadonlySet<string>) { this.items = scene.components; this.drawn = scene.paths; this.selected = selected; this.lines = lines }
     hitTestClient() { return { kind: 'canvas' } }
     hitTestDataFlowClient() { return { kind: 'canvas' } }
     setColors() {}
@@ -180,6 +185,8 @@ const designers = [
   { designer: 'Control Flow', toolbox: 'SSIS Toolbox', minimap: 'Toggle Minimap', kind: '[data-ssis-toolbox-kind="ScriptTask"]' },
   { designer: 'Data Flow', toolbox: 'Data Flow Toolbox', minimap: 'Toggle Data Flow Minimap', kind: '[data-ssis-df-toolbox-kind="Sort"]' }
 ] as const
+/** Whether the middle of a line, where its label is, was brought into the fake engine's viewport. */
+const showsMiddle = (engine: FakeEngine, id: string) => { const { mid } = engine.drawn.find(line => line.id === id)!, camera = engine.cameras.at(-1)!; return mid.x + camera.x > 0 && mid.x + camera.x < 320 && mid.y + camera.y > CANVAS_TOP_INSET && mid.y + camera.y < 240 }
 const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 
 describe('a row of the Problems panel', () => {
@@ -210,6 +217,19 @@ describe('a row of the Problems panel', () => {
 })
 
 describe('a run of the package designer', () => {
+  it('offers its properties to the Properties pane once the package is loaded, not before', async () => {
+    const offered: unknown[] = [], register = SsisPropertiesStore.prototype.registerLiveSource
+    vi.spyOn(SsisPropertiesStore.prototype, 'registerLiveSource').mockImplementation(function (this: SsisPropertiesStore, source) {
+      offered.push([source.packageName, source.describe({ kind: 'package', packageId, packageName: 'Nightly.dtsx' }) !== null])
+      return register.call(this, source)
+    })
+    let offeredWhileLoading = -1
+    await mountDesigner('Control Flow', nightly, 2, { studio: { loadPackageGraph: async () => { await Promise.resolve(); offeredWhileLoading = offered.length; return nightly } } })
+    expect(offeredWhileLoading).toBe(0)
+    expect(offered.length).toBeGreaterThan(0)
+    expect(offered.every(entry => JSON.stringify(entry) === '["Nightly",true]')).toBe(true)
+  })
+
   const execution = (status: string, more: object = {}) => ({
     executionsByPackage: { [packageId]: { runId: 'run-1', packageId, packageName: 'Nightly', scope: 'package', status, targetBand: '16.0', startedAtMs: 1, nodeStatuses: {}, pathRowCounts: {}, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, skippedExecutableIds: [], ...more } }
   })
@@ -1030,6 +1050,75 @@ describe('what the designers pass on', () => {
     expect(button('Toggle Minimap').disabled).toBe(true)
   })
 
+  it('selects what is chosen in the list of Properties, in view, unless Properties is pinned', async () => {
+    const line = (id: string, from: string, to: string) => ({ id, refId: id, dtsId: id, objectName: id, fromRefId: from, toRefId: to, value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false }) as const
+    const inBox = (id: string): SsisExecutableDto => ({ ...task(id, id, 'ExecuteSql'), refId: `Package\\Box\\${id}` })
+    const box: SsisExecutableDto = { ...task('box', 'Box', 'Sequence'), isContainer: true, executables: [inBox('c'), inBox('d')], precedenceConstraints: [line('inner', 'Package\\Box\\c', 'Package\\Box\\d')] }
+    const handler = { id: 'eh', refId: 'Package.EventHandlers[OnError]', dtsId: 'eh', eventName: 'OnError', creationName: 'OnError', disabled: false, executables: [task('mail', 'Mail', 'SendMail')], precedenceConstraints: [], propertyExpressions: [], variables: [] } as unknown as SsisPackageGraphDto['eventHandlers'][number]
+    const graph = {
+      ...nightly, executables: [...nightly.executables, box], precedenceConstraints: [line('outer', 'Package\\Child', 'Package\\Prepare')], eventHandlers: [handler],
+      layout: { ...nightly.layout, controlFlow: { nodes: { 'Package\\Child': saved(60, 80), 'Package\\Prepare': saved(1_400, 900), 'Package\\Box': { ...saved(2_600, 80), collapsed: true } }, annotations: [] } }
+    } as SsisPackageGraphDto
+    const { engine, properties } = await mountDesigner('Control Flow', graph, 3)
+    const executable = (executableId: string) => ({ kind: 'executable', packageId, executableId, executableName: executableId }) as const
+    const constraint = (constraintId: string) => ({ kind: 'constraint', packageId, constraintId, constraintName: constraintId }) as const
+    const pick = (target: SsisPropertyTarget) => { engine.cameras.length = 0; act(() => properties.pick(target)) }
+    const selection = () => [[...engine.selected], [...engine.lines]]
+    const inView = (id: string) => { const item = engine.items.find(placed => placed.id === id)!, camera = engine.cameras.at(-1)!; return item.x + camera.x >= 0 && item.y + camera.y >= 0 && item.x + item.width + camera.x <= 320 && item.y + item.height + camera.y <= 240 }
+
+    pick(executable('b'))
+    expect(selection()).toEqual([['b'], []])
+    expect(inView('b')).toBe(true)
+    expect(properties.target).toMatchObject({ kind: 'executable', executableId: 'b' })
+    pick(constraint('outer'))
+    expect(selection()).toEqual([[], ['outer']])
+    // Its two ends are too far apart to show both, so it is the line that is shown, not one of them.
+    expect(showsMiddle(engine, 'outer')).toBe(true)
+    // What a collapsed container hides stays hidden; the container is what comes into view.
+    pick(executable('c'))
+    expect(selection()).toEqual([['c'], []])
+    expect(inView('box')).toBe(true)
+    pick(constraint('inner'))
+    expect(selection()).toEqual([[], ['inner']])
+    expect(inView('box')).toBe(true)
+
+    // The package is the empty canvas. A task of an event handler is on another surface, which is not opened.
+    pick({ kind: 'package', packageId, packageName: 'Nightly' })
+    expect(selection()).toEqual([[], []])
+    pick(executable('b'))
+    pick(executable('mail'))
+    expect(selection()).toEqual([['b'], []])
+    expect(properties.target).toMatchObject({ kind: 'executable', executableId: 'mail' })
+
+    act(() => properties.setPinned(true))
+    pick(executable('a'))
+    expect(selection()).toEqual([['b'], []])
+    expect(engine.cameras).toEqual([])
+    expect([properties.target, properties.getSnapshot().pinned]).toEqual([executable('a'), true])
+  })
+
+  it('selects a component or path chosen in the list of Properties in the Data Flow that is shown', async () => {
+    const path = { id: 'p', refId: 'p', name: 'Rows', startId: '', endId: '', sourceComponentId: 'a', sourceOutputId: '', sourceOutputName: '', targetComponentId: 'b', targetInputId: '', targetInputName: '', isErrorOutput: false, carriedLineageIds: [] }
+    const far = { ...flow, paths: [path], taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, 80), [`${flowRef}\\b`]: saved(1_400, 900) }, annotations: [] } }
+    const { engine, properties, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow: async () => far } })
+    const inFlow = { packageId, taskId: flowId }
+    const pick = (target: SsisPropertyTarget) => { engine.cameras.length = 0; act(() => properties.pick(target)) }
+    const selection = () => [[...engine.selected], [...engine.lines]]
+    pick({ kind: 'dfComponent', ...inFlow, componentId: 'b', componentName: 'b' })
+    expect(selection()).toEqual([['b'], []])
+    expect(engine.cameras).toHaveLength(1)
+    pick({ kind: 'dfPath', ...inFlow, pathId: 'p', pathName: 'Rows' })
+    expect(selection()).toEqual([[], ['p']])
+    expect(showsMiddle(engine, 'p')).toBe(true)
+    // The empty Data Flow stands for its task.
+    pick({ kind: 'executable', packageId, executableId: flowId, executableName: 'Load' })
+    expect(selection()).toEqual([[], []])
+
+    changeView({ active: false })
+    pick({ kind: 'dfComponent', ...inFlow, componentId: 'b', componentName: 'b' })
+    expect(selection()).toEqual([[], []])
+  })
+
   it('offers the package\'s connections in Properties', async () => {
     const { properties, changeStudio } = await mountDesigner('Control Flow')
     const target = { kind: 'executable', packageId, executableId: 'a' } as Parameters<NonNullable<ReturnType<typeof properties.liveSource>>['describe']>[0]
@@ -1147,6 +1236,44 @@ describe('a package that is read again after it changed on disk', () => {
     await act(async () => { changeStudio({ packageReloadSeqByPackage: { [packageId]: 2 } }) })
     expect(properties.target).toEqual(thePackage)
     expect(properties.pinned).toBe(false)
+  })
+
+  it('selects what is chosen in Properties after the reload, in view, and steps on from there', async () => {
+    const wide = { ...nightly, layout: { ...nightly.layout, controlFlow: { nodes: { 'Package\\Child': saved(60, 80), 'Package\\Prepare': saved(1_400, 900) }, annotations: [] } } }
+    const { engine, host, properties, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { studio: { loadPackageGraph: async () => wide } })
+    await act(async () => { changeStudio(reload) })
+    engine.cameras.length = 0
+    act(() => properties.pick({ kind: 'executable', packageId, executableId: 'b', executableName: 'Prepare' }))
+    expect([[...engine.selected], engine.cameras.length]).toEqual([['b'], 1])
+    // The focus stays where the choice was made, and the canvas goes on from it.
+    expect(host.contains(document.activeElement)).toBe(false)
+    act(() => getSsisCanvasController()!.selectBeside!(-1))
+    expect([...engine.selected]).toEqual(['a'])
+    expect(properties.target).toMatchObject({ kind: 'executable', executableId: 'a' })
+  })
+
+  it.each([['task', 'Control Flow'], ['Data Flow component', 'Data Flow']] as const)('shows the %s chosen in Properties while the reload had failed after Retry', async (_name, designer) => {
+    const file = { broken: false }
+    const read = async <T>(value: T): Promise<T> => { if (file.broken) throw new Error('The package is not valid XML.'); return value }
+    const { engine, host, properties, changeStudio, press } = await mountDesigner(designer, nightly, 2, { studio: {
+      loadPackageGraph: () => read({ ...nightly, layout: { ...nightly.layout, controlFlow: { nodes: { 'Package\\Child': saved(60, 80), 'Package\\Prepare': saved(1_400, 900) }, annotations: [] } } }),
+      loadDataFlow: () => read({ ...flow, taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, 80), [`${flowRef}\\b`]: saved(1_400, 900) }, annotations: [], viewport: { x: 0, y: 0, zoom: 1 } } })
+    } })
+    await act(async () => { if (engine.options.dataFlow) engine.options.dataFlow.onSelectComponents(new Set(['a'])); else engine.options.onSelectNodes(new Set(['a'])) })
+    file.broken = true
+    await act(async () => { changeStudio(reload) })
+    expect(host.textContent).toContain('The package is not valid XML.')
+    const chosen: SsisPropertyTarget = designer === 'Data Flow' ? { kind: 'dfComponent', packageId, taskId: flowId, componentId: 'b', componentName: 'b' } : { kind: 'executable', packageId, executableId: 'b', executableName: 'Prepare' }
+    act(() => properties.pick(chosen))
+    file.broken = false
+    for (const { cameras } of engines) cameras.length = 0
+    await press('Retry')
+    await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).not.toContain('The package is not valid XML.') })
+    const shown = engines.findLast(item => item.items.some(({ id }) => id === 'b'))!
+    expect([...shown.selected]).toEqual(['b'])
+    const camera = shown.cameras.at(-1)!, item = shown.items.find(({ id }) => id === 'b')!
+    expect(item.x + camera.x >= 0 && item.x + item.width + camera.x <= 320 && item.y + camera.y >= 0 && item.y + item.height + camera.y <= 240).toBe(true)
+    expect(properties.target).toMatchObject(designer === 'Data Flow' ? { kind: 'dfComponent', componentId: 'b' } : { kind: 'executable', executableId: 'b' })
   })
 
   it('keeps the tasks still in it selected and drops the others', async () => {

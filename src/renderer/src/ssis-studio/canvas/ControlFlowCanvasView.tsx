@@ -20,14 +20,16 @@ import {
   CONTAINER_HEADER_HEIGHT,
   CONTAINER_TITLE_LEFT,
   buildControlFlowScene,
+  constraintBadgeRoom,
   findContainerAtPoint,
   findSiblingExecutableNames,
+  shownNodesFor,
   type ControlFlowScene,
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
 import { itemBeside } from './canvas-selection'
-import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, showsNone, unionRect, type CanvasCamera } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, showsNone, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
@@ -52,6 +54,8 @@ export interface ControlFlowCanvasHandle {
   revealNodes(nodeIds: readonly string[]): void
   /** The node after (1) or before (-1) the selected ones. */
   nodeBeside(step: 1 | -1): string | undefined
+  /** The same for one task or constraint of the package, by id. One inside a collapsed container shows the container. */
+  revealItem(id: string): void
   /** Brings the first task a starting run reaches into view, once. */
   revealNextRunningTask(): void
   /** Takes that back when the run did not start or is over. */
@@ -178,7 +182,7 @@ export default function ControlFlowCanvasView({
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const pendingPanNodeIdRef = useRef<string | null>(null)
-  const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly from: ControlFlowScene } | null>(null)
+  const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly constraintId?: string; readonly from: ControlFlowScene } | null>(null)
   const pendingZoomToFitRef = useRef(false)
   /** The read that each scope was last looked at for. */
   const checkedReadsRef = useRef(new Map<string, number>())
@@ -474,8 +478,9 @@ export default function ControlFlowCanvasView({
     const placed = pending.ids.flatMap(id => current.nodeById.get(id) ?? [])
     if (placed.length < pending.ids.length && current === pending.from) return
     pendingRevealRef.current = null
-    const bounds = unionRect(placed)
-    const next = bounds && computeRevealCamera(bounds, eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current))
+    const line = pending.constraintId ? current.constraintById.get(pending.constraintId) : undefined
+    const now = [eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current)] as const
+    const next = line ? computeRevealLineCamera(placed, line.samples, constraintBadgeRoom(line), ...now) : computeRevealItemsCamera(placed, ...now)
     if (next) eng.setCamera(next, true)
   }, [])
 
@@ -650,6 +655,11 @@ export default function ControlFlowCanvasView({
 
   useEffect(() => {
     if (!canvasHandleRef) return
+    const revealNodes = (nodeIds: readonly string[], constraintId?: string) => {
+      const current = latestRef.current.scene
+      pendingRevealRef.current = { ids: nodeIds, constraintId, from: current }
+      applyPendingReveal(current)
+    }
     canvasHandleRef.current = {
       zoomIn: () => engineRef.current?.zoom(1.2),
       zoomOut: () => engineRef.current?.zoom(1 / 1.2),
@@ -694,11 +704,8 @@ export default function ControlFlowCanvasView({
         return true
       },
       nodeBeside: step => itemBeside(latestRef.current.scene.nodes, latestRef.current.selectedNodes, step),
-      revealNodes: nodeIds => {
-        const current = latestRef.current.scene
-        pendingRevealRef.current = { ids: nodeIds, from: current }
-        applyPendingReveal(current)
-      },
+      revealNodes: nodeIds => revealNodes(nodeIds),
+      revealItem: id => revealNodes(shownNodesFor(latestRef.current.scene, latestRef.current.executables, id), id),
       revealNextRunningTask: () => engineRef.current?.revealNextRunningTask(),
       cancelRunReveal: () => engineRef.current?.cancelRunReveal()
     }

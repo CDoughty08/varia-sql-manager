@@ -13,7 +13,7 @@ export function packageVariableOptions(snapshot: SsisPackageVariablesSnapshot, u
   for (const option of [
     ...variables.filter(variable => variable.name.trim()).map((variable): SsisScriptVariableOption => {
       const namespace = variable.namespace || 'User'
-      return { name: `${namespace}::${variable.name}`, dataType: variable.dataTypeName, readOnly: variable.readOnly || namespace.toLowerCase() === 'system' }
+      return { name: `${namespace}::${variable.name.trim()}`, dataType: variable.dataTypeName, readOnly: variable.readOnly || namespace.toLowerCase() === 'system' }
     }),
     ...fixed('System', snapshot.systemVariables),
     ...fixed('$Package', snapshot.packageParameters),

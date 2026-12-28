@@ -168,8 +168,17 @@ export interface SsisPackageVariablesSnapshot {
   readonly fileSha256?: string
 }
 
+/** What tells the variables of a package apart. */
+export interface SsisVariableName {
+  readonly scopeId: string
+  readonly namespace: string
+  readonly name: string
+}
+
 export interface SsisVariableSaveItem {
   readonly dtsId?: string
+  /** What the file calls it, for a variable renamed or moved since it was read. */
+  readonly previous?: SsisVariableName
   readonly scopeId: string
   readonly namespace: string
   readonly name: string
@@ -359,6 +368,11 @@ export const ssisGetPackageVariablesSchema = z.object({
 
 export const ssisVariableSaveItemSchema = z.object({
   dtsId: z.string().max(128).optional(),
+  previous: z.object({
+    scopeId: z.string().max(ssisStudioLimits.maxPathChars),
+    namespace: z.string().max(ssisStudioLimits.maxNameChars),
+    name: z.string().max(ssisStudioLimits.maxNameChars)
+  }).strict().optional(),
   scopeId: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   namespace: ssisIdentifier.refine(ns => ns.toLowerCase() !== 'system', 'System:: variables are read-only.'),
   name: ssisIdentifier,

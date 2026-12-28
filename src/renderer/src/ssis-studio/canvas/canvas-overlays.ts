@@ -126,12 +126,12 @@ function fitLow(content: Rect, width: number, height: number, top: number, nav: 
   const scaleIn = (roomX: number, roomY: number) => Math.min(1, scaleWithin(content, roomX, roomY))
   const readable = Math.max(0.2, Math.min(MIN_READABLE_SCALE, scaleIn(width, height)))
   const place = (left: number, bottom: number): Camera => {
-    const roomX = width - left, roomY = height - top - bottom, scale = Math.max(readable, scaleIn(roomX, roomY))
+    const roomX = width - left, roomY = height - top - bottom, scale = Math.max(readable, scaleIn(roomX, roomY)), free = roomY - content.height * scale
     return {
       scale,
       x: Math.round(left + (roomX - content.width * scale) / 2 - content.x * scale),
-      // What is too tall starts under the selection bar instead of behind it.
-      y: Math.round(top + Math.max(FIT_MARGIN, (roomY - content.height * scale) / 2) - content.y * scale)
+      // What is too tall starts under the selection bar instead of behind it. What only just fits gives up its margin, not its end.
+      y: Math.round(top + (free < 0 ? FIT_MARGIN : free / 2) - content.y * scale)
     }
   }
   const whole = place(0, 0)
@@ -198,6 +198,9 @@ const withMargin = ({ x, y, width, height }: Rect): Rect => ({ x: x - FIT_MARGIN
 /** The scale at which `content` fills this room but for its margin. */
 const scaleWithin = (content: Rect, roomX: number, roomY: number) => Math.min(Math.max(1, roomX - 2 * FIT_MARGIN) / content.width, Math.max(1, roomY - 2 * FIT_MARGIN) / content.height)
 
+/** `rect` with the margin that a fitted diagram has where it is not low; it shrinks with the zoom. */
+export const withRoom = ({ x, y, width, height }: Rect): Rect => ({ x: x - 8, y: y - 8, width: width + 16, height: height + 16 })
+
 const navRect = (nav: Size, height: number): Rect => ({ x: 0, y: height - nav.height, ...nav })
 
 /** How much of `box` cannot be seen: outside the canvas, or behind the selection bar, the minimap or the zoom buttons. */
@@ -261,6 +264,19 @@ export function computeRevealItemsCamera(items: readonly Rect[], camera: CanvasC
 }
 
 /**
+ * `computeRevealItemsCamera` for a line between two cards. Where both `ends` do not fit, it shows the line with its label
+ * instead, and where even that is too long only the label, so that something of the line itself can always be seen.
+ */
+export function computeRevealLineCamera(ends: readonly Rect[], line: readonly { readonly x: number; readonly y: number }[], label: Rect, camera: CanvasCamera, viewport: Size, overlays: CanvasOverlays): Camera | null {
+  const whole = unionRect([label, ...line.map(({ x, y }) => ({ x: x - 8, y: y - 8, width: 16, height: 16 }))])!
+  for (const items of [ends, [whole]]) {
+    const next = computeRevealItemsCamera(items, camera, viewport, overlays)
+    if (areClear(items, next ?? camera, viewport, overlays)) return next
+  }
+  return computeRevealItemsCamera([label], camera, viewport, overlays)
+}
+
+/**
  * The camera that keeps those of `items` in view that were (partly) in view while the canvas was `before` in size, or null
  * when they still are. What was already out of sight stays there. Where a pan would still hide more of an item that was at
  * least half in view, it zooms out as far as names can still be read.
@@ -277,7 +293,7 @@ export function computeKeepInViewCamera(items: readonly Rect[], camera: Camera, 
   if (!mostly.some(item => hiddenShare([item], target, now, overlays) > cutBefore(item) + 0.01)) return panned
   // Items that only just reached into the canvas may take the names of the others below what can be read.
   for (const group of [seen, mostly]) {
-    const tight = unionRect(group)!, bounds = { x: tight.x - 8, y: tight.y - 8, width: tight.width + 16, height: tight.height + 16 }
+    const tight = unionRect(group)!, bounds = withRoom(tight)
     // Clear of the zoom buttons, or, where that leaves the names too small to read, as clear of them as a pan can get.
     for (const around of [overlays, { ...overlays, nav: undefined }]) {
       const fitted = computeFitCamera(bounds, now.width, now.height, around, tight)

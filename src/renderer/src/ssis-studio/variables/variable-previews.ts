@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import type { SsisExpressionEditorRequest, SsisExpressionRequestScope } from '../../../../shared/ssis-studio/expression-hook'
 import { expressionOverrides } from '../../../../shared/ssis-studio/expression-overrides'
-import { expressionReferences, expressionVariableRefs, previewOf, removedVariables, variablesOfScope } from '../../../../shared/ssis-studio/expression-scope'
+import { expressionReferences, expressionVariableRefs, previewOf, removedVariables, variableKey, variablesOfScope } from '../../../../shared/ssis-studio/expression-scope'
 import type { SsisEvaluateExpressionInput, SsisEvaluateExpressionResult, SsisPackageVariablesSnapshot } from '../../../../shared/ssis-studio/expressions'
 import { isExpressionRow, toEditableVariableRow, type EditableVariableRow, type VariablesSessionStore } from './VariablesSessionStore'
 
@@ -46,11 +46,16 @@ function previewBases(snapshot: SsisPackageVariablesSnapshot, rows: readonly Edi
   return bases
 }
 
-const loadedRows = new WeakMap<SsisPackageVariablesSnapshot, readonly EditableVariableRow[]>()
+/** By what the package calls the variable: after a save a row keeps its key, which is not the one it would get from the file. */
+const storedKey = ({ stored }: EditableVariableRow): string => stored ? JSON.stringify([stored.scopeId, stored.namespace, stored.name]) : ''
+const basesOfLoaded = new WeakMap<SsisPackageVariablesSnapshot, PreviewBases>()
 function loadedBases(snapshot: SsisPackageVariablesSnapshot): PreviewBases {
-  let rows = loadedRows.get(snapshot)
-  if (!rows) loadedRows.set(snapshot, rows = snapshot.variables.map(toEditableVariableRow))
-  return previewBases(snapshot, rows)
+  let known = basesOfLoaded.get(snapshot)
+  if (!known) {
+    const rows = snapshot.variables.map(toEditableVariableRow), bases = previewBases(snapshot, rows)
+    basesOfLoaded.set(snapshot, known = new Map(rows.flatMap(row => bases.has(row.localKey) ? [[storedKey(row), bases.get(row.localKey)!]] : [])))
+  }
+  return known
 }
 
 /** The rows whose preview is of other values than the grid has now. A row just given its expression comes first. */
@@ -58,7 +63,7 @@ export function stalePreviews(snapshot: SsisPackageVariablesSnapshot, rows: read
   const bases = previewBases(snapshot, rows), loaded = loadedBases(snapshot)
   const stale = rows.flatMap(row => {
     const basis = bases.get(row.localKey)
-    return basis === undefined || basis === (row.previewBasis === undefined ? loaded.get(row.localKey) : row.previewBasis) ? [] : [{ row, basis }]
+    return basis === undefined || basis === (row.previewBasis === undefined ? loaded.get(storedKey(row)) : row.previewBasis) ? [] : [{ row, basis }]
   })
   return [...stale.filter(({ row }) => row.previewBasis === null), ...stale.filter(({ row }) => row.previewBasis !== null)]
 }
@@ -100,8 +105,8 @@ export function gridExpressionScope(store: VariablesSessionStore, packageId: str
             // A save brings the previews of what it saved, which may be other values, and rows of its own.
             const savedRows = saved.variables.map(toEditableVariableRow)
             const bases = previewBases(opened, savedRows), byName = variablesOfScope(saved, position, savedRows)
-            for (const { localKey, namespace, name } of listed) {
-              const row = byName.get(`${namespace}::${name}`.toLowerCase())
+            for (const { localKey, ...variable } of listed) {
+              const row = byName.get(variableKey(variable))
               if (row && !previews.has(localKey) && bases.get(row.localKey) === waiting.get(localKey)) previews.set(localKey, previewOf(row))
             }
           }

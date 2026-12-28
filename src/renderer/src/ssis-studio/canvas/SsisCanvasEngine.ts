@@ -30,7 +30,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { areClear, CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, cutShare, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { areClear, CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, cutShare, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, withRoom, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
 import { canvasStatusLabels } from '../run-status-labels'
 import {
   CARD_BADGE_HEIGHT,
@@ -135,6 +135,8 @@ export interface SsisCanvasOptions {
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   renamingNodeId?: string | null
   fitTopInset?: number
+  /** Zoom-to-fit leaves out most of the margin around the diagram, for a canvas that is always low. */
+  readonly fitTight?: boolean
   /** What floats over the canvas now, so zoom-to-fit and kept-in-view items stay clear of it. */
   overlays?(): CanvasOverlays
   camera?: CanvasCamera
@@ -577,9 +579,9 @@ export class SsisCanvasEngine {
     // The new fit replaces the earlier view, which may even be of the diagram shown before.
     this.roomier = undefined
     this.restoredFrom = undefined
-    const bounds = this.contentBounds(), width = this.width, height = this.height
+    const bounds = this.contentBounds(), tight = this.tightBounds(), width = this.width, height = this.height
     if (this.isEmpty()) this.moveCamera({ x: 0, y: 0, scale: 1 }, true, userInitiated)
-    else this.moveCamera({ ...computeFitCamera(bounds, width, height, this.fitOverlays(), this.tightBounds()), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
+    else this.moveCamera({ ...computeFitCamera(this.options.fitTight ? withRoom(tight) : bounds, width, height, this.fitOverlays(), tight), fit: { width, height, bounds: { ...bounds } } }, true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
   }
 

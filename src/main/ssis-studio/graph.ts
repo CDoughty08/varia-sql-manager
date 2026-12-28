@@ -1,6 +1,5 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisLoadPackageGraphSchema,
   ssisSavePackageGraphSchema,
@@ -12,6 +11,7 @@ import {
   type SsisSavePackageLayoutResult
 } from '../../shared/ssis-studio/graph.ts'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export interface SsisStudioGraphIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -27,14 +27,6 @@ export interface SsisResolvedPackageTarget {
   readonly canonicalRoot: string
   readonly canonicalPath: string
   readonly relativePath: string
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 /**

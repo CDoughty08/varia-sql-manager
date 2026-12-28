@@ -1,6 +1,6 @@
 // The variables and parameters an SSIS expression can use from where it stands in a package.
 import type { SsisExpressionVariableRef } from './expression-hook.ts'
-import { ssisExpressionLimits, type SsisPackageScopeView, type SsisPackageVariablesSnapshot, type SsisParamRefView } from './expressions.ts'
+import { ssisExpressionLimits, type SsisPackageScopeView, type SsisPackageVariablesSnapshot, type SsisParamRefView, type SsisVariableName } from './expressions.ts'
 import type { SsisEventHandlerDto, SsisExecutableDto } from './graph.ts'
 
 /** A variable as a saved package or the Variables pane has it. */
@@ -15,6 +15,8 @@ export interface SsisScopedVariable {
   readonly evaluationError?: string | null
   readonly evaluateAsExpression?: boolean
   readonly expression?: string
+  /** What the package calls it, for a row of the Variables pane that is in the package. */
+  readonly stored?: SsisVariableName
 }
 
 /** Where an expression stands among the scopes of the saved package: absent for the package's own. */
@@ -101,16 +103,22 @@ const parameterRef = (scope: '$Project' | '$Package') => (parameter: SsisParamRe
   scope, name: parameter.name, dataType: parameter.ssisType, valuePreview: parameter.sensitive ? '[SENSITIVE]' : (parameter.previewValue ?? '')
 })
 
-const variableKey = (variable: SsisScopedVariable): string => `${variable.namespace.toLowerCase()}::${variable.name.toLowerCase()}`
+/** `user::name`, as it is saved: a name in the Variables pane may still have spaces around it. */
+export const variableKey = ({ namespace, name }: Pick<SsisScopedVariable, 'namespace' | 'name'>): string => `${namespace.trim() || 'User'}::${name.trim()}`.toLowerCase()
 
-/** The variables in scope by name: an inner one hides an outer one. */
+const keepsItsName = (variable: SsisScopedVariable): boolean => !!variable.stored && variable.stored.scopeId === variable.scopeId && variableKey(variable.stored) === variableKey(variable)
+
+/**
+ * The variables in scope by name: an inner one hides an outer one. While the Variables pane has two of one name in a scope,
+ * it is the one the package knows by it, not a new or renamed one that is still being named. One without a name cannot be used.
+ */
 function variablesInScope<T extends SsisScopedVariable>(variables: readonly T[], depthByScope: ReadonlyMap<string, number>): ReadonlyMap<string, T> {
   const scoped = new Map<string, { readonly depth: number; readonly variable: T }>()
   for (const variable of variables) {
     const depth = depthByScope.get(variable.scopeId.toLowerCase())
-    if (depth === undefined) continue
+    if (depth === undefined || !variable.name.trim()) continue
     const existing = scoped.get(variableKey(variable))
-    if (!existing || depth >= existing.depth) scoped.set(variableKey(variable), { depth, variable })
+    if (!existing || depth > existing.depth || (depth === existing.depth && (keepsItsName(variable) || !keepsItsName(existing.variable)))) scoped.set(variableKey(variable), { depth, variable })
   }
   return new Map([...scoped].map(([key, entry]) => [key, entry.variable]))
 }
@@ -176,7 +184,7 @@ export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, p
     ...snapshot.packageParameters.map(parameterRef('$Package')),
     ...[...scoped].map(([key, variable]): SsisExpressionVariableRef => ({
       scope: variable.namespace,
-      name: variable.name,
+      name: variable.name.trim(),
       dataType: variable.ssisType,
       valuePreview: previewOf(variable),
       ...(isUnsaved(variable, savedScoped.get(key)) ? { unsaved: true } : {}),

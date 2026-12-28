@@ -70,6 +70,15 @@ export function ownDiffEditor(
   }
 }
 
+/**
+ * Applies `options` and shows `diff` side by side or inline. Monaco turns off wrapping in the hidden left editor of an inline
+ * view and never turns it on again, so the old text would be cut at the divider while the new text wraps.
+ */
+export function updateDiffLayout(diff: editor.IStandaloneDiffEditor, sideBySide: boolean, options?: editor.IDiffEditorOptions) {
+  diff.updateOptions({ ...options, renderSideBySide: sideBySide })
+  if (sideBySide) diff.getOriginalEditor().updateOptions({ wordWrapOverride2: 'inherit' })
+}
+
 /** Marks `host` while the whole comparison fits its pane: with nothing to scroll, the overview shows only the change marks, not a gray block. */
 export function markWhenItFits(diff: editor.IStandaloneDiffEditor, host: HTMLElement) {
   const modified = diff.getModifiedEditor()
