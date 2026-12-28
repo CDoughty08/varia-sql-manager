@@ -822,16 +822,19 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
         var updatedDoc = new ProjectParamsDocument();
         updatedDoc.UnknownElements.AddRange(existingDoc.UnknownElements);
 
+        var formerNames = args.Parameters.Select(p => p.PreviousName).Where(p => !string.IsNullOrWhiteSpace(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         string? SlotOf(string name) => state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", name, out var secret) ? secret : null;
 
-        // A secret is kept under a name, which until this save is done can be that of another parameter of the file, renamed or deleted by it.
+        // A secret is kept under a name, which until this save is done can be that of another parameter of the file, renamed or deleted by it,
+        // or the one under which the secret of a parameter was set before its last rename.
         string? SecretOf(SsisStudioProjectParamWriteDto item, SsisProjectParameter? prev)
         {
             var name = item.Name.Trim();
             var former = string.IsNullOrWhiteSpace(item.PreviousName) ? null : item.PreviousName;
             // A former name that is not the one in the file is where a new value was put before the last rename.
             if (former is not null && !former.Equals(prev?.Name, StringComparison.OrdinalIgnoreCase) && SlotOf(former) is { } staged) return staged;
-            var anothers = existingDoc.Parameters.Any(p => !ReferenceEquals(p, prev) && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            var anothers = existingDoc.Parameters.Any(p => !ReferenceEquals(p, prev) && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                || (!name.Equals(former, StringComparison.OrdinalIgnoreCase) && formerNames.Contains(name));
             return (anothers ? null : SlotOf(name)) ?? (former is null ? null : SlotOf(former));
         }
 

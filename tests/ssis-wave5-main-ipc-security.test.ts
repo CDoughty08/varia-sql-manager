@@ -1712,7 +1712,8 @@ describe('Wave 5 — Main Process IPC, Sidecar Security, Hybrid Router, Shutdown
         ['OldKey', 'secret-old'],
         ['NewKey', 'secret-new'],
         ['Left', 'secret-left'],
-        ['Right', 'secret-right']
+        ['Right', 'secret-right'],
+        ['Delta', 'secret-delta']
       ] as const) {
         await session.setSecret({ projectId: projId, slotKind: 'projectParam', ownerId: 'Project.params', secretName: name, value })
       }
@@ -1724,13 +1725,18 @@ describe('Wave 5 — Main Process IPC, Sidecar Security, Hybrid Router, Shutdown
           { ...secretParam('ClearedParam'), clearSecret: true },
           { ...secretParam('ToggledOffParam'), sensitive: false, value: 'plain' },
           secretParam('RenamedParamNew', 'RenamedParam'),
-          ...['KeptParam', 'OldKey', 'NewKey', 'Left', 'Right'].map(name => secretParam(name))
+          ...['KeptParam', 'OldKey', 'NewKey', 'Left', 'Right', 'Delta'].map(name => secretParam(name))
         ]
       })
-      // One takes the name of a deleted parameter, and two swap names.
+      // Set under names that their parameters no longer have when they are saved.
+      for (const name of ['Interim', 'Passing']) {
+        await session.setSecret({ projectId: projId, slotKind: 'projectParam', ownerId: 'Project.params', secretName: name, value: `secret-${name.toLowerCase()}` })
+      }
+      // One takes the name of a deleted parameter, two swap names, and a stored and a new one take the interim names.
       await session.saveProjectParams({
         projectId: projId,
-        parameters: [secretParam('RenamedParamNew'), secretParam('KeptParam'), secretParam('OldKey', 'NewKey'), secretParam('Right', 'Left'), secretParam('Left', 'Right')]
+        parameters: [secretParam('RenamedParamNew'), secretParam('KeptParam'), secretParam('OldKey', 'NewKey'), secretParam('Right', 'Left'), secretParam('Left', 'Right'),
+          secretParam('Gamma', 'Interim'), secretParam('Interim', 'Delta'), secretParam('Omega', 'Passing'), secretParam('Passing')]
       })
 
       // Stage package variable secrets across pkg1 scope and another package's scope
@@ -1777,16 +1783,19 @@ describe('Wave 5 — Main Process IPC, Sidecar Security, Hybrid Router, Shutdown
       // Only surviving secrets were replayed; cleared/deleted/toggled-off/old-renamed secrets are NEVER resurrected
       const replayedNames = replayedSecrets.map(s => `${s.slotKind}:${s.ownerId}:${s.secretName}`).sort()
       expect(replayedNames).toEqual([
+        'projectParam:Project.params:Gamma',
+        'projectParam:Project.params:Interim',
         'projectParam:Project.params:KeptParam',
         'projectParam:Project.params:Left',
         'projectParam:Project.params:OldKey',
+        'projectParam:Project.params:Omega',
         'projectParam:Project.params:RenamedParamNew',
         'projectParam:Project.params:Right',
         'variable:scope-other-pkg:OtherPkgVar',
         'variable:scope-pkg1:KeptVar'
       ])
       const replayedValues = Object.fromEntries(replayedSecrets.map(s => [s.secretName, s.value]))
-      expect(replayedValues).toMatchObject({ OldKey: 'secret-new', Right: 'secret-left', Left: 'secret-right', RenamedParamNew: 'secret-renamed' })
+      expect(replayedValues).toMatchObject({ OldKey: 'secret-new', Right: 'secret-left', Left: 'secret-right', Gamma: 'secret-interim', Interim: 'secret-delta', Omega: 'secret-passing', RenamedParamNew: 'secret-renamed' })
 
       // Back-to-back backend restarts (gen 2 -> gen 3 while gen 2 rehydrate is still in-flight):
       // a caller suspended on gen 2's rehydratePromise MUST also wait for gen 3's chained rehydratePromise before dispatching.

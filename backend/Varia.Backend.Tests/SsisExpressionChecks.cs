@@ -364,6 +364,28 @@ internal static class SsisExpressionChecks
                 check(await Rename(sameId, (0, "Token"), (1, "Other")) is [{ Name: "Token", Value: "ApiKey secret" }, { Name: "Other", Value: "Token secret" }],
                     $"A parameter that takes the name of another with {ids}, renamed in the same save, keeps its secret");
             }
+
+            // Set under an interim name, the secret waits there while another parameter takes that name.
+            async Task<List<SsisProjectParameter>> TakeInterimName(bool reversed, (string? Id, string Name, string? PreviousName) taker)
+            {
+                const string alphaId = "{D4444444-4444-4444-8444-444444444444}";
+                foreach (var name in new[] { "Alpha", "Beta", "Gamma", "Delta" }) dispatcher.State.RemoveSecret(session, key, "projectParam", "Project.params", name);
+                var alpha = Parameter("Alpha", "Alpha secret");
+                alpha.Id = alphaId;
+                WriteParameters(alpha, Parameter("Delta", "Delta secret"));
+                await Send<SsisStudioProjectParamsResult>("ssisStudio.getProjectParams", new SsisStudioGetProjectParamsArgs(session, tempDir, created.ProjectPath, key));
+                dispatcher.State.SetSecret(session, key, "projectParam", "Project.params", "Beta", "set secret");
+                (string?, string, string?) setter = (alphaId, "Gamma", "Beta");
+                return [.. (await SaveParameters(reversed ? [taker, setter] : [setter, taker])).OrderByDescending(p => p.Name, StringComparer.Ordinal)];
+            }
+            foreach (var reversed in new[] { false, true })
+            {
+                var order = reversed ? "before" : "after";
+                check(await TakeInterimName(reversed, (oldId, "Beta", "Delta")) is [{ Name: "Gamma", Value: "set secret" }, { Name: "Beta", Value: "Delta secret" }],
+                    $"A parameter {order} one whose secret was set under an interim name keeps its own secret when it takes that name");
+                check(await TakeInterimName(reversed, (null, "beta", null)) is [{ Name: "beta" } taken, { Name: "Gamma", Value: "set secret" }] && string.IsNullOrEmpty(taken.Value),
+                    $"A new parameter {order} one whose secret was set under an interim name takes that name without the secret");
+            }
         }
         finally
         {
