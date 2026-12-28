@@ -2621,7 +2621,11 @@ and the "n new rows" button.
   with `track` (sent only when the list changes), `linger` counting the selected keys, and maps rows to where the backend says their keys went; an unanswered
   selected key stays pinned until a revision places it. A view at the very top stays at the top. Departed rows are muted for
   their one revision. A disposed grid sends an empty list.
-- **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors). No first cell is selected on its own. A
+- **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors and Activity Monitor's
+  session panes). No first cell is selected on its own, and a menu asked for on the corner picks none (`columnSelection: false`
+  separately turns off whole-column selection from headers and Ctrl+Space in the job monitors, where Select All narrows to the
+  surviving picked rows when the list changes; Activity Monitor keeps column selection and drops whole-column and Select All
+  selections when the active row leaves instead of materializing row picks). A
   revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
   there: one that left, muted or not, leaves the selection instead of passing it to a neighbor. A refused read is tried again, and a
   revision gone before its keys were read is skipped, so neither unpicks a row; a newer revision waits for the one being read. A

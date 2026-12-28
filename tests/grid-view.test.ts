@@ -50,7 +50,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; growColumns?: boolean; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; columnSelection?: boolean; growColumns?: boolean; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -60,17 +60,17 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   document.body.append(root)
   if (!o.on) for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
-  const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn()
+  const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn(), onFilter = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, growColumns: o.growColumns, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
-    onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter: () => {}
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, columnSelection: o.columnSelection, growColumns: o.growColumns, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter
   })
   /** The reads answered and the frame after them painted. */
   const frame = async () => { await new Promise(done => setImmediate(done)); view.invalidate(); await new Promise(done => requestAnimationFrame(() => done(undefined))); await new Promise(done => setImmediate(done)) }
   const key = (name: string, init: KeyboardEventInit = {}) => view.key(new KeyboardEvent('keydown', { key: name, ...init }))
   const shown = <T extends Element = HTMLElement>(selector: string) => [...root.querySelectorAll<T>(selector)].filter(element => (element as unknown as HTMLElement).style.display !== 'none')
   const cellAt = (row: number, col: number) => root.querySelector<HTMLElement>(`[role="row"][aria-rowindex="${row + 2}"] > [role="gridcell"][aria-colindex="${col + 2}"]`)
-  return { ...made, root, scroller, state, view, frame, key, shown, cellAt, onSelection, onFirstCell, onOpenValue, onSort }
+  return { ...made, root, scroller, state, view, frame, key, shown, cellAt, onSelection, onFirstCell, onOpenValue, onSort, onFilter }
 }
 
 describe('a grid whose rows are what commands act on', () => {
@@ -96,8 +96,8 @@ describe('a grid whose rows are what commands act on', () => {
     grid.view.dispose(); plain.view.dispose()
   })
 
-  it("picks no row from a column's header, Ctrl+Space or a menu on the corner, where another grid selects the column or everything", async () => {
-    const grid = mount({ rows: 5, columns: 3, pickedRows: true }), plain = mount({ rows: 5, columns: 3 })
+  it("picks no row from a column's header, Ctrl+Space or a menu on the corner when columnSelection is false, where another grid selects the column or everything", async () => {
+    const grid = mount({ rows: 5, columns: 3, pickedRows: true, columnSelection: false }), plain = mount({ rows: 5, columns: 3 })
     await grid.frame(); await plain.frame()
     const press = (on: typeof grid, x: number, y: number, button = 0, shiftKey = false) => {
       const target = on.scroller, at = { bubbles: true, cancelable: true, button, clientX: x, clientY: y, shiftKey, pointerId: 1 }
@@ -113,6 +113,8 @@ describe('a grid whose rows are what commands act on', () => {
     const column = (on: typeof grid) => { expect(on.key(' ', { code: 'Space', ctrlKey: true })).toBe(true); return on.view.currentSelection() }
     expect(column(plain)?.blocks).toMatchObject([{ kind: 'columns' }])
     expect(column(grid)).toBeUndefined()
+    grid.view.selectColumn(1)
+    expect(grid.view.currentSelection()).toBeUndefined()
     // The rows picked before stay picked, with or without Shift.
     const picked = press(grid, ...cell)
     expect(picked?.active).toBeDefined()
@@ -122,6 +124,63 @@ describe('a grid whose rows are what commands act on', () => {
     // The corner still picks every row on a press, as Select All does.
     expect(press(grid, ...corner)).not.toEqual(picked)
     grid.view.dispose(); plain.view.dispose()
+  })
+
+  it('allows column selection from headers and Ctrl+Space when pickedRows is on and columnSelection is not disabled', async () => {
+    const grid = mount({ rows: 5, columns: 3, pickedRows: true })
+    await grid.frame()
+    const press = (x: number, y: number, button = 0, shiftKey = false) => {
+      const target = grid.scroller, at = { bubbles: true, cancelable: true, button, clientX: x, clientY: y, shiftKey, pointerId: 1 }
+      target.dispatchEvent(new PointerEvent('pointerdown', at)); target.dispatchEvent(new PointerEvent('pointerup', at))
+      return grid.view.currentSelection()
+    }
+    const header0: [number, number] = [120, 6], header1: [number, number] = [220, 6], header2: [number, number] = [320, 6], cell: [number, number] = [120, 60], corner: [number, number] = [6, 6]
+    // Nothing is selected on arrival, and a right-click on the corner still picks nothing.
+    expect(grid.view.currentSelection()).toBeUndefined()
+    expect(press(...corner, 2)).toBeUndefined()
+    // Right-clicking an unselected header selects that column for its context menu.
+    expect(press(...header2, 2)?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 2 }, focus: { column: 2 } }])
+    // A header press selects that whole column, Shift+header extends across columns, and right-clicking inside keeps it.
+    expect(press(...header0)?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 0 }, focus: { column: 0 } }])
+    expect(press(...header1, 0, true)?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 0 }, focus: { column: 1 } }])
+    expect(press(...header1, 2)?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: 0 }, focus: { column: 1 } }])
+    // Picking a cell and pressing Ctrl+Space selects that cell's whole column while keeping the active row.
+    const picked = press(...cell)
+    expect(picked?.blocks).toMatchObject([{ kind: 'cells' }])
+    expect(grid.key(' ', { code: 'Space', ctrlKey: true })).toBe(true)
+    expect(grid.view.currentSelection()?.blocks).toMatchObject([{ kind: 'columns', anchor: { column: picked!.active.column }, focus: { column: picked!.active.column } }])
+    expect(grid.view.currentSelection()?.active).toEqual(picked!.active)
+    // A swap that removes a picked single cell still clears the selection instead of jumping to a neighbour.
+    press(...cell)
+    const next = source(3, 3)
+    grid.view.swap(next.handle, descriptor(next.handle), () => -1)
+    await grid.frame()
+    expect(grid.view.currentSelection()).toBeUndefined()
+    // On an empty (0-row) pickedRows grid, header/corner presses, selectAll and selectColumn never store a phantom selection,
+    // while header sort buttons, funnel buttons and column resizing still work.
+    const empty = source(0, 3)
+    grid.view.swap(empty.handle, descriptor(empty.handle), () => -1)
+    await grid.frame()
+    expect(press(...header0)).toBeUndefined()
+    expect(press(...corner)).toBeUndefined()
+    grid.view.selectAll()
+    grid.view.selectColumn(1)
+    expect(grid.view.currentSelection()).toBeUndefined()
+    const sortButton = grid.root.querySelector<HTMLElement>('.rg-cs')!
+    sortButton.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 120, clientY: 6, pointerId: 1 }))
+    expect(grid.onSort).toHaveBeenCalledWith(0, false)
+    const funnelButton = grid.root.querySelector<HTMLElement>('.rg-cf')!
+    funnelButton.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 120, clientY: 6, pointerId: 1 }))
+    expect(grid.onFilter).toHaveBeenCalledWith(0, expect.anything())
+    const widthBefore = grid.state.widths![0]!
+    const borderX = parseFloat(grid.root.style.getPropertyValue('--rg-rhw')) + widthBefore
+    grid.scroller.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: borderX, clientY: 6, pointerId: 2 }))
+    grid.scroller.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, clientX: borderX + 40, clientY: 6, pointerId: 2 }))
+    await grid.frame()
+    grid.scroller.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: borderX + 40, clientY: 6, pointerId: 2 }))
+    expect(grid.state.widths![0]).toBeGreaterThan(widthBefore)
+    expect(grid.view.currentSelection()).toBeUndefined()
+    grid.view.dispose()
   })
 
   it('widens a column when rows come with longer values, never narrows one, and leaves a width the user set', async () => {

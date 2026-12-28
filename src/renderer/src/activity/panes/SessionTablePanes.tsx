@@ -87,7 +87,7 @@ export default function SessionTablePane({ table, state, handle, snapshot }: {
   return <div className="activity-pane-content" data-activity-grid={table} onFocus={sessionRows.onFocus}>
     {table === 'activeQueries' && <PaneTools label="Active query plan actions"><PlanTools state={state} rows={sessionRows} /></PaneTools>}
     <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={emptyNote(table, facts, problem)}>
-      <LiveGridPane live={handle} probe={probe} table={index} label={pane.label} toneLabel={pane.toneLabel} state={activity.gridState(state.id, table)} sortable={table !== 'blocking'}
+      <LiveGridPane pickedRows live={handle} probe={probe} table={index} label={pane.label} toneLabel={pane.toneLabel} state={activity.gridState(state.id, table)} sortable={table !== 'blocking'}
         onGrid={sessionRows.onGrid} rows={sessionRows.rows} onOpenLink={sessionRows.onOpenLink} />
     </PaneState>
     <PaneStatus problem={problem} hasRows={!!current}>{pane.status(facts)}</PaneStatus>

@@ -76,6 +76,12 @@ describe('grid swap', () => {
     const all: GridSelection = { entry: 'a', active: cell(0), blocks: [{ kind: 'all', anchor: cell(0), focus: cell(2, 3) }] }
     expect(pickedSelection(all, map({}), 3, 3, 4)!.blocks[0].kind).toBe('all')
     expect(pickedSelection(all, map({ 1: 4 }), 3, 6, 4)!.blocks.map(block => [block.kind, block.anchor.row, block.focus.row])).toEqual([['rows', 0, 0], ['rows', 2, 2], ['rows', 4, 4]])
+    // Whole columns, and Select All with materializeAll = false (Activity Monitor), stay open while the active row survives and drop when it leaves instead of fabricating row/cell selections.
+    const cols: GridSelection = { entry: 'a', active: cell(1, 2), blocks: [{ kind: 'columns', anchor: cell(1, 2), focus: cell(1, 2) }] }
+    expect(pickedSelection(cols, map({ 0: -1, 1: 3, 2: 0 }), 3, 5, 4)).toEqual({ entry: 'a', active: cell(3, 2), blocks: [{ kind: 'columns', anchor: cell(3, 2), focus: cell(3, 2) }] })
+    expect(pickedSelection(cols, map({ 0: 0, 1: -1, 2: 1 }), 3, 2, 4)).toBeUndefined()
+    expect(pickedSelection(all, map({ 0: 2, 1: 4, 2: -1 }), 3, 6, 4, false)).toEqual({ entry: 'a', active: cell(2), blocks: [{ kind: 'all', anchor: cell(2), focus: cell(2, 3) }] })
+    expect(pickedSelection(all, map({ 0: -1, 1: 0, 2: 1 }), 3, 2, 4, false)).toBeUndefined()
   })
   it('keeps the first row shown first at the same pixel offset, and a view at the top at the top', () => {
     expect(remapTop(20 * 10 + 7, map({ 10: 30 }))).toBe(20 * 30 + 7)

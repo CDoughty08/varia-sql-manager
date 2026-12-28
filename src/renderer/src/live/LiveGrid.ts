@@ -86,11 +86,14 @@ export interface LiveGridOptions {
   /** The table's catalogue entry; the shipped catalogue's by default. */
   readonly spec?: LiveTableSpec
   /**
-   * The rows are what the owner's commands act on (Job Activity Monitor; GridView's `pickedRows`, which the created view has
-   * too). A snapshot revision then swaps in only once its rows' keys are read, so every picked row is placed by its own key,
-   * and one that left the source leaves the selection at once, also while it is still shown muted.
+   * The rows are what the owner's commands act on (Job Activity Monitor, Activity Monitor's session panes; GridView's
+   * `pickedRows`, which the created view has too). A snapshot revision then swaps in only once its rows' keys are read,
+   * so every picked row is placed by its own key, and one that left the source leaves the selection at once, also while
+   * it is still shown muted.
    */
   readonly pickedRows?: boolean
+  /** Mirrors GridView's `columnSelection` (true by default; false in bulk job monitors where Select All narrows to surviving picked rows). */
+  readonly columnSelection?: boolean
   /** Kept by the owner across remounts; the grid writes where it is into it. */
   readonly state?: LiveGridState
   /** Builds the grid once the table's first result is there (a GridView over the shell's root in the app). */
@@ -573,7 +576,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
       resuming.reading = false
       if (read) {
         const rows = next.handle.getSnapshot().rowsAvailable
-        state.selection = pickedSelection(state.selection, pickedMap(state.selection, before, count, next, read), count, rows, this.shownColumns(next))
+        state.selection = pickedSelection(state.selection, pickedMap(state.selection, before, count, next, read), count, rows, this.shownColumns(next), this.o.columnSelection === false)
         state.drawnSelection = undefined
         state.keys = undefined
         state.rowKeys = read.keys

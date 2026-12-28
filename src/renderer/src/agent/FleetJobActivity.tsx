@@ -229,6 +229,7 @@ function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGri
       clipboardKeys: false,
       sortable: true,
       pickedRows: true,
+      columnSelection: false,
       growColumns: true,
       toneLabel,
       cellDecorator: decorateCell,

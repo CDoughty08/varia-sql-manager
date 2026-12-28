@@ -224,12 +224,17 @@ export interface GridViewOptions {
   /** Previews any cell (double-click on a data cell) in the Cell Preview side panel. */
   onPreviewCell?(row: number, column: number): void
   /**
-   * The rows are what the owner's commands act on (a job monitor's Start, Disable): only a press or a key picks one. No
-   * first cell becomes current on its own, and a swap keeps exactly the picked rows still there (swap.ts, pickedSelection)
-   * where another grid moves on to a neighbour of a row that left. No column is selected whole, from its header or with
-   * Ctrl+Space: that would pick every row, which only Select All and the corner do.
+   * The rows are what the owner's commands act on (a job monitor's Start, Disable; Activity Monitor's Details, Kill,
+   * plan peeks): only a press or a key picks one. No first cell becomes current on its own, a swap keeps exactly the
+   * picked rows still there (swap.ts, pickedSelection) where another grid moves on to a neighbour of a row that left,
+   * and a menu asked for on the corner picks no row.
    */
   readonly pickedRows?: boolean
+  /**
+   * Whether a whole column can be selected from its header or with Ctrl+Space (true by default). False in a job monitor,
+   * where selecting a column would pick every row for bulk commands (only Select All and the corner do that).
+   */
+  readonly columnSelection?: boolean
   /** The rows change while the grid is open (a live table): a column the user has not sized grows when rows come with wider
    *  values, up to the width a first measure gives. It never shrinks, so samples do not make columns jump. A value still cut
    *  ends with an ellipsis. */
@@ -606,8 +611,8 @@ export class GridView {
           return true
         }
         default: {
-          // As a press on a column's header: a whole column would be every row.
-          if (this.o.pickedRows && action.type === 'selectColumns') return true
+          // As a press on a column's header: a whole column would be every row when column selection is off.
+          if (this.o.columnSelection === false && action.type === 'selectColumns') return true
           // The keys move over what is drawn: in a transposed grid Right is the result's next row, and Ctrl+End the last
           // column's value in the last row drawn.
           const rows = this.drawnRows(), columns = this.drawnColumns()
@@ -632,11 +637,14 @@ export class GridView {
   }
 
   /** Select All (Ctrl+A and the command): an open-ended block that grows as rows stream in. */
-  selectAll(): void { this.select(selectAll(this.o.entry, this.selection()?.active)) }
+  selectAll(): void {
+    if (this.o.pickedRows && this.drawnRows() <= 0) return
+    this.select(selectAll(this.o.entry, this.selection()?.active))
+  }
   /** Selects a whole column of the result (a column profile card) and scrolls it into view, keeping the active row and
    *  leaving the focus where it is. Transposed, the column is a drawn row. */
   selectColumn(column: number): void {
-    if (column < 0 || column >= this.columns) return
+    if (this.o.columnSelection === false || (this.o.pickedRows && this.drawnRows() <= 0) || column < 0 || column >= this.columns) return
     // Transposed, the active row is a drawn column: one past those drawn is brought within them.
     const kept = this.sourceSelection()?.active.row ?? 0
     const row = this.rotated ? Math.min(kept, wire.transpose.maxRows - 1, Math.max(0, this.rows() - 1)) : kept
@@ -1068,7 +1076,7 @@ export class GridView {
     const selection = this.sourceSelection()
     if (selection) {
       const nextRows = handle.getSnapshot().rowsAvailable
-      const moved = (from: GridSelection | undefined, columns: number) => this.o.pickedRows ? pickedSelection(from, mapRow, before, nextRows, columns) : remapSelection(from, mapRow, nextRows, columns)
+      const moved = (from: GridSelection | undefined, columns: number) => this.o.pickedRows ? pickedSelection(from, mapRow, before, nextRows, columns, this.o.columnSelection === false) : remapSelection(from, mapRow, nextRows, columns)
       if (!this.rotated && !this.columnView.isDefault && state.drawnSelection?.entry === this.o.entry) {
         const remappedDrawn = moved(state.drawnSelection, this.columnView.visibleCount)
         state.drawnSelection = remappedDrawn
@@ -1624,8 +1632,10 @@ export class GridView {
       // A right-press on a border is a press on its column, which the menu then acts on (on the corner, for the name column's).
       hit = hit.column === frozenColumn ? { kind: 'corner' } : { kind: 'column', column: hit.column }
     }
-    // Where the rows are what commands act on, a column's header is not every row, and a menu asked for on the corner picks none.
-    if (this.o.pickedRows && (hit.kind === 'column' || (hit.kind === 'corner' && press !== 'primary'))) return
+    // Where whole-column selection is off, a column's header selects nothing.
+    if (this.o.columnSelection === false && hit.kind === 'column') return
+    // Where the rows are what commands act on, an empty grid has no rows to select and a menu asked for on the corner picks none.
+    if (this.o.pickedRows && (this.drawnRows() <= 0 || (hit.kind === 'corner' && press !== 'primary'))) return
     const add = press === 'primary' && this.gestures.matches('grid.addToSelection', event), shift = this.gestures.matches('grid.extendSelection', event)
     this.select(pressSelection(this.selection(), hit, { entry: this.o.entry, shift, right: press === 'secondary', add, rows: this.drawnRows(), columns: this.drawnColumns() }))
     if (press !== 'primary' || hit.kind === 'corner') return

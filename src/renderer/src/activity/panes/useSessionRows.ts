@@ -6,9 +6,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { onUnexpectedError } from '../../core/errors'
 import { useWorkbench } from '../../core/WorkbenchContext'
-import type { LiveGrid } from '../../live/LiveGrid'
+import type { LiveGrid, LiveGridSnapshot } from '../../live/LiveGrid'
 import type { LiveRowAction, LiveRowActions } from '../../menus/targets'
 import { isVariaPool, jobUnavailable, sessionColumns, sessionFromRow, type SessionRef, type SessionTable } from '../session-actions'
+
+const hasPickedSession = (snapshot: LiveGridSnapshot | undefined): boolean => {
+  const selection = snapshot?.selection
+  if (!selection) return false
+  if (snapshot.table && snapshot.table.descriptor.rowsAvailable <= 0) return false
+  const blocks = selection.blocks
+  if (!blocks) return true
+  const last = blocks.at(-1)
+  if (!last || (last.kind !== 'cells' && last.kind !== 'rows')) return false
+  const row = selection.active.row
+  return blocks.some(block => (block.kind === 'cells' || block.kind === 'rows')
+    && row >= Math.min(block.anchor.row, block.focus.row)
+    && row <= Math.max(block.anchor.row, block.focus.row))
+}
 
 export interface SessionRows {
   /** For LiveGridPane: its LiveGrid, once built. */
@@ -33,7 +47,8 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
   const { rows, openLink } = useMemo<{ rows: LiveRowActions; openLink: () => void }>(() => {
     const read = async (): Promise<SessionRef | undefined> => {
       const shown = current.current.grid
-      return shown && sessionFromRow(table, await shown.activeRow(sessionColumns(table)))
+      if (!shown || !hasPickedSession(shown.getSnapshot())) return undefined
+      return sessionFromRow(table, await shown.activeRow(sessionColumns(table)))
     }
     const act = (action: LiveRowAction, session: SessionRef) => {
       if (action === 'details') activity.openDetails(monitorId, session)
@@ -53,8 +68,8 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
         const { grid: shown, key, session } = current.current
         const snapshot = shown?.getSnapshot()
         // A stopped monitor's rows cannot be read, though its grid still has the selection.
-        if (!snapshot?.selection || activity.stoppedReason(monitorId)) return false
-        if (snapshot.activeKey === undefined || snapshot.activeKey !== key) return true
+        if (!hasPickedSession(snapshot) || activity.stoppedReason(monitorId)) return false
+        if (snapshot!.activeKey === undefined || snapshot!.activeKey !== key) return true
         if (action === 'openJob' || action === 'stopJob') return !jobUnavailable(session, action === 'openJob' ? 'open' : 'stop')
         if (action === 'viewLivePlan' || action === 'viewCachedPlan') return !!session
         return !!session && (action === 'details' || !isVariaPool(session))
@@ -78,7 +93,7 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
     let reads = 0, last: { key?: string; table?: unknown } = {}
     const update = () => {
       const snapshot = grid.getSnapshot()
-      setHasSelection(!!snapshot.selection)
+      setHasSelection(hasPickedSession(snapshot))
       if (snapshot.activeKey === last.key && snapshot.table === last.table) return
       last = { key: snapshot.activeKey, table: snapshot.table }
       const mine = ++reads

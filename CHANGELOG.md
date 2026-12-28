@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Activity Monitor selection moving to another session:** Filtering out or losing the selected session in Sessions, Blocking or Active Expensive Queries now clears the selection instead of moving it to a neighbouring row, so Live Plan, Cached Plan, Details and Kill Process never act on a session you did not pick; column selection with Ctrl+Space and column headers continues to work.
 
 ## [0.13.2] - 2026-12-26
 
