@@ -84,6 +84,8 @@ export interface VariablesPackageSession {
   scopeFilter: string
   showSystem: boolean
   filter: string
+  /** Namespace::Name of the variable to bring into view once the rows are there. */
+  reveal: string
   loaded: boolean
   loading: boolean
   saving: boolean
@@ -161,6 +163,7 @@ export class VariablesSessionStore implements Disposable {
       scopeFilter: 'all',
       showSystem: false,
       filter: '',
+      reveal: '',
       loaded: false,
       loading: true,
       saving: false,
@@ -445,6 +448,30 @@ export class VariablesSessionStore implements Disposable {
     if (!session || session.disposed) return
     session.rows = session.rows.filter(r => r.localKey !== localKey)
     this.markDirty(session)
+  }
+
+  /** Asks the pane, bound to this package, to show one variable. */
+  revealVariable(packageId: string, qualifiedName: string): void {
+    if (this.bound?.packageId !== packageId) return
+    this.ensure(this.bound.projectId, packageId, this.bound.packageName).reveal = qualifiedName
+    this.notify(packageId)
+  }
+
+  /** The row to show, once the rows are there: the package's own variable first. Clears the filters when they hide it. */
+  takeReveal(packageId: string, shown: readonly EditableVariableRow[]): EditableVariableRow | undefined {
+    const session = this.sessions.get(packageId)
+    if (!session?.reveal || !session.loaded || session.loading) return undefined
+    const name = session.reveal.toLowerCase()
+    const named = session.rows.filter(row => `${row.namespace}::${row.name}`.toLowerCase() === name)
+    const row = named.find(item => item.scopeKind === 'package') ?? named[0]
+    if (row && !shown.includes(row) && (session.filter || session.scopeFilter !== 'all')) {
+      session.filter = ''
+      session.scopeFilter = 'all'
+      this.notify(packageId)
+      return undefined
+    }
+    session.reveal = ''
+    return row
   }
 
   setScopeFilter(packageId: string, scopeFilter: string): void {

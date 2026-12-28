@@ -11,7 +11,7 @@ Enable or hide the workspace switcher in **Tools › Options › SQL Server Inte
 
 ## Lossless Workspace Switcher
 
-The title bar hosts a segmented switcher between **SQL Workbench** and **SSIS Studio** (shortcut **Ctrl+Shift+W**, **⌘⇧W** on macOS; command **Switch Workspace**). While packages run, a spinner replaces the SSIS Studio icon there, and the tab's tooltip says how many; each running package's own tab has a spinner too.
+The title bar hosts a segmented switcher between **SQL Workbench** and **SSIS Studio** (shortcut **Ctrl+Shift+W**, **⌘⇧W** on macOS; command **Switch Workspace**). While packages run, a spinner replaces the SSIS Studio icon there, and the tab's tooltip says how many; each running package's own tab has a spinner too. When a package ends while SQL Workbench is shown, a dot takes the icon's place until you switch to SSIS Studio, and the tooltip names the package and its result.
 The left and right arrow keys move between its two tabs and stay on them. The title bar keeps its layout in both workspaces:
 in SSIS Studio the **Query** menu, which has nothing to act on, is dimmed on Windows and Linux; the macOS menu bar leaves it out. While SSIS Studio is shown and any query runs, also one in its own window, the dot on the
 **SQL Workbench** tab is a spinning ring; once a query in SQL Workbench itself has finished, it takes the accent color until you open SQL Workbench.
@@ -273,7 +273,7 @@ The package designer's **Problems** tab combines instant cross-platform static a
   - `SSIS010`: Tier A script declaring native/mixed-mode NuGet packages or local native `.dll` assets
   - `SSIS011`: `Lookup` with `FullCache` + `SELECT *` or unhandled `NoMatch` output
   - `SSIS012`: Disabled task or container remaining in package (Info)
-- **Explicit On-Demand Validate Package (Windows):** Click **Validate Package** in the Run Bar (never auto-run on open) to invoke `Executable.Validate(...)` inside `Varia.SsisHost` without executing any task. Project-deployment packages build a pure in-memory `.ispac` stream so `$Project::*` parameters and project `.conmgr` connections resolve cleanly without false positives. Click any linter or COM diagnostic row to jump straight to the offending node.
+- **Explicit On-Demand Validate Package (Windows):** Click **Validate Package** in the Run Bar (never auto-run on open) to invoke `Executable.Validate(...)` inside `Varia.SsisHost` without executing any task. Project-deployment packages build a pure in-memory `.ispac` stream so `$Project::*` parameters and project `.conmgr` connections resolve cleanly without false positives. Click a linter or validation row with an arrow to go to what it is about: the task, the Data Flow component, the variable in the **Variables** pane, the package in **Properties**, or **Connection Managers**.
 
 ---
 

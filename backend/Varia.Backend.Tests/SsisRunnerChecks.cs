@@ -547,6 +547,12 @@ static class SsisRunnerChecks
         var valFail = valFailRes.GetProperty("result");
         check(!valFail.GetProperty("ok").GetBoolean() && valFail.GetProperty("errorCount").GetInt32() > 0,
             "ssisHost.exec.validate reports error blockers for Windows-only Excel/ACE package");
+        // The Problems panel jumps by where a finding is: a portability rule and a lint rule name a connection alike.
+        var valPlaces = valFail.GetProperty("diagnostics").EnumerateArray()
+            .Select(d => (Object: d.TryGetProperty("objectName", out var o) ? o.GetString() : null, Surface: d.TryGetProperty("surface", out var p) ? p.GetString() : null)).ToList();
+        check(valPlaces.Count(p => p.Object == "ExcelConn") >= 2 && valPlaces.Where(p => p.Object == "ExcelConn").All(p => p.Surface == "connections")
+            && valPlaces.Any(p => p is { Object: "ReadWmi", Surface: "controlFlow" }),
+            $"ssisHost.exec.validate says where each finding is (got: {string.Join(", ", valPlaces)})");
 
         // 12b. Unencrypted .ispac (DontSaveSensitive / ServerStorage) with empty packagePassword succeeds via RPC exec.run & exec.validate
         byte[] unencIspacBytes;

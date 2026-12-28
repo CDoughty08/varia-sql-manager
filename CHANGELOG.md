@@ -58,6 +58,8 @@
 - **Comparison buttons cut off in a new window:** After you moved a query with a comparison to its own window, Save and Column Profile were past the window's edge until you resized it. The toolbar now fits the window from the start.
 - **Double-click on a splitter between short results:** The first click already moved the splitter when the results did not fill the output, so the double-click missed it and the sizes were not reset. A click without dragging now moves nothing.
 - **Stacked results moved after switching queries:** After you pressed a comparison's options, and perhaps dragged a splitter, showing another query and coming back gave every result a new height. They now keep the heights they had while the output is as tall as before.
+- **Rows of the SSIS Problems tab that went nowhere:** Clicking an unused variable, a hint about the whole package or a connection that Validate found did nothing. The variable now opens in the Variables pane, the package in Properties and the connection in Connection Managers. A row with nowhere to go no longer shows an arrow.
+- **No sign that a package had ended while you were in SQL Workbench:** The SSIS Studio tab in the title bar now has the same dot as SQL Workbench has for a finished query. Its tooltip names the package and says whether it succeeded, failed or was canceled. The dot goes away when you switch to SSIS Studio.
 
 ## [0.13.2] - 2026-12-26
 
