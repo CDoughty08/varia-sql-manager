@@ -1,6 +1,6 @@
 // Calm Pro Local Execution Bar & collapsible Build & Execution Output / Problems Dock (PR 5B + PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type {
   SsisExecutionStatus,
@@ -16,7 +16,10 @@ import {
   type SsisPortabilityReport
 } from '../../../shared/ssis-studio/portability'
 import type { IconId } from '../../../shared/icons'
-import { windowOf } from '../core/windows'
+import { isNode } from '../core/focus'
+import { modalOpen } from '../core/modal'
+import { observeIntersection, observeResize, watchModals, windowOf, windows } from '../core/windows'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import ReservedLabel from '../kit/ReservedLabel'
 import CornerCount from './CornerCount'
 import ResizableDock from '../kit/ResizableDock'
@@ -50,6 +53,7 @@ const timelineTitle = (snapshot: SsisPerfSnapshot | null) => {
 }
 
 export interface RunBarProps {
+  readonly active?: boolean
   readonly status: SsisExecutionStatus
   readonly startedAtMs?: number
   readonly elapsedMs?: number
@@ -156,6 +160,7 @@ export function formatRunTime(ms: number, finished: boolean): string {
 }
 
 export default function RunBar({
+  active = true,
   status,
   startedAtMs,
   elapsedMs,
@@ -196,12 +201,27 @@ export default function RunBar({
   onTogglePortability,
   debuggerBanner
 }: RunBarProps) {
+  const workbench = useOptionalWorkbench()
+  const menus = workbench?.menus
   const isActive = status === 'starting' || status === 'paused' || status === 'running'
   const [liveNow, setLiveNow] = useState(() => Date.now())
   const [targetMenuOpen, setTargetMenuOpen] = useState(false)
   const [menuPos, setMenuPos] = useState<{ readonly top: number; readonly left: number } | null>(null)
   const targetBtnRef = useRef<HTMLButtonElement | null>(null)
   const targetMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const closeTargetMenu = useCallback((restoreFocus = false) => {
+    const menu = targetMenuRef.current
+    const activeEl = menu?.ownerDocument.activeElement
+    const wasInside = !!menu && isNode(activeEl) && menu.contains(activeEl)
+    setTargetMenuOpen(false)
+    setMenuPos(null)
+    if (restoreFocus && wasInside) targetBtnRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!active && targetMenuOpen) closeTargetMenu(false)
+  }, [active, targetMenuOpen, closeTargetMenu])
 
   const hasMenuPos = menuPos !== null
   useEffect(() => {
@@ -210,45 +230,137 @@ export default function RunBar({
     const frame = view.requestAnimationFrame(() => {
       const menuEl = targetMenuRef.current
       if (!menuEl) return
+      const activeEl = menuEl.ownerDocument.activeElement
+      if (isNode(activeEl) && menuEl.contains(activeEl)) return
       const checked = menuEl.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
       const first = menuEl.querySelector<HTMLElement>('[role="menuitemradio"]')
-      ;(checked ?? first ?? menuEl).focus()
+      ;(checked ?? first ?? menuEl).focus({ preventScroll: true })
     })
     return () => view.cancelAnimationFrame(frame)
   }, [targetMenuOpen, hasMenuPos])
 
-  useEffect(() => {
-    if (!targetMenuOpen) return
-    const updatePosition = () => {
-      const rect = targetBtnRef.current?.getBoundingClientRect()
-      if (!rect) return
+  useLayoutEffect(() => {
+    if (!targetMenuOpen) {
+      setMenuPos(null)
+      return
+    }
+    const btn = targetBtnRef.current
+    if (!btn) {
+      setTargetMenuOpen(false)
+      return
+    }
+    const doc = btn.ownerDocument
+    const view = windowOf(btn)
+
+    const updatePosition = (): boolean => {
+      const current = targetBtnRef.current
+      if (!current || !current.isConnected || current.closest('.workspace-layer')?.getAttribute('data-workspace-hidden') === 'true' || current.getClientRects().length === 0) {
+        closeTargetMenu(false)
+        return false
+      }
+      const rect = current.getBoundingClientRect()
       if (rect.width === 0 && rect.height === 0) {
-        setTargetMenuOpen(false)
-        return
+        closeTargetMenu(false)
+        return false
       }
       const menuWidth = 310
-      const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8)
-      setMenuPos({
-        top: Math.round(rect.bottom + 4),
-        left: Math.round(Math.min(Math.max(8, rect.left), maxLeft))
-      })
+      const vw = view.innerWidth || 1024
+      const maxLeft = Math.max(8, vw - menuWidth - 8)
+      const top = Math.round(rect.bottom + 4)
+      const left = Math.round(Math.min(Math.max(8, rect.left), maxLeft))
+      setMenuPos(prev => (prev && prev.top === top && prev.left === left ? prev : { top, left }))
+      return true
     }
-    updatePosition()
+
+    if (modalOpen()) {
+      closeTargetMenu(false)
+      return
+    }
+    if (!updatePosition()) return
+
+    const disposers: (() => void)[] = []
     const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null
+      const target = isNode(e.target) ? e.target : null
       if (target && (targetBtnRef.current?.contains(target) || targetMenuRef.current?.contains(target))) return
-      setTargetMenuOpen(false)
+      closeTargetMenu(false)
+    }
+    const onFocusIn = (e: FocusEvent) => {
+      const target = isNode(e.target) ? e.target : null
+      if (target && (targetBtnRef.current?.contains(target) || targetMenuRef.current?.contains(target))) return
+      closeTargetMenu(false)
     }
     // Dividers and the status bar keep focus by preventing this press, which then sends no mousedown.
-    window.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('resize', updatePosition)
-    window.addEventListener('scroll', updatePosition, true)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('resize', updatePosition)
-      window.removeEventListener('scroll', updatePosition, true)
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    doc.addEventListener('focusin', onFocusIn, true)
+    view.addEventListener('resize', updatePosition)
+    view.addEventListener('scroll', updatePosition, true)
+    disposers.push(() => {
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('focusin', onFocusIn, true)
+      view.removeEventListener('resize', updatePosition)
+      view.removeEventListener('scroll', updatePosition, true)
+    })
+
+    const observed: Element[] = []
+    for (let at: Element | null = btn; at; at = at.parentElement) observed.push(at)
+    const resizeObs = observeResize(observed, updatePosition)
+    const intersectionObs = observeIntersection(btn, updatePosition)
+    disposers.push(() => {
+      resizeObs.dispose()
+      intersectionObs.dispose()
+    })
+
+    const layer = btn.closest('.workspace-layer')
+    const ViewMutationObserver = (view as unknown as { MutationObserver?: typeof MutationObserver }).MutationObserver
+      ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined)
+    if (layer && ViewMutationObserver) {
+      const switched = new ViewMutationObserver(() => {
+        if (layer.getAttribute('data-workspace-hidden') === 'true') closeTargetMenu(false)
+      })
+      switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
+      disposers.push(() => switched.disconnect())
     }
-  }, [targetMenuOpen])
+
+    type CloseWatcherLike = {
+      addEventListener(type: 'close', listener: () => void): void
+      removeEventListener(type: 'close', listener: () => void): void
+      destroy(): void
+    }
+    const ViewCloseWatcher = (view as unknown as { CloseWatcher?: new () => CloseWatcherLike }).CloseWatcher
+    if (typeof ViewCloseWatcher === 'function') {
+      try {
+        const watcher = new ViewCloseWatcher()
+        const onClose = () => closeTargetMenu(true)
+        watcher.addEventListener('close', onClose)
+        disposers.push(() => {
+          watcher.removeEventListener('close', onClose)
+          watcher.destroy()
+        })
+      } catch {
+        // CloseWatcher may be unavailable or disabled in headless/test environments.
+      }
+    }
+
+    const stopMenus = menus?.controller?.subscribe?.(() => {
+      const menuView = menus.controller.view
+      if (menus.ownsKeyboard?.() || (menuView && (menuView.levels.length > 0 || menuView.menubar.open !== null))) closeTargetMenu(false)
+    })
+    if (stopMenus) disposers.push(stopMenus)
+
+    const adoption = windows.onDidAdopt(() => closeTargetMenu(false))
+    disposers.push(() => adoption.dispose())
+
+    const modalWatcher = watchModals(doc, () => closeTargetMenu(false))
+    disposers.push(() => modalWatcher.dispose())
+    if (typeof document !== 'undefined' && doc !== document) {
+      const mainModalWatcher = watchModals(document, () => closeTargetMenu(false))
+      disposers.push(() => mainModalWatcher.dispose())
+    }
+
+    return () => {
+      for (const dispose of disposers) dispose()
+    }
+  }, [targetMenuOpen, menus, closeTargetMenu])
 
   useEffect(() => {
     if (!isActive || startedAtMs === undefined) return
@@ -440,12 +552,15 @@ export default function RunBar({
         aria-label={`Execution Target: ${targetDisplayLabel}`}
         title={`Execution Target: ${targetDisplayLabel} (click to switch target or inspect capabilities)`}
         data-testid="ssis-target-selector-btn"
-        onClick={() => setTargetMenuOpen(v => !v)}
+        onClick={() => {
+          if (targetMenuOpen) closeTargetMenu(false)
+          else setTargetMenuOpen(true)
+        }}
         onKeyDown={e => {
           if (e.key === 'Escape' && targetMenuOpen) {
             e.preventDefault()
             e.stopPropagation()
-            setTargetMenuOpen(false)
+            closeTargetMenu(false)
           } else if (e.key === 'ArrowDown' && !targetMenuOpen) {
             e.preventDefault()
             setTargetMenuOpen(true)
@@ -485,18 +600,23 @@ export default function RunBar({
         data-testid="ssis-target-selector-menu"
         style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
         onKeyDown={e => {
+          if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            e.preventDefault()
+            closeTargetMenu(true)
+            return
+          }
           if (e.key === 'Escape') {
             e.preventDefault()
             e.stopPropagation()
-            setTargetMenuOpen(false)
-            targetBtnRef.current?.focus()
+            closeTargetMenu(true)
             return
           }
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
             const items = [...(targetMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]') ?? [])]
             if (items.length === 0) return
             e.preventDefault()
-            const curIdx = items.indexOf(document.activeElement as HTMLElement)
+            const ownerDoc = targetMenuRef.current?.ownerDocument ?? document
+            const curIdx = items.indexOf(ownerDoc.activeElement as HTMLElement)
             let nextIdx = 0
             if (e.key === 'Home') nextIdx = 0
             else if (e.key === 'End') nextIdx = items.length - 1
@@ -510,6 +630,7 @@ export default function RunBar({
           <span>Execution Target</span>
           {onRefreshTargets && <button
             type="button"
+            role="menuitem"
             className="ui-button icon-button"
             title="Probe live target capabilities"
             aria-label="Refresh target capabilities"
@@ -526,7 +647,7 @@ export default function RunBar({
           className={`ssis-port-target-option${selectedTargetId === SSIS_TARGET_AUTO_ID ? ' is-selected' : ''}`}
           data-testid="ssis-target-option-auto"
           onClick={() => {
-            setTargetMenuOpen(false)
+            closeTargetMenu(false)
             onSelectTarget?.(SSIS_TARGET_AUTO_ID)
             targetBtnRef.current?.focus()
           }}
@@ -559,7 +680,7 @@ export default function RunBar({
             className={`ssis-port-target-option${isSelected ? ' is-selected' : ''}${!target.available ? ' is-preview' : ''}`}
             data-testid={`ssis-target-option-${target.targetId}`}
             onClick={() => {
-              setTargetMenuOpen(false)
+              closeTargetMenu(false)
               onSelectTarget?.(target.targetId)
               targetBtnRef.current?.focus()
             }}
@@ -591,7 +712,7 @@ export default function RunBar({
             data-control-variant="secondary"
             data-control-size="dense"
             onClick={() => {
-              setTargetMenuOpen(false)
+              closeTargetMenu(false)
               onManageRemoteHosts()
             }}
           >

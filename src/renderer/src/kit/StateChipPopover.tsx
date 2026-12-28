@@ -2,7 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEve
 import { createPortal } from 'react-dom'
 import { isNode } from '../core/focus'
 import { modalOpen } from '../core/modal'
-import { observeResize, watchModals, windows } from '../core/windows'
+import { observeIntersection, observeResize, watchModals, windows } from '../core/windows'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import {
   getStatePopoverStackOffset,
@@ -28,6 +28,8 @@ export interface StateChipPopoverProps {
   readonly dismissOnOutsideClick?: boolean
   /** When false (pinned states), stays open while a modal dialog opens. */
   readonly dismissOnModal?: boolean
+  /** When false, hides a pinned popover (preserving open state) or closes a transient one while its surface is hidden. */
+  readonly visible?: boolean
   /** Pass `null` to render inline (tests); omit to stay in the trigger’s modal or its document body. */
   readonly portalTarget?: HTMLElement | null
   /**
@@ -68,6 +70,12 @@ const focusableIn = 'button:not(:disabled), [href], input:not(:disabled), select
 /** Tab walks through the parts of these (day, year, hour) before it leaves them. */
 const partedInput = 'input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"])'
 
+function isTriggerHidden(trigger: HTMLElement): boolean {
+  if (!trigger.isConnected) return true
+  if (trigger.closest('.workspace-layer')?.getAttribute('data-workspace-hidden') === 'true') return true
+  return trigger.getClientRects().length === 0
+}
+
 /**
  * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
  * (zero wrapper node, preserving `>` and `+` status-bar selectors) paired with a viewport-clamped floating popover
@@ -81,6 +89,7 @@ export default function StateChipPopover({
   align = 'start',
   dismissOnOutsideClick = true,
   dismissOnModal = true,
+  visible = true,
   portalTarget,
   anchor,
   triggerButton,
@@ -108,14 +117,18 @@ export default function StateChipPopover({
   const triggerStyle = triggerButton === 'verb' ? undefined : triggerButton
   const triggerRef = useRef<HTMLElement | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const [triggerNode, setTriggerNodeState] = useState<HTMLElement | null>(null)
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
   const [outputOwner, setOutputOwner] = useState<string>()
+  const [triggerHidden, setTriggerHidden] = useState(false)
   const setTriggerNode = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node
+    setTriggerNodeState(node)
     // The modal guard redirects focus outside the active dialog. Keep its popovers in the same focus scope.
     setPortalRoot(node?.closest<HTMLElement>('[aria-modal="true"]') ?? node?.ownerDocument.body ?? null)
     // Drawn outside its trigger's output, it still belongs to that query: F5 in it runs the query, whose prompt sets it aside.
     setOutputOwner(node?.closest('[data-output-owner]')?.getAttribute('data-output-owner') ?? undefined)
+    setTriggerHidden(node ? isTriggerHidden(node) : false)
   }, [])
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
@@ -140,7 +153,7 @@ export default function StateChipPopover({
   const positionPopover = useCallback(() => {
     const trigger = triggerRef.current
     const popover = popoverRef.current
-    if (!trigger || !popover) return
+    if (!trigger || !popover || isTriggerHidden(trigger)) return
     const doc = trigger.ownerDocument
     const view = doc.defaultView ?? window
     const vw = view.innerWidth || 1024
@@ -173,10 +186,16 @@ export default function StateChipPopover({
     }
   }, [align, placement, popoverId])
 
-  const target = portalTarget === null ? null : (portalTarget ?? portalRoot)
+  const portaled = portalTarget !== null
+  const target = portaled ? (portalTarget ?? portalRoot) : null
   const effectiveOpen = open && !triggerDisabled
-  const canRenderPopover = effectiveOpen && (portalTarget === null || target !== null)
-  useToastClearance(popoverRef, canRenderPopover && placement === 'above')
+  // Layout-free DOM check prevents a hidden/detached already-mounted trigger from transiently mounting a portal before effects run.
+  const domHidden = triggerNode !== null && (
+    !triggerNode.isConnected
+    || triggerNode.closest('.workspace-layer')?.getAttribute('data-workspace-hidden') === 'true'
+  )
+  const canRenderPopover = effectiveOpen && visible && (!portaled || (!triggerHidden && !domHidden && triggerNode !== null && target !== null))
+  useToastClearance(popoverRef, canRenderPopover && placement === 'above', target)
   const wasPopoverOpenRef = useRef(false)
   const pointerDownRef = useRef(false)
   const keyboardActivatedRef = useRef(false)
@@ -186,11 +205,92 @@ export default function StateChipPopover({
   }, [triggerDisabled, open])
 
   useLayoutEffect(() => {
-    if (!canRenderPopover) {
+    if (!visible && effectiveOpen && dismissOnOutsideClick) close(false)
+  }, [visible, effectiveOpen, dismissOnOutsideClick, close])
+
+  // Watch the trigger's workspace layer and layout visibility whenever open and visible, even while DOM-hidden:
+  // transient popovers close when their surface hides; pinned popovers hide and reappear on return.
+  useLayoutEffect(() => {
+    if (!effectiveOpen || !visible || !triggerNode || !portaled) return
+    let closed = false
+    let watchedLayer: Element | null = null
+    let layerObserver: MutationObserver | undefined
+    let observedAncestors: Element[] = []
+    let resizeObs: { dispose(): void } | undefined
+
+    const view = triggerNode.ownerDocument.defaultView ?? window
+    const ViewMutationObserver = (view as unknown as { MutationObserver?: typeof MutationObserver }).MutationObserver
+      ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined)
+
+    const syncVisibility = (reposition = false) => {
+      if (closed) return
+      const nextRoot = triggerNode.closest<HTMLElement>('[aria-modal="true"]') ?? triggerNode.ownerDocument.body ?? null
+      setPortalRoot(prev => (prev === nextRoot ? prev : nextRoot))
+      const nextOutputOwner = triggerNode.closest('[data-output-owner]')?.getAttribute('data-output-owner') ?? undefined
+      setOutputOwner(prev => (prev === nextOutputOwner ? prev : nextOutputOwner))
+
+      const nextLayer = triggerNode.closest('.workspace-layer')
+      if (nextLayer !== watchedLayer) {
+        layerObserver?.disconnect()
+        layerObserver = undefined
+        watchedLayer = nextLayer
+        if (watchedLayer && ViewMutationObserver) {
+          layerObserver = new ViewMutationObserver(() => syncVisibility(true))
+          layerObserver.observe(watchedLayer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
+        }
+      }
+
+      const nextAncestors: Element[] = []
+      for (let at: Element | null = triggerNode; at; at = at.parentElement) nextAncestors.push(at)
+      if (nextAncestors.length !== observedAncestors.length || nextAncestors.some((el, idx) => el !== observedAncestors[idx])) {
+        resizeObs?.dispose()
+        observedAncestors = nextAncestors
+        resizeObs = observeResize(observedAncestors, () => syncVisibility(true))
+      }
+
+      const hidden = isTriggerHidden(triggerNode)
+      if (hidden && dismissOnOutsideClick) {
+        closed = true
+        close(false)
+        return
+      }
+      setTriggerHidden(prev => (prev === hidden ? prev : hidden))
+      if (!hidden && reposition) positionPopover()
+    }
+
+    syncVisibility(false)
+
+    const onResize = () => syncVisibility(true)
+    view.addEventListener('resize', onResize)
+    const intersectionObs = observeIntersection(triggerNode, () => syncVisibility(true))
+    const adoption = windows.onDidAdopt(() => {
+      if (dismissOnOutsideClick) {
+        if (!closed) {
+          closed = true
+          close(false)
+        }
+      } else {
+        syncVisibility(true)
+      }
+    })
+
+    return () => {
+      layerObserver?.disconnect()
+      view.removeEventListener('resize', onResize)
+      resizeObs?.dispose()
+      intersectionObs.dispose()
+      adoption.dispose()
+    }
+  }, [effectiveOpen, visible, triggerNode, portaled, portalRoot, dismissOnOutsideClick, close, positionPopover])
+
+  useLayoutEffect(() => {
+    if (!effectiveOpen) {
       wasPopoverOpenRef.current = false
       keyboardActivatedRef.current = false
       return
     }
+    if (!canRenderPopover) return
+    if (portaled && triggerRef.current && isTriggerHidden(triggerRef.current)) return
     const shouldFocus = autoFocusPopover || (autoFocusOnKeyboard && keyboardActivatedRef.current)
     keyboardActivatedRef.current = false
     if (shouldFocus && !wasPopoverOpenRef.current) {
@@ -204,12 +304,13 @@ export default function StateChipPopover({
     } else if (!wasPopoverOpenRef.current) {
       wasPopoverOpenRef.current = true
     }
-  }, [canRenderPopover, autoFocusPopover, autoFocusOnKeyboard])
+  }, [effectiveOpen, canRenderPopover, portaled, autoFocusPopover, autoFocusOnKeyboard])
 
   useLayoutEffect(() => {
     if (!canRenderPopover) return
     const trigger = triggerRef.current
     const popover = popoverRef.current
+    if (portaled && trigger && isTriggerHidden(trigger)) return
     const doc = trigger?.ownerDocument ?? popover?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)
     if (!doc) return
 
@@ -226,18 +327,17 @@ export default function StateChipPopover({
     positionPopover()
 
     const view = doc.defaultView ?? window
-    const onResize = () => {
-      // What hides the control (a list the preview replaces) does not hide the popover, which is outside it.
-      if (anchorRef.current && trigger && trigger.getClientRects().length === 0) close(false)
-      else positionPopover()
-    }
-    view.addEventListener('resize', onResize)
-    view.addEventListener('scroll', onResize, true)
-    // What is laid out anew around the trigger (a page turned narrow after the window's resize) moves it at its own size.
+    const onScroll = () => positionPopover()
+    view.addEventListener('scroll', onScroll, true)
+    // Portaled popovers observe the trigger's ancestor chain in the visibility effect above; here we only watch
+    // the popover itself (and the trigger chain when rendered inline without a portal).
     const observed: Element[] = []
-    for (let at: Element | null = trigger; at; at = at.parentElement) observed.push(at)
+    if (!portaled) {
+      for (let at: Element | null = trigger; at; at = at.parentElement) observed.push(at)
+      view.addEventListener('resize', onScroll)
+    }
     if (popover) observed.push(popover)
-    const resizeObs = observed.length > 0 ? observeResize(observed, onResize) : undefined
+    const resizeObs = observed.length > 0 ? observeResize(observed, onScroll) : undefined
 
     const disposers: (() => void)[] = []
     if (dismissOnOutsideClick) {
@@ -287,17 +387,6 @@ export default function StateChipPopover({
         if (menus.ownsKeyboard?.() || (menuView && (menuView.levels.length > 0 || menuView.menubar.open !== null))) close(false)
       })
       if (stopMenus) disposers.push(stopMenus)
-
-      const adoption = windows.onDidAdopt(() => close(false))
-      disposers.push(() => adoption.dispose())
-
-      // The popover is outside the workspace of its trigger, which keeps its place while the other workspace covers it.
-      const layer = trigger?.closest('.workspace-layer')
-      if (layer && typeof MutationObserver === 'function') {
-        const switched = new MutationObserver(() => { if (layer.getAttribute('data-workspace-hidden') === 'true') close(false) })
-        switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
-        disposers.push(() => switched.disconnect())
-      }
     }
 
     if (dismissOnModal) {
@@ -315,12 +404,12 @@ export default function StateChipPopover({
 
     return () => {
       unregister()
-      view.removeEventListener('resize', onResize)
-      view.removeEventListener('scroll', onResize, true)
+      if (!portaled) view.removeEventListener('resize', onScroll)
+      view.removeEventListener('scroll', onScroll, true)
       resizeObs?.dispose()
       for (const dispose of disposers) dispose()
     }
-  }, [canRenderPopover, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close])
+  }, [canRenderPopover, portaled, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close])
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     // A pointer press released off the button has no click to clear its activation state.
@@ -384,8 +473,8 @@ export default function StateChipPopover({
       title={triggerTitle}
       aria-label={triggerAriaLabel}
       disabled={triggerDisabled}
-      aria-expanded={effectiveOpen}
-      aria-controls={effectiveOpen ? popoverId : undefined}
+      aria-expanded={canRenderPopover}
+      aria-controls={canRenderPopover ? popoverId : undefined}
       onPointerDown={event => {
         pointerDownRef.current = true
         triggerOnPointerDown?.(event)

@@ -33,7 +33,7 @@ function clearanceOf(doc: Document): Clearance {
 }
 
 /** While `open`, the toasts of the popover's window stay clear of it. For popovers that open above the status bar. */
-export function useToastClearance(ref: RefObject<HTMLElement | null>, open: boolean): void {
+export function useToastClearance(ref: RefObject<HTMLElement | null>, open: boolean, owner?: unknown): void {
   useLayoutEffect(() => {
     const popover = ref.current
     if (!open || !popover) return
@@ -44,7 +44,7 @@ export function useToastClearance(ref: RefObject<HTMLElement | null>, open: bool
       popovers.delete(popover)
       for (const listener of listeners) listener()
     }
-  }, [ref, open])
+  }, [ref, open, owner])
 }
 
 /** A popover's code moved it: a move at its own size, which no observer sees. */

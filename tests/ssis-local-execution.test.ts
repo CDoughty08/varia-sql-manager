@@ -12,6 +12,7 @@ import { SsisExecutionService, SsisExecutionUntrustedError } from '../src/main/s
 import { ssisStartExecutionSchema, type SsisExecutionEvent, type SsisExecutionLogEntry, type SsisNodeExecutionStatus } from '../src/shared/ssis-studio/execution'
 import type { SsisPerfSnapshot } from '../src/shared/ssis-studio/perf'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import { windows } from '../src/renderer/src/core/windows'
 import { LongRunService } from '../src/renderer/src/services/long-runs'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import AttachDebuggerBanner from '../src/renderer/src/ssis-studio/AttachDebuggerBanner'
@@ -559,6 +560,225 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     // Still read out, and before the timer, where every other status is.
     expect(host.querySelector('.visually-hidden[role="status"]')?.textContent).toBe('Paused')
     expect(shown[0]!.nextElementSibling?.className).toBe('ssis-run-timer')
+  })
+
+  it('hides AttachDebuggerBanner on workspace swap or package tab switch and restores pause details on return', async () => {
+    const layer = document.createElement('div')
+    layer.className = 'workspace-layer'
+    document.body.appendChild(layer)
+    const panel = document.createElement('div')
+    layer.appendChild(panel)
+    const root = createRoot(panel)
+    const noop = () => {}
+
+    try {
+      // 1. Swapping to SQL Workbench before pause arrives must not draw the popover over SQL Workbench.
+      layer.dataset.workspaceHidden = 'true'
+      act(() => {
+        root.render(createElement(AttachDebuggerBanner, {
+          runId: 'run-pre-swap',
+          ssisHostPid: 54321,
+          scriptProxyPid: 65432,
+          onResume: noop,
+          onStop: noop
+        }))
+      })
+      expect(document.body.querySelector('.ssis-attach-banner')).toBeNull()
+
+      // Returning to SSIS Studio reveals the pause details intact.
+      await act(async () => {
+        delete layer.dataset.workspaceHidden
+        await Promise.resolve()
+      })
+      const revealed = document.body.querySelector('.ssis-attach-banner')
+      expect(revealed).not.toBeNull()
+      expect(revealed?.querySelector('[data-testid="ssis-host-pid"]')?.textContent).toBe('54321')
+      expect(revealed?.querySelector('[data-testid="ssis-script-proxy-pid"]')?.textContent).toBe('65432')
+
+      // 2. Swapping away after pause hides the popover without closing it, and returning restores it.
+      await act(async () => {
+        layer.dataset.workspaceHidden = 'true'
+        await Promise.resolve()
+      })
+      expect(document.body.querySelector('.ssis-attach-banner')).toBeNull()
+
+      await act(async () => {
+        delete layer.dataset.workspaceHidden
+        await Promise.resolve()
+      })
+      expect(document.body.querySelector('.ssis-attach-banner')).not.toBeNull()
+
+      // 3. Switching to another package tab detaches the panel and hides the popover rather than jumping to (8, 48).
+      const chip = panel.querySelector<HTMLButtonElement>('.ssis-attach-chip')!
+      const rects = vi.spyOn(chip, 'getClientRects').mockReturnValue([] as unknown as DOMRectList)
+      panel.remove()
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(document.body.querySelector('.ssis-attach-banner')).toBeNull()
+
+      layer.appendChild(panel)
+      rects.mockReturnValue([new DOMRect(500, 90, 70, 24)] as unknown as DOMRectList)
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(document.body.querySelector('.ssis-attach-banner')).not.toBeNull()
+    } finally {
+      act(() => { root.unmount() })
+      layer.remove()
+    }
+  })
+
+  it('closes RunBar execution target menu on workspace swap, package tab switch, focus leave, and CloseWatcher Escape', async () => {
+    const watchers: EventTarget[] = []
+    const origCloseWatcher = (globalThis as { CloseWatcher?: unknown }).CloseWatcher
+    ;(globalThis as { CloseWatcher?: unknown }).CloseWatcher = class extends EventTarget {
+      constructor() { super(); watchers.push(this) }
+      destroy() {}
+    }
+
+    const layer = document.createElement('div')
+    layer.className = 'workspace-layer'
+    document.body.appendChild(layer)
+    const host = document.createElement('div')
+    layer.appendChild(host)
+    const root = createRoot(host)
+    const noop = () => {}
+    const renderBar = (active = true) => createElement(RunBar, {
+      active,
+      status: 'idle',
+      selectedCount: 0,
+      pauseAtStart: false,
+      outputOpen: false,
+      errorCount: 0,
+      warningCount: 0,
+      onRunPackage: noop,
+      onRunSelected: noop,
+      onTogglePauseAtStart: noop,
+      onStop: noop,
+      onToggleOutput: noop,
+      onSelectTarget: noop
+    })
+
+    try {
+      act(() => { root.render(renderBar(true)) })
+      const targetBtn = host.querySelector<HTMLButtonElement>('[data-testid="ssis-target-selector-btn"]')!
+      targetBtn.getBoundingClientRect = () => new DOMRect(300, 80, 140, 26)
+
+      // 1. Workspace swap hides the workspace layer -> closes the target menu.
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      await act(async () => {
+        layer.dataset.workspaceHidden = 'true'
+        await Promise.resolve()
+      })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      delete layer.dataset.workspaceHidden
+
+      // 2. Switching to another package tab (active -> false) closes the target menu.
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      act(() => { root.render(renderBar(false)) })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      act(() => { root.render(renderBar(true)) })
+
+      // 3. Unfocused Escape (CloseWatcher) closes the target menu.
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      act(() => { watchers.at(-1)?.dispatchEvent(new Event('close')) })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+
+      // 4. Focus moving elsewhere (e.g. SQL editor) closes the target menu.
+      const external = document.body.appendChild(document.createElement('input'))
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      act(() => { external.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      external.remove()
+
+      // 5. Window adoption and modal opening both close the target menu.
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      act(() => { windows.adopted() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      const modal = document.createElement('div')
+      modal.setAttribute('aria-modal', 'true')
+      await act(async () => {
+        document.body.appendChild(modal)
+        await Promise.resolve()
+      })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      modal.remove()
+
+      // 6. Detaching the host without changing the active prop also closes the target menu on layout change.
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      host.remove()
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      layer.appendChild(host)
+    } finally {
+      act(() => { root.unmount() })
+      layer.remove()
+      if (origCloseWatcher === undefined) delete (globalThis as { CloseWatcher?: unknown }).CloseWatcher
+      else (globalThis as { CloseWatcher?: unknown }).CloseWatcher = origCloseWatcher
+    }
+  })
+
+  it('portals RunBar execution target menu into a popout ownerDocument, navigates Refresh by keyboard, restores focus on Tab, and dismisses on pointerdown inside that document', () => {
+    const popoutDoc = document.implementation.createHTMLDocument('popout-runbar')
+    const host = popoutDoc.body.appendChild(popoutDoc.createElement('div'))
+    const root = createRoot(host)
+    const noop = () => {}
+
+    try {
+      act(() => {
+        root.render(createElement(RunBar, {
+          status: 'idle',
+          selectedCount: 0,
+          pauseAtStart: false,
+          outputOpen: false,
+          errorCount: 0,
+          warningCount: 0,
+          onRunPackage: noop,
+          onRunSelected: noop,
+          onTogglePauseAtStart: noop,
+          onStop: noop,
+          onToggleOutput: noop,
+          onSelectTarget: noop,
+          onRefreshTargets: noop
+        }))
+      })
+      const targetBtn = host.querySelector<HTMLButtonElement>('[data-testid="ssis-target-selector-btn"]')!
+      targetBtn.getBoundingClientRect = () => new DOMRect(120, 40, 140, 26)
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      const menu = popoutDoc.body.querySelector<HTMLDivElement>('[data-testid="ssis-target-selector-menu"]')!
+      expect(menu).not.toBeNull()
+
+      // Refresh target capabilities is included in menu keyboard navigation.
+      const refreshBtn = menu.querySelector<HTMLButtonElement>('button[aria-label="Refresh target capabilities"]')!
+      expect(refreshBtn.getAttribute('role')).toBe('menuitem')
+      const autoOption = menu.querySelector<HTMLButtonElement>('[data-testid="ssis-target-option-auto"]')!
+      act(() => { autoOption.focus() })
+      act(() => { menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })) })
+      expect(popoutDoc.activeElement).toBe(refreshBtn)
+
+      // Tab inside the menu closes it cleanly and returns focus to the target button.
+      const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      act(() => { menu.dispatchEvent(tabEvent) })
+      expect(tabEvent.defaultPrevented).toBe(true)
+      expect(popoutDoc.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      expect(popoutDoc.activeElement).toBe(targetBtn)
+
+      // Re-open and verify outside pointerdown inside popoutDoc dismisses it.
+      act(() => { targetBtn.click() })
+      expect(popoutDoc.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      act(() => { popoutDoc.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+      expect(popoutDoc.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+    }
   })
 
   it('prevents concurrent TOCTOU duplicate runs for the same package and aborts cleanly if stopped during staging', async () => {
