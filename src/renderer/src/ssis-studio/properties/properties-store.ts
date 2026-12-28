@@ -118,6 +118,8 @@ export interface SsisPropertiesStoreHost {
   markDocumentClean(id: string): void
   confirmDirtyDocument?(docId: string): Promise<boolean>
   notify?(input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }): void
+  /** Takes back a notification whose reason is gone. */
+  dismissNotice?(key: string): void
 }
 
 export function isPasswordProtectionLevel(level: SsisProtectionLevel): boolean {
@@ -169,6 +171,8 @@ export function samePropertyTarget(a: SsisPropertyTarget | null, b: SsisProperty
   if (!a || !b) return false
   return propertyTargetKey(a) === propertyTargetKey(b)
 }
+
+const openInDesignerProblem = (label: string): string => `${label} is open in a designer. Change its properties there, or close its tab to save them here.`
 
 /** Dirty-document id the store registers for a disk-backed draft. */
 export function propertiesDirtyDocId(targetKey: string): string {
@@ -359,6 +363,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     const prev = this.drafts.get(draft.targetKey)
     const contentChanged = !prev || prev.value !== draft.value || prev.dirty !== draft.dirty
     this.drafts.set(draft.targetKey, draft)
+    if (!draft.error) this.withdrawFailure(prev)
     if (contentChanged || !this.draftEditRevs.has(draft.targetKey)) {
       this.draftRevCounter += 1
       this.draftEditRevs.set(draft.targetKey, this.draftRevCounter)
@@ -367,7 +372,19 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     this.bumpDrafts()
   }
 
+  /** A failed save's notification goes with its error: the next edit or save, a revert, or the end of the draft. */
+  private withdrawFailure(draft: SsisPropertyDraft | undefined): void {
+    if (draft?.error) this.host?.dismissNotice?.(`ssis:props-err:${draft.targetKey}`)
+  }
+
+  /** The package's tab was closed: its file can be saved here again, so a save refused for that tab no longer needs saying. */
+  packageClosed(packageId: string): void {
+    const draft = this.drafts.get(`package:${packageId}`)
+    if (draft?.error && draft.error === openInDesignerProblem(draft.label)) this.setDraft({ ...draft, error: undefined })
+  }
+
   clearDraft(targetKey: string): void {
+    this.withdrawFailure(this.drafts.get(targetKey))
     const hadDraft = this.drafts.delete(targetKey)
     const hadPwd = this.pendingConnPasswords.delete(targetKey)
     this.draftEditRevs.delete(targetKey)
@@ -400,6 +417,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       error: undefined
     }
     this.drafts.set(targetKey, reverted)
+    this.withdrawFailure(existing)
     this.draftRevCounter += 1
     this.disposeDirtyRegistration(targetKey)
     const snap = this.getSnapshot()
@@ -580,7 +598,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       const pkgDraft = current as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
       if (!pkgDraft.dirty) return true
       if (this.host.isPackageOpen?.(target.packageId)) {
-        const message = `${pkgDraft.label} is open in a designer. Change its properties there, or close its tab to save them here.`
+        const message = openInDesignerProblem(pkgDraft.label)
         this.setDraft<SsisPackagePropertiesSnapshot>({ ...pkgDraft, error: message })
         this.host.notify?.({ key: `ssis:props-err:${targetKey}`, severity: 'error', message })
         return false
@@ -710,6 +728,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       const [kind, id] = splitTargetKey(key)
       const keep = kind === 'package' ? valid.packageIds.has(id) : (kind === 'project' || kind === 'conn') ? valid.projectIds.has(id) : true
       if (!keep) {
+        this.withdrawFailure(this.drafts.get(key))
         this.drafts.delete(key)
         this.pendingConnPasswords.delete(key)
         this.draftEditRevs.delete(key)
@@ -734,6 +753,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
   }
 
   disposeAll(): void {
+    for (const draft of this.drafts.values()) this.withdrawFailure(draft)
     for (const key of [...this.dirtyDisposers.keys()]) {
       this.disposeDirtyRegistration(key)
     }

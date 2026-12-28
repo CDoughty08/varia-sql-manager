@@ -77,6 +77,7 @@ export interface SsisDocumentServiceDeps {
     | 'onDidReloadPackage'
     | 'checkExternalChanges'
     | 'registerActivePropertiesTargetProvider'
+    | 'registerPackageTabProvider'
     | 'saveProjectProperties'
     | 'savePackageProperties'
     | 'saveConnection'
@@ -91,6 +92,7 @@ export interface SsisDocumentServiceDeps {
   /** Reload modified files unless there are unsaved changes. */
   readonly autoReload?: () => boolean
   readonly notify?: (input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }) => void
+  readonly dismissNotice?: (key: string) => void
 }
 
 export const maxConcurrentScriptDocuments = scriptLangLimits.maxSessions
@@ -405,7 +407,8 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId),
-      ...(deps.notify ? { notify: deps.notify } : {})
+      ...(deps.notify ? { notify: deps.notify } : {}),
+      ...(deps.dismissNotice ? { dismissNotice: deps.dismissNotice } : {})
     }),
     columnLineage: new ColumnLineageStore()
   }

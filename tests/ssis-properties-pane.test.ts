@@ -749,6 +749,15 @@ describe('PR 2 round-1 review regression guards', () => {
     await Promise.resolve()
     expect(discarded).toContain('ssis-props:package:pkg-1')
     expect(snap.openPackages.map(p => p.id)).toEqual(['pkg-1'])
+
+    // 5. A package that has a tab, which a restored one has unknown to `openPackages`, comes to the front unasked, its edit kept
+    snap = { ...snap, openPackages: [], activePackageId: null }
+    ctrl.registerDirtyDocument({ id: 'ssis-props:package:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 3 }, saveClosedPkg)
+    ctrl.registerPackageTabProvider(id => id === 'pkg-1')
+    const asked = confirmClose.mock.calls.length, activations = snap.packageActivationSeq
+    ctrl.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1' })
+    expect([confirmClose.mock.calls.length, snap.activePackageId, snap.packageActivationSeq]).toEqual([asked, 'pkg-1', activations + 1])
+    expect(dirtyMap.has('ssis-props:package:pkg-1')).toBe(true)
   })
 
   it('keeps the properties of the file until the designer has loaded the package, and says an object is gone only then', async () => {
@@ -832,24 +841,59 @@ describe('PR 2 round-1 review regression guards', () => {
   })
 
   it('never writes the file of a package a restored tab has open, and hands an edit made before to its designer', async () => {
-    const savePackageProperties = vi.fn(), notify = vi.fn(), dirty = new Map<string, () => Promise<boolean>>(), key = 'package:pkg-1'
+    const savePackageProperties = vi.fn(async (_input: unknown) => ({ saved: true, packageName: 'LoadSales', dtsId: '{1}', refId: 'Package', properties: samplePackageProps() })), dirty = new Map<string, () => Promise<boolean>>(), key = 'package:pkg-1'
+    const shown = new Map<string, string>(), notify = vi.fn((toast: { key: string; message: string }) => { shown.set(toast.key, toast.message) }), dismissNotice = (shownKey: string) => { shown.delete(shownKey) }
+    const refusal = 'LoadSales.dtsx is open in a designer. Change its properties there, or close its tab to save them here.', says = () => [...shown.values()]
+    let hasTab!: (packageId: string) => boolean
     const ssisStudio = {
-      getSnapshot: initialSsisStudioSnapshot, subscribe: never, savePackageProperties,
+      getSnapshot: initialSsisStudioSnapshot, subscribe: never, savePackageProperties, registerPackageTabProvider: (provider: typeof hasTab) => { hasTab = provider; return { dispose: () => {} } },
       registerDirtyDocument: (doc: { id: string }, save: () => Promise<boolean>) => { dirty.set(doc.id, save); return { dispose: () => { dirty.delete(doc.id) } } }, markDocumentClean: (id: string) => { dirty.delete(id) }
     }
-    const documents = new SsisDocumentService({ ssisStudio, monaco: {}, notify } as never), store = documents.properties
+    const documents = new SsisDocumentService({ ssisStudio, monaco: {}, notify, dismissNotice } as never), store = documents.properties
     cleanups.push(() => documents.dispose())
     const read = { packageName: 'LoadSales', properties: samplePackageProps() }
     const edit = { ...read, properties: { ...read.properties, description: 'Typed before the tab was back' } }
     const draft = { targetKey: key, target: { kind: 'package' as const, packageId: 'pkg-1', packageName: 'LoadSales.dtsx' }, label: 'LoadSales.dtsx', base: read, value: edit, dirty: true, saving: false }
     store.setDraft(draft)
     documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+    // The studio, which asks before it opens a package with such an edit, learns of the tab.
+    expect([hasTab('pkg-1'), hasTab('pkg-2')]).toEqual([true, false])
 
     // Still loading, or never loaded: the edit stays, and saving says why it did not happen.
     expect(await dirty.get(propertiesDirtyDocId(key))!()).toBe(false)
     expect(savePackageProperties).not.toHaveBeenCalled()
-    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error', message: 'LoadSales.dtsx is open in a designer. Change its properties there, or close its tab to save them here.' }))
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error', message: refusal }))
     expect(store.draft(key)?.dirty).toBe(true)
+
+    // Closing the tab, as it says, takes the message back and keeps the edit, which can now be saved.
+    expect(await documents.close('ssis-pkg:pkg-1')).toBe(true)
+    expect([says(), store.draft(key)?.dirty, hasTab('pkg-1')]).toEqual([[], true, false])
+    expect(await store.saveDraft(key)).toBe(true)
+    expect([savePackageProperties.mock.calls.length, says()]).toEqual([1, ['Saved LoadSales.dtsx properties.']])
+
+    // So does a revert; and a failure of another kind stays until its save succeeds, whatever happens to a tab.
+    shown.clear()
+    store.setDraft(draft)
+    documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+    await store.saveDraft(key)
+    expect(says()).toEqual([refusal])
+    store.revertDraft(key, { silent: true })
+    expect(says()).toEqual([])
+    await documents.close('ssis-pkg:pkg-1')
+    store.setDraft(draft)
+    savePackageProperties.mockRejectedValueOnce(new Error('The file is read-only.'))
+    expect(await store.saveDraft(key)).toBe(false)
+    documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+    await documents.close('ssis-pkg:pkg-1')
+    expect(says()).toEqual(['The file is read-only.'])
+    expect(await store.saveDraft(key)).toBe(true)
+    expect(says()).toEqual(['Saved LoadSales.dtsx properties.'])
+
+    shown.clear()
+    store.setDraft(draft)
+    documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false })
+    await store.saveDraft(key)
+    expect(says()).toEqual([refusal])
 
     // Loaded: the edit is the designer's, as one step beside what the file has by now, and nothing of it is left behind.
     const model = sampleModel(), history = new ControlFlowHistory({ ...model, packageProperties: { ...samplePackageProps(), localeId: 1031 } }), save = vi.fn(async () => true)
@@ -860,7 +904,7 @@ describe('PR 2 round-1 review regression guards', () => {
     store.registerLiveSource(source)
     const inDesigner = () => [history.current.packageProperties?.description, history.current.packageProperties?.localeId]
     expect(inDesigner()).toEqual(['Typed before the tab was back', 1031])
-    expect([store.draft(key), dirty.size, history.isLogicalDirty]).toEqual([undefined, 0, true])
+    expect([store.draft(key), dirty.size, history.isLogicalDirty, says()]).toEqual([undefined, 0, true, []])
     history.undo()
     expect(inDesigner()).toEqual(['Initial package description', 1031])
 

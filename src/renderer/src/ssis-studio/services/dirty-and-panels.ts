@@ -39,6 +39,7 @@ export class SsisDirtyAndPanelsController {
   private openingScriptKey: string | null = null
   private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
   private activePropertiesTargetProvider: (() => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null) | null = null
+  private hasPackageTab: ((packageId: string) => boolean) | null = null
   private readonly discardListeners = new Set<(docId: string) => void>()
 
   readonly dirtyCloseGuard: SsisDirtyCloseGuard = {
@@ -76,6 +77,12 @@ export class SsisDirtyAndPanelsController {
   ): Disposable {
     this.activePropertiesTargetProvider = provider
     return { dispose: () => { if (this.activePropertiesTargetProvider === provider) this.activePropertiesTargetProvider = null } }
+  }
+
+  /** The document tabs, which also hold packages restored at startup that `openPackages` does not have. */
+  registerPackageTabProvider(provider: (packageId: string) => boolean): Disposable {
+    this.hasPackageTab = provider
+    return { dispose: () => { if (this.hasPackageTab === provider) this.hasPackageTab = null } }
   }
 
   onDidDiscardDirtyDocument(listener: (docId: string) => void): Disposable {
@@ -311,7 +318,8 @@ export class SsisDirtyAndPanelsController {
 
   openPackage(pkg: SsisOpenPackageRef): void {
     const closedPropsDocId = `ssis-props:package:${pkg.id}`
-    if (this.host.dirtyMap.has(closedPropsDocId)) {
+    // A package that has a tab only comes to the front: its designer takes the edits made in Properties once it has loaded.
+    if (this.host.dirtyMap.has(closedPropsDocId) && !this.hasPackageTab?.(pkg.id)) {
       void this.confirmDirtyDocument(closedPropsDocId).then(ok => {
         if (ok && !this.host.isDisposed()) this.openPackageNow(pkg)
       })

@@ -56,7 +56,8 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   constructor(private readonly deps: SsisDocumentServiceDeps) {
     super({ documents: [], activeId: '', busy: false })
     const { ssisStudio } = deps
-    const stores = createSsisSessionStores(deps, packageId => this.getSnapshot().documents.some(doc => doc.kind === 'package' && doc.packageId === packageId))
+    const hasPackageTab = (packageId: string) => this.getSnapshot().documents.some(doc => doc.kind === 'package' && doc.packageId === packageId)
+    const stores = createSsisSessionStores(deps, hasPackageTab)
     this.packages = stores.packages
     this.scripts = stores.scripts
     this.projectParams = stores.projectParams
@@ -92,6 +93,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     }
     if (ssisStudio.registerActivePropertiesTargetProvider) {
       const disp = ssisStudio.registerActivePropertiesTargetProvider(() => this.properties.activeTargetSaveDescriptor())
+      this.unsubscribers.push(() => disp.dispose())
+    }
+    if (ssisStudio.registerPackageTabProvider) {
+      const disp = ssisStudio.registerPackageTabProvider(hasPackageTab)
       this.unsubscribers.push(() => disp.dispose())
     }
   }
@@ -472,6 +477,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     disposeSsisStoreEntryForDocument(latest, this)
     this.publish({ ...snap, documents: nextDocs, activeId: nextActive })
     if (latest.kind === 'package' && latest.packageId) {
+      this.properties.packageClosed(latest.packageId)
       this.deps.ssisStudio.closePackage?.(latest.packageId)
     } else if (latest.kind === 'semanticDiff' && !nextDocs.some(d => d.kind === 'semanticDiff')) {
       this.deps.ssisStudio.closeSemanticDiff?.()
