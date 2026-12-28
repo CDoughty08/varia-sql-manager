@@ -242,7 +242,7 @@ Open **Env Matrix** from a project card on the Start Page or from `Project.param
 
 ## Semantic SSIS Git & Pull Request Diff
 
-Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connection managers, and externalized `.cs` scripts semantically without wading through raw XML noise, with a dedicated closeable tab and header **Close** button:
+Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connection managers, and externalized `.cs` scripts semantically without wading through raw XML noise, in a document tab of its own:
 
 - **Four comparison modes:**
   - **Working Tree:** Compare local workspace files against `HEAD` or any local/remote branch, tag, or commit (requires Trusted Workspace).

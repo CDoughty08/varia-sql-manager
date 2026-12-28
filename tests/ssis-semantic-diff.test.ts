@@ -784,6 +784,51 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(layoutSwitch()!.textContent).toBe('Inline')
   })
 
+  it('keeps the comparison in view in a small window: the filters fold, the counts stay on one line and the canvas gives way', () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(448)
+    const host = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'solution', name: 'Orders.sln', trusted: true },
+      initialTarget: { initialMode: 'localFile' },
+      initialResult: {
+        relativePath: 'Orders.dtsx', beforeLabel: 'Before.dtsx', afterLabel: 'Orders.dtsx', fileKind: 'dtsx', addedCount: 1, modifiedCount: 1, removedCount: 0,
+        controlFlowCanvas: { nodes: [], edges: [], overlays: {} }, dataFlowCanvases: [],
+        items: [
+          { id: 'new', name: 'Load Orders', changeKind: 'added', category: 'task', properties: [] },
+          { id: 'old', name: 'Prepare Staging', changeKind: 'modified', category: 'task', properties: [] }
+        ]
+      } as never
+    }))
+    expect(host.querySelector<HTMLElement>('.ssis-diff-canvas-section')!.style.height).toBe('148px')
+    height.mockRestore()
+
+    const counts = [...host.querySelectorAll('.ssis-diff-count')]
+    expect(counts.map(count => count.textContent)).toEqual(['+1 added', '~1 modified', '-0 removed'])
+    expect(counts.map(count => count.querySelector('.ssis-diff-count-word')?.textContent)).toEqual([' added', ' modified', ' removed'])
+
+    const bar = host.querySelector<HTMLElement>('.ssis-diff-tree-hdr[data-overflow-toolbar]')!, list = bar.querySelector<HTMLSelectElement>('select[aria-label="Filter semantic changes"]')!
+    expect(bar.querySelector('[data-overflow-choice] [role="radiogroup"]')).not.toBeNull()
+    expect([...list.options].map(option => option.textContent)).toEqual(['All', 'Added', 'Modified', 'Removed'])
+    act(() => { list.value = 'added'; list.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect([...host.querySelectorAll('.ssis-diff-item-name')].map(name => name.textContent)).toEqual(['Load Orders'])
+
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/@container ssis-diff-summary \(max-width: 599px\) \{\s*\.ssis-diff-count-word \{ position: absolute;/)
+    expect(/\.ssis-diff-summary-counts \{([^}]*)\}/.exec(css)?.[1]).toContain('white-space: nowrap')
+  })
+
+  it('gives the property table a width it can be read at, with room for the status label and its button', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8'), rule = (selector: string) => new RegExp(`(?:^|\\n)${selector.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`).exec(css)?.[1] ?? ''
+    expect(rule('.ssis-diff-prop-table')).toContain('min-width: 440px')
+    expect(rule('.ssis-diff-prop-table-scroll')).toContain('overflow: auto')
+    expect(rule('.ssis-diff-prop-table th.col-status')).toContain('width: 116px')
+    // A share of a narrow table would put the label on the value beside it.
+    expect(css).not.toMatch(/\.ssis-diff-prop-table th\.[\w-]+ \{[^}]*width: \d+%/)
+    for (const value of ['.ssis-diff-val-unset', '.ssis-diff-val-bool', '.ssis-diff-val-pill']) expect(rule(value), value).toContain('border-radius: var(--varia-radius-sm)')
+    expect(rule('.ssis-diff-val-pill.is-badge')).not.toContain('radius')
+    expect(rule('.ssis-diff-section-title')).toContain('white-space: nowrap')
+    expect(css).toMatch(/@container ssis-diff-props \(max-width: \d+px\) \{ \.ssis-diff-section-hint \{ display: none; \} \}/)
+  })
+
   it('asks for the two files in Local File mode, which has no list of changed files, and sizes the language list to its text', () => {
     const render = (initialMode: 'localFile' | 'prLink') => mount(createElement(SemanticDiffView, {
       workspace: { ...emptySsisWorkspace(), kind: 'solution', name: 'Orders.sln', trusted: true },

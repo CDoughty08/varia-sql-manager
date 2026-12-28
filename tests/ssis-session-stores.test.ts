@@ -991,8 +991,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         onPickLocalFile: vi.fn(async () => null),
         onCompare: onCompare as never,
         onTrustWorkspace: vi.fn(),
-        onUnlockProject: vi.fn(),
-        onClose: vi.fn()
+        onUnlockProject: vi.fn()
       }))
       await flushMicrotasks(8)
       expect(onGetContext).toHaveBeenCalledTimes(1)
@@ -1014,8 +1013,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         onPickLocalFile: vi.fn(async () => null),
         onCompare: onCompare as never,
         onTrustWorkspace: vi.fn(),
-        onUnlockProject: vi.fn(),
-        onClose: vi.fn()
+        onUnlockProject: vi.fn()
       }))
       await flushMicrotasks(6)
 
@@ -1473,8 +1471,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         onPickLocalFile: vi.fn(async () => null),
         onCompare: onCompare as never,
         onTrustWorkspace: vi.fn(),
-        onUnlockProject: vi.fn(),
-        onClose: vi.fn()
+        onUnlockProject: vi.fn()
       }))
       await flushMicrotasks(2)
       expect(onGetContext).toHaveBeenCalledTimes(1)
@@ -1511,8 +1508,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         onPickLocalFile: vi.fn(async () => null),
         onCompare: onCompare as never,
         onTrustWorkspace: vi.fn(),
-        onUnlockProject: vi.fn(),
-        onClose: vi.fn()
+        onUnlockProject: vi.fn()
       }))
       await flushMicrotasks(4)
       expect(onGetContext).toHaveBeenCalledTimes(1)
@@ -1552,8 +1548,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         onPickLocalFile: vi.fn(async () => null),
         onCompare: onCompare as never,
         onTrustWorkspace: vi.fn(),
-        onUnlockProject: vi.fn(),
-        onClose: vi.fn()
+        onUnlockProject: vi.fn()
       }))
       await flushMicrotasks(4)
       expect(third.host.textContent).toContain('MidFlight Task')
