@@ -629,11 +629,12 @@ export default function JobDocument({ documentId }: { documentId: string }) {
     {
       id: 'owner',
       label: 'Owner',
-      value: draft.owner || '—'
+      value: draft.owner || '—',
+      fill: true
     }
   ] : [
     { id: 'lastRun', label: 'Last Run', reserve: kpiRoom.lastRun }, { id: 'duration', label: 'Duration', reserve: kpiRoom.duration },
-    { id: 'nextRun', label: 'Next Run', reserve: kpiRoom.nextRun }, { id: 'owner', label: 'Owner' }
+    { id: 'nextRun', label: 'Next Run', reserve: kpiRoom.nextRun }, { id: 'owner', label: 'Owner', fill: true }
   ].map(kpi => ({ ...kpi, value: '—', pending: state.phase === 'loading' }))
 
   // Keep agentJobFields referenced in case tree-shaking or lint checks imports.

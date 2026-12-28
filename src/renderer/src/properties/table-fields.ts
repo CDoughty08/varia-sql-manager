@@ -176,7 +176,7 @@ export interface TableCatalogCounts {
 
 /** What each headline fact usually shows at its longest: it keeps that room, so its value moves none of the ones after it.
  *  The digits after the space stand for the small bar beside it. */
-const rowsRoom = '0,000,000', spaceRoom = '000.00 MB 00000000', partitionsRoom = '1 Unpartitioned'
+const rowsRoom = '0,000,000,000', spaceRoom = '0,000.00 MB 000000000', partitionsRoom = '1 Unpartitioned'
 
 /** Headline Hero KPIs for Full Table Properties view. */
 export function tableHeroKpis(model: TablePropertiesModel | undefined, counts?: TableCatalogCounts, loading = false): readonly InspectorKpi[] {

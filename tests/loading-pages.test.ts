@@ -26,6 +26,7 @@ import { newDatabaseMessages } from '../src/renderer/src/new-database/NewDatabas
 import DatabaseProperties from '../src/renderer/src/properties/DatabaseProperties'
 import TableProperties from '../src/renderer/src/properties/TableProperties'
 import RestoreDatabase from '../src/renderer/src/restore/RestoreDatabase'
+import { stylesheetRules } from './fixtures/css-rules'
 import { databaseModel } from './fixtures/database-properties'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -98,7 +99,7 @@ async function opening(component: ComponentType<{ documentId: string }>, open: (
   /** Everything above the page's content whose place the read could move. */
   const shape = () => ({
     controls: [...host.querySelectorAll<HTMLElement>('.document-actions button')].map(button => button.getAttribute('aria-label') ?? button.textContent!.trim()),
-    facts: [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].map(item => [item.querySelector('dt')!.textContent, item.querySelector<HTMLElement>('dd')!.dataset.reserve]),
+    facts: [...host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].map(item => [item.querySelector('dt')!.textContent, item.querySelector<HTMLElement>('dd')!.dataset.reserve ?? (item.dataset.fill && 'the rest of the row')]),
     tabs: [...host.querySelectorAll<HTMLElement>('[role="tab"]')].map(tab => [tab.dataset.inspectorTab, !!tab.querySelector('.inspector-tab-count[data-room]')]),
     banner: texts('.document-banner').filter(text => text), vitals: host.querySelectorAll('.inspector-vitals-body').length
   })
@@ -125,6 +126,19 @@ describe('a page that is still being read', () => {
     expect(view.shape()).toEqual(before)
     expect(view.host.querySelectorAll('.inspector-kpi-wait')).toHaveLength(0)
     expect(view.host.querySelector('[role="tab"][aria-selected="true"]')!.getAttribute('data-inspector-tab')).toBe('notifications')
+  })
+  it('starts no row for a job\'s owner, and saves none, whatever the length of the name: it is cut where its row ends', async () => {
+    const view = await opening(JobDocument, fixture => fixture.jobDocuments.openJob('c1', 'Nightly load'))
+    const owner = () => [...view.host.querySelectorAll<HTMLElement>('.inspector-kpi-item')].at(-1)!
+    expect(view.shape().facts.map(([, room]) => !!room)).toEqual([true, true, true, true])
+    expect(owner().dataset.fill).toBe('true')
+    const name = 'CONTOSO\\svc-sqlagent-production'
+    await view.answer({ ok: true, value: { agentJobDocument: { ...job, job: { ...job.job!, owner: name } }, elapsedMs: 1 } })
+    expect([owner().dataset.fill, owner().title]).toEqual(['true', `Owner: ${name}`])
+    const declared = (selector: string) => Object.fromEntries(stylesheetRules().filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).map(({ property, value }) => [property, value]))
+    // A fixed basis, not the content's: it alone decides whether the row has room.
+    expect(declared('.inspector-kpi-item[data-fill]').flex).toMatch(/^1 1 \d+ch$/)
+    expect(declared('.inspector-kpi-item[data-fill] > .inspector-kpi-value > :where(span):not(.inspector-kpi-wait)')).toMatchObject({ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' })
   })
   it('keeps that page for a job that could not be read, with a dash for each fact', async () => {
     const view = await opening(JobDocument, fixture => fixture.jobDocuments.openJob('c1', 'Nightly load'))

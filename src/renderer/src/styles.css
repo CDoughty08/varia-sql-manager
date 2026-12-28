@@ -6217,6 +6217,10 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .inspector-kpi-value[data-reserve]::after { content: attr(data-reserve) / ''; grid-column: 1 / -1; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
 /* A value alone takes the room of both columns, not the gap before a second one too. */
 .inspector-kpi-value[data-reserve] > :where(span):only-child { grid-column: 1 / -1; }
+/* Where it wraps is decided by the room it asks for, never by its value: the same while the value is read. */
+.inspector-kpi-item[data-fill] { flex: 1 1 20ch; }
+.inspector-kpi-item[data-fill] > .inspector-kpi-value { min-width: 0; }
+.inspector-kpi-item[data-fill] > .inspector-kpi-value > :where(span):not(.inspector-kpi-wait) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-kpi-wait { position: relative; display: inline-block; width: 6ch; }
 /* As a page's placeholder rows: held back, so a quick read shows none. */
 .inspector-kpi-wait::before { content: ''; position: absolute; top: calc(50% - 4px); left: 0; width: 100%; height: 8px; border-radius: var(--varia-radius-sm); background: var(--varia-skeleton-background); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) both; }

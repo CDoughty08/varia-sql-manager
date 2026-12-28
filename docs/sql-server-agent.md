@@ -107,7 +107,8 @@ keep their place.
   unsaved schedule changes were dropped because their schedule was deleted. A started job has the one notification every
   Start has (**View activity**).
 - **A job being read** already has its tabs, facts, tools and Vitals, with placeholders and the tools off, so nothing
-  moves when it arrives. New Job shows only its header until the start panel is there.
+  moves when it arrives. A long owner is cut where its row ends, with the whole name in its tooltip. New Job shows only
+  its header until the start panel is there.
 - **Progress** shows in the room the header has left over, or as a spinner alone, except in Agent Overview and the Log
   File Viewer.
 - **Reload to edit** shows in the header after a save whose result could not be read back (**Refresh to see changes** in
