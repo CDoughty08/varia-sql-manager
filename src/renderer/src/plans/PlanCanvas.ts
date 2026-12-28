@@ -15,7 +15,7 @@ import {
 } from '../core/pixi-canvas'
 import type { LabelPool } from './labels'
 import { uiFontFamily } from '../fonts'
-import { SpatialIndex, card, fit, fittedIndex, intersects, resizeCamera, sameFit, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
+import { SpatialIndex, card, fit, fittedIndex, intersects, namedOperatorScale, openingFit, resizeCamera, sameFit, viewport, zoomAt, type PlanCamera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
 import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
@@ -26,6 +26,8 @@ export type MinimapState = 'shown' | 'small' | 'whole'
 export interface CanvasOptions {
   root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: PlanCamera; colors: CanvasColors
   select(id: string): void
+  /** The statement the outline and the statement list show, which a plan opens on when its whole batch would be unreadable. */
+  activeStatement?(): number
   /** `resized`: the pane's size or a new layout moved the camera, not the person. */
   cameraChanged(camera: PlanCamera, resized?: true): void; failed(): void
   /** The graph is on screen for the first time. */
@@ -195,7 +197,7 @@ export class PlanCanvas {
         this.options.cameraChanged({ ...camera }, true)
       },
       onResize: (width, height) => { if (this.sizeChanged && width > 1 && height > 1 && this.camera.fitted !== undefined) { this.refit(); this.host.requestRehydrate() } },
-      onInitialized: () => { if (!this.cameraRequested) this.fit() },
+      onInitialized: () => { if (!this.cameraRequested) { this.fitOpening(); this.host.requestRehydrate() } },
       onSuspend: () => { this.dismissHover(); this.clearInteractiveZoom() },
       onDraw: () => this.draw(),
       onFailed: () => this.options.failed()
@@ -205,6 +207,11 @@ export class PlanCanvas {
   private get app() { return this.host.app }
   private get width(): number { return this.host.width }
   private get height(): number { return this.host.height }
+  private get hasMinimapRoom(): boolean { return this.width >= minimapRoom.width && this.height >= minimapRoom.height }
+  private get minimapPlace(): Rect {
+    const { width, height, margin } = minimapSize
+    return { x: this.width - width - margin, y: this.height - height - margin, width, height }
+  }
   resize(): void { this.host.resize() }
   private invalidate(): void { this.host.invalidate() }
   setLiveTelemetry(active: boolean): void {
@@ -285,8 +292,17 @@ export class PlanCanvas {
     const entry = statement === undefined ? undefined : this.options.statements[statement], bounds = statement === undefined ? undefined : this.options.layout.statements[statement]
     this.moveCamera({ ...fit(bounds ?? this.options.layout.bounds, this.width, this.height), fitted: entry && bounds ? { id: entry.id, text: entry.text } : 'batch' }, true, resized)
   }
+  private fitOpening(resized?: true): void {
+    const map = this.options.minimap && this.hasMinimapRoom ? this.minimapPlace : undefined
+    this.moveCamera({ ...openingFit(this.options.layout, this.options.activeStatement?.() ?? 0, this.width, this.height, map), fitted: 'opening' }, true, resized)
+  }
+  /** The host shows another statement. A plan still as it opened may be on one statement alone, which is then this one. */
+  activeStatementChanged(): void {
+    if (this.camera.fitted === 'opening' && this.width > 1 && this.height > 1) this.fitOpening(true)
+  }
   /** A live plan or an edited document can put the fitted statement elsewhere, also while no canvas shows it. When it is gone, the whole batch is what is left to fit. */
   private refit(): void {
+    if (this.camera.fitted === 'opening') { this.fitOpening(true); return }
     const { fitted } = this.camera, statement = typeof fitted === 'object' ? fittedIndex(fitted, this.options.statements) : -1
     this.fitTo(statement < 0 ? undefined : statement, true)
   }
@@ -785,9 +801,9 @@ export class PlanCanvas {
     this.edges.visible = !lowZoom
     this.matchedEdges.visible = !lowZoom && filtering
     this.cards.visible = !lowZoom
-    this.cardIcons.visible = !lowZoom && this.camera.scale >= 0.35
+    this.cardIcons.visible = !lowZoom && this.camera.scale >= namedOperatorScale
     this.matchedCards.visible = !lowZoom && filtering
-    this.matchedIcons.visible = !lowZoom && filtering && this.camera.scale >= 0.35
+    this.matchedIcons.visible = !lowZoom && filtering && this.camera.scale >= namedOperatorScale
     this.lodEdges.visible = lowZoom
     this.lodCards.visible = lowZoom
     this.lodMatchedCards.visible = lowZoom && filtering
@@ -833,7 +849,7 @@ export class PlanCanvas {
         if (intersects(bounds, area)) label('flow:' + edge.childId, this.fitLabel(rowFlow(node, partial).label, bounds.width, this.mutedStyle), bounds.x, bounds.y, true, alpha)
       }
     }
-    if (this.camera.scale >= 0.35) {
+    if (this.camera.scale >= namedOperatorScale) {
       for (const placed of this.index.query(area)) {
         const node = this.options.statements[placed.statement]?.nodes[placed.index]
         if (!node) continue
@@ -854,11 +870,11 @@ export class PlanCanvas {
     if (this.pool.end()) clearPixiTexturePoolIfIdle()
     const plan = this.options.layout.bounds
     const whole = plan.x >= area.x && plan.y >= area.y && plan.x + plan.width <= area.x + area.width && plan.y + plan.height <= area.y + area.height
-    const minimapState = this.width < minimapRoom.width || this.height < minimapRoom.height ? 'small' : whole && !this.options.minimapInUse?.() ? 'whole' : 'shown'
+    const minimapState = !this.hasMinimapRoom ? 'small' : whole && !this.options.minimapInUse?.() ? 'whole' : 'shown'
     const showOverview = !!this.options.minimap && minimapState === 'shown'
     this.overview.visible = this.overviewCamera.visible = showOverview
     if (showOverview) {
-      const { width, height, margin } = minimapSize, x = this.width - width - margin, y = this.height - height - margin
+      const { x, y, width, height } = this.minimapPlace
       this.overview.position.set(x, y); this.overviewCamera.position.set(x, y)
       if (this.overviewDirty) {
         this.overview.clear().rect(0, 0, width, height).fill(colors.background).stroke({ color: colors.border, width: 1 })

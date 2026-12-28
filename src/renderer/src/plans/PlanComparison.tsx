@@ -262,6 +262,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     navigation.page = page
     navigation.selected = selected
   }, [navigation, comparison, pair, operator, page, selected])
+  const unmatchedStatement = (side: number) => !!pair && !(side === 0 ? pair.left : pair.right)
   const counts = useMemo(() => {
     const operators = comparison?.pairs.flatMap(pair => pair.operators) ?? []
     return `${comparison?.pairs.filter(pair => pair.status === 'paired').length ?? 0} paired statements · ${operators.filter(op => op.status === 'paired').length} paired operators · ${operators.filter(op => op.status === 'ambiguous').length} ambiguous entries · ${operators.filter(op => op.status === 'left-only' || op.status === 'right-only').length} unmatched entries`
@@ -299,7 +300,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     {run && <div className="comparison-provenance">{run.inputs.map((input, side) => <details key={side} open={provenance[side]} onToggle={event => {
       const open = event.currentTarget.open
       if (open !== provenance[side]) configure({ provenance: side === 0 ? [open, provenance[1]] : [provenance[0], open] })
-    }}><Summary title={input.provenance}>{sideNames[side]} · {input.snapshot
+    }}><Summary title={(unmatchedStatement(side) ? 'The selected statement has no counterpart in this plan. The plan remains available to inspect.\n' : '') + input.provenance}>{sideNames[side]} · {unmatchedStatement(side) && 'No statement counterpart · '}{input.snapshot
       ? `${input.snapshot.captureType === 'actual' ? 'Actual' : input.snapshot.captureType === 'estimated' ? 'Estimated' : 'SQL-returned (unspecified)'} · ${input.snapshot.context.estimateMode ?? 'Mode unavailable'} · ${runStatusWords[input.snapshot.outcome.status]}${input.snapshot.partialExecution ? ' · Partial execution' : ''}`
       : input.document
         ? `${input.label} · revision ${input.document.revision} · Capture provenance unavailable`
@@ -314,7 +315,14 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
         documents.openText({ name: `${sideNames[side]} comparison.sqlplan`, text: input.xml, kind: 'sqlplan' }); documents.focusActive()
       }}>Open frozen XML</button>
       <p>Frozen comparison input. Capture outcome and XML completeness are independent. Diagnostic omissions and parser notices remain visible in each viewer.</p>
-    </details>)}</div>}
+    </details>)}
+      <div className="comparison-controls comparison-pair">
+        {!paused && (comparison || !error) && <span className="comparison-counts" role="status" title={comparison && counts}>{comparison ? counts : 'Preparing comparison…'}</span>}
+        {comparison && <label>Statement pair <select className="ui-field" aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
+          {comparison.pairs.map((pair, index) => <option key={index} value={index}>{index + 1}. {pair.status} · {(indexes?.[0].statements.get(pair.left ?? '')?.text ?? indexes?.[1].statements.get(pair.right ?? '')?.text)?.slice(0, 72)}</option>)}
+        </select></label>}
+      </div>
+    </div>}
     {run && paused && <div className="plan-paused">
       <EmptyState icon="execution-plan" title="Comparison paused to free memory"
         detail={<span role="status"><span className="visually-hidden">Comparison paused to free memory. Choose Load comparison to resume. </span>Loading both sides may pause another view.</span>}
@@ -323,13 +331,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
           seat.load()
         } }]} />
     </div>}
-    {run && !paused && !comparison && !error && <p className="comparison-note" role="status">Preparing comparison…</p>}
     {comparison && run && <>
-      <div className="comparison-controls"><span role="status">{counts}</span>
-        <label>Statement pair <select className="ui-field" aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
-          {comparison.pairs.map((pair, index) => <option key={index} value={index}>{index + 1}. {pair.status} · {(indexes?.[0].statements.get(pair.left ?? '')?.text ?? indexes?.[1].statements.get(pair.right ?? '')?.text)?.slice(0, 72)}</option>)}
-        </select></label>
-      </div>
       {pairing && pair && <div className="comparison-pairing" role="region" aria-label="Operator pairing list">
         <div className="comparison-controls"><button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous operators</button>
           <span>{pair.operators.length ? page * pageSize + 1 : 0}–{Math.min((page + 1) * pageSize, pair.operators.length)} of {pair.operators.length} entries</span>
@@ -342,7 +344,6 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
         const sideConnectionId = snapshot ? resolvePlanSqlConnectionId(snapshot.context.connectionId, connections) : undefined
         const sideDatabase = snapshot ? (snapshot.outcome.database || snapshot.context.database || undefined) : undefined
         return <section key={side} aria-label={side + ' plan view'}>
-        <div className="comparison-side-note">{side} · {(index === 0 ? pair?.left : pair?.right) ? 'Statement in selected pair' : 'No statement counterpart; the input remains available to inspect'}</div>
         <PlanViewer key={run.id + side} controllerRef={viewerRefs[index]} sources={[run.inputs[index].source]} identity={run.id + ':' + side} scope={run.scopes[index]} visible={active} compact transient
           connectionId={sideConnectionId} database={sideDatabase}
           pairedView={sideViews[index]} prepared={comparison.prepared[index]} marks={marks[index]} navigation={{ selected: selected[index], camera: camerasRef.current[index], statement: linked ? (index === 0 ? pair?.left : pair?.right) ?? '' : undefined,
@@ -364,7 +365,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
       {details && <ComparisonDetails statements={statements} toggleStatements={() => configure({ statements: !statements })}
         left={indexes?.[0].nodes.get(operator?.left ?? '')} right={indexes?.[1].nodes.get(operator?.right ?? '')}
         leftStatement={indexes?.[0].statements.get(pair?.left ?? '')} rightStatement={indexes?.[1].statements.get(pair?.right ?? '')}
-        reason={operator ? `${mark(operator)} · ${operator.reason}` : pair?.reason} />}
+        reason={operator && `${mark(operator)} · ${operator.reason}`} statementReason={pair?.reason} empty={!pair?.operators.length} />}
     </>}
   </section>
 }

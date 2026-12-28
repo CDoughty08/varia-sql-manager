@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { planDocumentSchema, planNodeSchema, type PlanNode, type PlanStatement } from '../src/shared/plans'
 import { comparePlans, metricDelta, pairOperators, propertyDifferences } from '../src/renderer/src/plans/comparison'
 import { comparisonChoices, documentInput, snapshotInput } from '../src/renderer/src/plans/comparison-inputs'
-import { operatorDifferences, statementDifferences } from '../src/renderer/src/plans/comparison-tables'
+import { differenceWidths, operatorDifferences, statementDifferences } from '../src/renderer/src/plans/comparison-tables'
+import { startMostWidth } from '../src/renderer/src/grid/measure'
 import type { LocalTableData } from '../src/shared/results/local-table'
 import { RetainedPlansService } from '../src/renderer/src/plans/RetainedPlansService'
 
@@ -10,6 +11,14 @@ const node = (id: string, op = 'Seek', object = 'dbo.T', parentId: string | null
 const statement = (id: string, text = 'SELECT name FROM dbo.T', nodes = [node(id + 'n')], queryHash?: string): PlanStatement => ({ id, text, type: 'SELECT', nodes, queryHash, estimatedCost: null, warnings: [] })
 const paired = (pairs: ReturnType<typeof pairOperators>) => pairs.filter(pair => pair.status === 'paired').map(pair => [pair.left!.id, pair.right!.id])
 
+describe('the differences tables', () => {
+  it('open with the change column in view, however long the names and values before it are', () => {
+    for (const table of [operatorDifferences(node('a'), node('b')), statementDifferences(statement('a'), statement('b'))]) for (const width of [700, 900, 1160, 1400]) {
+      const right = table.columns.reduce((left, column) => left + startMostWidth(differenceWidths[column.name], width - left)!, 0)
+      expect(right, `${table.columns[0].name} in ${width} px`).toBeLessThanOrEqual(width)
+    }
+  })
+})
 describe('conservative deterministic matching', () => {
   it('pairs exact text across reordering, matches a unique optimizer hash, and leaves materially different SQL separate', () => {
     const left = [statement('a'), statement('b', 'SELECT @p', [], 'hash'), statement('c', 'SELECT unrelated')]

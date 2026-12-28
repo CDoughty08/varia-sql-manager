@@ -14,7 +14,7 @@ import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCos
 import type { QueryPlanState } from './QueryPlansService'
 import { completedPlanView, planTopology, queryPlanStatements } from './live-model'
 import { outlineObjectName, revealAncestors, rowFlow, visibleOperators, operatorIcon, planCanvasColors } from './presentation'
-import { PlanPaneSizer } from './PlanPaneSizer'
+import { PlanPaneSizer, planPaneWidth } from './PlanPaneSizer'
 import Icon from '../Icon'
 import type { IconId } from '../../../shared/icons'
 import type { PlanXmlTarget } from './navigation'
@@ -310,6 +310,18 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const [propertiesWidth, setPropertiesWidth] = useState(preferences['queryResults.plan.propertiesWidth'])
   useEffect(() => setOutlineWidth(preferences['queryResults.plan.outlineWidth']), [preferences['queryResults.plan.outlineWidth']])
   useEffect(() => setPropertiesWidth(preferences['queryResults.plan.propertiesWidth']), [preferences['queryResults.plan.propertiesWidth']])
+  // Beside another plan each pane has half the room, so neither list may take more than a third of it.
+  const paired = navigation !== undefined
+  const body = useRef<HTMLDivElement>(null), [bodyWidth, setBodyWidth] = useState<number>()
+  useLayoutEffect(() => {
+    const element = body.current
+    if (!paired || !element) return
+    const measure = () => setBodyWidth(element.clientWidth || undefined)
+    measure()
+    const observer = observeResize(element, measure)
+    return () => observer.dispose()
+  }, [paired])
+  const outlineShown = planPaneWidth(outlineWidth, 120, bodyWidth), propertiesShown = planPaneWidth(propertiesWidth, 140, bodyWidth)
   const [gpuFailed, setGpuFailed] = useState(false)
   const gpuFailedRef = useRef(gpuFailed)
   gpuFailedRef.current = gpuFailed
@@ -506,6 +518,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const liveRunning = Boolean(live?.running && !released)
   const liveRunningRef = useRef(liveRunning)
   liveRunningRef.current = liveRunning
+  const activeStatementRef = useRef(0)
   // The canvas is created after an asynchronous import, so it reads the preferences current at that moment.
   const canvasPreferences = useRef({ minimap, flow, collapsed, matchedIds })
   canvasPreferences.current = { minimap, flow, collapsed, matchedIds }
@@ -518,7 +531,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     void import('./PlanCanvas').then(({ PlanCanvas }) => {
       if (disposed || !layoutRef.current.layout) return
       canvas.current = new PlanCanvas({ root: element, statements: layoutRef.current.statements, layout: layoutRef.current.layout, colors: paletteRef.current, camera: camera.current,
-        select: id => selection.current(id), hover: setHovered,
+        select: id => selection.current(id), hover: setHovered, activeStatement: () => activeStatementRef.current,
         minimapInUse: () => !!minimapControl.current && minimapControl.current.ownerDocument.activeElement === minimapControl.current,
         minimapChanged: state => {
           // The control goes when the canvas gets too small for it; its keys work on the graph, so the focus goes there.
@@ -574,6 +587,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     const entry = statements.find(entry => entry.id === navigation.statement)
     if (entry) setStatement({ id: entry.id, sourceKey: entry.sourceKey })
   }, [navigation?.statement, statements])
+  // A clicked operator is in view already, so only a statement chosen by itself moves the plan.
+  useEffect(() => { if (!latest.current.selected) canvas.current?.activeStatementChanged?.() }, [statement?.id])
   const operatorCosts = useMemo(() => allOperatorCosts(content.statements), [content.statements])
   const statementShares = useMemo(() => batchStatementCostShares(content.statements), [content.statements])
   const allNodes = useMemo(() => new Map(content.statements.flatMap((entry, s) => entry.nodes.map(node => [node.id, { node, statement: s }] as const))), [content.statements])
@@ -583,6 +598,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const selectedMatch = allNodes.get(selected)
   const selectedNode = selectedMatch?.node
   const activeStatement = capture ? captureIndex : selectedMatch?.statement ?? Math.max(0, content.statements.findIndex(entry => entry.id === statement?.id))
+  activeStatementRef.current = activeStatement
   const current = content.statements[activeStatement]
   // Retain only identifiers. Live counter updates must not trigger another render or pin the model.
   const source = live && !released && mode === 'actual' && !current?.partial ? current : undefined
@@ -852,13 +868,15 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       </div>
     </StateChipPopover>}
   </>
+  // Half as wide beside another plan, the toolbar scrolls: the zoom then stays in view with the chips.
+  const zoom = <ZoomControls store={zoomStore} disabled={noGraph} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
     canvas.current?.dismissHover()
     event.preventDefault()
     event.stopPropagation()
   }}>
-    <ScrollStrip className="plan-tools" label="Plan navigation" arrows="after" end={chips}>
+    <ScrollStrip className="plan-tools" label="Plan navigation" arrows="after" end={paired ? <>{chips}{zoom}</> : chips}>
       {live && <>
         <Segmented id={modeId} label="Plan shown" manual value={mode === 'actual' && noCapture ? '' : mode} onChange={next => setMode(next as typeof mode)} segments={[
           { value: 'live', label: 'Live', disabled: released },
@@ -889,7 +907,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       </select>
       <div className="plan-tools-group">
         <PlanTool icon="fit-statement" label="Fit statement" disabled={noGraph} run={() => canvas.current?.fit(activeStatement)} />
-        <ZoomControls store={zoomStore} disabled={noGraph} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
+        {!paired && zoom}
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
       <div className="plan-tools-group">
@@ -906,8 +924,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       {content.statements.length > 0 && <span className="plan-tools-count"><span className="plan-tools-fact">{counted(content.statements.length, 'statement')} · {counted(allNodes.size, 'operator')}</span></span>}
     </ScrollStrip>
     <span className="visually-hidden" role="status">{[...waiting ? [waiting] : [], ...content.notices].join(' ')}</span>
-    <div className="plan-body">
-      <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
+    <div ref={body} className="plan-body">
+      <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineShown }}>
         <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
@@ -922,7 +940,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
           outline={outline} topology={topology} treeRef={tree} outlineScrollRef={outlineScroll} revealRef={reveal}
           scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={stableChoose} onNavigate={stableNavigate} onCopy={copyOperator} />
       </aside>
-      {outline && <PlanPaneSizer name="outline" value={outlineWidth} minimum={120} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
+      {outline && <PlanPaneSizer name="outline" value={outlineShown} minimum={120} room={bodyWidth} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
       <div className="plan-canvas-shell">
         <div className="plan-canvas" ref={root} hidden={showSql} tabIndex={0} role="region" aria-label="Query plan canvas" aria-description="Drag or scroll to pan. Pinch or Control-scroll to zoom. Hover over an operator for statistics, or use the outline or arrow keys to select it." aria-describedby={hoveredNode ? labelId + 'stats' : undefined} onKeyDown={navigate} />
         {showSql && <section ref={sqlView} className="plan-sql-view" aria-label="Statement SQL from plan"><button type="button" onClick={() => { returnToGraph.current = true; setShowSql(false) }}>Back to graph</button><p>SQL text supplied by SQL Server for this statement.</p><pre tabIndex={0}>{current?.text || 'SQL text unavailable'}</pre></section>}
@@ -941,8 +959,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state" data-no-operators={!content.statements.length || undefined}><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties or open the XML source if available.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : placeholder)}
           actions={content.error || gpuFailed ? [{ label: 'Retry plan viewer', run: () => setRetry(value => value + 1) }] : undefined} /></div>}
       </div>
-      {inspector && <PlanPaneSizer name="properties" value={propertiesWidth} minimum={140} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}
-      <aside className="plan-inspector" aria-label="Plan properties" hidden={!inspector} style={{ flexBasis: propertiesWidth }}>
+      {inspector && <PlanPaneSizer name="properties" value={propertiesShown} minimum={140} room={bodyWidth} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}
+      <aside className="plan-inspector" aria-label="Plan properties" hidden={!inspector} style={{ flexBasis: propertiesShown }}>
         <PlanPropertiesPane statement={current} node={selectedNode} cost={selectedNode ? operatorCosts.get(selectedNode.id) : undefined} batchCostShare={current ? statementShares.get(current.id) : undefined} liveRunning={live?.running && mode === 'live'}
           connectionId={connectionId} database={database} onScriptMissingIndex={handleOpenQueryTab} onCopyMissingIndex={handleCopyMissingIndex} />
       </aside>

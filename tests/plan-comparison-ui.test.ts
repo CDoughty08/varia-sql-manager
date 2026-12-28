@@ -442,6 +442,36 @@ it('keeps a matching failure through remount and swap, retrying only on Compare'
   expect(host.textContent).toContain('1 paired operators')
 })
 
+it('asks for an operator while none is chosen, instead of a table with no values, and keeps the statements\' table', async () => {
+  parse.mockImplementation(async (xml: string) => ({ ok: true, value: xml.includes('b') ? { ...model, statements: [{ ...model.statements[0], nodes: [] }] } : model }))
+  await render(); await click('Compare selected plans')
+  await act(async () => MatchingWorker.instances[0].complete())
+  await click('Differences')
+  const details = () => host.querySelector('[aria-label="Plan differences"]')!, toggle = 'Statement estimates, parameters, memory grants and warnings'
+  expect(details().querySelector('p')!.textContent).toBe('Select an operator in either view or in the pairing list.')
+  for (const absent of ['Operator differences', 'Delta =', 'unavailable']) expect(details().textContent).not.toContain(absent)
+  await click(toggle)
+  expect(details().textContent).toContain('Statement differences')
+  expect(details().textContent).toContain('Delta =')
+  await click(toggle)
+  // An operator without a counterpart still has a side to show.
+  await act(async () => viewers.navigation[0]!.select!('a:n'))
+  expect(details().textContent).toContain('Operator differences')
+  expect(details().textContent).not.toContain('Select an operator')
+})
+
+it('keeps the inputs, the counts and the statement on one row, whose text does not come and go', async () => {
+  await render(); await click('Compare selected plans')
+  const row = () => host.querySelector('.comparison-provenance')!, counts = () => row().querySelector('[role="status"]')!
+  expect(host.querySelectorAll('.comparison-controls:not(.comparison-pair)')).toHaveLength(1)
+  expect(counts().textContent).toBe('Preparing comparison…')
+  await act(async () => MatchingWorker.instances[0].complete())
+  expect(counts().textContent).toContain('1 paired operators')
+  expect(row().querySelectorAll('details > summary')).toHaveLength(2)
+  expect(row().querySelector('[aria-label="Comparison statement pair"]')).not.toBeNull()
+  expect(row().nextElementSibling!.className).toBe('comparison-viewers')
+})
+
 it('restores linked, differences, pairing, selected statement and operator and each side’s camera on return', async () => {
   const second = { ...model.statements[0], id: 's2', text: 'SELECT 2', nodes: [{ ...model.statements[0].nodes[0], id: 'n2' }] }
   parse.mockResolvedValue({ ok: true, value: { ...model, statements: [...model.statements, second] } })

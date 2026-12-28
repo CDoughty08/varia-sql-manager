@@ -5,6 +5,12 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
+- **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
+- **The change column out of view when comparing plans:** Long names and values pushed Delta / change past the right edge of the differences tables. The columns before it now start narrower, so it is in view when the table opens.
+- **Little room for the graphs when comparing plans:** The two inputs, the counts and the statement list now share one row. In each view the outline and the properties take at most a third of the width, and the zoom and Fit batch stay in view while the rest of the toolbar scrolls.
+- **Buttons cut off on the BigQuery job card:** With the output on the right in a small window, the card's last buttons ran past its edge. They now move to another row.
+- **Keyboard focus lost after using the BigQuery Session chip:** Choosing a mode or pressing Close with the mouse left the focus nowhere, so F5 and typing did nothing. The focus now stays in the query. If you opened the popover with the keyboard, it goes back to the chip.
 
 ## [0.13.2] - 2026-12-26
 

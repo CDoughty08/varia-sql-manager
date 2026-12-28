@@ -1,6 +1,7 @@
 // The plan comparison's Differences tables as local tables (LocalGrid): the rows as the grid shows, copies and saves them.
 import type { PlanNode, PlanStatement } from '../../../shared/plans'
 import type { LocalTableData } from '../../../shared/results/local-table'
+import type { StartMost } from '../grid/measure'
 import { estimatedTotalRows, formatPlanMetric } from './diagnostics'
 import { metricDelta, propertyDifferences, type ComparedProperty } from './comparison'
 
@@ -56,10 +57,20 @@ const grants = (left?: readonly Property[], right?: readonly Property[]): Row[] 
   const side = (value?: string): Property[] => value === undefined ? [] : [{ name: 'Memory grant · ' + row.name, value, partial: row.unverified }]
   return textRows(side(row.left), side(row.right))
 })
-const table = (first: string, rows: readonly Row[]): LocalTableData => ({ columns: [{ name: first }, { name: 'Left' }, { name: 'Right' }, { name: 'Delta / change' }], rows })
+const names = { operator: 'Operator metric / property', statement: 'Statement metric / property', left: 'Left', right: 'Right', change: 'Delta / change' } as const
+const table = (first: string, rows: readonly Row[]): LocalTableData => ({ columns: [{ name: first }, { name: names.left }, { name: names.right }, { name: names.change }], rows })
+/** The change column says what differs, so it opens in view: a few long values further down make the columns before it no wider than this. */
+const changeRoom = 240, valueRoom = 200, valueLeast = 120, narrowValue = 160
+const nameMost: StartMost = { most: 400, least: 160, leave: 2 * valueRoom + changeRoom }
+export const differenceWidths: Readonly<Record<string, StartMost>> = {
+  [names.operator]: nameMost, [names.statement]: nameMost,
+  [names.left]: { most: valueRoom, least: valueLeast, leave: narrowValue + changeRoom },
+  [names.right]: { most: valueRoom, least: valueLeast, leave: changeRoom },
+  [names.change]: changeRoom
+}
 
 /** The selected operators' metrics (delta = right − left) and their properties side by side. */
-export const operatorDifferences = (left?: PlanNode, right?: PlanNode): LocalTableData => table('Operator metric / property', [
+export const operatorDifferences = (left?: PlanNode, right?: PlanNode): LocalTableData => table(names.operator, [
   numeric('Actual rows (total across threads)', left?.actualRows, right?.actualRows),
   numeric('CPU (ms, summed threads)', left?.cpuMs, right?.cpuMs),
   numeric('Elapsed (ms, max thread)', left?.elapsedMs, right?.elapsedMs),
@@ -72,7 +83,7 @@ export const operatorDifferences = (left?: PlanNode, right?: PlanNode): LocalTab
 ])
 
 /** The paired statements' estimates, memory grants, parameters and warnings. */
-export const statementDifferences = (left?: PlanStatement, right?: PlanStatement): LocalTableData => table('Statement metric / property', [
+export const statementDifferences = (left?: PlanStatement, right?: PlanStatement): LocalTableData => table(names.statement, [
   numeric('Estimated statement cost (optimizer units)', left?.estimatedCost, right?.estimatedCost),
   numeric('Degree of parallelism (reported)', left?.diagnostics?.degreeOfParallelism, right?.diagnostics?.degreeOfParallelism),
   ...grants(left?.diagnostics && partial(left.diagnostics.memoryGrant, left.detailsShortened), right?.diagnostics && partial(right.diagnostics.memoryGrant, right.detailsShortened)),

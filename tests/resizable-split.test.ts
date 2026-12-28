@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import ResizableSplit, { SplitSash, type ResizableSplitProps } from '../src/renderer/src/kit/ResizableSplit'
-import { PlanPaneSizer } from '../src/renderer/src/plans/PlanPaneSizer'
+import { PlanPaneSizer, planPaneWidth } from '../src/renderer/src/plans/PlanPaneSizer'
 import {
   clampSplitWidth, dynamicSplitMax, isSplitNarrowStacked, loadSplitWidth, saveSplitWidth, splitStorageKey, splitWidthKey,
   type SplitBounds
@@ -614,6 +614,14 @@ describe('SplitSash and PlanPaneSizer consolidation', () => {
     expect(onDragPreview).not.toHaveBeenCalled()
     expect(onDragCancel).not.toHaveBeenCalled()
     expect(onCommit).not.toHaveBeenCalled()
+  })
+
+  it('gives a plan pane at most a third of a body it shares with another plan, and keeps the width the user chose', () => {
+    expect([planPaneWidth(260, 140, undefined), planPaneWidth(260, 140, 1200), planPaneWidth(260, 140, 600), planPaneWidth(260, 140, 300)]).toEqual([260, 260, 200, 140])
+    const commit = vi.fn(), sash = mount(createElement(PlanPaneSizer, { name: 'outline', value: 180, minimum: 120, room: 600, defaultWidth: 220, resize: vi.fn(), commit })).querySelector<HTMLElement>('.plan-pane-sizer')!
+    expect(sash.getAttribute('aria-valuemax')).toBe('200')
+    act(() => { sash.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) })
+    expect(commit).toHaveBeenLastCalledWith(200)
   })
 
   it('routes PlanPaneSizer keyboard (Arrow/Shift+Arrow/Home/End), focusOnPointerDown, double-click reset, drag commit, and cancel/lostcapture revert through SplitSash', () => {

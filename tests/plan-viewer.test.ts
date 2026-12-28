@@ -1246,6 +1246,26 @@ it('keeps its toolbar controls in place as a live query ends and a second plan a
   } finally { await act(async () => localRoot.unmount()); localCache.dispose(); localHost.remove() }
 })
 
+it('keeps the zoom in view beside another plan, where half the room is enough for only some of the toolbar', async () => {
+  const preparation = new PlanPreparationCache(), wb = { ...workbench, planPreparation: preparation } as unknown as Workbench
+  const prepared = { notices: [], statements: [{ ...model.statements[0], sourceKey: 'document' }] }
+  const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost)
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(480)
+  const show = (props: Partial<PlanViewerProps>) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(PlanViewer, { identity: 'q', scope: 'q', sources: [], prepared, ...props }) })))
+  const pinned = () => ['Fit batch', 'Zoom out', 'Zoom in'].map(name => localHost.querySelector(`.plan-tools button[aria-label="${name}"]`)!.closest('.scroll-strip-end') !== null)
+  const lists = () => [...localHost.querySelectorAll<HTMLElement>('.plan-outline, .plan-inspector')].map(list => list.style.flexBasis)
+  try {
+    await show({})
+    expect(pinned()).toEqual([false, false, false])
+    const alone = lists()
+    await show({ navigation: { selected: '' } })
+    expect(pinned()).toEqual([true, true, true])
+    expect(localHost.querySelectorAll('.plan-tools button[aria-label="Zoom in"]')).toHaveLength(1)
+    expect(alone).toEqual(['220px', '260px'])
+    expect(lists()).toEqual(['160px', '160px'])
+  } finally { width.mockRestore(); await act(async () => localRoot.unmount()); preparation.dispose(); localHost.remove() }
+})
+
 it('says it is ready when its graph is not in view, as with its SQL shown or its canvas scrolled away', async () => {
   const preparation = new PlanPreparationCache(), wb = { ...workbench, planPreparation: preparation } as unknown as Workbench
   const prepared = { notices: [], statements: [{ ...model.statements[0], text: 'SELECT 1', sourceKey: 'document' }] }

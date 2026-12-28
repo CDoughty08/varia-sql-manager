@@ -42,8 +42,9 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   group: out, the percentage (back to 100%), in and **Fit batch**. Up/Down and Home/End select operators; Left/Right collapse or expand a branch, or move to the
   parent or first child. **Fit statement** and **Fit batch** fit the view to the active
   statement or the whole batch.
-- A plan opens fitted to its pane and is fitted again whenever the pane changes size or the graph does, as when you collapse
-  inputs, until you pan or zoom. From then on
+- A plan opens fitted to its pane. Where the whole batch would be too small to name its operators, the selected statement opens
+  instead, clear of the minimap that shows the others; the batch comes back when the pane has room for it. The plan is fitted
+  again whenever the pane changes size or the graph does, as when you collapse inputs, until you pan or zoom. From then on
   a resize keeps the zoom and what is in the middle of the view. Fit statement or Fit batch turns the refitting back on. A fitted statement
   is found again when statements are added or removed around it; when it is gone, the whole batch is fitted.
 - The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to
@@ -361,6 +362,10 @@ short identifier. Hover for the full path or capture context.
   The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
   paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
   different inputs or press **Compare selected plans** to retry.
+- One row under the inputs has both frozen inputs, the counts of what was paired and the statement selector. Opening an
+  input's line shows what is known of its capture below that row.
+- In each view the zoom and **Fit batch** stay at the end of the toolbar while the rest of it scrolls, and the outline and
+  the properties take at most a third of the view each. The widths you chose for a plan on its own are kept.
 - With **Link selection, zoom and pan** on, both graphs show the same part. When their panes change size, a plan you fitted is
   fitted again and the other follows it. While the fitted one shows its Statement SQL, the other keeps what is in its middle.
 - The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
@@ -389,7 +394,8 @@ short identifier. Hover for the full path or capture context.
   structural relationship unavailable.
 - **Differences** shows the selected pair's estimates, counters, properties and diagnostics in the **Operator
   differences** grid, and, under **Statement estimates, parameters, memory grants and warnings**, the paired statements'
-  in the **Statement differences** grid. Each row says what changed in its Delta / change column. Both are results grids:
+  in the **Statement differences** grid. With no operator selected it asks for one; the statements' grid is there all the same.
+  Each row says what changed in its Delta / change column, which opens in view beside long values. Both are results grids:
   select cells or Ctrl+A, copy with Ctrl+C or Ctrl+Shift+C with headers (⌘C, ⇧⌘C on macOS), sort by a header, or save through **Save
   Results As**. Each viewer's Properties pane remains available.
 - **Link selection, zoom and pan** is on by default: selecting an operator selects its counterpart (or clears the other

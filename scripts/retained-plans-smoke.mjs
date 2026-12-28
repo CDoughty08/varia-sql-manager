@@ -142,9 +142,17 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   }
   await comparison.getByRole('button', { name: 'Differences', exact: true }).click()
   await expect.poll(async () => (await l.getByRole('tree', { name: 'Plan operators', exact: true }).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(32)
-  // Each Differences table is the results grid (LocalGrid, page): Copy with Headers takes its rows as shown.
+  // Each Differences table is the results grid (LocalGrid, page): Copy with Headers takes its rows as shown. Swapped, the
+  // plans have no operator selected yet, so there is no table of them.
   const operators = localGrid(comparison, 'Operator differences')
+  await expect(comparison).toContainText('Select an operator in either view or in the pairing list.')
+  await expect(operators).toHaveCount(0)
+  await l.getByRole('treeitem').first().click()
   await expect(operators).toContainText('Elapsed (ms, max thread)')
+  const changeColumn = operators.getByRole('columnheader', { name: /^Delta \/ change/ })
+  await expect.poll(async () => { const [column, grid] = [await changeColumn.boundingBox(), await operators.boundingBox()]; return !!column && !!grid && column.x + column.width <= grid.x + grid.width + 1 }).toBe(true)
+  // Half the window is enough for only some of each view's toolbar, and the zoom is always part of it.
+  for (const side of [l, r]) for (const name of ['Zoom out', 'Zoom in', 'Fit batch']) await expect(side.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
   await application.evaluate(({ clipboard }) => clipboard.writeText(''))
   await gridCell(operators, 0, 0).click()
   await page.keyboard.press('Control+A'); await page.keyboard.press('Control+Shift+C')
