@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  aimGuide, backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
+  aimGuide, backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, explorerTree, layoutError, movePane, outputPane, outputSash, outputViews, outputPosition, editorSurface, closeDocumentButton, helpPage, toasts, pane as paneOf, paneMenuButton, paneTab,
   part, primaryAction, expectDialogSpacing, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -96,6 +96,15 @@ async function typeSql(sql) {
   await editorTextbox(page).focus()
   await page.keyboard.press('Control+A'); await page.keyboard.insertText(sql)
   await expect.poll(text).toContain(sql.replaceAll(' ', '\u00a0'))
+}
+/** Keys reach the shown query with no click first; its text is as before afterwards. */
+async function typesInQuery() {
+  await expect(editorTextbox(page)).toBeFocused()
+  const before = await text()
+  await page.keyboard.type('99')
+  await expect.poll(text).not.toBe(before)
+  await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace')
+  await expect.poll(text).toBe(before)
 }
 async function drag(locator, dx, dy) {
   const box = await locator.boundingBox()
@@ -275,6 +284,25 @@ try {
   await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   console.log('Layout checks: a panel keeps its width when it closes and opens, docks elsewhere and back, or was tabbed or alone.')
+  // The keyboard stays with a panel that shows, as panels close and open: no key is lost and none needs a click first.
+  await windowPane('explorer')
+  await expect(explorerTree(page)).toBeFocused()
+  await closePaneButton(page, 'explorer').click()
+  await typesInQuery()
+  await windowPane('explorer')
+  await closePaneButton(page, 'editor').click()
+  await expect(explorerTree(page)).toBeFocused()
+  await windowPane('editor')
+  await typesInQuery()
+  await closePaneButton(page, 'explorer').click()
+  await closePaneButton(page, 'editor').click()
+  await expect(emptyState(dockEmpty(page)).getByRole('button', { name: 'Open Query editor', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await typesInQuery()
+  await windowPane('explorer')
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
+  console.log('Layout checks: closing and opening panels leaves the keyboard in one that shows, or on the empty workspace\'s button.')
   // Real pointer docking, followed by a keyboard-accessible move action.
   await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'right')
   await page.screenshot({ path: resolve('artifacts', 'docking-guides.png') })

@@ -32,6 +32,8 @@ export interface DockPopoutManagerConfig<TPaneId extends string, TPopoutPaneId e
   /** Remembers where the panes are docked and closes them there. */
   readonly undock: (ids: readonly TPaneId[]) => void
   readonly reveal: (id: TPaneId) => void
+  /** The user closed a window, and its panels docked again; `active` was the one it showed. */
+  readonly onWindowClosed: (active: TPaneId) => void
   readonly onRecordsChanged: (records: readonly DockPopoutRecord<TPopoutPaneId>[]) => void
   readonly onChanged: (source: 'popout') => void
   readonly onVisibilityChanged: () => void
@@ -146,6 +148,7 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
     }
     this.setRecords(this._records.filter(item => item !== record))
     for (const pane of record.panes) this.config.reveal(pane)
+    this.config.onWindowClosed(record.active)
   }
 
   closeCancelled(): void {

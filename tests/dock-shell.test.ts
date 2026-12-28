@@ -10,6 +10,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import DockShell, { type WorkspaceShellHandle } from '../src/renderer/src/dock/DockShell'
+import { nextFrame } from '../src/renderer/src/core/frame'
 import { paneDrag, paneDragType } from '../src/renderer/src/popouts/drag'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
 import { useDataFlowLineagePane, type DataFlowLineagePane } from '../src/renderer/src/ssis-studio/properties/useDataFlowLineagePane'
@@ -325,6 +326,52 @@ describe('DockShell shared outer dock', () => {
     expect(handleRef.current?.location('editor')).toBe('grid')
     expect(handleRef.current?.location('variables')).toBe('closed')
     expect(handleRef.current?.location('search')).toBe('closed')
+  })
+
+  it('keeps the keyboard in a panel still shown as others close and open, or on the empty workspace\'s button', async () => {
+    const { handleRef, host } = mountSsisDockShell()
+    await flushMicrotasks()
+    const handle = handleRef.current!, focusables = new Map<SsisPaneId, HTMLButtonElement>()
+    for (const [id, pane] of [['solutionExplorer', 'se'], ['editor', 'ed'], ['variables', 'vars']] as const) {
+      const button = document.createElement('button')
+      host.querySelector(`[data-testid="${pane}"]`)!.append(button)
+      focusables.set(id, button)
+    }
+    /** Focus once the step's panels are drawn: one that moves to its new place after the first try loses it again. */
+    const run = async (step: () => void) => {
+      act(step)
+      await flushMicrotasks()
+      for (let frame = 0; frame < 6; frame++) await act(() => new Promise<void>(done => { nextFrame(done) }))
+      return document.activeElement
+    }
+    focusables.get('solutionExplorer')!.focus()
+    expect(await run(() => handle.close('solutionExplorer'))).toBe(focusables.get('editor'))
+    // Focus in a panel that stays is not moved.
+    await run(() => handle.reveal('variables', { focus: true }))
+    expect(document.activeElement).toBe(focusables.get('variables'))
+    await run(() => handle.reveal('solutionExplorer'))
+    expect(await run(() => handle.close('solutionExplorer'))).toBe(focusables.get('variables'))
+    for (const id of ssisPaneIds) if (id !== 'editor' && id !== 'variables') await run(() => handle.close(id))
+    focusables.get('editor')!.focus()
+    expect(await run(() => handle.close('editor'))).toBe(focusables.get('variables'))
+    await run(() => handle.close('variables'))
+    const empty = () => host.querySelector<HTMLButtonElement>('.dock-empty button')
+    await vi.waitFor(() => { expect(empty()).toBeTruthy(); expect(document.activeElement).toBe(empty()) })
+    // Its button opens the panel and enters it.
+    expect(await run(() => empty()!.click())).toBe(focusables.get('solutionExplorer'))
+  })
+  it('leaves focus where the user put it while a panel is still being drawn', async () => {
+    const { handleRef, host } = mountSsisDockShell()
+    await flushMicrotasks()
+    const outside = document.body.appendChild(document.createElement('input')), frames: (() => void)[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(() => callback(0)); return frames.length })
+    act(() => handleRef.current!.reveal('editor', { focus: true }))
+    // Nothing in the panel can take the focus yet. A press comes before it does.
+    outside.focus()
+    window.dispatchEvent(new Event('pointerdown'))
+    host.querySelector('[data-testid="ed"]')!.append(document.createElement('button'))
+    act(() => { frames.splice(0).forEach(frame => frame()) })
+    expect(document.activeElement).toBe(outside)
   })
 
   it('guards close(), PaneTab closeActionOverride, PopoutFrame close, and reset()/apply() with async re-entrancy-guarded beforeClose', async () => {

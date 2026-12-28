@@ -77,6 +77,8 @@ export interface EditorGroupHost {
   focusTab(id: string): void
   /** The document currently shown in the main window for this workspace, if available. */
   mainShownDocument?(): string | undefined
+  /** Gives the keyboard to the document `windowId` shows (the main window when undefined). */
+  focusShown?(windowId: string | undefined): void
   /** Synchronizes the active document to what the main window shows when a menu command runs while main is active. */
   activateMainWindow?(options?: { readonly force?: boolean }): void
 }
@@ -161,6 +163,12 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
   revealDocument(id: string): boolean { return this.host?.revealDocument?.(id) ?? false }
   /** The document currently shown in the main window for this workspace, if available. */
   mainShownDocument(): string | undefined { return this.host?.mainShownDocument?.() }
+  /** Gives the keyboard to the document the main window shows, never to one in another window; false when it shows none. */
+  focusMain(): boolean {
+    if (!this.host?.focusShown || !this.mainShownDocument()) return false
+    this.host.focusShown(undefined)
+    return true
+  }
   /** Synchronizes the active document to what the main window shows when main owns OS focus without prior renderer input (e.g. macOS Cmd+` or Window menu commands). */
   activateMainWindow(options?: { readonly force?: boolean }): void { this.host?.activateMainWindow?.(options) }
   /** The OS query popout window ID holding document `id`, or undefined when it is in the main window. */
