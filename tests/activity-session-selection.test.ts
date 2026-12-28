@@ -328,6 +328,23 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.paletteEnabled()).toEqual(off)
   })
 
+  it('picks no session with Shift+Space over a whole column or everything', async () => {
+    const fx = await sessions()
+    const rowsKey = async () => { await act(async () => { expect(fx.lastView().key(new KeyboardEvent('keydown', { key: ' ', code: 'Space', shiftKey: true }))).toBe(true); await settled() }) }
+    const wholes = [() => fx.press(fx.headerCenterX(2), 6), () => fx.lastView().selectAll()]
+    for (const whole of wholes) {
+      await act(async () => { whole(); await settled() })
+      await rowsKey()
+      expect(fx.lastView().currentSelection()?.blocks).toMatchObject([{ kind: 'all' }])
+      expect(fx.tool('Live Plan').disabled).toBe(true)
+      expect(fx.paletteEnabled()).toEqual(off)
+    }
+    // Over a picked cell it selects that session's row, which stays the picked one.
+    await fx.click(1)
+    await rowsKey()
+    expect(fx.lastView().currentSelection()).toMatchObject({ active: { row: 1 }, blocks: [{ kind: 'rows' }] })
+    expect(fx.paletteEnabled()).toEqual(on)
+  })
   it('acts on the row a right-click is on, whatever was selected', async () => {
     const fx = await sessions(), kill = vi.spyOn(fx.fixture.activity, 'askKill').mockImplementation(() => undefined as never)
     const killed = async () => {

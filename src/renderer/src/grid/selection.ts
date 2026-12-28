@@ -197,9 +197,11 @@ const sameCell = (a: Cell, b: Cell) => a.row === b.row && a.column === b.column
 /**
  * The selection after a grid key (keyboard.ts). Moves start from the active cell and collapse the selection to it;
  * extending moves the last block's far corner (from the active cell when everything is selected). Moves stop at the
- * edges of the rows available now. `pageRows` is the PageUp/PageDown step. Returns `selection` itself when nothing changes.
+ * edges of the rows available now. `pageRows` is the PageUp/PageDown step. With `oneRow` (pressSelection's) rows over a whole
+ * column or everything select everything, not a run of rows that would pick the active one. Returns `selection` itself when
+ * nothing changes.
  */
-export function navigate(selection: GridSelection, action: GridAction, o: { readonly rows: number; readonly columns: number; readonly pageRows: number }): GridSelection {
+export function navigate(selection: GridSelection, action: GridAction, o: { readonly rows: number; readonly columns: number; readonly pageRows: number; readonly oneRow?: boolean }): GridSelection {
   const { rows, columns } = o
   if (rows <= 0 || columns <= 0) return selection
   const { entry } = selection
@@ -214,6 +216,7 @@ export function navigate(selection: GridSelection, action: GridAction, o: { read
       const rowsOnly = action.type === 'selectRows'
       // Over the block's span, keeping its direction; a block that already spans every row (or column) spans them all.
       const allRows = block.kind === 'columns' || block.kind === 'all', allColumns = block.kind === 'rows' || block.kind === 'all'
+      if (o.oneRow && rowsOnly && allRows) return { entry, blocks: [...selection.blocks.slice(0, -1), { kind: 'all', anchor: active, focus: active }], active }
       const anchor = rowsOnly ? { row: allRows ? range.top : clamp(block.anchor.row, 0, rows - 1), column: active.column } : { row: active.row, column: allColumns ? range.left : clamp(block.anchor.column, 0, columns - 1) }
       const focus = rowsOnly ? { row: allRows ? range.bottom : clamp(block.focus.row, 0, rows - 1), column: active.column } : { row: active.row, column: allColumns ? range.right : clamp(block.focus.column, 0, columns - 1) }
       return { entry, blocks: [...selection.blocks.slice(0, -1), { kind: rowsOnly ? 'rows' : 'columns', anchor, focus }], active }

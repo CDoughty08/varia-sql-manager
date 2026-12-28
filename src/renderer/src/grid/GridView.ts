@@ -630,7 +630,7 @@ export class GridView {
           }
           const current = chosen ?? firstCell(this.o.entry)
           const pageHeight = this.o.outerScroll && this.outerViewportHeight > 0 ? Math.min(this.viewportHeight, this.outerViewportHeight) : this.viewportHeight
-          const next = navigate(current, action, { rows, columns, pageRows: pageStep(pageHeight - g.headerHeight) })
+          const next = navigate(current, action, { rows, columns, pageRows: pageStep(pageHeight - g.headerHeight), oneRow: this.oneRow })
           this.select(next)
           this.revealActive(next.active.row, next.active.column)
           return true

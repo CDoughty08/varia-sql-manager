@@ -2632,7 +2632,7 @@ and the "n new rows" button.
   commands act on every picked row: `columnSelection: false` turns off whole-column selection from headers and Ctrl+Space, and
   Select All narrows to the surviving rows when the list changes. In the session panes commands act on the active row alone: when
   it leaves, the picked cells and rows go with it, a right press makes the row under it the active one, and whole columns and
-  Select All stay whole but pick no row (`picksActiveRow`). `identity` names columns read with the keys (the session's login
+  Select All, also with Shift+Space after them, stay whole but pick no row (`picksActiveRow`). `identity` names columns read with the keys (the session's login
   time); a row whose texts there changed has left, as a reused session id is another session. A
   revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
   there: one that left, muted or not, leaves the selection instead of passing it to a neighbor. A refused read is tried again, and a
