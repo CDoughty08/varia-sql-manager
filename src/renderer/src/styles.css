@@ -744,6 +744,19 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .query-hint-row button:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .query-hint-row button:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .query-hint-row .query-hint-overflow { flex-shrink: 0; border-radius: var(--varia-radius-pill); background: var(--varia-editor-statementPreviewBg); }
+@media (forced-colors: active) {
+  /* Monaco's editor opts out of forced colors, and each label's own rule and style carry the theme's ink and fill. The gray
+     tells a label from the query's text, as it tells NULL in a grid. */
+  .monaco-editor .query-hint-inline { --hint-fill: Canvas !important; color: GrayText !important; }
+  .monaco-editor .query-hint-inline::before, .monaco-editor .query-hint-gap::before { background: Canvas; }
+  .query-hint-row button, .query-hint-row .query-hint-action, .query-hint-row .query-hint-overflow { background: ButtonFace; color: ButtonText; outline: 1px solid ButtonBorder; outline-offset: -1px; }
+  .query-hint-row button:hover:not(:disabled) { background: Highlight; color: HighlightText; outline-color: Highlight; }
+  .query-hint-row button:focus-visible { outline: 2px solid Highlight; }
+  .query-hint-row button:hover:focus-visible { outline-color: HighlightText; }
+  .monaco-editor .query-hint-trace-background { background: transparent; box-shadow: inset 0 0 0 1px Highlight; }
+  .monaco-editor .query-hint-trace-background.query-hint-trace-origin, .monaco-editor .query-hint-trace-outline { box-shadow: inset 0 0 0 1px Highlight; }
+  .monaco-editor .query-hint-trace-underline { box-shadow: inset 0 -2px Highlight; }
+}
 /* Suppress only Monaco’s inline fallback. Gutter icons and the Quick Fix menu are independent. */
 .bookmark-at-selection-start .monaco-editor .lightBulbWidget { display: none !important; }
 .connection-modal.filter-dialog { width: min(640px, calc(100vw - 40px)); }
@@ -2885,9 +2898,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .rg-c.is-sel:where(.is-chg) { outline-color: HighlightText; }
   .rg-rn.hl { border-left: 3px double CanvasText; }
   .rg-row.tone-muted { color: GrayText; }
-  /* Splitters are drawn with a background only, which forced colors would drop. */
-  .rs-splitter { background: CanvasText; forced-color-adjust: none; }
-  .rs-splitter:hover, .rs-splitter:active, .rs-splitter:focus-visible { background: Highlight; outline: 2px solid Highlight; }
 }
 .messages { flex: 1; min-height: 0; overflow: auto; padding: 10px 20px; color: var(--varia-resultsMessages-foreground); }
 .messages:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
@@ -3024,8 +3034,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) {
   .bq-job-card, .bq-job-btn-outline, .bq-job-children-list, .bq-job-label-chip, .bq-job-pill, .monaco-message-source-link { border-color: CanvasText; }
   .bq-job-btn-primary:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .messages-job-dock-splitter { background: CanvasText; forced-color-adjust: none; }
-  .messages-job-dock-splitter:hover, .messages-job-dock-splitter:focus-visible { background: Highlight; outline: 2px solid Highlight; }
 }
 /* A batch has one canvas and one camera. Only the independent outline and properties can scroll. */
 .plan-viewer { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
@@ -4269,7 +4277,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .designer-problem { flex: none; margin-left: 4px; color: var(--varia-errorForeground); }
 .designer-row[data-selected] .designer-problem { color: inherit; }
 @media (forced-colors: active) {
-  .designer-cell[data-active], .table-designer-splitter:focus-visible { outline: 1px solid CanvasText; }
+  .designer-cell[data-active] { outline: 1px solid CanvasText; }
   .designer-row[data-selected] .designer-cell { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
 /* Live charts (live/ChartView.ts): the consumer sizes .live-chart; the canvas takes what the legend and toggle leave. */
@@ -4971,14 +4979,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   .document-nav-item[aria-current="location"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -2px; }
   .document-verb[aria-pressed="true"], .document-verb[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .document-verb[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
-  .document-script-splitter { background: CanvasText; forced-color-adjust: none; }
-  .document-script-splitter:hover, .document-script-splitter:focus-visible { background: Highlight; outline: 2px solid Highlight; }
-  .object-search-splitter { background: CanvasText; forced-color-adjust: none; }
   /* Forced colors drop the selection's fill: an outline keeps the selected hit marked once focus leaves the list. */
   .object-search-hit:has(> [aria-selected="true"]) { outline: 1px solid Highlight; outline-offset: -1px; }
   .search-details-match { outline: 1px solid Highlight; outline-offset: -1px; }
-  .object-search-details-sash:hover, .object-search-details-sash:focus-visible { background: Highlight; outline: 2px solid Highlight; }
-  .object-search-splitter:hover, .object-search-splitter:focus-visible { background: Highlight; outline: 2px solid Highlight; }
 }
 /* What a document says under its header: its last action's progress or outcome, an inline error, or a note (an SSIS
    document that cannot read again, or whose lists stop short). */
@@ -6477,6 +6480,19 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
   .page-tab[aria-selected="true"]:focus-visible { outline: 2px solid HighlightText; outline-offset: -4px; }
   .page-tab[aria-selected="true"] > .inspector-tab-count, .page-tab[aria-selected="true"] > .inspector-tab-mark > .codicon { color: inherit; }
   .page-tab[aria-selected="true"] > .connect-tab-badge, .page-tab[aria-selected="true"] > .ssis-ed-badge, .page-tab[aria-selected="true"] > .ssis-sub-tab-count, .page-tab[aria-selected="true"] > .agent-job-diff-badge, .page-tab[aria-selected="true"] .inspector-tab-idx { forced-color-adjust: auto; }
+  /* Splitters are drawn with a background only, which forced colors would drop: a 1 px line through each at rest, unless it
+     lies on the border of its pane, and the selection's color over all of it while hovered, focused or dragged. A dock's line
+     covers the first pixel of the pane after it, dockview's separator, which would part it from that pane's own lines. */
+  .varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash {
+    --dv-sash-color: transparent; --dv-active-sash-color: Highlight; --dv-active-sash-transition-duration: 0s; --dv-active-sash-transition-delay: 0s;
+    background-image: linear-gradient(CanvasText, CanvasText); background-repeat: no-repeat; forced-color-adjust: none;
+  }
+  .varia-dock .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash { background-position: 2px 0; background-size: 1px 100%; }
+  .varia-dock .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash { background-position: 0 2px; background-size: 100% 1px; }
+  .varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash:is(:hover, :active) { background-image: none; }
+  .rs-splitter, .table-designer-splitter { --splitter-line: linear-gradient(CanvasText, CanvasText) center / 100% 1px no-repeat; forced-color-adjust: none; }
+  .output-sash { background-image: linear-gradient(CanvasText, CanvasText); forced-color-adjust: none; }
+  :is(.output-sash, .rs-splitter:not([data-inert]), .table-designer-splitter, .messages-job-dock-splitter, .document-script-splitter, .object-search-splitter, .object-search-details-sash):is(:hover, :focus-visible, :active) { forced-color-adjust: none; background: Highlight; outline: none; }
   .varia-sash::after { forced-color-adjust: none; background: CanvasText; }
   .varia-sash:not([aria-disabled="true"]):hover::after, .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { forced-color-adjust: none; background: Highlight; }
   .cap-chip, .cap-chip.on { border-color: CanvasText; }
@@ -15491,7 +15507,6 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qh-options-actions > .ui-button[aria-disabled="true"], .qh-options-actions > .ui-button[aria-disabled="true"]:hover { opacity: .5; cursor: default; background: transparent; border-color: var(--varia-button-border); }
 @media (forced-colors: active) {
   .qh-options-actions > .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; }
-  .qh-item.is-selected { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   /* Inside the card's own fill, which shows on both sides of it: at its edge the ring would lie against a page of its color. */
   .qh-item.is-selected:has(> .qh-item-select:focus-visible) { outline-color: HighlightText; outline-offset: -4px; }
 }
@@ -16270,6 +16285,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .object-search-toggle[aria-pressed="true"],
     .dependencies-row[aria-selected="true"],
     .quick-input-row.active,
+    .qh-item.is-selected,
     .popout-tab.active,
     .docking-guide-cell.active,
     .format-profile-widget-item.is-selected,
