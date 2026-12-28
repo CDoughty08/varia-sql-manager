@@ -314,7 +314,7 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
    * opened on without choosing it), so a key pressed on a tab acts on this one.
    */
   focusedDocument(): string | undefined { return this.host?.focusedDocument() }
-  /** Gives the keyboard to document `id`, just activated, and brings its window forward. */
+  /** Gives the keyboard to what the window of document `id` shows, that document if it was just activated, and brings the window forward. */
   focusDocument(id: string): void { if (this.documents.get(id)) this.host?.focusShown?.(this.windowOf(id)) }
   /** Query cycling that began in a tab keeps focus in the selected tab's strip. */
   focusTab(id: string): void { if (this.documents.get(id)) this.host?.focusTab(id) }

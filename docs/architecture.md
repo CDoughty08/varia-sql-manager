@@ -1510,7 +1510,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger (`watchCovered`,
-    `src/renderer/src/core/windows.ts`; every menu, popover and card a workspace draws in the page's `body` uses it, or it would stay over the other one; those the status bar opens go with its segments, or serve both). A popover whose trigger is in a
+    `src/renderer/src/core/windows.ts`; every menu, popover and card a workspace draws in the page's `body` uses it, or it would stay over the other one, and so does a native popover inside a workspace, which would be open again on return; those the status bar opens go with its segments, or serve both). A popover whose trigger is in a
     query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`; Restore's two questions as well), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its

@@ -412,6 +412,7 @@ describe('context menus', () => {
     const caret = { left: 300, top: 120, right: 300, bottom: 139 }
     const menus = new MenuService({ platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme, focus, modalOpen: () => state.modal,
       keyActsOnTab: event => { const command = fixture.keybindings.commandFor(event); return !!command && actsOnTab(command) },
+      focusBeside: ({ id }) => { order.push(`beside ${id === first.id ? 'one' : 'two'}`); line.focus() },
       targets, editorCaret: () => caret, modalContains: element => dialog.contains(element as unknown as FakeElement) })
     fixture.commands.onWillExecute(event => order.push(`execute ${event.id} from ${event.source}`))
     cleanups.push(() => { menus.dispose(); fixture.dispose() })
@@ -466,6 +467,46 @@ describe('context menus', () => {
     menus.openForElement(one.button.dom, { keyboard: true })
     menus.close('escape')
     expect(doc.activeElement).toBe(one.button)
+  })
+  it('gives the shown document the focus when nothing had it before a right-click on a tab, never leaving it on the tab', () => {
+    const { menus, state, one, line, password, doc, order, event } = setup(), fake = fakeWindow()
+    menus.attach(fake.window)
+    const rightClick = (before: FakeElement | null) => {
+      doc.activeElement = before
+      fake.fire('pointerdown', { target: one.button.dom })
+      doc.activeElement = one.button
+      menus.openFromEvent(event(one.button))
+      order.length = 0
+    }
+    rightClick(null)
+    menus.close('escape')
+    expect([order, doc.activeElement === line]).toEqual([['restore undefined', 'beside one'], true])
+    // As before a shortcut that is not for a tab, and past the menu when the menubar replaces it.
+    rightClick(null)
+    menus.handleKeyDown(key('n', { ctrl: true }))
+    expect([order.at(-1), doc.activeElement === line]).toEqual(['beside one', true])
+    for (const leave of [() => menus.close('escape'), () => menus.controller.click(0, indexOf(level(menus).items, 'file.new'))]) {
+      rightClick(null)
+      menus.controller.menubarPointerDown('file', { x: 10, y: 10 })
+      leave()
+      expect([order.slice(0, 2), doc.activeElement === line]).toEqual([['restore undefined', 'beside one'], true])
+    }
+    // What had it can no longer take it.
+    password.focus = () => {}
+    rightClick(password)
+    menus.close('escape')
+    expect([order, doc.activeElement === line]).toEqual([['restore password field', 'beside one'], true])
+    // A chosen command still finds its tab focused, a tab that had the focus keeps it, and a dialog open by then is left alone.
+    rightClick(null)
+    menus.controller.click(0, indexOf(level(menus).items, 'document.pin'))
+    expect(order).toEqual(['restore tab one', 'execute document.pin from menu'])
+    rightClick(one.button)
+    menus.close('escape')
+    expect(order).toEqual(['restore tab one'])
+    rightClick(null)
+    state.modal = true
+    menus.close('blur')
+    expect(order).toEqual(['restore undefined'])
   })
   it('leaves a shortcut pressed over a tab\'s menu to that tab when its command acts on one, and else gives focus back first', () => {
     const { menus, one, line, doc, event } = setup(), fake = fakeWindow()

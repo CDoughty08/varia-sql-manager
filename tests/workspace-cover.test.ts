@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { watchCovered } from '../src/renderer/src/core/windows'
 import { JobToolbarMenu } from '../src/renderer/src/agent/JobToolbar'
+import SearchPopover from '../src/renderer/src/search/SearchPopover'
 import RunBar from '../src/renderer/src/ssis-studio/RunBar'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -67,15 +68,32 @@ describe('what a workspace opens in the page\'s body', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('is watched for wherever something is drawn there that is no modal dialog', () => {
+  it('closes a popover of its own, which would be open again on return', async () => {
+    const root = createRoot(workspaceLayer().appendChild(document.createElement('div')))
+    cleanups.push(() => { act(() => root.unmount()) })
+    act(() => root.render(createElement('div', { className: 'object-search-query' }, createElement(SearchPopover, { label: 'Search options', title: 'Search options', icon: 'settings-gear', children: null }))))
+    const popover = document.querySelector<HTMLElement>('[popover]')!, matches = popover.matches.bind(popover)
+    const button = document.querySelector<HTMLElement>('.object-search-query > button')!
+    button.getBoundingClientRect = popover.parentElement!.getBoundingClientRect = () => ({ width: 120, height: 24, left: 0, right: 120, top: 0, bottom: 24 }) as DOMRect
+    let open = true
+    popover.matches = ((selector: string) => selector === ':popover-open' ? open : matches(selector)) as typeof popover.matches
+    popover.hidePopover = vi.fn(() => { open = false })
+    await act(async () => { popover.dispatchEvent(new Event('toggle')); await settle() })
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(open).toBe(true)
+    await act(async () => { document.querySelector<HTMLElement>('.workspace-layer')!.dataset.workspaceHidden = 'true'; await settle() })
+    expect(open).toBe(false)
+  })
+
+  it('is watched for wherever something is drawn there that is no modal dialog, or in a popover of its own', () => {
     const root = 'src/renderer/src'
     const drawn = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.tsx')).filter(file => {
       const source = readFileSync(join(root, file), 'utf8')
-      return source.includes('createPortal(') && !source.includes('watchCovered(') && !/ aria-modal=(?!"false")|<ModalPortal|className="modal-backdrop/.test(source)
+      return /createPortal\(| popover=/.test(source) && !source.includes('watchCovered(') && !/ aria-modal=(?!"false")|<ModalPortal|className="modal-backdrop/.test(source)
     }).map(file => file.replaceAll('\\', '/')).sort()
     expect(drawn).toEqual([
       // Drawn inside the workspace, which covers them with it.
-      ...['dock/DockShell.tsx', 'editor-groups/TabShelves.tsx', 'editor-groups/WorkbenchEditorArea.tsx', 'live/LiveChart.tsx', 'results/MessagesView.tsx'],
+      ...['dock/DockShell.tsx', 'editor-groups/WorkbenchEditorArea.tsx', 'live/LiveChart.tsx', 'results/MessagesView.tsx'],
       // Shared by both workspaces: toasts, menus and the quick input (a key closes them first), a server dragged by the pointer, the hosts of modal dialogs and dialog windows.
       ...['App.tsx', 'editor-groups/ServerDropLayer.tsx', 'kit/ModalPortal.tsx', 'menus/MenuLayer.tsx', 'popouts/DialogWindow.tsx', 'quickinput/QuickInput.tsx'],
       // The status bar's, which it shows for their workspace only, or for both.

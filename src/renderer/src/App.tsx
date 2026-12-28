@@ -444,7 +444,8 @@ export default function App() {
   useEffect(() => {
     const trackFocus = (event: FocusEvent) => {
       const target = event.target
-      if (!(target instanceof HTMLElement)) return
+      // A popover closes with its workspace, so its button, which had the focus before, is the place to come back to.
+      if (!(target instanceof HTMLElement) || target.closest('[popover]')) return
       if (sqlLayerRef.current?.contains(target)) lastFocusByWorkspaceRef.current.sql = target
       else if (ssisLayerRef.current?.contains(target)) lastFocusByWorkspaceRef.current.ssis = target
     }

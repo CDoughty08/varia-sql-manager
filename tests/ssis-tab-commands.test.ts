@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { actsOnTab } from '../src/shared/commands/catalog'
 import { contextMenuLabel } from '../src/renderer/src/menus/targets'
+import { domFocusAdapter } from '../src/renderer/src/core/focus'
+import { MenuService } from '../src/renderer/src/menus/MenuService'
 import { KeybindingService } from '../src/renderer/src/core/keybindings'
 import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -206,6 +208,46 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     await run('document.next')
     expect(fx.ssisDocuments.getSnapshot().activeId).toBe(second.id)
     expect(document.activeElement).toBe(property)
+  })
+
+  it('gives the shown document the keyboard when a tab\'s menu closes and nothing had it before the right-click', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    fx.workspace.switchTo('ssis')
+    vi.spyOn(fx.ssisStudio, 'loadPackageGraph').mockImplementation(() => new Promise(() => {}))
+    const [first, second] = ['pkg-1', 'pkg-2'].map(id => fx.ssisDocuments.openPackage({ id, name: `${id}.dtsx` }))
+    const menus = new MenuService({
+      platform: 'win32', commands: fx.commands, context: fx.context, keybindings: fx.keybindings, theme: fx.theme, targets: fx.menuTargets, modalOpen: () => false,
+      focus: domFocusAdapter(fx.documents), focusBeside: ({ id }) => { fx.ssisEditorGroups.focusDocument(id) }
+    })
+    cleanups.push(() => menus.dispose(), () => attached.dispose())
+    const attached = menus.attach(window)
+    const wb = { ...fx, menus, theme: { getSnapshot: () => fx.theme.state, subscribe: () => () => {}, accent: (color?: string) => color } } as unknown as Workbench
+    const { host, root } = mountHost()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(SsisShellActionsContext.Provider, { value: stubShellActions() }, createElement(WorkbenchEditorArea, { adapter: createSsisTabAdapter(wb) }))
+      }))
+    })
+    const tab = host.querySelector(`[data-tab-id="${CSS.escape(first.id)}"]`)!.closest<HTMLElement>('.dv-tab')!
+    const layer = document.body.appendChild(document.createElement('div')), item = layer.appendChild(document.createElement('button'))
+    layer.className = 'menu-layer'
+    // The drawn menu takes the focus from the tab; one that closes before that leaves it there.
+    for (const drawn of [true, false]) {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      expect(document.activeElement).toBe(document.body)
+      await act(async () => {
+        tab.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 2 }))
+        tab.focus()
+        tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+      })
+      expect([menus.menuTab(), document.activeElement === tab]).toEqual([first.id, true])
+      if (drawn) item.focus()
+      await act(async () => { menus.close('escape') })
+      expect(fx.ssisDocuments.getSnapshot().activeId).toBe(second.id)
+      expect(document.activeElement).toBe(host.querySelector(`[data-ssis-doc-panel="${CSS.escape(second.id)}"]`))
+    }
   })
 
   it('closes an offline SemanticDiffView via file.close even when no SSIS solution is open', async () => {
