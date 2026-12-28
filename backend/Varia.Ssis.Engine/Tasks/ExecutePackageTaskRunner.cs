@@ -10,7 +10,9 @@ namespace Varia.Ssis.Engine.Tasks;
 /// </summary>
 public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
 {
-    public bool CanHandle(DtsxExecutable executable) =>
+    public bool CanHandle(DtsxExecutable executable) => IsExecutePackageTask(executable);
+
+    internal static bool IsExecutePackageTask(DtsxExecutable executable) =>
         TaskXmlHelper.MatchesCreationName(
             executable,
             "Microsoft.ExecutePackageTask",
@@ -101,6 +103,7 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
             ProjectPackages = parentOpts.ProjectPackages,
             ParameterOverrides = childParamOverrides,
             TelemetrySink = context.RuntimeState.Telemetry,
+            CallingTaskNodeId = context.NodeId,
             UtcNowProvider = parentOpts.UtcNowProvider,
             MaxConcurrentExecutablesOverride = parentOpts.MaxConcurrentExecutablesOverride,
             MaxRecursionDepth = parentOpts.MaxRecursionDepth,
