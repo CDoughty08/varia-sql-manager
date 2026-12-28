@@ -2955,10 +2955,10 @@ export default function PackageDesignerTab({
     if (!id && !surface) return
     setSelectedNodes(new Set(id && target.kind === 'executable' ? [id] : []))
     setSelectedConstraints(new Set(id && target.kind === 'constraint' ? [id] : []))
-    if (!id) return
     const canvas = getActiveCanvasHandle()
-    if (canvas) canvas.revealItem(id)
-    else revealOnceShownRef.current = id
+    // The last choice counts: the surface itself has nothing to bring into view.
+    revealOnceShownRef.current = canvas ? null : id ?? null
+    if (id) canvas?.revealItem(id)
   }
 
   // Unified Properties Pane live source + selection publishing (Control Flow & Event Handlers)

@@ -1207,7 +1207,7 @@ describe('a package that is read again after it changed on disk', () => {
   const link = { id: 'link', refId: 'Package.PrecedenceConstraints[Link]', objectName: 'Link', fromRefId: 'Package\\Child', toRefId: 'Package\\Prepare', value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false }
   const linked = { ...nightly, precedenceConstraints: [link] } as unknown as SsisPackageGraphDto
   const reload = { packageReloadSeqByPackage: { [packageId]: 1 } }
-  const thePackage = { kind: 'package', packageId, packageName: 'Nightly' }
+  const thePackage: SsisPropertyTarget = { kind: 'package', packageId, packageName: 'Nightly' }
 
   it('fits its Control Flow only when nothing of it is in view', async () => {
     let graph = linked
@@ -1274,6 +1274,25 @@ describe('a package that is read again after it changed on disk', () => {
     const camera = shown.cameras.at(-1)!, item = shown.items.find(({ id }) => id === 'b')!
     expect(item.x + camera.x >= 0 && item.x + item.width + camera.x <= 320 && item.y + camera.y >= 0 && item.y + item.height + camera.y <= 240).toBe(true)
     expect(properties.target).toMatchObject(designer === 'Data Flow' ? { kind: 'dfComponent', componentId: 'b' } : { kind: 'executable', executableId: 'b' })
+  })
+
+  it('leaves the canvas where it was after Retry when the package was chosen in Properties after a task', async () => {
+    const file = { broken: false }
+    const { host, properties, changeStudio, press } = await mountDesigner('Control Flow', nightly, 2, { studio: { loadPackageGraph: async () => {
+      if (file.broken) throw new Error('The package is not valid XML.')
+      return { ...nightly, layout: { ...nightly.layout, controlFlow: { nodes: { 'Package\\Child': saved(60, 80), 'Package\\Prepare': saved(1_400, 900) }, annotations: [] } } }
+    } } })
+    file.broken = true
+    await act(async () => { changeStudio(reload) })
+    act(() => properties.pick({ kind: 'executable', packageId, executableId: 'b', executableName: 'Prepare' }))
+    act(() => properties.pick(thePackage))
+    file.broken = false
+    for (const { cameras } of engines) cameras.length = 0
+    await press('Retry')
+    await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).not.toContain('The package is not valid XML.') })
+    const shown = engines.findLast(item => item.items.some(({ id }) => id === 'b'))!
+    expect([[...shown.selected], shown.cameras.filter(({ x, y }) => x < -320 || y < -240)]).toEqual([[], []])
+    expect(properties.target).toEqual(thePackage)
   })
 
   it('keeps the tasks still in it selected and drops the others', async () => {

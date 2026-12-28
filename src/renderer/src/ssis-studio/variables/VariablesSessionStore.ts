@@ -495,6 +495,25 @@ export class VariablesSessionStore implements Disposable {
     this.markDirty(session)
   }
 
+  /**
+   * Keeps hold of the variable of one row while an editor is open for it: through a new name, and through a read, which gives the rows
+   * other keys. A variable that only took over its name is another one.
+   */
+  followRow(packageId: string, localKey: string): { readonly current: () => EditableVariableRow | undefined; readonly dispose: () => void } {
+    let last: EditableVariableRow | undefined
+    const current = () => {
+      const rows = this.sessions.get(packageId)?.rows ?? [], known = last
+      const row = rows.find(item => item.localKey === (known?.localKey ?? localKey))
+        ?? (known?.dtsId ? rows.find(item => item.dtsId === known.dtsId) : undefined)
+        // A file need not give its variables ids; then it is what the file calls it.
+        ?? (known?.stored ? rows.find(item => item.stored && !(item.dtsId && known.dtsId) && variableKey(item.stored) === variableKey(known.stored!)) : undefined)
+      last = row ?? known
+      return row
+    }
+    current()
+    return { current, dispose: this.subscribe(packageId, current) }
+  }
+
   /** The rows as they are but for their previews, which are no edit. */
   showPreviews(packageId: string, rows: readonly EditableVariableRow[]): void {
     const session = this.sessions.get(packageId)

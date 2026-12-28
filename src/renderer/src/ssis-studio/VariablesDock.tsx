@@ -22,7 +22,6 @@ import { useRefusedNameFocus } from './use-refused-name'
 import { useSavePane } from './use-save-pane'
 import { gridExpressionScope, useVariablePreviews } from './variables/variable-previews'
 import {
-  variableKey,
   variableNameProblems,
   VariablesSessionStore,
   type EditableVariableRow
@@ -201,9 +200,9 @@ export default function VariablesDock({
   }
 
   const openFxForRow = async ({ localKey }: EditableVariableRow) => {
-    const currentRows = () => activeStore.get(packageId)?.rows ?? []
-    const row = currentRows().find(item => item.localKey === localKey)
+    const row = activeStore.get(packageId)?.rows.find(item => item.localKey === localKey)
     if (!row) return
+    const followed = activeStore.followRow(packageId, localKey)
     // The editor does not wait for the previews it lists: a package can have hundreds of them to calculate.
     void settlePreviews()
     const result = await openExpressionEditor({
@@ -214,12 +213,14 @@ export default function VariablesDock({
       propertyName: row.ssisType,
       initialExpression: row.expression,
       ...gridExpressionScope(activeStore, packageId, row.scopeId)
-    })
+    }).finally(followed.dispose)
     if (!result.accepted) return
     const trimmed = result.expression.trim()
-    // A variable that was added, saved and read again meanwhile has another key.
-    const current = currentRows().find(item => item.localKey === localKey) ?? currentRows().find(item => variableKey(item) === variableKey(row))
-    if (!current) return
+    const current = followed.current()
+    if (!current) {
+      workbench?.notifications.notify({ severity: 'warning', message: `The expression was not applied: ${row.namespace}::${row.name} is no longer in the Package Variables grid.` })
+      return
+    }
     const { sensitive, hasValue, value } = current
     activeStore.updateRow(packageId, current.localKey, {
       expression: result.expression,

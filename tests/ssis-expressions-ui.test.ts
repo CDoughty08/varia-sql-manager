@@ -30,6 +30,8 @@ import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
 import { gridExpressionScope } from '../src/renderer/src/ssis-studio/variables/variable-previews'
 import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 
+vi.mock('../src/renderer/src/PaneMenuButton', () => ({ default: () => null }))
+
 const cleanups: (() => void)[] = []
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -799,7 +801,8 @@ describe('Unsaved variables in an expression', () => {
       ...varsSnapshot.variables, { ...varsSnapshot.variables[0]!, id: 'v9', dtsId: '{V9}', name: variables.at(-1)!.name, value: '', evaluatedPreview: '' }
     ] }
     const store = new VariablesSessionStore({ loadVariables: async () => current, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
-    const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', sessionStore: store, loadVariables: async () => current, saveVariables }))
+    const notify = vi.fn(), { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
+    const host = mount(createElement(WorkbenchProvider, { workbench: { notifications: { notify, dismissByKey: () => {} } } as never, children: createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', sessionStore: store, loadVariables: async () => current, saveVariables }) }))
     await act(async () => {})
     let accept: (result: { accepted: boolean; expression: string }) => void = () => {}
     cleanups.push(registerExpressionEditorHook(() => new Promise(resolve => { accept = resolve })))
@@ -815,11 +818,57 @@ describe('Unsaved variables in an expression', () => {
     await act(async () => { accept({ accepted: true, expression: '"mine"' }) })
     expect(added()).toMatchObject({ expression: '"mine"', evaluateAsExpression: true })
 
-    // One that is gone takes nothing, and the pane has nothing to save for it.
+    // Renamed as well, while another variable took the name it had.
+    await open()
+    act(() => {
+      store.updateRow('pkg-1', 'v9', { name: 'Renamed' })
+      store.updateRow('pkg-1', store.addVariable('pkg-1')!, { name: 'Added' })
+    })
+    current = { ...varsSnapshot, variables: [...varsSnapshot.variables, ...[['v9', 'Renamed'], ['v10', 'Added']].map(([id, name]) => ({ ...varsSnapshot.variables[0]!, id: id!, dtsId: `{${id}}`.toUpperCase(), name: name!, value: '', expression: '', evaluateAsExpression: false }))] }
+    await act(async () => { await store.reload('pkg-1') })
+    await act(async () => { accept({ accepted: true, expression: '"renamed"' }) })
+    expect([store.get('pkg-1')!.rows.find(row => row.name === 'Renamed')!.expression, added()!.expression]).toEqual(['"renamed"', ''])
+    expect(notify).not.toHaveBeenCalled()
+
+    // One that is gone takes nothing, the pane has nothing to save for it, and the user is told.
     await open()
     await act(async () => { current = varsSnapshot; await store.reload('pkg-1') })
     await act(async () => { accept({ accepted: true, expression: '"late"' }) })
     expect([added(), store.isDirty('pkg-1')]).toEqual([undefined, false])
+    expect(notify.mock.calls).toEqual([[{ severity: 'warning', message: 'The expression was not applied: User::Added is no longer in the Package Variables grid.' }]])
+  })
+
+  it('takes the expression for a new variable that was renamed, saved and read again while its editor was open', async () => {
+    let current = varsSnapshot
+    const saveVariables = async ({ variables }: { readonly variables: readonly SsisVariableSaveItem[] }) => current = { ...varsSnapshot, variables: [
+      ...varsSnapshot.variables, { ...varsSnapshot.variables[0]!, id: 'v9', dtsId: '{V9}', name: variables.at(-1)!.name, value: '', evaluatedPreview: '' }
+    ] }
+    const store = new VariablesSessionStore({ loadVariables: async () => current, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+    cleanups.push(() => store.dispose())
+    await store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+    const key = store.addVariable('pkg-1')!, followed = store.followRow('pkg-1', key)
+    store.updateRow('pkg-1', key, { name: 'BBB' })
+    await store.save('pkg-1')
+    await store.reload('pkg-1')
+    expect(followed.current()).toMatchObject({ localKey: 'v9', name: 'BBB' })
+
+    // An unsaved name goes with the read; a variable without an id is known by its name in the file.
+    store.updateRow('pkg-1', 'v9', { name: 'CCC' })
+    await store.reload('pkg-1')
+    expect(followed.current()?.name).toBe('BBB')
+    followed.dispose()
+    current = { ...current, variables: current.variables.map(({ dtsId: _, ...variable }) => ({ ...variable, id: `Package::${variable.name}`, dtsId: '' })) }
+    await store.reload('pkg-1')
+    const nameless = store.followRow('pkg-1', 'Package::BBB')
+    current = { ...current, variables: current.variables.map(variable => ({ ...variable, id: `${variable.name}-again` })) }
+    await store.reload('pkg-1')
+    expect(nameless.current()?.localKey).toBe('BBB-again')
+
+    // Never saved, so it is gone after the read, whatever has its name then.
+    const lost = store.addVariable('pkg-1')!, ghost = store.followRow('pkg-1', lost)
+    store.updateRow('pkg-1', lost, { name: 'StagingRowCount' })
+    await store.reload('pkg-1')
+    expect(ghost.current()).toBeUndefined()
   })
 
   it('marks what the saved package has otherwise, and leaves its expressions to the backend', () => {
