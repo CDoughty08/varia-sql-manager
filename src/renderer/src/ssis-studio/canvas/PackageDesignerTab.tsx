@@ -1571,18 +1571,21 @@ export default function PackageDesignerTab({
     }
 
     if (!leaveEditor({ kind: 'executable', id: exec.id, options }, options?.forceGeneric ? undefined : `exec:${exec.id || exec.refId}`)) return
+    let base = exec
     setEditorTarget({
       kind: 'executable',
       executable: exec,
       forceGeneric: options?.forceGeneric,
       onApply: (updated, opened) => {
+        let found = false
         let oldRefId = ''
         let newRefId = ''
         commitScopeMutation(
           'logical',
           scope => {
             const before = findExecutableById(scope.executables, updated.id)
-            const next = before ? replaceExecutableInScope(scope, mergeExecutableEdit(before, { base: exec, opened, updated })) : scope
+            found = !!before
+            const next = before ? replaceExecutableInScope(scope, mergeExecutableEdit(before, { base, opened, updated })) : scope
             if (next !== scope && before) {
               const after = findExecutableById(next.executables, updated.id)
               oldRefId = before.refId
@@ -1592,6 +1595,8 @@ export default function PackageDesignerTab({
           },
           sidecar => rekeySidecarLayoutsOnRename(sidecar, oldRefId, newRefId)
         )
+        if (found) base = updated
+        return found
       }
     })
   }, [selectedNodes, activeScope, commitScopeMutation, leaveEditor])
@@ -1808,10 +1813,13 @@ export default function PackageDesignerTab({
       fromLabel: findLabel(pc.fromRefId),
       toLabel: findLabel(pc.toRefId),
       onApply: (updated, opened) => {
+        let found = false
         commitScopeMutation('logical', scope => {
           const live = findConstraintById(scope.executables, scope.precedenceConstraints, pc.id)
+          found = !!live
           return live ? replaceConstraintInScope(scope, mergeConstraintEdit(live, { base: pc, opened, updated })) : scope
         })
+        return found
       }
     })
   }, [selectedConstraints, activeScope, commitScopeMutation, leaveEditor])

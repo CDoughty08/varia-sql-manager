@@ -319,33 +319,25 @@ export class SsisDirtyAndPanelsController {
   }
 
   canSaveActive(): boolean { return this.activeDirtyIds().length > 0 }
-  async saveActive(): Promise<boolean> {
-    const attempted = new Set<string>()
-    let anySaved = false
+  saveActive(): Promise<boolean> { return this.saveEach(() => this.activeDirtyIds()) }
+
+  /** Saves the documents one by one, as they change. A package whose open editor could not apply its changes is not written without them. */
+  private async saveEach(dirtyIds: () => readonly string[]): Promise<boolean> {
+    const attempted = new Set<string>(), heldBack = new Set<string>()
     let allSaved = true
     for (;;) {
-      const nextId = this.activeDirtyIds().find(id => !attempted.has(id))
+      const nextId = dirtyIds().find(id => !attempted.has(id) && ![...heldBack].some(packageId => isPackageDesignerDirtyDoc(id, packageId)))
       if (!nextId) break
       attempted.add(nextId)
-      anySaved = true
-      if (!await this.dirtyCloseGuard.saveDocument(nextId)) allSaved = false
+      const editorOf = ssisEditorPackageId(this.host.dirtyMap.get(nextId)?.doc ?? nextId)
+      if (await this.dirtyCloseGuard.saveDocument(nextId)) continue
+      allSaved = false
+      if (editorOf) heldBack.add(editorOf)
     }
-    return anySaved && allSaved
+    return attempted.size > 0 && allSaved
   }
   hasDirtyDocuments(): boolean { return this.host.getSnapshot().dirtyDocuments.length > 0 }
-  async saveAllDirty(): Promise<boolean> {
-    const attempted = new Set<string>()
-    let anySaved = false
-    let allSaved = true
-    for (;;) {
-      const nextDoc = this.host.getSnapshot().dirtyDocuments.find(doc => !attempted.has(doc.id))
-      if (!nextDoc) break
-      attempted.add(nextDoc.id)
-      anySaved = true
-      if (!await this.dirtyCloseGuard.saveDocument(nextDoc.id)) allSaved = false
-    }
-    return anySaved && allSaved
-  }
+  saveAllDirty(): Promise<boolean> { return this.saveEach(() => this.host.getSnapshot().dirtyDocuments.map(doc => doc.id)) }
   canCloseActive(): boolean {
     const snap = this.host.getSnapshot()
     const panelId = snap.activePanelId

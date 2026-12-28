@@ -1643,6 +1643,8 @@ export default function DataFlowView({
 
   /** The Data Flow task whose component the editor shows; the user may switch to another task meanwhile. */
   const editorTaskIdRef = useRef<string | undefined>(undefined)
+  /** The component the editor was opened on: its key among the open editors, and the component as it is now. */
+  const editedComponentRef = useRef<{ readonly key: string; live(): SsisDataFlowComponentDto | undefined } | null>(null)
   const runEditorRequestRef = useRef<(request: ComponentEditorRequest) => void>(() => {})
   const leaveEditor = useEditorHandover<ComponentEditorRequest>(ssisStudio, packageGraph.packageId, dataFlowEditorKinds, request => runEditorRequestRef.current(request))
 
@@ -1652,10 +1654,23 @@ export default function DataFlowView({
     if (!id || !liveModel) return
     const comp = liveModel.components.find(c => c.id === id)
     if (!comp) return
-    if (!leaveEditor({ kind: 'component', id: comp.id, forceGeneric }, forceGeneric ? undefined : `comp:${comp.id || comp.refId}`)) return
+    const key = `comp:${comp.id || comp.refId}`
+    const edited = editedComponentRef.current
+    if (!leaveEditor({ kind: 'component', id: comp.id, forceGeneric }, forceGeneric ? undefined : edited?.live()?.id === comp.id ? edited.key : key)) return
     const owningTaskId = currentSessionTaskIdRef.current ?? undefined
     const owningTaskRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
     editorTaskIdRef.current = owningTaskId
+    // Renaming the Data Flow Task meanwhile gave its components other ids, and so does saving a renamed component.
+    const now = (item: SsisDataFlowComponentDto) =>
+      rekeyDataFlowComponentForTaskRename(item, owningTaskRefId, (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId)
+    const openedIn = historyRef.current, openedIds = openedIn?.ids
+    const live = () => {
+      const id = openedIn ? openedIn.currentId(now(comp).id, openedIds) : now(comp).id
+      const history = owningTaskId ? taskSessionsRef.current.get(owningTaskId)?.history : historyRef.current
+      return history?.current.components.find(item => item.id === id)
+    }
+    editedComponentRef.current = { key, live }
+    let base = comp
     const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
     setEditorTarget({
       kind: 'component',
@@ -1663,14 +1678,12 @@ export default function DataFlowView({
       upstreamColumns: upstream,
       forceGeneric,
       onApply: (updated, opened) => {
-        // Renaming the Data Flow Task meanwhile gave its components other ids.
-        const nowRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId
-        const now = (item: SsisDataFlowComponentDto) => rekeyDataFlowComponentForTaskRename(item, owningTaskRefId, nowRefId)
-        const change = { base: now(comp), opened: now(opened), updated: now(updated) }
-        commitMutation('logical', cur => {
-          const live = cur.components.find(item => item.id === change.base.id)
-          return live ? replaceDataFlowComponent(cur, mergeComponentEdit(live, change)) : cur
-        }, owningTaskId ? { targetTaskId: owningTaskId } : undefined)
+        const item = live()
+        if (!item) return false
+        const change = { base: now(base), opened: now(opened), updated: now(updated) }
+        commitMutation('logical', cur => replaceDataFlowComponent(cur, mergeComponentEdit(item, change)), owningTaskId ? { targetTaskId: owningTaskId } : undefined)
+        base = updated
+        return true
       }
     })
   }, [selectedComponents, model, commitMutation, leaveEditor])
@@ -3182,6 +3195,7 @@ export default function DataFlowView({
 
   const taskText = (task: (typeof dataFlowTasks)[number]) => `${task.objectName}${taskSessionsRef.current.get(task.id)?.history.isLogicalDirty ? unsavedMark : ''}`
   const anyDataFlowDirty = isLogicalDirty || hasDirtyComponentEditor
+  const editedComponent = (opened: SsisDataFlowComponentDto) => editedComponentRef.current?.live() ?? opened
 
   return <div
     className="ssis-df-view"
@@ -3880,7 +3894,7 @@ export default function DataFlowView({
       onCancel={() => setPendingScriptDrop(null)}
     /></ModalPortal>}
 
-    {editorTarget && <SsisEditorModal
+    {editorTarget?.kind === 'component' && <SsisEditorModal
       target={editorTarget}
       projectId={packageGraph.projectId}
       packageId={packageGraph.packageId}
@@ -3888,24 +3902,20 @@ export default function DataFlowView({
       trusted={workspaceTrusted}
       availableVariables={availableScriptVariables}
       sharedScripts={sharedScripts}
-      hasConnectedPaths={editorTarget.kind === 'component' && Boolean(
-        model?.paths.some(p => p.sourceComponentId === editorTarget.component.id || p.targetComponentId === editorTarget.component.id)
-      )}
-      initialScriptTier={editorTarget.kind === 'component'
-        ? initialTierByCompRef.current.get(editorTarget.component.id)
-        : undefined}
-      onEditScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
+      hasConnectedPaths={Boolean(model?.paths.some(p => [p.sourceComponentId, p.targetComponentId].includes(editedComponent(editorTarget.component).id)))}
+      initialScriptTier={initialTierByCompRef.current.get(editorTarget.component.id)}
+      onEditScript={editorTarget.component.kind === 'ScriptComponent'
         ? async opts => {
-            await handleEditScriptComponent(editorTarget.component.id, opts, { throwOnError: true })
+            await handleEditScriptComponent(editedComponent(editorTarget.component).id, opts, { throwOnError: true })
           }
         : undefined}
-      onLinkSharedScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
+      onLinkSharedScript={editorTarget.component.kind === 'ScriptComponent'
         ? async sharedSourcePath => {
-            await handleLinkSharedScriptComponent(editorTarget.component, sharedSourcePath)
+            await handleLinkSharedScriptComponent(editedComponent(editorTarget.component), sharedSourcePath)
           }
         : undefined}
-      onPromoteScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
-        ? () => promoteScript(editorTarget.component)
+      onPromoteScript={editorTarget.component.kind === 'ScriptComponent'
+        ? () => promoteScript(editedComponent(editorTarget.component))
         : undefined}
       onClose={() => setEditorTarget(null)}
     />}

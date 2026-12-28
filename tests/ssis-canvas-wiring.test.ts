@@ -1059,4 +1059,106 @@ describe('an open editor with changes', () => {
     await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save Data Flow pipeline"]')!.click() })
     expect(saveDataFlow.mock.lastCall![0].components[0]).toMatchObject({ name: 'Sorted', refId: 'Package\\Load all\\Sorted', description: 'From the pane' })
   })
+
+  it.each(['Data Flow', 'Control Flow'] as const)('in the %s still finds its item after a save under another name', async designer => {
+    const guard = asking('save'), saveDataFlow = savedFlow(), savePackageGraph = savedPackage()
+    const { host, properties } = await mountDesigner(designer, nightly, 2, { bind: guard.bind, studio: { ...guard.studio, saveDataFlow, savePackageGraph } })
+    const inFlow = designer === 'Data Flow', id = inFlow ? 'a' : 'b'
+    await edit(host, id)
+    act(() => {
+      if (inFlow) properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: id }, 'dfComp:name', 'Renamed')
+      else properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: id, executableName: 'Prepare' }, 'exec:objectName', 'Renamed')
+    })
+    const save = () => act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save "][title*="(Ctrl+S)"]')!.click() })
+    await save()
+    const names = () => inFlow ? saveDataFlow.mock.lastCall![0].components.map(item => item.name) : savePackageGraph.mock.lastCall![0].executables.map(item => item.objectName)
+    expect(names()).toContain('Renamed')
+    expect(editors()).toHaveLength(1)
+
+    await type('Typed later')
+    if (inFlow) {
+      // The component has another id now, but its editor is still the one that is open.
+      await edit(host, `${flowRef}\\Renamed`)
+      expect(guard.asked).toEqual([])
+      expect(nameField().value).toBe('Typed later')
+    }
+    await act(async () => { expect(await guard.dirty.confirmPackageEditorsDirty(packageId)).toBe(true) })
+    expect(editors()).toEqual([])
+    await save()
+    expect(names()).toContain('Typed later')
+    expect(names()).not.toContain('Renamed')
+  })
+
+  it.each([
+    ['task', 'Control Flow', 'b', undefined],
+    ['constraint', 'Control Flow', undefined, 'pc'],
+    ['component', 'Data Flow', 'b', undefined]
+  ] as const)('of a deleted %s is not taken for saved, and can be applied once that is back', async (kind, designer, id, constraintId) => {
+    const guard = asking('save', 'save')
+    const constraint = { id: 'pc', refId: 'Package.PrecedenceConstraints[C]', dtsId: '{pc}', objectName: 'C', fromRefId: 'Package\\Prepare', toRefId: 'Package\\Child', value: 'Success', evalOp: 'Constraint', expression: '', logicalAnd: true, disabled: false }
+    const { host } = await mountDesigner(designer, { ...nightly, precedenceConstraints: [constraint] } as SsisPackageGraphDto, 2, { bind: guard.bind, studio: guard.studio })
+    await act(async () => { canvas(host).editSelected!(id, constraintId) })
+    if (kind === 'constraint') {
+      await act(async () => {
+        const pick = editors()[0]!.querySelector<HTMLSelectElement>('select')!
+        pick.value = [...pick.options].find(option => !option.selected)!.value
+        pick.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+    } else await type('Lost text')
+    await act(async () => { canvas(host).deleteSelection!(id, constraintId) })
+    const close = () => act(async () => guard.dirty.confirmPackageEditorsDirty(packageId))
+    expect(await close()).toBe(false)
+    expect(editors()).toHaveLength(1)
+    expect(editors()[0]!.querySelector('[role="alert"]')?.textContent).toContain(`This ${kind} is no longer on the canvas.`)
+
+    await act(async () => { [...editors()[0]!.querySelectorAll('button')].find(button => button.textContent === 'Keep Editing')!.click() })
+    await act(async () => { canvas(host).undo!() })
+    expect(await close()).toBe(true)
+    expect(editors()).toEqual([])
+    if (kind !== 'constraint') {
+      await edit(host, id!)
+      expect(nameField().value).toBe('Lost text')
+    }
+  })
+
+  it.each(['Control Flow', 'Data Flow'] as const)('in the %s can take back what it applied when the script could not be opened', async designer => {
+    const guard = asking()
+    let fails = true
+    const failing = <T,>(save: (input: T) => Promise<unknown>) => vi.fn(async (input: T) => { if (fails) throw new Error('Read-only'); return save(input) })
+    const savePackageGraph = failing(async (input: { readonly executables: readonly SsisExecutableDto[] }) => ({ ...scripts, executables: input.executables }))
+    const scriptFlow = { ...flow, components: [component('s', 'ScriptComponent'), component('b', 'Aggregate')] }
+    const saveDataFlow = failing(async (input: { readonly components: readonly { readonly name: string }[] }) => ({ dataFlow: { ...scriptFlow, components: scriptFlow.components.map((item, index) => ({ ...item, name: input.components[index]!.name })) } }))
+    stubInspection()
+    const { host, press, properties } = await mountDesigner(designer, scripts, 2, { bind: guard.bind, studio: { ...guard.studio, savePackageGraph, saveDataFlow, loadDataFlow: async () => scriptFlow } })
+    const inFlow = designer === 'Data Flow', name = inFlow ? 's' : 'Print'
+    const field = (label: string) => editors()[0]!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const retype = (label: string, text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(label), text)
+      field(label).dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const label = inFlow ? 'Script Component Name' : 'Script Task Name'
+    await openScriptEditor(host, 's', 'Renamed')
+    // Changed beside the editor, which neither apply may undo.
+    act(() => {
+      if (inFlow) properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 's', componentName: 's' }, 'dfComp:description', 'From the pane')
+      else properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: 's', executableName: 'Print' }, 'exec:description', 'From the pane')
+    })
+    await press('Apply & Edit Script')
+    expect(editors()).toHaveLength(1)
+    expect(editors()[0]!.textContent).toContain('Fix the save error and try again.')
+
+    // The other view starts from what was applied too.
+    await press('Properties Grid')
+    expect([...editors()[0]!.querySelectorAll('input')].map(input => input.value)).toContain('Renamed')
+    await press('Native View')
+    expect(field(label).value).toBe('Renamed')
+
+    await retype(label, name)
+    fails = false
+    await act(async () => { await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids().find(id => id.startsWith('ssis-editor:'))!) })
+    expect(editors()).toEqual([])
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save "][title*="(Ctrl+S)"]')!.click() })
+    const saved = inFlow ? saveDataFlow.mock.lastCall![0].components[0] : savePackageGraph.mock.lastCall![0].executables[1]
+    expect(saved).toMatchObject({ [inFlow ? 'name' : 'objectName']: name, description: 'From the pane' })
+  })
 })

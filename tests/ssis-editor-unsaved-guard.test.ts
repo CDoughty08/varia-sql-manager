@@ -1011,6 +1011,29 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
     expect(studio.getSnapshot().dirtyDocuments).toEqual([])
   })
 
+  it('Save All and Save leave a package alone whose open editor could not apply its changes, and save the others', async () => {
+    const { studio } = createStudioHarness({ workspaces: makeSolution() })
+    const saved: string[] = []
+    let applies = false
+    const register = (id: string, packageId?: string) => studio.registerDirtyDocument({ id, name: id, projectId: 'proj-1', revision: 1, ...(packageId ? { packageId } : {}) }, async () => {
+      if (packageId && !applies) return false
+      saved.push(id)
+      return true
+    })
+    for (const id of ['pkg:pkg-1', 'df:pkg-1:task', 'pkg:pkg-2']) register(id)
+    register('ssis-editor:pkg-1:exec:exec-1', 'pkg-1')
+
+    studio.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    expect(await studio.saveActive()).toBe(false)
+    expect(saved).toEqual([])
+    expect(await studio.saveAllDirty()).toBe(false)
+    expect(saved).toEqual(['pkg:pkg-2'])
+
+    applies = true
+    expect(await studio.saveAllDirty()).toBe(true)
+    expect(saved).toEqual(['pkg:pkg-2', 'ssis-editor:pkg-1:exec:exec-1', 'pkg:pkg-1', 'df:pkg-1:task'])
+  })
+
   it('guards both a Control Flow task editor and a Data Flow component editor dirty simultaneously on the same package', async () => {
     const prompts: string[] = []
     const { studio, docs } = createStudioHarness({

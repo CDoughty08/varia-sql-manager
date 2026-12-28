@@ -2036,10 +2036,18 @@ export function toPathEdits(paths: readonly SsisDataFlowPathDto[]): readonly Ssi
  * Undo/Redo stack separating logical `.dtsx` revisions from `.varia.json` layout-only revisions
  * (Clean Git: dragging cards never dirties `.dtsx`!).
  */
+/** A save that gave components other ids: a renamed one is known by its new RefId from then on. */
+export interface SavedComponentIds {
+  readonly before?: SavedComponentIds
+  renamed: ReadonlyMap<string, string>
+}
+
 interface HistoryEntry {
   readonly model: DataFlowModelState
   readonly logicalVersion: number
   readonly layoutVersion: number
+  /** The last save its ids come from. */
+  readonly ids?: SavedComponentIds
 }
 
 export class DataFlowHistory {
@@ -2049,6 +2057,7 @@ export class DataFlowHistory {
   private savedLayoutVersion = 0
   private nextLogical = 0
   private nextLayout = 0
+  private readonly saves: SavedComponentIds[] = []
 
   constructor(initial: DataFlowModelState, private readonly maxEntries = 100) {
     this.entries = [{ model: initial, logicalVersion: 0, layoutVersion: 0 }]
@@ -2079,7 +2088,8 @@ export class DataFlowHistory {
     this.entries.push({
       model,
       logicalVersion: ++this.nextLogical,
-      layoutVersion: model.layout !== cur.model.layout ? ++this.nextLayout : cur.layoutVersion
+      layoutVersion: model.layout !== cur.model.layout ? ++this.nextLayout : cur.layoutVersion,
+      ids: cur.ids
     })
     if (this.entries.length > this.maxEntries) this.entries.shift()
     this.index = this.entries.length - 1
@@ -2091,7 +2101,8 @@ export class DataFlowHistory {
     this.entries.push({
       model,
       logicalVersion: cur.logicalVersion,
-      layoutVersion: ++this.nextLayout
+      layoutVersion: ++this.nextLayout,
+      ids: cur.ids
     })
     if (this.entries.length > this.maxEntries) this.entries.shift()
     this.index = this.entries.length - 1
@@ -2108,10 +2119,40 @@ export class DataFlowHistory {
   /** H-14: Syncs backend-canonicalized components/paths/traces/diagnostics in-place after save without altering revisions. */
   replaceCanonicalModelInPlace(patch: Partial<DataFlowModelState>): void {
     const cur = this.entries[this.index]!
+    const renamed = new Map<string, string>()
+    for (const comp of patch.components ? cur.model.components : []) {
+      const saved = findSavedComponent(patch.components!, comp)
+      if (saved && saved.id !== comp.id) renamed.set(comp.id, saved.id)
+    }
+    const ids: SavedComponentIds | undefined = renamed.size > 0 ? { before: cur.ids, renamed } : cur.ids
+    if (ids && ids !== cur.ids) this.saves.push(ids)
     this.entries[this.index] = {
       ...cur,
-      model: { ...cur.model, ...patch }
+      model: { ...cur.model, ...patch },
+      ids
     }
+  }
+
+  /** What the current ids come from, to keep with an id that `currentId` is asked about later. */
+  get ids(): SavedComponentIds | undefined { return this.entries[this.index]!.ids }
+
+  /** The id now of the component that had `id` when `ids` was current, across saves and the undo of what they saved. */
+  currentId(id: string, ids: SavedComponentIds | undefined): string | undefined {
+    const chain = (from: SavedComponentIds | undefined) => {
+      const saves: SavedComponentIds[] = []
+      for (let save = from; save; save = save.before) saves.push(save)
+      return saves
+    }
+    const then = chain(ids), now = chain(this.ids)
+    let found: string | undefined = id
+    const follow = (renames: Iterable<readonly [string, string]>) => {
+      const map = new Map(renames)
+      // An id that only appears on the other side belongs to another component there.
+      found = found === undefined ? undefined : map.get(found) ?? ([...map.values()].includes(found) ? undefined : found)
+    }
+    for (const save of then) if (!now.includes(save)) follow([...save.renamed].map(([before, after]) => [after, before] as const))
+    for (const save of now.reverse()) if (!then.includes(save)) follow(save.renamed)
+    return found
   }
 
   /** H-10 / H-11: Rekeys every snapshot in this task's undo history when the owning task or container is renamed/reparented. */
@@ -2121,6 +2162,8 @@ export class DataFlowHistory {
       ...entry,
       model: rekeyDataFlowModelForTaskRename(entry.model, oldTaskRefId, newTaskRefId)
     }))
+    const cascade = (id: string) => remapTaskRefId(id, oldTaskRefId, newTaskRefId)
+    for (const save of this.saves) save.renamed = new Map([...save.renamed].map(([before, after]) => [cascade(before), cascade(after)]))
   }
 
   reset(model: DataFlowModelState): void {

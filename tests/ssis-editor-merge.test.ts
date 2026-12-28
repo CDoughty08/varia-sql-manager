@@ -12,7 +12,7 @@ import {
 } from '../src/shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { applyExecutablePropertyChange } from '../src/shared/ssis-studio/properties'
-import { renameDataFlowComponent } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { DataFlowHistory, renameDataFlowComponent, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import { mergeComponentEdit, mergeConstraintEdit, mergeExecutableEdit } from '../src/renderer/src/ssis-studio/editors/editor-merge'
 
 const task = (more: Partial<SsisExecutableDto> = {}): SsisExecutableDto => ({
@@ -119,5 +119,40 @@ describe('what an editor changed, over an item that changed meanwhile', () => {
     const [first] = mergeComponentEdit(live, { base: derived, opened, updated }).outputDetails![0]!.outputColumns
     expect(first).toMatchObject({ dataType: 'i4' })
     expect(first!.length).toBeUndefined()
+  })
+})
+
+describe('the id of a component across saves', () => {
+  const component = (id: string, name = id): SsisDataFlowComponentDto => ({
+    id, refId: `T\\${name}`, name, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort', inputs: [], outputs: [], columns: []
+  })
+  const model = (...components: SsisDataFlowComponentDto[]): DataFlowModelState => ({ components, paths: [], layout: { nodes: {}, annotations: [] } })
+
+  it('follows a renamed one through a save, its undo and a new name of the task', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A')))
+    const opened = history.ids
+    history.pushLogical(model(component('T\\A', 'B')))
+    history.replaceCanonicalModelInPlace({ components: [component('T\\B', 'B')] })
+    const saved = history.ids
+    expect(history.currentId('T\\A', opened)).toBe('T\\B')
+    expect(history.currentId('T\\B', saved)).toBe('T\\B')
+    history.undo()
+    expect(history.currentId('T\\A', opened)).toBe('T\\A')
+    expect(history.currentId('T\\B', saved)).toBe('T\\A')
+    history.redo()
+    history.rekeyTaskRefIdInPlace('T', 'U')
+    expect(history.currentId('U\\A', opened)).toBe('U\\B')
+  })
+
+  it('does not take a new component under the old name for it', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A')))
+    const opened = history.ids
+    history.pushLogical(model(component('T\\A', 'B')))
+    history.replaceCanonicalModelInPlace({ components: [component('T\\B', 'B')] })
+    history.pushLogical(model(component('T\\B', 'B'), component('T\\A', 'A')))
+    expect(history.currentId('T\\A', opened)).toBe('T\\B')
+    const later = history.ids
+    history.undo(); history.undo()
+    expect(history.currentId('T\\A', later)).toBeUndefined()
   })
 })
