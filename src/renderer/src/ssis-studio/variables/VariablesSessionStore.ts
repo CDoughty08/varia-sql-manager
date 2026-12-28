@@ -504,7 +504,10 @@ export class VariablesSessionStore implements Disposable {
     await this.load(session.projectId, packageId, session.packageName, { force: true })
   }
 
-  /** Discards unsaved variable edits for `packageId` without clearing `boundTarget` (e.g. pane Discard or Reload+Discard). */
+  /**
+   * Discards unsaved variable edits for `packageId` without clearing `boundTarget` (e.g. pane Discard or Reload+Discard).
+   * Its subscribers stay: an open Expression Editor follows the package across a closed and reopened pane.
+   */
   discardPackage(packageId: string): void {
     const session = this.sessions.get(packageId)
     if (!session) return
@@ -514,7 +517,6 @@ export class VariablesSessionStore implements Disposable {
     session.dirtyDisposer = null
     this.host.markDocumentClean(`ssis-vars:${packageId}`)
     this.sessions.delete(packageId)
-    this.listeners.delete(packageId)
     this.followHeld(packageId)
   }
 

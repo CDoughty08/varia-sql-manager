@@ -26,6 +26,7 @@ import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioSer
 import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEditorModal'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
+import { gridExpressionScope } from '../src/renderer/src/ssis-studio/variables/variable-previews'
 import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 
 const cleanups: (() => void)[] = []
@@ -559,6 +560,30 @@ describe('Unsaved variables in an expression', () => {
       await settle()
       expect(evaluate).toHaveBeenCalledTimes(2)
       expect(evaluate.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']).toEqual({ value: count!.value, isNull: false, dataType: 'DT_I4' })
+    })
+
+    it('are still followed by an open editor after the pane was closed and shown again', async () => {
+      let current = snapshot
+      const host = { loadVariables: async () => ({ ...current }), saveVariables: async () => current, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} }
+      const store = new VariablesSessionStore(host)
+      const load = () => store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+      const setCount = (value: string) => store.updateRow('pkg-1', store.get('pkg-1')!.rows.find(row => row.name === 'StagingRowCount')!.localKey, { value })
+      await load()
+      const shown = vi.fn((_scope: SsisExpressionRequestScope) => {})
+      const stop = gridExpressionScope(store, 'pkg-1', scopeId).followScope!(shown)
+      const listed = () => shown.mock.lastCall![0].variables!.find(variable => variable.name === 'StagingRowCount')
+      store.discardPackage('pkg-1')
+      await load()
+      expect(listed()).toMatchObject({ valuePreview: count!.value })
+      expect(listed()!.unsaved).toBeFalsy()
+      setCount('6')
+      current = { ...snapshot, variables: snapshot.variables.map(variable => variable.name === 'StagingRowCount' ? { ...variable, value: '6', evaluatedPreview: '6' } : variable) }
+      await store.save('pkg-1')
+      expect(listed()).toMatchObject({ valuePreview: count!.value, unsaved: true })
+      stop()
+      const calls = shown.mock.calls.length
+      await store.reload('pkg-1')
+      expect(shown).toHaveBeenCalledTimes(calls)
     })
 
     it('are shown together when there are many, without another round for each', async () => {
