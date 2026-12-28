@@ -401,8 +401,6 @@ describe('document frame styles and colors', () => {
     expect(valueOf('.document-nav-item[aria-current="location"] > .codicon', 'color', forced)).toBe('HighlightText')
     // Forced colors would draw the transparent button border round every item.
     expect(computed(['button', '.document-nav-item'], true).get('border-style')).toBe('none')
-    expect(valueOf('.document-script-splitter', 'background', forced)).toBe('CanvasText')
-    expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'outline', forced)).toBe('2px solid Highlight')
     // The read-only script box and the splitter show keyboard focus.
     expect(valueOf('.document-script-text:focus-visible', 'outline')).toBe('2px solid var(--varia-focusBorder)')
     expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'background')).toBe('var(--varia-sash-hoverBorder)')

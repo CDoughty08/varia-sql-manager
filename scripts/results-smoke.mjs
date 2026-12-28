@@ -532,18 +532,20 @@ try {
   await grid().focus()
   await page.keyboard.press('Tab')
   await expect(splitter).toBeFocused()
-  // In forced colors (Windows High Contrast) a splitter is drawn, and its focus shows.
+  // In forced colors (Windows High Contrast) a splitter shows a line, and its focus fills it with the selection's color.
   await page.mouse.move(1, 1)
   await page.emulateMedia({ forcedColors: 'active' })
-  const splitterStyle = () => splitter.evaluate(element => { const style = getComputedStyle(element); return { background: style.backgroundColor, outline: style.outlineStyle } })
-  // The grid's own background is forced to the system's Canvas.
-  const canvas = await grid().evaluate(element => getComputedStyle(element).backgroundColor)
-  const focusedSplitter = await splitterStyle()
-  expect(focusedSplitter.background).not.toBe(canvas)
-  expect(focusedSplitter.outline).toBe('solid')
+  const splitterStyle = () => splitter.evaluate(element => { const { backgroundColor, backgroundImage } = getComputedStyle(element); return { fill: backgroundColor, line: backgroundImage !== 'none' } })
+  const highlight = await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement('i'))
+    probe.style.cssText = 'background: Highlight; forced-color-adjust: none'
+    const { backgroundColor } = getComputedStyle(probe)
+    probe.remove()
+    return backgroundColor
+  })
+  expect(await splitterStyle()).toEqual({ fill: highlight, line: false })
   await grid().focus()
-  expect(await splitterStyle()).not.toEqual(focusedSplitter)
-  expect((await splitterStyle()).background).not.toBe(canvas)
+  expect(await splitterStyle()).toEqual({ fill: 'rgba(0, 0, 0, 0)', line: true })
   await page.emulateMedia({ forcedColors: null })
   await page.keyboard.press('Tab')
   await expect(splitter).toBeFocused()

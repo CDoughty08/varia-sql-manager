@@ -1,6 +1,6 @@
 // Interactive BigQuery Query Plan viewer: Pixi Stage DAG canvas + docked ChartView Slot Timeline + right-hand steps[]
 // inspector + multi-statement SCRIPT child-job switcher. Used in both Query Output ("Execution plan" tab) and Job History.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { formatBytes, formatSlotTime } from '../../../shared/bigquery/cost'
 import {
   formatPlanCount, formatPlanMs, stageBadges, stagePhaseShares,
@@ -16,6 +16,7 @@ import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { ChartView, type ChartSeries } from '../live/ChartView'
+import { useForcedColors } from '../live/LiveChart'
 import { BigQueryPlanCanvas, bigQueryPlanCanvasColors, type BigQueryPlanCanvasColors } from './BigQueryPlanCanvas'
 import {
   bigQueryPlanCacheKey, bigQueryPlanCacheLimits, clearBigQueryPlanCache, clearBigQueryPlanCacheForConnection,
@@ -369,8 +370,28 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   colorsRef.current = canvasColors
   selectedRef.current = selectedStageId
 
-  const showCanvas = !loading && !error && !webglFailed && stages.length > 0
+  // A contrast theme replaces the graph's colors, so the stages then show as the list that stands in for it without WebGL.
+  const forced = useForcedColors(), listed = webglFailed || forced
+  const showCanvas = !loading && !error && !listed && stages.length > 0
   const childJobs = parentScriptPlan?.childJobs ?? activePlan?.childJobs ?? []
+
+  // The graph and the list replace each other when a contrast theme goes on or off. Focus inside the one that goes waits on
+  // the viewer, and the effect below hands it to the other. Their keys keep them two elements: in a reused one the stages
+  // would be gone before its ref is.
+  const stagesRef = useCallback((element: HTMLDivElement | null) => () => {
+    if (element?.contains(element.ownerDocument.activeElement)) viewerRootRef.current?.focus({ preventScroll: true })
+  }, [])
+  const listHostRef = useRef<HTMLDivElement>(null)
+  const listRef = useCallback((element: HTMLDivElement | null) => {
+    const left = stagesRef(element)
+    listHostRef.current = element
+    return () => { left(); listHostRef.current = null }
+  }, [stagesRef])
+  const graphRef = useCallback((element: HTMLDivElement | null) => {
+    const left = stagesRef(element)
+    canvasHostRef.current = element
+    return () => { left(); canvasHostRef.current = null }
+  }, [stagesRef])
 
   // Hand focus from the focusable viewer container to the interactive canvas / script chooser / fallback card
   // once the initial fetch, retry, or child selection settles (or falls back to the non-WebGL listbox) so
@@ -382,9 +403,9 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     const root = viewerRootRef.current
     if (!root || root.ownerDocument.activeElement !== root) return
     const target = canvasHostRef.current
-      ?? root.querySelector<HTMLElement>('.bq-plan-script-chooser button, .bq-plan-fallback-card')
+      ?? root.querySelector<HTMLElement>('.bq-plan-script-chooser button, .bq-plan-fallback-card.selected')
     target?.focus()
-  }, [loading, error, activePlan, activeJob.jobId, webglFailed, stages.length, childJobs.length])
+  }, [loading, error, activePlan, activeJob.jobId, listed, stages.length, childJobs.length])
 
   useEffect(() => {
     const root = canvasHostRef.current
@@ -428,6 +449,25 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     setSelectedStageId(id)
     canvasRef.current?.select(id, true)
   }, [])
+
+  // The graph brings a stage into view when a link of the inspector or a key selects it; so does the list, also when it
+  // takes the graph's place.
+  const selectedId = selectedStage?.id
+  useEffect(() => {
+    listHostRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
+  }, [selectedId, listed, loading, activePlan])
+  // The list has the graph's arrow keys, and one tab stop as the graph has.
+  const listKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const at = stages.findIndex(stage => stage.id === selectedId), { key } = event
+    const next = key === 'ArrowRight' || key === 'ArrowDown' ? (at + 1) % stages.length
+      : key === 'ArrowLeft' || key === 'ArrowUp' ? (at - 1 + stages.length) % stages.length
+        : key === 'Home' ? 0 : key === 'End' ? stages.length - 1 : undefined
+    if (next === undefined) return
+    event.preventDefault()
+    setSelectedStageId(stages[next].id)
+    event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')[next].focus()
+  }
 
   const phaseColors = {
     '--bq-phase-wait': canvasColors.phaseWait,
@@ -527,11 +567,11 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
     ) : (
       <div className="bq-plan-body">
         <div className="bq-plan-main">
-          {webglFailed ? (
-            <div className="bq-plan-fallback" role="listbox" aria-label="Query plan stages">
+          {listed ? (
+            <div key="list" className="bq-plan-fallback" ref={listRef} role="listbox" aria-label="Query plan stages" onKeyDown={listKeyDown}>
               {stages.map(stage => {
                 const badges = stageBadges(stage)
-                return <button key={stage.id} type="button" role="option" aria-selected={stage.id === selectedStage?.id}
+                return <button key={stage.id} type="button" role="option" aria-selected={stage.id === selectedStage?.id} tabIndex={stage.id === selectedStage?.id ? 0 : -1}
                   className={'bq-plan-fallback-card' + (stage.id === selectedStage?.id ? ' selected' : '')}
                   onClick={() => setSelectedStageId(stage.id)}>
                   <strong>{stage.name}</strong>
@@ -542,8 +582,9 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
             </div>
           ) : (
             <div
+              key="graph"
               className="bq-plan-canvas-host"
-              ref={canvasHostRef}
+              ref={graphRef}
               role="region"
               aria-label="BigQuery query plan stage DAG"
               aria-description="Arrow keys select stages; + and - zoom; 0 resets; F fits."
