@@ -195,8 +195,8 @@ export function renderQueryHints(
     // Capturing the pointer here means the pinned Monaco controller cannot see the pointer leave
     // the preceding token. Cancel both its sticky-hover scheduler and its pending provider request.
     hideContentHover(editor)
-    if (actions.contains(node)) return
-    if (event.type === 'mousedown') event.preventDefault()
+    // A press on a label or a gap is Monaco's: it puts the caret at the text the hint belongs to, and handles Shift and drag.
+    if (event.type === 'mousedown' || actions.contains(node)) return
     event.stopPropagation()
     if (appearance.hover) {
       const key = Array.from(node.classList).find(name => hover.has(name))

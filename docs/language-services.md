@@ -14,7 +14,8 @@ separate installation, path setting, or first-launch download.
 
 Pause after typing a SELECT to see muted labels beside the expressions. The labels belong to the editor.
 Copying, saving or running the SQL leaves them out. The analysis runs locally. It never executes a statement,
-requests a BigQuery estimate or loads a table on your behalf.
+requests a BigQuery estimate or loads a table on your behalf. A click on a label, or on the gap beside it, puts the caret
+in the SQL there, as a click on the text does. A label that is a button still does its own action.
 
 To select a rectangle with hints visible, hold **Ctrl+Shift+Alt** on Windows or **Command+Shift+Option**
 on macOS. Press **Up** or **Down** to change the height and **Left** or **Right** to change the width.

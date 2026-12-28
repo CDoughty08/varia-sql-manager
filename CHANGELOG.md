@@ -17,6 +17,7 @@
 - **View History showing no job checked:** The Log File Viewer opened from a job said "No job checked" until the server had answered. It now shows that job checked and says that its history is loading.
 - **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
 - **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
+- **Clicks on query hints doing nothing:** A click on a hint's label, or on the gap it makes in a line, left the caret where it was. It now goes to that place in the SQL.
 
 ## [0.13.2] - 2026-12-26
 
