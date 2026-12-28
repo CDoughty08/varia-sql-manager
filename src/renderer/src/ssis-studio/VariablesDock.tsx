@@ -155,6 +155,18 @@ export default function VariablesDock({
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
   }, [dirty, dirtyRevision])
 
+  // A new row's name takes the focus, selected, so what is typed next names it.
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const newRowRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const added = newRowRef.current ? rows.find(row => row.localKey === newRowRef.current) : undefined
+    if (!added) return
+    newRowRef.current = undefined
+    const input = sectionRef.current?.querySelector<HTMLInputElement>(`tr[data-var-name="${added.namespace}::${added.name}"] input`)
+    input?.focus()
+    input?.select()
+  }, [rows])
+
   const scopes: readonly SsisPackageScopeView[] = snapshot?.scopes ?? []
   const scopeFilters = [
     { value: 'all', label: `All Scopes (${scopes.length})` },
@@ -171,7 +183,7 @@ export default function VariablesDock({
   }
 
   const addVariable = () => {
-    activeStore.addVariable(packageId)
+    newRowRef.current = activeStore.addVariable(packageId)
   }
 
   const removeVariable = (localKey: string) => {
@@ -262,7 +274,7 @@ export default function VariablesDock({
     })
   }, [filter, showSystem, snapshot])
 
-  return <section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
+  return <section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />

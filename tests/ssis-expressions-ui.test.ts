@@ -811,3 +811,56 @@ describe('what the Expression Editor lists', () => {
     }
   })
 })
+
+describe('the name of a new row', () => {
+  const typed = (host: HTMLElement, text: string) => {
+    const input = document.activeElement as HTMLInputElement
+    expect([input.tagName, host.contains(input), input.value.slice(input.selectionStart!, input.selectionEnd!)]).toEqual(['INPUT', true, input.value])
+    act(() => { setInputValue(input, text) })
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe(text)
+  }
+
+  it('takes the focus after Add Variable, whatever the filters hide', async () => {
+    const host = mount(createElement(VariablesDock, {
+      projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad.dtsx',
+      loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot
+    }))
+    await act(async () => { await Promise.resolve() })
+    const scope = host.querySelector<HTMLSelectElement>('select[aria-label="Filter variables by scope"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter package variables"]')!
+    const add = () => act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Variable'))!.click() })
+    const filterScope = (value: string) => act(() => { scope.value = value; scope.dispatchEvent(new Event('change', { bubbles: true })) })
+    const scopeOf = (name: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="Scope for ${name}"]`)!.value
+
+    act(() => { setInputValue(search, 'Variable') })
+    add()
+    typed(host, 'Row Count')
+    expect(search.value).toBe('')
+    expect(scopeOf('Row Count')).toBe('Package')
+
+    // A filter by kind gets a variable in a scope of that kind; one that no scope has is dropped.
+    filterScope('kind:dataFlow')
+    add()
+    typed(host, 'InDataFlow')
+    expect([scope.value, scopeOf('InDataFlow')]).toEqual(['kind:dataFlow', 'Package\\Seq\\DF'])
+    filterScope('kind:eventHandler')
+    add()
+    typed(host, 'InPackage')
+    expect([scope.value, scopeOf('InPackage')]).toEqual(['all', 'Package'])
+  })
+
+  it('takes the focus after Add Parameter', async () => {
+    const snapshot: SsisProjectParamsSnapshot = {
+      projectKey: 'proj-key', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false,
+      parameters: [{ id: '{1}', name: 'BatchName', dataType: 18, dataTypeName: 'String', sensitive: false, required: false, hasValue: true, value: 'Daily', description: '' }]
+    }
+    const host = mount(createElement(ProjectParamsTab, { projectId: 'proj-1', projectName: 'SalesEtl', loadParams: async () => snapshot, saveParams: async () => snapshot, setSecret: async () => true }))
+    await act(async () => { await Promise.resolve() })
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter project parameters"]')!
+    act(() => { setInputValue(search, 'Batch') })
+    act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Parameter'))!.click() })
+    typed(host, 'Region')
+    expect(search.value).toBe('')
+  })
+})

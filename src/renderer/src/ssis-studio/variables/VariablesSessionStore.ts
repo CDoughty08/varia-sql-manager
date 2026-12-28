@@ -406,19 +406,26 @@ export class VariablesSessionStore implements Disposable {
     else this.notify(packageId)
   }
 
-  addVariable(packageId: string): void {
+  /**
+   * Adds a variable to the scope the list shows and returns its row's `localKey`. The text filter goes, or the row would
+   * vanish as its name is typed; so does a scope filter that shows no scope.
+   */
+  addVariable(packageId: string): string | undefined {
     const session = this.sessions.get(packageId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed) return undefined
     const scopes = session.snapshot?.scopes ?? []
-    const defaultScope = scopes.find(s => session.scopeFilter !== 'all' && !session.scopeFilter.startsWith('kind:') && s.id === session.scopeFilter)
-      ?? scopes[0]
-    if (!defaultScope) return
+    const shownScope = scopes.find(s => session.scopeFilter === 'all' || session.scopeFilter === s.id || session.scopeFilter === `kind:${s.kind}`)
+    const defaultScope = shownScope ?? scopes[0]
+    if (!defaultScope) return undefined
+    if (!shownScope) session.scopeFilter = 'all'
+    session.filter = ''
     const idx = session.counter++
     const used = new Set(session.rows.map(r => r.name.toLowerCase()))
     let name = `Variable_${idx}`
     while (used.has(name.toLowerCase())) name = `Variable_${session.counter++}`
+    const localKey = `new-var-${Date.now()}-${idx}`
     session.rows = [...session.rows, {
-      localKey: `new-var-${Date.now()}-${idx}`,
+      localKey,
       scopeId: defaultScope.id,
       scopeName: defaultScope.name,
       scopeKind: defaultScope.kind,
@@ -438,6 +445,7 @@ export class VariablesSessionStore implements Disposable {
       evaluationError: null
     }]
     this.markDirty(session)
+    return localKey
   }
 
   removeVariable(packageId: string, localKey: string): void {

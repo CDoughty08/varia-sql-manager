@@ -403,17 +403,20 @@ export class ProjectParamsSessionStore implements Disposable {
     this.markDirty(session)
   }
 
-  addRow(projectId: string): void {
+  /** Adds a parameter and returns its row's `localKey`. The filter goes, or the row would vanish as its name is typed. */
+  addRow(projectId: string): string | undefined {
     const session = this.sessions.get(projectId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed) return undefined
     const idx = session.counter++
     const existingNames = new Set(session.rows.map(r => r.name.toLowerCase()))
     let candidate = `NewParam_${idx}`
     while (existingNames.has(candidate.toLowerCase())) {
       candidate = `NewParam_${session.counter++}`
     }
+    const localKey = `new-${Date.now()}-${idx}`
+    session.filter = ''
     session.rows = [...session.rows, {
-      localKey: `new-${Date.now()}-${idx}`,
+      localKey,
       persistedSensitive: false,
       persistedHasValue: false,
       name: candidate,
@@ -427,6 +430,7 @@ export class ProjectParamsSessionStore implements Disposable {
       description: ''
     }]
     this.markDirty(session)
+    return localKey
   }
 
   removeRow(projectId: string, localKey: string): void {

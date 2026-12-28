@@ -82,6 +82,7 @@
 - **Find in Solution not saying that an unloaded project was skipped:** It said there were no matches. It now names the unloaded projects it skipped, with a **Load** button that loads them and searches again, and says so when no project was searched. Quick Search also counts them.
 - **Errors in New SSIS Project half hidden behind the buttons:** Each error now stands under its field, and the first field with one gets the focus. A project or solution name with characters such as `/` or `?` is refused in the form, in plain words.
 - **`Project.params` promising to keep a secret that is not saved:** Projects with `DontSaveSensitive` or `ServerStorage` never write secrets to the file. The tab now shows **Has value, not saved to file** for them, says so after **Set Secret**, and a save tells you how many secrets were not written.
+- **A name typed after Add Variable or Add Parameter lost:** The focus stayed on the button, so a space in the name added a second row. The new row's name is now selected, ready to type over, and a filter that would hide the row is cleared. With the variables filtered to one kind of scope, the new variable goes into a scope of that kind.
 
 ## [0.13.2] - 2026-12-26
 

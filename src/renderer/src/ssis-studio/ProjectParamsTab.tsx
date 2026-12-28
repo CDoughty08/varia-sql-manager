@@ -189,12 +189,24 @@ export default function ProjectParamsTab({
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
   }, [dirty, dirtyRevision])
 
+  // A new row's name takes the focus, selected, so what is typed next names it.
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const newRowRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const added = newRowRef.current ? rows.find(row => row.localKey === newRowRef.current) : undefined
+    if (!added) return
+    newRowRef.current = undefined
+    const input = sectionRef.current?.querySelector<HTMLInputElement>(`tr[data-param-name="${added.name}"] input`)
+    input?.focus()
+    input?.select()
+  }, [rows])
+
   const updateRow = (localKey: string, patch: Partial<EditableParamRow>) => {
     activeStore.updateRow(projectId, localKey, patch)
   }
 
   const addRow = () => {
-    activeStore.addRow(projectId)
+    newRowRef.current = activeStore.addRow(projectId)
   }
 
   const removeRow = (localKey: string) => {
@@ -253,7 +265,7 @@ export default function ProjectParamsTab({
   const protBadge = protectionBadge(protectionLevel)
   const secretsLeftOut = ssisLeavesSecretsOut(protectionLevel)
 
-  return <section className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
+  return <section ref={sectionRef} className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Project Parameters toolbar">
       <button type="button" className="ui-button primary" disabled={loading || saving || !!snapshot?.locked} title="Add Parameter" onClick={addRow}>
         <Icon name="add" />
