@@ -1,5 +1,6 @@
 import type { MessageEntry } from '../../../shared/contracts'
 import type { ProviderId } from '../../../shared/providers'
+import { isRunError } from './status'
 
 export interface IndexedMessage {
   readonly entry: MessageEntry
@@ -24,6 +25,7 @@ export interface MessagesDocument {
   readonly lineCount: number
   readonly spans: readonly MessageLineSpan[]
   readonly errorSpans: readonly MessageLineSpan[]
+  /** Where the first error the Messages strip counts starts: the user's own cancel, red like one, is not it. */
   readonly firstErrorLine?: number
 }
 
@@ -116,7 +118,7 @@ export class MessagesDocumentBuilder implements MessagesDocumentView {
       addedSpans.push(span)
       if (entry.kind === 'error') {
         this.mutableErrorSpans.push(span)
-        if (this.firstError === undefined) this.firstError = startLine
+        if (this.firstError === undefined && isRunError(entry)) this.firstError = startLine
       }
       this.segments.push(formatted.text)
       addedSegments.push(formatted.text)
@@ -178,7 +180,7 @@ export function buildMessagesDocument(
     spans.push(span)
     if (entry.kind === 'error') {
       errorSpans.push(span)
-      if (firstErrorLine === undefined) firstErrorLine = startLine
+      if (firstErrorLine === undefined && isRunError(entry)) firstErrorLine = startLine
     }
     segments.push(formatted.text)
     lineNumber = endLine + 1

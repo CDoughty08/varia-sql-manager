@@ -195,6 +195,14 @@ describe('menu service with native context menus', () => {
     await vi.waitFor(() => expect(fixture.documents.getSnapshot().documents.map(document => document.id)).toEqual([first.id]))
     expect(one.tab.hasAttribute('data-menu-target')).toBe(false)
   })
+  it('says why a chosen item does not apply after all, as the workbench\'s own menu does', () => {
+    const { main, menus, one, event, fixture } = setup()
+    menus.openFromEvent(event(one.button))
+    vi.spyOn(fixture.commands, 'isEnabled').mockReturnValue(false)
+    vi.spyOn(fixture.commands, 'unavailableReason').mockReturnValue('The tab is closing.')
+    main.choose({ token: 1, id: 'file.closeOthers' })
+    expect(fixture.commands.getSnapshot()).toEqual({ error: 'The tab is closing.', kind: 'warning' })
+  })
   it('opens a keyboard menu below the focused element, and moves the outline to a newer menu', async () => {
     const { main, menus, one, two, doc, event } = setup()
     doc.activeElement = one.button

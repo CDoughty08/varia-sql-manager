@@ -100,6 +100,7 @@ import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
 import ToolbarOverflow, { overflowItem, overflowText } from '../ToolbarOverflow'
 import DesignerSaveState from './DesignerSaveState'
 import PortabilityDrawer from '../PortabilityDrawer'
+import { problemTargets } from '../problem-targets'
 import type { ExecutionOutputKnownNode } from '../ExecutionOutputLog'
 import SsisPerfImportModal from '../SsisPerfImportModal'
 import type { SsisDiagnosticItem } from '../../../../shared/ssis-studio/diagnostics'
@@ -2071,59 +2072,53 @@ export default function PackageDesignerTab({
     }
   }, [model, graphMeta, projectTrusted, confirmOpenEditorsThenSavePackage, ssisStudio, packageId])
 
+  const availableConnections = useMemo(() => {
+    const key = projectId ?? packageId
+    const list = connectionsByProject[key]
+      ?? (solutionId ? connectionsByProject[solutionId] : undefined)
+      ?? []
+    return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageId)
+  }, [connectionsByProject, solutionId, projectId, packageId])
+
+  const problemTargetOf = useMemo(() => model && graphMeta
+    ? problemTargets({ model, packageName: graphMeta.packageName, packageRefId: graphMeta.refId, packageDtsId: model.packageProperties?.dtsId, connections: availableConnections })
+    : undefined, [model, graphMeta, availableConnections])
+  const canJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => !!problemTargetOf?.(diag), [problemTargetOf])
   const handleJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => {
-    if (!model) return
-    if (diag.surface === 'connections') {
-      if (projectId) ssisStudio.openNode(`folder:${projectId}:connections`)
-      ssisStudio.openConnectionsTab()
-      return
-    }
-
-    const matchesExec = (exec: SsisExecutableDto, target: string): boolean => {
-      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
-      const t = norm(target)
-      if (!t) return false
-      return norm(exec.id) === t
-        || norm(exec.dtsId) === t
-        || norm(exec.refId) === t
-        || norm(exec.objectName) === t
-    }
-
-    const findMatchingExec = (list: readonly SsisExecutableDto[], candidates: readonly string[]): SsisExecutableDto | undefined => {
-      for (const exec of list) {
-        if (candidates.some(c => matchesExec(exec, c))) return exec
-        const nested = findMatchingExec(exec.executables, candidates)
-        if (nested) return nested
-      }
-      return undefined
-    }
-
-    if (diag.surface === 'dataFlow') {
-      const taskCandidates = [diag.parentTaskId, diag.nodeId, diag.refId, diag.objectName].filter((s): s is string => !!s)
-      const matchedTask = findMatchingExec(model.executables, taskCandidates)
-      if (matchedTask && (matchedTask.hasDataFlow || matchedTask.kind === 'DataFlow')) {
-        setActiveDataFlowId(matchedTask.id)
+    const target = problemTargetOf?.(diag)
+    if (!target || !graphMeta) return
+    switch (target.kind) {
+      case 'connections':
+        if (projectId) ssisStudio.openNode(`folder:${projectId}:connections`)
+        ssisStudio.openConnectionsTab()
+        return
+      case 'variable':
+        ssisStudio.requestOpenPackageVariables(projectId, packageId, packageName, target.name)
+        return
+      case 'package':
+        setSubTab('controlFlow')
+        setSelectedNodes(new Set())
+        setSelectedConstraints(new Set())
+        ssisDocuments?.properties.open({ kind: 'package', packageId, ...(projectId ? { projectId } : {}), packageName: graphMeta.packageName }, { focus: false })
+        return
+      case 'dataFlow': {
+        setActiveDataFlowId(target.taskId)
         setSubTab('dataFlow')
+        const { componentId } = target
+        if (componentId) setDfFocusTarget(prev => ({ componentId, seq: (prev?.seq ?? 0) + 1 }))
         return
       }
+      case 'handlerTask':
+        setEhTargetId(target.ownerId)
+        setEhEventName(target.eventName)
     }
-
-    const candidates = [diag.nodeId, diag.refId, diag.objectName, diag.subComponent].filter((s): s is string => !!s)
-    const matched = candidates.length > 0 ? findMatchingExec(model.executables, candidates) : undefined
-    if (matched) {
-      setSubTab('controlFlow')
-      setSelectedNodes(new Set([matched.id]))
-      setSelectedConstraints(new Set())
-      requestAnimationFrame(() => {
-        cfCanvasHandleRef.current?.panToNode(matched.id)
-      })
-      return
-    }
-
-    if (diag.surface === 'eventHandlers') {
-      setSubTab('eventHandlers')
-    }
-  }, [model, projectId, ssisStudio])
+    setSubTab(target.kind === 'handlerTask' ? 'eventHandlers' : 'controlFlow')
+    setSelectedNodes(new Set([target.taskId]))
+    setSelectedConstraints(new Set())
+    requestAnimationFrame(() => {
+      (target.kind === 'handlerTask' ? ehCanvasHandleRef : cfCanvasHandleRef).current?.panToNode(target.taskId)
+    })
+  }, [problemTargetOf, graphMeta, projectId, packageId, packageName, ssisStudio, ssisDocuments])
 
   const selectedTargetId = executionTargets?.selectedTargetId
   const resolvedTargetId = executionTargets?.resolvedTargetId
@@ -2937,14 +2932,6 @@ export default function PackageDesignerTab({
     const id = [...selectedConstraints][0]!
     return findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
   }, [activeScope, selectedConstraints])
-
-  const availableConnections = useMemo(() => {
-    const key = projectId ?? packageId
-    const list = connectionsByProject[key]
-      ?? (solutionId ? connectionsByProject[solutionId] : undefined)
-      ?? []
-    return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageId)
-  }, [connectionsByProject, solutionId, projectId, packageId])
 
   // Unified Properties Pane live source + selection publishing (Control Flow & Event Handlers)
   const propSourceListenersRef = useRef(new Set<() => void>())
@@ -3946,6 +3933,7 @@ export default function PackageDesignerTab({
       onRefreshLint={handleRefreshLint}
       onValidatePackage={() => { void handleValidatePackage() }}
       onClearValidation={() => ssisStudio.clearValidationDiagnostics(packageId)}
+      canJumpToDiagnostic={canJumpToDiagnostic}
       onJumpToDiagnostic={handleJumpToDiagnostic}
       onClear={() => ssisStudio.clearExecutionOutput(packageId)}
       onClose={() => setOutputOpen(false)}

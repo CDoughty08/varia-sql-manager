@@ -8,7 +8,7 @@ import { isElement, pendingFocusedWindow } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
-import { batchText, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, ResultFacts, scrollbarSize, settledContent } from './ResultsStack'
+import { batchText, type ComparisonNoticeCounts, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, ResultFacts, scrollbarSize, settledContent, useComparisonNotices } from './ResultsStack'
 import { minGridHeight, revealLeft } from './stack'
 import { visibleColumnCount } from './hidden-columns'
 import { groupView, pickerRequests, selectedEntry, selectedGroup, selectedItem, topItems, type TopItem } from './result-picker'
@@ -18,7 +18,8 @@ export { groupView, selectedEntry, topItems, type TopItem } from './result-picke
 
 /** The width of the fade at a strip edge that hides tabs: .rt-strip's mask in styles.css, --varia-space-4. */
 const stripFade = 16
-/** Measures strip geometry in one read pass before writing scrollLeft and `data-clip-*` edge attributes. */
+/** Measures strip geometry in one read pass before writing the selected comparison's room (`--rt-selected-room`), scrollLeft
+ *  and the `data-clip-*` edge attributes. */
 function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean, overflowButton?: HTMLElement | null): number {
   const row = strip?.parentElement
   if (!strip || !row) return 0
@@ -28,8 +29,17 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   const overflowWidth = overflow ? overflow.offsetWidth : 0
   const tabs = [...strip.querySelectorAll<HTMLElement>('.rt-tab')]
   const boxes = tabs.map(tab => ({ el: tab, left: tab.offsetLeft, width: tab.offsetWidth }))
+  const selected = boxes.find(item => item.el.hasAttribute('data-selected'))
+  // The room a comparison's tab asks the strip for (styles.css), clear of the fade on each side that has more tabs.
+  const fades = (selected !== boxes[0] ? stripFade : 0) + (selected !== boxes[boxes.length - 1] ? stripFade : 0)
+  // It asks for its whole name, also while a strip narrower than that cuts it: by its cut width the two would shrink in turn.
+  const name = selected?.el.hasAttribute('data-comparison') ? selected.el.querySelector<HTMLElement>('.rt-name') : null
+  const cut = name ? Math.max(0, name.scrollWidth - name.clientWidth) : 0
+  const room = selected && name ? `${selected.width + cut + fades}px` : ''
   const contentEnd = boxes.reduce((max, box) => Math.max(max, box.left + box.width), 0)
-  const effectiveTotal = Math.max(totalWidth, contentEnd)
+  const effectiveTotal = Math.max(totalWidth, contentEnd) + cut
+  // Write phase, after all reads. The room comes first: the strip needs it on the early return below too.
+  if (row.style.getPropertyValue('--rt-selected-room') !== room) row.style.setProperty('--rt-selected-room', room)
   // Break the +1 overflow hysteresis trap: when `.rt-overflow` is visible and the pane widens enough that every tab
   // fits within the strip plus the space `.rt-overflow` itself occupies, dismiss the overflow button cleanly.
   if (overflowWidth > 0 && count > 0 && boxes.length === count && effectiveTotal <= viewWidth + overflowWidth) {
@@ -40,9 +50,8 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   }
   let targetScroll = scrollLeft
   if (reveal) {
-    const target = boxes.find(item => item.el.hasAttribute('data-selected'))
-    if (target) {
-      const start = Math.max(0, target.left - stripFade), end = Math.min(totalWidth, target.left + target.width + stripFade)
+    if (selected) {
+      const start = Math.max(0, selected.left - stripFade), end = Math.min(totalWidth, selected.left + selected.width + stripFade)
       targetScroll = Math.max(0, Math.min(revealLeft(scrollLeft, viewWidth, start, end - start), totalWidth - viewWidth))
     }
   }
@@ -53,7 +62,6 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   }
   const clipStart = targetScroll > 0
   const clipEnd = targetScroll + viewWidth < totalWidth - 1
-  // Write phase: mutate scrollLeft and data-clip-* attributes after all reads.
   if (reveal && targetScroll !== scrollLeft) strip.scrollLeft = targetScroll
   row.toggleAttribute('data-clip-start', clipStart)
   row.toggleAttribute('data-clip-end', clipEnd)
@@ -97,25 +105,28 @@ function statementLabel(group: ResultGroup, index: number): string {
   return name || `Statement ${(group.table.entry.descriptor.statementSlot ?? index) + 1}`
 }
 
-/** Whether the Tabs layout renders the `.rt-views` sub-bar: hidden for Summary or a solo Table view with no Pivot, no
- *  statement sub-tabs, and no active filters. */
+/** Whether the Tabs layout renders the `.rt-views` sub-bar: hidden for Summary, for a comparison (its own toolbar names it,
+ *  and a kind chip pressed there must not move that toolbar, so its filters show in the row of tabs) and for a solo Table
+ *  view with no Pivot, no statement sub-tabs, and no active filters. */
 export function showsViewRow(group: ReturnType<typeof selectedGroup>, sort?: GridSort, statements = 1): boolean {
-  if (!group) return true
+  if (!group) return false
   if (statements > 1) return true
   if (group.pivot) return true
   return (sort?.filters.length ?? 0) > 0
 }
 
-/** The room the Tabs layout needs before the Messages strip opens by itself: its tab row(s), any multi-server notice
- *  strips, and the selected grid at its minimum height (or its rows' height when settled and shorter). */
-export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> & Partial<Pick<TabResults, 'sorts' | 'groups' | 'comparisons' | 'multi' | 'activeSummary' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, grids?: ReadonlyMap<EntryKey, GridViewState>): number {
+/** The room the Tabs layout needs before the Messages strip opens by itself: its tab row(s), any notice
+ *  strips, a comparison's toolbar, and the selected grid at its minimum height (or its rows' height when settled and
+ *  shorter). */
+export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> & Partial<Pick<TabResults, 'sorts' | 'groups' | 'comparisons' | 'multi' | 'activeSummary' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>> & ComparisonNoticeCounts, grids?: ReadonlyMap<EntryKey, GridViewState>): number {
   if (isSummaryActive(tab)) return g.resultTabsHeight + multiSummaryMinHeight
   const entry = selectedEntry(tab)
   if (!entry) return 0
   const turned = transposedView(grids?.get(entry.key), entry.descriptor) ? new Set([entry.key]) : undefined
   const content = settledContent(tab, undefined, turned, [entry])[0]
   const noticeHeight = entryNoticesHeight(tab, entry)
-  const minHeight = minGridHeight(scrollbarSize()) + noticeHeight
+  // A grid's height counts a caption Tabs does not draw, which leaves room for its strip but not for a comparison's toolbar.
+  const minHeight = minGridHeight(scrollbarSize()) + noticeHeight + (entry.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
   const group = tab.groups ? selectedGroup({ ...tab, groups: tab.groups, comparisons: tab.comparisons ?? [] }) : undefined
   const statements = tab.groups ? statementGroupsOf({ groups: tab.groups, multi: tab.multi }, group).length : 1
   const viewBar = tab.groups ? (showsViewRow(group, tab.sorts?.get(entry.key), statements) ? g.viewTabsHeight : 0) : g.viewTabsHeight
@@ -123,14 +134,12 @@ export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> &
 }
 
 /** The least the Tabs layout stays usable in: its rows of tabs over a grid at its minimum height, however few rows it has (in
- *  less, an empty result's tabs would fold away). That height counts a caption Tabs does not draw, which leaves room for a
- *  grid's strip, but not for a comparison's toolbar. */
-export const tabsLeast = (tab: Parameters<typeof tabsNeed>[0]): number =>
-  tabsNeed({ ...tab, settled: new Map() }) + (selectedEntry(tab)?.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
+ *  less, an empty result's tabs would fold away). */
+export const tabsLeast = (tab: Parameters<typeof tabsNeed>[0]): number => tabsNeed({ ...tab, settled: new Map() })
 
 /**
  * How the Tabs layout folds its rows of tabs in a short pane, so the grid keeps room for its header, two rows, and any
- * multi-server notice strips (`noticeHeight`, e.g. Rolled-back preview + Partial-merge/Schema-drift/Stale-combined):
+ * notice strips (`noticeHeight`: a multi-server result's, e.g. Rolled-back preview + Partial-merge, or a comparison's):
  * undefined, every shown row; `one` (only when `.rt-views` is shown), the result tabs and the selected view's row side
  * by side in one row, without the facts (the status line has them); `none`, the grid alone, as Stacked's one set gives
  * up its caption. Undefined before the layout has a height.
@@ -206,7 +215,8 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
   const statementGroups = statementGroupsOf(tab, group)
   const sort = selected ? tab.sorts.get(selected.key) : undefined
   const showViewRow = !summaryActive && showsViewRow(group, sort, statementGroups.length)
-  const noticeHeight = summaryActive ? 0 : entryNoticesHeight(tab, selected)
+  const comparisonNotices = useComparisonNotices(tab.sets)
+  const noticeHeight = summaryActive ? 0 : entryNoticesHeight({ ...tab, comparisonNotices }, selected)
   const at = Math.max(0, selectedItem(tab, items))
   const [first, last] = tabWindow(items.length, at)
   const shown = items.slice(first, last + 1)
@@ -534,7 +544,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
           const spoken = spokenTopItem(item)
           const phase = item.targetPhase ? targetPhaseInfo(item.targetPhase) : undefined
           const needsAriaLabel = !!(item.number || item.short || item.targetKey || (item.combined && (item.statementCount ?? 0) > 1))
-          return <div key={stableKey} className="rt-tab" data-tab-entry={item.key} data-selected={on || undefined} data-named={item.named || undefined}
+          return <div key={stableKey} className="rt-tab" data-tab-entry={item.key} data-selected={on || undefined} data-named={item.named || undefined} data-comparison={!!item.comparison || undefined}
             data-summary={item.summary || undefined} data-combined={item.combined || undefined} data-target-key={item.targetKey}>
             <button type="button" role="tab" id={tabIdOf(item.key, 'result')} aria-selected={on} tabIndex={on ? 0 : -1} title={tip || undefined} {...needsAriaLabel ? { 'aria-label': spoken } : {}}
               aria-setsize={items.length} aria-posinset={first + place + 1} {...on ? { 'aria-controls': id + 'panel' } : {}} onClick={() => selectTopItem(item)}>
@@ -556,8 +566,14 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
         aria-label={`All results, views and comparisons; ${formatCount(hidden)} not shown as tabs`} title="All results, views and comparisons (Go to Result…)"
         onClick={() => { pickerFrom.current = undefined; setPicking(open => !open) }}>+{formatCount(hidden)}<Icon name="chevron-down" /></button>}
       {!showViewRow && selected && <div className="rt-inline-right">
-        <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
-        <SaveView tabId={tabId} entry={selected} name={spokenName(selected)} />
+        {group ? <>
+          <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
+          <SaveView tabId={tabId} entry={selected} name={spokenName(selected)} />
+        </> : <span className="result-about">
+          {/* A comparison: its toolbar has its Save Results As. */}
+          <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
+          <FilterChips tabId={tabId} entry={selected} name={spokenName(selected)} sort={sort} refocus={refocusView} />
+        </span>}
       </div>}
       {picking && visible && <ResultsPicker tabId={tabId} tab={tab} anchor={pickerAnchor} selected={summaryActive ? summaryEntryKey : selected?.key} onPick={pick} onClose={closePicker} />}
     </div>
@@ -575,7 +591,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
                 onClick={() => select(groupView(stmtGroup))}>{statementLabel(stmtGroup, index)}</button>
             })}
           </div>)}
-      {group ? (statementGroups.length <= 1 || views.length > 1) && <div className="rt-view-tabs" role="tablist" aria-label={`Views of ${distinctName(group.table.entry, tab.sets)}`} data-tab-row="view" onKeyDown={viewKey}>
+      {group && (statementGroups.length <= 1 || views.length > 1) && <div className="rt-view-tabs" role="tablist" aria-label={`Views of ${distinctName(group.table.entry, tab.sets)}`} data-tab-row="view" onKeyDown={viewKey}>
         {views.map(view => {
           const on = view.key === selected.key, pivot = view.view === 'pivot', marked = pivot && stale
           return <div key={view.key} className="rt-view" data-tab-entry={view.key} data-selected={on || undefined}>
@@ -587,7 +603,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
               onClick={event => close(view.key, 'view', event)}><Icon name="close" /></button>}
           </div>
         })}
-      </div> : <span className="rt-view-label"><Icon name="git-compare" />Comparison</span>}
+      </div>}
       <span className="result-about">
         <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
         <FilterChips tabId={tabId} entry={selected} name={spokenName(selected)} sort={sort} refocus={refocusView} />

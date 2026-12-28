@@ -836,18 +836,22 @@ try {
   await databaseName.fill('Sales')
   await expect(newFiles().getByLabel('Logical Name of Sales', { exact: true })).toHaveValue('Sales')
   await expect(newFiles().getByLabel('Logical Name of Sales_log', { exact: true })).toHaveValue('Sales_log')
-  await expect(newFiles().getByLabel('File Name of Sales', { exact: true })).toHaveAttribute('placeholder', 'Sales.mdf')
+  await expect(newFiles().getByLabel('File Name of Sales', { exact: true })).toHaveAttribute('placeholder', /^\u2066Sales\.mdf\u2069$/)
   await expect(newFiles().getByLabel('Path of Sales', { exact: true })).toHaveValue(String.raw`C:\Program Files\Microsoft SQL Server\MSSQL17.MSSQLSERVER\MSSQL\DATA`)
   await expect(newVerb('OK')).toBeEnabled()
-  // Add puts a ROWS file in PRIMARY, which needs a name before OK, with the caret in its name; Remove, named after the row it
+  // Add puts a ROWS file in PRIMARY with the caret in its name, and nothing is an error yet; Remove, named after the row it
   // takes, leaves the caret on the row before. The primary data file and the only log file cannot be removed.
   await newDatabase().getByRole('button', { name: 'Add', exact: true }).click()
   await expect(newFiles().getByRole('row')).toHaveCount(4)
   await expect(newDatabase().getByText('3 of 256 files · paths are on the server server-a', { exact: true })).toBeVisible()
-  await expect(newVerb('OK')).toBeDisabled()
+  await expect(newVerb('OK')).toBeEnabled()
+  await expect(newFiles().getByLabel('Logical Name of File 3', { exact: true })).toBeFocused()
+  // A press on OK leaves the empty name first, which must not take OK away from under the pointer: it goes back to the field.
+  await newVerb('OK').click()
+  await expect(newDatabase().getByText('File 3: enter a logical name.', { exact: true })).toHaveCount(1)
   await expect(newFiles().getByLabel('Logical Name of File 3', { exact: true })).toBeFocused()
   await newFiles().getByLabel('Logical Name of File 3', { exact: true }).fill('Sales2')
-  await expect(newFiles().getByLabel('File Name of Sales2', { exact: true })).toHaveAttribute('placeholder', 'Sales2.ndf')
+  await expect(newFiles().getByLabel('File Name of Sales2', { exact: true })).toHaveAttribute('placeholder', /^\u2066Sales2\.ndf\u2069$/)
   // Forced colours drop the selection's fill, so the row Remove takes is outlined.
   await page.emulateMedia({ forcedColors: 'active' })
   const selectedOutline = await newFiles().getByRole('row').nth(3).evaluate(row => getComputedStyle(row).outlineStyle)
@@ -879,10 +883,10 @@ try {
   const readable = await Promise.all(['Logical Name of Sales', 'Path of Sales', 'File Name of Sales'].map(label => newFiles().getByLabel(label, { exact: true })
     .evaluate(input => Math.round(input.getBoundingClientRect().width / parseFloat(getComputedStyle(input).fontSize)))))
   await resizeWindow(application, page, ...sizeBeforeNarrow)
-  // In font sizes (about two characters each): 16, 24 and 20 characters at least.
-  expect(readable[0], 'Logical Name at 1024 x 768').toBeGreaterThanOrEqual(8)
-  expect(readable[1], 'Path at 1024 x 768').toBeGreaterThanOrEqual(12)
-  expect(readable[2], 'File Name at 1024 x 768').toBeGreaterThanOrEqual(10)
+  // In font sizes (about two characters each): 22, 18 and 24 characters at least, the names more than the path they share.
+  expect(readable[0], 'Logical Name at 1024 x 768').toBeGreaterThanOrEqual(11)
+  expect(readable[1], 'Path at 1024 x 768').toBeGreaterThanOrEqual(9)
+  expect(readable[2], 'File Name at 1024 x 768').toBeGreaterThanOrEqual(12)
   // Change Autogrowth over the document: percent growth, and the cell says so.
   await newFiles().getByRole('button', { name: 'Change Autogrowth of Sales', exact: true }).click()
   const autogrowth = page.getByRole('dialog', { name: 'Change Autogrowth for Sales', exact: true })
@@ -915,13 +919,29 @@ try {
   await chooseNewDatabase()
   await expect(databaseName).toBeFocused()
   await databaseName.fill('Held')
+  const formTop = () => databaseName.evaluate(field => Math.round(field.getBoundingClientRect().top)), formAt = await formTop()
   // Enter outside the grids is OK, as in SSMS's dialog.
   await databaseName.press('Enter')
   await expect(newVerb('Stop')).toBeVisible()
-  await expect(newDatabase().getByRole('status').filter({ hasText: 'Creating the database…' })).toBeVisible()
+  await expect(documentState(newDatabase())).toHaveText('Creating the database…')
   await newVerb('Stop').click()
   await expect(newDatabase().getByRole('status').filter({ hasText: 'SQL Server canceled that statement' })).toBeVisible()
+  // What it is doing and how it went are said beside the form, which stays where it was; Dismiss leaves nothing of it.
+  expect(await formTop(), 'the form stays in place while New Database runs and once it is stopped').toBe(formAt)
+  await expect(newDatabase().getByText('Create the database', { exact: true })).toHaveCount(0)
+  await newDatabase().getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await expect(newDatabase().getByText('SQL Server canceled that statement')).toHaveCount(0)
   await expect(newVerb('OK')).toBeEnabled()
+  // Nor does the form move in half a window, where the verbs stand under the title.
+  await newDatabase().evaluate(frame => { frame.style.maxWidth = '420px' })
+  await expect.poll(formTop, 'the verbs have a row of their own').toBeGreaterThan(formAt)
+  const narrowAt = await formTop()
+  await newVerb('OK').click()
+  await expect(newVerb('Stop')).toBeVisible()
+  expect(await formTop(), 'the form stays in place in a narrow pane').toBe(narrowAt)
+  await newVerb('Stop').click()
+  await expect(newVerb('OK')).toBeEnabled()
+  expect(await formTop(), 'the form stays in place in a narrow pane once stopped').toBe(narrowAt)
   await newVerb('Cancel').click()
   await expect(newDatabase()).toHaveCount(0)
   // A second New Database is numbered; Ctrl+S is its OK, and Escape cancels the first.
@@ -1206,10 +1226,14 @@ try {
   const restoreScroll = () => restoreSection('Options').evaluate(section => { let column = section; while (column && column.scrollTop === 0) column = column.parentElement; return column?.scrollTop ?? 0 })
   const scrolled = await restoreScroll()
   expect(scrolled, 'Options is below the fold').toBeGreaterThan(0)
+  const sectionTop = () => restoreSection('Options').evaluate(section => Math.round(section.getBoundingClientRect().top)), sectionAt = await sectionTop()
+  // Each file's name shows, whatever its folder's length.
+  for (const file of ['AppData', 'AppData_log', 'AppData_2']) await expect.poll(() => inputShowsEnd(runFrame.getByLabel(`Restore ${file} as`, { exact: true }))).toBe(true)
   await restoreVerb('Restore').click()
-  const runConfirm = runFrame.getByRole('alertdialog', { name: 'Restore Database', exact: true })
+  const runConfirm = page.getByRole('alertdialog', { name: 'Restore Database', exact: true })
   await expect(runConfirm).toContainText('Closing existing connections ends 1 session in AppData, and rolls back any open transaction.')
   await expect(runConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  expect(await sectionTop(), 'the question lies over the form and moves nothing').toBe(sectionAt)
   expect(await restoreScroll(), 'the page stays where it was while Restore checks and asks').toBe(scrolled)
   // Danger first, the safe default last and drawn as the default whether or not focus shows (its ring is a box shadow).
   expect(await runConfirm.getByRole('button').allTextContents()).toEqual(['Restore', 'Cancel'])
@@ -1219,6 +1243,17 @@ try {
   await expect(runConfirm).toHaveCount(0)
   await expect(restoreVerb('Restore')).toBeFocused()
   expect(await restoreRuns()).toHaveLength(0)
+  // In half a window, where the verbs start at the left, the question stays over its own document.
+  for (const width of [500, 360]) {
+    await runFrame.evaluate((frame, max) => { frame.style.maxWidth = `${max}px` }, width)
+    await restoreVerb('Restore').click()
+    await expect(runConfirm).toBeVisible()
+    const [form, asked] = await Promise.all([runFrame.boundingBox(), runConfirm.boundingBox()])
+    expect([asked.x >= form.x, asked.x + asked.width <= form.x + form.width], `the question stays over a document ${width} px wide`).toEqual([true, true])
+    await page.keyboard.press('Escape')
+    await expect(restoreVerb('Restore')).toBeFocused()
+  }
+  await runFrame.evaluate(frame => { frame.style.maxWidth = '' })
   await restoreVerb('Restore').click()
   await runConfirm.getByRole('button', { name: 'Restore', exact: true }).click()
   const runPanel = runFrame.getByRole('region', { name: 'Restoring AppData', exact: true })
@@ -1233,7 +1268,7 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'object-actions-restore-run.png') })
   const cancelsBefore = await stubCancels()
   await restoreVerb('Stop').click()
-  const stopConfirm = runFrame.getByRole('alertdialog', { name: 'Stop the restore', exact: true })
+  const stopConfirm = page.getByRole('alertdialog', { name: 'Stop the restore', exact: true })
   await expect(stopConfirm).toContainText('Stop the restore? Stopping leaves AppData restoring and unusable until a restore finishes.')
   await expect(stopConfirm.getByRole('button', { name: 'Keep restoring', exact: true })).toBeFocused()
   expect(await stopConfirm.getByRole('button').allTextContents()).toEqual(['Stop', 'Keep restoring'])

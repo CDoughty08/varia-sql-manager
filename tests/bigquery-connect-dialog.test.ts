@@ -530,6 +530,7 @@ describe('Connect dialog: BigQuery', () => {
     await view.click('Advanced')
     await view.set('#bq-max-bytes', '9')
     await act(async () => [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.textContent?.includes('varia-beta'))!.click())
+    await view.click("Don't Save")
     await view.click('Connection Properties')
     await view.set('#connect-bq-project', 'varia-alpha')
     await view.set('#connect-name', 'Production')
@@ -595,6 +596,7 @@ describe('Connect dialog: BigQuery', () => {
     await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(item => item.textContent === 'Cancel')!.click())
     const row = [...view.host.querySelectorAll<HTMLButtonElement>('.connection-choice')].find(value => value.querySelector('strong')?.textContent === 'Alpha')!
     await act(async () => row.click())
+    await view.click("Don't Save")
     await view.set('#connect-name', 'New alpha')
     await view.click('Save')
     await view.set('#connect-bq-dataset', 'sales')

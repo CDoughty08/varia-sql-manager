@@ -3,6 +3,7 @@ import { dialogSpecs, type PageId } from '../../../shared/actions/catalog.ts'
 import { optionDef, type DatabaseOptionDef } from '../../../shared/actions/database.ts'
 import type { DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
+import DocumentState from '../agent/DocumentState'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { databaseChangeCount, draftValue, greyNotes, modelValue, optionChoices, optionGroups, optionState, ownerState, setOption, type DatabaseDraft } from '../dialogs/database-properties'
 import SubDialog from '../dialogs/SubDialog'
@@ -20,6 +21,7 @@ import Switch from '../kit/Switch'
 import { applyVerb, databaseMemoryRatio, databaseSpaceRatio, databaseStatusPill, dateText, fieldControl, megabytes, problemSections, shownModel, switchStates } from './fields'
 import { filegroupLists, filegroupsTable, filesTable } from './grids'
 import PropertiesGrid from './PropertiesGrid'
+import ServerState, { useDisconnected } from './Disconnected'
 import { propertiesMessages, type DatabasePropertiesService, type PropertiesState } from './DatabasePropertiesService'
 
 /** The DOM id prefix of a document's fields, so two open documents never share one. */
@@ -195,13 +197,16 @@ export default function DatabaseProperties({ documentId }: { documentId: string 
   const { properties } = useWorkbench()
   const { documents } = useServiceSnapshot(properties)
   const state = documents[documentId]
+  const lost = useDisconnected(documentId, properties)
   if (!state) return <div className="database-properties" />
   const { model, draft } = state
   const editable = properties.canEdit(state.id), errors = properties.errors(state.id), problems = problemSections(errors)
   const args = { tabId: state.id }
+  // An orphan's database is gone whatever its server does.
+  const disconnected = lost && !state.gone, reason = disconnected ? propertiesMessages.disconnected : undefined
   const verbs: Verb[] = state.phase === 'applying'
     ? [{ command: 'databaseProperties.stop', args, emphasis: 'danger' }]
-    : [{ command: 'databaseProperties.refresh', args }, { command: 'databaseProperties.discard', args }, applyVerb('databaseProperties.apply', args, model && draft ? databaseChangeCount(model, draft) : 0)]
+    : [{ command: 'databaseProperties.refresh', args, reason }, { command: 'databaseProperties.discard', args }, applyVerb('databaseProperties.apply', args, model && draft ? databaseChangeCount(model, draft) : 0, reason)]
   // An orphan has no status: the database it showed is gone.
   const pill = model && !state.gone ? databaseStatusPill(shownModel(model, state.offline)) : undefined
   const phaseLabel = state.phase === 'loading' ? 'Reading the database…' : state.phase === 'applying' ? 'Applying the changes…' : state.phase === 'confirming' ? 'Waiting for your answer…' : undefined
@@ -224,17 +229,15 @@ export default function DatabaseProperties({ documentId }: { documentId: string 
   const recovery = state.gone ? [{ label: 'Close', run: () => properties.closeGone(state.id) }]
     : reread && properties.canRefresh(state.id) ? [{ label: 'Refresh', run: () => properties.refresh(state.id) }]
     : reread && properties.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => properties.discard(state.id) }] : []
+  const readOnly = model?.readOnlyReason ?? (model?.options.readOnly === 'true' ? greyNotes.readOnlyDatabase : undefined)
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
     {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`Database Properties - ${state.label} on ${state.server}`}
       actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
-    {model?.readOnlyReason && <p className="document-status"><Icon name="lock" />{model.readOnlyReason}</p>}
     {model && !model.readOnlyReason && state.offline && <p className="document-status"><Icon name="lock" />{propertiesMessages.offline}</p>}
-    {model && !model.readOnlyReason && model.options.readOnly === 'true' && <p className="document-status"><Icon name="lock" />{greyNotes.readOnlyDatabase}</p>}
   </>
   return <FieldHints resetKey={state.frame.section}><DocumentFrame id={`properties-${state.id}`} title={state.label} subtitle="Database Properties" crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
-    state={pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />} verbs={verbs} banner={banner} sections={sections} frame={state.frame}
+    state={<DocumentState progress={phaseLabel} readOnly={readOnly} room="Normal" awaited={!pill && !disconnected}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={propertiesMessages.disconnected}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</ServerState></DocumentState>} verbs={verbs} banner={banner} sections={sections} frame={state.frame}
     onFrame={frame => properties.setFrame(state.id, frame)} attributes={{ 'data-properties': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void properties.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }

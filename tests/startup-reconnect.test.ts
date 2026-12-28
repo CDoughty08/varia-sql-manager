@@ -74,6 +74,78 @@ describe('startup reconnect scheduling', () => {
     service.dispose()
   })
 
+  it('says once how each target of a targeted connect ended, with the shared reason of those a refused password stopped', async () => {
+    const { service, attempts, next, registry } = fixture([record(1), saved(2), saved(3), record(4), record(5)])
+    const ended: [string, string | undefined][] = []
+    expect(service.reconnectTargets(1, [1, 2, 3, 4, 5].map(id), (target, result) => ended.push([target, result?.connectionId ?? result?.failure?.error]))).toBe(5)
+    // A foreground connect interrupts the first one: it runs again, so it has not ended.
+    const manual = service.beginManual()
+    attempts[0].resolve({ interrupted: true })
+    attempts[1].resolve({ failure: { ok: false, error: 'Login failed.' }, credentialRejected: true })
+    await vi.waitFor(() => expect(ended).toEqual([[id(2), 'Login failed.'], [id(3), 'Login failed.']]))
+    manual.dispose()
+    await next(1, 2)
+    await next(4)
+    registry.removeFromExplorer(id(5))
+    attempts[2].resolve({ connectionId: 'c1' })
+    attempts[3].resolve({ failure: { ok: false, error: 'Unreachable.' } })
+    await service.whenIdle()
+    expect(ended).toEqual([[id(2), 'Login failed.'], [id(3), 'Login failed.'], [id(5), undefined], [id(1), 'c1'], [id(4), 'Unreachable.']])
+    service.dispose()
+  })
+
+  it('tells a target the user took back from one that got no answer, and gives a queued one its own Reconnect\'s answer', async () => {
+    const { service, attempts, next, registry } = fixture([1, 2, 3, 4, 5].map(value => record(value)))
+    const ended: Record<string, unknown> = {}
+    service.reconnectTargets(1, [1, 2, 3, 4, 5].map(id), (target, result) => { ended[target] = result ?? 'none' })
+    // Reconnect on the third pauses the first two, which run again after it.
+    const third = service.reconnect(id(3), 1)
+    attempts[0].resolve({ interrupted: true })
+    attempts[1].resolve({ interrupted: true })
+    await next(3)
+    expect(ended).toEqual({})
+    attempts[2].resolve({ connectionId: 'c3' })
+    expect(await third).toMatchObject({ status: 'connected' })
+    expect(ended).toEqual({ [id(3)]: { connectionId: 'c3' } })
+    await next(2, 2)
+    registry.removeFromExplorer(id(1))
+    registry.removeFromExplorer(id(5))
+    attempts[3].resolve({ interrupted: true })
+    attempts[4].resolve({ interrupted: true })
+    await next(4)
+    attempts[5].resolve({})
+    await service.whenIdle()
+    expect(ended).toEqual({ [id(1)]: { cancelled: true }, [id(2)]: { interrupted: true }, [id(3)]: { connectionId: 'c3' }, [id(4)]: {}, [id(5)]: { cancelled: true } })
+    service.dispose()
+  })
+
+  it('tells both calls how a target ended that was still queued when the second one came on a new backend', async () => {
+    const { service, attempts, next } = fixture([1, 2, 3].map(value => record(value)))
+    const first: string[] = [], second: string[] = []
+    expect(service.reconnectTargets(1, [1, 2, 3].map(id), target => first.push(target))).toBe(3)
+    expect(service.reconnectTargets(2, [1, 2, 3].map(id), target => second.push(target))).toBe(1)
+    attempts[0].resolve({ interrupted: true })
+    attempts[1].resolve({ interrupted: true })
+    await next(3)
+    expect([first, second]).toEqual([[id(1), id(2)], []])
+    attempts[2].resolve({ connectionId: 'c3' })
+    await service.whenIdle()
+    expect([first, second]).toEqual([[id(1), id(2), id(3)], [id(3)]])
+    service.dispose()
+  })
+
+  it.each([
+    ['Reconnect All', (service: StartupReconnectService) => service.reconnectAll(2)],
+    ['Connect Folder on another folder', (service: StartupReconnectService) => service.reconnectTargets(2, [id(9)])]
+  ])('tells who waits for a queued target that %s on a new backend leaves out', async (_name, again) => {
+    const { service } = fixture([1, 2, 3].map(value => record(value, { resumeWanted: false })))
+    const ended: string[] = []
+    service.reconnectTargets(1, [1, 2, 3].map(id), target => ended.push(target))
+    expect(again(service)).toBe(0)
+    expect(ended).toEqual([id(3)])
+    service.dispose()
+  })
+
   it('drops removed queued targets and aborts removed active targets immediately', async () => {
     const { registry, service, attempts } = fixture([record(1), record(2), record(3)])
     service.start(1)

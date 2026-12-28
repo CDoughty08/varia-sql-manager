@@ -3,7 +3,7 @@ import {
   activityBands, activityEditions, activityIntervalDefaults, activityIntervalsSeconds, activityLimits, activityLiveProbes, activityLoadGuard, activityPanes, activityPoolSuffix, activityProbes, activitySource,
   activityStatuses, activityTables, benignCategories, benignWaits, blockerLabels, liveColumnId, liveColumnPrefixes, pendingProbes,
   chartWindowsMinutes, defaultChartWindowMinutes, defaultPanes, detailsSections, detailsTexts, killOutcomes, paneSpecs, pendingPaneNote, pendingPanes, probeSeries, probeSpecs, rankChips, rowTones, seriesSpecs, sessionToggles, tableSpecs, tileSpecs, unavailableMessage, variaSessionKinds,
-  viewChipNotes, viewChips, viewChipTitles, fileLatencyDefaults, fileViewNotes, fileViews, fileViewTitles, waitCategories, waitExceptions, waitToggles, type ColumnSpec, type ThresholdSpec
+  viewChipNotes, viewChips, viewChipTitles, fileLatencyDefaults, fileViewNotes, fileViews, fileViewTitles, queryToggles, waitCategories, waitExceptions, waitToggles, type ColumnSpec, type ThresholdSpec
 } from './catalog.ts'
 
 /** The results grid's copy keys the Differences section cites; tests/activity-catalog.test.ts checks them against the commands catalogue. */
@@ -133,7 +133,15 @@ const recentQueriesNotes = [
   'minutes, by their plans\' total CPU, with the rates blank and the per-execution columns from the plans\' totals. Statement',
   `text and database come from a cache of ${number(activityLimits.textCache)} texts, read for the shown rows that lack one, ${number(activityLimits.textBatch)} per statement and`,
   `${number(activityLimits.textBatchesPerTick)} statements per sample, most expensive first; until its text arrives a row says "Loading text…", which the`,
-  'filter box does not match. A text SQL Server no longer has, or one the login may not read, stays blank.'
+  'filter box does not match. A text SQL Server no longer has, or one the login may not read, stays blank.',
+  '',
+  'Varia\'s own queries are left out unless **Varia\'s own** is on. The server\'s query statistics do not name the program, so',
+  'the SQL Varia runs by itself (this monitor and the other live views, Object Explorer, search and IntelliSense, Query Store,',
+  'deadlocks and the SSIS Catalog) starts with the comment `/* Varia SQL Manager */`, which the text statement looks for. A query',
+  'is Varia\'s own when a text of it has the comment and no text read of it lacks it. They are left out before the list is cut to',
+  'its rows, and the switch acts on the last sample at once. Some still show: a query until its text is read, the statements',
+  'inside a system procedure that Varia calls, what an older version of Varia ran, and what you asked for, such as a script or',
+  'an object action. SQL in your query tabs always shows.'
 ]
 
 export function renderActivityMonitorDocs(): string {
@@ -357,6 +365,7 @@ export function renderActivityMonitorDocs(): string {
     `case-insensitively against ${tableSpecs.sessions.textColumns!.map(column => tableSpecs.sessions.columns.find(spec => spec.id === column)!.caption).join(', ')}.`,
     `Header funnels (or Alt+Down in a cell) list each value with its count, and (Blanks), with the results grid's action list, for ${tableSpecs.sessions.facetColumns!.map(column => tableSpecs.sessions.columns.find(spec => spec.id === column)!.caption).join(', ')}.`,
     'Several values in one column match any of them; filters on several columns must all match.',
+    `Recent Expensive Queries has ${queryToggles.showVaria.title} too (${queryToggles.showVaria.default ? 'on' : 'off'} by default).`,
     `Resource Waits has ${waitToggles.hideBenign.title} (${waitToggles.hideBenign.default ? 'on' : 'off'} by default), which leaves out benign wait types and the ${benignLabels} category.`,
     '',
     table(['Data File I/O view', 'Id', 'Shows'], fileViews.map(view => [fileViewTitles[view], code(view), fileViewNotes[view]])),
@@ -411,7 +420,9 @@ export function renderActivityMonitorDocs(): string {
     'Object Actions connection to that server was given when it opened, and that it may still hold: an Object Actions',
     'session\'s until its connection closes, a pool session\'s while a connection holds it and for 10 minutes after the last',
     'closes, past the 4 to 8 minutes SqlClient keeps an idle pooled connection (SQL Server gives a freed id to the next',
-    'client). A session that only claims them, under any other id, shows as itself. The ledger can be wrong for a while:',
+    'client). SqlClient lets the login of a cancelled pooled open finish and keeps its session in the pool, so Varia takes that',
+    'session once to record its id and gives it back (`SqlService.RecordLeftover`).',
+    'A session that only claims them, under any other id, shows as itself. The ledger can be wrong for a while:',
     'SqlClient\'s idle connection resiliency, which the Object Explorer and Scripting pools keep, can give a held connection a',
     'new session id without opening it again, so that session shows as itself and its old id, which SQL Server may give to',
     'another client, still counts. That only labels; ending a session (`VariaSessions.Protected`, for Kill) refuses every',
@@ -523,7 +534,8 @@ export function renderActivityMonitorDocs(): string {
     '',
     'The Agent Job cell is a link: a click, or Enter on it, opens the job\'s document (focused if it is open) at its History, which',
     `shows the run live. Query Output's menu in the three session panes adds **Open Job** (${code('activity.openJob')}) and **Stop Job**`,
-    `(${code('activity.stopJob')}), and the palette has both; they act on the row as Details does. Stop Job is the job menu's guarded`,
+    `(${code('activity.stopJob')}), and the palette has both; they act on the row as Details does, and are off`,
+    `for a session that runs no job. Stop Job is the job menu's guarded`,
     'Stop, run without a confirm as Object Explorer\'s is (the `stopJob` object action with the job id the program name carries, so a job since replaced under the name is',
     'refused); its answer is a notification, as Kill\'s (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job\'s name, so a',
     'login msdb names no job to is told why instead. The Details flyout lists the job under Identity and Now, as a link, and Copy',

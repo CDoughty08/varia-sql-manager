@@ -8,12 +8,13 @@ import Icon from '../Icon'
 import MultiRunSummary, { multiModeLabel, multiOutcomeInfo, normalizeMultiEnvironment } from '../results/MultiRunSummary'
 import { distinctName, entryName, entryNumber, entrySecondary, entryTitle, hasMultiSummary, pivotOutOfDate, setKey, slotNamed, summaryEntryKey, targetOfEntry, transposedView, type EntryKey, type GridSort, type GridViewState, type ResultSetEntry, type TabResults } from '../results/ResultsService'
 import { formatCount, plural, rowsFact } from '../results/status'
+import { useCanceling } from '../results/use-canceling'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
 import { combinedTargetCount, stackReveals } from './result-picker'
 import { visibleColumnCount } from './hidden-columns'
 import { scrollbarSize } from './scrollbar'
-import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealLeft, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from './stack'
+import { contentHeight, dragSplitter, minGridHeight, gridInView, heldLayout, mountedRange, revealLeft, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum, type StackPlacement } from './stack'
 
 export { scrollbarSize }
 
@@ -62,9 +63,28 @@ export function entryNotices(tab: Partial<Pick<TabResults, 'multi' | 'sets' | 's
   return notices
 }
 
-/** Exact total height (px) of notice strips rendered above `entry`'s grid (0 for ordinary single-server grids). */
-export function entryNoticesHeight(tab: Partial<Pick<TabResults, 'multi' | 'sets' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, entry: ResultSetEntry | undefined): number {
-  return entry ? entryNotices(tab, entry).length * multiNoticeHeight : 0
+/** How many notices each comparison shows under its toolbar, for the heights that count them (`useComparisonNotices`). */
+export interface ComparisonNoticeCounts { readonly comparisonNotices?: ReadonlyMap<EntryKey, number> }
+
+/** Exact total height (px) of notice strips rendered above `entry`'s grid, a comparison's own included (0 for ordinary
+ *  single-server grids). */
+export function entryNoticesHeight(tab: Partial<Pick<TabResults, 'multi' | 'sets' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>> & ComparisonNoticeCounts, entry: ResultSetEntry | undefined): number {
+  return entry ? entryNotices(tab, entry).length * multiNoticeHeight + (tab.comparisonNotices?.get(entry.key) ?? 0) * g.comparisonNoticeHeight : 0
+}
+
+/** What a stacked set shows besides its caption, rows and summary bar, for its least height: its notice strips and, for a
+ *  comparison, its toolbar and the line under its grid, which it always has. */
+const entryChromeHeight = (tab: Parameters<typeof entryNoticesHeight>[0], entry: ResultSetEntry): number =>
+  entryNoticesHeight(tab, entry) + (entry.descriptor.kind === 'diff' ? g.comparisonBarHeight + g.stripHeight : 0)
+
+/** The notices each comparison among `sets` shows now. The same map is returned until a count changes. */
+export function useComparisonNotices(sets: readonly ResultSetEntry[]): ReadonlyMap<EntryKey, number> {
+  const { compare } = useWorkbench()
+  const counts = useSyncExternalStore(compare.subscribe, () => sets.map(entry => compare.noticeCount(entry)).join())
+  return useMemo(() => {
+    const each = counts.split(',').map(Number)
+    return new Map(sets.flatMap((entry, at): [EntryKey, number][] => each[at] ? [[entry.key, each[at]]] : []))
+  }, [sets, counts])
 }
 
 /** Renders the notice strip(s) above a multi-server result grid, including Rebuild / Close actions for stale Combined views. */
@@ -174,9 +194,9 @@ function orderedMultiSets(tab: TabResults, selectedStmt: number | 'all'): readon
  * Each set's height sized to its rows once it has them all (`contentHeight`), undefined while it streams. A horizontal scroll
  * bar is counted unless the set's grid said its columns fit (`narrow`): a grid not yet shown might need one. A set drawn
  * transposed (`turned`) is sized by the rows it draws, which are its columns, with the strip it shows past the cap.
- * Multi-server notice strips above a grid are included in its settled height.
+ * Notice strips above a grid are included in its settled height.
  */
-export function settledContent(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, narrow?: ReadonlySet<EntryKey>, turned?: ReadonlySet<EntryKey>, entries: readonly ResultSetEntry[] = tab.sets): (number | undefined)[] {
+export function settledContent(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>> & ComparisonNoticeCounts, narrow?: ReadonlySet<EntryKey>, turned?: ReadonlySet<EntryKey>, entries: readonly ResultSetEntry[] = tab.sets): (number | undefined)[] {
   return entries.map(entry => {
     const set = tab.settled.get(setKey(entry.descriptor))
     if (!set) return undefined
@@ -214,9 +234,9 @@ export function weightsOf(sets: readonly ResultSetEntry[], weights: ReadonlyMap<
   return sets.map(entry => weights.get(entry.key) ?? mean)
 }
 /** The room a run's stack needs before it scrolls (`need`): every set at its floor (including multi-server summary/statement/notice
- *  strips, so short panes never starve grids). And the least it stays usable in (`least`): one set with its caption, header and
+ *  strips and a comparison's toolbar and lines, so short panes never starve grids). And the least it stays usable in (`least`): one set with its caption, header and
  *  four rows, however few it has (a shorter stack drops a lone set's caption), under an open Summary band, scrolling to the others. */
-export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, collapsed: ReadonlySet<EntryKey>, grids?: ReadonlyMap<EntryKey, GridViewState>, summaryOpen = false): { readonly need: number; readonly least: number } {
+export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>> & ComparisonNoticeCounts, collapsed: ReadonlySet<EntryKey>, grids?: ReadonlyMap<EntryKey, GridViewState>, summaryOpen = false): { readonly need: number; readonly least: number } {
   const multi = hasMultiSummary(tab)
   const count = tab.sets.length
   if (count === 0) {
@@ -224,13 +244,13 @@ export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pi
     return { need: summary, least: summary }
   }
   const minHeight = minGridHeight(scrollbarSize()), content = settledContent(tab, undefined, grids && turnedEntries(tab.sets, grids)), places = collapsedPlaces(tab.sets, collapsed)
-  const extraMin = multi ? tab.sets.map(entry => entryNoticesHeight(tab, entry)) : undefined
+  const extraMin = tab.sets.map(entry => entryChromeHeight(tab, entry))
   const statements = multi && distinctStatementSlots(tab.sets).length > 1 ? multiStmtBarHeight : 0
   const multiChrome = multi ? multiStackHeaderHeight + statements : 0
-  const sizing = { content, collapsed: places, ...extraMin ? { extraMin } : {} }
-  const set = statements + setFloors(count, minHeight, { ...sizing, content: undefined }).reduce((most, floor) => Math.max(most, floor), 0)
-    // A lone set fills the stack, and its grid may show a strip (cut off, windowed, highlights) and a comparison's toolbar.
-    + g.stripHeight + (count === 1 && tab.sets[0].descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
+  const sizing = { content, collapsed: places, extraMin }
+  // A grid may show a strip (cut off, windowed, highlights), which only a comparison's floor counts already.
+  const set = statements + setFloors(count, minHeight, { ...sizing, content: undefined })
+    .reduce((most, floor, at) => Math.max(most, floor + (tab.sets[at].descriptor.kind === 'diff' ? 0 : g.stripHeight)), 0)
   return {
     need: multiChrome + stackMinimum(count, minHeight, sizing),
     least: multi && summaryOpen ? Math.min(set + multiSummaryBand.most, Math.ceil(set / (1 - multiSummaryBand.share))) : multi ? set + multiStackHeaderHeight : set
@@ -405,6 +425,7 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
 /** `incompleteNoted`: the host already says why the result stopped early (Preview Rows' notice), so its grid does not. */
 export default function ResultsStack({ tabId, tab, visible = true, revealFocused = false, incompleteNoted = false, onSummaryOpen }: { tabId: string; tab: TabResults; visible?: boolean; revealFocused?: boolean; incompleteNoted?: boolean; onSummaryOpen?: (open: boolean) => void }) {
   const { results, resultsSearch } = useWorkbench()
+  const canceling = useCanceling(tabId, tab.queryId)
   const view = results.viewState(tabId)
   const search = useServiceSnapshot(resultsSearch)[tabId]
   const multi = hasMultiSummary(tab)
@@ -439,11 +460,13 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   }
   const [, setScrollRange] = useState<readonly [number, number]>(() => [0, -1])
   const [entryWeights, setWeightsState] = useState(view.weights)
+  /** How often a splitter was asked for the automatic sizes, which also ends a held layout where none was dragged. */
+  const [resets, setResets] = useState(0)
   const [focusedEntry, setFocused] = useState(view.focused)
   const [collapsedEntries, setCollapsedState] = useState(view.collapsed)
   const [mounted, setMounted] = useState<ReadonlySet<EntryKey>>(() => new Set())
   // The sets whose grids said their columns fit, so their content height leaves out the horizontal scroll bar.
-  const [narrow, setNarrow] = useState<ReadonlySet<EntryKey>>(() => new Set())
+  const [narrow, setNarrow] = useState<ReadonlySet<EntryKey>>(() => view.narrow ?? new Set())
   const lastTurned = useRef<ReadonlySet<EntryKey>>(new Set())
   const turned = useMemo(() => {
     const next = turnedEntries(sets, view.grids), last = lastTurned.current
@@ -453,14 +476,42 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const minHeight = useMemo(() => minGridHeight(scrollbarSize()), [])
   const settled = tab.settled
   const sorts = tab.sorts
-  const content = useMemo(() => settledContent({ sets: tab.sets, settled, sorts, multi: tab.multi, staleCombined: tab.staleCombined, combineWarnings: tab.combineWarnings, combinedCounts: tab.combinedCounts }, narrow, turned, sets), [tab.sets, settled, sorts, tab.multi, tab.staleCombined, tab.combineWarnings, tab.combinedCounts, narrow, turned, sets])
+  const comparisonNotices = useComparisonNotices(tab.sets)
+  const content = useMemo(() => settledContent({ comparisonNotices, sets: tab.sets, settled, sorts, multi: tab.multi, staleCombined: tab.staleCombined, combineWarnings: tab.combineWarnings, combinedCounts: tab.combinedCounts }, narrow, turned, sets), [tab.sets, settled, sorts, tab.multi, tab.staleCombined, tab.combineWarnings, tab.combinedCounts, comparisonNotices, narrow, turned, sets])
   // By place, for the layout: what the stack keeps by entry key, over the entries as they are drawn.
   const weights = useMemo(() => weightsOf(sets, entryWeights), [sets, entryWeights])
   const collapsed = useMemo(() => collapsedPlaces(sets, collapsedEntries), [sets, collapsedEntries])
   // The grid F6 focuses: the one that last had the focus, else the first.
-  const focused = focusedEntry !== undefined && sets.some(entry => entry.key === focusedEntry) ? focusedEntry : (tab.focused && sets.some(entry => entry.key === tab.focused) ? tab.focused : sets[0]?.key)
-  const extraMin = useMemo(() => multi ? sets.map(entry => entryNoticesHeight(tab, entry)) : undefined, [multi, sets, tab])
-  const layout = useMemo(() => stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} }), [paneHeight, count, weights, minHeight, content, collapsed, extraMin, multi])
+  const used = [focusedEntry, tab.focused].find(key => key !== undefined && sets.some(entry => entry.key === key)), focused = used ?? sets[0]?.key
+  // A lone set fills the stack, however short, so only its grid scrolls.
+  const extraMin = useMemo(() => multi || count > 1 ? sets.map(entry => entryChromeHeight({ ...tab, comparisonNotices }, entry)) : undefined, [multi, count, sets, tab, comparisonNotices])
+  // Sized anew when the pane, the sets, their shares or a result's own rows change. A comparison that shows something else
+  // (its options pressed, a notice dismissed) keeps the rest in place (`heldLayout`), until one of those changes again. A
+  // splitter dragged meanwhile moves the heights on screen as they are, and a reset ends it. A stack drawn again (another
+  // query was shown, or a hidden output) goes on from the heights it kept (`view.held`) once the pane is as tall as it was.
+  const placed = useRef<StackPlacement>(undefined)
+  const next = useMemo((): StackPlacement => {
+    const layout = stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} })
+    const by = [paneHeight, collapsedEntries, multi, ...sets.flatMap((entry, at) => entry.descriptor.kind === 'diff' ? [entry.key] : [entry.key, content[at], extraMin?.[at]])]
+    const shows = sets.map(entry => entry.descriptor.kind === 'diff' ? `${setKey(entry.descriptor)} ${comparisonNotices.get(entry.key) ?? 0}` : '')
+    const needs = sets.map((entry, at) => entry.descriptor.kind === 'diff' ? `${shows[at]} ${content[at]} ${extraMin?.[at]}` : '')
+    const was = [placed.current, view.held].find(last => last?.by.length === by.length && last.by.every((value, at) => value === by[at]))
+    if (paneHeight <= 0 || !was) return { pane: paneHeight, by, weights: entryWeights, layout, shows, needs, held: false }
+    // A new comparison still settles (its grid says whether its columns fit) as any other result does.
+    if (!was.held && shows.every((show, at) => show === was.shows[at])) return { pane: paneHeight, by, weights: entryWeights, layout, shows, needs, held: false }
+    // Dragged shares are the heights themselves here: `layout` spreads them over the pane, so a comparison takes from it only
+    // what its rows need, and only as they change, or every step of a splitter would make it grow again.
+    const heights = weights && entryWeights !== was.weights ? weights : was.layout.heights
+    const grown = new Map(needs.flatMap((need, at): [number, number][] => need === was.needs[at] ? [] : [[at, Math.min(layout.heights[at], content[at] ?? Infinity)]]))
+    return { pane: paneHeight, by, weights: entryWeights, layout: heldLayout(heights, grown, paneHeight), shows, needs, held: true }
+  }, [view, paneHeight, count, weights, entryWeights, resets, minHeight, content, collapsed, collapsedEntries, extraMin, multi, sets, comparisonNotices])
+  useLayoutEffect(() => {
+    if (next.held) view.held = next
+    // Ended by what changed on screen (`measure` ends it with the pane's height).
+    else if (placed.current?.held && placed.current.pane === next.pane) view.held = undefined
+    placed.current = next
+  }, [next, view])
+  const layout = next.layout
   const floors = useMemo(() => setFloors(count, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {} }), [count, minHeight, content, collapsed, extraMin])
   const bare = !multi && count === 1 && !collapsed.has(0) && paneHeight > 0 && paneHeight < minHeight
   const effectiveScrollTop = paneHeight > 0 ? Math.min(scrollTopRef.current, Math.max(0, layout.total - paneHeight)) : scrollTopRef.current
@@ -487,11 +538,24 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
       setScrollRange([nextFirst, nextLast])
     }
   }, [])
-  const drag = useRef<{ index: number; pointerId: number; startY: number; heights: readonly number[]; floors: readonly number[]; frame?: () => void; y: number } | undefined>(undefined)
+  /** The stack's height when it was last scrolled to a place of its own (`view.stackScrollTop`). */
+  const placedAt = useRef(0)
+  /** While a taller stack has moved away from that place, which is kept for when it is shorter again: the row in use then. */
+  const kept = useRef<{ readonly row: number | undefined } | undefined>(undefined)
+  const rowInUse = useCallback(() => view.focused === undefined ? undefined : view.grids.get(view.focused)?.selection?.active.row, [view])
+  const placeHere = useCallback((element: HTMLElement) => {
+    view.stackScrollTop = element.scrollTop
+    placedAt.current = element.clientHeight
+    kept.current = undefined
+  }, [view])
+  const drag = useRef<{ index: number; pointerId: number; startY: number; heights: readonly number[]; floors: readonly number[]; frame?: () => void; y: number; moved?: boolean } | undefined>(undefined)
   const setWeights = (next: number[] | undefined) => {
     const byEntry = next && new Map(sets.map((entry, place): [EntryKey, number] => [entry.key, next[place]]))
+    // A reset, and shares of a pane that is not as tall as the one the heights were kept in.
+    if (!next || !placed.current?.held) view.held = undefined
     view.weights = byEntry
     setWeightsState(byEntry)
+    if (!next) { placed.current = undefined; setResets(count => count + 1) }
   }
 
   // Stacked layout displays grids immediately when sets exist: clear virtual Summary focus so Transpose / Save Results As act on the first grid right away.
@@ -504,20 +568,36 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     }
   }, [multi, firstEntryKey, tab.activeSummary, tab.focused, results, tabId])
 
+  /** The pane's height as last measured, 0 while a stack drawn again takes the height its results were kept for. */
+  const measured = useRef(0)
   useLayoutEffect(() => {
     const element = stackRef.current
     if (!visible || !element) return
-    const observer = observeResize(element, () => setPaneHeight(element.clientHeight))
-    setPaneHeight(element.clientHeight)
+    const measure = () => {
+      const height = element.clientHeight
+      // The heights kept end with the pane they were made for. A pane without a height is only hidden.
+      if (height > 0) {
+        if (height !== measured.current && measured.current === view.held?.pane) view.held = undefined
+        measured.current = height
+      }
+      setPaneHeight(height)
+    }
+    const observer = observeResize(element, measure)
+    // An output mounted again is taller until its Messages section opens: kept heights start in the pane they had, not in
+    // one that lasts a frame.
+    if (measured.current === 0 && view.held && element.clientHeight > 0) setPaneHeight(view.held.pane)
+    else measure()
     return () => observer.dispose()
-  }, [summaryOnly, visible])
+  }, [summaryOnly, visible, view])
   // The saved scroll position, once the content is tall enough to take it.
   useLayoutEffect(() => {
     const element = stackRef.current
     if (!visible) return
+    // A row chosen while the stack was taller stays where it is seen, as another grid used then does (`focus`).
+    if (element && paneHeight > 0 && kept.current && kept.current.row !== rowInUse()) placeHere(element)
     if (element && paneHeight > 0 && Math.abs(element.scrollTop - view.stackScrollTop) >= 1) element.scrollTop = view.stackScrollTop
     syncScrollRange(view.stackScrollTop)
-  }, [visible, paneHeight, view, syncScrollRange])
+  }, [visible, paneHeight, view, syncScrollRange, rowInUse, placeHere])
   // At most 2 grids mount a frame, so scrolling a stack of 1,000 never builds 12 grids at once. The first ones mount
   // before the pane paints, so the first rows are not a frame later.
   useLayoutEffect(() => {
@@ -585,11 +665,27 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     pendingFocus.current = undefined
     const stack = stackRef.current, active = stack?.ownerDocument.activeElement
     if (active && active !== stack?.ownerDocument.body && !stack?.contains(active)) return
-    const target = stack?.querySelector<HTMLElement>(`[data-caption-entry="${pending.next}"]`) ?? resultsTab()
+    const caption = stack?.querySelector<HTMLElement>(`[data-caption-entry="${pending.next}"]`)
+    const target = caption ?? resultsTab()
     target?.focus({ preventScroll: true })
+    // The stack may be shorter now, or the caption's view one above: it scrolls only as far as the whole caption needs.
+    const index = caption ? sets.findIndex(entry => entry.key === pending.next) : -1
+    if (!stack || index < 0 || paneHeight <= 0) return
+    const captionTop = layout.offsets[index], captionBottom = captionTop + g.captionHeight
+    if (captionTop < stack.scrollTop || stack.clientHeight < g.captionHeight) stack.scrollTop = captionTop
+    else if (captionBottom > stack.scrollTop + stack.clientHeight) stack.scrollTop = captionBottom - stack.clientHeight
+    else return
+    placeHere(stack)
+    syncScrollRange(stack.scrollTop)
   })
 
-  const focus = useCallback((key: EntryKey) => { results.focusEntry(tabId, key); setFocused(key) }, [results, tabId])
+  const focus = useCallback((key: EntryKey) => {
+    // Another grid used while the stack is taller stays where it is seen, rather than the place kept from before.
+    const element = stackRef.current
+    if (element && view.focused !== undefined && view.focused !== key) placeHere(element)
+    results.focusEntry(tabId, key)
+    setFocused(key)
+  }, [results, tabId, view, placeHere])
   const captionless = !!tab.bare && count === 1 && !collapsed.has(0) && !tab.sorts.get(sets[0].key)?.filters.length
   const hadCaption = useRef(!captionless), captionFocus = useRef(false)
   const trackFocus = (event: FocusEvent<HTMLDivElement>) => { captionFocus.current = !!(event.target as Element).closest?.('.rs-caption') }
@@ -613,28 +709,41 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
       target?.focus({ preventScroll: true })
     }
   }, [summaryOnly])
-  const wide = useCallback((key: EntryKey, isWide: boolean) => {
-    setNarrow(current => {
-      if (current.has(key) === !isWide) return current
-      const next = new Set(current)
-      if (isWide) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }, [])
+  const wide = useCallback((key: EntryKey, isWide: boolean, sized: boolean) => {
+    // A new grid's columns first have the widths of their types. Room made for the scroll bar they would need could stay
+    // empty, as a comparison never gives any back (`heldLayout`).
+    const current = view.narrow
+    if (isWide && !sized || !!current?.has(key) === !isWide) return
+    const next = new Set(current)
+    if (isWide) next.delete(key)
+    else next.add(key)
+    view.narrow = next
+    setNarrow(next)
+  }, [view])
   const toggle = useCallback((key: EntryKey) => {
     const next = new Set(view.collapsed)
     if (!next.delete(key)) next.add(key)
     setCollapsedState(next)
     results.setCollapsed(tabId, next)
   }, [view, results, tabId])
+  // A new search starts in the grid on screen, which the stack may have scrolled to without it being used.
+  const inView = useRef<() => EntryKey | undefined>(() => undefined)
+  inView.current = () => {
+    const index = gridInView(layout, scrollTopRef.current, paneHeight, used === undefined ? -1 : sets.findIndex(entry => entry.key === used), collapsed)
+    return index === undefined ? undefined : sets[index]?.key
+  }
+  useEffect(() => {
+    if (!visible) return
+    const shown = resultsSearch.trackShown(tabId, () => inView.current())
+    return () => shown.dispose()
+  }, [visible, resultsSearch, tabId])
   const revealSeq = search?.reveal ?? 0, revealEntry = search?.revealEntry
-  const stackReveal = useRef<EntryKey | undefined>(undefined)
+  const stackReveal = useRef<{ readonly key: EntryKey; readonly made?: boolean } | undefined>(undefined)
   useLayoutEffect(() => {
     if (!visible || revealEntry === undefined || !tab.sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
     if (!sets.some(entry => entry.key === revealEntry) && effectiveStmt !== 'all') setSelectedStmt('all')
     if (collapsedEntries.has(revealEntry)) toggle(revealEntry)
-    stackReveal.current = revealEntry
+    stackReveal.current = { key: revealEntry }
   }, [visible, revealSeq, revealEntry])
   const revealAtMount = useRef(revealFocused)
   useLayoutEffect(() => {
@@ -642,8 +751,17 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     if (!revealAtMount.current || key === undefined || !sets.some(entry => entry.key === key)) return
     revealAtMount.current = false
     if (collapsedEntries.has(key)) toggle(key)
-    stackReveal.current = key
+    stackReveal.current = { key }
   }, [])
+  // A new comparison goes last, often below what the stack shows: it is scrolled to, as Tabs selects it, unless that takes
+  // the result with the focus out of view, whose next key would scroll back. A comparison given the focus asks for itself.
+  const compared = useRef({ view, comparisons: tab.comparisons })
+  useLayoutEffect(() => {
+    const known = compared.current
+    compared.current = { view, comparisons: tab.comparisons }
+    const made = known.view === view ? tab.comparisons.find(slot => !known.comparisons.some(item => item.key === slot.key)) : undefined
+    if (made) stackReveal.current = { key: made.key, made: true }
+  }, [view, tab.comparisons])
   const [revealTick, setRevealTick] = useState(0)
   type Reveal = ReturnType<typeof stackReveals.takeRequest>
   const revealAsked = useRef<Reveal>(undefined), commandFocus = useRef<Reveal>(undefined)
@@ -664,7 +782,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     if (!sets.some(entry => entry.key === key) && effectiveStmt !== 'all') setSelectedStmt('all')
     if (collapsedEntries.has(key)) toggle(key)
     setFocused(key)
-    stackReveal.current = key
+    stackReveal.current = { key }
     const stack = stackRef.current, active = stack?.ownerDocument.activeElement
     commandFocus.current = stack && active && stack.contains(active) ? request : undefined
   }, [revealTick])
@@ -681,14 +799,21 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     grid.focus({ preventScroll: true })
   })
   useLayoutEffect(() => {
-    const element = stackRef.current, key = stackReveal.current
-    if (!visible || key === undefined) return
+    const element = stackRef.current, asked = stackReveal.current
+    if (!visible || asked === undefined) return
+    const { key } = asked
     const index = sets.findIndex(entry => entry.key === key)
     if (index < 0) { if (!tab.sets.some(entry => entry.key === key)) stackReveal.current = undefined; return }
     if (!element || index >= layout.offsets.length || collapsed.has(index) || paneHeight <= 0) return
     stackReveal.current = undefined
     const top = revealScrollTop(layout, index, element.scrollTop, element.clientHeight)
     if (top === undefined) return
+    if (asked.made) {
+      const active = element.ownerDocument.activeElement
+      const holder = active && element.contains(active) ? active.closest('.rs-item')?.querySelector('[data-caption-entry]')?.getAttribute('data-caption-entry') : undefined
+      const at = holder ? sets.findIndex(entry => entry.key === holder) : -1
+      if (at >= 0 && at !== index && layout.offsets[at] < Math.min(top, layout.total - element.clientHeight)) return
+    }
     element.scrollTop = top
     view.stackScrollTop = element.scrollTop
     syncScrollRange(element.scrollTop)
@@ -704,7 +829,8 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     const state = drag.current
     if (!state || state.pointerId !== event.pointerId) return
     state.y = event.clientY
-    if (state.frame) return
+    if (state.y !== state.startY) state.moved = true
+    if (!state.moved || state.frame) return
     state.frame = nextFrame(() => {
       state.frame = undefined
       if (drag.current === state) setWeights(dragSplitter(state.heights, state.index, state.y - state.startY, state.floors, collapsed))
@@ -714,7 +840,8 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     const state = drag.current
     if (!state || state.pointerId !== event.pointerId) return
     state.frame?.()
-    setWeights(dragSplitter(state.heights, state.index, event.clientY - state.startY, state.floors, collapsed))
+    // A click alone moves nothing, so the second one of a double-click still finds the splitter.
+    if (state.moved || event.clientY !== state.startY) setWeights(dragSplitter(state.heights, state.index, event.clientY - state.startY, state.floors, collapsed))
     drag.current = undefined
   }
   const splitterKey = (index: number, event: KeyboardEvent<HTMLDivElement>) => {
@@ -765,11 +892,11 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     if (effectiveStmt !== 'all' && (entry.descriptor.statementSlot ?? 0) !== effectiveStmt) setSelectedStmt('all')
     if (collapsedEntries.has(entry.key)) toggle(entry.key)
     focus(entry.key)
-    stackReveal.current = entry.key
+    stackReveal.current = { key: entry.key }
     setRevealTick(tick => tick + 1)
   }
 
-  const multiOutcome = multi ? multiOutcomeInfo(tab) : undefined
+  const multiOutcome = multi ? multiOutcomeInfo(tab, canceling) : undefined
   const okCount = multi ? tab.multi!.targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length : 0
 
   const selectStmt = (next: number | 'all') => {
@@ -785,8 +912,12 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   }
 
   const stackEl = <div ref={stackRef} className="rs-stack" onFocus={trackFocus} onBlur={trackBlur} onScroll={event => {
-    const nextTop = event.currentTarget.scrollTop
-    view.stackScrollTop = nextTop
+    const element = event.currentTarget, { scrollTop: nextTop, clientHeight: height } = element
+    // A stack near its end that got taller (the output moved to the right, or drawn before its Messages section opens) is
+    // moved up by the browser: the place it had is kept for when it is shorter again.
+    const pushed = height > placedAt.current && nextTop < view.stackScrollTop && nextTop >= Math.max(0, layoutRef.current.total - height) - 1
+    if (pushed) kept.current ??= { row: rowInUse() }
+    else placeHere(element)
     syncScrollRange(nextTop)
   }}>
     <div className="rs-content" style={{ height: layout.total }}>{items}</div>

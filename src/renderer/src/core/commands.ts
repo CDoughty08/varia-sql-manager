@@ -14,7 +14,7 @@ export interface CommandHandler {
   capture?(args?: CommandArgs): CommandArgs | undefined
   run(args?: CommandArgs): void | Promise<void>
   /** Live keys for a command acting on another document. Keep checks and toggle state tied to that target. */
-  targetState?(args?: CommandArgs): Partial<Pick<ContextKeys, 'activeDocumentProvider' | 'activeDocumentIsQuery' | 'activeDocumentConnected' | 'activeDocumentIsMultiServer' | 'queryRunning' | 'hasResults' | 'hasResultSets' | 'hasExecutionPlan' | 'hasClientStatistics' | 'outputPaneVisible' | 'resultsColumnProfile' | 'resultsCellPreview' | 'resultsProfileSelectedOnly' | 'resultsRowSize' | 'resultsTabs' | 'resultsWhitespaceSpaces' | 'resultsWhitespaceAll' | 'resultsSortTextChars' | 'resultsSortTextBytes'>>
+  targetState?(args?: CommandArgs): Partial<Pick<ContextKeys, 'activeDocumentProvider' | 'activeDocumentIsQuery' | 'activeDocumentConnected' | 'activeDocumentIsMultiServer' | 'queryRunning' | 'queryCanceling' | 'hasResults' | 'hasResultSets' | 'hasExecutionPlan' | 'hasClientStatistics' | 'outputPaneVisible' | 'resultsColumnProfile' | 'resultsCellPreview' | 'resultsProfileSelectedOnly' | 'resultsRowSize' | 'resultsTabs' | 'resultsWhitespaceSpaces' | 'resultsWhitespaceAll' | 'resultsSortTextChars' | 'resultsSortTextBytes'>>
   when?(args?: CommandArgs): boolean
   /** Why the command is unavailable now, when it can say (a greyed action's reason): a key that reaches it, or the palette's greyed row, shows this. */
   unavailable?(args?: CommandArgs): string | undefined
@@ -42,13 +42,13 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   private willExecute = new Emitter<CommandEvent>()
   private didExecute = new Emitter<CommandEvent>()
   private handlersChanged = new Emitter<void>()
-  private readonly state: (workspace?: WorkspaceId) => ContextKeys
+  private readonly state: (workspace?: WorkspaceId, documentId?: string) => ContextKeys
   private readonly modalOpen: () => boolean
   private readonly held: (id: CommandId, args?: CommandArgs) => boolean
   private readonly workspace?: () => WorkspaceId
   /** `held`: whether something that waits holds the command's target (a query's own prompt holds its output), taking the
    *  focus to it; a user's command for it then does nothing. */
-  constructor(options: { state?: (workspace?: WorkspaceId) => ContextKeys; modalOpen?: () => boolean; held?: (id: CommandId, args?: CommandArgs) => boolean; workspace?: () => WorkspaceId } = {}) {
+  constructor(options: { state?: (workspace?: WorkspaceId, documentId?: string) => ContextKeys; modalOpen?: () => boolean; held?: (id: CommandId, args?: CommandArgs) => boolean; workspace?: () => WorkspaceId } = {}) {
     super({ error: '' })
     this.state = options.state ?? (() => unknownState)
     this.modalOpen = options.modalOpen ?? (() => false)
@@ -110,10 +110,10 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
       return evaluateWhen(compileWhen(toggled), target ? { ...state, ...target } : state)
     } catch (error) { onUnexpectedError(error); return false }
   }
-  /** The keys a command's precondition reads: the workbench's, with those its menu target stands in (`CommandArgs.state`). */
+  /** The keys a command's precondition reads: the workbench's, as the document `CommandArgs.judgedBy` names has them, with those its menu target stands in (`CommandArgs.state`). */
   private stateFor(args: CommandArgs | undefined): ContextKeys {
     const effectiveWorkspace = args?.state?.activeWorkspace ?? this.workspace?.()
-    const base = this.state(effectiveWorkspace)
+    const base = this.state(effectiveWorkspace, args?.judgedBy)
     // Every button names its workspace: only one that stands in more keys needs a copy of them all.
     const merged = args?.state && Object.keys(args.state).some(key => key !== 'activeWorkspace') ? { ...base, ...args.state } : base
     return effectiveWorkspace && effectiveWorkspace !== merged.activeWorkspace
