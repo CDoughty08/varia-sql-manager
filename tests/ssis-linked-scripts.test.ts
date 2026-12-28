@@ -1059,89 +1059,89 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
     expect(retrySaveBtn.disabled).toBe(false)
   })
 
-  it('displays linked script pill, Detach to Local Copy action, and ScriptBindingInspector inside ScriptEditorTab', async () => {
-    const models = new Map<string, unknown>()
-    const fakeMonaco = {
-      MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
-      KeyCode: { F12: 70, KeyS: 49 },
-      KeyMod: { CtrlCmd: 2048 },
-      CompletionItemKind: { Method: 0, Property: 9, Field: 3, Constant: 14, Event: 10, Variable: 4, Module: 8, Interface: 7, Enum: 15, Struct: 6, Class: 5, Keyword: 17, Text: 18 },
-      Uri: { parse: (s: string) => ({ toString: () => s }) },
-      editor: {
-        getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
-        createModel: (value: string, _lang: string, uri: { toString(): string }) => {
-          let text = value
-          const model = {
-            uri,
-            getValue: () => text,
-            setValue: (v: string) => { text = v },
-            isDisposed: () => false,
-            dispose: () => { models.delete(uri.toString()) },
-            onDidChangeContent: () => ({ dispose: () => {} }),
-            getWordUntilPosition: () => ({ startColumn: 1, endColumn: 1 })
-          }
-          models.set(uri.toString(), model)
-          return model
-        },
-        setModelMarkers: () => {},
-        create: () => ({
-          getModel: () => null,
-          setModel: () => {},
-          updateOptions: () => {},
-          getPosition: () => ({ lineNumber: 1, column: 1 }),
-          setPosition: () => {},
-          revealPositionInCenter: () => {},
-          focus: () => {},
-          onDidChangeCursorPosition: () => ({ dispose: () => {} }),
-          addAction: () => ({ dispose: () => {} }),
-          dispose: () => {}
-        })
-      },
-      languages: {
-        registerCompletionItemProvider: () => ({ dispose: () => {} }),
-        registerHoverProvider: () => ({ dispose: () => {} })
-      }
-    }
-    const workbench = {
-      monaco: fakeMonaco,
-      api: {},
-      ssisStudio: {
-        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
-        subscribe: vi.fn(() => () => {}),
-        snapshot: vi.fn(() => ({ sharedScripts: sampleSharedEntries }))
-      }
-    } as unknown as Workbench
-    const linkedSession: SsisScriptEditorSession = {
-      sessionId: 'sess-linked-1',
-      projectId: 'proj-1',
-      packageId: 'pkg-1',
-      packageName: 'LoadOrders.dtsx',
-      targetId: '{T1}',
-      scriptName: 'AuditLogger',
-      kind: 'scriptTask',
-      tier: 'tierA',
-      targetServerVersion: 'SQLServer2022',
-      sourcePath: 'shared-scripts/AuditLogger',
-      isLinked: true,
-      trusted: true,
-      version: 1,
-      files: [
-        {
-          projectId: 'primary',
-          projectName: 'AuditLogger',
-          isSharedLibrary: false,
-          relativePath: 'AuditLogger.cs',
-          displayPath: 'shared-scripts/AuditLogger/AuditLogger.cs',
-          language: 'csharp',
-          content: 'using Varia.Ssis.Contracts;\npublic class AuditLogger { [SsisInput("BatchId")] public int BatchId { get; set; } }\n',
-          readOnly: false
+  const models = new Map<string, unknown>()
+  const fakeMonaco = {
+    MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
+    KeyCode: { F12: 70, KeyS: 49 },
+    KeyMod: { CtrlCmd: 2048 },
+    CompletionItemKind: { Method: 0, Property: 9, Field: 3, Constant: 14, Event: 10, Variable: 4, Module: 8, Interface: 7, Enum: 15, Struct: 6, Class: 5, Keyword: 17, Text: 18 },
+    Uri: { parse: (s: string) => ({ toString: () => s }) },
+    editor: {
+      getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
+      createModel: (value: string, _lang: string, uri: { toString(): string }) => {
+        let text = value
+        const model = {
+          uri,
+          getValue: () => text,
+          setValue: (v: string) => { text = v },
+          isDisposed: () => false,
+          dispose: () => { models.delete(uri.toString()) },
+          onDidChangeContent: () => ({ dispose: () => {} }),
+          getWordUntilPosition: () => ({ startColumn: 1, endColumn: 1 })
         }
-      ],
-      sharedLibraries: [],
-      referenceCount: 0,
-      referenceNames: []
+        models.set(uri.toString(), model)
+        return model
+      },
+      setModelMarkers: () => {},
+      create: () => ({
+        getModel: () => null,
+        setModel: () => {},
+        updateOptions: () => {},
+        getPosition: () => ({ lineNumber: 1, column: 1 }),
+        setPosition: () => {},
+        revealPositionInCenter: () => {},
+        focus: () => {},
+        onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+        addAction: () => ({ dispose: () => {} }),
+        dispose: () => {}
+      })
+    },
+    languages: {
+      registerCompletionItemProvider: () => ({ dispose: () => {} }),
+      registerHoverProvider: () => ({ dispose: () => {} })
     }
+  }
+  const workbench = {
+    monaco: fakeMonaco,
+    api: {},
+    ssisStudio: {
+      registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+      subscribe: vi.fn(() => () => {}),
+      snapshot: vi.fn(() => ({ sharedScripts: sampleSharedEntries }))
+    }
+  } as unknown as Workbench
+  const linkedSession: SsisScriptEditorSession = {
+    sessionId: 'sess-linked-1',
+    projectId: 'proj-1',
+    packageId: 'pkg-1',
+    packageName: 'LoadOrders.dtsx',
+    targetId: '{T1}',
+    scriptName: 'AuditLogger',
+    kind: 'scriptTask',
+    tier: 'tierA',
+    targetServerVersion: 'SQLServer2022',
+    sourcePath: 'shared-scripts/AuditLogger',
+    isLinked: true,
+    trusted: true,
+    version: 1,
+    files: [
+      {
+        projectId: 'primary',
+        projectName: 'AuditLogger',
+        isSharedLibrary: false,
+        relativePath: 'AuditLogger.cs',
+        displayPath: 'shared-scripts/AuditLogger/AuditLogger.cs',
+        language: 'csharp',
+        content: 'using Varia.Ssis.Contracts;\npublic class AuditLogger { [SsisInput("BatchId")] public int BatchId { get; set; } }\n',
+        readOnly: false
+      }
+    ],
+    sharedLibraries: [],
+    referenceCount: 0,
+    referenceNames: []
+  }
 
+  it('displays linked script pill, Detach to Local Copy action, and ScriptBindingInspector inside ScriptEditorTab', async () => {
     const detachSharedScript = vi.fn().mockResolvedValue({
       ok: true,
       value: {
@@ -1216,6 +1216,7 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
     const inspector = host.querySelector('aside[aria-label="Script Binding Contract Inspector"]')
     expect(inspector).not.toBeNull()
     expect(inspector?.textContent).toContain('AuditSummary')
+    expect(inspector?.closest('.ssis-script-inspector-slot')?.hasAttribute('hidden')).toBe(false)
 
     // Clicking Detach to Local Copy MUST reopen a fresh session on newSourcePath and close the old shared sessionId!
     const detachBtn = host.querySelector<HTMLButtonElement>('.ssis-detach-btn')!
@@ -1233,5 +1234,28 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
       sourcePath: 'scripts/LoadOrders/AuditLogger',
       isLinked: false
     }))
+  })
+
+  it('leaves the width to the code of a shared script without contract slots, until Bindings is pressed', async () => {
+    const empty: SsisScriptScanContractView = { ...sampleContractScan, contract: { inputs: [], outputs: [], inputColumns: [], outputColumns: [] }, variableBindings: {}, inputColumnBindings: {}, outputColumnBindings: {}, diagnostics: [] }
+    const open = async (scanScriptContract: () => Promise<unknown>) => {
+      const api = {
+        scriptDiagnostics: async () => ({ ok: true, value: { sessionId: linkedSession.sessionId, version: 1, items: [] } }),
+        closeScriptSession: async () => ({ ok: true, value: undefined }),
+        scanScriptContract
+      } as unknown as ScriptEditorApi
+      const host = mount(createElement(WorkbenchProvider, { workbench, children: createElement(ScriptEditorTab, { session: linkedSession, api }) }))
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      return { host, panelOpen: () => !host.querySelector('.ssis-script-inspector-slot')!.hasAttribute('hidden') }
+    }
+
+    const scan = vi.fn(async () => ({ ok: true, value: empty })), bare = await open(scan)
+    expect(scan).toHaveBeenCalled()
+    expect(bare.panelOpen()).toBe(false)
+    act(() => { [...bare.host.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('Bindings'))!.click() })
+    expect(bare.panelOpen()).toBe(true)
+
+    // The scan finds slots: there is something to bind, so the panel opens by itself.
+    expect((await open(async () => ({ ok: true, value: sampleContractScan }))).panelOpen()).toBe(true)
   })
 })

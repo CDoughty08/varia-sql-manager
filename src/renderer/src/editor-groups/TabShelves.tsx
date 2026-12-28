@@ -7,8 +7,9 @@ import type { IconId } from '../../../shared/icons'
 import { defaultDensity, densities } from '../../../shared/theme/metrics'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { isElement } from '../core/focus'
-import { observeResize, windowOf } from '../core/windows'
+import { observeResize, watchCovered, windowOf } from '../core/windows'
 import { useWorkbench } from '../core/WorkbenchContext'
+import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import type { QueryTab } from '../documents'
 import EnvironmentTag from '../EnvironmentTag'
@@ -589,8 +590,17 @@ function OverflowList({ group, id, label, tabs, useTabMarks, watchFocus, onRefre
     // Dockview's native tab-list listener cancels wheel events before React's delegated handlers can stop them.
     const stop = (event: WheelEvent) => event.stopPropagation()
     popup.addEventListener('wheel', stop, { passive: true })
+    // From each opening: the panel around it may have moved to another window since the last.
+    let covered: Disposable | undefined
+    const toggled = (event: Event) => {
+      covered?.dispose()
+      covered = (event as ToggleEvent).newState === 'open' ? watchCovered(popup, () => popup.hidePopover?.()) : undefined
+    }
+    popup.addEventListener('beforetoggle', toggled)
     return () => {
       popup.removeEventListener('wheel', stop)
+      popup.removeEventListener('beforetoggle', toggled)
+      covered?.dispose()
       popup.hidePopover?.()
     }
   }, [])

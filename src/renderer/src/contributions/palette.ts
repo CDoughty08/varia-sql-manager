@@ -11,6 +11,7 @@ import type { QuickInputAnchor, QuickInputMessage, QuickPickAnswerItem, QuickPic
 import { hitIcon, hitKindSpec, openHit } from '../search/hit-actions'
 import { quickSearchId, serverGroups, serverHitKey } from '../search/ObjectSearchService'
 import { queryConnectionPresentation } from '../query-connection'
+import { activeWorkspacesFromSnapshot, unloadedProjectsInScope } from '../ssis-studio/services/workspace-collection'
 
 /**
  * Quick access modes by prefix: commands, help, and no prefix, which is Go to Query, or Search when the header's search
@@ -49,6 +50,11 @@ const seeAllId = 'objects:all'
 export const seeAllSsisResults = 'See all in Find in SSIS Solution'
 const seeAllSsisId = 'ssis:all'
 const count = (value: number) => value.toLocaleString('en-US')
+/** "2 locked projects skipped", "1 locked and 1 unloaded project skipped". */
+const skippedProjects = (locked: number, unloaded: number) => {
+  const kinds = [locked > 0 ? `${count(locked)} locked` : '', unloaded > 0 ? `${count(unloaded)} unloaded` : ''].filter(Boolean)
+  return `${kinds.join(' and ')} ${(unloaded || locked) === 1 ? 'project' : 'projects'} skipped`
+}
 
 function ssisCategoryIcon(category: SsisSearchCategory): IconId {
   switch (category) {
@@ -253,6 +259,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
         if (disposed || currentSeq !== seq) return
         const reqId = `palette-ssis-${currentSeq}-${Date.now()}`
         activeReqId = reqId
+        const unloaded = unloadedProjectsInScope(activeWorkspacesFromSnapshot(ssisStudio.getSnapshot())).length
         void ssisStudio.searchSolution({ pattern: trimmed, maxMatches: 25, requestId: reqId }).then(result => {
           if (disposed || currentSeq !== seq) return
           if (activeReqId === reqId) activeReqId = undefined
@@ -284,8 +291,8 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
           ssisFound = { text: trimmed, hits }
           const message: QuickInputMessage | undefined = result.timedOut
             ? { text: 'Search timed out — refine your pattern or open Find in SSIS Solution', severity: 'info' }
-            : result.lockedProjectsSkipped.length > 0
-              ? { text: `${count(result.lockedProjectsSkipped.length)} locked ${result.lockedProjectsSkipped.length === 1 ? 'project' : 'projects'} skipped`, severity: 'info' }
+            : result.lockedProjectsSkipped.length + unloaded > 0
+              ? { text: skippedProjects(result.lockedProjectsSkipped.length, unloaded), severity: 'info' }
               : undefined
           quickInput.setAnswer({ items, busy: false, ...(message ? { message } : {}) })
         }, error => {

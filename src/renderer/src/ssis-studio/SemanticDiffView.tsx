@@ -33,11 +33,14 @@ import Icon from '../Icon'
 import { buildControlFlowScene } from './canvas/ControlFlowGraph'
 import { buildDataFlowScene } from './canvas/DataFlowGraph'
 import { useSsisPalette } from './canvas/canvas-colors'
+import type { CanvasOverlays } from './canvas/canvas-overlays'
 import type { SsisCanvasColors, SsisCanvasEngine, SsisCanvasOptions } from './canvas/SsisCanvasEngine'
+import BarChoice from './BarChoice'
 import MonacoDiffField from './MonacoDiffField'
 import { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
 import { solutionDisplayName } from './services/workspace-collection'
 import { sortSsisByName } from './sort'
+import ToolbarOverflow from './ToolbarOverflow'
 
 export interface SemanticDiffInitialTarget {
   readonly solutionId?: string
@@ -62,7 +65,6 @@ export interface SemanticDiffViewProps {
   readonly onTrustWorkspace?: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly onUnlockProject?: (projectId: string) => void
   readonly visible?: boolean
-  readonly onClose?: () => void
   readonly diffId?: string
   readonly sessionStore?: SemanticDiffSessionStore
 }
@@ -199,6 +201,13 @@ function defaultCanvasSurfaceFor(res: SsisSemanticDiffResultDto | null | undefin
   return 'controlFlow'
 }
 
+/** The legend and the zoom buttons always stand over the top of the diagram, so that much is never free, however low the canvas is. */
+function diffCanvasOverlays(canvas: HTMLElement): CanvasOverlays {
+  const bar = canvas.closest('.ssis-diff-canvas-wrap')?.querySelector<HTMLElement>('.ssis-diff-canvas-toolbar')
+  const top = bar ? bar.offsetTop + bar.offsetHeight : 0
+  return { top, bar: top }
+}
+
 function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selectedNodeId, onSelectNode }: DiffCanvasPreviewProps) {
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
@@ -314,6 +323,8 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
         selectedConstraints: cur.emptySet,
         diffOverlays: cur.overlays,
         interactionMode: 'pan',
+        fitTight: true,
+        overlays: () => diffCanvasOverlays(container),
         platform: cur.platform,
         onSelectNodes: ids => {
           const first = [...ids][0]
@@ -570,7 +581,6 @@ export default function SemanticDiffView({
   onTrustWorkspace,
   onUnlockProject,
   visible = true,
-  onClose,
   diffId,
   sessionStore
 }: SemanticDiffViewProps) {
@@ -636,6 +646,7 @@ export default function SemanticDiffView({
   const [manualMonacoPropPath, setManualMonacoPropPath] = useState<string | null>(() => hydrated?.manualMonacoPropPath ?? null)
   const [canvasSurface, setCanvasSurface] = useState<'controlFlow' | string>(() => hydrated?.canvasSurface ?? defaultCanvasSurfaceFor(initialResult))
   const [langOverrides, setLangOverrides] = useState<Readonly<Record<string, SsisDiffLanguage>>>(() => hydrated?.langOverrides ?? {})
+  const [codeSideBySide, setCodeSideBySide] = useState(() => hydrated?.codeSideBySide)
   const refsListId = useId()
 
   const mountedRef = useRef(true)
@@ -688,6 +699,7 @@ export default function SemanticDiffView({
       sess.manualMonacoPropPath = manualMonacoPropPath
       sess.canvasSurface = canvasSurface
       sess.langOverrides = langOverrides
+      sess.codeSideBySide = codeSideBySide
       sess.modeSnapshots = { ...modeStateRef.current }
       sess.initialContextAttempted = initialContextAttemptedRef.current
       sess.initialTargetTriggered = initialTriggeredRef.current
@@ -717,7 +729,8 @@ export default function SemanticDiffView({
     activeCodePropPath,
     manualMonacoPropPath,
     canvasSurface,
-    langOverrides
+    langOverrides,
+    codeSideBySide
   ])
 
   useEffect(() => {
@@ -1268,27 +1281,15 @@ export default function SemanticDiffView({
   >
     <div className="ssis-sdiff-header">
       <div className="ssis-diff-header-top">
-        <div className="ssis-diff-title">
+        <div className="ssis-diff-title" title={context?.currentBranch ? `Semantic SSIS Diff, on branch ${context.currentBranch}` : 'Semantic SSIS Diff'}>
           <Icon name="git-compare" />
           <strong>Semantic SSIS Diff</strong>
-          {context?.currentBranch && <span className="ssis-pill neutral">{context.currentBranch}</span>}
+          {context?.currentBranch && <span className="ssis-pill neutral ssis-diff-branch">{context.currentBranch}</span>}
           {diffResult?.hintsLoaded && <span className="ssis-pill info" title="Loaded .varia/component-hints.json (Layer 4)">Hints Active</span>}
           {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets Redacted</span>}
         </div>
         <div className="ssis-diff-header-actions">
           <Segmented id={`${refsListId}-mode`} label="Diff comparison mode" manual scroll value={mode} segments={diffModes} onChange={next => handleSwitchMode(next as SsisDiffMode)} />
-          {onClose && <button
-            type="button"
-            className="ui-button"
-            data-control-variant="secondary"
-            data-testid="ssis-semantic-diff-close"
-            aria-label="Close Semantic Diff"
-            title="Close Semantic Diff"
-            onClick={onClose}
-          >
-            <Icon name="close" />
-            <span>Close</span>
-          </button>}
         </div>
       </div>
 
@@ -1402,7 +1403,7 @@ export default function SemanticDiffView({
         </>}
 
         {mode === 'localFile' && <>
-          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => void handlePickBefore()}>
+          <button type="button" className="ui-button ssis-diff-pick" data-control-variant="secondary" title={beforePicked?.fileName} onClick={() => void handlePickBefore()}>
             <Icon name="folder-opened" />
             <span>{beforePicked ? `Baseline: ${beforePicked.fileName}` : 'Pick Baseline File…'}</span>
           </button>
@@ -1418,7 +1419,7 @@ export default function SemanticDiffView({
             <option value="">Or choose open package…</option>
             {workspacePackages.map(pkg => <option key={pkg.key} value={pkg.key}>{pkg.label}</option>)}
           </select>}
-          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => void handlePickAfter()}>
+          <button type="button" className="ui-button ssis-diff-pick" data-control-variant="secondary" title={afterPicked?.fileName} onClick={() => void handlePickAfter()}>
             <Icon name="folder-opened" />
             <span>{afterPicked ? `Target: ${afterPicked.fileName}` : 'Pick Target File…'}</span>
           </button>
@@ -1536,17 +1537,17 @@ export default function SemanticDiffView({
         </div> : <>
           <div className="ssis-diff-summary-bar">
             <div className="ssis-diff-summary-left">
-              <strong>{diffResult.relativePath || selectedFile?.relativePath || 'Semantic Diff'}</strong>
-              {(diffResult.beforeLabel || diffResult.afterLabel) && <span className="ssis-diff-sides-label">
+              <strong title={diffResult.relativePath || selectedFile?.relativePath}>{diffResult.relativePath || selectedFile?.relativePath || 'Semantic Diff'}</strong>
+              {(diffResult.beforeLabel || diffResult.afterLabel) && <span className="ssis-diff-sides-label" title={[diffResult.beforeLabel, diffResult.afterLabel].filter(Boolean).join(' → ')}>
                 <span>{diffResult.beforeLabel}</span>
                 <Icon name="arrow-right" />
                 <span>{diffResult.afterLabel}</span>
               </span>}
             </div>
             <div className="ssis-diff-summary-counts">
-              <span className="ssis-diff-count is-added">+{diffResult.addedCount} added</span>
-              <span className="ssis-diff-count is-modified">~{diffResult.modifiedCount} modified</span>
-              <span className="ssis-diff-count is-removed">-{diffResult.removedCount} removed</span>
+              <span className="ssis-diff-count is-added" title={`${diffResult.addedCount} added`}>+{diffResult.addedCount}<span className="ssis-diff-count-word"> added</span></span>
+              <span className="ssis-diff-count is-modified" title={`${diffResult.modifiedCount} modified`}>~{diffResult.modifiedCount}<span className="ssis-diff-count-word"> modified</span></span>
+              <span className="ssis-diff-count is-removed" title={`${diffResult.removedCount} removed`}>-{diffResult.removedCount}<span className="ssis-diff-count-word"> removed</span></span>
             </div>
           </div>
 
@@ -1560,6 +1561,8 @@ export default function SemanticDiffView({
               modified={diffResult.codeDocument.afterText}
               detectedLanguage={diffResult.codeDocument.language}
               languageOverride={langOverrides[scriptOverrideKey]}
+              sideBySideChoice={codeSideBySide}
+              onSideBySideChoice={setCodeSideBySide}
               onLanguageOverrideChange={next => setLangOverrides(prev => {
                 const copy = { ...prev }
                 if (next) copy[scriptOverrideKey] = next
@@ -1580,7 +1583,7 @@ export default function SemanticDiffView({
               defaultSize={230}
               minSize={140}
               maxSize={520}
-              minOtherSize={160}
+              minOtherSize={230}
               maxShare={0.55}
             >
               <div className="ssis-diff-surface-tabs" role="tablist" aria-label="Compared design surfaces">
@@ -1628,14 +1631,17 @@ export default function SemanticDiffView({
                 label="Resize Semantic changes tree"
                 storageKey="ssis.diff.tree"
                 defaultWidth={340}
-                minWidth={220}
+                minWidth={160}
                 maxWidth={560}
                 minOtherWidth={280}
-                maxShare={0.5}
+                maxShare={0.42}
                 rail={<>
-                  <div className="ssis-diff-tree-hdr">
-                    <span>Semantic Changes</span>
-                    <Segmented id={`${refsListId}-changes`} label="Filter semantic changes" scroll value={changeFilter} segments={changeFilters} onChange={next => setChangeFilter(next as typeof changeFilter)} />
+                  <div className="ssis-diff-tree-hdr" data-overflow-toolbar="">
+                    <span className="ssis-diff-tree-title">Semantic Changes</span>
+                    <BarChoice label="Filter semantic changes" value={changeFilter} options={changeFilters} onChange={next => setChangeFilter(next as typeof changeFilter)}>
+                      <Segmented id={`${refsListId}-changes`} label="Filter semantic changes" value={changeFilter} segments={changeFilters} onChange={next => setChangeFilter(next as typeof changeFilter)} />
+                    </BarChoice>
+                    <ToolbarOverflow />
                   </div>
                   <div className="ssis-diff-tree-list" role="tree" aria-label="Semantic change list">
                     {filteredItems.length === 0 ? <div className="ssis-diff-empty-list">No semantic changes in this view.</div>
@@ -1646,6 +1652,7 @@ export default function SemanticDiffView({
                           type="button"
                           role="treeitem"
                           aria-selected={active}
+                          title={item.summary ? `${item.name}\n${item.summary}` : item.name}
                           className={`ssis-diff-item-row is-${item.changeKind}${active ? ' is-selected' : ''}`}
                           onClick={() => selectDiffItem(item)}
                         >
@@ -1792,6 +1799,8 @@ export default function SemanticDiffView({
                       modified={monacoTargetProp.afterValue ?? ''}
                       detectedLanguage={monacoTargetProp.language}
                       languageOverride={langOverrides[propOverrideKey]}
+                      sideBySideChoice={codeSideBySide}
+                      onSideBySideChoice={setCodeSideBySide}
                       onLanguageOverrideChange={next => setLangOverrides(prev => {
                         const copy = { ...prev }
                         if (next) copy[propOverrideKey] = next

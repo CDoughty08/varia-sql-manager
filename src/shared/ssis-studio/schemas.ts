@@ -7,18 +7,19 @@ import {
   ssisTargetVersions,
   ssisWorkspaceOpenModes
 } from './contracts.ts'
+import { maxSsisProjectNameChars, ssisProjectNameProblem } from './project-name.ts'
 
 const opaqueId = z.uuid()
-const projectNameRegex = /^[^\\/:*?"<>|\u0000-\u001f]+$/
+const fileNameRegex = /^[^\\/:*?"<>|\u0000-\u001f]+$/
 
 const safeProjectName = z.string()
   .trim()
   .min(1)
-  .max(128)
-  .refine(name => projectNameRegex.test(name), 'Name contains invalid characters.')
-  .refine(name => !name.endsWith('.') && !name.endsWith(' ') && name !== '.' && name !== '..', 'Name cannot end with a dot or space.')
-  .refine(name => !/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(name), 'Name uses a reserved Windows device name.')
-  .refine(name => name.toLowerCase() !== '.git', 'Name cannot be .git.')
+  .max(maxSsisProjectNameChars)
+  .superRefine((name, context) => {
+    const problem = ssisProjectNameProblem(name)
+    if (problem) context.addIssue({ code: 'custom', message: problem })
+  })
 
 export const ssisOpenModeSchema = z.enum(ssisWorkspaceOpenModes)
 export const ssisOpenDialogOptionsSchema = z.object({
@@ -117,7 +118,7 @@ const safePackageName = z.string()
   .max(128)
   .transform(raw => raw.toLowerCase().endsWith('.dtsx') ? raw.slice(0, -5).trim() : raw)
   .refine(name => name.length >= 1 && name.length <= 120, 'Package name must be 1 to 120 characters.')
-  .refine(name => projectNameRegex.test(name), 'Package name contains invalid characters.')
+  .refine(name => fileNameRegex.test(name), 'Package name contains invalid characters.')
   .refine(name => !name.endsWith('.') && !name.endsWith(' ') && name !== '.' && name !== '..', 'Package name cannot end with a dot or space.')
   .refine(name => !/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(name), 'Package name uses a reserved Windows device name.')
   .refine(name => name.toLowerCase() !== '.git', 'Package name cannot be .git.')

@@ -268,6 +268,16 @@ describe('context menu commands', () => {
     expect(commands.isEnabled('file.closeOthers', { tabId: one.id })).toBe(false)
     expect(commands.isEnabled('file.closeOthers', { tabId: pinned.id })).toBe(true)
   })
+  it('close only the queries of the tab\'s own editor group, whether beside it or to its right', async () => {
+    const { commands, documents, editorGroups } = setup()
+    const [one, two, three, other, last] = ['one', 'two', 'three', 'other', 'last'].map(name => documents.create(`${name}.sql`, '', 'master').id)
+    editorGroups.update({ activeGroup: 'g1', groups: [{ id: 'g1', documents: [one, two, three], active: two }, { id: 'g2', documents: [other], active: other }, { id: 'g3', windowId: 'p1', documents: [last], active: last }] })
+    expect([one, other, last].map(tabId => commands.isEnabled('file.closeOthers', { tabId }))).toEqual([true, false, false])
+    expect(await commands.execute('file.closeToRight', { tabId: two }, 'menu')).toBe(true)
+    expect(documents.getSnapshot().documents.map(document => document.id)).toEqual([one, two, other, last])
+    expect(await commands.execute('file.closeOthers', { tabId: two }, 'menu')).toBe(true)
+    expect(documents.getSnapshot().documents.map(document => document.id)).toEqual([two, other, last])
+  })
   it('copy a saved query\'s path and show it in its folder through main, and stay disabled for an unsaved one', async () => {
     const { commands, documents, api } = setup()
     const saved = documents.create('saved.sql', '', 'master', undefined, false, { id: '6f0c9a77-0d3b-4c39-9a2e-36c4a1f5e6a1', name: 'saved.sql', path: '/queries/saved.sql', encoding: 'utf8', readOnly: false })

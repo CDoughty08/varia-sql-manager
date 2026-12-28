@@ -4,8 +4,12 @@ import { DockviewReact, type DockviewApi, type DockviewGroupPanel, type Dockview
 import type { ApiResult } from '../../../shared/contracts'
 import type { GenericLayoutLoad, GenericLayoutState, GenericWorkspaceLayout } from '../../../shared/dock-layout-schema'
 import type { DockSide } from '../contributions/shell'
-import { focusToReturn, focusWindowOf, returnFocusTo } from '../core/focus'
-import { observeResize, requestFrame } from '../core/windows'
+import { focusNowhere, focusToReturn, focusWindowOf, returnFocusTo } from '../core/focus'
+import { nextFrame } from '../core/frame'
+import { focusHeld } from '../core/modal'
+import { firstFocus } from '../core/start-focus'
+import type { Disposable } from '../core/types'
+import { observeResize, windows } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { DockingGuides } from '../docking-guides'
 import { paneDrag } from '../popouts/drag'
@@ -19,6 +23,16 @@ import LayoutManagerDialog from './LayoutManagerDialog'
 export type { DockShellProps, PanelPlacementDefaults, ReturnLocation, WorkspaceShellHandle }
 
 const focusableSelector = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+/** A pane's own place for the keyboard: its tree, else its first control, before the buttons and menu of its header, else the panel as a whole
+ *  (one that is empty has no control). */
+function firstFocusable(host: HTMLElement): HTMLElement | undefined {
+  const tree = host.querySelector<HTMLElement>('[role="tree"][tabindex="0"], [role="treeitem"][tabindex="0"]')
+  if (tree) return tree
+  const all = [...host.querySelectorAll<HTMLElement>(focusableSelector)].filter(element => element.checkVisibility?.() !== false)
+  return all.find(element => !element.closest('[role="toolbar"], header, .pane-menu')) ?? all[0] ?? host.querySelector<HTMLElement>('section[tabindex="-1"]') ?? undefined
+}
+/** How many frames a focus waits for its panel: React draws one just added, or moved into a window, a frame or two after the call. */
+const focusFrames = 5
 
 function unwrap<T>(result: ApiResult<T>): T { if (!result.ok) throw new Error(result.error); return result.value }
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'The layout operation failed.'
@@ -70,6 +84,8 @@ function DockShellInner<
   const dockSizes = useRef<Partial<Record<TPaneId, DockSizes>>>({})
   const closingPanes = useRef(new Set<TPaneId>())
   const applyInFlight = useRef(false)
+  const focusTurns = useRef({ dock: 0, window: 0 })
+  const mainReturn = useRef<Disposable | undefined>(undefined)
 
   useLayoutEffect(() => {
     for (const host of Object.values(paneHosts.hosts)) if (!host.parentElement) parking.current?.append(host)
@@ -109,9 +125,16 @@ function DockShellInner<
   function undock(ids: readonly TPaneId[]) {
     const api = apiRef.current
     if (api) keepDockSizes(api, ids, () => { for (const id of ids) { rememberDock(id); api.getPanel(id)?.api.close() } })
+    // Before their window opens and takes the front: the keyboard has a place here for when the user comes back.
+    focusRemaining(ids)
   }
 
-  const popOut = (ids: readonly string[], at?: { x: number; y: number }) => popoutManager.popOut(apiRef.current, ready.current, ids, at)
+  const popOut = (ids: readonly string[], at?: { x: number; y: number }) => {
+    const opened = popoutManager.popOut(apiRef.current, ready.current, ids, at)
+    const record = ids.map(id => popoutManager.recordOf(id)).find(found => found)
+    if (opened && record) focusPane(record.active)
+    return opened
+  }
 
   const [popoutManager] = useState(() => new DockPopoutManager<TPaneId, TPopoutPaneId>({
     workspace,
@@ -123,6 +146,12 @@ function DockShellInner<
     attachWindow: (target, scope, kind) => workbench.attachWindow(target, scope, kind),
     undock: ids => undock(ids),
     reveal: id => reveal(id),
+    onWindowClosed: active => focusReturned(active),
+    onWindowRestored: (id, target) => {
+      const first = firstFocus(target, () => { const record = popoutManager.records.find(item => item.id === id); if (record) enterPane(record.active) })
+      first.begin()
+      return first
+    },
     onRecordsChanged: records => setPopouts(records),
     onChanged: source => changed(source),
     onVisibilityChanged: () => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) },
@@ -168,10 +197,17 @@ function DockShellInner<
   }
 
   function performClose(id: TPaneId) {
-    if (popoutManager.recordOf(id)) { popoutManager.removeFromWindow(id); return }
+    const record = popoutManager.recordOf(id)
+    if (record) {
+      popoutManager.removeFromWindow(id)
+      if (popoutManager.records.some(item => item.id === record.id)) focusLeft(record.id)
+      else focusRemaining([id])
+      return
+    }
     rememberDock(id)
     const api = apiRef.current
     if (api) keepDockSizes(api, [id], () => api.getPanel(id)?.api.close())
+    focusRemaining([id])
   }
 
   function close(id: TPaneId) {
@@ -180,9 +216,11 @@ function DockShellInner<
   }
 
   function moveToMainWindow(id: TPaneId, drop?: { group?: DockviewGroupPanel; position: Position }) {
-    if (!popoutManager.recordOf(id)) return
+    const record = popoutManager.recordOf(id)
+    if (!record) return
     popoutManager.removeFromWindow(id)
-    reveal(id)
+    focusLeft(record.id)
+    reveal(id, hiddenRef.current ? undefined : { focus: true })
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
     try {
@@ -195,7 +233,8 @@ function DockShellInner<
   }
 
   function dockAt(id: TPaneId, side: DockSide) {
-    if (popoutManager.recordOf(id)) moveToMainWindow(id)
+    const fromWindow = !!popoutManager.recordOf(id)
+    if (fromWindow) moveToMainWindow(id)
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!api || !panel) return
     const reference = propsRef.current.dockReference(id, api.panels.map(item => ({ id: item.id, location: item.api.location.type, panel: item })))?.panel
@@ -205,15 +244,18 @@ function DockShellInner<
       const group = api.addGroup({ direction: side === 'top' ? 'above' : side === 'bottom' ? 'below' : side })
       panel.api.moveTo({ group, position: 'center' })
     }, sizeOn(api, id, side))
+    focusMoved(id, fromWindow)
   }
 
   function tabWith(id: TPaneId, other: TPaneId) {
     if (popoutManager.recordOf(other)) return
-    if (popoutManager.recordOf(id)) moveToMainWindow(id)
+    const fromWindow = !!popoutManager.recordOf(id)
+    if (fromWindow) moveToMainWindow(id)
     const panel = apiRef.current?.getPanel(id), target = apiRef.current?.getPanel(other)
     if (!panel || !target || id === other) return
     rememberDock(id)
     keepDockSizes(apiRef.current!, [id], () => panel.api.moveTo({ group: target.group, position: 'center' }))
+    focusMoved(id, fromWindow)
   }
 
   function syncHeaders(api: DockviewApi) {
@@ -223,30 +265,147 @@ function DockShellInner<
     }
   }
 
-  function focusPane(id: TPaneId) {
-    if (workspace === 'sql' && id === 'editor' && workbench.documents.active) {
-      workbench.documents.focusActive()
-      return
+  /** Runs `attempt` at once and on the next frames until it says twice running that focus is in place: a panel that moves to
+   *  its new place after the first try loses it again. The user's next press, or a newer request, ends it. */
+  function focusOnceDrawn(place: 'dock' | 'window', attempt: () => boolean) {
+    const turn = ++focusTurns.current[place], input = windows.inputRevision
+    const again = (left: number, before: boolean) => {
+      if (left) nextFrame(() => {
+        if (turn !== focusTurns.current[place] || input !== windows.inputRevision) return
+        const now = !focusHeld() && attempt()
+        if (!now || !before) again(left - 1, now)
+      })
     }
+    again(focusFrames, attempt())
+  }
+
+  /** Asks the document the main window shows to take the focus; false when it shows none. */
+  function focusDocument(): boolean {
+    const groups = workspace === 'ssis' ? workbench.ssisEditorGroups : workbench.editorGroups
+    if (groups.focusMain()) return true
+    const active = workspace === 'sql' ? workbench.documents.active : undefined
+    if (!active || groups.isPoppedOut(active.id)) return false
+    workbench.documents.focusActive()
+    return true
+  }
+
+  const hasFocus = (id: TPaneId) => !!paneHosts.hosts[id]?.contains(paneHosts.hosts[id].ownerDocument.activeElement)
+  /** The docked panel that has the keyboard. */
+  const dockHolder = () => paneIds.find(id => paneHosts.hosts[id].ownerDocument === root.current?.ownerDocument && hasFocus(id))
+  /** One try at focus in the pane: false while it is not drawn yet. */
+  function enterPane(id: TPaneId): boolean {
     const host = paneHosts.hosts[id]
-    if (!host) return
-    const attempt = () => {
-      if (host.contains(host.ownerDocument.activeElement)) return true
-      const target = host.querySelector<HTMLElement>('[data-pane-focus="selected"]') ?? host.querySelector<HTMLElement>('[data-pane-focus]') ?? host.querySelector<HTMLElement>(focusableSelector)
-      target?.focus()
-      return host.contains(host.ownerDocument.activeElement)
-    }
-    if (!attempt()) requestFrame(() => { attempt() })
+    if (!host || id === 'editor' && focusDocument() || hasFocus(id)) return !host || hasFocus(id)
+    const target = host.querySelector<HTMLElement>('[data-pane-focus="selected"]') ?? host.querySelector<HTMLElement>('[data-pane-focus]') ?? firstFocusable(host)
+    target?.focus()
+    return hasFocus(id)
+  }
+
+  function focusPane(id: TPaneId) {
+    let asked = false, entered = false
+    focusOnceDrawn(popoutManager.recordOf(id) ? 'window' : 'dock', () => {
+      const host = paneHosts.hosts[id]
+      // Once in, it only comes back from nowhere: a page can hand the focus on itself.
+      if (asked && host && (hasFocus(id) || entered && !focusNowhere(host.ownerDocument.activeElement, host))) return true
+      asked = true
+      entered = enterPane(id) || entered
+      return entered && hasFocus(id)
+    })
+  }
+
+  const focusLost = () => !!root.current && !hiddenRef.current && focusNowhere(root.current.ownerDocument.activeElement, root.current)
+  /** Focusing a document makes it the active one and brings its window forward: not from under the user in another window. */
+  const inOtherWindow = () => windows.active() !== windows.main
+
+  /** Focus into a pane that docked again, moved or came into view, when that leaves focus nowhere in the main window. What had
+   *  it (the empty workspace's button, a panel now behind a tab) can lose it a frame or two later, so all of them are watched. */
+  function focusReturned(id: TPaneId) {
+    focusOnceDrawn('dock', () => {
+      if (focusLost() && (id !== 'editor' || !inOtherWindow())) enterPane(id)
+      return false
+    })
+  }
+
+  /** Focus in a window one of its panels left, when that leaves it nowhere there: the panel's tab, which has it after a press on
+   *  its X or a choice in its menu, goes a frame later. */
+  function focusLeft(windowId: string) {
+    focusOnceDrawn('window', () => {
+      const left = popoutManager.records.find(item => item.id === windowId)
+      if (!left || left.window.closed) return true
+      if (focusNowhere(left.window.document.activeElement, left.root)) enterPane(left.active)
+      return false
+    })
+  }
+
+  /** A pane docked out of its own window had the keyboard there, whatever has it in the main window. */
+  function focusMoved(id: TPaneId, fromWindow: boolean) {
+    if (fromWindow && !hiddenRef.current) focusPane(id)
+    else focusReturned(id)
+  }
+
+  /** Focus left nowhere here while another window is in use gets its place once the user comes back without a press. */
+  function focusOnReturn() {
+    mainReturn.current?.dispose()
+    const first = firstFocus(windows.main, () => focusRemaining([]))
+    first.wait()
+    mainReturn.current = first
+  }
+
+  /** Focus that went with the panes `gone` moves to one still shown, the editor first, else to the empty workspace's button.
+   *  Focus elsewhere stays. */
+  function focusRemaining(gone: readonly TPaneId[]) {
+    focusOnceDrawn('dock', () => {
+      const api = apiRef.current, area = root.current
+      if (!api || !area || hiddenRef.current) return true
+      const active = area.ownerDocument.activeElement
+      return !focusLost() && !gone.some(id => paneHosts.hosts[id]?.contains(active)) || enterShown(api, area)
+    })
+  }
+
+  /** One try at focus in a panel that shows: `first` if it does, else the editor, else any, else the empty workspace's button. */
+  function enterShown(api: DockviewApi, area: HTMLElement, first?: TPaneId): boolean {
+    const shown = api.panels.map(panel => panel.id as TPaneId).filter(id => showing(api, id))
+    const next = shown.find(id => id === first) ?? shown.find(id => id === 'editor') ?? shown[0]
+    if (!next) { area.querySelector<HTMLElement>('.dock-empty button')?.focus(); return !focusLost() }
+    if (next === 'editor' && inOtherWindow()) { focusOnReturn(); return true }
+    return enterPane(next)
+  }
+
+  /** Focus once a whole layout replaced the last one: back in the panel `held` that had it, else as `focusRemaining` has it.
+   *  All the frames are watched, as in `focusReturned`: each panel moved, and the empty workspace's button goes later. */
+  function focusRelaid(held: TPaneId | undefined) {
+    focusOnceDrawn('dock', () => {
+      const api = apiRef.current, area = root.current
+      if (api && area && focusLost()) enterShown(api, area, held)
+      return false
+    })
+  }
+
+  /** `front` came forward without being asked to take the keyboard. When that covered the panel `held` that had it, the editor
+   *  gets it, or `front` where the editor does not show: Chromium takes it from what is no longer drawn. */
+  function focusCovered(held: TPaneId | undefined, front: TPaneId) {
+    const api = apiRef.current
+    if (!held || !api || showing(api, held)) return
+    focusRelaid(paneIds.some(id => id === 'editor' && showing(api, id)) ? undefined : front)
+  }
+
+  /** After the layout dialog: back to what had focus before it, or to a panel that shows when the layout chosen there closed or covered that. */
+  function focusAfterManager() {
+    const target = previousFocus.current, area = root.current
+    const there = target?.isConnected && !target.ownerDocument.defaultView?.closed && !parking.current?.contains(target) && target.checkVisibility?.({ visibilityProperty: true }) !== false
+    if (there && !(area && focusNowhere(target, area))) returnFocusTo(target)
+    else focusRemaining([])
   }
 
   function reveal(id: TPaneId, options?: { focus?: boolean; raise?: boolean; raiseInactive?: boolean }) {
     const api = apiRef.current
     const record = popoutManager.recordOf(id)
     if (record) {
+      const covers = record.active !== id && hasFocus(record.active)
       popoutManager.selectInWindow(record.id, id as TPopoutPaneId)
       if (options?.focus || options?.raise) record.window.focus()
       else if (options?.raiseInactive) void window.varia.raisePopout(record.name).catch(() => {})
-      if (options?.focus) focusPane(id)
+      if (options?.focus || covers) focusPane(id)
       return
     }
     if (!api || !ready.current) {
@@ -258,6 +417,7 @@ function DockShellInner<
       })
       return
     }
+    const held = dockHolder()
     let panel = api.getPanel(id)
     if (!panel) {
       const previous = returnLocations.current[id]
@@ -286,6 +446,15 @@ function DockShellInner<
     publishVisibility(api)
     if (options?.focus || options?.raise) focusWindowOf(root.current)
     if (options?.focus) focusPane(id)
+    else if (options?.raise) focusReturned(id)
+    else focusCovered(held, id)
+  }
+
+  function uncover(id: TPaneId) {
+    const panel = apiRef.current?.getPanel(id), held = dockHolder()
+    if (!panel) return
+    panel.group.model.openPanel(panel, { skipSetGroupActive: true })
+    focusCovered(held, id)
   }
 
   function cancelTimer() { if (timer.current) clearTimeout(timer.current); timer.current = null }
@@ -331,6 +500,7 @@ function DockShellInner<
     const api = apiRef.current!
     const previous = snapshot()
     const width = api.width, height = api.height
+    const held = ready.current ? dockHolder() : undefined
     restoring.current = true
     try {
       api.fromJSON(validated, { reuseExistingPanels: true })
@@ -341,10 +511,11 @@ function DockShellInner<
     } catch (err) {
       api.fromJSON(previous, { reuseExistingPanels: true })
       holdSavedWidths(api, previous)
+      if (ready.current) focusRelaid(held)
       throw err
     } finally { restoring.current = false }
     popoutManager.syncWindows(validated.windows ?? [])
-    if (ready.current) publishVisibility(api)
+    if (ready.current) { publishVisibility(api); focusRelaid(held) }
     changed()
   }
 
@@ -407,6 +578,7 @@ function DockShellInner<
     manage,
     reset,
     reveal,
+    uncover,
     close,
     forceClose: performClose,
     location,
@@ -429,6 +601,7 @@ function DockShellInner<
       // A real unmount removes the host before this passive cleanup runs.
       if (host?.isConnected) return
       cancelTimer()
+      mainReturn.current?.dispose()
       subscription.current?.dispose()
       guides.current?.dispose()
       ready.current = false
@@ -453,16 +626,11 @@ function DockShellInner<
     return () => { clearInterval(poll) }
   }, [anyPopout, popoutManager])
 
-  // A file from the command line opens before its pane is in the layout, where nothing takes the focus until Dockview has
-  // placed the pane, in the next frame.
-  useEffect(() => {
-    if (restored && workspace === 'sql') return requestFrame(() => { const { documents } = workbench; documents.focusWaiting(documents.getSnapshot().activeId) })
-  }, [restored])
   useEffect(() => { if (apiRef.current) syncHeaders(apiRef.current) }, [panelTabs])
   useEffect(() => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) }, [hidden])
   useEffect(() => {
     if (!managerMode) return
-    return () => returnFocusTo(previousFocus.current)
+    return () => focusAfterManager()
   }, [managerMode])
 
   function onReady(event: DockviewReadyEvent) {
@@ -581,7 +749,7 @@ function DockShellInner<
     emptyActionLabel: props.emptyActionLabel,
     emptyActionPane: props.emptyActionPane,
     close: id => close(id as TPaneId),
-    reveal: id => reveal(id as TPaneId)
+    reveal: id => reveal(id as TPaneId, { focus: true })
   }), [workspace, paneTitles, props.emptyActionLabel, props.emptyActionPane])
 
   const popoutCommands = useMemo<PopoutCommands<TPopoutPaneId>>(() => ({

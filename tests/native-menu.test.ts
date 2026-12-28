@@ -173,7 +173,7 @@ describe('menu service with native context menus', () => {
     const targets = new MenuTargetService({ commandEnabled: () => true })
     for (const element of [one.tab, two.tab]) targets.register(element.dom, registered => ({ kind: 'documentTab', tabId: (registered as unknown as FakeElement).dataset.tabId }))
     const focus: FocusAdapter = { capture: () => doc.activeElement ?? undefined, restore: target => { (target as FakeElement | undefined)?.focus() } }
-    const menus = new MenuService({ platform: 'darwin', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme, focus, modalOpen: () => state.modal,
+    const menus = new MenuService({ platform: 'darwin', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme, focus, modalOpen: () => state.modal, focusBeside: () => { field.focus() },
       targets, modalContains: element => field.contains(element as unknown as FakeElement), style: 'native', ...(options.api === false ? {} : { api: main.api }) })
     cleanups.push(() => { menus.dispose(); fixture.dispose() })
     const event = (target: FakeElement, x = 10, y = 20) => ({ target: target as unknown as EventTarget, clientX: x, clientY: y, preventDefault: () => {} })
@@ -194,6 +194,32 @@ describe('menu service with native context menus', () => {
     main.requests[0].close()
     await vi.waitFor(() => expect(fixture.documents.getSnapshot().documents.map(document => document.id)).toEqual([first.id]))
     expect(one.tab.hasAttribute('data-menu-target')).toBe(false)
+  })
+  it('gives focus back to where it was before a right-click on a tab when nothing is chosen, and to the tab for a choice that comes after the close', async () => {
+    const { main, menus, doc, one, two, field, event, fixture } = setup()
+    doc.activeElement = field
+    menus.openFromEvent(event(one.button))
+    expect(doc.activeElement).toBe(one.button)
+    main.requests[0].close()
+    await settle()
+    expect(doc.activeElement).toBe(field)
+    const focused: unknown[] = []
+    fixture.commands.onWillExecute(() => focused.push(doc.activeElement))
+    main.choose({ token: 1, id: 'document.pin' })
+    expect(focused).toEqual([one.button])
+    // With the focus nowhere before, the document shown gets it.
+    doc.activeElement = null
+    menus.openFromEvent(event(one.button))
+    main.requests[1].close()
+    await settle()
+    expect(doc.activeElement).toBe(field)
+    // A newer menu keeps the focus it took.
+    doc.activeElement = field
+    menus.openFromEvent(event(one.button))
+    menus.openFromEvent(event(two.button))
+    main.requests[2].close()
+    await settle()
+    expect(doc.activeElement).toBe(two.button)
   })
   it('says why a chosen item does not apply after all, as the workbench\'s own menu does', () => {
     const { main, menus, one, event, fixture } = setup()

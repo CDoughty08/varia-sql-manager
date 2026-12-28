@@ -12,6 +12,7 @@ import type { DistinctList } from './ResultClient'
 import type { EntryKey, ResultsService } from './ResultsService'
 import { formatCount, plural } from './status'
 import { waitingQueryOf } from '../core/focus'
+import { watchCovered } from '../core/windows'
 import SearchField from '../kit/SearchField'
 
 /** The column the popover filters, and its band (`GridView.filterAnchor`): the popover opens beside it, never over it. */
@@ -461,9 +462,11 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     const dismiss = () => onClose(false)
     owner?.addEventListener('varia-dismiss-output', dismiss)
     doc.addEventListener('pointerdown', press, true)
+    const covered = watchCovered(grid, dismiss)
     return () => {
       owner?.removeEventListener('varia-dismiss-output', dismiss)
       doc.removeEventListener('pointerdown', press, true)
+      covered.dispose()
     }
   }, [grid, onClose, owner])
 

@@ -1077,6 +1077,12 @@ export const ssisDockingGuides = page => page.locator('.docking-guides[data-pane
 export const ssisDocumentTabs = page => page.locator(ssisScope).getByRole('tablist', { name: 'SSIS documents', exact: true })
 export const ssisDocumentTab = (page, name) => ssisDocumentTabs(page).getByRole('tab', { name })
 export const ssisEditorGroups = page => page.locator(`${ssisScope} .editor-groups .dv-groupview`)
+/** The controls of the comparison that are cut off at its right edge, and whether its counts of changes stand on one line in it. */
+export const ssisDiffFit = diffView => diffView.evaluate(view => {
+  const { right } = view.getBoundingClientRect(), counts = view.querySelector('.ssis-diff-summary-counts').getBoundingClientRect()
+  const controls = [...view.querySelectorAll('.ssis-sdiff-header :is(button, select), .ssis-diff-tree-hdr select')]
+  return { cut: controls.filter(control => control.getBoundingClientRect().right > right).map(control => control.textContent), countsOnOneLine: counts.right <= right && counts.height < 24 }
+})
 export const ssisExplorerHeader = page => page.locator(part.ssisExplorerHeader)
 export const ssisExplorerFooter = page => page.locator(part.ssisExplorerFooter)
 /** Moves a pane through its ⋯ menu: left, right, top, bottom, close, window, main, or tab:<pane>. */

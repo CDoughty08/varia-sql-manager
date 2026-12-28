@@ -447,10 +447,10 @@ export function shellContribution(
     commands.register('pane.tabWithProperties', ssisTabWith('properties')),
     commands.register('pane.tabWithColumnLineage', ssisTabWith('columnLineage')),
     commands.register('ssisWindow.solutionExplorer', { run: () => { getSsisHost?.()?.reveal('solutionExplorer', { focus: true }) } }),
-    commands.register('ssisWindow.variables', { run: () => { getSsisHost?.()?.reveal('variables', { raise: true }) } }),
+    commands.register('ssisWindow.variables', { run: () => { getSsisHost?.()?.reveal('variables', { focus: true }) } }),
     commands.register('ssisWindow.search', { run: () => { getSsisHost?.()?.reveal('search', { focus: true }) } }),
     commands.register('ssisWindow.properties', { run: () => { getSsisHost?.()?.reveal('properties', { focus: true }) } }),
-    commands.register('ssisWindow.columnLineage', { run: () => { getSsisHost?.()?.reveal('columnLineage', { raise: true }) } }),
+    commands.register('ssisWindow.columnLineage', { run: () => { getSsisHost?.()?.reveal('columnLineage', { focus: true }) } }),
     commands.register('window.togglePanelTabs', { run: () => shellOptions.togglePanelTabs() })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }

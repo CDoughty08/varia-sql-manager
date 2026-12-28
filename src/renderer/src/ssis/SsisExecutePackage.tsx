@@ -9,6 +9,7 @@ import {
 import { ssisPresetLimits } from '../../../shared/ssis/presets.ts'
 import type { SsisPackageExecuteModel, SsisParameter } from '../../../shared/ssis/schema.ts'
 import { ssisValueHint } from '../../../shared/ssis/values.ts'
+import { watchCovered } from '../core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { Chip } from '../kit/Chip'
@@ -538,7 +539,8 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
       setPresetsOpen(false)
     }
     ownerDoc.addEventListener('pointerdown', onPointerDown)
-    return () => { ownerDoc.removeEventListener('pointerdown', onPointerDown) }
+    const covered = watchCovered(presetsTriggerRef.current, () => setPresetsOpen(false))
+    return () => { ownerDoc.removeEventListener('pointerdown', onPointerDown); covered.dispose() }
   }, [presetsOpen])
 
   // An option's popover follows its button as a short page scrolls, and goes once the button is out of the page.
