@@ -641,6 +641,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     const tab = strip.appendChild(document.createElement('div'))
     tab.className = 'dv-tab'
     tab.tabIndex = 0
+    tab.appendChild(document.createElement('div')).dataset.tabId = 't1'
     tab.focus()
     view.remount()
     await settle()
@@ -648,6 +649,49 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     expect(statusRegion().textContent).toBe('Query t1: Run this query? Waiting for cost confirmation.')
     await act(async () => { button(view.form()!, 'Cancel').click() })
     await expect(answer).resolves.toEqual({ run: false })
+  })
+
+  it('takes focus from its own tab for a run started there, gives it back, and leaves it on another tab', async () => {
+    const { costPrompts, workbench } = makeWorkbench()
+    const view = mountQuery(workbench, 't1')
+    const strip = view.queryDocument.appendChild(document.createElement('div'))
+    strip.className = 'dv-tabs-and-actions-container'
+    const tabOf = (id: string) => {
+      const tab = strip.appendChild(document.createElement('div'))
+      tab.className = 'dv-tab'
+      tab.tabIndex = 0
+      tab.appendChild(document.createElement('div')).dataset.tabId = id
+      return tab
+    }
+    // A click on a tab leaves focus on it; Execute, pressed with the mouse, does not move it.
+    const own = tabOf('t1'), other = tabOf('t2')
+    const ask = async (name: string) => { let answer!: Promise<CostPromptAnswer>; await act(async () => { answer = costPrompts.ask(request('t1', name)) }); return { answer } }
+    own.focus()
+    const first = await ask('from-its-tab')
+    expect(document.activeElement).toBe(button(view.form()!, 'Cancel'))
+    await act(async () => { button(view.form()!, 'Cancel').click() })
+    await expect(first.answer).resolves.toEqual({ run: false })
+    expect(document.activeElement).toBe(own)
+    other.focus()
+    const second = await ask('from-another-tab')
+    expect(document.activeElement).toBe(other)
+    await act(async () => { button(view.form()!, 'Cancel').click() })
+    await expect(second.answer).resolves.toEqual({ run: false })
+    // Arrowed onto the tab of a query already running its checks: the prompt they end in leaves the strip its focus.
+    view.unmount()
+    let run = 'run-1'
+    Object.assign(workbench, { queries: { getSnapshot: () => ({ t1: { running: { queryId: run } } }) } })
+    view.remount()
+    own.focus()
+    const third = await ask('checks-running')
+    expect(document.activeElement).toBe(own)
+    await act(async () => { button(view.form()!, 'Cancel').click() })
+    await expect(third.answer).resolves.toEqual({ run: false })
+    run = 'run-2'
+    const fourth = await ask('run-since')
+    expect(document.activeElement).toBe(button(view.form()!, 'Cancel'))
+    await act(async () => { button(view.form()!, 'Cancel').click() })
+    await expect(fourth.answer).resolves.toEqual({ run: false })
   })
 
   it('keeps focus in the prompt on a press on its backdrop, the query behind it', async () => {

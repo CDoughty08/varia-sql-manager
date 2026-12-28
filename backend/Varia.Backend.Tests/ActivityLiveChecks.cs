@@ -54,6 +54,8 @@ internal static class ActivityLiveChecks
         "@p0" => statement?[1],
         "@s0" => statement?[2],
         "@e0" => statement?[3],
+        "@own" => OwnSql.BatchPattern,
+        "@ownCall" => OwnSql.CallPattern,
         _ => null
     };
 

@@ -44,6 +44,18 @@ it('shows a query window\'s connection as the main window does: a dot and the se
   expect(status().querySelector('.query-status-state')!.classList.contains('visually-hidden')).toBe(true)
   expect(status().querySelector('.query-status-server')!.textContent).toContain('c1.example')
 
+  // The bar takes the running color only once a query has run long enough to see it.
+  const query = vi.spyOn(f.queries, 'getSnapshot'), bar = () => host.querySelector<HTMLElement>('footer')!.dataset.state
+  const showRun = async (startedAt: number) => {
+    query.mockReturnValue({ [tab.id]: { running: { queryId: 'run', connectionId: 'c1', startedAt } } })
+    await act(async () => { f.documents.rename(tab.id, `Popout ${startedAt}.sql`) })
+  }
+  await showRun(Date.now() + 60_000)
+  expect(bar()).toBe('ready')
+  await showRun(1)
+  expect(bar()).toBe('executing')
+  query.mockRestore()
+
   await act(async () => { f.connections.markLostBefore(Number.MAX_SAFE_INTEGER) })
   expect(host.querySelector('footer .backend-status')).toBeNull()
   expect(status().dataset.compact).toBeUndefined()

@@ -1297,7 +1297,7 @@ internal sealed class SqlServerMultiRunner(
             return ("timedOut", new MultiTargetError("TIMEOUT", MultiQueryCoordinator.TimeoutMessage(target.UsedDefaultTransactionTimeout), b, it));
         if (isTransaction && target.IsUserCancelled?.Invoke() == false)
             return ("rolledBack", null);
-        return ("cancelled", new MultiTargetError("CANCELLED", "The query was canceled.", b, it));
+        return ("cancelled", new MultiTargetError("CANCELLED", MultiQueryCoordinator.CancelledSentence, b, it));
     }
 
     internal static bool IsSessionLostError(Exception error, SqlConnection? connection) =>

@@ -17,9 +17,16 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   With text selected it reads **Run Selection**, and a filled label gives the lines (`Line N` / `Lines N–M`); a click inside
   the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.
   Once the query is sent, the button becomes a red **Cancel** with a live timer (`1.4s`), in the same place and with the
-  keyboard focus it had. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost
-  question waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query**
-  or what it waits for instead of **Executing**. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
+  keyboard focus it had. A press cancels from the start, and the bar's other controls take no input, but the red button,
+  the gray controls, the running color and text of the status bar and the output, and the tab's spinner appear only after
+  0.3 seconds, counted from when the query is sent, so a quick query does not flash them, also after you answer a
+  question. While Varia checks the query's safety or estimates its cost, and while a safety, Run Mode or cost question
+  waits, nothing runs yet: Cancel is neutral and shows no time, and the query's tab says **Checking the query** or what
+  it waits for instead of **Executing**. After you press Cancel, the button and the output's status line say
+  **Canceling…** until the server has stopped the query; more presses do nothing, and **Query › Cancel Executing Query**
+  is unavailable. The tab keeps its spinner and says it in its tooltip. The query window's status bar says it too when it is on (**Show query window status bar**, off by
+  default), and so does the window's status bar for a query on several servers. If the server found
+  nothing to stop, Cancel comes back. One unified **Plan ▾** menu holds **Include Actual Plan**, **Include Live
   Plan** and **Display Estimated Plan**, with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live
   Plan`, or `Actual + Live`) in the room of the longest one, so a choice moves no button after it; it returns focus to the
   query (`QueryBar.tsx`).
@@ -29,7 +36,7 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   its button says **Plan** in every state. At 960 px or less the key hint on Execute and the words of **Parse**, **Client
   Statistics** and **Read-Only** go, while the room of the scope label shrinks. In a bar of 700 px or less the scope
   label goes too, then the **Plan** label and the long words (**Run Selection** becomes **Run**, Cancel shows only its
-  time), and in the narrowest splits every button is an icon. Beside a BigQuery query's **Parameters** button the scope
+  time, and a query being canceled a spinner), and in the narrowest splits every button is an icon. Beside a BigQuery query's **Parameters** button the scope
   label goes at 860 px, so the estimate keeps its price. Wherever the label may be missing, a ring around Execute says
   that only the selection runs.
 - **Open transaction.** Its chip appears in the scope label's room, so no button moves when a transaction starts or ends:
@@ -137,7 +144,8 @@ Last Query, or results while focus is in the results pane):
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
 - **Disconnected queries** show their connection's name (the server's when it has none), as the query and status bars do, and an
   unplugged icon in place of the session chip; the tab's tooltip and description say Disconnected. A preset environment
-  such as PROD is never cut short there: a long name gives way.
+  such as PROD is never cut short there: a long name gives way. Database Properties, Table Properties, New Database and Restore
+  Database have the same icon after their name while their server is disconnected.
 - **Least width.** A group is at least 240 px wide, so its tab still shows a new query's name and number. In a pane too
   narrow for that it is four fifths of an equal share, so the dividers can always move (`EditorAreaController.fitGroups`).
   A tab under 140 px hides Pin (its menu still pins) and the environment.

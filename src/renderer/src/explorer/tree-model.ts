@@ -103,6 +103,8 @@ export interface TreeNode {
   connectionFolderId?: string
   /** Live connected server count for a `connectionFolder` header node. */
   connectionFolderLiveCount?: number
+  /** Every connection of a `connectionFolder` header node, with the saved ones that have no server in the tree (`total` counts its rows). */
+  connectionFolderTotal?: number
   note?: NodeNote
 }
 /** Whether a tree node is a server root (whether top-level or grouped inside a Connection Folder). */

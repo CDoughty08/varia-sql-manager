@@ -408,7 +408,7 @@ describe('run-only editor lifetime', () => {
       notifications: { notify }, editorPeek: { cancelHover: vi.fn() },
       sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,
         hintBinding: () => ({ documentId: tab, key: 'sql', context: { providerId: doc.provider }, epoch: 1 }) },
-      queries: { ...listen, executionVersion: () => 1, sessionLocation: () => 'US', getSnapshot: () => ({}) },
+      queries: { ...listen, executionVersion: () => 1, sessionLocation: () => 'US', sessionNamesChanged: () => false, getSnapshot: () => ({}) },
       backend: { ...listen, getSnapshot: () => ({ state: { status: 'ready', generation: 3 } }) },
       settings: { ...listen, getSnapshot: () => ({ values, revision: 1 }), get: (key: keyof SettingsValues) => values[key] },
       documents: { ...listen, get: () => doc, activeEditors: () => [editor], getSnapshot: () => ({ activeId }) },

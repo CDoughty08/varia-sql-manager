@@ -133,6 +133,8 @@ export interface ExecutionOutputDockProps {
   readonly onRefreshLint?: () => void
   readonly onValidatePackage?: () => void
   readonly onClearValidation?: () => void
+  /** Whether a problem has a place to go to; without one its row has no arrow. */
+  readonly canJumpToDiagnostic?: (diagnostic: SsisDiagnosticItem) => boolean
   readonly onJumpToDiagnostic?: (diagnostic: SsisDiagnosticItem) => void
   readonly onClear: () => void
   readonly onClose: () => void
@@ -746,6 +748,7 @@ export function ExecutionOutputDock({
   onRefreshLint,
   onValidatePackage,
   onClearValidation,
+  canJumpToDiagnostic,
   onJumpToDiagnostic,
   onClear,
   onClose,
@@ -888,6 +891,7 @@ export function ExecutionOutputDock({
       onRefreshLint={onRefreshLint ?? (() => {})}
       onValidatePackage={onValidatePackage ?? (() => {})}
       onClearValidation={onClearValidation}
+      canJumpToDiagnostic={canJumpToDiagnostic ?? (() => false)}
       onJumpToDiagnostic={onJumpToDiagnostic ?? (() => {})}
     /> : <ExecutionOutputLog
       status={status}

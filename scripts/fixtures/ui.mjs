@@ -86,7 +86,8 @@ export const part = {
   /** The results search box (input, count, Previous and Next, Data or Columns), whose field keeps its whole placeholder until every group has folded. */
   resultsSearch: '.results-search',
   outputToolbar: '.output-toolbar',
-  outputStatus: '.output-status',
+  // Not while a run that only just started still leaves what the line said before it.
+  outputStatus: '.output-status:not([data-run-starting])',
   jobProgress: '.job-strip:has(> .job-done)',
   jobNotice: '.job-notice',
   /** How the last operation over a whole result ended when it did not finish (Sort cancelled. …), beside the toolbar's strip. */
@@ -270,6 +271,7 @@ export const part = {
   // The document frame
   documentHeader: '.document-header',
   documentProgress: '.document-progress',
+  documentStateRoom: '.document-state-room',
   /** The header's kind of document ("Folder Properties") and the fact line. */
   documentSubtitle: '.document-subtitle',
   documentFacts: '.document-facts',
@@ -795,6 +797,8 @@ export const editorDocumentKeys = process.platform === 'darwin'
   ? { top: 'Meta+ArrowUp', bottom: 'Meta+ArrowDown' }
   : { top: 'Control+Home', bottom: 'Control+End' }
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
+/** The space that lines a label up with the others. */
+export const queryHintGaps = scope => editorViewLines(scope).locator('.query-hint-gap')
 /** Whether a hint label is drawn at the window point. */
 export const queryHintAt = (page, point) => page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.query-hint-inline'), point)
 export const queryHintSeams = scope => queryHintLabels(scope).evaluateAll(parts => parts.slice(1).map((span, index) => {
@@ -1175,6 +1179,19 @@ export const outputToolbar = scope => outputPane(scope).getByRole('toolbar', { n
 export const resultsToolbar = page => outputPane(page).getByRole('toolbar', { name: 'Results tools', exact: true })
 /** A comparison's toolbar, above its grid in the grid's frame (sides, ⇄, Layout, Exact text and its live region). */
 export const comparisonTools = (page, name) => resultGrid(page, name).locator('xpath=..').getByRole('toolbar', { name: 'Comparison tools', exact: true })
+/** Where each control of a comparison's toolbar starts, by its name: none of them moves while a change of it runs. */
+export const comparisonControls = tools => tools.getByRole('button').evaluateAll(buttons => buttons.filter(button => button.getClientRects().length > 0).map(button => `${button.dataset.control} ${button.getBoundingClientRect().x.toFixed(1)}`))
+/** Draws every comparison's toolbar `width` px wide in place of its pane's width (undefined: as before), so a check reaches the
+ *  widths where it folds in any window and with any font. */
+export const setComparisonToolsWidth = (page, width) => page.evaluate(value => {
+  const sheet = window.variaComparisonWidth ??= new CSSStyleSheet()
+  sheet.replaceSync(value === undefined ? '' : `.rg-compare-bar { width: ${value}px; }`)
+  if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+}, width)
+/** The groups a comparison's toolbar has folded away, in order ('' for none). */
+export const comparisonToolsFold = tools => tools.evaluate(bar => bar.dataset.fold ?? '')
+/** The narrowest a comparison's toolbar shows everything in, once it has room to spare. */
+export const comparisonToolsNeed = tools => tools.evaluate(bar => !bar.dataset.fold ? Math.ceil(bar.getBoundingClientRect().width - bar.querySelector('.rg-compare-gap').getBoundingClientRect().width) : undefined)
 /** The names of a comparison's sides its toolbar cuts short. */
 export const comparisonSidesCut = tools => tools.getByRole('group', { name: 'Sides', exact: true }).locator('.rg-compare-side').evaluateAll(sides => sides.filter(side => side.scrollWidth > side.clientWidth + 1).map(side => side.textContent))
 /** The results search box's visible count, and its live region, which says only the settled count. */
@@ -1226,6 +1243,8 @@ export const cellPreviewMatchShown = page => cellPreview(page).evaluate(panel =>
   const box = panel.querySelector('.find-widget').getBoundingClientRect(), view = panel.querySelector('.monaco-editor').getBoundingClientRect(), match = panel.querySelector('.currentFindMatch')?.getBoundingClientRect()
   return match && match.top >= box.bottom - 1 && match.bottom <= view.bottom + 1 ? panel.querySelector('.find-widget .matchesCount').textContent : undefined
 })
+/** How tall the pivot builder's scrolling fields are. */
+export const pivotFieldsHeight = page => pivotPanel(page).locator('.pivot-body').evaluate(element => element.clientHeight)
 /** The pivot builder beside the grids (PivotPanel): its source, row groups, column group and values, then Build Pivot. */
 export const pivotPanel = page => outputPane(page).getByRole('complementary', { name: 'Pivot', exact: true })
 /** The builder's head facts: how many rows its source has ("100 rows", or "… as sorted and filtered"). */
@@ -1829,12 +1848,12 @@ export const fieldHint = frame => frame.locator(part.fieldHint)
 export const livePill = scope => scope.locator(part.livePill)
 /** A document's title, its one level 1 heading. */
 export const documentTitle = frame => frame.getByRole('heading', { level: 1 })
-/** What the document is doing now ("Saving the job…"), in the room its header has left over. */
+/** What the document is doing now ("Saving the job…"), in the room its header has left over, or the state's while that is awaited. */
 export const documentProgress = frame => documentHeader(frame).locator(part.documentProgress)
 /** What is wrong with where a header's parts are: a path cut while the progress has room, a chevron without its step's words, a part cut before the one that
  *  gives way ahead of it has gone, a title that is cut, or a part of the heading that runs past it towards the buttons. Empty when all fit. */
-export const documentHeadingProblems = frame => documentTitle(frame).evaluate((title, { progress, pill, pillLabel, subtitle }) => {
-  const heading = title.parentElement, end = heading.getBoundingClientRect().right, room = heading.querySelector(progress)?.getBoundingClientRect().width ?? 0
+export const documentHeadingProblems = frame => documentTitle(frame).evaluate((title, { progress, stateRoom, pill, pillLabel, subtitle }) => {
+  const heading = title.parentElement, end = heading.getBoundingClientRect().right, room = heading.querySelector(`:scope > ${progress}`)?.getBoundingClientRect().width ?? 0
   const cut = [...heading.querySelectorAll('nav li > :first-child')].filter(crumb => crumb.scrollWidth > crumb.clientWidth).map(crumb => crumb.textContent)
   // What shows of a box inside the path, which hides the steps it has no room for.
   const shown = item => {
@@ -1851,14 +1870,17 @@ export const documentHeadingProblems = frame => documentTitle(frame).evaluate((t
     text.selectNodeContents(item)
     return text.getBoundingClientRect().width > item.getBoundingClientRect().width + 0.005
   }
-  const words = [...heading.children].filter(item => item.matches(pill)).flatMap(item => [...item.querySelectorAll(pillLabel)]), widthOf = item => item?.getBoundingClientRect().width ?? 0
+  const words = [...heading.querySelectorAll(`:scope > ${pill}, :scope > ${stateRoom} > ${pill}`)].flatMap(item => [...item.querySelectorAll(pillLabel)]), widthOf = item => item?.getBoundingClientRect().width ?? 0
   const about = widthOf(heading.querySelector(subtitle))
+  // The room of a document without a state of its own, while nothing stands in it.
+  const spare = widthOf([...heading.querySelectorAll(`:scope > ${stateRoom}:not([data-room])`)].find(item => !item.textContent))
   const early = [...words.filter(label => isCut(label) && about > 1).map(label => `the state "${label.textContent}" is cut beside ${about.toFixed(1)} px of the words after the title`),
-    ...isCut(title) ? words.filter(label => widthOf(label) > 1).map(label => `the title is cut beside ${widthOf(label).toFixed(1)} px of the state "${label.textContent}"`) : []]
+    ...isCut(title) ? words.filter(label => widthOf(label) > 1).map(label => `the title is cut beside ${widthOf(label).toFixed(1)} px of the state "${label.textContent}"`) : [],
+    ...isCut(title) && spare > 1 ? [`the title is cut beside ${spare.toFixed(1)} px of empty room`] : []]
   return [...early, ...bare.length ? [`the path shows a chevron without its words (${bare.join(', ')})`] : [], ...cut.length && room > 1 ? [`the path is cut (${cut.join(', ')}) beside ${Math.round(room)} px kept for progress`] : [],
     ...title.scrollWidth > title.clientWidth ? [`the title is cut to ${title.clientWidth} of ${title.scrollWidth} px`] : [],
     ...[...heading.children].filter(item => item.getBoundingClientRect().right > end + 0.5).map(item => `${item.textContent} ends ${Math.round(item.getBoundingClientRect().right - end)} px past the heading`)]
-}, { progress: part.documentProgress, pill: part.statusPill, pillLabel: part.statusPillLabel, subtitle: part.documentSubtitle })
+}, { progress: part.documentProgress, stateRoom: part.documentStateRoom, pill: part.statusPill, pillLabel: part.statusPillLabel, subtitle: part.documentSubtitle })
 /** The header's controls and verbs, a group named after the document's title. */
 export const documentActions = (frame, title) => frame.getByRole('group', named(title + ' actions'))
 export const documentContent = frame => frame.locator(part.documentContent)

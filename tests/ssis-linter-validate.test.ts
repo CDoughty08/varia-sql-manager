@@ -92,6 +92,7 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
       onRefreshLint: () => {},
       onValidatePackage: () => {},
       onClearValidation: () => {},
+      canJumpToDiagnostic: () => true,
       onJumpToDiagnostic: onJump
     }))
 
@@ -134,6 +135,7 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
       onRefreshLint: () => {},
       onValidatePackage: () => {},
       onClearValidation: onClear,
+      canJumpToDiagnostic: () => true,
       onJumpToDiagnostic: () => {}
     }))
 

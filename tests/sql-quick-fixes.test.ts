@@ -1505,7 +1505,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     let execution = 0, state: QueryState = {}
     const listeners = new Set<() => void>()
     const queries = {
-      getSnapshot: () => ({ 'doc-1': state }), executionVersion: () => execution, sessionLocation: () => undefined,
+      getSnapshot: () => ({ 'doc-1': state }), executionVersion: () => execution, sessionLocation: () => undefined, sessionNamesChanged: () => execution > 0,
       subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
     }
     const text = `SELECT * FROM ${table}; SET @@dataset_id = 'other'`
@@ -1554,7 +1554,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     let changed!: () => void
     const { service, model } = setupService({
       text: 'SELECT * FROM `my-proj.sales.orders`', languageId: 'googlesql',
-      queries: { getSnapshot: () => ({ 'doc-1': state }), executionVersion: () => 1, sessionLocation: () => 'US',
+      queries: { getSnapshot: () => ({ 'doc-1': state }), executionVersion: () => 1, sessionLocation: () => 'US', sessionNamesChanged: () => true,
         subscribe: fn => { changed = fn; return () => {} } },
       tables: { 'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id')]) }
     })

@@ -15,7 +15,7 @@ import BigQueryJobCard, { jobLinkConnection } from './BigQueryJobCard'
 import { findErrorSpanAtLine, MessagesDocumentBuilder, visibleErrorSpansWithLine, type IndexedMessage, type MessageLineSpan, type MessagesDocumentView } from './messages-document'
 import type { MessagesViewState, MessagePosition } from './messages-view-state'
 import { registerMessagesEditor } from './messages-editor-registry'
-import { endedStatus, formatCount, plural } from './status'
+import { endedStatus, formatCount, isRunError, plural } from './status'
 
 export { jobLinkConnection }
 
@@ -24,6 +24,8 @@ const exactContentWidgetPreference = 0 // monaco.editor.ContentWidgetPositionPre
 const belowContentWidgetPreference = 2 // monaco.editor.ContentWidgetPositionPreference.BELOW
 const noInjectedCursorStops = 0 // monaco.editor.InjectedTextCursorStops.None
 const rightOverviewRulerLane = 4 // monaco.editor.OverviewRulerLane.Right
+/** monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges: a line appended after a message is not part of it. */
+const neverGrowsWhenTypingAtEdges = 1
 /** What the log keeps of a pane `height` high beside its jobs (`--dock-log` in styles.css). */
 export const logKeepsPx = (height: number) => Math.min(96, Math.max(56, height * 0.25))
 const minDockHeightPx = 110
@@ -146,7 +148,7 @@ function buildDecorationsForSpans(
           endLineNumber: span.startLine,
           endColumn: Math.min(span.targetPrefixLength + 1, model.getLineMaxColumn(span.startLine))
         },
-        options: { inlineClassName: 'messages-target-tag-inline' }
+        options: { stickiness: neverGrowsWhenTypingAtEdges, inlineClassName: 'messages-target-tag-inline' }
       })
     }
     if (span.kind === 'error') {
@@ -158,6 +160,7 @@ function buildDecorationsForSpans(
           endColumn
         },
         options: {
+          stickiness: neverGrowsWhenTypingAtEdges,
           inlineClassName: 'messages-error-text',
           linesDecorationsClassName: 'messages-error-gutter',
           ...errorColor ? { overviewRuler: { color: errorColor, position: rightOverviewRulerLane } } : {}
@@ -178,6 +181,7 @@ function buildDecorationsForSpans(
               endColumn: headerEndColumn
             },
             options: {
+              stickiness: neverGrowsWhenTypingAtEdges,
               after: {
                 content: ' ' + '\u00A0'.repeat(spacerChars),
                 inlineClassName: 'messages-link-spacer',
@@ -195,7 +199,7 @@ function buildDecorationsForSpans(
           endLineNumber: endLine,
           endColumn
         },
-        options: { inlineClassName: 'messages-notice-text' }
+        options: { stickiness: neverGrowsWhenTypingAtEdges, inlineClassName: 'messages-notice-text' }
       })
     }
   }
@@ -280,7 +284,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     const counts = new Map<string, number>()
     if (!multi) return counts
     for (const entry of tab.messages) {
-      if (entry.kind !== 'error') continue
+      if (!isRunError(entry)) continue
       const key = entry.targetKey ?? coordinatorFilter
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }
@@ -971,7 +975,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     if (hasMonaco || !visible) return
     const element = logElementRef.current
     if (!element) return
-    const error = firstError ? filtered.findIndex(item => item.entry.kind === 'error') : -1
+    const error = firstError ? filtered.findIndex(item => isRunError(item.entry)) : -1
     if (error >= 0) {
       if (shownError.current === error) return
       shownError.current = error

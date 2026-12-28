@@ -239,7 +239,9 @@ function serviceFixture() {
   const key = service.getSnapshot().t1!.sets[0].key
   service.registerGrid('t1', key, { selectAll: () => {}, repaint: () => {}, fitColumn: () => {}, filterColumn: () => {} })
   const tab = () => service.getSnapshot().t1!
-  return { client, service, remote, key, tab, api }
+  const failures: string[] = []
+  events.subscribe(event => { if (event.type === 'results.failed') failures.push(event.text) })
+  return { client, service, remote, key, tab, api, failures }
 }
 
 describe('a windowed grid in the results service', () => {
@@ -277,12 +279,15 @@ describe('a windowed grid in the results service', () => {
     f.service.cycleSort('t1', f.key, 0)
     await vi.waitFor(() => expect(f.service.sortOf('t1', f.key)).toBeUndefined())
     expect(f.tab().jobNotice).toBe('')
+    expect(f.failures).toEqual([])
   })
   it('says why a failed remote sort did not apply', async () => {
     const f = serviceFixture()
     f.remote.view.mockRejectedValueOnce(new Error('BigQuery ran out of resources.'))
     f.service.cycleSort('t1', f.key, 0)
-    await vi.waitFor(() => expect(f.tab().jobNotice).toBe('Could not sort the results: BigQuery ran out of resources.'))
+    await vi.waitFor(() => expect(f.failures).toEqual(['Could not sort the results: BigQuery ran out of resources.']))
+    // Not beside the run's own summary, which says it completed.
+    expect(f.tab().jobNotice).toBe('')
   })
   it('refuses the filters that name the grid\'s rows, saying why', () => {
     const f = serviceFixture()

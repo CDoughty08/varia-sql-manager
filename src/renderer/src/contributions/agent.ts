@@ -58,6 +58,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     if (explorerNodeOf(args) || !args?.tabId) return undefined
     const id = monitorOf(args), fleet = id ? undefined : fleetOf(args)
     if (!id && !fleet) return undefined
+    if (id && !jobActivity.isLive(id)) return 'Reconnect to the server to view its history.'
     const count = id ? jobActivity.selectedCount(id) : fleet!.selectedRows.length
     if (fleet && count > 0 && !fleetJobActivity.selectedServer()) return 'Select jobs from one server to view their history.'
     return count === 0 ? 'Select one or more jobs to view their history.' : count > agentLimits.historyJobs ? `Select at most ${agentLimits.historyJobs} jobs to view their history.` : undefined

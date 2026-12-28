@@ -31,8 +31,8 @@ vi.mock('../src/renderer/src/grid/GridView', async importOriginal => {
 const cleanups: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanups.splice(0)) dispose() })
 
-function setup() {
-  const f = workbenchFixture()
+function setup(options: Parameters<typeof workbenchFixture>[0] = {}) {
+  const f = workbenchFixture(options)
   f.api.push(readyBackend())
   f.connect(connectionInfo('source'))
   // Exercise the document and place subscriptions without mounting twenty message grids.
@@ -165,6 +165,12 @@ const run = (id: number, status = 7) => ({ ok: true as const, value: { elapsedMs
 const type = (field: HTMLInputElement, text: string) => act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text); field.dispatchEvent(new Event('input', { bubbles: true })) })
 const button = (root: ParentNode, name: string) => [...root.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
 const settle = () => act(() => settled(6))
+/** How the page's title may shrink: the shared rule, or the last one after it that matches this title. */
+const titleFlex = (host: HTMLElement) => {
+  const title = host.querySelector('.document-title')!
+  return stylesheetRules().filter(rule => rule.at.length === 0 && rule.selector.includes('.document-title') && title.matches(rule.selector))
+    .flatMap(rule => rule.declarations).filter(({ property }) => property === 'flex').at(-1)!.value
+}
 /** Enter on the first row of a package's Runs. */
 const openRow = async (host: HTMLElement) => {
   const rows = host.querySelector<HTMLElement>('[role="grid"][aria-label="Runs"]')!
@@ -359,9 +365,10 @@ it('never keeps a run read before a reconnect while the next one is read', async
   expect(host.querySelector('.document-title')!.textContent).toBe('Execution 104')
   expect(host.querySelector('.ssis-run')).toBeNull()
   expect(host.querySelector('.skeleton')).not.toBeNull()
-  expect(button(host, 'Re-run…')).toBeUndefined()
-  // The arrow goes with that run, and has its focus again once this one is read.
-  expect(document.activeElement).toBe(host.querySelector('.ssis-document'))
+  expect(button(host, 'Re-run…').disabled).toBe(true)
+  // The arrow waits with the rest of the header, and keeps its focus.
+  expect(document.activeElement).toBe(button(host, 'Older run'))
+  expect(button(host, 'Older run').getAttribute('aria-disabled')).toBe('true')
   await act(async () => answer())
   await settle()
   expect(document.activeElement).toBe(button(host, 'Older run'))
@@ -679,7 +686,7 @@ it('takes the focus along from a run\'s own tab: to the same arrow or bar of the
   await press(host.querySelector<HTMLElement>('.ssis-history-bar[data-run="102"]')!)
   expect(title()).toBe('Execution 102')
   expect((document.activeElement as HTMLElement).dataset.run).toBe('102')
-  // A run that cannot be read has no arrows: its first button.
+  // A run that cannot be read has no run beside it to step to: its first button that works.
   await press(button(host, 'Older run'))
   expect(title()).toBe('Execution 101')
   expect(document.activeElement).toBe(button(host, 'Refresh'))
@@ -940,6 +947,10 @@ it('keeps room in the heading for a stop on its way, so its chip moves nothing t
   expect(least).toMatchObject({ flex: '1 1 0', 'max-width': 'max-content' })
   expect(css('.document-heading .ssis-stopping-room')).toMatchObject({ flex: 'none', width: least['min-width'] })
   for (const heading of ['.ssis-monitor-list .document-heading', '.document-frame[data-ssis-run] .document-heading']) expect(css(heading)['flex-wrap']).toBe('nowrap')
+  // In a narrow page the live state's words give way, never the name of the list or run.
+  expect(titleFlex(host)).toBe('none')
+  expect(css('.ssis-run-state-pills > .live-pill')).toMatchObject({ flex: '0 1 auto' })
+  expect(css('.ssis-run-state-pills > .live-pill > span:last-child')).toMatchObject({ 'min-width': '0', 'text-overflow': 'ellipsis' })
 })
 
 it('keeps a run whose refresh fails on the page, with the reason and Retry behind a chip in its header', async () => {
@@ -1118,6 +1129,87 @@ it('says in the preview\'s place why it shows no run: none chosen, a row that is
   await act(async () => connections.remove('source'))
   expect(said()).toContain('again to preview its executions.')
   expect(said()).not.toContain('press Space')
+})
+
+it('previews the run a press on the list chooses, wherever it is, but none behind the menu that a right press opens', async () => {
+  for (const [platform, press, previews] of [
+    ['win32', { button: 0 }, true], ['win32', { button: 2 }, false], ['win32', { button: 0, ctrlKey: true }, true],
+    ['darwin', { button: 0 }, true], ['darwin', { button: 2 }, false], ['darwin', { button: 0, ctrlKey: true }, false]
+  ] as const) for (const at of ['header', 'row'] as const) {
+    const { operations, host, mount } = setup({ platform })
+    document.body.append(host)
+    cleanups.push(() => host.remove())
+    const id = operations.open('source', 'executions')
+    await mount([id])
+    const cells = ['108', 'Create and start execution', 'Running', 'F', 'P', 'Load.dtsx', '']
+    const table = { mode: 'snapshot', descriptor: { rowsAvailable: 2, truncated: true }, handle: { getWindow: async () => ({ count: 1, text: cells }) } }
+    const grid = new class extends SnapshotStore<LiveGridSnapshot> { show(next: object) { this.publish({ newRows: 0, following: true, lost: false, table, ...next } as unknown as LiveGridSnapshot) } }({ newRows: 0, following: true, lost: false })
+    // As the user's own filter leaves the list: nothing in it is chosen.
+    operations.gridState(id).cleared = true
+    operations.attachGrid(id, grid as unknown as LiveGrid)
+    grid.show({})
+    const root = document.createElement('div')
+    root.setAttribute('role', 'grid')
+    root.append(document.createElement('div'))
+    host.querySelector('.ssis-operations-grid')!.append(root)
+    registerGridTarget(root, () => at === 'row' ? { row: 0 } : { column: 1 })
+    // The grid selects as it handles the press; the row's key is read after it.
+    root.addEventListener('pointerdown', () => { operations.gridState(id).cleared = undefined; grid.show({ selection: { active: { row: 0 } } }) })
+    Object.assign(document, { elementsFromPoint: () => [root.firstElementChild] })
+    cleanups.push(() => { delete (document as { elementsFromPoint?: unknown }).elementsFromPoint })
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        root.firstElementChild!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, ...press }))
+        if (!previews) operations.menuOpens({ kind: 'ssisOperations', tabId: id })
+        await vi.advanceTimersByTimeAsync(10)
+        grid.show({ activeKey: '108', selection: { active: { row: 0 } } })
+        await vi.advanceTimersByTimeAsync(400)
+      })
+    } finally { vi.useRealTimers() }
+    // Chosen either way, so Open and Stop Operation act on it.
+    expect([platform, press, at, operations.get(id)!.selected?.id, operations.get(id)!.preview?.executionId]).toEqual([platform, press, at, 108, previews ? 108 : undefined])
+  }
+})
+
+it('gives a run\'s page its whole header before it is read, so its arrival moves none of it', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  let answer = () => {}
+  api.executionSsis.mockImplementation((({ executionId }: { executionId: number }) => new Promise(resolve => { answer = () => resolve(run(executionId, executionId === 105 ? 2 : 7)) })) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const detail = () => host.querySelector<HTMLElement>('.ssis-monitor-detail')!
+  const controls = () => [...detail().querySelectorAll('.document-actions button, .document-actions select')].map(control => control.getAttribute('aria-label') ?? control.textContent)
+  const facts = () => [...detail().querySelectorAll('.document-facts dt')].map(fact => fact.textContent)
+  const enabled = () => [...detail().querySelectorAll<HTMLButtonElement>('.document-actions button')].filter(control => !control.disabled && control.getAttribute('aria-disabled') !== 'true').map(control => control.textContent)
+  await act(async () => operations.preview(id, 103))
+  expect(detail().querySelector('.skeleton')).not.toBeNull()
+  const awaited = [controls(), facts()]
+  expect(awaited[0]!.slice(0, 5)).toEqual(['Re-run…', 'Open in SSIS Studio', 'Older run', 'Newer run', 'Open'])
+  expect(enabled()).toEqual(['Open', 'Open in tab', 'Open beside'])
+  // Each dash has the room of what it stands for, so the facts wrap as they will.
+  expect([...detail().querySelectorAll('.document-facts dd')].every(fact => fact.textContent === '—' && fact.hasAttribute('data-reserve'))).toBe(true)
+  await act(async () => answer())
+  await settle()
+  expect(detail().querySelector('.skeleton')).toBeNull()
+  expect([controls(), facts()]).toEqual(awaited)
+
+  // The row it was chosen in says which package runs, and that it does: the live controls are there from the start too.
+  const row = liveProbes['ssis.operations.list'].tables![0]!.columns.map(column => ({ operationId: '105', type: 'Create and start execution', status: 'Running', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' } as Record<string, string>)[column.id] ?? '')
+  const grid = new class extends SnapshotStore<LiveGridSnapshot> { show(next: unknown) { this.publish(next as LiveGridSnapshot) } }({ newRows: 0, following: true, lost: false })
+  await act(async () => { operations.closePreview(id); operations.attachGrid(id, grid as unknown as LiveGrid) })
+  await act(async () => grid.show({ activeKey: '105', selection: { active: { row: 0 } }, table: { mode: 'snapshot', handle: { getWindow: async () => ({ count: 1, text: row }) } } }))
+  await act(() => vi.waitFor(() => expect(operations.get(id)!.selected).toMatchObject({ id: 105, status: 2 })))
+  await act(async () => operations.preview(id, 105))
+  expect(detail().querySelector('.skeleton')).not.toBeNull()
+  expect(detail().querySelector('.document-subtitle')!.textContent).toBe('Finance \\ Loads \\ Daily.dtsx')
+  const running = controls()
+  expect(running).toEqual(['Live update interval', 'Re-run…', 'Open in SSIS Studio', 'Older run', 'Newer run', 'Open', 'Open in tab', 'Open beside', 'Stop Operation', 'Pause', 'Refresh'])
+  await act(async () => answer())
+  await settle()
+  expect(controls()).toEqual(running)
 })
 
 it('heads a preview as the run\'s own page: its name once, the page\'s verbs on this run, and Close at the heading\'s end', async () => {
@@ -1449,6 +1541,21 @@ it('leaves the messages room beside a long source name, in the page\'s grid as i
   const before = 224 + 98, narrow = 520 - before
   expect(startMostWidth(messagesMost.Source, 900 - before)).toBe(200)
   expect(narrow - startMostWidth(messagesMost.Source, narrow)!).toBeGreaterThanOrEqual(100)
+})
+
+it('keeps the title of Operations whole, and lets a long package name end in an ellipsis before the buttons', async () => {
+  const { operations, api, host, mount } = setup()
+  const name = `${'ReconcileCarrierInvoices'.repeat(4)}.dtsx`
+  api.packageRunsSsis.mockImplementation((async () => ({ ok: true, value: { elapsedMs: 1, model: { folder: 'Finance', project: 'Loads', package: name, runs: run(105).value.model.runs, truncated: false, now: '2026-05-01T10:00:05Z' } } })) as never)
+  const id = operations.openPackage('source', 'Finance', 'Loads', name)
+  await mount([id])
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe(name)
+  expect(titleFlex(host)).toBe('0 1 auto')
+  await act(async () => operations.go(id, { kind: 'list' }))
+  await settle()
+  expect(host.querySelector('.document-title')!.textContent).toBe('Operations')
+  expect(titleFlex(host)).toBe('none')
 })
 
 it('makes room in a package\'s runs for a status and a caller a refresh brings, and leads to a run with its path', async () => {

@@ -308,6 +308,14 @@ function splitBigQueryQuoted(body: string): string[] {
   return prefix.length === body.length ? [prefix] : [prefix, ...body.slice(prefix.length + 1).split('.')]
 }
 
+/** A word's keyword. The FROM of `a IS [NOT] DISTINCT FROM b` compares values and starts no clause, so it counts as part of DISTINCT. */
+export function keywordOf(text: string, before: readonly { readonly upper: string }[]): string {
+  const upper = text.toUpperCase()
+  if (upper !== 'FROM' || before.at(-1)?.upper !== 'DISTINCT') return upper
+  const lead = before.at(-2)?.upper
+  return lead === 'IS' || lead === 'NOT' && before.at(-3)?.upper === 'IS' ? 'DISTINCT' : upper
+}
+
 function tokenizeForDialect(sql: string, dialect: ExpandStarDialect): NormToken[] {
   const out: NormToken[] = []
   if (dialect === 'sqlserver') {
@@ -320,7 +328,7 @@ function tokenizeForDialect(sql: string, dialect: ExpandStarDialect): NormToken[
       const lineStart = sawNewline
       sawNewline = false
       if (token.kind === 'word') {
-        out.push({ kind: 'word', start: token.start, end: token.end, text, upper: text.toUpperCase(), parts: [text], lineStart })
+        out.push({ kind: 'word', start: token.start, end: token.end, text, upper: keywordOf(text, out), parts: [text], lineStart })
       } else if (token.kind === 'temp') {
         out.push({ kind: 'word', start: token.start, end: token.end, text, upper: text.toUpperCase(), parts: [text], lineStart })
       } else if (token.kind === 'bracketed') {
@@ -351,7 +359,7 @@ function tokenizeForDialect(sql: string, dialect: ExpandStarDialect): NormToken[
     const text = sql.slice(token.start, token.end)
     if (token.kind === 'word') {
       // In GoogleSQL even a reserved word after a dot is a path component, never a clause.
-      const upper = out.at(-1)?.text === '.' ? '' : text.toUpperCase()
+      const upper = out.at(-1)?.text === '.' ? '' : keywordOf(text, out)
       out.push({ kind: 'word', start: token.start, end: token.end, text, upper, parts: [text] })
     } else if (token.kind === 'quotedIdentifier') {
       // Dots in a range alias or CTE name are literal. Only a table path can split a quoted token.
@@ -424,6 +432,8 @@ const JOIN_START_WORDS = new Set([
 
 function joinWord(tokens: readonly NormToken[], at: number, dialect: ExpandStarDialect) {
   if (!JOIN_START_WORDS.has(tokens[at].upper)) return false
+  // `LEFT(` and `RIGHT(` call the string functions.
+  if (isWord(tokens[at], 'LEFT', 'RIGHT') && isPunct(tokens[at + 1], '(')) return false
   if (dialect === 'bigquery') return !isWord(tokens[at], 'APPLY', 'STRAIGHT_JOIN')
   if (isWord(tokens[at], 'NATURAL', 'STRAIGHT_JOIN')) return false
   return !isWord(tokens[at], 'APPLY') || isWord(tokens[at - 1], 'CROSS', 'OUTER')
@@ -765,6 +775,12 @@ function readOptionalAlias(tokens: readonly NormToken[], at: number, end: number
     return { alias: tokens[at].parts[0], next: at + 1 }
   }
   return undefined
+}
+
+/** Skips BigQuery's `WITH OFFSET [[AS] name]` after an array. */
+function skipOffset(tokens: readonly NormToken[], at: number, end: number): number {
+  if (at + 1 >= end || !isWord(tokens[at], 'WITH') || !isWord(tokens[at + 1], 'OFFSET')) return at
+  return readOptionalAlias(tokens, at + 2, end, 'bigquery')?.next ?? at + 2
 }
 
 function isTableHint(tokens: readonly NormToken[], at: number, end: number, match: Int32Array): number {
@@ -1472,11 +1488,7 @@ function parseFromClause(
       i = close >= 0 && close < fromEnd ? close + 1 : fromEnd
       const aliasRead = readOptionalAlias(tokens, i, fromEnd, dialect)
       if (aliasRead) i = aliasRead.next
-      if (isWord(tokens[i], 'WITH') && isWord(tokens[i + 1], 'OFFSET')) {
-        i += 2
-        const offsetAlias = readOptionalAlias(tokens, i, fromEnd, dialect)
-        if (offsetAlias) i = offsetAlias.next
-      }
+      i = skipOffset(tokens, i, fromEnd)
       sources.push({
         kind: 'other',
         alias: aliasRead?.alias,
@@ -1565,6 +1577,7 @@ function parseFromClause(
       const pivotAlias = readOptionalAlias(tokens, i, fromEnd, dialect)
       if (pivotAlias) { aliasRead = pivotAlias; i = pivotAlias.next }
     }
+    if (dialect === 'bigquery') i = skipOffset(tokens, i, fromEnd)
 
     const leaf = nameRead.parts[nameRead.parts.length - 1]
     const parts = ctes.google ? ctes.google.tableParts(nameRead.parts, nameToken.start) : nameRead.parts
