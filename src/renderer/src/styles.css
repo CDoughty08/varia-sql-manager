@@ -8161,6 +8161,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .workspace-switch-btn > .status-dot[data-run="running"]::before { content: ''; position: absolute; inset: -2px; box-sizing: border-box; border: 2px solid var(--varia-badge-background); border-top-color: var(--varia-focusBorder); border-radius: 50%; animation: oe-spin var(--varia-motion-spin) linear infinite; }
 :root.varia-reduced-motion .workspace-switch-btn > .status-dot[data-run="running"]::before { animation: none; }
 .workspace-switch-btn > .status-dot[data-run="finished"] { background: var(--varia-focusBorder); box-shadow: 0 0 0 1px var(--varia-focusBorder); }
+/* In the place of SSIS Studio's icon, whose width it keeps. */
+#workspace-tab-ssis > .status-dot { margin: 0 calc((var(--varia-glyph-sm) - 6px) / 2); }
 .workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .workspace-switch-count[data-empty] { visibility: hidden; }
 .workspace-switch-btn.active .workspace-switch-count { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
