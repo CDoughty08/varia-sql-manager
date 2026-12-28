@@ -491,6 +491,28 @@ describe('DockShell shared outer dock', () => {
     await run(() => handle.close('search'))
     expect(document.activeElement).toBe(buttons.get('editor'))
   })
+  it('keeps the keyboard in a window as the tab that had it closes or docks its panel', async () => {
+    const child = childWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const { handleRef } = mountSsisDockShell({ allowPopout: true, beforeClose: async () => true, initialLayout: { ...defaultSsisLayout(1280, 800), windows: [{ id: crypto.randomUUID(), panes: ['variables', 'columnLineage', 'search'], active: 'variables', bounds: { x: 100, y: 100, width: 600, height: 400 } }] } })
+    await flushMicrotasks()
+    const button = (pane: string) => child.page.querySelector(`[data-testid="${pane}"]`)!.appendChild(child.page.createElement('button'))
+    const tab = (pane: string) => child.page.querySelector<HTMLElement>(`[data-popout-tab="${pane}"]`)!
+    const lineage = button('lineage'), search = button('search')
+    // Its X has the focus after the press, and goes with the tab once the window is drawn again.
+    const close = tab('variables').querySelector<HTMLElement>('.popout-tab-close')!
+    close.focus()
+    act(() => close.click())
+    await drawFrames()
+    expect([handleRef.current!.location('variables'), close.isConnected]).toEqual(['closed', false])
+    expect(child.page.activeElement).toBe(lineage)
+    // As after a choice in the tab's menu, which gives the focus back to the tab.
+    tab('columnLineage').focus()
+    act(() => handleRef.current!.moveToMainWindow('columnLineage'))
+    await drawFrames()
+    expect(handleRef.current!.location('columnLineage')).toBe('grid')
+    expect(child.page.activeElement).toBe(search)
+  })
   it('keeps the keyboard in a window as another of its panels comes up over the one that had it, without raising the window', async () => {
     const child = childWindow()
     vi.spyOn(window, 'open').mockReturnValue(child.view)

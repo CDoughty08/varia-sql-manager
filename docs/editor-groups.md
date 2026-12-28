@@ -71,8 +71,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   watermark cleanly), and each group is a region named "Editor group: " plus its shown document's name. Cross-workspace
   tab drags are isolated so SQL and SSIS tabs never drop into the opposite workspace.
 - **Tab keys.** Left, Right, Home and End on a focused tab choose the tab they reach (a right-click chooses nothing, and
-  closing its menu without a choice returns the keyboard to where it was before the click, while a shortcut pressed over
-  the open menu, such as Ctrl+W, acts on the menu's tab); Delete or Backspace is File › Close. These are catalogue keys KeybindingService takes
+  closing its menu without a choice returns the keyboard to where it was before the click, as does a shortcut pressed over
+  the open menu, unless its command is one of a tab's, such as Ctrl+W: that acts on the menu's tab); Delete or Backspace is File › Close. These are catalogue keys KeybindingService takes
   before Dockview. Keys on a focused tab (Delete, Ctrl+W, F2, Split Editor, the moves) act on that tab, shown or not:
   KeybindingService passes it as `tabId` (`keyArgs`) to the query tab menu's commands only (`actsOnTab`,
   `EditorGroupService.focusedDocument`). Other keys, such as F5, follow the shown document; menus and the palette act on

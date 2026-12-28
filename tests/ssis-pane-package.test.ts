@@ -62,14 +62,16 @@ it('names that package in Properties, Column Lineage and Variables, and gives wa
   expect(render([main('pkg:demo'), { id: 'g2', documents: ['pkg:sales'], active: 'pkg:sales', windowId: 'w1' }])).toEqual(['LoadSales.dtsx, in another window', 'PropertiesLoadSales.dtsx, in another window', false])
 })
 
-it('keeps the keyboard in Variables and Column Lineage as they turn to another package', () => {
+it('keeps the keyboard in Variables and Column Lineage as they turn to another package or are used', async () => {
   const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
-  const variables = new VariablesSessionStore({ loadVariables: () => new Promise(() => {}), saveVariables: vi.fn(), registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+  const empty = { scopes: [{ id: 'root', name: 'Package', path: 'Package', kind: 'package' }], variables: [], systemVariables: [] } as never
+  let saved = () => {}
+  const variables = new VariablesSessionStore({ loadVariables: async () => empty, saveVariables: vi.fn(), registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
   const columnLineage = new ColumnLineageStore()
-  const bind = (packageId: string) => columnLineage.bind({ ownerKey: packageId, packageId, components: [], tracesByLineageId: {}, diagnostics: [], activeLineageId: null, selectedComponentId: null, onSelectLineage: vi.fn(), onFocusComponent: vi.fn() } as unknown as ColumnLineageBinding)
+  const bind = (packageId: string) => columnLineage.bind({ ownerKey: packageId, packageId, components: [], tracesByLineageId: { a: { lineageId: 'a', columnName: 'Amount', originComponentName: 'Source', formattedType: 'DT_I4', hops: [], diagnostics: [], highlightedComponentIds: [], highlightedPathIds: [], errorBranchPathIds: [] } }, diagnostics: [], activeLineageId: null, selectedComponentId: null, onSelectLineage: vi.fn(), onFocusComponent: vi.fn() } as unknown as ColumnLineageBinding)
   const follow = (packageId: string) => variables.followActivePackage({ projectId: 'p', packageId, packageName: packageId })
   const workbench = {
-    ssisStudio: { ...store({ ...initialSsisStudioSnapshot() }) }, ssisDocuments: { ...store({ documents, activeId: '', busy: false }), columnLineage, variables },
+    ssisStudio: { ...store({ ...initialSsisStudioSnapshot() }), getPackageVariables: async () => empty, savePackageVariables: () => new Promise(resolve => { saved = () => resolve(empty) }) }, ssisDocuments: { ...store({ documents, activeId: '', busy: false }), columnLineage, variables },
     ssisEditorGroups: store({ groups: [], activeGroup: '' }), ssisPanes: { ...store({}), location: () => 'grid' }, panes: { location: () => 'grid' },
     menuTargets: { register: () => {} }, menus: { menuFor: store(null), register: () => ({ dispose: () => {} }) }, notifications: { notify: vi.fn() }
   }
@@ -83,11 +85,31 @@ it('keeps the keyboard in Variables and Column Lineage as they turn to another p
   const vars = mount('variables', SsisVariablesPane as never, { mounted: true, onRequestClose: vi.fn() }), lineage = mount('columnLineage', SsisColumnLineagePane)
   try {
     const filter = () => vars.host.querySelector<HTMLElement>('[aria-label="Filter package variables"]')!, first = filter()
-    first.focus()
+    // Both go as they are used, which only the dock in the pane knows of: a row's Delete with its row, and Save by being disabled.
+    await act(async () => { await variables.load('p', 'sales', 'sales') })
+    act(() => { variables.addVariable('sales') })
+    for (const name of ['Delete variable', 'Save variables']) {
+      const button = [...vars.host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.title).startsWith(name))!
+      button.focus()
+      expect(document.activeElement).toBe(button)
+      act(() => button.click())
+      expect(button.isConnected && !button.disabled).toBe(false)
+      expect(document.activeElement).toBe(filter())
+    }
+    await act(async () => saved())
+    expect(filter()).toBe(first)
     act(() => follow('demo'))
     expect(filter()).not.toBe(first)
     expect(document.activeElement).toBe(filter())
     // Its tabs go with the Data Flow, not the pane.
+    // A search with no match: Clear search goes as it is used, which only the panel in the pane knows of.
+    const search = lineage.host.querySelector<HTMLInputElement>('[aria-label="Search pipeline columns"]')!
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zz'); search.dispatchEvent(new Event('input', { bubbles: true })) })
+    const clear = [...lineage.host.querySelectorAll('button')].find(button => button.textContent === 'Clear search')!
+    clear.focus()
+    act(() => clear.click())
+    expect(clear.isConnected).toBe(false)
+    expect(document.activeElement).toBe(lineage.host.querySelector('section'))
     lineage.host.querySelector<HTMLElement>('[role="tab"]')!.focus()
     act(() => columnLineage.clear('sales'))
     expect(document.activeElement).toBe(lineage.host.querySelector('section'))

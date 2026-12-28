@@ -70,6 +70,8 @@ export interface MenuServiceOptions {
   /** The settings titles follow (Select Top <n> Rows). */
   readonly settings?: () => SettingsValues
   readonly focus: FocusAdapter
+  /** Whether a key runs, with the focus where it is now, a command that acts on the focused tab. */
+  readonly keyActsOnTab?: (event: KeyDownEvent) => boolean
   readonly modalOpen: () => boolean
   /** Whether focus is in the query editor's find widget, where Alt+W toggles Whole Word instead of opening Window. */
   readonly findWidgetFocused?: () => boolean
@@ -276,7 +278,11 @@ export class MenuService implements Disposable {
       return 'passthrough'
     }
     // Holding F10 must not toggle the menubar on every repeat.
+    const { dismissed } = this
     const result = event.repeat && event.key === 'F10' ? 'consumed' : this.controller.key(menuKey(event, this.options.platform))
+    // A shortcut pressed over a tab's menu is for that tab, as an item chosen in it is, when its command acts on one: it finds
+    // the tab focused. Any other finds the focus where it was before the menu.
+    if (result === 'passthrough' && dismissed && !this.options.keyActsOnTab?.(event)) this.options.focus.restore(dismissed.focus)
     if (result === 'consumed') { event.preventDefault(); event.stopPropagation() }
     return result
   }
@@ -585,7 +591,7 @@ export class MenuService implements Disposable {
     const dismissed = this.dismissed
     this.dismissed = undefined
     if (reason === 'replace') { if (dismissed) this.restoreTarget = dismissed.focus; this.replacing = true; return }
-    // A shortcut pressed over a tab's menu is for that tab, as an item chosen in it is: its command finds the tab focused.
+    // `handleKeyDown` decides whether a shortcut leaves the tab focused, once it is.
     if (reason !== 'activate' && reason !== 'focus') this.options.focus.restore(dismissed && reason !== 'shortcut' ? dismissed.focus : this.restoreTarget)
   }
   dispose(): void {

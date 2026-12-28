@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { actsOnTab } from '../src/shared/commands/catalog'
 import type { Platform } from '../src/shared/commands/keybindings'
 import type { ThemeSummary } from '../src/shared/theme/types'
 import type { FocusAdapter } from '../src/renderer/src/core/focus'
@@ -410,6 +411,7 @@ describe('context menus', () => {
     const focus: FocusAdapter = { capture: () => doc.activeElement ?? undefined, restore: target => { order.push(`restore ${names.get(target) ?? String(target)}`); (target as FakeElement | undefined)?.focus() } }
     const caret = { left: 300, top: 120, right: 300, bottom: 139 }
     const menus = new MenuService({ platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme, focus, modalOpen: () => state.modal,
+      keyActsOnTab: event => { const command = fixture.keybindings.commandFor(event); return !!command && actsOnTab(command) },
       targets, editorCaret: () => caret, modalContains: element => dialog.contains(element as unknown as FakeElement) })
     fixture.commands.onWillExecute(event => order.push(`execute ${event.id} from ${event.source}`))
     cleanups.push(() => { menus.dispose(); fixture.dispose() })
@@ -465,14 +467,30 @@ describe('context menus', () => {
     menus.close('escape')
     expect(doc.activeElement).toBe(one.button)
   })
-  it('leaves a shortcut pressed over a tab\'s menu to that tab', () => {
-    const { menus, one, doc, event } = setup(), fake = fakeWindow()
+  it('leaves a shortcut pressed over a tab\'s menu to that tab when its command acts on one, and else gives focus back first', () => {
+    const { menus, one, line, doc, event } = setup(), fake = fakeWindow()
     menus.attach(fake.window)
-    fake.fire('pointerdown', { target: one.button.dom })
+    /** What has the focus as the key's command runs: the names keep a failure readable. */
+    const focused = () => doc.activeElement === one.button ? 'tab' : doc.activeElement === line ? 'editor' : 'elsewhere'
+    const pressed = (...press: Parameters<typeof key>) => {
+      doc.activeElement = line
+      fake.fire('pointerdown', { target: one.button.dom })
+      doc.activeElement = one.button
+      menus.openFromEvent(event(one.button))
+      expect([menus.handleKeyDown(key(...press)), menus.ownsKeyboard()]).toEqual(['passthrough', false])
+      return focused()
+    }
+    expect(pressed('w', { ctrl: true })).toBe('tab')
+    expect(pressed('s', { ctrl: true })).toBe('tab')
+    // New Query, Switch Workspace, and a key with no command.
+    expect(pressed('n', { ctrl: true })).toBe('editor')
+    expect(pressed('w', { ctrl: true, shift: true })).toBe('editor')
+    expect(pressed('j', { ctrl: true, alt: true })).toBe('editor')
+    // The keyboard's menu belongs to the focused tab, whatever the key.
     doc.activeElement = one.button
-    menus.openFromEvent(event(one.button))
-    expect(menus.handleKeyDown(key('w', { ctrl: true }))).toBe('passthrough')
-    expect([menus.ownsKeyboard(), doc.activeElement]).toEqual([false, one.button])
+    menus.openForElement(one.button.dom, { keyboard: true })
+    menus.handleKeyDown(key('n', { ctrl: true }))
+    expect(focused()).toBe('tab')
   })
   it('gives focus back past a tab\'s menu when the menubar replaces it', () => {
     const { menus, one, line, doc, event } = setup(), fake = fakeWindow()

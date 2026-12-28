@@ -1353,6 +1353,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisEditorGroups.activateMainWindow({ force })
   }
   const menus = new MenuService({ platform, commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
+    keyActsOnTab: event => { const command = keybindings.commandFor(event); return !!command && actsOnTab(command) },
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api,

@@ -230,17 +230,9 @@ export class KeybindingService implements Disposable {
       }
       if (this.prefixes.has(chord) && this.options.editorHasTextFocus()) { this.pendingNativePrefix = now(); return }
       if (menus?.handleAccessKey(chord, event)) return
-      let rules = this.table.get(chord)
-      if (!rules) return
-      // Dialogs own their keys, so the key is not consumed, unless a rule is marked to work over them.
-      if (this.options.modalOpen()) {
-        rules = rules.filter(rule => rule.modal)
-        if (!rules.length) return
-      }
-      const context = this.options.context.get()
-      const workspace = this.options.workspace?.() ?? context.activeWorkspace
-      const scopedContext = workspace === context.activeWorkspace ? context : { ...context, activeWorkspace: workspace }
-      const rule = rules.find(candidate => commandAllowsWorkspace(candidate.command, workspace) && (!candidate.when || evaluateWhen(candidate.when, scopedContext)))
+      const found = this.match(chord)
+      if (!found) return
+      const { rule, context, workspace } = found
       if (!rule) {
         if (this.macKeyEquivalents.has(chord)) { event.preventDefault(); event.stopPropagation() }
         return
@@ -255,6 +247,22 @@ export class KeybindingService implements Disposable {
         : { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: workspace } }
       void this.options.commands.execute(rule.command, args, 'keybinding')
     } catch (error) { onUnexpectedError(error) }
+  }
+  /** The workbench command `event` runs with the focus where it is now, if any. */
+  commandFor(event: KeyEventLike): CommandId | undefined {
+    const chord = chordFromEvent(event, this.options.platform)
+    return chord ? this.match(chord)?.rule?.command : undefined
+  }
+  /** The rule `chord` runs here and now, with what it was matched in; undefined when the key is not the workbench's to take. */
+  private match(chord: string): { readonly rule: ResolvedRule | undefined; readonly context: ContextKeys; readonly workspace: WorkspaceId } | undefined {
+    let rules = this.table.get(chord)
+    // Dialogs own their keys, so the key is not consumed, unless a rule is marked to work over them.
+    if (rules && this.options.modalOpen()) rules = rules.filter(rule => rule.modal)
+    if (!rules?.length) return undefined
+    const context = this.options.context.get()
+    const workspace = this.options.workspace?.() ?? context.activeWorkspace
+    const scopedContext = workspace === context.activeWorkspace ? context : { ...context, activeWorkspace: workspace }
+    return { rule: rules.find(candidate => commandAllowsWorkspace(candidate.command, workspace) && (!candidate.when || evaluateWhen(candidate.when, scopedContext))), context, workspace }
   }
   /** Takes the browser's Select All, where it would highlight the whole page, unless a rule or a handler took its key. */
   claimSelectAll(event: KeyDownEvent): void {

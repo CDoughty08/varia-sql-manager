@@ -932,6 +932,13 @@ try {
   // In the empty query it does nothing; on the tab it is Close.
   await page.keyboard.press('Backspace')
   await expect(documentTab(page, secondTab)).toHaveCount(1)
+  // Nor is a shortcut pressed over the open menu whose command is not a tab's.
+  for (let time = 0; time < 2; time++) {
+    await documentTab(page, secondTab).click({ button: 'right' })
+    await expect(menu('Query tab')).toBeVisible()
+    await page.keyboard.press('Control+R')
+    await expect(textbox()).toBeFocused()
+  }
   // A title bar menu gives focus back to such a tab too, but its Close Query closes the query on screen, as it says.
   await page.keyboard.press('Control+N')
   await expect.poll(async () => (await order()).length).toBe(4)

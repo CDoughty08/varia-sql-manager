@@ -193,9 +193,8 @@ function DockShellInner<
     const record = popoutManager.recordOf(id)
     if (record) {
       popoutManager.removeFromWindow(id)
-      const left = popoutManager.records.find(item => item.id === record.id)
-      if (left && focusNowhere(left.window.document.activeElement, left.root)) focusPane(left.active)
-      else if (!left) focusRemaining([id])
+      if (popoutManager.records.some(item => item.id === record.id)) focusLeft(record.id)
+      else focusRemaining([id])
       return
     }
     rememberDock(id)
@@ -210,8 +209,10 @@ function DockShellInner<
   }
 
   function moveToMainWindow(id: TPaneId, drop?: { group?: DockviewGroupPanel; position: Position }) {
-    if (!popoutManager.recordOf(id)) return
+    const record = popoutManager.recordOf(id)
+    if (!record) return
     popoutManager.removeFromWindow(id)
+    focusLeft(record.id)
     reveal(id, hiddenRef.current ? undefined : { focus: true })
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
@@ -314,6 +315,17 @@ function DockShellInner<
   function focusReturned(id: TPaneId) {
     focusOnceDrawn('dock', () => {
       if (focusLost() && (id !== 'editor' || !inOtherWindow())) enterPane(id)
+      return false
+    })
+  }
+
+  /** Focus in a window one of its panels left, when that leaves it nowhere there: the panel's tab, which has it after a press on
+   *  its X or a choice in its menu, goes a frame later. */
+  function focusLeft(windowId: string) {
+    focusOnceDrawn('window', () => {
+      const left = popoutManager.records.find(item => item.id === windowId)
+      if (!left || left.window.closed) return true
+      if (focusNowhere(left.window.document.activeElement, left.root)) enterPane(left.active)
       return false
     })
   }
