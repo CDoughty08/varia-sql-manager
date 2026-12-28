@@ -241,7 +241,8 @@ choose again from its latest state.
 
 ## Attached queries
 
-When queries are attached, Disconnect asks to keep their tabs, close query tabs or cancel.
+When queries are attached, Disconnect asks to keep their tabs, close query tabs or cancel. Multi-server and Cross-Engine
+tabs that have the server among their targets are listed apart: they stay open whatever the answer.
 
 - **Disconnect Folder** and **Disconnect Selected** ask once for all their connections, listing each with its query tabs
   (a folder's in the order the folder shows them). Every answer (unsaved changes and transactions too) comes before the

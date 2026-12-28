@@ -16,6 +16,7 @@
 - **Choosing Device in Restore Database showed an error at once:** The Device row now asks for the backup files in a plain note, and the Database and Device buttons stay in place. Restore Files and Filegroups does the same.
 - **New Property in Table Properties said "Enter a name." at once:** It now says so only when you leave the name empty or press Apply or Script.
 - **Fields with an error lost their red border under the pointer:** The border now stays red.
+- **Disconnect did not name the multi-server tabs that use the server:** The question now lists them under the server's own query tabs and says that they stay open.
 
 ## [0.13.2] - 2026-12-26
 
