@@ -94,6 +94,31 @@ describe('startup reconnect scheduling', () => {
     service.dispose()
   })
 
+  it('tells a target the user took back from one that got no answer, and gives a queued one its own Reconnect\'s answer', async () => {
+    const { service, attempts, next, registry } = fixture([1, 2, 3, 4, 5].map(value => record(value)))
+    const ended: Record<string, unknown> = {}
+    service.reconnectTargets(1, [1, 2, 3, 4, 5].map(id), (target, result) => { ended[target] = result ?? 'none' })
+    // Reconnect on the third pauses the first two, which run again after it.
+    const third = service.reconnect(id(3), 1)
+    attempts[0].resolve({ interrupted: true })
+    attempts[1].resolve({ interrupted: true })
+    await next(3)
+    expect(ended).toEqual({})
+    attempts[2].resolve({ connectionId: 'c3' })
+    expect(await third).toMatchObject({ status: 'connected' })
+    expect(ended).toEqual({ [id(3)]: { connectionId: 'c3' } })
+    await next(2, 2)
+    registry.removeFromExplorer(id(1))
+    registry.removeFromExplorer(id(5))
+    attempts[3].resolve({ interrupted: true })
+    attempts[4].resolve({ interrupted: true })
+    await next(4)
+    attempts[5].resolve({})
+    await service.whenIdle()
+    expect(ended).toEqual({ [id(1)]: { cancelled: true }, [id(2)]: { interrupted: true }, [id(3)]: { connectionId: 'c3' }, [id(4)]: {}, [id(5)]: { cancelled: true } })
+    service.dispose()
+  })
+
   it('drops removed queued targets and aborts removed active targets immediately', async () => {
     const { registry, service, attempts } = fixture([record(1), record(2), record(3)])
     service.start(1)

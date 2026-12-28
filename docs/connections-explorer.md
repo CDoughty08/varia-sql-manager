@@ -67,10 +67,11 @@ password in both versions, remove it in each one. Treat both copies as private w
 - Folder headers show connected/total counts, where the total is every connection of the folder as Connect lists it, open
   or not (`1/6`, and `0/6` with none connected). They support drag-to-reorder (for folders and servers between folders), and
   expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
-  **Disconnect Folder** in their context menu. While Connect Folder runs, one notice says how many
-  servers are still connecting; at the end it says how many connected and, for each server that did not, why. Connect
-  Folder is off while everything in the folder is connected or connecting. Sticky server headers continue to pin the
-  active server root while scrolling inside grouped folders.
+  **Disconnect Folder** in their context menu. While Connect Folder runs, one notice says how many servers it set out to
+  connect; at the end it says how many connected and, for each server that did not, why. A server you connect yourself
+  meanwhile counts as connected, and one you remove does not count. Connect Folder is off while everything in the folder
+  is connected or connecting. Sticky server headers continue to pin the active server root while scrolling inside grouped
+  folders.
 - In grouped Object Explorer, a server dropped on a folder's header (which is outlined), or on the lower half of the
   folder's last row (its last server, or that server's last open row), goes last in that folder, even when that row is
   the tree's last. Dropped below the tree's last row, or on the lower half of that row when it belongs to an ungrouped

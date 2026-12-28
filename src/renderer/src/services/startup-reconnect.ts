@@ -24,6 +24,8 @@ export interface StartupReconnectResult {
   /** Main refused another use of this saved binding; network/TLS/keyring failures do not suppress it. */
   readonly credentialRejected?: true
   readonly interrupted?: true
+  /** Only for whoever watches a targeted connect: the user took this one back (Disconnect, Remove, Connect with it) before it ended. */
+  readonly cancelled?: true
   readonly failure?: ReconnectFailure
   readonly warning?: string
   readonly connectionId?: string
@@ -130,7 +132,8 @@ export class StartupReconnectService implements Disposable {
    * runs the same bounded 2-at-a-time noninteractive pass over eligible targets in `targetIds`, including
    * targets previously disconnected explicitly (`resumeWanted: false`), while still respecting interactive-auth
    * requirements and rejected credentials. `settled` hears once of each target this call queued, when it is neither queued
-   * nor connecting any more, with its last attempt's answer (none when it never started).
+   * nor connecting any more, with its last attempt's answer (none when it never started). A Reconnect of a queued one is
+   * such an attempt too.
    */
   reconnectTargets(generation: number, targetIds: readonly string[], settled?: (targetId: string, result: StartupReconnectResult | undefined) => void): number {
     if (this.disposed || this.closing || !Number.isSafeInteger(generation) || generation < 0 || generation < this.generation) return 0
@@ -181,9 +184,13 @@ export class StartupReconnectService implements Disposable {
     const target = this.targets.get(targetId)
     if (this.disposed || this.closing || !target?.inExplorer || this.active.has(targetId)
       || (target.lifecycle.state !== 'disconnected' && target.lifecycle.state !== 'lost')) return { status: 'cancelled' }
-    this.cancel(targetId)
     if (!target.expectedPrincipal || (targetUsesPassword(target.options) && !target.credential)
-      || ['credentials-required', 'sign-in-required', 'secret-storage-unavailable', 'identity-changed'].includes(target.lifecycle.reason ?? '')) return { status: 'prompt' }
+      || ['credentials-required', 'sign-in-required', 'secret-storage-unavailable', 'identity-changed'].includes(target.lifecycle.reason ?? '')) {
+      this.cancel(targetId)
+      return { status: 'prompt' }
+    }
+    // This attempt takes the queued one's place, for whoever waits for that too.
+    this.drop(targetId)
     const foreground = this.beginManual()
     const pending: PendingAttempt = { explicit: true, target, generation, controller: new AbortController(), preempted: false, accepting: false }
     this.active.set(targetId, pending)
@@ -209,6 +216,16 @@ export class StartupReconnectService implements Disposable {
 
   /** The connection owner also invalidates its operation token when the user cancels or removes a target. */
   cancel(targetId: string): void {
+    this.takenBack(targetId)
+    this.drop(targetId)
+    this.notifyIdle()
+    this.emitAvailability()
+  }
+  private takenBack(targetId: string): void {
+    const watch = this.watched.get(targetId)
+    if (watch) watch.result = { cancelled: true }
+  }
+  private drop(targetId: string): void {
     this.queue = this.queue.filter(id => id !== targetId)
     this.bulkQueued.delete(targetId)
     this.targetBulkQueued.delete(targetId)
@@ -216,8 +233,6 @@ export class StartupReconnectService implements Disposable {
       pending.preempted = false
       pending.controller.abort()
     }
-    this.notifyIdle()
-    this.emitAvailability()
   }
 
   /** Registry changes call this automatically; call it after the global setting changes as well. */
@@ -229,13 +244,16 @@ export class StartupReconnectService implements Disposable {
         // Adoption redirects/cancels the source synchronously. Observe its canonical owner only after that mutation.
         if (!pending.adopted) continue
         const { targetId, handle } = pending.adopted, canonical = this.targets.get(targetId), source = this.targets.get(id), state = canonical?.lifecycle
-        if (!canonical?.inExplorer || !canonical.resumeWanted || state?.state !== 'connected' || state.handle.id !== handle.id || state.handle.generation !== handle.generation
-          || targetId !== id && !source?.inExplorer) pending.controller.abort()
+        const takenBack = !canonical?.inExplorer || !canonical.resumeWanted || targetId !== id && !source?.inExplorer
+        if (takenBack) this.takenBack(id)
+        if (takenBack || state?.state !== 'connected' || state.handle.id !== handle.id || state.handle.generation !== handle.generation) pending.controller.abort()
         continue
       }
       const current = this.targets.get(id)
-      if (!this.activeWanted(pending, current)
-        || credentialBinding(current!) !== credentialBinding(pending.target)) pending.controller.abort()
+      if (!this.activeWanted(pending, current)) {
+        this.takenBack(id)
+        pending.controller.abort()
+      } else if (credentialBinding(current!) !== credentialBinding(pending.target)) pending.controller.abort()
     }
     this.queue = this.queue.filter(id => {
       const target = this.targets.get(id)
@@ -245,6 +263,8 @@ export class StartupReconnectService implements Disposable {
           ? this.eligibleForBulk(target)
           : this.eligible(target))
       if (!keep) { this.bulkQueued.delete(id); this.targetBulkQueued.delete(id) }
+      // Removed, or being connected from Connect.
+      if (!keep && (!target?.inExplorer || target.lifecycle.state === 'connecting')) this.takenBack(id)
       return keep
     })
     while (!this.manual && this.canStart() && this.active.size < 2 && this.queue.length) {
@@ -342,8 +362,8 @@ export class StartupReconnectService implements Disposable {
       })
       interrupted = result.interrupted === true
       const watch = this.watched.get(pending.target.id)
-      // One stopped because its saved password was refused elsewhere keeps that reason (below).
-      if (watch && !(interrupted && watch.result?.credentialRejected)) watch.result = result
+      // One the user took back, or stopped because its saved password was refused elsewhere (below), keeps that reason.
+      if (watch && (result.connectionId || !watch.result?.cancelled && !(interrupted && watch.result?.credentialRejected))) watch.result = result
       if (result.review && (this.closing || !currentAttempt())) {
         // The close checkpoint wakes in finally, before the caller can mount a details review.
         result.review.association?.abandon(!!this.closing)

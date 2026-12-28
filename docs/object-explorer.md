@@ -380,7 +380,8 @@ the current login cannot open, a login denied permission to connect), gray (`des
 database and a lost server, and the icon's colour while loading. It sits on a disc of the row's own fill, hovered and
 selected included, so the icon under it does not show through.
 The loading badge appears once a load has taken 150 ms: a first load, which also has a **Loading…** row, or a
-refresh you started, whose rows stay as they are until the new ones arrive. A refresh Varia makes by itself shows none.
+refresh you started, or the one after a change you made in Varia, whose rows stay as they are until the new ones arrive. A
+refresh in the background shows none.
 
 | Status | Badge |
 | --- | --- |

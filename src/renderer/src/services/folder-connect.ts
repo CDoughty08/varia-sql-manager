@@ -1,6 +1,6 @@
 import { notificationLimits, type ToastInput } from '../core/notifications'
 
-/** How one connection of a Connect Folder run ended. A canceled attempt has no error and is not counted as connected. */
+/** How one connection of a Connect Folder run ended. One the user canceled has no error and is not counted as connected. */
 export interface FolderConnectOutcome {
   readonly name: string
   readonly connected: boolean
@@ -9,6 +9,9 @@ export interface FolderConnectOutcome {
 
 /** The notice of one folder's Connect Folder: "Connecting…" and the outcome that replaces it. Two folders' runs keep their own. */
 export const folderConnectKey = (folderId: string) => `explorer.folder.connect.${folderId}`
+
+/** Why one did not connect that nobody canceled and that got no answer, as when the SQL backend restarts. */
+export const folderConnectInterrupted = 'The connection was interrupted.'
 
 /** What Connect Folder leaves to a sign-in, after the count. */
 export const signInSuffix = (count: number) => count > 0 ? ` (${count} require interactive sign-in)` : ''

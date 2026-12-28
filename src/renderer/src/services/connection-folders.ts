@@ -40,7 +40,7 @@ export class ConnectionFoldersService extends SnapshotStore<ConnectionFoldersSta
   private savedBigQuery?: ReadonlySet<string>
   /** Counts what `setSaved` was told, so a read that was overtaken is dropped. */
   private savedSeq = 0
-  /** Assigned keys the library was already read for: one it does not have is not looked for again. */
+  /** Assigned keys the library was already read for: one it does not have is not looked for again until it was open. */
   private readonly soughtKeys = new Set<string>()
   /** Keys that came up while the library was being read. */
   private readonly wantedKeys = new Set<string>()
@@ -102,11 +102,13 @@ export class ConnectionFoldersService extends SnapshotStore<ConnectionFoldersSta
     if (changed) this.publish(this.getSnapshot())
   }
 
-  /** Reads the saved connections when one of these assigned keys is not known to be among them; one read at a time. */
-  async seekSaved(keys: readonly string[]): Promise<void> {
+  /** Reads the saved connections when one of these assigned keys, whose connections are not open, is not known to be among
+   *  them; one read at a time. Connecting saves an entry, so an `open` one is looked for again once it is closed. */
+  async seekSaved(closed: readonly string[], open: Iterable<string>): Promise<void> {
     const load = this.api?.loadConnectionLibrary
     if (this.disposed || !load) return
-    for (const key of keys) if (!this.soughtKeys.has(key) && !this.isSaved(key)) this.wantedKeys.add(key)
+    for (const key of open) this.soughtKeys.delete(key)
+    for (const key of closed) if (!this.soughtKeys.has(key) && !this.isSaved(key)) this.wantedKeys.add(key)
     if (this.seeking) return
     this.seeking = true
     try {
