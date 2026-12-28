@@ -5,7 +5,7 @@ import type { Platform } from '../../../shared/commands/keybindings'
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { KeptLength } from './kept-length'
+import { KeptLength, KeptSize } from './kept-length'
 import { pageZoomFactor, preparePopoutDocument } from './popout-document'
 import { windows } from '../core/windows'
 
@@ -151,11 +151,11 @@ export function rememberDialogWindowSize(kind: DialogWindowKind, size: Size): vo
 /** What to remember of an open dialog window: its CSS-pixel size and screen-DIP place, until the user changes them. */
 interface OpenedBounds {
   readonly size: Size
-  readonly width: KeptLength
-  readonly height: KeptLength
+  readonly kept: KeptSize
   readonly x: KeptLength
   readonly y: KeptLength
-  /** It did not open at the size the user left it (or the default), which did not fit: leaving it alone keeps that size. */
+  /** It did not open as the user left it (or at the default size), which did not fit or was off every screen: leaving it
+   *  alone keeps those bounds. */
   readonly refitted: boolean
 }
 interface Host { readonly child: Window; readonly name: string; readonly root: HTMLElement; readonly bounds: OpenedBounds; dispose(): void }
@@ -217,11 +217,10 @@ function openHost(
   // On Windows the reported size includes the invisible resize border (`winThickFrameInset`), and the place starts at it.
   const bounds: OpenedBounds = {
     size: { width: at.width, height: at.height },
-    width: new KeptLength(at.width, width, 16, 24),
-    height: new KeptLength(at.height, height, 16, 24),
+    kept: new KeptSize(new KeptLength(at.width, width, 16, 24), new KeptLength(at.height, height, 16, 24), zoom),
     x: new KeptLength(at.x, at.x, 16, 16),
     y: new KeptLength(at.y, at.y, 16, 16),
-    refitted: at.width !== wanted.width || at.height !== wanted.height
+    refitted: (first.positioned && at !== first) || at.width !== wanted.width || at.height !== wanted.height
   }
   return { child, name, root: frame.root, bounds, dispose: () => { listeners.dispose(); frame.dispose() } }
 }
@@ -278,9 +277,9 @@ function readChildBounds(
   if (reportedWidth < limits.minWidth - 16 || reportedHeight < limits.minHeight - 16) return undefined
   // The size it opened with stands until the user resizes the window: a zoom changes innerWidth/innerHeight and leaves the
   // window as it is, main raises a zoomed-out window to its minimum, and display scaling rounds it.
-  const size = { width: opened.width.read(reportedWidth, width), height: opened.height.read(reportedHeight, height) }
+  const size = opened.kept.read({ width: reportedWidth, height: reportedHeight }, { width, height }, zoom)
   const place = x !== undefined && y !== undefined ? { x: opened.x.read(child.screenX, x), y: opened.y.read(child.screenY, y) } : undefined
-  if (opened.refitted && size.width === openedSize.width && size.height === openedSize.height && !opened.x.changed && !opened.y.changed) return undefined
+  if (opened.refitted && size.width === openedSize.width && size.height === openedSize.height && !opened.kept.changed && !opened.x.changed && !opened.y.changed) return undefined
   return { ...place, ...size }
 }
 

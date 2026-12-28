@@ -263,16 +263,19 @@ describe('PopoutWindows', () => {
   })
   it('gives a window back the content size asked for, which hiding the menu bar or display scaling made larger, before its place', () => {
     const { popouts } = registry()
-    const create = (frameName: string, id: number, created: { width: number; height: number }, menuBar: number) => {
+    const create = (frameName: string, id: number, created: { width: number; height: number }, menuBar: number, features?: string) => {
       const child = fakeWindow(id), content = { x: 100, y: 111, ...created }, calls: string[] = []
+      let pending = 0
       Object.assign(child.window, {
         getBounds: () => ({ x: 92, y: 80, width: content.width + 16, height: content.height + 39 }), getContentBounds: () => ({ ...content }),
-        setMenuBarVisibility: () => { content.height += menuBar },
-        setContentSize: (width: number, height: number) => { calls.push('size'); Object.assign(content, { width, height }) },
+        // As Electron does, the content takes the menu bar's height only at the next layout, unless the window is sized first.
+        setMenuBarVisibility: () => { pending = menuBar },
+        setContentSize: (width: number, height: number) => { calls.push('size'); pending = 0; Object.assign(content, { width, height }) },
         setPosition: () => { calls.push('place') }
       })
-      expect(popouts.open(request({ frameName }), base).action).toBe('allow')
+      expect(popouts.open(request({ frameName, ...features ? { features } : {} }), base).action).toBe('allow')
       popouts.adopt(child.window, frameName)
+      content.height += pending
       return { content, calls }
     }
     // Object Explorer in its own window grew by its menu bar at every restart.
@@ -280,7 +283,10 @@ describe('PopoutWindows', () => {
     expect(panel).toEqual({ content: { x: 100, y: 111, width: 640, height: 420 }, calls: ['size', 'place'] })
     const scaled = create('varia-editor-' + crypto.randomUUID(), 41, { width: 645, height: 424 }, 0)
     expect(scaled.content).toMatchObject({ width: 640, height: 420 })
-    expect(create('varia-popout-' + crypto.randomUUID(), 42, { width: 640, height: 420 }, 0).calls).toEqual(['place'])
+    // A dialog window has no menu bar.
+    const dialog = (id: number, width: number) => create('varia-dialog-connect-' + crypto.randomUUID(), id, { width, height: 480 }, 0, 'left=100,top=80,width=640,height=480')
+    expect(dialog(42, 640).calls).toEqual(['place'])
+    expect(dialog(43, 645)).toMatchObject({ content: { width: 640, height: 480 }, calls: ['size', 'place'] })
   })
   it('allows a window at its minimum in screen DIPs at any zoom, and nothing smaller', () => {
     const zoom = 1, factor = zoomFactor(zoom)

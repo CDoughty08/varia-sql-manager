@@ -632,6 +632,20 @@ try {
     return popout.getPosition()[0]
   })
   await expect.poll(async () => (await layoutFile())?.current?.windows?.[0]?.bounds.x, { timeout: 10000 }).toBe(moved)
+  const popoutSize = () => application.evaluate(({ BrowserWindow }) => {
+    const { width, height } = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === 'about:blank').getBounds()
+    return { width, height }
+  })
+  const resized = await application.evaluate(({ BrowserWindow }) => {
+    const popout = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === 'about:blank')
+    popout.setContentSize(520, 460)
+    return popout.getContentBounds()
+  })
+  await expect.poll(async () => {
+    const bounds = (await layoutFile())?.current?.windows?.[0]?.bounds
+    return !!bounds && Math.max(Math.abs(bounds.width - resized.width), Math.abs(bounds.height - resized.height)) <= 2
+  }, { timeout: 10000 }).toBe(true)
+  const sizeBefore = await popoutSize()
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await application.close()
   const remembered = JSON.parse(await readFile(resolve(profile, 'workspace-layouts-v4.json'), 'utf8'))
@@ -645,6 +659,11 @@ try {
   await expect(popoutTabs(back)).toBeVisible()
   await expect(pane(back, 'explorer')).toBeVisible()
   await expect(pane(page, 'explorer')).toHaveCount(0)
+  // The whole window's size, which shows a menu bar's height left over before the page's own size does; display scaling
+  // may round it by a pixel or two.
+  const sizeAfter = await popoutSize()
+  expect(Math.abs(sizeAfter.width - sizeBefore.width)).toBeLessThanOrEqual(2)
+  expect(Math.abs(sizeAfter.height - sizeBefore.height)).toBeLessThanOrEqual(2)
   await dockPopoutBack(back)
   await expect(pane(page, 'explorer')).toBeVisible()
   await expect.poll(windowCount).toBe(1)

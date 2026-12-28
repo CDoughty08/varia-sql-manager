@@ -1037,6 +1037,26 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     await session(1, dip => { state.zoom = 1.2; Object.assign(dip, { width: 1200, height: 900 }) })
     expect(saved()).toEqual({ x: 300, y: 200, width: 1000, height: 750 })
   })
+  it('reopens at the same size when only one side was resized after a zoom', async () => {
+    for (const [side, length] of [['width', 1100], ['height', 800]] as const) {
+      localStorage.clear()
+      const { state, session } = desktop()
+      const closed = { width: 960, height: 700, [side]: length }
+      await session(1, dip => { state.zoom = 1.2; dip[side] = length })
+      expect(await session(1.2), side).toMatchObject(closed)
+      expect(await session(1.2), side).toMatchObject(closed)
+      vi.restoreAllMocks()
+    }
+  })
+  it('leaves the remembered place alone when main refuses it, until the user moves or resizes the window', async () => {
+    const away = { x: 5000, y: 80, width: 1100, height: 720 }
+    localStorage.setItem('varia.dialogWindow.options', JSON.stringify(away))
+    await desktop({ refuse: 1 }).session(1)
+    expect(saved()).toEqual(away)
+    vi.restoreAllMocks()
+    await desktop({ refuse: 1 }).session(1, dip => { dip.x = 400 })
+    expect(saved()).toEqual({ x: 400, y: 170, width: 1100, height: 720 })
+  })
   it('does not add up the pixels display scaling gives a new window', async () => {
     const { session, requests } = desktop({ grow: 6 })
     for (const zoom of [1, 1, 1, 1.2, 1.2, 1.2]) await session(zoom)

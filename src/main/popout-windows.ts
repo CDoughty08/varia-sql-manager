@@ -327,10 +327,11 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     // `useContentSize: true` does not give the requested bounds everywhere: hiding the menu bar hands its height to the
     // page, fractional display scaling creates the window a few pixels larger, and on Windows/macOS Electron takes
     // `(x, y)` as the content's origin, shifting the window by its frame. The page saves what it sees, so each would add
-    // up on every reopening: restore the content size, then the outer position.
+    // up on every reopening: restore the content size, then the outer position. Until the window lays out again its content
+    // bounds do not show the menu bar's height, so a window that had one always gets its size.
     if (requested && this.now() - requested.at < pendingMs && !window.isDestroyed()) {
-      const content = window.getContentBounds?.()
-      if (content && (content.width !== requested.width || content.height !== requested.height)) window.setContentSize?.(requested.width, requested.height)
+      const content = window.getContentBounds?.(), hadMenuBar = !dialog && this.options.platform !== 'darwin'
+      if (hadMenuBar || content && (content.width !== requested.width || content.height !== requested.height)) window.setContentSize?.(requested.width, requested.height)
       const actual = window.getBounds?.()
       if (actual && (actual.x !== requested.x || actual.y !== requested.y)) window.setPosition?.(requested.x, requested.y)
     }
