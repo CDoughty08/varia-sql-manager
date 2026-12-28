@@ -2,16 +2,20 @@ import type {
   SsisPackageVariablesSnapshot,
   SsisPackageVariableView,
   SsisScopeKind,
+  SsisVariableName,
   SsisVariableSaveItem
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
-import { formatValidationSummary, refusalAfterEdit, refusedIssue, refusedRow, validateVariableRows, type RowValidationIssue, type SsisRowRefusal } from '../../../../shared/ssis-studio/variable-validation'
+import { formatRefusal, refusalAfterEdit, refusedIssue, refusedRow, ssisVariableKey, ssisVariableLabel, validateVariableRows, type RowValidationIssue, type SsisRowRefusal } from '../../../../shared/ssis-studio/variable-validation'
+import { rowsAfterSave, sentRows } from '../saved-rows'
 import { saveFailureText } from '../services/changed-files'
 
 export interface EditableVariableRow {
   readonly localKey: string
   readonly dtsId?: string
+  /** What the file calls the variable; absent for one that is not in it. */
+  readonly stored?: SsisVariableName
   readonly scopeId: string
   readonly scopeName: string
   readonly scopeKind: SsisScopeKind
@@ -32,10 +36,12 @@ export interface EditableVariableRow {
   readonly refusal?: SsisRowRefusal
 }
 
-export function toEditableVariableRow(v: SsisPackageVariableView, index: number): EditableVariableRow {
+export function toEditableVariableRow(v: SsisPackageVariableView, index: number, all: readonly SsisPackageVariableView[]): EditableVariableRow {
   return {
-    localKey: v.id || `var-${index}-${v.scopeId}-${v.name}`,
+    // Two variables of a file can share an id; an edit of one must not reach the other.
+    localKey: v.id && all.findIndex(other => other.id === v.id) === index ? v.id : `var-${index}-${v.scopeId}-${v.name}`,
     dtsId: v.dtsId || undefined,
+    stored: { scopeId: v.scopeId, namespace: v.namespace, name: v.name },
     scopeId: v.scopeId,
     scopeName: v.scopeName,
     scopeKind: v.scopeKind,
@@ -56,6 +62,10 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number)
   }
 }
 
+/** A value or expression changed while it was saved keeps the preview made for it. */
+const settledVariable = (row: EditableVariableRow, { sent, now }: { readonly sent: EditableVariableRow; readonly now: EditableVariableRow }): EditableVariableRow =>
+  now.value !== sent.value || now.expression !== sent.expression ? { ...row, evaluatedPreview: now.evaluatedPreview, evaluationError: now.evaluationError } : row
+
 export interface VariablesTarget {
   readonly projectId?: string
   readonly packageId: string
@@ -75,8 +85,6 @@ export interface VariablesStoreHost {
   confirmDirtyDocument?(docId: string): Promise<boolean>
   /** Whether the package still has a tab. */
   isPackageOpen?(packageId: string): boolean
-  /** Shows why a save was refused, or without a message takes that away. The rows carry the lasting marks. */
-  reportRefusal?(packageId: string, message?: string): void
 }
 
 export interface VariablesPackageSession {
@@ -93,12 +101,12 @@ export interface VariablesPackageSession {
   loaded: boolean
   loading: boolean
   saving: boolean
+  /** The save that runs: the next one waits for its answer. */
+  saveRun: Promise<boolean> | null
   dirty: boolean
   dirtyRevision: number
   error: string
-  /** The user has been told of a refused save. */
-  refused: boolean
-  /** What the last save refused first, until the pane has given it the focus; a new object for each refusal. */
+  /** The field the last refused save asks for, until the pane has given it the focus; a new object for each refusal. */
   showRefusal?: RowValidationIssue
   counter: number
   loadSeq: number
@@ -174,10 +182,10 @@ export class VariablesSessionStore implements Disposable {
       loaded: false,
       loading: true,
       saving: false,
+      saveRun: null,
       dirty: false,
       dirtyRevision: 0,
       error: '',
-      refused: false,
       counter: 1,
       loadSeq: 0,
       dirtyDisposer: null,
@@ -222,18 +230,16 @@ export class VariablesSessionStore implements Disposable {
     }
   }
 
-  /** Replaces what the pane still says of an earlier attempt. */
-  private refuse(session: VariablesPackageSession, message: string): void {
-    session.refused = true
-    session.error = ''
-    this.host.reportRefusal?.(session.packageId, message)
+  /** Says why, whoever asked for the save: its button, a key or the question on closing. `issue` is left out once its row has changed. */
+  private refuseSave(session: VariablesPackageSession, message: string, issue?: RowValidationIssue): void {
+    session.error = message
+    session.showRefusal = issue
+    // A filter would hide the field that is asked for, or its row as soon as the field is right.
+    if (issue) {
+      session.filter = ''
+      session.scopeFilter = 'all'
+    }
     this.notify(session.packageId)
-  }
-
-  /** Whoever asked for the save: its button, a shortcut or the question on closing. */
-  private refuseSave(session: VariablesPackageSession, issues: readonly RowValidationIssue[]): void {
-    session.showRefusal = issues[0]
-    this.refuse(session, formatValidationSummary('package variables', issues))
   }
 
   /** The pane has given the focus to what the last save refused. */
@@ -242,17 +248,11 @@ export class VariablesSessionStore implements Disposable {
     if (session) session.showRefusal = undefined
   }
 
-  private endRefusal(session: VariablesPackageSession): void {
-    if (!session.refused) return
-    session.refused = false
-    session.showRefusal = undefined
-    this.host.reportRefusal?.(session.packageId)
-  }
-
-  /** After an edit: a refused save is about the rows before it. */
   private markDirty(session: VariablesPackageSession): void {
-    this.endRefusal(session)
     session.dirty = true
+    // What the last save or read said may no longer hold.
+    session.error = ''
+    session.showRefusal = undefined
     session.dirtyRevision += 1
     this.syncDirty(session)
     this.notify(session.packageId)
@@ -370,7 +370,7 @@ export class VariablesSessionStore implements Disposable {
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0
-      this.endRefusal(session)
+      session.showRefusal = undefined
       this.syncDirty(session)
     } catch (err) {
       if (this.disposed || session.disposed || seq !== session.loadSeq) return
@@ -390,18 +390,38 @@ export class VariablesSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return true
-    const { issues } = validateVariableRows(session.rows)
-    if (issues.length > 0) {
-      this.refuseSave(session, issues)
+    if (session.saveRun) {
+      // What was typed since it began goes into a save of its own, which needs the ids and the file version that one gives.
+      if (!await session.saveRun) return false
+      return session.dirty ? this.save(packageId, options) : true
+    }
+    const run = this.write(session, options)
+    session.saveRun = run
+    try {
+      return await run
+    } finally {
+      session.saveRun = null
+    }
+  }
+
+  private async write(
+    session: VariablesPackageSession,
+    options?: { readonly saveVariables?: VariablesStoreHost['saveVariables'] }
+  ): Promise<boolean> {
+    const { packageId } = session
+    const { issues, refused } = validateVariableRows(session.rows)
+    if (refused) {
+      this.refuseSave(session, formatRefusal('package variables', refused, issues.length), refused)
       return false
     }
-    const sent = session.rows
+    const sent = sentRows(session)
     session.saving = true
     session.error = ''
     this.notify(packageId)
     try {
-      const items: SsisVariableSaveItem[] = sent.map(r => ({
+      const items: SsisVariableSaveItem[] = sent.rows.map(r => ({
         ...(r.dtsId ? { dtsId: r.dtsId } : {}),
+        ...(r.stored && ssisVariableKey(r.stored) !== ssisVariableKey(r) ? { previous: r.stored } : {}),
         scopeId: r.scopeId,
         namespace: r.namespace.trim() || 'User',
         name: r.name.trim(),
@@ -423,26 +443,26 @@ export class VariablesSessionStore implements Disposable {
       })
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
-      session.rows = saved.variables.map(toEditableVariableRow)
+      const newer = sent.newer()
+      session.rows = rowsAfterSave(saved.variables.map(toEditableVariableRow), sent.rows, sent.now(), ssisVariableKey, settledVariable)
       session.loaded = true
-      session.dirty = false
-      session.dirtyRevision = 0
-      this.endRefusal(session)
+      session.dirty = newer
+      if (!newer) session.dirtyRevision = 0
       this.syncDirty(session)
       this.notify(packageId)
       return true
     } catch (err) {
       if (!this.disposed && !session.disposed) {
-        const refused = refusedRow(sent, 'variable', err)
+        const refused = refusedRow(sent.rows, 'variable', err)
         if (refused) {
           // A row edited while the save ran is no longer the one refused.
+          const unchanged = session.rows.includes(refused.row), issue = refusedIssue(refused, ssisVariableLabel(refused.row))
           session.rows = session.rows.map(row => row === refused.row ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
-          this.refuseSave(session, [refusedIssue(refused, `${refused.row.namespace}::${refused.row.name.trim()}`)])
+          this.refuseSave(session, formatRefusal('package variables', issue), unchanged ? issue : undefined)
         } else {
-          this.endRefusal(session)
           session.error = saveFailureText(err, 'Could not save package variables.')
+          this.notify(packageId)
         }
-        this.notify(packageId)
       }
       return false
     } finally {
@@ -462,19 +482,26 @@ export class VariablesSessionStore implements Disposable {
     else this.notify(packageId)
   }
 
-  addVariable(packageId: string): void {
+  /**
+   * Adds a variable to the scope the list shows and returns its row's `localKey`. The text filter goes, or the row would
+   * vanish as its name is typed; so does a scope filter that shows no scope.
+   */
+  addVariable(packageId: string): string | undefined {
     const session = this.sessions.get(packageId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed) return undefined
     const scopes = session.snapshot?.scopes ?? []
-    const defaultScope = scopes.find(s => session.scopeFilter !== 'all' && !session.scopeFilter.startsWith('kind:') && s.id === session.scopeFilter)
-      ?? scopes[0]
-    if (!defaultScope) return
+    const shownScope = scopes.find(s => session.scopeFilter === 'all' || session.scopeFilter === s.id || session.scopeFilter === `kind:${s.kind}`)
+    const defaultScope = shownScope ?? scopes[0]
+    if (!defaultScope) return undefined
+    if (!shownScope) session.scopeFilter = 'all'
+    session.filter = ''
     const idx = session.counter++
     const used = new Set(session.rows.map(r => r.name.toLowerCase()))
     let name = `Variable_${idx}`
     while (used.has(name.toLowerCase())) name = `Variable_${session.counter++}`
+    const localKey = `new-var-${Date.now()}-${idx}`
     session.rows = [...session.rows, {
-      localKey: `new-var-${Date.now()}-${idx}`,
+      localKey,
       scopeId: defaultScope.id,
       scopeName: defaultScope.name,
       scopeKind: defaultScope.kind,
@@ -494,6 +521,7 @@ export class VariablesSessionStore implements Disposable {
       evaluationError: null
     }]
     this.markDirty(session)
+    return localKey
   }
 
   removeVariable(packageId: string, localKey: string): void {
@@ -579,7 +607,6 @@ export class VariablesSessionStore implements Disposable {
   discardPackage(packageId: string): void {
     const session = this.sessions.get(packageId)
     if (!session) return
-    this.endRefusal(session)
     session.disposed = true
     session.loadSeq += 1
     session.dirtyDisposer?.dispose()

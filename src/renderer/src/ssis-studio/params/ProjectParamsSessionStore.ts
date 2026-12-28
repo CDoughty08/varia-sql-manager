@@ -1,4 +1,4 @@
-import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import { ssisLeavesSecretsOut, type SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
 import type {
   SsisProjectParamSaveItem,
   SsisProjectParamsSnapshot,
@@ -7,7 +7,7 @@ import type {
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
 import {
-  formatValidationSummary,
+  formatRefusal,
   refusalAfterEdit,
   refusedIssue,
   refusedRow,
@@ -17,6 +17,7 @@ import {
   type RowValidationIssue,
   type SsisRowRefusal
 } from '../../../../shared/ssis-studio/variable-validation'
+import { rowsAfterSave, sentRows } from '../saved-rows'
 
 export interface EditableParamRow {
   readonly localKey: string
@@ -38,9 +39,10 @@ export interface EditableParamRow {
   readonly refusal?: SsisRowRefusal
 }
 
-export function toEditableParamRow(p: SsisProjectParamView, index: number): EditableParamRow {
+export function toEditableParamRow(p: SsisProjectParamView, index: number, all: readonly SsisProjectParamView[]): EditableParamRow {
   return {
-    localKey: p.id || `param-${index}-${p.name}`,
+    // Two parameters of a file can share an id; an edit of one must not reach the other.
+    localKey: p.id && all.findIndex(other => other.id === p.id) === index ? p.id : `param-${index}-${p.name}`,
     id: p.id,
     originalName: p.name,
     persistedSensitive: p.sensitive,
@@ -56,6 +58,10 @@ export function toEditableParamRow(p: SsisProjectParamView, index: number): Edit
     description: p.description
   }
 }
+
+/** A row made sensitive while it was saved has a secret only if the file has a value for it now. */
+const settledParam = (row: EditableParamRow, { saved }: { readonly saved: EditableParamRow }): EditableParamRow =>
+  row.sensitive && !row.secretStaged ? { ...row, hasValue: row.hasValue && saved.hasValue } : row
 
 export interface ProjectParamsStoreHost {
   loadParams(projectId: string): Promise<SsisProjectParamsSnapshot>
@@ -73,8 +79,8 @@ export interface ProjectParamsStoreHost {
   }): Promise<boolean>
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
-  /** Shows why a save or a secret was refused, or without a message takes that away. The rows carry the lasting marks. */
-  reportRefusal?(projectId: string, message?: string): void
+  /** Shows an outcome in the notifications; without it the tab shows it itself. */
+  notify?(input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }): void
 }
 
 export interface ProjectParamsSession {
@@ -86,12 +92,12 @@ export interface ProjectParamsSession {
   loaded: boolean
   loading: boolean
   saving: boolean
+  /** The save that runs: the next one, and a new secret value, wait for its answer. */
+  saveRun: Promise<boolean> | null
   dirty: boolean
   dirtyRevision: number
   error: string
-  /** The user has been told of a refused save or secret. */
-  refused: boolean
-  /** What the last save refused first, until the pane has given it the focus; a new object for each refusal. */
+  /** The field the last refused save asks for, until the pane has given it the focus; a new object for each refusal. */
   showRefusal?: RowValidationIssue
   notice: string
   filter: string
@@ -142,10 +148,10 @@ export class ProjectParamsSessionStore implements Disposable {
       loaded: false,
       loading: true,
       saving: false,
+      saveRun: null,
       dirty: false,
       dirtyRevision: 0,
       error: '',
-      refused: false,
       notice: '',
       filter: '',
       envPreset: defaultEnvPreset,
@@ -193,19 +199,15 @@ export class ProjectParamsSessionStore implements Disposable {
     }
   }
 
-  /** Replaces what the pane still says of an earlier attempt. */
-  private refuse(session: ProjectParamsSession, message: string): void {
-    session.refused = true
-    session.error = ''
-    session.notice = ''
-    this.host.reportRefusal?.(session.projectId, message)
+  /** Says why, whoever asked for the save: its button, a key or the question on closing. `issue` is left out once its row has changed. */
+  private refuseSave(session: ProjectParamsSession, message: string, issue?: RowValidationIssue): void {
+    session.error = message
+    session.showRefusal = issue
+    // A filter would hide the field that is asked for, or its row as soon as the field is right.
+    if (issue) {
+      session.filter = ''
+    }
     this.notify(session.projectId)
-  }
-
-  /** Whoever asked for the save: its button, a shortcut or the question on closing. */
-  private refuseSave(session: ProjectParamsSession, issues: readonly RowValidationIssue[]): void {
-    session.showRefusal = issues[0]
-    this.refuse(session, formatValidationSummary('Project.params', issues))
   }
 
   /** The pane has given the focus to what the last save refused. */
@@ -214,23 +216,19 @@ export class ProjectParamsSessionStore implements Disposable {
     if (session) session.showRefusal = undefined
   }
 
-  private endRefusal(session: ProjectParamsSession): void {
-    if (!session.refused) return
-    session.refused = false
-    session.showRefusal = undefined
-    this.host.reportRefusal?.(session.projectId)
-  }
-
   /** The secret being typed has changed, so what was said about it no longer holds. */
   secretDraftChanged(projectId: string): void {
     const session = this.sessions.get(projectId)
-    if (session) this.endRefusal(session)
+    if (!session?.error) return
+    session.error = ''
+    this.notify(projectId)
   }
 
-  /** After an edit: a refused save is about the rows before it. */
   private markDirty(session: ProjectParamsSession): void {
-    this.endRefusal(session)
     session.dirty = true
+    // What the last save or read said may no longer hold.
+    session.error = ''
+    session.showRefusal = undefined
     session.dirtyRevision += 1
     this.syncDirty(session)
     this.notify(session.projectId)
@@ -260,7 +258,7 @@ export class ProjectParamsSessionStore implements Disposable {
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0
-      this.endRefusal(session)
+      session.showRefusal = undefined
       this.syncDirty(session)
     } catch (err) {
       if (this.disposed || session.disposed || seq !== session.loadSeq) return
@@ -279,18 +277,40 @@ export class ProjectParamsSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(projectId)
     if (!session || session.disposed) return true
-    const { issues } = validateProjectParamRows(session.rows)
-    if (issues.length > 0) {
-      this.refuseSave(session, issues)
+    if (session.saveRun) {
+      // What was typed since it began goes into a save of its own, which needs the ids that one gives.
+      if (!await session.saveRun) return false
+      return session.dirty ? this.save(projectId, options) : true
+    }
+    const run = this.write(session, options)
+    session.saveRun = run
+    try {
+      return await run
+    } finally {
+      session.saveRun = null
+    }
+  }
+
+  private async write(
+    session: ProjectParamsSession,
+    options?: { readonly saveParams?: ProjectParamsStoreHost['saveParams'] }
+  ): Promise<boolean> {
+    const { projectId } = session
+    // A save replaces every parameter of the file, so nothing is sent before the file has been read.
+    if (!session.loaded) return false
+    const { issues, refused } = validateProjectParamRows(session.rows)
+    if (refused) {
+      this.refuseSave(session, formatRefusal('Project.params', refused, issues.length), refused)
       return false
     }
-    const sent = session.rows
+    const sent = sentRows(session)
     session.saving = true
     session.error = ''
     session.notice = ''
     this.notify(projectId)
     try {
-      const payload: SsisProjectParamSaveItem[] = sent.map(row => {
+      const sentLevel = session.protectionLevel
+      const payload: SsisProjectParamSaveItem[] = sent.rows.map(row => {
         const trimmedName = row.name.trim()
         const previousName = row.stagedSecretName && row.stagedSecretName !== trimmedName
           ? row.stagedSecretName
@@ -308,36 +328,44 @@ export class ProjectParamsSessionStore implements Disposable {
           description: row.description
         }
       })
+      const secrets = sent.rows.filter(row => row.sensitive && row.hasValue).length
       const saver = options?.saveParams ?? this.host.saveParams
       const saved = await saver({
         projectId,
-        protectionLevel: session.protectionLevel,
+        protectionLevel: sentLevel,
         parameters: payload
       })
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
-      session.protectionLevel = saved.protectionLevel
-      session.rows = saved.parameters.map(toEditableParamRow)
+      const newer = sent.newer()
+      if (!newer || session.protectionLevel === sentLevel) session.protectionLevel = saved.protectionLevel
+      session.rows = rowsAfterSave(saved.parameters.map(toEditableParamRow), sent.rows, sent.now(), row => row.name.trim(), settledParam)
       session.loaded = true
-      session.dirty = false
-      session.dirtyRevision = 0
-      this.endRefusal(session)
-      session.notice = `Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'} to Project.params.`
+      session.dirty = newer
+      if (!newer) session.dirtyRevision = 0
+      // The Save button and the tab say that a save went through; only what it left out needs a sentence.
+      const omitted = ssisLeavesSecretsOut(saved.protectionLevel) ? secrets : 0
+      if (omitted > 0) {
+        const count = `Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'}`
+        const message = `${count}. ${omitted} ${omitted === 1 ? 'secret was' : 'secrets were'} not written, because the protection level is ${saved.protectionLevel}.`
+        if (this.host.notify) this.host.notify({ key: `ssis:params-saved:${projectId}`, severity: 'info', message })
+        else session.notice = message
+      }
       this.syncDirty(session)
       this.notify(projectId)
       return true
     } catch (err) {
       if (!this.disposed && !session.disposed) {
-        const refused = refusedRow(sent, 'projectParam', err)
+        const refused = refusedRow(sent.rows, 'projectParam', err)
         if (refused) {
           // A row edited while the save ran is no longer the one refused.
+          const unchanged = session.rows.includes(refused.row), issue = refusedIssue(refused, `$Project::${refused.row.name.trim()}`)
           session.rows = session.rows.map(row => row === refused.row ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
-          this.refuseSave(session, [refusedIssue(refused, `$Project::${refused.row.name.trim()}`)])
+          this.refuseSave(session, formatRefusal('Project.params', issue), unchanged ? issue : undefined)
         } else {
-          this.endRefusal(session)
           session.error = err instanceof Error ? err.message : 'Failed to save Project.params.'
+          this.notify(projectId)
         }
-        this.notify(projectId)
       }
       return false
     } finally {
@@ -385,23 +413,29 @@ export class ProjectParamsSessionStore implements Disposable {
     options?: { readonly setSecret?: ProjectParamsStoreHost['setSecret'] }
   ): Promise<boolean> {
     const session = this.sessions.get(projectId)
+    // A save that runs may rename or drop the slot the value goes into.
+    if (session?.saveRun) await session.saveRun
     if (!session || session.disposed) return false
     const row = session.rows.find(r => r.localKey === localKey)
     if (!row) return false
     const trimmedName = row.name.trim()
-    if (!trimmedName) {
-      this.refuse(session, 'Enter a parameter name before setting its secret value.')
-      return false
-    }
-    const nameError = validateSsisName(trimmedName, 'Parameter name')
-    if (nameError) {
-      this.refuse(session, nameError)
-      return false
-    }
+    const nameError = trimmedName ? validateSsisName(trimmedName, 'Parameter name') : 'Enter a parameter name before setting its secret value.'
     const valueError = validateSsisDesignValue(secretValue, 'projectParam', row.dataType)
-    if (valueError) {
+    if (nameError || valueError) {
       // Never echo secretValue in the error message.
-      this.refuse(session, `$Project::${trimmedName} — ${valueError}`)
+      session.error = nameError ?? `$Project::${trimmedName} — ${valueError}`
+      this.notify(projectId)
+      return false
+    }
+    // The value is stored under the name, which until the save is still the slot of the parameter that had it.
+    const sameName = (name: string | undefined) => name?.trim().toLowerCase() === trimmedName.toLowerCase()
+    const holder = session.rows.find(other => other.localKey !== localKey && (sameName(other.name) || sameName(other.originalName) || sameName(other.stagedSecretName)))
+    const deleted = !holder && row.originalName && !sameName(row.originalName) && session.snapshot?.parameters.some(stored => sameName(stored.name))
+    if (holder || deleted) {
+      session.error = holder && sameName(holder.name)
+        ? `Another parameter has the name ${trimmedName}. Rename one of them before setting the secret value.`
+        : `${trimmedName} still belongs to ${holder ? holder.name.trim() || 'another parameter' : 'the parameter you deleted'} until Project.params is saved. Save it first, then set the secret value.`
+      this.notify(projectId)
       return false
     }
     const previousStagedName = row.secretStaged ? (row.stagedSecretName ?? row.name).trim() : undefined
@@ -434,7 +468,9 @@ export class ProjectParamsSessionStore implements Disposable {
         value: null,
         refusal: r.refusal?.field === 'value' ? undefined : r.refusal
       } : r)
-      session.notice = `Staged encrypted secret for $Project::${trimmedName}. Save Project.params to persist.`
+      session.notice = ssisLeavesSecretsOut(session.protectionLevel)
+        ? `Secret set for $Project::${trimmedName}. It is kept only while the project is open: ${session.protectionLevel} does not write secrets to the file.`
+        : `Staged encrypted secret for $Project::${trimmedName}. Save Project.params to persist.`
       this.markDirty(session)
       return true
     } catch (err) {
@@ -474,17 +510,20 @@ export class ProjectParamsSessionStore implements Disposable {
     this.markDirty(session)
   }
 
-  addRow(projectId: string): void {
+  /** Adds a parameter and returns its row's `localKey`, unless the file has not been read. The filter goes, or the row would vanish as its name is typed. */
+  addRow(projectId: string): string | undefined {
     const session = this.sessions.get(projectId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed || !session.loaded) return undefined
     const idx = session.counter++
     const existingNames = new Set(session.rows.map(r => r.name.toLowerCase()))
     let candidate = `NewParam_${idx}`
     while (existingNames.has(candidate.toLowerCase())) {
       candidate = `NewParam_${session.counter++}`
     }
+    const localKey = `new-${Date.now()}-${idx}`
+    session.filter = ''
     session.rows = [...session.rows, {
-      localKey: `new-${Date.now()}-${idx}`,
+      localKey,
       persistedSensitive: false,
       persistedHasValue: false,
       name: candidate,
@@ -498,6 +537,7 @@ export class ProjectParamsSessionStore implements Disposable {
       description: ''
     }]
     this.markDirty(session)
+    return localKey
   }
 
   removeRow(projectId: string, localKey: string): void {
@@ -513,7 +553,7 @@ export class ProjectParamsSessionStore implements Disposable {
 
   setProtectionLevel(projectId: string, level: SsisProtectionLevel): void {
     const session = this.sessions.get(projectId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed || !session.loaded) return
     session.protectionLevel = level
     this.markDirty(session)
   }
@@ -558,7 +598,6 @@ export class ProjectParamsSessionStore implements Disposable {
   ): void {
     const session = this.sessions.get(projectId)
     if (!session) return
-    this.endRefusal(session)
     if (session.dirty) {
       this.discardStagedSecrets(projectId, options)
     }

@@ -77,6 +77,7 @@ export interface SsisDocumentServiceDeps {
     | 'onDidReloadPackage'
     | 'checkExternalChanges'
     | 'registerActivePropertiesTargetProvider'
+    | 'registerPackageTabProvider'
     | 'saveProjectProperties'
     | 'savePackageProperties'
     | 'saveConnection'
@@ -91,7 +92,6 @@ export interface SsisDocumentServiceDeps {
   /** Reload modified files unless there are unsaved changes. */
   readonly autoReload?: () => boolean
   readonly notify?: (input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }) => void
-  /** Takes the notice with this key away without a word. */
   readonly dismissNotice?: (key: string) => void
 }
 
@@ -362,10 +362,6 @@ export function pruneSsisStoresForWorkspace(
 
 export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackageOpen: (packageId: string) => boolean) {
   const { ssisStudio, monaco, scriptApi, getModelOptions } = deps
-  const reportRefusal = (key: string, message?: string) => {
-    if (message) deps.notify?.({ key, severity: 'error', message })
-    else deps.dismissNotice?.(key)
-  }
   return {
     packages: new PackageDesignerSessionStore({
       savePackageGraph: input => ssisStudio.savePackageGraph(input),
@@ -389,9 +385,9 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       loadParams: projectId => ssisStudio.getProjectParams(projectId),
       saveParams: input => ssisStudio.saveProjectParams(input),
       setSecret: input => ssisStudio.setSecret(input),
-      reportRefusal: (projectId, message) => reportRefusal(`ssis:params-refused:${projectId}`, message),
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
-      markDocumentClean: id => ssisStudio.markDocumentClean(id)
+      markDocumentClean: id => ssisStudio.markDocumentClean(id),
+      ...(deps.notify ? { notify: deps.notify } : {})
     }),
     envMatrix: new EnvMatrixSessionStore(),
     semanticDiff: new SemanticDiffSessionStore(),
@@ -399,19 +395,20 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       loadVariables: (projectId, packageId) => ssisStudio.getPackageVariables(projectId, packageId),
       saveVariables: input => ssisStudio.savePackageVariables(input),
       isPackageOpen,
-      reportRefusal: (packageId, message) => reportRefusal(`ssis:vars-refused:${packageId}`, message),
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId)
     }),
     properties: new SsisPropertiesStore({
+      isPackageOpen,
       ...(ssisStudio.saveProjectProperties ? { saveProjectProperties: input => ssisStudio.saveProjectProperties!(input) } : {}),
       ...(ssisStudio.savePackageProperties ? { savePackageProperties: input => ssisStudio.savePackageProperties!(input) } : {}),
       ...(ssisStudio.saveConnection ? { saveConnection: (input, pendingPwd) => ssisStudio.saveConnection!(input, pendingPwd) } : {}),
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId),
-      ...(deps.notify ? { notify: deps.notify } : {})
+      ...(deps.notify ? { notify: deps.notify } : {}),
+      ...(deps.dismissNotice ? { dismissNotice: deps.dismissNotice } : {})
     }),
     columnLineage: new ColumnLineageStore()
   }

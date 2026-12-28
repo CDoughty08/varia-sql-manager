@@ -10,7 +10,7 @@ import {
 import type { StatusTone } from '../../../shared/theme/tones'
 import { onUnexpectedError } from '../core/errors'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
-import { markWhenItFits, ownDiffEditor } from '../diff/own-diff-editor'
+import { markWhenItFits, ownDiffEditor, updateDiffLayout } from '../diff/own-diff-editor'
 import EnvironmentTag from '../EnvironmentTag'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
@@ -175,8 +175,7 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
   }, [workbench, step.leftCommand, step.rightCommand, step.monacoLanguage, version])
 
   useEffect(() => {
-    diffRef.current?.updateOptions({
-      renderSideBySide: sideBySide,
+    if (diffRef.current) updateDiffLayout(diffRef.current, sideBySide, {
       ignoreTrimWhitespace: ignoreWhitespace,
       ariaLabel: `Command diff for ${step.title}`
     })

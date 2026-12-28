@@ -9,6 +9,7 @@ import type {
   SsisSaveConnectionManagerInput
 } from '../../../../shared/ssis-studio/connections'
 import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import type { SsisPackagePropertiesDto } from '../../../../shared/ssis-studio/graph'
 import type { SsisScopeItem } from '../../../../shared/ssis-studio/expression-scope'
 import type {
   SsisPackagePropertiesSnapshot,
@@ -38,7 +39,7 @@ export interface SsisPropertyObjectOption {
 
 /**
  * A live, in-memory property source registered by an open designer (Control Flow / Event Handlers per package,
- * Data Flow per task). Edits apply to the designer's history as one undoable step and mark the package dirty;
+ * Data Flow per task) once its model has loaded; until then the pane stays with what it read from the file. Edits apply to the designer's history as one undoable step and mark the package dirty;
  * `save()` is the designer's own Ctrl+S and resolves true only when persistence succeeded.
  */
 export interface SsisLivePropertySource {
@@ -66,6 +67,10 @@ export interface SsisLivePropertySource {
   objects(): readonly SsisPropertyObjectOption[]
   isDirty(): boolean
   save(): Promise<boolean>
+  /** Selects `target` on the design surface that is shown, in view. An object that is not on it leaves the surface alone. */
+  selectOnSurface?(target: SsisPropertyTarget): void
+  /** Makes the changes of an unsaved edit of the package's file, from `base` to `value`, in the open package as one step. False when it cannot. */
+  takeFileEdits?(base: SsisPackagePropertiesDto, value: SsisPackagePropertiesDto): boolean
   /** Opens the rich editor (double-click equivalent) for the target, when one exists. */
   editRich?(target: SsisPropertyTarget): void
   /** The RefId of the package item whose variables an expression on `target` can use; absent for the package itself. */
@@ -95,7 +100,7 @@ export interface SsisPropertiesSnapshot {
   readonly revealFocus: boolean
   /** Bumps when a toolbar toggle asks the shell to close the Properties pane. */
   readonly closeSeq: number
-  /** Bumps whenever a live source registers, unregisters or changes. */
+  /** Bumps whenever a live source registers, unregisters or changes, or a designer's load fails. */
   readonly sourcesRev: number
   /** Bumps whenever a disk-backed draft or pending password state changes. */
   readonly draftsRev: number
@@ -104,6 +109,8 @@ export interface SsisPropertiesSnapshot {
 }
 
 export interface SsisPropertiesStoreHost {
+  /** Whether a tab has the package open, loaded or not: its file is then never written behind the designer. */
+  isPackageOpen?(packageId: string): boolean
   saveProjectProperties?(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult>
   savePackageProperties?(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult>
   saveConnection?(input: SsisSaveConnectionManagerInput, pendingPassword?: string): Promise<SsisConnectionManagerView>
@@ -111,6 +118,8 @@ export interface SsisPropertiesStoreHost {
   markDocumentClean(id: string): void
   confirmDirtyDocument?(docId: string): Promise<boolean>
   notify?(input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }): void
+  /** Takes back a notification whose reason is gone. */
+  dismissNotice?(key: string): void
 }
 
 export function isPasswordProtectionLevel(level: SsisProtectionLevel): boolean {
@@ -163,6 +172,8 @@ export function samePropertyTarget(a: SsisPropertyTarget | null, b: SsisProperty
   return propertyTargetKey(a) === propertyTargetKey(b)
 }
 
+const openInDesignerProblem = (label: string): string => `${label} is open in a designer. Change its properties there, or close its tab to save them here.`
+
 /** Dirty-document id the store registers for a disk-backed draft. */
 export function propertiesDirtyDocId(targetKey: string): string {
   return `ssis-props:${targetKey}`
@@ -191,6 +202,7 @@ export interface SsisPropertyDraft<T = unknown> {
 export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> implements Disposable {
   private readonly sources = new Map<string, SsisLivePropertySource>()
   private readonly sourceUnsubs = new Map<string, () => void>()
+  private readonly loadFailures = new Map<string, { readonly message: string }>()
   private readonly drafts = new Map<string, SsisPropertyDraft>()
   /** Write-only pending connection manager passwords kept strictly outside snapshots and scrubbed on clear/save/dispose. */
   private readonly pendingConnPasswords = new Map<string, string>()
@@ -226,6 +238,15 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       return
     }
     this.publish({ ...snap, target })
+  }
+
+  /** Shows the object chosen in the pane, and selects it in its open designer too. While pinned, only the pane changes. */
+  pick(target: SsisPropertyTarget): void {
+    if (this.disposed) return
+    const { pinned } = this.getSnapshot()
+    this.select(target, 'explicit')
+    if (pinned || target.kind === 'project') return
+    for (const source of [...this.sources.values()]) if (source.packageId === target.packageId) source.selectOnSurface?.(target)
   }
 
   /** Explicit open: retargets (even when pinned, which it clears) and asks the shell to reveal the pane. */
@@ -273,15 +294,12 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     prevUnsub?.()
     this.sources.set(source.key, source)
     this.sourceUnsubs.set(source.key, source.subscribe(() => this.bumpSources()))
-    // If a clean closed-package draft existed for this package, clear it immediately on live handoff.
-    if (source.key === liveSourceKeyForPackage(source.packageId)) {
-      const pkgKey = `package:${source.packageId}`
-      const existingDraft = this.drafts.get(pkgKey)
-      if (existingDraft && !existingDraft.dirty) {
-        this.clearDraft(pkgKey)
-      }
-    }
+    // First the source, then its clean draft from the file goes: the pane never has neither.
     this.bumpSources()
+    if (source.key === liveSourceKeyForPackage(source.packageId)) {
+      const existingDraft = this.drafts.get(`package:${source.packageId}`)
+      if (existingDraft && !existingDraft.saving) this.handOverDraft(source, existingDraft)
+    }
     return {
       dispose: () => {
         if (this.sources.get(source.key) !== source) return
@@ -293,6 +311,33 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     }
   }
 
+  /** The open designer takes the place of the file's draft. Edits made before it was there (a tab restored at startup) go on in it, unsaved. */
+  private handOverDraft(source: SsisLivePropertySource, draft: SsisPropertyDraft): boolean {
+    if (draft.dirty) {
+      const { base, value } = draft as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
+      if (!source.takeFileEdits?.(base.properties, value.properties)) return false
+    }
+    this.clearDraft(draft.targetKey)
+    return true
+  }
+
+  /** A designer could not load its package: until this is disposed (a retry, a closed tab), nothing waits for its live source. */
+  registerLoadFailure(packageId: string, message: string): Disposable {
+    const failure = { message }
+    this.loadFailures.set(packageId, failure)
+    this.bumpSources()
+    return {
+      dispose: () => {
+        if (this.loadFailures.get(packageId) !== failure) return
+        this.loadFailures.delete(packageId)
+        this.bumpSources()
+      }
+    }
+  }
+
+  /** Why the open designer of `packageId` could not load it; undefined while it loads or once it has. */
+  loadFailure(packageId: string): string | undefined { return this.loadFailures.get(packageId)?.message }
+
   liveSource(key: string): SsisLivePropertySource | undefined { return this.sources.get(key) }
 
   liveSourceFor(target: SsisPropertyTarget): SsisLivePropertySource | undefined {
@@ -300,7 +345,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     return key ? this.sources.get(key) : undefined
   }
 
-  /** True when `packageId` is open in a designer (its edits must route through the live model). */
+  /** True when `packageId` is open and loaded in a designer (its edits must route through the live model). */
   hasLivePackage(packageId: string): boolean {
     return this.sources.has(liveSourceKeyForPackage(packageId))
   }
@@ -318,6 +363,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     const prev = this.drafts.get(draft.targetKey)
     const contentChanged = !prev || prev.value !== draft.value || prev.dirty !== draft.dirty
     this.drafts.set(draft.targetKey, draft)
+    if (!draft.error) this.withdrawFailure(prev)
     if (contentChanged || !this.draftEditRevs.has(draft.targetKey)) {
       this.draftRevCounter += 1
       this.draftEditRevs.set(draft.targetKey, this.draftRevCounter)
@@ -326,7 +372,19 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     this.bumpDrafts()
   }
 
+  /** A failed save's notification goes with its error: the next edit or save, a revert, or the end of the draft. */
+  private withdrawFailure(draft: SsisPropertyDraft | undefined): void {
+    if (draft?.error) this.host?.dismissNotice?.(`ssis:props-err:${draft.targetKey}`)
+  }
+
+  /** The package's tab was closed: its file can be saved here again, so a save refused for that tab no longer needs saying. */
+  packageClosed(packageId: string): void {
+    const draft = this.drafts.get(`package:${packageId}`)
+    if (draft?.error && draft.error === openInDesignerProblem(draft.label)) this.setDraft({ ...draft, error: undefined })
+  }
+
   clearDraft(targetKey: string): void {
+    this.withdrawFailure(this.drafts.get(targetKey))
     const hadDraft = this.drafts.delete(targetKey)
     const hadPwd = this.pendingConnPasswords.delete(targetKey)
     this.draftEditRevs.delete(targetKey)
@@ -359,6 +417,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       error: undefined
     }
     this.drafts.set(targetKey, reverted)
+    this.withdrawFailure(existing)
     this.draftRevCounter += 1
     this.disposeDirtyRegistration(targetKey)
     const snap = this.getSnapshot()
@@ -533,15 +592,17 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     }
 
     if (target.kind === 'package') {
-      if (this.hasLivePackage(target.packageId)) {
-        const live = this.liveSource(liveSourceKeyForPackage(target.packageId))
-        const ok = live ? await live.save() : false
-        if (ok) this.clearDraft(targetKey)
-        return ok
-      }
+      const live = this.liveSource(liveSourceKeyForPackage(target.packageId))
+      if (live) return this.handOverDraft(live, current) ? live.save() : false
       if (!this.host.savePackageProperties) return false
       const pkgDraft = current as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
       if (!pkgDraft.dirty) return true
+      if (this.host.isPackageOpen?.(target.packageId)) {
+        const message = openInDesignerProblem(pkgDraft.label)
+        this.setDraft<SsisPackagePropertiesSnapshot>({ ...pkgDraft, error: message })
+        this.host.notify?.({ key: `ssis:props-err:${targetKey}`, severity: 'error', message })
+        return false
+      }
       this.setDraft<SsisPackagePropertiesSnapshot>({ ...pkgDraft, saving: true, error: undefined })
       try {
         const saved = await this.host.savePackageProperties({
@@ -667,6 +728,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       const [kind, id] = splitTargetKey(key)
       const keep = kind === 'package' ? valid.packageIds.has(id) : (kind === 'project' || kind === 'conn') ? valid.projectIds.has(id) : true
       if (!keep) {
+        this.withdrawFailure(this.drafts.get(key))
         this.drafts.delete(key)
         this.pendingConnPasswords.delete(key)
         this.draftEditRevs.delete(key)
@@ -691,6 +753,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
   }
 
   disposeAll(): void {
+    for (const draft of this.drafts.values()) this.withdrawFailure(draft)
     for (const key of [...this.dirtyDisposers.keys()]) {
       this.disposeDirtyRegistration(key)
     }

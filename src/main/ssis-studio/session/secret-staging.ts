@@ -113,56 +113,29 @@ export class SsisSecretStagingManager {
     requested: readonly SsisProjectParamSaveItem[],
     saved: readonly SsisProjectParamView[]
   ): void {
+    const lower = (name: string | undefined) => name?.trim().toLowerCase() ?? ''
+    const slots = [...this.stagedSecrets.entries()].filter(([, slot]) => slot.projectId === projectId && slot.slotKind === 'projectParam')
+    const slotOf = (name: string) => slots.find(([, slot]) => lower(slot.secretName) === name)
+    const formerNames = new Set(requested.map(item => lower(item.previousName)).filter(name => name !== ''))
+    const savedSensitiveNames = saved.length > 0 || requested.length === 0 ? new Set(saved.filter(param => param.sensitive).map(param => lower(param.name))) : undefined
+
+    const kept = new Map<string, StagedSecretSlot>()
     for (const item of requested) {
-      const trimmedName = item.name.trim()
-      const prevName = item.previousName?.trim()
-      if (!item.sensitive || item.clearSecret || !prevName || prevName.toLowerCase() === trimmedName.toLowerCase()) {
-        continue
-      }
-      const prevLower = prevName.toLowerCase()
-      const nextLower = trimmedName.toLowerCase()
-      const hasNewSlot = [...this.stagedSecrets.values()].some(
-        slot => slot.projectId === projectId && slot.slotKind === 'projectParam' && slot.secretName.trim().toLowerCase() === nextLower
-      )
-      for (const [key, slot] of [...this.stagedSecrets.entries()]) {
-        if (slot.projectId === projectId && slot.slotKind === 'projectParam' && slot.secretName.trim().toLowerCase() === prevLower) {
-          this.stagedSecrets.delete(key)
-          if (hasNewSlot) {
-            slot.buffer.fill(0)
-          } else {
-            const nextKey = `${projectId}\0${slot.slotKind}\0${slot.ownerId}\0${trimmedName}`
-            this.stagedSecrets.set(nextKey, { ...slot, secretName: trimmedName })
-          }
-        }
-      }
+      const name = lower(item.name), former = lower(item.previousName)
+      if (!item.sensitive || item.clearSecret || savedSensitiveNames?.has(name) === false) continue
+      const renamed = former !== '' && former !== name
+      const underName = slotOf(name)
+      // The slot of the new name is another parameter's when that one was renamed too, or deleted: its value was then there before the last save.
+      const anothers = (renamed && underName?.[1].saved) || (former !== name && formerNames.has(name))
+      const entry = (anothers ? undefined : underName) ?? (renamed ? slotOf(former) : undefined)
+      if (entry) kept.set(entry[0], { ...entry[1], secretName: item.name.trim(), saved: true })
     }
 
-    const keptSensitiveNames = new Set(
-      requested
-        .filter(item => item.sensitive && !item.clearSecret)
-        .map(item => item.name.trim().toLowerCase())
-    )
-    if (saved.length > 0 || requested.length === 0) {
-      const savedSensitiveNames = new Set(
-        saved
-          .filter(param => param.sensitive)
-          .map(param => param.name.trim().toLowerCase())
-      )
-      for (const name of [...keptSensitiveNames]) {
-        if (!savedSensitiveNames.has(name)) {
-          keptSensitiveNames.delete(name)
-        }
-      }
+    for (const [key, slot] of slots) {
+      this.stagedSecrets.delete(key)
+      if (!kept.has(key)) slot.buffer.fill(0)
     }
-
-    for (const [key, slot] of [...this.stagedSecrets.entries()]) {
-      if (slot.projectId === projectId && slot.slotKind === 'projectParam') {
-        if (!keptSensitiveNames.has(slot.secretName.trim().toLowerCase())) {
-          slot.buffer.fill(0)
-          this.stagedSecrets.delete(key)
-        }
-      }
-    }
+    for (const slot of kept.values()) this.stagedSecrets.set(`${projectId}\0${slot.slotKind}\0${slot.ownerId}\0${slot.secretName}`, slot)
   }
 
   reconcilePackageVariableSecretsAfterSave(

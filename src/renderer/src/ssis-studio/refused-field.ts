@@ -2,38 +2,29 @@ import { useEffect, useRef, type RefObject } from 'react'
 import type { RowsValidation, RowValidationIssue } from '../../../shared/ssis-studio/variable-validation'
 import { nextFrame } from '../core/frame'
 
-interface RefusedFieldActions {
-  readonly clearFilters: () => void
-  /** The field has had its focus: the request is done. */
-  readonly shown: () => void
-}
-
 /**
- * Gives the focus to the field that a refused save names, clearing filters that hide its row. A pane behind another tab
- * or in the other workspace stays mounted but cannot take the focus: there the field gets it once the pane is `visible`.
+ * Puts the cursor in the field that a refused save asks for, in view, whether a button, a key, a menu or a question asked for
+ * the save. A pane behind another tab or in the other workspace stays mounted but cannot take the focus: there the field gets
+ * it once the pane is `visible`. `shown` ends the request.
  */
 export function useRefusedField(
   section: RefObject<HTMLElement | null>,
   visible: boolean,
   refusal: RowValidationIssue | undefined,
   validation: RowsValidation,
-  drawn: readonly { readonly localKey: string }[],
-  { clearFilters, shown }: RefusedFieldActions
+  shown: () => void
 ): void {
-  const filtered = !!refusal && !drawn.some(row => row.localKey === refusal.localKey)
   const wasVisible = useRef(false)
   useEffect(() => {
-    if (!refusal) return
-    // A row edited while the save ran has no mark.
+    if (!refusal || !visible) return
     if (!validation.byKey.get(refusal.localKey)?.[`${refusal.field}Error`]) { shown(); return }
-    // This runs again once the row is drawn.
-    if (filtered) { clearFilters(); return }
-    if (!visible) return
     const focus = (): boolean => {
       const field = [...section.current?.querySelectorAll<HTMLElement>(`[data-row-field="${refusal.field}"]`) ?? []]
         .find(item => item.closest<HTMLElement>('[data-row-key]')?.dataset.rowKey === refusal.localKey)
       if (!field?.isConnected || field.checkVisibility?.({ visibilityProperty: true }) === false) return false
       field.focus()
+      // Focusing what has the focus already does not scroll to it.
+      field.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       shown()
       return true
     }
@@ -41,6 +32,6 @@ export function useRefusedField(
     if (wasVisible.current && focus()) return
     return nextFrame(focus)
     // Only a refusal moves the focus, not a later edit.
-  }, [refusal, filtered, visible])
+  }, [refusal, visible])
   useEffect(() => { wasVisible.current = visible }, [visible])
 }

@@ -262,6 +262,43 @@ describe('ProjectParamsTab', () => {
   })
 })
 
+describe('Project.params of a project that keeps secrets out of its files', () => {
+  it.each(['DontSaveSensitive', 'ServerStorage'] as const)('says so on the value, after Set Secret and after saving (%s)', async protectionLevel => {
+    const snapshot = (hasSecret: boolean): SsisProjectParamsSnapshot => ({
+      projectKey: 'proj-key', protectionLevel, requiresPassword: false, locked: false,
+      parameters: [
+        { id: '{1}', name: 'BatchName', dataType: 18, dataTypeName: 'String', sensitive: false, required: false, hasValue: true, value: 'Daily', description: '' },
+        { id: '{2}', name: 'ApiToken', dataType: 18, dataTypeName: 'String', sensitive: true, required: false, hasValue: hasSecret, value: null, description: '' }
+      ]
+    })
+    const notify = vi.fn(), setSecret = async () => true, saveParams = async () => snapshot(true), loadParams = async () => snapshot(false)
+    const store = new ProjectParamsSessionStore({ loadParams, saveParams, setSecret, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {}, notify })
+    cleanups.push(() => store.disposeAll())
+    const host = mount(createElement(ProjectParamsTab, { projectId: 'proj-1', projectName: 'SalesEtl', loadParams, saveParams, setSecret, sessionStore: store }))
+    await act(async () => { await Promise.resolve() })
+    const button = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.trim().startsWith(label))!
+    const secret = () => host.querySelector<HTMLElement>('.ssis-secret-cell > .ssis-pill')!
+    expect(secret().textContent).toBe('Unset')
+
+    act(() => { button('Set Secret').click() })
+    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[type="password"]')!, 'S3CRET') })
+    await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!.click(); await Promise.resolve() })
+    expect(secret().textContent).toBe('Has value, not saved to file')
+    expect(secret().title).toBe(`Kept only while the project is open. ${protectionLevel} does not write secrets to the file.`)
+    expect(store.get('proj-1')?.notice).toContain(`${protectionLevel} does not write secrets to the file.`)
+
+    await act(async () => { button('Save').click(); await Promise.resolve() })
+    expect(notify.mock.calls).toEqual([[{ key: 'ssis:params-saved:proj-1', severity: 'info', message: `Saved 2 parameters. 1 secret was not written, because the protection level is ${protectionLevel}.` }]])
+    expect(secret().textContent).toBe('Has value, not saved to file')
+    expect(store.get('proj-1')?.notice).toBe('')
+
+    // With no secret left there is nothing to say.
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Clear secret for ApiToken"]')!.click() })
+    await act(async () => { button('Save').click(); await Promise.resolve() })
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+})
+
 const varsSnapshot: SsisPackageVariablesSnapshot = {
   packageName: 'DailyWarehouseLoad',
   protectionLevel: 'DontSaveSensitive',
@@ -807,10 +844,10 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
   type Host = ConstructorParameters<typeof VariablesSessionStore>[0]
   type ParamsHost = ConstructorParameters<typeof ProjectParamsSessionStore>[0]
   const documents = { registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} }
-  const variablesStore = (loadVariables: Host['loadVariables'], saveVariables: Host['saveVariables'], reportRefusal: Host['reportRefusal']) =>
-    new VariablesSessionStore({ loadVariables, saveVariables, reportRefusal, ...documents })
-  const paramsStore = (loadParams: ParamsHost['loadParams'], saveParams: ParamsHost['saveParams'], setSecret: ParamsHost['setSecret'], reportRefusal: ParamsHost['reportRefusal']) =>
-    new ProjectParamsSessionStore({ loadParams, saveParams, setSecret, reportRefusal, ...documents })
+  const variablesStore = (loadVariables: Host['loadVariables'], saveVariables: Host['saveVariables']) =>
+    new VariablesSessionStore({ loadVariables, saveVariables, ...documents })
+  const paramsStore = (loadParams: ParamsHost['loadParams'], saveParams: ParamsHost['saveParams'], setSecret: ParamsHost['setSecret']) =>
+    new ProjectParamsSessionStore({ loadParams, saveParams, setSecret, ...documents })
   const refusal = (row: number, field: 'name' | 'value') => Object.assign(new Error(`Row ${row} ('x'): refused`), { code: 'INVALID_PARAMS', details: { row, field } })
 
   it('marks the row the backend refused until that field is edited, and leaves its save to the backend', async () => {
@@ -820,8 +857,8 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
       { ...base, id: 'v2', dtsId: '{V2}', name: 'RunAt', dataType: 7, dataTypeName: 'DateTime', ssisType: 'DT_DBTIMESTAMP', value: '2026-12-28', hasValue: true, sensitive: false, evaluatedPreview: '2026-12-28' },
       { ...base, id: 'v3', dtsId: '{V3}', name: 'Port', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4', value: null, hasValue: true, sensitive: true, evaluatedPreview: '[SENSITIVE]' }
     ] }
-    const saveVariables = vi.fn<Host['saveVariables']>(async () => loaded), reportRefusal = vi.fn()
-    const store = variablesStore(async () => loaded, saveVariables, reportRefusal)
+    const saveVariables = vi.fn<Host['saveVariables']>(async () => loaded)
+    const store = variablesStore(async () => loaded, saveVariables)
     const host = mount(createElement(VariablesDock, { projectId: 'p', packageId: 'k', packageName: 'LoadSales.dtsx', loadVariables: async () => loaded, saveVariables, sessionStore: store }))
     await act(async () => { await Promise.resolve() })
     // Neither the name with a space nor a namespace of the package's own stops the save of another variable.
@@ -839,7 +876,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(document.activeElement).toBe(runAt)
     expect(row.querySelector('.ssis-eval-preview-text')).toBeNull()
     expect(host.querySelector('.ssis-inline-banner')).toBeNull()
-    expect(reportRefusal).toHaveBeenLastCalledWith('k', 'Cannot save package variables: Contoso.Etl::RunAt — Value is not a valid DateTime (DT_DBTIMESTAMP).')
+    expect(store.get('k')!.error).toBe('Cannot save package variables: Contoso.Etl::RunAt — Value is not a valid DateTime (DT_DBTIMESTAMP).')
 
     // Another row's edit keeps the mark, and the next save asks the backend again.
     act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for Order Count"]')!, '6') })
@@ -862,53 +899,32 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     await save()
     expect(host.querySelector('input[aria-label="Variable name Order Count"]')?.getAttribute('aria-invalid')).toBe('true')
 
-    // Any other failure stays in the pane, whatever is edited next.
+    // Any other failure marks no row.
+    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Variable name Order Count"]')!, 'Orders') })
     saveVariables.mockRejectedValueOnce(new Error('The file is read-only.'))
     await save()
-    act(() => { setInputValue(runAt, '2026-12-29') })
-    expect(host.querySelector('.ssis-inline-banner')?.textContent).toContain('The file is read-only.')
-    expect(reportRefusal.mock.lastCall).toEqual(['k'])
+    expect(store.get('k')!.error).toBe('The file is read-only.')
+    expect(host.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0)
   })
 
-  it('ends what the pane said of an earlier save when the next one is refused', async () => {
-    const vars: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: varsSnapshot.variables.slice(0, 1) }
-    const variables = variablesStore(async () => vars, async () => { throw new Error('The file is read-only.') }, undefined)
-    await variables.load('p', 'k', 'LoadSales.dtsx')
-    variables.updateRow('k', variables.get('k')!.rows[0]!.localKey, { readOnly: true })
-    await variables.save('k')
-    expect(variables.get('k')!.error).toBe('The file is read-only.')
-    variables.updateRow('k', variables.get('k')!.rows[0]!.localKey, { name: 'a::b' })
-    const variablesChanged = vi.fn()
-    variables.subscribe('k', variablesChanged)
-    expect(await variables.save('k')).toBe(false)
-    expect(variables.get('k')!.error).toBe('')
-    expect(variablesChanged).toHaveBeenCalled()
-
+  it('says only the latest refusal, and nothing once a secret that was refused is typed anew', async () => {
     const params: SsisProjectParamsSnapshot = { projectKey: 'p', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false, parameters: [
       { id: '{P1}', name: 'Rows', dataType: 9, dataTypeName: 'Int32', sensitive: false, required: false, hasValue: true, value: '1', description: '' },
       { id: '{P2}', name: 'Port', dataType: 9, dataTypeName: 'Int32', sensitive: true, required: false, hasValue: false, value: null, description: '' }
     ] }
-    const saveParams = vi.fn<ParamsHost['saveParams']>(async () => params)
-    const store = paramsStore(async () => params, saveParams, async () => true, undefined)
+    const store = paramsStore(async () => params, async () => { throw new Error('The file is read-only.') }, async () => true)
     await store.load('p', 'SalesETL')
     const session = store.get('p')!, set = (value: string) => store.updateRow('p', session.rows[0]!.localKey, { value })
     set('2')
     await store.save('p')
-    expect(session.notice).toBe('Saved 2 parameters to Project.params.')
-    set('abc')
-    const paramsChanged = vi.fn()
-    store.subscribe('p', paramsChanged)
-    expect(await store.save('p')).toBe(false)
-    expect(session.notice).toBe('')
-    expect(paramsChanged).toHaveBeenCalled()
-
-    set('3')
-    saveParams.mockRejectedValueOnce(new Error('The file is read-only.'))
-    await store.save('p')
     expect(session.error).toBe('The file is read-only.')
-    // A refused secret is the latest outcome too.
     expect(await store.stageSecret('p', session.rows[1]!.localKey, 'abc')).toBe(false)
+    expect(session.error).toBe('$Project::Port — Value is not a valid Int32 (DT_I4).')
+    store.secretDraftChanged('p')
     expect(session.error).toBe('')
+    set('abc')
+    expect(await store.save('p')).toBe(false)
+    expect(session.error).toBe('Cannot save Project.params: $Project::Rows — Value is not a valid Int32 (DT_I4).')
   })
 
   it('shows the refused field whoever asked for the save, and takes no focus for a refused secret', async () => {
@@ -1043,21 +1059,22 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
   it('does not mark a row that was edited while the backend was refusing it', async () => {
     const loaded: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: varsSnapshot.variables.slice(0, 1) }
     let refuse!: () => void
-    const store = variablesStore(async () => loaded, () => new Promise((_, reject) => { refuse = () => reject(refusal(1, 'value')) }), undefined)
+    const store = variablesStore(async () => loaded, () => new Promise((_, reject) => { refuse = () => reject(refusal(1, 'value')) }))
     await store.load('p', 'k', 'LoadSales.dtsx')
     const key = store.get('k')!.rows[0]!.localKey, saved = store.save('k')
     store.updateRow('k', key, { value: '7' })
     refuse()
     expect(await saved).toBe(false)
     expect(store.get('k')!.rows[0]!.refusal).toBeUndefined()
+    expect(store.get('k')!.showRefusal).toBeUndefined()
   })
 
   it('marks the data type of a project parameter whose secret the backend refused, until the type or the secret changes', async () => {
     const loaded: SsisProjectParamsSnapshot = { projectKey: 'p', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false, parameters: [
       { id: '{P1}', name: 'ApiToken', dataType: 18, dataTypeName: 'String', sensitive: true, required: false, hasValue: true, value: null, description: '' }
     ] }
-    const saveParams = vi.fn<ParamsHost['saveParams']>(async () => { throw refusal(1, 'value') }), reportRefusal = vi.fn()
-    const store = paramsStore(async () => loaded, saveParams, async () => true, reportRefusal)
+    const saveParams = vi.fn<ParamsHost['saveParams']>(async () => { throw refusal(1, 'value') })
+    const store = paramsStore(async () => loaded, saveParams, async () => true)
     const host = mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesETL', loadParams: async () => loaded, saveParams, setSecret: async () => true, sessionStore: store }))
     await act(async () => { await Promise.resolve() })
     const type = host.querySelector<HTMLSelectElement>('select[aria-label="Data type for ApiToken"]')!
@@ -1072,7 +1089,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     }
     await refuse()
     expect(host.querySelector('.ssis-inline-banner')).toBeNull()
-    expect(reportRefusal).toHaveBeenLastCalledWith('p', 'Cannot save Project.params: $Project::ApiToken — The secret value is not a valid Int32 (DT_I4).')
+    expect(store.get('p')!.error).toBe('Cannot save Project.params: $Project::ApiToken — The secret value is not a valid Int32 (DT_I4).')
     act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Description for ApiToken"]')!, 'Port') })
     expect(type.getAttribute('aria-invalid')).toBe('true')
     await act(async () => { await store.stageSecret('p', store.get('p')!.rows[0]!.localKey, '42') })
@@ -1212,12 +1229,12 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
       }))
     }))
 
-    const reportRefusal = vi.fn()
+    const store = variablesStore(loadVariables, saveVariables)
     const host = mount(createElement(VariablesDock, {
       projectId: 'proj-1',
       packageId: 'pkg-bad',
       packageName: 'LoadSales.dtsx',
-      sessionStore: variablesStore(loadVariables, saveVariables, reportRefusal),
+      sessionStore: store,
       loadVariables,
       saveVariables
     }))
@@ -1247,13 +1264,12 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const saveBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Save')!
     await act(async () => { saveBtn.click(); await Promise.resolve() })
     expect(saveVariables).toHaveBeenCalledTimes(0)
-    // Nothing appears above the grid, whose field now has the focus; the first edit takes the notice away.
-    expect(host.querySelector('.ssis-inline-banner')).toBeNull()
-    expect(reportRefusal.mock.calls).toEqual([['pkg-bad', expect.stringContaining('Cannot save package variables')]])
+    // The first edit takes what the notification says away.
+    expect(store.get('pkg-bad')!.error).toBe("Cannot save package variables (2 issues): User::BadFlag — Value is not a valid Boolean (DT_BOOL).")
 
     // Changing RowThreshold back to invalid text immediately strips green preview
     act(() => { setInputValue(thresholdVal, 'bad text') })
-    expect(reportRefusal.mock.lastCall).toEqual(['pkg-bad'])
+    expect(store.get('pkg-bad')!.error).toBe('')
     expect(thresholdVal.getAttribute('aria-invalid')).toBe('true')
     expect(thresholdRow.querySelector('.ssis-eval-preview-text')).toBeNull()
 
@@ -1296,11 +1312,11 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     }))
     const setSecret = vi.fn(async () => true)
 
-    const reportRefusal = vi.fn()
+    const store = paramsStore(loadParams, saveParams, setSecret)
     const host = mount(createElement(ProjectParamsTab, {
       projectId: 'proj-bad-id',
       projectName: 'SalesETL',
-      sessionStore: paramsStore(loadParams, saveParams, setSecret, reportRefusal),
+      sessionStore: store,
       loadParams,
       saveParams,
       setSecret
@@ -1325,11 +1341,11 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const setBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!
     await act(async () => { setBtn.click(); await Promise.resolve() })
     expect(setSecret).toHaveBeenCalledTimes(0)
-    expect(reportRefusal).toHaveBeenLastCalledWith('proj-bad-id', expect.stringContaining('Int32'))
-    expect(JSON.stringify(reportRefusal.mock.calls)).not.toContain('SECRET_NOT_INT_XYZ')
+    expect(store.get('proj-bad-id')!.error).toContain('Int32')
+    expect(store.get('proj-bad-id')!.error).not.toContain('SECRET_NOT_INT_XYZ')
     // Correcting the secret takes the notice away before Set is pressed.
     act(() => { setInputValue(secretInput, '42') })
-    expect(reportRefusal.mock.lastCall).toEqual(['proj-bad-id'])
+    expect(store.get('proj-bad-id')!.error).toBe('')
 
     // Editing one field makes dirty -> clicking Save refuses while the other row is still invalid
     act(() => { setInputValue(valInput, '42') })
@@ -1338,7 +1354,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     await act(async () => { saveBtn.click(); await Promise.resolve() })
     expect(saveParams).toHaveBeenCalledTimes(0)
     expect(host.querySelector('.ssis-inline-banner')).toBeNull()
-    expect(reportRefusal).toHaveBeenLastCalledWith('proj-bad-id', expect.stringContaining('Cannot save Project.params'))
+    expect(store.get('proj-bad-id')!.error).toContain('Cannot save Project.params')
 
     // Fixing the invalid name lets Save succeed
     act(() => { setInputValue(badNameInput, 'RowGood') })
@@ -1448,7 +1464,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const fxNameInput = fxRow.querySelector<HTMLInputElement>('input[aria-label="Variable name FxInt"]')!
     act(() => { setInputValue(fxNameInput, 'TextVar') })
     expect(fxNameInput.getAttribute('aria-invalid')).toBe('true')
-    expect(fxNameInput.title).toContain('Duplicate')
+    expect(fxNameInput.title).toBe('There is more than one variable User::TextVar in the scope DailyWarehouseLoad. Rename or remove all but one.')
   })
 
   it('ProjectParamsTab guards Enter on empty secret draft and focuses row fields (not open secret draft) on failed Save', async () => {
@@ -1495,5 +1511,126 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     await act(async () => { saveBtn.click(); await Promise.resolve() })
     expect(saveParams).toHaveBeenCalledTimes(0)
     expect(document.activeElement).toBe(row2Val)
+  })
+})
+
+describe('the name of a new row', () => {
+  const typed = (host: HTMLElement, text: string) => {
+    const input = document.activeElement as HTMLInputElement
+    expect([input.tagName, host.contains(input), input.value.slice(input.selectionStart!, input.selectionEnd!)]).toEqual(['INPUT', true, input.value])
+    act(() => { setInputValue(input, text) })
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe(text)
+  }
+
+  it('takes the focus after Add Variable, whatever the filters hide', async () => {
+    const host = mount(createElement(VariablesDock, {
+      projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad.dtsx',
+      loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot
+    }))
+    await act(async () => { await Promise.resolve() })
+    const scope = host.querySelector<HTMLSelectElement>('select[aria-label="Filter variables by scope"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter package variables"]')!
+    const add = () => act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Variable'))!.click() })
+    const filterScope = (value: string) => act(() => { scope.value = value; scope.dispatchEvent(new Event('change', { bubbles: true })) })
+    const scopeOf = (name: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="Scope for ${name}"]`)!.value
+
+    act(() => { setInputValue(search, 'Variable') })
+    add()
+    typed(host, 'Row Count')
+    expect(search.value).toBe('')
+    expect(scopeOf('Row Count')).toBe('Package')
+
+    // A filter by kind gets a variable in a scope of that kind; one that no scope has is dropped.
+    filterScope('kind:dataFlow')
+    add()
+    typed(host, 'InDataFlow')
+    expect([scope.value, scopeOf('InDataFlow')]).toEqual(['kind:dataFlow', 'Package\\Seq\\DF'])
+    filterScope('kind:eventHandler')
+    add()
+    typed(host, 'InPackage')
+    expect([scope.value, scopeOf('InPackage')]).toEqual(['all', 'Package'])
+  })
+
+  it('takes the focus after Add Parameter', async () => {
+    const snapshot: SsisProjectParamsSnapshot = {
+      projectKey: 'proj-key', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false,
+      parameters: [{ id: '{1}', name: 'BatchName', dataType: 18, dataTypeName: 'String', sensitive: false, required: false, hasValue: true, value: 'Daily', description: '' }]
+    }
+    const host = mount(createElement(ProjectParamsTab, { projectId: 'proj-1', projectName: 'SalesEtl', loadParams: async () => snapshot, saveParams: async () => snapshot, setSecret: async () => true }))
+    await act(async () => { await Promise.resolve() })
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter project parameters"]')!
+    act(() => { setInputValue(search, 'Batch') })
+    act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Parameter'))!.click() })
+    typed(host, 'Region')
+    expect(search.value).toBe('')
+  })
+
+  /** Saves as the key does, without a click that takes the focus: refused, then accepted with a new id, then again with that id. */
+  const keepsFocus = async (host: HTMLElement, save: () => Promise<boolean>, saved: () => string[]) => {
+    const input = document.activeElement as HTMLInputElement
+    for (const name of ['', 'Later', 'Latest']) {
+      act(() => { setInputValue(input, name) })
+      await act(async () => { expect(await save()).toBe(name !== '') })
+      expect(document.activeElement).toBe(input)
+      if (name) expect([saved().at(-1), input.value]).toEqual([name, name])
+    }
+    // A stored row without an id is known by its name, which a save can change.
+    const old = host.querySelector<HTMLInputElement>('input[aria-label$=" name NoId"]')!
+    old.focus()
+    act(() => { setInputValue(old, 'Renamed') })
+    await act(async () => { await save() })
+    expect(document.activeElement).toBe(old)
+    expect([saved().includes('Renamed'), old.value]).toEqual([true, 'Renamed'])
+    const keys = [...host.querySelectorAll<HTMLElement>('tr[data-row-key]')].map(row => row.dataset.rowKey)
+    expect(new Set(keys).size).toBe(saved().length)
+  }
+
+  it('keeps the focus while a variable is saved', async () => {
+    let stored: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: [...varsSnapshot.variables, { ...varsSnapshot.variables[0]!, id: '', dtsId: '', name: 'NoId' }] }
+    const store = new VariablesSessionStore({
+      loadVariables: async () => stored,
+      saveVariables: async input => stored = {
+        ...stored,
+        variables: input.variables.map((item, index) => {
+          const scope = stored.scopes.find(s => s.id === item.scopeId)!, id = item.dtsId ?? (item.name.startsWith('Late') ? `{NEW-${index}}` : '')
+          return { ...varsSnapshot.variables[0]!, ...item, id, dtsId: id, scopeName: scope.name, scopeKind: scope.kind, value: item.value ?? null }
+        })
+      },
+      registerDirtyDocument: () => ({ dispose: () => {} }),
+      markDocumentClean: () => {}
+    })
+    const host = mount(createElement(VariablesDock, {
+      projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad.dtsx', sessionStore: store,
+      loadVariables: async () => stored, saveVariables: async () => stored
+    }))
+    await act(async () => { await Promise.resolve() })
+    act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Variable'))!.click() })
+    await keepsFocus(host, () => store.save('pkg-1'), () => stored.variables.map(v => v.name))
+  })
+
+  it('keeps the focus while a parameter is saved', async () => {
+    const parameter = { id: '{1}', name: 'BatchName', dataType: 18, dataTypeName: 'String', sensitive: false, required: false, hasValue: true, value: 'Daily', description: '' }
+    let stored: SsisProjectParamsSnapshot = {
+      projectKey: 'proj-key', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false,
+      parameters: [parameter, { ...parameter, id: '', name: 'NoId' }]
+    }
+    const store = new ProjectParamsSessionStore({
+      loadParams: async () => stored,
+      saveParams: async input => stored = {
+        ...stored,
+        parameters: input.parameters.map((item, index) => ({ ...parameter, ...item, id: item.id ?? (item.name.startsWith('Late') ? `{NEW-${index}}` : ''), value: item.value ?? null }))
+      },
+      setSecret: async () => true,
+      registerDirtyDocument: () => ({ dispose: () => {} }),
+      markDocumentClean: () => {}
+    })
+    const host = mount(createElement(ProjectParamsTab, {
+      projectId: 'proj-1', projectName: 'SalesEtl', sessionStore: store,
+      loadParams: async () => stored, saveParams: async () => stored, setSecret: async () => true
+    }))
+    await act(async () => { await Promise.resolve() })
+    act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Parameter'))!.click() })
+    await keepsFocus(host, () => store.save('proj-1'), () => stored.parameters.map(p => p.name))
   })
 })

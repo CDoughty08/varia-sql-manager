@@ -7,6 +7,7 @@ import type { SsisPackageVariablesSnapshot, SsisPackageVariableView } from '../s
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import SsisStudioShell from '../src/renderer/src/ssis-studio/Shell'
+import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/services/types'
 import { settle } from './fixtures/settle'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -37,9 +38,12 @@ it('shows the variable that a request to open the Variables pane names', async (
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
   cleanups.push(() => { act(() => root.unmount()); host.remove() })
   await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, platform: 'win32' } as unknown as Workbench, children: createElement(SsisStudioShell, { active: true }) })); await settle() })
+  // The pane drops a package that no open workspace holds.
+  const workspace = { ...emptySsisWorkspace(), kind: 'standalone', solutionId: 'file-1', name: 'Nightly', standalonePackage: { id: 'pkg-1', name: 'Nightly' } }
+  act(() => (fixture.ssisStudio as unknown as { patch(update: object): void }).patch({ workspace, workspaces: [workspace], activeSolutionId: 'file-1' }))
   const ask = (name?: string) => act(async () => { fixture.ssisStudio.requestOpenPackageVariables(undefined, 'pkg-1', 'Nightly', name); await settle() })
   await ask('User::BatchDate')
-  expect(reveal).toHaveBeenLastCalledWith('variables', { raise: true })
+  expect(reveal).toHaveBeenLastCalledWith('variables', { focus: true })
   await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Variable name BatchDate'))
   await ask('User::Region')
   await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Variable name Region'))

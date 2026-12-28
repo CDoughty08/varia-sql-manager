@@ -2325,6 +2325,7 @@ internal sealed record SsisStudioGetPackageVariablesArgs(
     string PackagePath,
     string? ProjectPath = null,
     string? ProjectKey = null);
+internal sealed record SsisStudioVariableNameDto(string ScopeId, string Namespace, string Name);
 internal sealed record SsisStudioVariableWriteDto(
     string? DtsId,
     string ScopeId,
@@ -2337,7 +2338,8 @@ internal sealed record SsisStudioVariableWriteDto(
     bool ReadOnly,
     bool RaiseChangedEvent,
     bool EvaluateAsExpression,
-    string? Expression);
+    string? Expression,
+    SsisStudioVariableNameDto? Previous = null);
 internal sealed record SsisStudioSavePackageVariablesArgs(
     string SolutionSessionId,
     string RootPath,

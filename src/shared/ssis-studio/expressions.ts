@@ -122,8 +122,17 @@ export interface SsisPackageVariablesSnapshot {
   readonly fileSha256?: string
 }
 
+/** What tells the variables of a package apart. */
+export interface SsisVariableName {
+  readonly scopeId: string
+  readonly namespace: string
+  readonly name: string
+}
+
 export interface SsisVariableSaveItem {
   readonly dtsId?: string
+  /** What the file calls it, for a variable renamed or moved since it was read. */
+  readonly previous?: SsisVariableName
   readonly scopeId: string
   readonly namespace: string
   readonly name: string
@@ -271,7 +280,8 @@ const opaqueId = z.uuid()
 const ssisIdentifier = z.string().trim().min(1).max(MAX_SSIS_NAME_CHARS)
   .refine(name => !name.includes('\0'), 'Name contains an invalid NUL character.')
 const ssisReferableName = ssisIdentifier.superRefine((name, ctx) => {
-  const message = validateSsisName(name, 'Name')
+  // An empty one is refused above.
+  const message = name && validateSsisName(name, 'Name')
   if (message) ctx.addIssue({ code: 'custom', message })
 })
 const validProjectParamTypeCodes = new Set([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18])
@@ -316,6 +326,11 @@ export const ssisGetPackageVariablesSchema = z.object({
 
 export const ssisVariableSaveItemSchema = z.object({
   dtsId: z.string().max(128).optional(),
+  previous: z.object({
+    scopeId: z.string().max(ssisStudioLimits.maxPathChars),
+    namespace: z.string().max(ssisStudioLimits.maxNameChars),
+    name: z.string().max(ssisStudioLimits.maxNameChars)
+  }).strict().optional(),
   scopeId: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   // The pane shows a namespace but cannot change it: the backend refuses a new one that breaks a reference and keeps the file's own.
   namespace: ssisIdentifier.refine(ns => ns.toLowerCase() !== 'system', 'System:: variables are read-only.'),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { SsisProtectionLevel } from '../../../shared/ssis-studio/contracts'
+import { ssisLeavesSecretsOut, type SsisProtectionLevel } from '../../../shared/ssis-studio/contracts'
 import {
   ssisProjectParamTypes,
   type SsisProjectParamSaveItem,
@@ -16,6 +16,8 @@ import {
   validateProjectParamRows,
   validateSsisDesignValue
 } from '../../../shared/ssis-studio/variable-validation'
+import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
+import { useSsisDocumentToasts } from './use-document-toasts'
 import {
   ProjectParamsSessionStore,
   type EditableParamRow
@@ -174,7 +176,10 @@ export default function ProjectParamsTab({
     await refresh(true)
   }, [activeStore, onConfirmDirtyReload, projectId, refresh])
 
-  const handleSave = useCallback((): Promise<boolean> => activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) }), [activeStore, projectId])
+  const handleSave = useCallback(
+    (): Promise<boolean> => activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) }),
+    [activeStore, projectId]
+  )
 
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
@@ -183,6 +188,7 @@ export default function ProjectParamsTab({
     snapshot,
     rows,
     protectionLevel,
+    loaded,
     loading,
     saving,
     dirty,
@@ -195,6 +201,16 @@ export default function ProjectParamsTab({
   } = session
   const validation = useMemo(() => validateProjectParamRows(rows), [rows])
 
+  // Nothing could be read: the grid itself says why. Retry there reads the file, so a failed save is never shown that way.
+  const readFailed = error !== '' && !loaded && rows.length === 0
+  const readFailure = useGridReadFailure(sectionRef, { id: projectId, failure: readFailed ? error : '', reading: loading && rows.length === 0, retry: () => { void refresh(true) } })
+  useSsisDocumentToasts({
+    id: `params:${projectId}`,
+    error: readFailed ? '' : error,
+    clearError: () => activeStore.setError(projectId, ''),
+    notice,
+    clearNotice: () => activeStore.setNotice(projectId, '')
+  })
   const envPresets = [
     ...(ssisdbEnvName && ssisdbOverrides ? [{ value: 'custom', label: `SSISDB Ref: ${ssisdbEnvName}` }] : []),
     { value: 'none', label: 'Design Defaults (Local)' },
@@ -205,12 +221,23 @@ export default function ProjectParamsTab({
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
   }, [dirty, dirtyRevision])
 
+  // A new row's name takes the focus, selected, so what is typed next names it.
+  const newRowRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const added = newRowRef.current ? rows.find(row => row.localKey === newRowRef.current) : undefined
+    if (!added) return
+    newRowRef.current = undefined
+    const input = sectionRef.current?.querySelector<HTMLInputElement>(`tr[data-param-name="${added.name}"] input`)
+    input?.focus()
+    input?.select()
+  }, [rows])
+
   const updateRow = (localKey: string, patch: Partial<EditableParamRow>) => {
     activeStore.updateRow(projectId, localKey, patch)
   }
 
   const addRow = () => {
-    activeStore.addRow(projectId)
+    newRowRef.current = activeStore.addRow(projectId)
   }
 
   const removeRow = (localKey: string) => {
@@ -256,6 +283,8 @@ export default function ProjectParamsTab({
     const q = filter.trim().toLowerCase()
     if (!q) return rows
     return rows.filter(r => {
+      // A row whose name was cleared stays, or the filter would hide the field that has to be filled in.
+      if (r.name.trim() === '') return true
       const qualified = `$project::${r.name.toLowerCase()}`
       return r.name.toLowerCase().includes(q)
         || qualified.includes(q)
@@ -264,18 +293,16 @@ export default function ProjectParamsTab({
     })
   }, [filter, rows])
 
-  useRefusedField(sectionRef, visible, showRefusal, validation, filteredRows, {
-    clearFilters: () => activeStore.setFilter(projectId, ''),
-    shown: () => activeStore.refusalShown(projectId)
-  })
+  useRefusedField(sectionRef, visible, showRefusal, validation, () => activeStore.refusalShown(projectId))
 
   const sensitiveCount = rows.filter(r => r.sensitive).length
   const requiredCount = rows.filter(r => r.required).length
   const protBadge = protectionBadge(protectionLevel)
+  const secretsLeftOut = ssisLeavesSecretsOut(protectionLevel)
 
   return <section ref={sectionRef} className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Project Parameters toolbar">
-      <button type="button" className="ui-button primary" disabled={loading || saving || !!snapshot?.locked} title="Add Parameter" onClick={addRow}>
+      <button type="button" className="ui-button primary" disabled={loading || saving || !loaded || !!snapshot?.locked} title="Add Parameter" onClick={addRow}>
         <Icon name="add" />
         <span className="ssis-params-add-label">Add Parameter</span>
       </button>
@@ -341,22 +368,6 @@ export default function ProjectParamsTab({
       <ToolbarOverflow />
     </div>
 
-    {error && <div className="ssis-inline-banner is-error" role="alert">
-      <Icon name="error" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => activeStore.setError(projectId, '')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {notice && !error && <div className="ssis-inline-banner is-info" role="status">
-      <Icon name="info" />
-      <span>{notice}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss notice" onClick={() => activeStore.setNotice(projectId, '')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
     {snapshot?.locked ? <div className="ssis-empty-state">
       <Icon name="lock" />
       <div>
@@ -388,7 +399,7 @@ export default function ProjectParamsTab({
           </tr>
         </thead>
         <tbody>
-          {loading && rows.length === 0 ? <tr>
+          {readFailure ? <GridReadFailureRow failure={readFailure} loadingText="Loading Project.params…" colSpan={8} /> : loading && rows.length === 0 ? <tr>
             <td colSpan={8} className="ssis-grid-empty">Loading Project.params…</td>
           </tr> : filteredRows.length === 0 ? <tr>
             <td colSpan={8} className="ssis-grid-empty">
@@ -479,9 +490,11 @@ export default function ProjectParamsTab({
                       Cancel
                     </button>
                   </div> : <>
-                    <span className={`ssis-pill ${row.hasValue ? 'warn' : 'neutral'}`} title="Sensitive values are never sent from backend to renderer">
+                    <span className={`ssis-pill ${row.hasValue ? 'warn' : 'neutral'}`} title={row.hasValue && secretsLeftOut
+                      ? `Kept only while the project is open. ${protectionLevel} does not write secrets to the file.`
+                      : 'Sensitive values are never sent from backend to renderer'}>
                       <Icon name="lock" />
-                      <span>{row.secretStaged ? 'Staged (write-only)' : row.hasValue ? 'Masked (has value)' : 'Unset'}</span>
+                      <span>{row.hasValue && secretsLeftOut ? 'Has value, not saved to file' : row.secretStaged ? 'Staged (write-only)' : row.hasValue ? 'Masked (has value)' : 'Unset'}</span>
                     </span>
                     <button
                       type="button"
@@ -627,7 +640,7 @@ export default function ProjectParamsTab({
       <span className="ssis-footer-dot" aria-hidden="true">|</span>
       <span>{requiredCount} required</span>
       <div className="ssis-toolbar-grow" />
-      <span>{protectionLevel === 'DontSaveSensitive' ? 'DontSaveSensitive: secrets omitted from Git XML' : `Protection: ${protectionLevel}`}</span>
+      <span>{secretsLeftOut ? `${protectionLevel}: secrets are not saved to the file` : `Protection: ${protectionLevel}`}</span>
     </footer>
   </section>
 }

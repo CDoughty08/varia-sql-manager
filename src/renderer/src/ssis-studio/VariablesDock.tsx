@@ -14,10 +14,14 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
+import PaneKeyboard from './properties/PaneKeyboard'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { ssisVariableType } from '../../../shared/ssis-studio/data-types'
 import { normalizeSsisBoolOption, validateVariableRows } from '../../../shared/ssis-studio/variable-validation'
+import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
+import { useSsisDocumentToasts } from './use-document-toasts'
+import { useSavePane } from './use-save-pane'
 import {
   VariablesSessionStore,
   type EditableVariableRow
@@ -74,6 +78,7 @@ export default function VariablesDock({
 }: VariablesDockProps) {
   const workbench = useOptionalWorkbench()
   const sectionRef = useRef<HTMLElement | null>(null)
+  const savePane = useSavePane(workbench?.ssisStudio, 'ssis-variables-dock')
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
   activePackageRef.current = packageId
@@ -139,7 +144,10 @@ export default function VariablesDock({
     await refresh(true)
   }, [activeStore, onConfirmDirtyReload, packageId, refresh])
 
-  const handleSave = useCallback((): Promise<boolean> => activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) }), [activeStore, packageId])
+  const handleSave = useCallback(
+    (): Promise<boolean> => activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) }),
+    [activeStore, packageId]
+  )
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
 
@@ -149,6 +157,7 @@ export default function VariablesDock({
     scopeFilter,
     showSystem,
     filter,
+    loaded,
     loading,
     saving,
     dirty,
@@ -162,6 +171,22 @@ export default function VariablesDock({
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
   }, [dirty, dirtyRevision])
+
+  // Nothing could be read: the grid itself says why. Retry there reads the file, so a failed save is never shown that way.
+  const readFailed = error !== '' && !loaded && rows.length === 0
+  const readFailure = useGridReadFailure(sectionRef, { id: packageId, failure: readFailed ? error : '', reading: loading && rows.length === 0, retry: () => { void refresh(true) } })
+  useSsisDocumentToasts({ id: `variables:${packageId}`, error: readFailed ? '' : error, clearError: () => activeStore.setError(packageId, '') })
+
+  // A new row's name takes the focus, selected, so what is typed next names it.
+  const newRowRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const added = newRowRef.current ? rows.find(row => row.localKey === newRowRef.current) : undefined
+    if (!added) return
+    newRowRef.current = undefined
+    const input = sectionRef.current?.querySelector<HTMLInputElement>(`tr[data-var-name="${added.namespace}::${added.name}"] input`)
+    input?.focus()
+    input?.select()
+  }, [rows])
 
   const scopes: readonly SsisPackageScopeView[] = snapshot?.scopes ?? []
   const scopeFilters = [
@@ -179,7 +204,7 @@ export default function VariablesDock({
   }
 
   const addVariable = () => {
-    activeStore.addVariable(packageId)
+    newRowRef.current = activeStore.addVariable(packageId)
   }
 
   const removeVariable = (localKey: string) => {
@@ -239,6 +264,8 @@ export default function VariablesDock({
   const filteredUserRows = useMemo(() => {
     const q = filter.trim().toLowerCase()
     return rows.filter(row => {
+      // A row whose name was cleared stays, or the filter would hide the field that has to be filled in.
+      if (row.name.trim() === '') return true
       if (scopeFilter === 'kind:package' && row.scopeKind !== 'package') return false
       if (scopeFilter === 'kind:container' && row.scopeKind !== 'container') return false
       if (scopeFilter === 'kind:dataFlow' && row.scopeKind !== 'dataFlow') return false
@@ -270,13 +297,7 @@ export default function VariablesDock({
     })
   }, [filter, showSystem, snapshot])
 
-  useRefusedField(sectionRef, visible, showRefusal, validation, filteredUserRows, {
-    clearFilters: () => {
-      activeStore.setScopeFilter(packageId, 'all')
-      activeStore.setFilter(packageId, '')
-    },
-    shown: () => activeStore.refusalShown(packageId)
-  })
+  useRefusedField(sectionRef, visible, showRefusal, validation, () => activeStore.refusalShown(packageId))
 
   // A jump to a variable lands on its name, once its row is there.
   const rowsRef = useRef<HTMLTableSectionElement>(null)
@@ -285,7 +306,7 @@ export default function VariablesDock({
     if (row) rowsRef.current?.children[filteredUserRows.indexOf(row)]?.querySelector('input')?.focus()
   }, [activeStore, packageId, filteredUserRows, session.reveal, loading])
 
-  return <section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
+  return <><PaneKeyboard pane="variables" /><section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1} {...savePane}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
@@ -311,7 +332,7 @@ export default function VariablesDock({
           </select>
         </label>
 
-        <SearchField className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
+        <SearchField data-pane-focus className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
 
         <label {...overflowItem} className="ssis-sys-toggle">
           <input
@@ -326,7 +347,7 @@ export default function VariablesDock({
 
       <div className="ssis-toolbar-grow" />
 
-      <button type="button" className="ui-button" data-control-variant="secondary" title="Add Variable" disabled={loading || saving || scopes.length === 0} onClick={addVariable}>
+      <button type="button" className="ui-button" data-control-variant="secondary" title="Add Variable" disabled={loading || saving || !loaded || scopes.length === 0} onClick={addVariable}>
         <Icon name="add" />
         <span className="ssis-vars-add-label">Add Variable</span>
       </button>
@@ -353,14 +374,6 @@ export default function VariablesDock({
       </div>
     </div>
 
-    {error && <div className="ssis-inline-banner is-error" role="alert">
-      <Icon name="error" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => activeStore.setError(packageId, '')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
     <div className="ssis-grid-scroll">
       <table className="ssis-studio-grid ssis-vars-grid" aria-label="Scoped package variables grid">
         <colgroup>
@@ -384,7 +397,7 @@ export default function VariablesDock({
           </tr>
         </thead>
         <tbody ref={rowsRef}>
-          {loading && rows.length === 0 ? <tr>
+          {readFailure ? <GridReadFailureRow failure={readFailure} loadingText="Loading variables…" colSpan={7} /> : loading && rows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">Loading variables…</td>
           </tr> : filteredUserRows.length === 0 && filteredSystemRows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">
@@ -546,5 +559,5 @@ export default function VariablesDock({
         </tbody>
       </table>
     </div>
-  </section>
+  </section></>
 }

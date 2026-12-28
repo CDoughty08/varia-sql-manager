@@ -500,6 +500,11 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(html).toContain('aria-live="polite"')
     expect(html).toContain('aria-label="SQL IntelliSense"')
     expect(html).toContain('aria-label="SQL query issues"')
+    // The group ends at the right, so the chip, whose words change, comes first and moves nothing after it. Nor does typing
+    // move the chip: the caret's place has room for three digits each.
+    const order = ['editor-status-sql', 'editor-status-caret', 'editor-status-file'].map(part => html.indexOf(part))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    for (const [text, room] of [['Ln 9', 'Ln 999'], ['Col 28', 'Col 999'], ['Ch 28', 'Ch 999']]) expect(html).toContain(`<span class="reserved-label"><span>${text}</span><span aria-hidden="true" data-reserve="${room}"></span></span>`)
   })
 
   it('extracts BigQuery query sources, summarizes PR #738 3-wave tiers, and classifies source health', () => {
@@ -628,9 +633,14 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(value('.editor-status-action', 'padding')).toBe(`0 ${step}`)
     expect(value('.editor-status-mode', 'margin-right')).toBe(`calc(-1 * ${step})`)
     for (const button of ['.editor-status-size-warning', '.editor-status-sql']) expect(value(button, 'margin'), button).toBe(`0 calc(-1 * ${step})`)
-    // The last one stays inside its segment, whose margin is as much shorter.
-    const last = '.editor-status-group:last-child .editor-status-size-warning, .editor-status-group:last-child .editor-status-sql'
-    expect([last, '.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql))'].map(selector => rules.find(rule => rule.selector === selector)?.declarations)).toEqual([[{ property: 'margin-right', value: '0' }], [{ property: 'margin-right', value: step }]])
+    // The first one, and a warning alone, stay inside their segment, whose margin is as much shorter.
+    const declared = (selector: string) => rules.find(rule => rule.selector === selector)?.declarations
+    expect(declared('.editor-status-group:first-child .editor-status-size-warning, .editor-status-group:first-child .editor-status-sql')).toEqual([{ property: 'margin-left', value: '0' }])
+    expect(declared('.status-bar > .editor-status:has(> .editor-status-group:first-child :is(.editor-status-size-warning, .editor-status-sql))')).toEqual([{ property: 'margin-left', value: step }])
+    expect(declared('.editor-status-group:last-child .editor-status-size-warning')).toEqual([{ property: 'margin-right', value: '0' }])
+    expect(declared('.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child .editor-status-size-warning)')).toEqual([{ property: 'margin-right', value: step }])
+    // Short of room, the chip's words end in an ellipsis before anything after them is cut.
+    expect([value('.editor-status-group', 'flex-shrink'), value('.editor-status-sql-group', 'flex-shrink'), value('.editor-status-sql > [data-icon] + span', 'text-overflow')]).toEqual(['0', '1', 'ellipsis'])
     // Before memory and the Agent items: the neighbor's own space and the item's margin; after: the same two again.
     expect([value('.memory-status', 'margin-left'), value('.memory-status::before', 'margin-right')]).toEqual([wide, wide])
     for (const button of ['.memory-indicator', '.discard-status-button', '.update-status > button', '.agent-job-status button', '.agent-stopped-status button']) {
@@ -682,7 +692,9 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     const beside = stylesheetRules().filter(rule => rule.at.length && rule.selector.includes('.bigquery-spend-chip') && rule.declarations.some(d => d.property === 'display' && d.value === 'none'))
     expect(beside.map(rule => `${rule.at.join()} ${rule.selector}`)).toEqual([
       '@media (max-width: 860px) .status-bar:has(.bigquery-spend-chip) .editor-status-character, .status-bar:has(.bigquery-spend-chip) .editor-status-sql > [data-icon] + span',
-      '@media (max-width: 520px) .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position'
+      '@media (max-width: 520px) .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position',
+      // With INS gone too, the group's separator would stand alone.
+      '@media (max-width: 520px) .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-caret:not(:has(> .editor-status-mode[aria-pressed="true"]))'
     ])
   })
 })
