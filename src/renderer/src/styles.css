@@ -7936,9 +7936,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-grid th { font-weight: 600; }
 /* The three columns of words share what the others leave, whatever their texts and the mark of an edited name take: they ask for no width, so an
    edit moves no column and long texts are cut (their tooltips have them) before the last columns leave the view. */
-.agent-schedules-grid .agent-schedules-name { width: 22%; min-width: 16ch; max-width: 0; }
-.agent-schedules-grid .agent-schedules-when { width: 26%; min-width: 18ch; max-width: 0; }
-.agent-schedules-grid .agent-schedules-usedby { width: 22%; min-width: 14ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-name { width: 22%; min-width: 14ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-when { width: 26%; min-width: 16ch; max-width: 0; }
+.agent-schedules-grid .agent-schedules-usedby { width: 22%; min-width: 12ch; max-width: 0; }
 .agent-schedules-grid .agent-schedules-owner { max-width: 16ch; }
 /* As wide as a run's date and time, so switching a schedule off or on does not move the columns before it. */
 .agent-schedules-grid .agent-schedules-next { min-width: 22ch; }
