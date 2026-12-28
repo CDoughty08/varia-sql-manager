@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Data.SqlClient;
 
@@ -113,7 +114,7 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
 
     /// <summary>Hears the marks of restores around each failover: of the main server and the copy before it, of the copy after it, and of the old main server when it is back.</summary>
     public Action<Side, SqlServerMarks.Mark, SqlServerMarks.Mark, SqlServerMarks.Mark, SqlServerMarks.Mark>? Watch { get; set; }
-    private readonly Dictionary<Side, (SqlServerMarks.Mark Main, SqlServerMarks.Mark Copy, SqlServerMarks.Mark After)> _marks = [];
+    private readonly ConcurrentDictionary<Side, (SqlServerMarks.Mark Main, SqlServerMarks.Mark Copy, SqlServerMarks.Mark After)> _marks = [];
 
     public override async Task BeforeTheKillAsync(Side side) => _marks[side] = (await ReadMarkAsync(Main, side), await ReadMarkAsync(Copy, side), null!);
 
@@ -135,7 +136,7 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             if (waited.Elapsed.TotalSeconds > 30)
             {
                 waited.Restart();
-                // Seen once: the server goes on refusing every query because the group has changed. What it has on its disk stays the same.
+                // Now and then the server goes on refusing every query because the group has changed. What it has on its disk stays the same.
                 Console.WriteLine($"  {Main.Name}: the old {side.Database} cannot be read yet, a new start");
                 await Main.KillAsync();
                 await Main.StartAsync();
