@@ -46,8 +46,11 @@ export default function SsisPropertyGrid({
   const [newCustomKey, setNewCustomKey] = useState('')
   const [newCustomValue, setNewCustomValue] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
-  // The last value that is not taken, until the next one is.
-  const [problem, setProblem] = useState<{ readonly id: string; readonly text: string } | null>(null)
+  // The last value that is not taken, until the next one is or the property gets another value elsewhere, such as in the task's editor.
+  const [refused, setRefused] = useState<{ readonly id: string; readonly text: string; readonly kept?: string } | null>(null)
+  const refusedDescriptor = refused ? descriptors.find(item => item.id === refused.id) : undefined
+  const problem = refused && refused.kept === refusedDescriptor?.value ? refused : null
+  const setProblem = (next: { readonly id: string; readonly text: string } | null) => setRefused(next && { ...next, kept: descriptors.find(item => item.id === next.id)?.value })
   const problemId = useId()
 
   const prevTargetKeyRef = useRef(targetKey)
@@ -61,7 +64,7 @@ export default function SsisPropertyGrid({
     setNewCustomKey('')
     setNewCustomValue('')
     setAddError(null)
-    setProblem(null)
+    setRefused(null)
     onFocusDescriptorRef.current?.(null)
   }, [targetKey])
 
@@ -121,7 +124,7 @@ export default function SsisPropertyGrid({
     const text = await onEditExpression?.(descriptor)
     if (text !== undefined) setProblem(text === null ? null : { id: descriptor.id, text })
   }
-  const problemLabel = problem ? descriptors.find(item => item.id === problem.id)?.label : undefined
+  const problemLabel = refusedDescriptor?.label
   const descShown = !descCollapsed || problem !== null
 
   const toggleCategory = (category: string) => {

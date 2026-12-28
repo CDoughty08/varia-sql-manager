@@ -22,6 +22,7 @@ import {
   type SsisLivePropertySource
 } from '../src/renderer/src/ssis-studio/properties/properties-store'
 import SsisPropertiesPane from '../src/renderer/src/ssis-studio/properties/SsisPropertiesPane'
+import SsisPropertyGrid from '../src/renderer/src/ssis-studio/properties/SsisPropertyGrid'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { SsisConnectionsAndPackagesController } from '../src/renderer/src/ssis-studio/services/connections-and-packages'
 import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
@@ -315,6 +316,22 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
 })
 
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
+  it('says why a name is refused only until the item is renamed elsewhere', () => {
+    const grid = (value: string) => createElement(SsisPropertyGrid, {
+      descriptors: [{ id: 'exec:objectName', xmlKey: 'DTS:ObjectName', label: 'Name', category: 'General', type: 'string', value, description: '' }], targetKey: 't1', onChange: vi.fn(), checkValue: () => 'Taken.'
+    })
+    const { host, rerender } = mount(grid('Old'))
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Other')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect([field.value, host.querySelector('[role="alert"]')?.textContent]).toEqual(['Old', 'Name: Taken.'])
+    rerender(grid('Free'))
+    expect([field.value, host.querySelector('[role="alert"]')]).toEqual(['Free', null])
+  })
+
   it('edits the expression of an Expression Task as an assignment, and a property expression as a value', async () => {
     const requests: SsisExpressionEditorRequest[] = [], apply = vi.fn()
     let accepted = false
