@@ -482,12 +482,10 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-exec-meta-pid')).toContain('min-width: 0; overflow: hidden; text-overflow: ellipsis;')
     expect(inContainer('ssis-dock-head (max-width: 539px)')).toContain('.ssis-exec-meta-pid { display: none; }')
     expect(inContainer('ssis-dock-head (max-width: 479px)')).toContain('.ssis-dock-tab > .tab-label { position: absolute;')
-    // The notice of an export has its format choice and buttons, which go below the text before any is cut off.
-    expect(css).toMatch(/\n\.ssis-dv-notice \{\n  display: flex;\n  flex-wrap: wrap;/)
-    expect(rule('.ssis-dv-notice > span:not(.codicon)')).toContain('flex: 1 1 200px;')
-    expect(rule('.ssis-dv-notice:has(> .ssis-dv-notice-actions) > span:not(.codicon)')).toContain('flex-basis: min(320px, ')
-    expect(rule('.ssis-dv-notice-actions')).toMatch(/flex-wrap: wrap;.*justify-content: flex-end;.*margin-left: auto;/)
-    const choices = viewers.slice(viewers.indexOf('className="ssis-dv-notice-actions"'))
+    // The question of an export has its format choice and buttons below the text, which wrap before any is cut off.
+    expect(rule('.state-chip-popover.ssis-dv-export-popover')).toContain('width: min(440px, calc(100vw - 16px));')
+    expect(rule('.ssis-dv-export-actions')).toMatch(/grid-column: 1 \/ -1;.*flex-wrap: wrap;.*justify-content: flex-end;/)
+    const choices = viewers.slice(viewers.indexOf('className="ssis-dv-export-actions"'))
     for (const text of ['<Segmented ', 'Choose File &amp; Export', '<span>Cancel</span>']) expect(choices.slice(0, choices.indexOf('</div>')), text).toContain(text)
     // The iteration of a loop gives way instead of folding a button when it appears.
     expect(rule('.ssis-dv-bar > .ssis-dv-iteration')).toContain('flex-shrink: 1;')

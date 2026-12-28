@@ -101,6 +101,8 @@ export interface EditorPopoutRecord {
   readonly root: HTMLElement
   readonly status: EditorStatusService
   bounds: EditorPopoutBounds
+  /** Where it was opened; its size counts as this until the user resizes it (`keptSize`). */
+  readonly asked: EditorPopoutBounds
   /** Documents (and optional full split-tree JSON for Hot Exit restore) waiting for `<DockviewReact onReady>`. */
   pendingInit?: { readonly documents: readonly string[]; readonly active?: string; readonly layout?: SerializedDockview }
   /** Suppresses synthetic OS focus on restored non-active popouts so they do not steal activeId at startup. */

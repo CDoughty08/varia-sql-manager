@@ -87,6 +87,11 @@ describe('fuzzy matching', () => {
     expect(subsequence.score).toBeLessThan(60)
     expect(highlight('cdb', 'Query: Change Database…')).toEqual(['C', 'D', 'b'])
     expect(scoreQuery('', 'Anything')).toEqual({ score: 0, ranges: [] })
+    // Scattered only when no word matched better, in the label or a keyword.
+    expect(subsequence.scattered).toBe(true)
+    expect(scoreQuery('cdb query', 'Query: Change Database…')).not.toHaveProperty('scattered')
+    expect(scoreQuery('cdb', 'Query: Change Database…', ['cdb'])).not.toHaveProperty('scattered')
+    expect(scoreQuery('dtb', 'Query: Execute', ['database'])!.scattered).toBe(true)
     expect(scoreQuery('   ', 'Anything')).toEqual({ score: 0, ranges: [] })
   })
   it('prefers an occurrence at a word start', () => {

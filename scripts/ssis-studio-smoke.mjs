@@ -22,6 +22,8 @@ import {
   menubar,
   menuItemNames,
   openMenus,
+  queryPlanButton,
+  queryPlanMenu,
   paneGroup,
   popoutTab,
   popoutTabs,
@@ -609,7 +611,11 @@ try {
   }
   // The first switch by keyboard puts the focus in SSIS Studio, and what the title bar holds stays where it was.
   const sqlPlaces = await places()
+  // A menu drawn in the page's body goes with its workspace: a switch by key presses nothing outside it.
+  await queryPlanButton(page).click()
+  await expect(queryPlanMenu(page)).toBeVisible()
   await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(queryPlanMenu(page)).toHaveCount(0)
   await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
   await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('New SSIS Project')
   expect(await places()).toEqual(sqlPlaces)
@@ -1498,6 +1504,14 @@ try {
   await cpTargetBtn.click()
   const targetMenu = page.getByRole('menu', { name: 'Execution targets' })
   await expect(targetMenu).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(sqlTab).toHaveAttribute('aria-selected', 'true')
+  await expect(targetMenu).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
+  await expect(targetMenu).toHaveCount(0)
+  await cpTargetBtn.click()
+  await expect(targetMenu).toBeVisible()
   await targetMenu.getByRole('menuitemradio', { name: /Local \(\.NET Cross-Platform\)/ }).click()
   await expect(cpTargetBtn).toHaveAttribute('aria-label', /Local \(\.NET Cross-Platform\)/)
 
@@ -2189,6 +2203,8 @@ try {
   await expect(restoredLoadSalesTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
   await expect(page.getByRole('contentinfo', { name: 'Status bar' })).toContainText('Finance Prod', { timeout: 10_000 })
   await expect(restoredLoadSalesTab.getByRole('button', { name: /Unpin LoadSales\.dtsx/ })).toBeVisible({ timeout: 10_000 })
+  // The package shown has the keyboard, on its canvas and not on the panel it loaded in: nothing was clicked.
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')), { timeout: 20_000 }).toMatch(/^SSIS (Control|Data) Flow Canvas$/)
   // Distinct root colors survived Hot Exit v5 restore.
   const restoredAccentA = await restoredLoadSalesTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
   const restoredAccentB = await restoredRefreshOpsTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())

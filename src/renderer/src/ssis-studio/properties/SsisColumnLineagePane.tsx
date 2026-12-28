@@ -4,6 +4,7 @@ import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import EmptyState from '../../kit/EmptyState'
 import ColumnLineagePanel from '../canvas/ColumnLineagePanel'
+import PaneKeyboard from './PaneKeyboard'
 import PanePackageName from './PanePackageName'
 import './ssis-properties.css'
 
@@ -11,16 +12,16 @@ export default function SsisColumnLineagePane() {
   const { ssisDocuments } = useWorkbench()
   const binding = useServiceSelector(ssisDocuments.columnLineage, s => s.binding)
   if (!binding) {
-    return <section className="ssis-column-lineage-pane" aria-label="Column Lineage" tabIndex={-1}>
+    return <><PaneKeyboard pane="columnLineage" /><section className="ssis-column-lineage-pane" aria-label="Column Lineage" tabIndex={-1}>
       <EmptyState
         className="ssis-column-lineage-empty"
         icon="type-hierarchy"
         title="No Data Flow active"
         detail="Open a Data Flow Task to trace columns and review diagnostics."
       />
-    </section>
+    </section></>
   }
-  return <section className="ssis-column-lineage-pane" aria-label="Column Lineage" data-ssis-package-id={binding.packageId} tabIndex={-1}>
+  return <><PaneKeyboard pane="columnLineage" /><section className="ssis-column-lineage-pane" aria-label="Column Lineage" data-ssis-package-id={binding.packageId} tabIndex={-1}>
     <div className="ssis-lineage-package"><Icon name="ssis-package" /><PanePackageName pane="columnLineage" packageId={binding.packageId} /></div>
     <ColumnLineagePanel
       taskKey={binding.taskKey ?? binding.ownerKey}
@@ -36,5 +37,5 @@ export default function SsisColumnLineagePane() {
       {...(binding.onOpenPropagationDrawer ? { onOpenPropagationDrawer: binding.onOpenPropagationDrawer } : {})}
       {...(binding.onDismissPropagationBanner ? { onDismissPropagationBanner: binding.onDismissPropagationBanner } : {})}
     />
-  </section>
+  </section></>
 }

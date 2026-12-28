@@ -183,6 +183,16 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     return entry.slice && entry.slice.view === view ? entry.slice.result : entry.result
   }
 
+  /** Whether an analysis of this model is running or about to. Without one, no new facts will replace the old. */
+  pending(model: Model): boolean {
+    const entry = this.entries.get(model)
+    return !!entry && this.busy(entry)
+  }
+
+  private busy(entry: Entry): boolean {
+    return entry.timer !== undefined || this.ready.has(entry) || !!entry.active && !entry.active.signal.aborted
+  }
+
   /** Explicit inspection only. Share admission with ordinary analysis, never replace a queued full refresh. */
   requestFocus(model: Model, caret: number, view: object): Promise<boolean> | undefined {
     const entry = this.entries.get(model)
@@ -342,8 +352,10 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     entry.plan = plan
     entry.retried = false
     entry.rechecked = attachHistory()
-    this.cancel(entry)
+    const dropped = this.cancel(entry)
     if (plan) this.schedule(entry, demandChanged)
+    // After scheduling, so that listeners see whether new facts are on their way.
+    if (dropped) this.publish(this.getSnapshot() + 1)
   }
 
   private schedule(entry: Entry, prompt = false): void {
@@ -416,6 +428,8 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       entry.attached.length = 0
       entry.active = undefined
       this.drain()
+      // A view can keep its previous labels while this pass runs. Say that it brought none.
+      if (entry.plan === plan && !entry.result && !this.busy(entry)) this.publish(this.getSnapshot() + 1)
     }
   }
 
@@ -461,20 +475,20 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     return true
   }
 
-  private cancel(entry: Entry): void {
+  private cancel(entry: Entry): boolean {
     clearTimeout(entry.timer)
     entry.timer = undefined
     this.ready.delete(entry)
     entry.active?.abort()
     entry.attached.length = 0
-    if (this.drop(entry)) this.publish(this.getSnapshot() + 1)
+    return this.drop(entry)
   }
 
   private remove(entry: Entry): void {
     if (this.entries.get(entry.model) !== entry) return
     this.entries.delete(entry.model)
     for (const subscription of entry.subscriptions) subscription.dispose()
-    this.cancel(entry)
+    if (this.cancel(entry)) this.publish(this.getSnapshot() + 1)
   }
 
   dispose(): void {

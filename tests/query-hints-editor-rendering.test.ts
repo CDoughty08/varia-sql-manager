@@ -369,6 +369,29 @@ function fixture() {
 }
 
 describe('pinned Monaco hint rendering', () => {
+  it('leaves a press on a label or a gap to the editor and keeps the SQL hover away', () => {
+    const { editor, owner, input } = fixture()
+    renderQueryHints(monaco, editor, input, owner, [label(1, 9)], appearance)
+    const container = editor.getContainerDomNode(), seen = vi.fn()
+    for (const name of ['query-hint-inline', 'query-hint-gap']) {
+      const node = document.createElement('span')
+      node.className = name
+      node.addEventListener('mousedown', seen)
+      node.addEventListener('mousemove', seen)
+      container.append(node)
+      owner.cancelHover.mockClear()
+      seen.mockClear()
+      const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      node.dispatchEvent(press)
+      expect(seen).toHaveBeenCalledExactlyOnceWith(press)
+      expect(press.defaultPrevented).toBe(false)
+      node.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+      expect(seen).toHaveBeenCalledOnce()
+      expect(owner.cancelHover).toHaveBeenCalledTimes(2)
+      node.remove()
+    }
+  })
+
   it('excludes an earlier retiring label when aligning a new anchor on the same line', () => {
     const { editor, model, input, owner } = fixture()
     model.setValue('SELECT id, 1,\n       22\nFROM t')

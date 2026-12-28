@@ -700,7 +700,9 @@ function handleRequest(id, envelope) {
               message: 'Truncation may occur due to inserting data flow column.',
               nodeId: '{22222222-2222-2222-2222-222222222222}',
               refId: 'Package\\Load FactSales',
-              objectName: 'Load FactSales'
+              objectName: 'Load FactSales',
+              surface: 'dataFlow',
+              parentTaskId: '{22222222-2222-2222-2222-222222222222}'
             }
           ],
           message: 'Package validation reported errors.',

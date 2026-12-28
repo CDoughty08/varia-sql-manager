@@ -205,7 +205,7 @@ export const commandCatalog = {
   },
   // The document tab menu's commands act on the tab it was opened for (`tabId`), otherwise on the active document.
   'file.closeOthers': {
-    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: 'First open a second query that is not pinned.', providers: both, workspaces: bothWorkspaces,
+    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: 'First open another tab in the same group that is not pinned.', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '2_close', order: 2, mnemonic: 'b' }]
   },
   'file.closeToRight': {
@@ -343,7 +343,7 @@ export const commandCatalog = {
     menus: [{ menu: 'query', group: '1_execute', order: 2, mnemonic: 'u' }, { menu: 'editor.context', group: '2_execute', order: 2, mnemonic: 'u' }]
   },
   'query.cancel': {
-    title: 'Cancel Executing Query', category: 'Query', icon: 'debug-stop', precondition: 'queryRunning', unavailableHint: 'No query is running in this tab.', providers: both, methods: ['query.cancel'],
+    title: 'Cancel Executing Query', category: 'Query', icon: 'debug-stop', precondition: 'queryRunning && !queryCanceling', unavailableHint: 'No query is running in this tab.', providers: both, methods: ['query.cancel'],
     keybindings: [{ win: 'alt+pause', linux: 'alt+pause' }],
     menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'c' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'n' }]
   },

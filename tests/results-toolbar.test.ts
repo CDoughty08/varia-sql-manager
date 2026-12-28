@@ -55,6 +55,15 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(document.activeElement).not.toBe(trigger('White space'))
   })
 
+  it('closes its menu when the other workspace covers it', async () => {
+    const { container, trigger, menu } = await setupToolbar()
+    container.className = 'workspace-layer'
+    await act(async () => trigger('White space').click())
+    expect(menu('White space')).not.toBeNull()
+    await act(async () => { container.dataset.workspaceHidden = 'true'; await new Promise(resolve => { setTimeout(resolve) }) })
+    expect(menu('White space')).toBeNull()
+  })
+
   it('names each tool as the ⋯ menu and the grid menu do, and offers BigQuery items only for a query that can return its results', async () => {
     const f = await setupToolbar()
     const names = [...f.container.querySelectorAll('button')].map(button => button.getAttribute('aria-label')?.replace(/ \(.*\)$/, ''))

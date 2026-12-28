@@ -207,7 +207,7 @@ export interface SsisStudioSnapshot {
     | { readonly kind: 'blueprint'; readonly input: SsisBlueprintDeleteInput; readonly name: string }
   ) | null
   readonly folderToggleRequest: { readonly seq: number; readonly key: string } | null
-  readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null
+  readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string; /** Namespace::Name of the variable to show. */ readonly variable?: string } | null
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
   readonly activeTab: 'overview' | 'connections'
   readonly connectionsTabSeq: number

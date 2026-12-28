@@ -92,6 +92,8 @@ export interface SsisCanvasColors {
   readonly blue: string
   readonly purple: string
   readonly teal: string
+  /** Set in the system colors of a contrast theme only: the same in its gray, for what a theme shows through. */
+  readonly faded?: SsisCanvasColors
 }
 
 /** Red stays for what failed: the slowest item of a run that succeeded is amber, told from the next ones by its fuller meter and tint. */
@@ -1258,8 +1260,26 @@ export class SsisCanvasEngine {
 
   // --- Rendering -------------------------------------------------------------------------------------------------------
 
-  private accentColorFor(accent: ReturnType<typeof toolboxItemForKind>['accent']): string {
+  /** The colors and opacity for something a theme shows through (disabled, skipped, beside the traced column). A contrast
+   *  theme has a gray for that, which stays readable. */
+  private fade(alpha: number): { readonly c: SsisCanvasColors; readonly alpha: number } {
     const c = this.options.colors
+    return alpha < 1 && c.faded ? { c: c.faded, alpha: 1 } : { c, alpha }
+  }
+
+  /** The ring's opacity: a selected card has a tint too, which a contrast theme lacks, so there its ring is solid. */
+  private ringAlpha(selected: boolean, alpha: number): number {
+    return selected && this.options.colors.faded ? 1 : alpha
+  }
+
+  /** A running card's color: the accent, which in a contrast theme is the selection's alone. */
+  private runningColor(c: SsisCanvasColors): string {
+    return this.options.colors.faded ? c.text : c.accent
+  }
+
+  private accentColorFor(accent: ReturnType<typeof toolboxItemForKind>['accent'], c: SsisCanvasColors): string {
+    // In a contrast theme the accent is the selection's color alone.
+    if (this.options.colors.faded) return c.text
     switch (accent) {
       case 'accent': return c.accent
       case 'blue': return c.blue
@@ -1499,7 +1519,12 @@ export class SsisCanvasEngine {
         // 2. Precedence Constraints (viewport-culled)
         for (const edge of scene.constraints) {
           if (!intersects(edge.bounds, cullRect)) continue
-          this.drawConstraint(edge, selectedConstraints.has(edge.id), putLabel)
+          this.drawConstraint(edge, selectedConstraints.has(edge.id))
+        }
+        // Over every line, so that none crosses a badge's words.
+        for (const edge of scene.constraints) {
+          if (!edge.badgeText || !intersects(edge.bounds, cullRect)) continue
+          this.drawConstraintBadge(edge, selectedConstraints.has(edge.id), putLabel)
         }
 
         // 3. Task Cards (viewport-culled)
@@ -1866,13 +1891,12 @@ export class SsisCanvasEngine {
     dimmed: boolean,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
   ): void {
-    const c = this.options.colors
+    const { c, alpha } = this.fade(dimmed ? 0.16 : 1)
     const g = this.edgesLayer
     if (!g) return
     const isErr = edge.path.isErrorOutput
     const baseColor = isErr ? c.error : c.teal
     const color = selected ? c.accent : lit ? (isErr ? c.error : c.accent) : baseColor
-    const alpha = dimmed ? 0.16 : 1
     const width = lit ? 3.1 : selected ? 2.8 : 1.9
 
     const strokeEdge = (strokeWidth: number, strokeAlpha: number) => {
@@ -1930,17 +1954,17 @@ export class SsisCanvasEngine {
       const { x: bx, y: by } = pill, middle = by + bh / 2
       if (middle !== edge.mid.y) {
         // A stem from the path, so a pill beside other paths still says which one it is about.
-        g.moveTo(edge.mid.x, edge.mid.y).lineTo(edge.mid.x, middle < edge.mid.y ? by + bh : by).stroke({ color: liveColor ?? color, width: 1, alpha: dimmed ? 0.16 : 0.6 })
+        g.moveTo(edge.mid.x, edge.mid.y).lineTo(edge.mid.x, middle < edge.mid.y ? by + bh : by).stroke({ color: liveColor ?? color, width: 1, alpha: alpha < 1 ? 0.16 : 0.6 })
       }
       g.roundRect(bx, by, bw, bh, 9)
-        .fill({ color: hasViewer ? c.accentSurface : liveRowCount ? (liveRowCount.active ? c.accentSurface : c.overlay) : (lit || selected ? c.accentSurface : c.overlay), alpha: dimmed ? 0.24 : 0.96 })
-        .stroke({ color: liveColor ?? (lit || selected ? color : (isErr ? c.error : c.borderStrong)), width: hasViewer || liveRowCount || lit || selected ? 1.5 : 1, alpha: dimmed ? 0.24 : 0.95 })
+        .fill({ color: hasViewer ? c.accentSurface : liveRowCount ? (liveRowCount.active ? c.accentSurface : c.overlay) : (lit || selected ? c.accentSurface : c.overlay), alpha: alpha < 1 ? 0.24 : 0.96 })
+        .stroke({ color: liveColor ?? (lit || selected ? color : (isErr ? c.error : c.borderStrong)), width: hasViewer || liveRowCount || lit || selected ? 1.5 : 1, alpha: alpha < 1 ? 0.24 : 0.95 })
       if (hasViewer) {
         // The dot says that the path has a Data Viewer once the pill shows its rows.
-        g.circle(bx + 10, middle, 3).fill({ color: c.accent, alpha: dimmed ? 0.24 : 1 })
-        putLabel(`dfb:${edge.id}`, pillText, edge.mid.x + 5, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
+        g.circle(bx + 10, middle, 3).fill({ color: c.accent, alpha: alpha < 1 ? 0.24 : 1 })
+        putLabel(`dfb:${edge.id}`, pillText, edge.mid.x + 5, by + 2.5, style, 0.5, alpha < 1 ? 0.24 : 1)
       } else {
-        putLabel(`dfb:${edge.id}`, pillText, edge.mid.x, by + 2.5, style, 0.5, dimmed ? 0.24 : 1)
+        putLabel(`dfb:${edge.id}`, pillText, edge.mid.x, by + 2.5, style, 0.5, alpha < 1 ? 0.24 : 1)
       }
     }
   }
@@ -2001,7 +2025,7 @@ export class SsisCanvasEngine {
   ): number {
     const c = this.options.colors
     const tone = status === 'running'
-      ? c.accent
+      ? this.runningColor(c)
       : status === 'succeeded'
         ? c.success
         : status === 'failed'
@@ -2036,8 +2060,8 @@ export class SsisCanvasEngine {
     } else if (status === 'running') {
       const ix = bx + 9
       const iy = centerY
-      g.circle(ix, iy, 3.2).fill(c.accent)
-      g.circle(ix, iy, 5.2).stroke({ color: c.accent, width: 1, alpha: 0.45 })
+      g.circle(ix, iy, 3.2).fill(tone)
+      g.circle(ix, iy, 5.2).stroke({ color: tone, width: 1, alpha: 0.45 })
     }
 
     putLabel(key, label, bx + iconSpace + (bw - iconSpace) / 2, this.labelTop(centerY, style), style, 0.5, 1)
@@ -2208,12 +2232,12 @@ export class SsisCanvasEngine {
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void,
     putIconSprite: (key: string, texture: Texture, x: number, y: number, size: number, alpha?: number) => void
   ): void {
-    const c = this.options.colors
     const g = this.cardsLayer
     if (!g) return
     const comp = node.component
     const spec = dataFlowToolboxItemForKind(comp.kind, comp.role)
     const diffOverlay = this.resolveDiffOverlay(node.id, comp.refId, comp.name)
+    const { c, alpha } = this.fade(dimmed ? 0.24 : diffOverlay === 'removed' ? 0.62 : 1)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, comp.refId, comp.name)
     const heatTone = heatMetric ? heatColor(heatMetric, c) : undefined
@@ -2221,21 +2245,20 @@ export class SsisCanvasEngine {
       ? c.blue
       : comp.role === 'Destination'
         ? c.success
-        : this.accentColorFor(spec.accent))
-    const alpha = dimmed ? 0.24 : diffOverlay === 'removed' ? 0.62 : 1
+        : this.accentColorFor(spec.accent, c))
     const r = radii.lg.px
 
     // Selection, diff overlay halo, critical heat halo, or active lineage halo
     if (selected || lit) {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
-        .stroke({ color: selected ? c.accent : accent, width: 3, alpha: 0.28 })
+        .stroke({ color: selected ? c.accent : accent, width: 3, alpha: this.ringAlpha(selected, 0.28) })
     } else if (diffOverlay && !dimmed) {
       g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
         .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.34 : 0.28 })
     } else if (heatMetric?.isCriticalPath && !dimmed) {
       g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
         .stroke({ color: heatTone!, width: 2.5, alpha: c.isDark ? 0.36 : 0.28 })
-    } else if (!dimmed) {
+    } else if (!dimmed && !this.options.colors.faded) {
       g.roundRect(node.x + 1, node.y + 2, node.width, node.height, r)
         .fill({ color: c.borderStrong, alpha: c.isDark ? 0.28 : 0.14 })
     }
@@ -2432,22 +2455,21 @@ export class SsisCanvasEngine {
     selected: boolean,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
   ): void {
-    const c = this.options.colors
     const g = this.containersLayer
     if (!g) return
     const spec = toolboxItemForKind(node.executable.kind)
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
+    const execStatus = this.resolveNodeExecStatus(node)
+    const { c, alpha } = this.fade(node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    const execStatus = this.resolveNodeExecStatus(node)
     const heatTone = heatMetric ? execStatus === 'failed' ? c.error : heatColor(heatMetric, c) : undefined
-    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
-    const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
+    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent, c)
     const r = radii.lg.px
 
     if (selected || execStatus === 'running') {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
-        .stroke({ color: c.accent, width: 3, alpha: execStatus === 'running' ? 0.38 : 0.28 })
+        .stroke({ color: selected ? c.accent : this.runningColor(c), width: 3, alpha: this.ringAlpha(selected, execStatus === 'running' ? 0.38 : 0.28) })
     } else if (diffOverlay) {
       g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
         .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.32 : 0.26 })
@@ -2502,9 +2524,11 @@ export class SsisCanvasEngine {
           ? c.error
           : execStatus === 'succeeded'
             ? c.success
-            : execStatus === 'running' || selected
+            : selected
               ? c.accent
-              : c.borderStrong
+              : execStatus === 'running'
+                ? this.runningColor(c)
+                : c.borderStrong
     if (node.executable.disabled || execStatus === 'skipped' || diffOverlay === 'removed') {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, strokeColor, selected || diffOverlay ? 2 : 1.5, Math.max(0.75, alpha))
     } else {
@@ -2608,30 +2632,29 @@ export class SsisCanvasEngine {
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void,
     putIconSprite: (key: string, texture: Texture, x: number, y: number, size: number, alpha?: number) => void
   ): void {
-    const c = this.options.colors
     const g = this.cardsLayer
     if (!g) return
     const spec = toolboxItemForKind(node.executable.kind)
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
+    const execStatus = this.resolveNodeExecStatus(node)
+    const { c, alpha } = this.fade(node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
     const heatMetric = diffOverlay ? undefined : this.resolveHeatMetric(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    const execStatus = this.resolveNodeExecStatus(node)
     const heatTone = heatMetric ? execStatus === 'failed' ? c.error : heatColor(heatMetric, c) : undefined
-    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent)
-    const alpha = node.executable.disabled || execStatus === 'skipped' ? 0.46 : diffOverlay === 'removed' ? 0.62 : 1
+    const accent = diffTone ?? heatTone ?? this.accentColorFor(spec.accent, c)
     const r = radii.lg.px
 
     // Subtle elevation shadow & selection / running / diff / critical heat ring
     if (selected || execStatus === 'running') {
       g.roundRect(node.x - 3, node.y - 3, node.width + 6, node.height + 6, r + 3)
-        .stroke({ color: c.accent, width: 3, alpha: execStatus === 'running' ? 0.4 : 0.3 })
+        .stroke({ color: selected ? c.accent : this.runningColor(c), width: 3, alpha: this.ringAlpha(selected, execStatus === 'running' ? 0.4 : 0.3) })
     } else if (diffOverlay) {
       g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
         .stroke({ color: diffTone!, width: 2.5, alpha: c.isDark ? 0.34 : 0.28 })
     } else if (heatMetric?.isCriticalPath) {
       g.roundRect(node.x - 2.5, node.y - 2.5, node.width + 5, node.height + 5, r + 2.5)
         .stroke({ color: heatTone!, width: 2.5, alpha: c.isDark ? 0.36 : 0.28 })
-    } else {
+    } else if (!this.options.colors.faded) {
       g.roundRect(node.x + 1, node.y + 2, node.width, node.height, r)
         .fill({ color: c.borderStrong, alpha: c.isDark ? 0.28 : 0.14 })
     }
@@ -2661,9 +2684,11 @@ export class SsisCanvasEngine {
           ? c.error
           : execStatus === 'succeeded'
             ? c.success
-            : execStatus === 'running' || selected
+            : selected
               ? c.accent
-              : c.borderStrong
+              : execStatus === 'running'
+                ? this.runningColor(c)
+                : c.borderStrong
     if (node.executable.disabled || execStatus === 'skipped' || diffOverlay === 'removed') {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, borderColor, selected || diffOverlay ? 2 : 1.5, Math.max(0.75, alpha))
     } else {
@@ -2791,18 +2816,16 @@ export class SsisCanvasEngine {
       .stroke({ color: outHover ? c.success : emphasize ? c.success : c.borderStrong, width: outHover ? 2 : 1.4 })
   }
 
-  private drawConstraint(
-    edge: PlacedConstraint,
-    selected: boolean,
-    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
-  ): void {
-    const c = this.options.colors
+  private constraintLook({ constraint: { value, disabled } }: PlacedConstraint, selected: boolean): { readonly c: SsisCanvasColors; readonly alpha: number; readonly color: string } {
+    const { c, alpha } = this.fade(disabled ? 0.35 : 1)
+    return { c, alpha, color: selected ? c.accent : value === 'Failure' ? c.error : value === 'Completion' ? c.blue : c.success }
+  }
+
+  private drawConstraint(edge: PlacedConstraint, selected: boolean): void {
     const g = this.edgesLayer
     if (!g) return
     const pc = edge.constraint
-    const baseColor = pc.value === 'Failure' ? c.error : pc.value === 'Completion' ? c.blue : c.success
-    const color = selected ? c.accent : baseColor
-    const alpha = pc.disabled ? 0.35 : 1
+    const { alpha, color } = this.constraintLook(edge, selected)
     const width = selected ? 2.8 : 1.9
 
     // Dashed line for OR (LogicalAnd === false) or disabled constraints
@@ -2823,19 +2846,28 @@ export class SsisCanvasEngine {
     const ax2 = tip.x - len * Math.cos(edge.endAngle + spread)
     const ay2 = tip.y - len * Math.sin(edge.endAngle + spread)
     g.poly([tip.x, tip.y, ax1, ay1, ax2, ay2]).fill({ color, alpha })
+  }
 
-    // Midpoint badge pill for fx / OR expressions
-    if (edge.badgeText && this.camera.scale >= 0.3) {
-      const style = this.styled(this.styles.badge, selected ? c.textAccent : color)
-      const bw = Math.ceil(this.measure(edge.badgeText, style)) + 14
-      const bh = 18
-      const bx = edge.mid.x - bw / 2
-      const by = edge.mid.y - bh / 2
-      g.roundRect(bx, by, bw, bh, 9)
-        .fill({ color: selected ? c.accentSurface : c.overlay, alpha: 0.96 })
-        .stroke({ color, width: selected ? 1.5 : 1.1, alpha })
-      putLabel(`eb:${edge.id}`, edge.badgeText, edge.mid.x, by + 2.5, style, 0.5, alpha)
-    }
+  /** Midpoint badge pill for fx / OR expressions, and for the outcome where color cannot tell it. */
+  private drawConstraintBadge(
+    edge: PlacedConstraint,
+    selected: boolean,
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): void {
+    const g = this.edgesLayer
+    // An outcome that only its badge tells keeps it at every zoom: a line without one is Success.
+    const tellsOutcome = this.options.colors.faded && edge.constraint.value !== 'Success'
+    if (!g || (this.camera.scale < 0.3 && !tellsOutcome)) return
+    const { c, alpha, color } = this.constraintLook(edge, selected)
+    const style = this.styled(this.styles.badge, selected ? c.textAccent : color)
+    const bw = Math.ceil(this.measure(edge.badgeText, style)) + 14
+    const bh = 18
+    const bx = edge.mid.x - bw / 2
+    const by = edge.mid.y - bh / 2
+    g.roundRect(bx, by, bw, bh, 9)
+      .fill({ color: selected ? c.accentSurface : c.overlay, alpha: 0.96 })
+      .stroke({ color, width: selected ? 1.5 : 1.1, alpha })
+    putLabel(`eb:${edge.id}`, edge.badgeText, edge.mid.x, by + 2.5, style, 0.5, alpha)
   }
 
   dispose(): void {

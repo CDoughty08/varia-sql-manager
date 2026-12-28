@@ -372,7 +372,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     inlay or CodeLens contribution. `editor/query-hint-renderer.ts` uses an editor-owned decoration collection
     for injected text and an overlay for end-of-line actions and overflow. Neither changes the SQL or adds a view
     zone. Limit drawing to visible lines and at most 100 rows. Recheck ownership before navigating from the keyboard
-    inspector. Retire on edit, rebind, composition or disposal, including any open picker. Tagged hits bypass
+    inspector. Retire on edit, rebind, composition or disposal, including any open picker. While the SQL and its target
+    are unchanged (a run, its evidence, an index refresh), retire only the actions and the inspector: the injected text
+    rests in place and is swapped once, when the new facts and wildcards are in, or dropped if none will come. A running
+    BigQuery job keeps its session from answering the analysis, so incomplete facts wait for the end of the run,
+    and actions drawn from them wait for it even while its checks and prompts are open. Types
+    known from an earlier run or estimate last until the run ends. Tagged hits bypass
     definition gestures. The unpackaged smoke hook supplies positions and labels without a language request.
   - Resolve label appearance by hint ID in `shared/theme/query-hints.ts`. Inline text and statement actions
     inherit style, size and opacity independently. A blank colour uses the live `editorHint.<id>` theme token.
@@ -1363,6 +1368,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   active window's: `useCommandEnabled` and the other hooks of `useCommand.ts` do so, and a component that calls
   `commands.isEnabled` or `isToggled` itself while it draws passes `scoped(args, useWorkspaceScope())`
   (`tests/window-workspace-scope.test.ts`).
+- **Document of a button.** A page's own buttons are judged by that page, not by the active document, so they stay as they
+  are while a query in another group is in use: `CommandArgs.judgedBy` names the document whose context keys count.
+  `useHeaderVerbs` sets it for every verb whose arguments name a `tabId`, and the Table Designer's toolbar sets it itself.
+  Menus and keys leave it out: they act on the active document.
 - **Provider gating.** Commands, submenus, Explorer kinds, object actions, live sources, settings pages and Script As
   kinds have `providers`, SQL Server only when absent. Commands (object and server actions' commands take their spec's)
   are gated at run time, and submenus in Object Explorer's menu: `CommandService.isEnabled` checks a command against `activeDocumentProvider`, or
@@ -1377,7 +1386,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `KeybindingService` (`src/renderer/src/core/keybindings.ts`) is the only key listener and routes keys to an open menu
   first; main handles no keys (`tests/keyboard-lint.test.ts`). Electron roles are commands (`role`): native menus show
   the role, custom menus and the palette run it through `varia:run-role`. Varia's two-part chords are `bridge`
-  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Monaco has two other rules:
+  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Over an open menu Monaco never sees the
+  prefix, so `KeybindingService` runs that chord itself: a tab's command on the menu's tab, any other in the editor's text
+  only; a second key that makes no chord is an ordinary one. Monaco has two other rules:
   Enter starting a new line instead of accepting a suggestion while a SQL editor's `variaSuggestKeepsWord` key is set
   (`registerSuggestEnter`, `src/renderer/src/languages/suggest-enter.ts`; the key follows the suggest widget's focused
   item, read through Monaco internals that `tests/monaco-keybindings.test.ts` pins), and Escape closing Peek's card (`registerPeekCardEscape`), while a query editor's `variaPeekCard` key is set (never in Peek's
@@ -1514,7 +1525,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
-    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A popover whose trigger is in a
+    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger (`watchCovered`,
+    `src/renderer/src/core/windows.ts`; every menu, popover and card a workspace draws in the page's `body` uses it, or it would stay over the other one, and so does a native popover inside a workspace, which would be open again on return; those the status bar opens go with its segments, or serve both). A popover whose trigger is in a
     query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`; Restore's two questions as well), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
@@ -1535,7 +1547,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`useQueryPromptFocus`). It goes with the document into any window and shifts nothing.
     It is never `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert
     (`guardModals`) and raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its
-    document (not its tab strip) or nowhere in its window (in a window the user is not in, only focus that was with its
+    document (of its tab strip only its own tab, for a run started since the query came into view) or nowhere in its window (in a window the user is not in, only focus that was with its
     document, without raising the window). Focus returns (`returnFocusTo`, after a closing modal's `inert` lifts; a dismissed toast's), output
     focus (`focusOutput`), editor commands (`focusedEditor`, `promptHolds`), Query Output, pane and run commands (`outputHeld`, the
     `CommandService`'s `held`), bookmarks (`BookmarkService`'s `waiting`) and the Query Bar's cost-hint actions
@@ -1543,6 +1555,22 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     go into its window's one live region (`promptStatusOf`); popovers
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
+  - **The keyboard always has a place.** `startFocus` (`src/renderer/src/core/start-focus.ts`) gives it to the shown document
+    once the start or restore is done, unless its editor panel is closed. A window a saved layout or session opened gets its
+    place the same way (`firstFocus`) once the user comes to it: a panel window its shown panel, a query window its query. A dialog that is open then, such as the one the layout was loaded in, only puts
+    it off until it has closed. An SSIS document's panel is drawn before its content
+    and holds the focus only until something in it can (`data-focus-stand-in`, `handOnFocus` in
+    `src/renderer/src/ssis-studio/document-focus.ts`), its visible canvas first. `DockShell` (`focusPane`, `focusRemaining`,
+    `focusReturned`, `focusCovered`, `focusRelaid`, and `focusLeft` in a panel window) keeps the keyboard in a panel that shows as panels close, open and move and as a layout is reset or
+    loaded, trying again for a few frames because a panel is drawn, or moves, after the call. A pane Varia brings up by itself
+    (Column Lineage with a Data Flow) is revealed with `raiseInactive`, never `raise` or `focus`, which are for what the user
+    asked for: it takes the keyboard only from a panel it covers, and then the shown document gets it. `PaneKeyboard` keeps it
+    in Variables, Properties and Column Lineage as they turn to another package or the control that had it goes or is disabled,
+    and is drawn again in a part of them that renders on its own; the package
+    designer moves it between its own surfaces, and Next Query, Previous Query and Go to Query take it from one SSIS document to
+    the next (`EditorGroupService.focusDocument`), for a document is hidden with what had it. `DockShell` yields to any press since,
+    `firstFocus` to one in its own window, and neither brings a window forward over the one in use: the main window's editor then gets the focus
+    when the user comes back.
   - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
     and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query
     Bar's buttons. Such a press sends no `mousedown` and moves no focus by itself, so what closes at an outside press listens
@@ -1550,7 +1578,16 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     back to it or, once it closed, to the query. A menu or popover choice that takes the focus away with it returns it
     (`DocumentService.focusActive`), and a press on another group's bar or output divider moves it to that group's query. The
     Query Bar draws the widest faces of Execute and Cancel unseen behind the shown one (`RunButtonRoom`), so selecting and
-    running move nothing. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
+    running move nothing. What a run looks like (Cancel's face, the running color of both status bars, the output's
+    status line, the tab's mark, the workspace switcher's) waits `--varia-motion-delay` from when it was sent (`useRunLook`),
+    while Cancel, the accessible name and the refusal of input take effect at once. Its checks show, quietly, once they have
+    taken as long since it was asked for (`RunningQuery.requestedAt`), and a prompt at once; that quiet look then stays until
+    the run is seen running, so an answered prompt goes straight to a quick query's outcome. Until then
+    the status bars and the output's line keep what they said before, and a bar whose controls the run turned off carries
+    `data-run-starting` (`useRunStarting`: the Query Bar, a cross-engine pane's targets; `useOutputStarting`: the results
+    tools), which delays only their graying. A surface that shows a query running asks the same hook (the switcher, which speaks for every query, its
+    `useLongEnough`), except what is built anew for each run:
+    the grids, the messages, and the summary of a multi-server run, whose servers' phases are live from the start. The scope label has a room of one width (`.query-scope-room`), and the open transaction chip
     appears in it, so a transaction moves no button either. A bar without that room (700 px or less, or 860 px beside
     BigQuery's Parameters button) draws the chip after its buttons (`order`), at the cost of the lists: no rule sizes or
     hides a control by whether the chip is there, or Execute would change under the pointer that pressed it, and the arrow

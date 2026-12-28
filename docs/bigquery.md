@@ -778,7 +778,7 @@ Messages).
   windows can each show their prompt at once; within one query a second prompt waits its turn (a windowed result's sort
   whose estimate arrives while Execute asks, say), and takes the first's place, announced, with focus on its Cancel
   if it was on the first. It takes focus (on Cancel) when focus is with that query (its editor,
-  output or Query Bar, or a popover its output opened; not its group's tabs, so arrowing through them passes a waiting query by)
+  output or Query Bar, or a popover its output opened; of its group's tabs only its own, for a run started since the query came into view, so arrowing through them passes a waiting query by)
   or nowhere in its window, in a window the user is in, with its title and cost in view in a query shorter than it (it
   scrolls). When the user is in another
   window or application but that window's focus was with the query, focus moves to the prompt there, without bringing
@@ -855,6 +855,13 @@ Messages).
      **Expand `SELECT *`** action), and
   3. **Non-leading clustering column filters** (filtering a secondary clustering column without filtering the first
      clustering column).
+
+  The check knows a table written without its project by the query's own project and dataset. A session can change what
+  such a name means, so once a run in the query's session has set `@@dataset_id` or `@@dataset_project_id`, made a
+  temporary table, or called a procedure or `EXECUTE IMMEDIATE`, only tables written as `project.dataset.table` are
+  checked until the session ends. The same holds for a session taken over from a re-attached job, because Varia does not
+  know what ran in it before, and while the query still has a job to follow. The badge then stays, also
+  while later queries run, and its tooltip and popover say so.
 - **Today's Spend Counter.** BigQuery query tabs show a clickable status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
   **Show cost as: Bytes only**; its icon alone in a narrow bar, with the amount in its
   tooltip) tracking billed bytes and on-demand estimates **since Varia started today (resets on
@@ -1167,6 +1174,7 @@ Moving the caret, switching tabs, closing the plan tab or disconnecting while th
 
 - **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
 - **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time (the header's statistics carry each line's color) alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
+- **Contrast themes.** While a Windows contrast theme or other forced colors are on, the stages show as a list instead of the graph, as they do where the graph cannot be drawn. The inspector and the timeline stay. The arrow keys select stages in the list as they do in the graph, and Home and End select the first and the last. Turning the theme on or off switches at once, keeps the selected stage and shows it.
 - **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart and sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to view** to resume automatic fitting.
 - **Entry points** include the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History and **Check BigQuery plan** in the editor.
 

@@ -205,9 +205,18 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
     expect(mounted.host.querySelector('.notification-bell')?.getAttribute('aria-disabled')).toBe('true')
     expect(focusActive).toHaveBeenCalledOnce()
 
+    // The status bar takes the running color only once a query has run long enough to see it.
+    const bar = () => mounted.host.querySelector('.status-bar')?.getAttribute('data-state')
+    const query = vi.spyOn(f.queries, 'getSnapshot'), idle = bar(), activeId = f.documents.getSnapshot().activeId
+    for (const [startedAt, state] of [[Date.now() + 60_000, idle], [1, 'executing']] as const) {
+      query.mockReturnValue({ [activeId]: { running: { queryId: 'run', connectionId: 'c1', startedAt } } })
+      await act(async () => { f.documents.rename(activeId, `Run ${startedAt}.sql`) })
+      expect(bar()).toBe(state)
+    }
+    query.mockRestore()
+
     // SSIS Studio's status bar shows the backend's trouble too, and nothing of the query behind it.
     Object.assign(f.api, { health: vi.fn(async () => ({ ok: false, error: 'Not asked here.' })) })
-    const bar = () => mounted.host.querySelector('.status-bar')?.getAttribute('data-state')
     await act(async () => { f.workspace.switchTo('ssis') })
     const shown: (string | null | undefined)[] = []
     for (const state of [readyBackend(1), { status: 'unresponsive', generation: 1, silentMs: 15_000 }, { status: 'failed', reason: 'crashLoop', message: 'm', details: 'd' }] as const) {
@@ -300,7 +309,7 @@ describe('M29: ContextKeyService subscribeKeys & useCommand diffing', () => {
     function Probe() {
       renders++
       useCommandEnabled('connection.connect')
-      const [wrap] = useCommandsToggled(['editor.toggleWordWrap'])
+      const [wrap] = useCommandsToggled([{ id: 'editor.toggleWordWrap' }])
       lastToggled = wrap
       return createElement('span', null, String(wrap))
     }
