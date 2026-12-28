@@ -12,7 +12,7 @@ import { resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { databaseLook } from './fixtures/saved-index.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, connectDialogWindow, documentFrame, editorText, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, quickInput, resultGrid, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, documentFrame, editorText, editorTextbox, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, queryStatus, quickInput, resultGrid, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir(resolve('artifacts', 'review-screenshots', 'pr-4'), { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-explorer-profile-'))
@@ -159,6 +159,21 @@ try {
   expect(failures).toEqual([])
   expect(fake.unanswered).toEqual([])
   console.log('BigQuery Explorer checks passed: a second backend start searches the saved index before its dataset is listed again, says its age, and reads no object\'s details again.')
+
+  // Ctrl+N from a BigQuery Search Objects tab starts in the connection's default dataset (never SQL Server's "master")
+  // and sends that dataset when the query executes.
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+n' : 'Control+n')
+  await expect(page.getByLabel('Query dataset', { exact: true })).toHaveValue(dataset, { timeout: 10000 })
+  await expect(queryStatus(page)).toContainText(`Dataset: ${dataset}`)
+  await editorTextbox(page).focus()
+  await expect(editorTextbox(page)).toBeFocused()
+  await page.keyboard.insertText('SELECT * FROM orders')
+  await page.keyboard.press('F5')
+  await expect(outputStatus(page)).toContainText(/^Completed · /, { timeout: 30000 })
+  expect(fake.inserted.at(-1)).toMatchObject({ query: 'SELECT * FROM orders', defaultDataset: { projectId: project, datasetId: dataset } })
+  expect(failures).toEqual([])
+  expect(fake.unanswered).toEqual([])
+  console.log('BigQuery Explorer checks passed: New Query from Search Objects starts in the connection default dataset and sends it on Execute.')
 } catch (error) {
   await page.screenshot({ path: resolve('artifacts', 'bigquery-explorer-failure.png') }).catch(() => {})
   console.error('Unanswered fake requests: ' + fake.unanswered.join(', '))

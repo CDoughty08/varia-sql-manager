@@ -733,6 +733,104 @@ describe('cross-window transfer safety (detachDocument)', () => {
     documents.showIn(restoredPrimary.asEditor(), query.id)
     expect(restoredPrimary.viewState).toBe(savedPrimary)
   })
+  it('resolves defaultDatabase and newQuery from the connection default database or BigQuery dataset', () => {
+    let bqDataset = 'varia_fixture'
+    const providers: Record<string, 'sqlserver' | 'bigquery'> = { bq: 'bigquery', bqEmpty: 'bigquery', sqlApp: 'sqlserver', sqlEmpty: 'sqlserver' }
+    const databases: Record<string, () => string> = { bq: () => bqDataset, bqEmpty: () => '', sqlApp: () => 'AppData', sqlEmpty: () => '' }
+    const { documents } = documentFixture({
+      provider: id => providers[id],
+      database: id => databases[id]?.()
+    })
+    const customProvider = (kind: 'objectSearch' | 'bigQueryJobs' | 'bigQueryPlan') => ({
+      kind, inSaveAll: false, saves: false, save: async () => false, canClose: () => undefined, revision: () => 0, focus: () => {}, closed: () => {}, follows: () => false
+    })
+    documents.registerProvider(customProvider('objectSearch'))
+    documents.registerProvider(customProvider('bigQueryJobs'))
+    documents.registerProvider(customProvider('bigQueryPlan'))
+
+    expect(documents.defaultDatabase('bq')).toBe('varia_fixture')
+    expect(documents.defaultDatabase('bqEmpty')).toBe('')
+    expect(documents.defaultDatabase('sqlApp')).toBe('AppData')
+    expect(documents.defaultDatabase('sqlEmpty')).toBe('master')
+    expect(documents.defaultDatabase(undefined)).toBe('master')
+    expect(documents.defaultDatabase(undefined, 'bigquery')).toBe('')
+
+    // BigQuery custom tabs with empty database fall back to the connection's default dataset.
+    for (const kind of ['objectSearch', 'bigQueryJobs', 'bigQueryPlan'] as const) {
+      documents.openCustom(kind, kind, 'bq', '')
+      expect(documents.newQuery(), kind).toMatchObject({ connectionId: 'bq', database: 'varia_fixture', provider: 'bigquery' })
+    }
+    // Dynamic default-dataset changes on the connection are followed immediately by still-open custom tabs.
+    const search = documents.openCustom('objectSearch', 'Search Objects', 'bq', '')
+    bqDataset = 'analytics'
+    expect(documents.newQuery()).toMatchObject({ connectionId: 'bq', database: 'analytics' })
+    documents.activate(search.id)
+    bqDataset = ''
+    expect(documents.newQuery()).toMatchObject({ connectionId: 'bq', database: '' })
+    bqDataset = 'varia_fixture'
+
+    // BigQuery without a default dataset stays empty (never 'master').
+    documents.openCustom('objectSearch', 'Search Objects', 'bqEmpty', '')
+    expect(documents.newQuery()).toMatchObject({ connectionId: 'bqEmpty', database: '', provider: 'bigquery' })
+
+    // Explicit target connection (different from active) uses that connection's default even when provider is passed.
+    expect(documents.newQuery('', undefined, 'bq', undefined, false, 'bigquery')).toMatchObject({ connectionId: 'bq', database: 'varia_fixture', provider: 'bigquery' })
+    // Explicit empty dataset is respected even when the connection has a default dataset.
+    expect(documents.newQuery('', undefined, 'bq', '')).toMatchObject({ connectionId: 'bq', database: '', provider: 'bigquery' })
+    // Explicit disconnected BigQuery query starts with no dataset.
+    expect(documents.newQuery('', undefined, null, undefined, false, 'bigquery')).toMatchObject({ connectionId: undefined, database: '', provider: 'bigquery' })
+
+    // SQL Server custom tabs fall back to the connection's default database, or master when none is set.
+    documents.openCustom('objectSearch', 'Search Objects', 'sqlApp', '')
+    expect(documents.newQuery()).toMatchObject({ connectionId: 'sqlApp', database: 'AppData' })
+    documents.openCustom('objectSearch', 'Search Objects', 'sqlEmpty', '')
+    expect(documents.newQuery()).toMatchObject({ connectionId: 'sqlEmpty', database: 'master' })
+
+    // Disconnected custom tab (e.g. All Servers Search Objects or detached BigQuery Properties) opens a disconnected SQL Server query in master.
+    documents.openCustom('objectSearch', 'Search Objects', undefined, '')
+    expect(documents.newQuery()).toMatchObject({ connectionId: undefined, database: 'master' })
+    documents.openCustom('bigQueryJobs', 'Detached', undefined, 'sales')
+    const fromDetached = documents.newQuery()
+    expect(fromDetached).toMatchObject({ connectionId: undefined, database: 'master' })
+    expect(fromDetached.provider).toBeUndefined()
+
+    // A connected single-server BigQuery query tab with explicit <no default dataset> ('') keeps '' on Ctrl+N.
+    const explicitEmpty = documents.newQuery('', undefined, 'bq', '')
+    expect(explicitEmpty).toMatchObject({ connectionId: 'bq', database: '', provider: 'bigquery' })
+    expect(documents.newQuery()).toMatchObject({ connectionId: 'bq', database: '', provider: 'bigquery' })
+
+    // A disconnected BigQuery query tab preserves provider: 'bigquery' and its dataset (never producing a SQL Server tab with '').
+    const disconnectedBq = documents.newQuery('', undefined, null, '', false, 'bigquery')
+    expect(disconnectedBq).toMatchObject({ connectionId: undefined, database: '', provider: 'bigquery' })
+    expect(documents.newQuery()).toMatchObject({ connectionId: undefined, database: '', provider: 'bigquery' })
+    // Explicit sqlserver override (e.g. SSMS T-SQL shortcut) on a disconnected BigQuery query with a dataset starts in master as SQL Server (never leaks the BigQuery dataset).
+    const disconnectedBqDataset = documents.newQuery('', undefined, null, 'varia_fixture', false, 'bigquery')
+    expect(disconnectedBqDataset).toMatchObject({ connectionId: undefined, database: 'varia_fixture', provider: 'bigquery' })
+    expect(documents.newQuery()).toMatchObject({ connectionId: undefined, database: 'varia_fixture', provider: 'bigquery' })
+    const shortcutFromBq = documents.newQuery('EXEC sp_who;', undefined, undefined, undefined, false, 'sqlserver')
+    expect(shortcutFromBq).toMatchObject({ connectionId: undefined, database: 'master' })
+    expect(shortcutFromBq.provider).toBeUndefined()
+
+    // Reverse cross-engine override: explicit bigquery provider on a disconnected SQL Server query never leaks SQL Server's database.
+    documents.create('tsql.sql', '', 'AppData')
+    expect(documents.newQuery('', undefined, undefined, undefined, false, 'bigquery')).toMatchObject({ connectionId: undefined, database: '', provider: 'bigquery' })
+
+    // Live connection's provider takes precedence consistently over a conflicting explicit provider.
+    documents.newQuery('', undefined, 'bq', '')
+    expect(documents.newQuery('', undefined, 'bq', undefined, false, 'sqlserver')).toMatchObject({ connectionId: 'bq', database: '', provider: 'bigquery' })
+
+    // Cross-engine inheritedDatabase calls on custom documents never leak a database/dataset across engines.
+    const bqCustom = documents.openCustom('bigQueryJobs', 'BQ Custom', 'bq', 'sales')
+    expect(documents.inheritedDatabase(bqCustom, 'sqlApp')).toBe('AppData')
+    const sqlCustom = documents.openCustom('objectSearch', 'SQL Custom', 'sqlApp', 'AppData')
+    expect(documents.inheritedDatabase(sqlCustom, 'bq')).toBe('varia_fixture')
+
+    // A BigQuery query tab whose connection handle is no longer known keeps provider: 'bigquery' alongside database: ''.
+    const orphanedBq = documents.create('orphan.sql', '', '', 'gone-bq', false, undefined, undefined, 'bigquery')
+    expect(orphanedBq).toMatchObject({ connectionId: 'gone-bq', database: '', provider: 'bigquery' })
+    expect(documents.newQuery()).toMatchObject({ connectionId: 'gone-bq', database: '', provider: 'bigquery' })
+    documents.dispose()
+  })
 })
 
 describe('document kinds', () => {

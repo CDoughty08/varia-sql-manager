@@ -957,7 +957,8 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   open(connectionId?: string, text?: string, allServers = false, scope?: SearchScopeTarget, fuzzy = false, query?: Partial<Pick<SearchQueryState, 'scope' | 'types' | 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy' | 'ignoreDeclaration'>>): string | undefined {
     const connection = connectionId ? this.o.connections.get(connectionId) : this.o.connections.getSnapshot().find(live)
     if (!live(connection)) throw new Error('Connect to a server to search its objects.')
-    const document = this.o.documents.openCustom('objectSearch', searchTitle, allServers ? undefined : connection.id, 'master')
+    // Server-level tab: no fixed database, so a new query opened from it follows the connection's default database or BigQuery dataset.
+    const document = this.o.documents.openCustom('objectSearch', searchTitle, allServers ? undefined : connection.id, '')
     if (!allServers) this.targetBindings.bind(document.id, connection.id)
     const scoped = allServers || scope === undefined ? {}
       : typeof scope === 'string' ? { database: scope }
@@ -1069,7 +1070,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     this.putDocument({ id, connectionId, ...query })
     if (this.o.documents.get(id)) {
       this.targetBindings.bind(id, connectionId)
-      this.o.documents.update?.(id, { connectionId, targetId: this.o.targetIdOf?.(connectionId) })
+      this.o.documents.update?.(id, { connectionId, targetId: this.o.targetIdOf?.(connectionId), database: '' })
     }
     this.ensureIndex(connectionId)
     void this.search(id)
@@ -1084,7 +1085,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     const { database: _database, project: _project, dataset: _dataset, ...query } = this.query(document)
     this.putDocument({ id, connectionId: document.connectionId, ...query, allServers: true })
     this.targetBindings.forget(id)
-    if (this.o.documents.get(id)) this.o.documents.update?.(id, { connectionId: undefined, targetId: undefined })
+    if (this.o.documents.get(id)) this.o.documents.update?.(id, { connectionId: undefined, targetId: undefined, database: '' })
     for (const connectionId of this.liveIds()) this.ensureIndex(connectionId)
     void this.search(id)
   }

@@ -150,6 +150,8 @@ export interface DocumentOptions {
   readonly target?: (connectionId: string) => string | undefined
   /** A live connection's engine, which a query on it takes (with its language); undefined for an unknown handle. */
   readonly provider?: (connectionId: string) => ProviderId | undefined
+  /** A live connection's default database (or default dataset on BigQuery); undefined for an unknown handle. */
+  readonly database?: (connectionId: string) => string | undefined
   /** Whether a backend connection handle is currently live (used by `languageContext` when resolving multi-server targets). */
   readonly isLive?: (connectionId: string) => boolean
   /** Puts a model in another language and clears its markers, which belonged to the old one. */
@@ -735,15 +737,34 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.changed({ ...current, documents })
     return true
   }
-  /** Where a new tab on `connectionId` starts when nothing names a database: SQL Server's in master, BigQuery's with no
-   *  default dataset. */
-  defaultDatabase(connectionId: string | undefined): string { return connectionId && this.options.provider?.(connectionId) === 'bigquery' ? '' : 'master' }
-  newQuery(sql = '', name?: string, connectionId: string | null = this.active?.connectionId ?? null, database?: string, unsaved = false, provider?: ProviderId): QueryDocument {
-    const conn = connectionId ?? undefined
-    const inheritActiveDb = connectionId === undefined || (conn !== undefined && conn === this.active?.connectionId)
-    const fallbackDb = conn ? this.defaultDatabase(conn) : (provider === 'bigquery' ? '' : 'master')
-    const db = database ?? (inheritActiveDb ? (this.active?.database || fallbackDb) : (provider === 'bigquery' ? '' : fallbackDb))
-    return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved, undefined, undefined, provider)
+  /** Where a new tab on `connectionId` starts when nothing names a database: the connection's own default database or
+   *  dataset when it has one, otherwise `master` on SQL Server and `''` (no default dataset) on BigQuery. */
+  defaultDatabase(connectionId: string | undefined, provider?: ProviderId): string {
+    if (!connectionId) return provider === 'bigquery' ? '' : 'master'
+    const database = this.options.database?.(connectionId)
+    if (database) return database
+    return (this.options.provider?.(connectionId) ?? provider) === 'bigquery' ? '' : 'master'
+  }
+  /** Database (or BigQuery dataset) a new query or opened file inherits from `source` on `connectionId`.
+   *  A single-server BigQuery query tab's `''` is an explicit `<no default dataset>` choice and is preserved;
+   *  a disconnected custom tab or a query from another engine carries no usable database context, so it falls back to `defaultDatabase`. */
+  inheritedDatabase(source: QueryDocument | undefined, connectionId: string | undefined, provider?: ProviderId): string {
+    const effectiveProvider = (connectionId ? this.options.provider?.(connectionId) : undefined)
+      ?? provider
+      ?? (source && isQueryDocument(source) && !source.multiMode ? source.provider : undefined)
+    if (!source || (!connectionId && !isQueryDocument(source))) return this.defaultDatabase(connectionId, effectiveProvider)
+    const sourceProvider = (source.connectionId ? this.options.provider?.(source.connectionId) : undefined) ?? source.provider ?? 'sqlserver'
+    if (sourceProvider !== (effectiveProvider ?? 'sqlserver')) return this.defaultDatabase(connectionId, effectiveProvider)
+    if (isQueryDocument(source) && !source.multiMode && effectiveProvider === 'bigquery') return source.database
+    return source.database || this.defaultDatabase(connectionId, effectiveProvider)
+  }
+  newQuery(sql = '', name?: string, connectionId?: string | null, database?: string, unsaved = false, provider?: ProviderId): QueryDocument {
+    const conn = connectionId === undefined ? this.active?.connectionId : (connectionId ?? undefined)
+    const inheritActive = connectionId === undefined || (conn !== undefined && conn === this.active?.connectionId)
+    const activeProvider = inheritActive && isQueryDocument(this.active) && !this.active?.multiMode ? this.active?.provider : undefined
+    const resolvedProvider = (conn ? this.options.provider?.(conn) : undefined) ?? provider ?? activeProvider
+    const db = database ?? (inheritActive ? this.inheritedDatabase(this.active, conn, resolvedProvider) : this.defaultDatabase(conn, resolvedProvider))
+    return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved, undefined, undefined, resolvedProvider)
   }
   /** `eol` is an opened file's line ending: the model takes it, normalizing a file whose line endings were mixed. */
   create(name: string, sql: string, database: string, connectionId?: string, unsaved = false, file?: QueryDocument['file'], eol?: LineEnding, provider?: ProviderId): QueryDocument {

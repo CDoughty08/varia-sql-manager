@@ -6,6 +6,7 @@ import { nextFrame } from '../core/frame'
 import { focusHeld, focusWhenDrawn } from '../core/modal'
 import type { CommandArgs, Disposable, ExternalStore } from '../core/types'
 import type { Workbench } from '../core/workbench'
+import { isQueryDocument } from '../documents'
 import type { FileService } from '../services/files'
 import { isBigQueryConnection } from '../services/connection-availability'
 
@@ -111,15 +112,18 @@ export function filesContribution({ files, commands, documents, context, explore
       const source = group.active ? documents.get(group.active) : documents.active
       const connectionId = source ? (source.connectionId ?? null) : undefined
       if (refused(sqlServer, connectionId ?? (connectionId === null ? undefined : documents.active?.connectionId))) return
-      const database = source ? (source.database || documents.defaultDatabase(connectionId ?? undefined)) : undefined
-      const create = () => files.newFile(connectionId, database, sql)
+      const provider = sqlServer ? 'sqlserver' : (source && isQueryDocument(source) && !source.multiMode ? source.provider : undefined)
+      const database = source ? documents.inheritedDatabase(source, connectionId ?? undefined, provider) : undefined
+      const create = () => files.newFile(connectionId, database, sql, provider)
       const created = editorGroups.withTargetGroup ? editorGroups.withTargetGroup(args.editorGroup, create) : create()
       if (created) documents.focusActive()
       return
     }
     const target = context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
     if (refused(sqlServer, target?.connectionId ?? documents.active?.connectionId)) return
-    if (!(target ? files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql) : files.newFile(undefined, undefined, sql))) return
+    const shortcutProvider = sqlServer ? 'sqlserver' : undefined
+    const targetDatabase = target ? (target.database ?? (connections.get(target.connectionId)?.database || documents.defaultDatabase(target.connectionId, shortcutProvider))) : undefined
+    if (!(target ? files.newFile(target.connectionId, targetDatabase, sql, shortcutProvider) : files.newFile(undefined, undefined, sql, shortcutProvider))) return
     // Focus stays in the tree, or on the tab last clicked, otherwise; SSMS puts it in the new query window. At once, so the
     // next key is typed there; and again a frame later, when a palette or menu has closed and given focus back, or the
     // closed Query Editor panel shows the new query.
