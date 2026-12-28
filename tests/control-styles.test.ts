@@ -896,7 +896,9 @@ describe('forced colors', () => {
   it('shows the values of the object dialogs\' and documents\' grids: paths scrolled to their end, statuses and choices whole', () => {
     // An input scrolled to its end paints nothing with an ellipsis, which every input has.
     expect(value('input', 'text-overflow')).toBe('ellipsis')
-    expect(value('.attach-database-path > .attach-database-cell', 'text-overflow')).toBe('clip')
+    expect(value('input.end-input', 'text-overflow')).toBe('clip')
+    // A default name (a placeholder) has nothing to scroll, so its field cuts it at the start.
+    expect([value('.end-input:placeholder-shown:not(:focus)', 'direction'), value('.end-input:placeholder-shown:not(:focus)', 'text-overflow')]).toEqual(['rtl', 'ellipsis'])
     // One rule sizes Status for its longest word, in Attach Databases and Delete Object; Detach's holds Take Offline's chip.
     const status = base.filter(rule => rule.selector.includes('.attach-col-status') && rule.selector.includes('.object-dialog-delete-object')).flatMap(rule => rule.declarations)
     expect(status.map(({ property, value }) => `${property} ${value}`)).toEqual(['width calc(11ch + var(--varia-space-6) * 1.5)'])

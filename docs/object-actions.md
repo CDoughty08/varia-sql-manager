@@ -650,7 +650,11 @@ the filegroup changes (Autogrow all files, Set the default filegroup, Make the f
 A failure after CREATE leaves the database, as SSMS does, and the steps say what completed. OK registers the
 `newDatabase` long run while it runs, and Stop cancels the running statement. On success the document closes, Object
 Explorer reloads the Databases folder (the one above System Databases, when it was opened on a system database) and
-selects the new database, and the toolbar's database list refreshes.
+selects the new database, and the toolbar's database list refreshes. The header says what the document is doing, and what OK said shows
+under the form, which stays in place: the message, and from two steps on a list of them by title. Dismiss, or the next edit, removes both.
+
+A field too narrow for its path or file name shows the end, where the file's name is (New Database's and Restore's files, Restore's
+devices and folders, Attach's files); a backup device in the Select backup devices list loses its folder first, and the tooltip has the whole path.
 
 The builder has SQL Server compose CREATE DATABASE from one JSON parameter: names through `QUOTENAME`, file names and
 paths as N'' literals quoted on the server (`REPLACE` under `Latin1_General_BIN2`), sizes through `CONVERT` of typed
@@ -807,8 +811,9 @@ other database options do, where SMO writes one.
 
 ### Run
 
-Restore (SSMS's OK) reads the server again, then asks in the document when a fact calls for it, Restore first and Cancel
-last, the default (focused, drawn as the default, and Escape's answer; Restore is disabled while the bar asks):
+Restore (SSMS's OK) reads the server again, then asks under its own button, over the form, when a fact calls for it: Restore first
+and Cancel last, the default (focused, drawn as the default, and the answer of Escape, a press elsewhere and another tab in front;
+Restore is disabled while it asks). What the check found instead (a refusal, a failure) shows under the form. It asks about
 REPLACE over an existing database (which is left restoring if the run stops or fails part way, and whose contents are
 lost outright when it is not the database the backups are of: another name, or the same name with another recovery
 family, from another server or an earlier database of that name), a tail-log backup that could be taken but is off, and
@@ -818,7 +823,7 @@ the option is disabled, and not sent, for any other. SSMS asks none of these. It
 with the same request Script takes, as a long run (closing the tab or the window, Disconnect of the server and Restart
 SQL Backend are refused until it ends: Stop it first) on the long gate, and the Run panel lists its steps with the running
 RESTORE's STATS percent (`action.progress`), an overall percent (the sets done and the running set's percent, each set
-alike) and the time. Answering the bar moves focus to the Run panel's title (Restore, Stop) or back to the verb (Cancel,
+alike) and the time. Answering moves focus to the Run panel's title (Restore, Stop) or back to the verb (Cancel,
 Keep restoring).
 
 For a new destination, a login can restore with `CREATE DATABASE` in master, `CREATE ANY DATABASE` on the server,
@@ -851,7 +856,7 @@ with every name, path and number a parameter (`RestoreSql`):
 After a failure or Stop the compensations and the cleanup run in order under a fresh 30 s budget, and are listed only
 when they run. Varia never drops a database that existed (owner decision 5). Stop cancels the running statement in SQL
 Server; over a database that existed it asks first ("Stopping leaves <database> restoring and unusable until a restore
-finishes", Stop first and Keep restoring last, the default). A refusal SQL Server makes while it plans a RESTORE (3101, 3154, 3159, 3201, 4305…)
+finishes", under the Stop button in the same way, Stop first and Keep restoring last, the default). A refusal SQL Server makes while it plans a RESTORE (3101, 3154, 3159, 3201, 4305…)
 has not written to the database, so the compensations still run. The reply lists the steps, and the database's state and
 access as the run left it (`restored`: `sys.databases` read last; the access comes from the backup), or `absent` when no
 database has the name, or nothing when it could not be read (the panel then says to check Object Explorer). A Stop that

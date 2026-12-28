@@ -1,6 +1,6 @@
 // Restore Files and Filegroups (D1g), pure: the grid's rows (the files of the newest full and file backups, or their filegroups
 // under Restore as filegroup, then the log backups that follow the chosen one), the request actions.script and actions.execute
-// take, the problems that mark the two sections, the steps RestoreFilesRun.cs takes, the confirm bar's lines, and the run's
+// take, the problems that mark the two sections, the steps RestoreFilesRun.cs takes, the question's lines, and the run's
 // words. The document is Restore Database's (RestoreService, mode 'files'); vitest holds each rule.
 import {
   backupSetTypeSpecs, restoreFilesRecoveryLabels, restoreLimits, restoreMessages, restoreStepTitles, restoreTargetProblem, pathFileName, type BackupFileRow, type BackupSetRow,
@@ -275,7 +275,7 @@ export function plannedFileSteps(request: RestoreFilesRequest): PlannedStep[] {
 }
 
 /**
- * The confirm bar's lines before a file restore runs, each only when its fact applies (Varia's, as Restore Database's are):
+ * The question's lines before a file restore runs, each only when its fact applies (Varia's, as Restore Database's are):
  * WITH REPLACE, and files that would stay restoring because no log backup taken after them is restored.
  */
 export function filesConfirmLines(draft: RestoreDraft, facts: RestoreFacts): string[] {

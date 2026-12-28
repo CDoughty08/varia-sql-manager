@@ -17,6 +17,9 @@
 - **New Property in Table Properties said "Enter a name." at once:** It now says so only when you leave the name empty or press Apply or Script.
 - **Fields with an error lost their red border under the pointer:** The border now stays red.
 - **Disconnect did not name the multi-server tabs that use the server:** The question now lists them under the server's own query tabs and says that they stay open.
+- **File names were cut off in Restore and New Database:** A field too narrow for its path now shows the end, so you can tell the files apart in Restore As, in the folder and device fields, and in New Database. In Select backup devices, a long folder is shortened and the file name stays whole. In New Database, the name columns are wider.
+- **New Database and Restore moved the form while you used them:** Progress now shows beside the title, and messages show under the form. Restore's questions open under the Restore or Stop button. They no longer push the form down.
+- **New Database showed the same error twice:** The error now appears once, and Dismiss removes it completely. When there are several steps, they are listed by name.
 
 ## [0.13.2] - 2026-12-26
 

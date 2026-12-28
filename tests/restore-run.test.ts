@@ -241,7 +241,7 @@ describe('Restore Database\'s run, pure', () => {
   })
 })
 
-describe('Restore Database\'s confirm bar (owner decision 4, critic A7 and A11b)', () => {
+describe('Restore Database\'s question (owner decision 4, critic A7 and A11b)', () => {
   it('asks nothing for a new database, and only what applies over an existing one', async () => {
     const { restore, id, state } = await opened()
     const draft = state().draft!, facts = state().facts
@@ -295,7 +295,7 @@ describe('Restore Database\'s confirm bar (owner decision 4, critic A7 and A11b)
     expect(problems({ tailLog: true, tailLogFile: 'L:\\LOG\\\\Sales_log.ldf ' })).toEqual(['Backup file: The file is a file of the database Sales.'])
     expect(problems({ tailLog: true, tailLogFile: 'B:\\Backup\\Sales_tail.bak' })).toEqual([])
   })
-  it('reads the server again, waits on the bar, runs on Restore, and withdraws it on Cancel or a change', async () => {
+  it('reads the server again, waits on the question, runs on Restore, and withdraws it on Cancel or a change', async () => {
     const { restore, id, state, api, sent, documents, sessionStates, keys } = await opened()
     // A query of this window in Sales with an open transaction, which closing connections would roll back.
     documents.newQuery('BEGIN TRAN', 'Orders.sql', conn, 'Sales')
@@ -308,7 +308,7 @@ describe('Restore Database\'s confirm bar (owner decision 4, critic A7 and A11b)
     expect(api.describeObject.mock.calls.length).toBe(reads + 1)
     expect(api.describeObject.mock.calls.at(-1)![0].restore).toEqual({ kind: 'history' })
     expect(state().run).toMatchObject({ phase: 'confirm', database: 'Sales', existed: true, replace: true })
-    // While the bar asks, Restore is not runnable again (a second run would withdraw the bar under the user's answer).
+    // While it asks, Restore is not runnable again (a second run would withdraw the question under the user's answer).
     expect(restore.canRun(id)).toBe(false)
     expect(keys()).toMatchObject({ runnable: false })
     expect(state().run!.confirm).toEqual([
@@ -331,6 +331,58 @@ describe('Restore Database\'s confirm bar (owner decision 4, critic A7 and A11b)
     expect(sent()[0]).toMatchObject({ action: 'restore', target: { kind: 'database', name: 'Sales' }, identity: { id: 7 }, restore: { replace: true, closeConnections: true, tailLog: { noRecovery: true } } })
     expect(state().run).toMatchObject({ phase: 'running', requestId: sent()[0]!.requestId })
     expect(keys()).toMatchObject({ runnable: false, running: true, refreshable: false })
+  })
+})
+
+describe('Restore Database\'s questions on the page', () => {
+  const question = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+  const answer = (label: string) => act(async () => { [...question()!.querySelectorAll('button')].find(button => button.textContent === label)!.click(); await settled() })
+  const header = (page: HTMLElement) => page.querySelector('.document-header')!.textContent
+
+  it('asks over the page, moving nothing in it, and takes leaving it for Cancel', async () => {
+    const fixture = await opened(), { restore, id, state, sent } = fixture, page = mount(fixture)
+    act(() => restore.updateDraft(id, { closeConnections: true }))
+    const ask = () => act(async () => { await restore.run(id); await settled() })
+    await ask()
+    expect(question()!.getAttribute('aria-label')).toBe('Restore Database')
+    expect(document.getElementById(question()!.getAttribute('aria-describedby')!)!.textContent).toContain('Closing existing connections ends 3 sessions in Sales')
+    expect(page.contains(question())).toBe(false)
+    expect(page.querySelector('.document-banner')?.childElementCount ?? 0).toBe(0)
+    expect(page.querySelector('.document-outcome')).toBeNull()
+    await answer('Cancel')
+    expect([question(), state().run, sent()]).toEqual([null, undefined, []])
+    // Another tab in front unmounts the document: the question does not wait where nobody sees it.
+    await ask()
+    expect(question()).not.toBeNull()
+    act(() => { cleanups.pop()!() })
+    expect([question(), state().run, sent()]).toEqual([null, undefined, []])
+  })
+  it('asks before Stop the same way, and Keep restoring goes on', async () => {
+    const fixture = await opened(), { restore, id, state, api } = fixture, page = mount(fixture)
+    await act(async () => { restore.updateDraft(id, { closeConnections: true }); await restore.run(id); await settled() })
+    await answer('Restore')
+    expect([state().run?.phase, question()]).toEqual(['running', null])
+    const stop = () => act(async () => { void restore.stop(id); await settled() })
+    await stop()
+    expect([question()!.getAttribute('aria-label'), page.contains(question())]).toEqual(['Stop the restore', false])
+    await answer('Keep restoring')
+    expect([question(), state().run?.phase, api.cancelObjectActions.mock.calls.length]).toEqual([null, 'running', 0])
+    await stop()
+    await answer('Stop')
+    expect([question(), api.cancelObjectActions.mock.calls.length]).toEqual([null, 1])
+  })
+  it('says that it reads the server in the header, and what the check found under the form', async () => {
+    const fixture = await opened(), { restore, id, state } = fixture, page = mount(fixture)
+    const held = deferred<ApiResult<ActionDescribeResult>>()
+    fixture.api.describeObject.mockImplementation(() => held.promise)
+    await act(async () => { void restore.run(id); await settled() })
+    expect(header(page)).toContain('Reading the server before the restore…')
+    expect(page.querySelector('.document-banner')?.childElementCount ?? 0).toBe(0)
+    await act(async () => { held.resolve({ ok: false, error: 'The server could not be read.' }); await settled() })
+    expect(header(page)).not.toContain('Reading the server before the restore…')
+    expect(state().draft).toBeDefined()
+    expect(page.querySelector('.document-outcome')!.textContent).toContain('The server could not be read.')
+    expect(page.querySelector('.document-banner')?.childElementCount ?? 0).toBe(0)
   })
 })
 

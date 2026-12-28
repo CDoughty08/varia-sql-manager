@@ -224,6 +224,40 @@ describe('New Database as a document', () => {
     act(() => newDatabase.setFrame(id, setScriptOpen(state().frame, true)))
     expect(shown()).toEqual(['File 3: enter a logical name.'])
   })
+  it('says a failure once, under the form, lists the steps by title from two, and dismisses all of it', async () => {
+    const fixture = opened(), { newDatabase, id, api, state } = fixture
+    const page = mount(fixture), header = () => page.querySelector('.document-header')!.textContent
+    expect(header()).toContain('Reading the server…')
+    await act(async () => { await settled() })
+    expect(header()).not.toContain('Reading the server…')
+    act(() => newDatabase.setName(id, 'Sales'))
+    const message = 'Directory lookup for the file failed with the operating system error 2.', error = { code: 'SQL_ERROR' as const, message, retryable: false }
+    const run = async (steps: ActionExecuteResult['steps']) => {
+      const answer = deferred<ApiResult<ActionExecuteResult>>()
+      api.executeObjectAction.mockReturnValueOnce(answer.promise)
+      let ran!: Promise<boolean>
+      await act(async () => { ran = newDatabase.create(id); await settled() })
+      expect(header()).toContain('Creating the database…')
+      expect(page.querySelector('.document-banner, .document-outcome')).toBeNull()
+      await act(async () => { answer.resolve({ ok: true, value: { steps, messages: [], elapsedMs: 1, error } }); await ran })
+    }
+    const count = () => page.textContent!.split(message).length - 1
+    const outcome = () => page.querySelector('.document-outcome')
+    const steps = () => [...outcome()!.querySelectorAll('li')].map(item => item.textContent)
+    const dismiss = () => act(() => { [...outcome()!.querySelectorAll('button')].find(button => button.textContent === 'Dismiss')!.click() })
+    await run([{ status: 'failed', title: 'Create the database', message }])
+    expect([count(), steps(), page.querySelector('.document-banner')]).toEqual([1, [], null])
+    expect(page.querySelector('.document-body')!.compareDocumentPosition(outcome()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    dismiss()
+    expect([count(), outcome(), state().steps]).toEqual([0, null, undefined])
+    expect(document.activeElement).toBe(page.querySelector('.document-sections'))
+    await run([{ status: 'done', title: 'Create the database' }, { status: 'failed', title: 'Set the owner', message }])
+    expect(count()).toBe(1)
+    expect(steps()).toEqual([expect.stringContaining('Create the database'), expect.stringContaining('Set the owner')])
+    // An edit that takes the message away takes its steps too.
+    dismiss()
+    expect(outcome()).toBeNull()
+  })
   it('opens a tab on master at once, reads model in master, and starts from model\'s files in the default folders', async () => {
     const { newDatabase, documents, id, state, api } = opened()
     expect(documents.active).toMatchObject({ id, kind: 'newDatabase', name: 'New Database', dirty: false, connectionId: 'c1', database: 'master' })

@@ -257,6 +257,12 @@ describe('document frame markup', () => {
     const noticed = html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', facts: [{ label: 'Folder', value: 'Finance' }], banner: createElement('p', null, 'Refresh failed.'), sections: frameSections, frame }))
     expect(noticed).toContain('</dl><div class="document-banner"><p>Refresh failed.</p></div><div class="document-body">')
     expect(html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', sections: frameSections, frame }))).not.toContain('document-banner')
+    // What an action said comes after the content, above the hint, so it moves nothing in it.
+    const said = html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', outcome: createElement('p', null, 'It failed.'), hint: createElement('p', null, 'A hint.'), sections: frameSections, frame }))
+    const at = (text: string) => { const index = said.indexOf(text); expect(index, text).toBeGreaterThan(-1); return index }
+    expect(at('<div class="document-outcome"><p>It failed.</p></div>')).toBeGreaterThan(at('document-sections'))
+    expect(at('A hint.')).toBeGreaterThan(at('It failed.'))
+    expect(html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', sections: frameSections, frame }))).not.toContain('document-outcome')
   })
   it('keeps the Script drawer\'s bar when it is closed, and shows each state of the script when it is open', () => {
     const drawer = (open: boolean, content: ScriptContent, notice?: string) => html(createElement(ScriptDrawer, { id: 'doc-3', open, size: 0.4, content, notice, onToggle: () => {}, onResize: () => {}, onDeliver: () => {} }))

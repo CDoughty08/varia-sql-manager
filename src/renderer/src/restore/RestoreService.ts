@@ -40,7 +40,7 @@ export interface RestoreRun {
   readonly existed: boolean
   readonly replace: boolean
   readonly planned: readonly PlannedStep[]
-  /** The confirm bar's lines (phase confirm). */
+  /** The question's lines (phase confirm). */
   readonly confirm?: readonly string[]
   readonly requestId?: string
   readonly startedAt?: number
@@ -158,7 +158,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   private readonly filesRequested = new Map<string, string>()
   private readonly previews = new Map<string, string>()
   private readonly previewTimers = new Map<string, unknown>()
-  /** The request a confirm bar waits on, by document. */
+  /** The request a question waits on, by document. */
   private readonly pending = new Map<string, AnyRestoreRequest>()
   private readonly contextStore = new (class extends SnapshotStore<RestoreContextState> { set(value: RestoreContextState) { this.publish(value) } clear() { this.clearListeners() } })({ byDocument: {} })
   private readonly targetBindings: CustomDocumentTargets
@@ -324,7 +324,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   updateDraft(id: string, patch: Partial<RestoreDraft>): void {
     const state = this.get(id)
     if (!state?.draft || state.phase !== 'ready' || busyRun(state.run)) return
-    // A confirm bar asks about the choices it was shown for: a change withdraws it.
+    // A question asks about the choices it was shown for: a change withdraws it.
     if (state.run?.phase === 'confirm') this.dropConfirm(id)
     // Files restore from the database's own backups: From database and To database are one choice.
     if (state.mode === 'files' && state.draft.source === 'database' && patch.source === undefined) {
@@ -398,7 +398,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   /** Whether Restore can start: the backups are read, the choices form a restore, nothing runs in the document, and its server is connected. */
   canRun(id: string): boolean {
     const state = this.get(id), connectionId = this.connectionOf(id)
-    // While the confirm bar asks, its own Restore and Cancel are the only answers: the header's Restore would only ask again.
+    // While the question asks, its own Restore and Cancel are the only answers: the header's Restore would only ask again.
     if (!state?.draft || !connectionId || this.disposed || state.phase !== 'ready' || state.sets !== 'ready' || state.files === 'loading' || busyRun(state.run) || state.run?.phase === 'confirm' || !this.live(id)) return false
     return !('problem' in this.request(state, { connectionId, requestId: 'check' }))
   }
@@ -409,7 +409,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   isRunning(id: string): boolean { return this.get(id)?.run?.phase === 'running' }
 
   /**
-   * Restore (SSMS's OK): reads the server again, so the confirm bar and the backend's preflight see the databases as they are,
+   * Restore (SSMS's OK): reads the server again, so the question and the backend's preflight see the databases as they are,
    * and this window's queries in the destination when it closes connections; then asks in the document when a fact calls for
    * it (owner decision 4), else runs at once.
    */
@@ -445,7 +445,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     this.pending.set(id, request)
     this.patch(id, { run: { ...run, phase: 'confirm', confirm: lines } })
   }
-  /** The confirm bar's Restore. */
+  /** The question's Restore. */
   async confirmRun(id: string): Promise<void> {
     const state = this.get(id), request = this.pending.get(id)
     if (state?.run?.phase !== 'confirm' || !request) return
@@ -453,7 +453,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     if (!this.live(id)) { this.patch(id, { run: undefined, error: error('CONNECTION_LOST', restoreServiceMessages.disconnected) }); return }
     await this.execute(id, request, state.run)
   }
-  /** The confirm bar's Cancel, or Escape: nothing runs. */
+  /** The question's Cancel, or Escape: nothing runs. */
   cancelRun(id: string): void {
     if (this.get(id)?.run?.phase === 'confirm') this.dropConfirm(id)
   }
@@ -641,7 +641,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   private async call<T>(send: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
     try { return await send() } catch (failure) { return { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
   }
-  /** A server that disconnects: its reads and preview are cancelled and say so, and a confirm bar is withdrawn; Refresh reads again once it is back. */
+  /** A server that disconnects: its reads and preview are cancelled and say so, and a question is withdrawn; Refresh reads again once it is back. */
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       if (this.live(state.id)) continue

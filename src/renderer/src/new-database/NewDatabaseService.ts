@@ -594,8 +594,9 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
   private patch(id: string, patch: Partial<NewDatabaseState>): void {
     const state = this.get(id)
     if (!state || this.disposed) return
-    const next = { ...state, ...patch } as NewDatabaseState & Record<string, unknown>
-    for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
+    // A run's steps belong to what it said: they go when that is dismissed or something else is said.
+    const next = { ...state, ...'error' in patch ? { steps: undefined } : {}, ...patch } as NewDatabaseState & Record<string, unknown>
+    for (const key of ['steps', ...Object.keys(patch)]) if (next[key] === undefined) delete next[key]
     this.put(next)
   }
   private put(state: NewDatabaseState): void {

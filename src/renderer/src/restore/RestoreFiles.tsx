@@ -3,6 +3,7 @@
 import { isRestoreSystemDatabase, restoreDevicePickerTitles, restoreFilesRecoveryLabels, restoreLimits, restoreMessages, restoreRecoveryStates, type RestoreRecovery } from '../../../shared/actions/restore.ts'
 import { useDomRowCopy } from '../grid/row-copy'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import EndInput from '../kit/EndInput'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
@@ -45,7 +46,7 @@ export function FilesGeneralSection({ state, draft, facts, service, problems }: 
     {draft.source === 'device' && <div className="properties-fields">
       <PropertyField id={deviceId} label="Device:" {...media}>
         <span className="property-input-action">
-          <input id={deviceId} className="property-input" {...fieldAria(deviceId, media)} type="text" readOnly value={draft.devices.join(', ')} title={draft.devices.join('\n')} />
+          <EndInput id={deviceId} className="property-input" {...fieldAria(deviceId, media)} type="text" readOnly value={draft.devices.join(', ')} title={draft.devices.join('\n')} />
           <button type="button" className="property-browse" aria-label={restoreDevicePickerTitles.files} title={restoreDevicePickerTitles.files} onClick={() => service.openDialog(state.id, 'devices')}>…</button>
         </span>
       </PropertyField>
@@ -110,7 +111,7 @@ export function FilesOptionsSection({ state, draft, facts, service, problems, br
         <thead><tr><th scope="col">Original File Name</th><th scope="col" data-wrap="never">File Type</th><th scope="col">Restore As</th></tr></thead>
         <tbody>{rows.map(row => <tr key={row.file.logical} data-problem={row.problem ? true : undefined}>
           <td data-wrap="anywhere"><bdi>{displayText(row.file.physical)}</bdi></td><td data-wrap="never">{fileTypeLabel(row.file.type)}</td>
-          <td><input className="property-input" type="text" spellCheck={false} maxLength={260} aria-label={`Restore ${row.file.logical} as`} title={row.problem ?? row.restoreAs} aria-invalid={row.problem ? true : undefined} value={row.restoreAs}
+          <td><EndInput className="property-input" type="text" spellCheck={false} maxLength={260} aria-label={`Restore ${row.file.logical} as`} title={row.problem ?? row.restoreAs} aria-invalid={row.problem ? true : undefined} value={row.restoreAs}
             onChange={event => update({ restoreAs: { ...draft.restoreAs, [row.file.logical]: event.target.value } })} /></td>
         </tr>)}</tbody>
       </table>

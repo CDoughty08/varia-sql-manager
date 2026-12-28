@@ -6,11 +6,14 @@ import { newDatabaseBaseline, newDatabaseOptionKeys, newDatabaseScopedKeys, prim
 import type { DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import DocumentState from '../agent/DocumentState'
+import { findInWindows } from '../core/focus'
 import type { DatabaseDraft } from '../dialogs/database-properties'
 import { greyNotes, optionGroups } from '../dialogs/database-properties'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import DocumentFrame, { type FrameSection, type Verb } from '../kit/DocumentFrame'
+import EndInput from '../kit/EndInput'
 import InlineError from '../kit/InlineError'
 import FactGrid from '../kit/FactGrid'
 import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/PropertyField'
@@ -163,7 +166,7 @@ function GeneralSection({ state, editable, problems, waiting, service }: Section
         <tbody>{state.files.map((row, index) => {
           const primary = index === 0, label = row.name || `File ${index + 1}`, defaultName = rowFileName(state, { ...row, fileName: undefined })
           return <tr key={row.key} data-file-row={index} data-row-key={row.key} data-selected={selected === row.key || undefined} onFocus={() => setSelected(row.key)} onClick={() => setSelected(row.key)}>
-            <td><input className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Logical Name of ${label}`} value={row.name} title={row.name || undefined} disabled={!editable}
+            <td><EndInput className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Logical Name of ${label}`} value={row.name} title={row.name || undefined} disabled={!editable}
               {...problemAria(fileProblemsId, fileProblems.findIndex(problem => problem.file === index && problem.column === 'name'))} onChange={event => service.setFile(state.id, row.key, { name: event.target.value })}
               onBlur={event => { if (leftField(event)) service.leaveRow(state.id, row.key) }} /></td>
             <td data-wrap="never">{primary ? fileTypeLabel.rows
@@ -185,11 +188,11 @@ function GeneralSection({ state, editable, problems, waiting, service }: Section
                 onClick={() => setAutogrowth(row.key)}>…</button>}
             </span></td>
             <td data-wrap="anywhere"><span className="new-database-browse">
-              <input className="new-database-cell new-database-path" type="text" spellCheck={false} maxLength={actionLimits.serverPath} aria-label={`Path of ${label}`} value={row.path} title={row.path || undefined} disabled={!editable}
+              <EndInput className="new-database-cell new-database-path" type="text" spellCheck={false} maxLength={actionLimits.serverPath} aria-label={`Path of ${label}`} value={row.path} title={row.path || undefined} disabled={!editable}
                 aria-invalid={cellError(index, 'path')} onChange={event => service.setFile(state.id, row.key, { path: event.target.value })} />
               <button type="button" className="property-browse" aria-label={`Browse for the path of ${label}`} title="Browse the server's folders" disabled={!editable} onClick={() => void service.choosePath(state.id, row.key)}>…</button>
             </span></td>
-            <td><input className="new-database-cell new-database-file-name" type="text" spellCheck={false} maxLength={actionLimits.serverPath} aria-label={`File Name of ${label}`} placeholder={defaultName}
+            <td><EndInput className="new-database-cell new-database-file-name" type="text" spellCheck={false} maxLength={actionLimits.serverPath} aria-label={`File Name of ${label}`} placeholder={defaultName}
               title={row.fileName ?? defaultName} value={row.fileName ?? ''} disabled={!editable} aria-invalid={cellError(index, 'fileName')} onChange={event => service.setFile(state.id, row.key, { fileName: event.target.value })} /></td>
           </tr>
         })}</tbody>
@@ -331,9 +334,9 @@ function FilegroupsSection({ state, editable, problems, waiting, service }: Sect
 }
 
 /**
- * New Database as a document (D1b, mock-up M5): the header (where it goes, Script, OK and Cancel), what the last OK said and
- * the steps it took, SSMS's General, Options and Filegroups pages as sections, and the Script drawer, which previews what OK
- * runs. Its service keeps the design, so switching tabs loses nothing.
+ * New Database as a document (D1b, mock-up M5): the header (where it goes, what it is doing, OK and Cancel), SSMS's General,
+ * Options and Filegroups pages as sections, under them what the last OK said and the steps it took, and the Script drawer,
+ * which previews what OK runs. Its service keeps the design, so switching tabs loses nothing.
  */
 export default function NewDatabase({ documentId }: { documentId: string }) {
   const { newDatabase, commands } = useWorkbench()
@@ -347,9 +350,12 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   const verbs: Verb[] = state.phase === 'creating'
     ? [{ command: 'newDatabase.stop', args, emphasis: 'danger' }]
     : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary' }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
-  const phaseLabel = state.phase === 'loading' ? 'Reading the server…' : state.phase === 'creating' ? 'Creating the database…' : undefined
+  const context = `New Database on ${state.server}`
+  const progress = state.phase === 'loading' ? 'Reading the server…' : state.phase === 'creating' ? 'Creating the database…' : undefined
   const content = (page: PageId) => {
-    if (!state.model) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the server" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the server could not be read.' : ''}</p>
+    if (!state.model) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the server" />
+      : state.error && page === 'general' ? <InlineError message={state.error.message} code={state.error.code} context={context} actions={[{ label: 'Retry', run: () => newDatabase.retry(state.id) }]} />
+      : <p className="field-note">Nothing to show: the server could not be read.</p>
     const props: SectionProps = { state, editable, problems, waiting, service: newDatabase }
     switch (page) {
       case 'general': return <GeneralSection {...props} />
@@ -359,14 +365,19 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
     }
   }
   const sections: FrameSection[] = dialogSpecs.newDatabase.pages.map(page => ({ id: page.id, title: page.title, problem: marked.has(page.id), content: content(page.id) }))
-  const stopped = state.error?.code === 'CANCELLED'
-  const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`New Database on ${state.server}`}
-      actions={state.phase === 'loadFailed' ? [{ label: 'Retry', run: () => newDatabase.retry(state.id) }] : state.phase === 'ready' ? [{ label: 'Dismiss', run: () => newDatabase.dismissError(state.id) }] : []} />}
-    {state.model && !state.model.canCreate && <p className="document-status"><Icon name="lock" />You do not have permission to create a database on this server.</p>}
-    {state.steps && state.steps.length > 0 && <StepList labelledBy={`${state.id}-new-steps`} steps={state.steps.map(step => ({ state: step.status, text: step.message ?? step.title }))} />}
+  const stopped = state.error?.code === 'CANCELLED', refused = !!state.model && !state.model.canCreate
+  // Dismiss goes with what it dismisses: the focus goes to the page, as it is scrolled, not nowhere.
+  const dismiss = () => {
+    findInWindows(`[data-new-database="${state.id}"]`)?.querySelector<HTMLElement>('.document-sections')?.focus({ preventScroll: true })
+    newDatabase.dismissError(state.id)
+  }
+  const outcome = (state.model && state.error || refused) && <>
+    {state.model && state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={context}
+      actions={state.phase === 'ready' ? [{ label: 'Dismiss', run: dismiss }] : []} />}
+    {/* One step has no list, as the message says how it went; a failed step's own text is the message, so the list has the titles. */}
+    {state.steps && state.steps.length > 1 && <StepList labelledBy={`${state.id}-new-steps`} steps={state.steps.map(step => ({ state: step.status, text: step.detail ? `${step.title}: ${step.detail}` : step.title }))} />}
     <span id={`${state.id}-new-steps`} className="visually-hidden">Steps</span>
+    {refused && <p className="document-status"><Icon name="lock" />You do not have permission to create a database on this server.</p>}
   </>
   // SSMS's dialog keys: Enter outside a grid presses OK and Escape cancels, here as the document's own (the keybinding service runs
   // the catalogue's keys; these belong to this document's focus only, as a dialog's do).
@@ -379,6 +390,6 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   }
   return <FieldHints><DocumentFrame id={`new-database-${state.id}`} title={state.title} onKeyDown={onKeyDown}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
-    verbs={verbs} banner={banner} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
+    state={<DocumentState progress={progress} />} verbs={verbs} outcome={outcome} sections={sections} frame={state.frame} onFrame={frame => newDatabase.setFrame(state.id, frame)} attributes={{ 'data-new-database': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void newDatabase.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }
