@@ -106,7 +106,7 @@ export function DatasetOverridePill({ tabId }: { tabId: string | undefined }) {
 }
 
 /** The popover's tab stops: the mode switch has one, on the chosen mode, and the list of temp tables is one while it scrolls. */
-const tabStops = 'button:not(:disabled):not([tabindex="-1"]), [tabindex="0"]'
+const tabStops = ':is(button, [tabindex="0"]):not(:disabled, [tabindex="-1"])'
 
 /**
  * The Session chip beside the estimate (option B): Fresh each run, or Session with a count of what the session holds. Its

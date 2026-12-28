@@ -60,11 +60,12 @@ const grants = (left?: readonly Property[], right?: readonly Property[]): Row[] 
 const names = { operator: 'Operator metric / property', statement: 'Statement metric / property', left: 'Left', right: 'Right', change: 'Delta / change' } as const
 const table = (first: string, rows: readonly Row[]): LocalTableData => ({ columns: [{ name: first }, { name: names.left }, { name: names.right }, { name: names.change }], rows })
 /** The change column says what differs, so it opens in view: a few long values further down make the columns before it no wider than this. */
-const changeRoom = 240, valueRoom = 200, valueLeast = 120, narrowValue = 160
+const changeRoom = 240, valueRoom = 200, valueLeast = 120
 const nameMost: StartMost = { most: 400, least: 160, leave: 2 * valueRoom + changeRoom }
 export const differenceWidths: Readonly<Record<string, StartMost>> = {
   [names.operator]: nameMost, [names.statement]: nameMost,
-  [names.left]: { most: valueRoom, least: valueLeast, leave: narrowValue + changeRoom },
+  // Read against each other, the two values share what there is evenly.
+  [names.left]: { most: valueRoom, least: valueLeast, leave: changeRoom, share: 0.5 },
   [names.right]: { most: valueRoom, least: valueLeast, leave: changeRoom },
   [names.change]: changeRoom
 }

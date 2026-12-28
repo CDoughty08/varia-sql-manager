@@ -1,9 +1,11 @@
 import { SplitSash } from '../kit/ResizableSplit'
 import { clampSplitWidth, type SplitBounds } from '../kit/resizable-split'
 
-/** With `room`, the width of the plan's body, a pane takes at most a third of it, so the graph keeps the largest part. */
+/** With `room`, the width of the plan's body, a pane takes at most this share of it, so the graph has the largest part beside both
+ * panes. A body too narrow for that still gives each pane its minimum. */
+const sharedPart = 0.3
 const paneBounds = (minimum: number, defaultWidth: number, room: number | undefined): SplitBounds =>
-  ({ defaultWidth, minWidth: minimum, maxWidth: 600, minOtherWidth: 0, ...room === undefined ? {} : { maxShare: 1 / 3 } })
+  ({ defaultWidth, minWidth: minimum, maxWidth: 600, minOtherWidth: 0, ...room === undefined ? {} : { maxShare: sharedPart } })
 /** The width a pane is drawn with: the one the user chose, which stays theirs for a wider plan. */
 export const planPaneWidth = (value: number, minimum: number, room: number | undefined): number =>
   room === undefined ? value : clampSplitWidth(value, paneBounds(minimum, value, room), room)

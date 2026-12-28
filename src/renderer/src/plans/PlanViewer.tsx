@@ -7,7 +7,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, windows } from '../core/windows'
 import EmptyState from '../kit/EmptyState'
 import type { CanvasColors, HoveredOperator, MinimapState, PlanCanvas } from './PlanCanvas'
-import type { PlanCamera, PlanLayout } from './geometry'
+import { statementToOpen, type PlanCamera, type PlanLayout, type Rect } from './geometry'
 import type { PlanSource, PreparedPlans, SourceStatement } from './sources'
 import { PlanHoverCard } from './PlanHoverCard'
 import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
@@ -36,6 +36,10 @@ import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingInde
 export interface PlanViewerHandle { getCamera(): PlanCamera | undefined
   /** Whether a graph is there to fit: none is while Statement SQL shows, or without a GPU. */
   drawsGraph(): boolean
+  /** A statement's place in the graph, once it is laid out. */
+  statementArea(id: string): Rect | undefined
+  /** Shows what the plan opens on again (PlanNavigation.openingTarget). */
+  openAgain(): void
   setCamera(camera: PlanCamera): void; restoreCamera(camera: PlanCamera): void; getSelectedOperator(): string
   /** Selects a known operator, or clears the selection when given ''. Unknown non-empty ids are ignored. `onSelectionChanged` fires only when the selection changes, so linked viewers can echo it. */
   selectOperator(id: string): void }
@@ -61,6 +65,9 @@ interface Content extends PreparedPlans { layout?: PlanLayout; error?: string; e
 export interface PlanNavigation {
   selected?: string; statement?: string; camera?: PlanCamera
   select?(id: string): void; selectStatement?(id: string): void; cameraChanged?(camera: PlanCamera, resized?: true): void
+  /** What the plan opens on, in place of its own statement, where another viewer shares its camera. */
+  openingTarget?(): Rect | undefined
+  layoutChanged?(): void
 }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The execution plan could not be opened.'
 const outlineRowHeight = 32
@@ -310,7 +317,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const [propertiesWidth, setPropertiesWidth] = useState(preferences['queryResults.plan.propertiesWidth'])
   useEffect(() => setOutlineWidth(preferences['queryResults.plan.outlineWidth']), [preferences['queryResults.plan.outlineWidth']])
   useEffect(() => setPropertiesWidth(preferences['queryResults.plan.propertiesWidth']), [preferences['queryResults.plan.propertiesWidth']])
-  // Beside another plan each pane has half the room, so neither list may take more than a third of it.
+  // Beside another plan each pane has half the room, so neither list may take more than its share of it.
   const paired = navigation !== undefined
   const body = useRef<HTMLDivElement>(null), [bodyWidth, setBodyWidth] = useState<number>()
   useLayoutEffect(() => {
@@ -412,6 +419,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   events.current = { onCameraChanged, onSelectionChanged }
   useImperativeHandle(controllerRef, () => ({ getCamera: () => camera.current ? { ...camera.current } : undefined,
     drawsGraph: () => !!canvas.current && !gpuFailedRef.current,
+    statementArea: id => layoutRef.current.layout?.statements[layoutRef.current.statements.findIndex(entry => entry.id === id)],
+    openAgain: () => canvas.current?.openAgain(),
     getSelectedOperator: () => latest.current.selected,
     setCamera: value => { if (canvas.current) canvas.current.setCamera(value); else if ([value.x, value.y, value.scale].every(Number.isFinite) && value.scale > 0) camera.current = { ...value, scale: Math.max(0.00001, Math.min(3, value.scale)) } },
     restoreCamera: value => {
@@ -518,7 +527,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const liveRunning = Boolean(live?.running && !released)
   const liveRunningRef = useRef(liveRunning)
   liveRunningRef.current = liveRunning
-  const activeStatementRef = useRef(0)
+  const openingStatement = useRef<number | undefined>(0)
   // The canvas is created after an asynchronous import, so it reads the preferences current at that moment.
   const canvasPreferences = useRef({ minimap, flow, collapsed, matchedIds })
   canvasPreferences.current = { minimap, flow, collapsed, matchedIds }
@@ -531,7 +540,12 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     void import('./PlanCanvas').then(({ PlanCanvas }) => {
       if (disposed || !layoutRef.current.layout) return
       canvas.current = new PlanCanvas({ root: element, statements: layoutRef.current.statements, layout: layoutRef.current.layout, colors: paletteRef.current, camera: camera.current,
-        select: id => selection.current(id), hover: setHovered, activeStatement: () => activeStatementRef.current,
+        select: id => selection.current(id), hover: setHovered,
+        openingTarget: () => {
+          const host = navigationRef.current, { layout } = layoutRef.current
+          if (host?.openingTarget) return host.openingTarget()
+          return layout && openingStatement.current !== undefined ? statementToOpen(layout, openingStatement.current) : undefined
+        },
         minimapInUse: () => !!minimapControl.current && minimapControl.current.ownerDocument.activeElement === minimapControl.current,
         minimapChanged: state => {
           // The control goes when the canvas gets too small for it; its keys work on the graph, so the focus goes there.
@@ -568,6 +582,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       revealPending.current = false
     }
   }, [content.layout])
+  useEffect(() => { if (content.layout) navigationRef.current?.layoutChanged?.() }, [content.layout])
   useEffect(() => { if (exactLayout) canvas.current?.update(content.statements) }, [content.statements, exactLayout])
   useEffect(() => { canvas.current?.colors(palette) }, [palette])
   useEffect(() => { canvas.current?.preferences(minimap, flow, collapsed) }, [minimap, flow, collapsed])
@@ -587,8 +602,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     const entry = statements.find(entry => entry.id === navigation.statement)
     if (entry) setStatement({ id: entry.id, sourceKey: entry.sourceKey })
   }, [navigation?.statement, statements])
-  // A clicked operator is in view already, so only a statement chosen by itself moves the plan.
-  useEffect(() => { if (!latest.current.selected) canvas.current?.activeStatementChanged?.() }, [statement?.id])
+  // A clicked operator is in view already, so only a statement chosen by itself moves the plan, or the end of a live run.
+  useEffect(() => { if (!latest.current.selected) canvas.current?.openingTargetChanged() }, [statement?.id, liveRunning])
   const operatorCosts = useMemo(() => allOperatorCosts(content.statements), [content.statements])
   const statementShares = useMemo(() => batchStatementCostShares(content.statements), [content.statements])
   const allNodes = useMemo(() => new Map(content.statements.flatMap((entry, s) => entry.nodes.map(node => [node.id, { node, statement: s }] as const))), [content.statements])
@@ -598,7 +613,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const selectedMatch = allNodes.get(selected)
   const selectedNode = selectedMatch?.node
   const activeStatement = capture ? captureIndex : selectedMatch?.statement ?? Math.max(0, content.statements.findIndex(entry => entry.id === statement?.id))
-  activeStatementRef.current = activeStatement
+  // The statement that runs comes last. Until the run ends or someone chooses a statement, the batch keeps it in view.
+  openingStatement.current = liveRunning && !statement && !selected ? undefined : activeStatement
   const current = content.statements[activeStatement]
   // Retain only identifiers. Live counter updates must not trigger another render or pin the model.
   const source = live && !released && mode === 'actual' && !current?.partial ? current : undefined

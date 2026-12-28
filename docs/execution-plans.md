@@ -43,7 +43,8 @@ tooltip, which stay in place while the plan loads; a narrow pane scrolls it side
   parent or first child. **Fit statement** and **Fit batch** fit the view to the active
   statement or the whole batch.
 - A plan opens fitted to its pane. Where the whole batch would be too small to name its operators, the selected statement opens
-  instead, clear of the minimap that shows the others; the batch comes back when the pane has room for it. The plan is fitted
+  instead (or the next one with operators), clear of the minimap that shows the others; the batch comes back when the pane has
+  room for it. While a live query runs, the whole batch stays in view until you choose a statement. The plan is fitted
   again whenever the pane changes size or the graph does, as when you collapse inputs, until you pan or zoom. From then on
   a resize keeps the zoom and what is in the middle of the view. Fit statement or Fit batch turns the refitting back on. A fitted statement
   is found again when statements are added or removed around it; when it is gone, the whole batch is fitted.
@@ -362,11 +363,13 @@ short identifier. Hover for the full path or capture context.
   The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
   paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
   different inputs or press **Compare selected plans** to retry.
-- One row under the inputs (two in a narrow window) has both frozen inputs, the counts of what was paired and the statement
-  selector. Opening an input's line shows what is known of its capture below that row.
+- One row under the inputs (two in a narrow window) has both frozen inputs, the counts of what was paired and what was not, and
+  the statement selector. Opening an input's line shows what is known of its capture below that row.
 - In each view the zoom and **Fit batch** stay at the end of the toolbar while the rest of it scrolls, and the outline and
-  the properties take at most a third of the view each. The widths you chose for a plan on its own are kept.
-- With **Link selection, zoom and pan** on, both graphs show the same part. When their panes change size, a plan you fitted is
+  the properties open no wider than about a third of the view each, or their smallest width in a narrow window. This leaves the
+  widths you chose for plans as they are; resizing a pane here sets them, as it does in a plan on its own.
+- With **Link selection, zoom and pan** on, both graphs show the same part. They open on the statement
+  selected in the pair list, in both plans, where one plan's batch would be too small to read or would leave it out. When their panes change size, a plan you fitted is
   fitted again and the other follows it. While the fitted one shows its Statement SQL, the other keeps what is in its middle.
 - The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
   clear history. Choosing another input, comparing again, closing the comparison or closing the tab releases them.

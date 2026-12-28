@@ -34,18 +34,28 @@ export function fit(rect: Rect, width: number, height: number, margin = 24): Cam
 }
 /** The zoom from which an operator shows its name and icon: under it a plan is empty boxes. */
 export const namedOperatorScale = 0.35
+const contains = (outer: Rect, inner: Rect) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height
+/** Where a plan opens for the chosen statement: on it, or on the next one with operators, as after SET or DECLARE. Undefined: there is none. */
+export function statementToOpen(layout: Pick<PlanLayout, 'nodes' | 'statements'>, chosen: number): Rect | undefined {
+  const drawn = new Set(layout.nodes.map(node => node.statement)), count = layout.statements.length
+  for (let step = 0; step < count; step++) if (drawn.has((chosen + step) % count)) return layout.statements[(chosen + step) % count]
+  return undefined
+}
 /**
- * The view a plan opens with: the whole batch, or `statement` where the batch would be too small to name its operators and the
- * statement comes out larger. The minimap (`map`, its place in the canvas) then shows the others, and the statement is beside
- * it where it would be under it and there is room to read it.
+ * The view a plan opens with: the whole batch, or `target` (a statement, or in a linked comparison both plans' statements) where
+ * the batch would be too small to name its operators and the target comes out larger, or where the batch does not show it, as a
+ * statement of the other plan. The minimap (`map`, its place in the canvas) then shows the rest, and the target is beside it
+ * where it would be under it and there is room to read it.
  */
-export function openingFit(layout: Pick<PlanLayout, 'bounds' | 'statements'>, statement: number, width: number, height: number, map?: Rect): Camera {
-  const batch = fit(layout.bounds, width, height), bounds = layout.statements[statement]
-  if (batch.scale >= namedOperatorScale || !bounds) return batch
-  const alone = fit(bounds, width, height)
-  if (alone.scale <= batch.scale) return batch
-  if (!map || !intersects(map, { x: alone.x + bounds.x * alone.scale, y: alone.y + bounds.y * alone.scale, width: bounds.width * alone.scale, height: bounds.height * alone.scale })) return alone
-  const beside = fit(bounds, map.x, height)
+export function openingFit(bounds: Rect, target: Rect | undefined, width: number, height: number, map?: Rect): Camera {
+  const batch = fit(bounds, width, height)
+  if (!target) return batch
+  const shown = contains(viewport(batch, width, height), target)
+  if (shown && batch.scale >= namedOperatorScale) return batch
+  const alone = fit(target, width, height)
+  if (shown && alone.scale <= batch.scale) return batch
+  if (!map || !intersects(map, { x: alone.x + target.x * alone.scale, y: alone.y + target.y * alone.scale, width: target.width * alone.scale, height: target.height * alone.scale })) return alone
+  const beside = fit(target, map.x, height)
   return beside.scale >= namedOperatorScale ? beside : alone
 }
 /** Keep the same world point at the center after a pane resize, including after a manual pan or zoom. */

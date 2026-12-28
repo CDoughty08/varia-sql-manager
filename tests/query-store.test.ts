@@ -571,6 +571,14 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     expect(host.textContent).not.toContain('Loading')
     await act(async () => { service.seedDocument({ ...seed, view: 'overview' }) })
     expect(host.textContent).not.toMatch(none)
+    // The overview read before stays through a refresh, so it says that another is on its way.
+    const options = { actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE', readonlyReason: 0, currentStorageSizeMb: 64, maxStorageSizeMb: 1000, flushIntervalSeconds: 900, intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200, queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO' }
+    const shown = () => host.querySelector('.qs-overview')!.textContent!
+    for (const busy of [true, false]) {
+      await act(async () => { service.seedDocument({ ...seed, view: 'overview', options, loadingOverview: busy }) })
+      expect(shown()).toContain('64 MB')
+      expect(shown().includes('Loading')).toBe(busy)
+    }
     await act(async () => { root.unmount() })
     host.remove()
   })

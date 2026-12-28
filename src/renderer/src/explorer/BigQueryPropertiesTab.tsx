@@ -186,13 +186,10 @@ export interface BigQueryInspectorController {
 /** A read that failed over properties that were read before, as a chip in the header: the tabs and the page below keep their place. */
 function RefreshFailedChip({ message, context, retry }: { readonly message: string; readonly context: string; readonly retry?: () => void }) {
   const [open, setOpen] = useState(false)
-  return <>
-    <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={message}
-      popoverAriaLabel="Refresh failed" autoFocusOnKeyboard triggerContent={<><Icon name="warning" /><span>Refresh failed</span></>}>
-      {dismiss => <InlineError role="status" message={message} context={context} actions={retry ? [{ label: 'Retry', run: () => { dismiss(); retry() } }] : []} />}
-    </StateChipPopover>
-    <span className="visually-hidden" role="status">{`Refresh failed. ${message}`}</span>
-  </>
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={message}
+    popoverAriaLabel="Refresh failed" autoFocusOnKeyboard triggerContent={<><Icon name="warning" /><span>Refresh failed</span></>}>
+    {dismiss => <InlineError role="status" message={message} context={context} actions={retry ? [{ label: 'Retry', run: () => { dismiss(); retry() } }] : []} />}
+  </StateChipPopover>
 }
 
 /** A tab whose properties have not arrived, or could not be read. */
@@ -648,12 +645,15 @@ export function BigQueryInspectorBody({
     ? `BigQuery Properties - ${view.project}.${view.dataset}`
     : `BigQuery Properties - ${view.project}.${view.dataset}.${view.name}`
   const retry = live ? () => controller.refresh({ keepDdl: true }) : undefined
+  const refreshFailed = value && view.error
   const state = <>
     <span className="bq-props-pills">
       <StatusPill tone="neutral" variant="tag" size="small" label="BigQuery" />
       {pills.map(pill => <StatusPill key={pill.id} tone={pill.tone} size="small" icon={null} label={pill.label} title={pill.title} />)}
     </span>
-    {view.error && value && <RefreshFailedChip message={view.error} context={errorContext} retry={retry} />}
+    {refreshFailed && <RefreshFailedChip message={refreshFailed} context={errorContext} retry={retry} />}
+    {/* There before the failure is, or a screen reader would not announce it. */}
+    <span className="visually-hidden" role="status">{refreshFailed ? `Refresh failed. ${refreshFailed}` : ''}</span>
   </>
 
   const anonymousTemp = view.kind === 'bqTable' && view.dataset.startsWith('_')

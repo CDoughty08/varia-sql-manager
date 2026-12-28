@@ -786,11 +786,14 @@ describe('BigQueryPropertiesTab UI', () => {
       // The read a reconnect makes fails twice, then answers.
       read.mockResolvedValueOnce({ ok: false, error: 'Unavailable' }).mockResolvedValueOnce({ ok: false, error: 'Still unavailable' })
       const page = () => [...el.querySelector('[role="tablist"]')!.closest('.document-frame')!.children].map(child => child.className), before = page()
+      // A screen reader announces a region that was there before its text.
+      const announced = [...el.querySelectorAll('.document-header [role="status"].visually-hidden')]
+      expect(announced.map(status => status.textContent)).toContain('')
       await act(async () => { await bigQueryProperties.refresh(docId, { keepDdl: true }) })
       // The page read before keeps its place: the failure is a chip in the header, with its message and Retry behind it.
       expect(page()).toEqual(before)
       expect(el.querySelector('.document-banner')).toBeNull()
-      expect([...el.querySelectorAll('.document-header [role="status"]')].map(status => status.textContent)).toContain('Refresh failed. Unavailable')
+      expect(announced.map(status => status.isConnected && status.textContent)).toContain('Refresh failed. Unavailable')
       const retry = async () => {
         await press('Refresh failed')
         const popover = document.querySelector('.state-chip-popover[aria-label="Refresh failed"]')!

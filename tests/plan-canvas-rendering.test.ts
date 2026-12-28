@@ -63,7 +63,7 @@ vi.mock('pixi.js', async original => {
 vi.mock('../src/renderer/src/core/windows', () => ({ observeResize: () => ({ dispose() {} }), observeIntersection: () => ({ dispose() {} }),
   windowOf: (node: Node) => node.ownerDocument?.defaultView ?? window, windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) } }))
 import { PlanCanvas, minimapRoom, minimapSize } from '../src/renderer/src/plans/PlanCanvas'
-import { fit, namedOperatorScale, viewport, type PlanCamera } from '../src/renderer/src/plans/geometry'
+import { fit, namedOperatorScale, openingFit, statementToOpen, union, viewport, type PlanCamera, type Rect } from '../src/renderer/src/plans/geometry'
 
 it('restores a linked camera during initialization without emitting camera changes', async () => {
   const root = document.createElement('div'), changed = vi.fn(), frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
@@ -670,7 +670,7 @@ it('opens a batch too small to read on the active statement, clear of the minima
   const root = document.createElement('div'), changed = vi.fn(), statements = ['a', 'b', 'c', 'd'].map(id => ({ ...seeks(largePlan(2)), id, text: 'SELECT ' + id })), layout = layoutPlans(statements)
   let width = 680, height = 185, active = 0
   Object.defineProperty(root, 'clientWidth', { get: () => width }); Object.defineProperty(root, 'clientHeight', { get: () => height })
-  const canvas = new PlanCanvas({ root, statements, layout, colors, minimap: true, activeStatement: () => active, select() {}, cameraChanged: changed, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
+  const canvas = new PlanCanvas({ root, statements, layout, colors, minimap: true, openingTarget: () => statementToOpen(layout, active), select() {}, cameraChanged: changed, hover() {}, failed: () => { throw new Error('Canvas initialization failed') } })
   const resize = (nextWidth: number, nextHeight: number) => { width = nextWidth; height = nextHeight; canvas.resize() }
   const shows = (statement: number) => { const camera = canvas.getCamera(), box = layout.statements[statement], area = viewport(camera, width, height); return box.x >= area.x && box.y >= area.y && box.x + box.width <= area.x + area.width && box.y + box.height <= area.y + area.height }
   try {
@@ -688,7 +688,7 @@ it('opens a batch too small to read on the active statement, clear of the minima
     expect(canvas.getCamera()).toEqual({ ...fit(box, 681, 185), fitted: 'opening' })
     // Another statement chosen beside the plan, in a comparison's list.
     active = 2; changed.mockClear()
-    canvas.activeStatementChanged()
+    canvas.openingTargetChanged()
     expect(canvas.getCamera()).toEqual({ ...fit(layout.statements[2], 681, 185), fitted: 'opening' })
     expect(changed).toHaveBeenCalledExactlyOnceWith(canvas.getCamera(), true)
     // A taller pane has room for the batch, and a short one goes back.
@@ -699,13 +699,37 @@ it('opens a batch too small to read on the active statement, clear of the minima
     // Fit batch is the person's own choice, however small, and so is where they moved the plan.
     canvas.fit()
     resize(680, 180)
-    canvas.activeStatementChanged()
+    canvas.openingTargetChanged()
     expect(canvas.getCamera()).toEqual({ ...fit(layout.bounds, 680, 180), fitted: 'batch' })
     canvas.pan(10, 0)
     const panned = canvas.getCamera()
-    canvas.activeStatementChanged()
+    canvas.openingTargetChanged()
     expect(canvas.getCamera()).toEqual(panned)
   } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it('opens past a statement without operators, on the batch when there is nothing else, and on both plans\' statements in a linked comparison', () => {
+  const named = (id: string, nodes = 3) => ({ ...seeks(largePlan(nodes)), id, text: 'SELECT ' + id }), none = (id: string) => ({ ...named(id), nodes: [] })
+  const width = 680, height = 320, open = (layout: ReturnType<typeof layoutPlans>, target: Rect | undefined) => openingFit(layout.bounds, target, width, height)
+  const shows = (camera: PlanCamera, box: Rect) => { const area = viewport(camera, width, height); return box.x >= area.x && box.y >= area.y && box.x + box.width <= area.x + area.width && box.y + box.height <= area.y + area.height }
+  const script = layoutPlans([none('set'), named('a'), none('declare'), named('b'), named('c'), named('d'), none('end')])
+  expect([0, 1, 2, 6].map(chosen => script.statements.indexOf(statementToOpen(script, chosen) as never))).toEqual([1, 1, 3, 1])
+  const empty = layoutPlans([none('a'), none('b')])
+  expect(statementToOpen(empty, 0)).toBeUndefined()
+  expect(open(script, undefined)).toEqual(fit(script.bounds, width, height))
+  expect(open(script, undefined).scale).toBeLessThan(namedOperatorScale)
+  // The same statement is lower in the other plan: one camera shows both, at a size where they can be read.
+  const other = layoutPlans([named('x', 8), named('a'), named('b'), named('c'), named('d')]), pair = [script.statements[1], other.statements[1]] as const
+  expect(shows(open(script, pair[0]), pair[1])).toBe(false)
+  for (const layout of [script, other]) {
+    const camera = open(layout, union(pair))
+    expect(pair.map(box => shows(camera, box))).toEqual([true, true])
+  }
+  // A batch with room to be read is no use where the chosen statement is only in the other plan, past its end.
+  const short = layoutPlans([named('a', 2)]), last = other.statements[4]
+  expect(fit(short.bounds, width, height).scale).toBeGreaterThan(namedOperatorScale)
+  expect(shows(open(short, last), last)).toBe(true)
+  expect(open(short, short.statements[0])).toEqual(fit(short.bounds, width, height))
 })
 
 it('fits a fitted plan again when its graph changes, and leaves one moved by hand', async () => {

@@ -13,9 +13,12 @@ const paired = (pairs: ReturnType<typeof pairOperators>) => pairs.filter(pair =>
 
 describe('the differences tables', () => {
   it('open with the change column in view, however long the names and values before it are', () => {
-    for (const table of [operatorDifferences(node('a'), node('b')), statementDifferences(statement('a'), statement('b'))]) for (const width of [700, 900, 1160, 1400]) {
+    for (const table of [operatorDifferences(node('a'), node('b')), statementDifferences(statement('a'), statement('b'))]) for (const width of [640, 680, 700, 740, 900, 1160, 1400]) {
       const right = table.columns.reduce((left, column) => left + startMostWidth(differenceWidths[column.name], width - left)!, 0)
       expect(right, `${table.columns[0].name} in ${width} px`).toBeLessThanOrEqual(width)
+      // The two values are read against each other, so one gets no more room than the other.
+      const name = startMostWidth(differenceWidths[table.columns[0].name], width)!, left = startMostWidth(differenceWidths.Left, width - name)!
+      expect(Math.abs(startMostWidth(differenceWidths.Right, width - name - left)! - left), `values in ${width} px`).toBeLessThanOrEqual(1)
     }
   })
 })

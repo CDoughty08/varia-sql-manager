@@ -17,12 +17,12 @@ import type { PlanCamera } from '../src/renderer/src/plans/geometry'
 import { planLimits, type PlanDocument } from '../src/shared/plans'
 import { stylesheetRules } from './fixtures/css-rules'
 
-const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(), preferences: vi.fn(),
+const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(), preferences: vi.fn(), openingTargetChanged: vi.fn(), openAgain: vi.fn(),
   viewerVisibility: undefined as ((visible: boolean) => void) | undefined, canvasVisibility: undefined as ((visible: boolean) => void) | undefined,
   observe: undefined as ((visible: boolean, canvasVisible?: boolean) => void) | undefined }))
 vi.mock('../src/renderer/src/plans/PlanCanvas', () => ({ PlanCanvas: class {
   constructor(options: unknown) { mocks.canvas(options) }
-  select() {} preferences = mocks.preferences; setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore
+  select() {} preferences = mocks.preferences; setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore; openingTargetChanged = mocks.openingTargetChanged; openAgain = mocks.openAgain
 } }))
 vi.mock('../src/renderer/src/core/windows', () => ({
   observeIntersection: (element: Element, callback: (entries: { isIntersecting: boolean }[]) => void) => {
@@ -1262,8 +1262,44 @@ it('keeps the zoom in view beside another plan, where half the room is enough fo
     expect(pinned()).toEqual([true, true, true])
     expect(localHost.querySelectorAll('.plan-tools button[aria-label="Zoom in"]')).toHaveLength(1)
     expect(alone).toEqual(['220px', '260px'])
-    expect(lists()).toEqual(['160px', '160px'])
+    expect(lists()).toEqual(['144px', '144px'])
   } finally { width.mockRestore(); await act(async () => localRoot.unmount()); preparation.dispose(); localHost.remove() }
+})
+
+it('tells the graph which statement to open on, except while a live query runs, or what a comparison opens both plans on', async () => {
+  const preparation = new PlanPreparationCache(), wb = { ...workbench, planPreparation: preparation } as unknown as Workbench
+  const statements = ['a', 'b', 'c'].map(id => ({ ...model.statements[0], id, sourceKey: 'document', nodes: [{ ...model.statements[0].nodes[0], id: id + 'n' }] }))
+  const prepared = { notices: [], statements }, places = layoutPlans(statements).statements, handle = createRef<PlanViewerHandle>()
+  const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost)
+  const show = (props: Partial<PlanViewerProps>) => act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(PlanViewer, { identity: 'opening', scope: 'opening', sources: [], controllerRef: handle, ...props }) })))
+  const target = () => (mocks.canvas.mock.lastCall![0] as { openingTarget(): unknown }).openingTarget()
+  const drawn = async () => { mocks.canvas.mockClear(); await act(async () => mocks.observe?.(true)); await vi.waitFor(() => expect(mocks.canvas).toHaveBeenCalled()) }
+  vi.stubGlobal('Worker', LayoutWorker)
+  try {
+    const layoutChanged = vi.fn()
+    await show({ prepared, navigation: { statement: 'b', layoutChanged } })
+    await drawn()
+    expect(target()).toEqual(places[1])
+    expect(layoutChanged).toHaveBeenCalled()
+    expect(handle.current!.statementArea('c')).toEqual(places[2])
+    expect(handle.current!.statementArea('gone')).toBeUndefined()
+    mocks.openingTargetChanged.mockClear()
+    await show({ prepared, navigation: { statement: 'c', layoutChanged } })
+    expect(mocks.openingTargetChanged).toHaveBeenCalled()
+    expect(target()).toEqual(places[2])
+    const both = { x: 1, y: 2, width: 3, height: 4 }
+    await show({ prepared, navigation: { statement: 'c', openingTarget: () => both } })
+    expect(target()).toBe(both)
+    await act(async () => localRoot.render(null))
+    const live: QueryPlanState = { queryId: 'q', running: true, note: '', model: { ...emptyLivePlan, statements } }
+    await show({ identity: 'opening-live', scope: 'opening-live', live })
+    await drawn()
+    expect(target()).toBeUndefined()
+    mocks.openingTargetChanged.mockClear()
+    await show({ identity: 'opening-live', scope: 'opening-live', live: { ...live, running: false } })
+    expect(mocks.openingTargetChanged).toHaveBeenCalled()
+    expect(target()).toEqual(places[0])
+  } finally { await act(async () => localRoot.unmount()); preparation.dispose(); localHost.remove() }
 })
 
 it('says it is ready when its graph is not in view, as with its SQL shown or its canvas scrolled away', async () => {

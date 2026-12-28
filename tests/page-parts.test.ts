@@ -340,8 +340,10 @@ describe('a choice of one', () => {
   })
   it('keeps the BigQuery session popover inside a short window, where its list of temp tables scrolls and takes the keyboard', () => {
     const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    let open = { documents: [{ id: 't', connectionId: 'bq', provider: 'bigquery', database: 'sales' }], busy: false }, changed = () => {}
+    const documents = { getSnapshot: () => open, subscribe: (listener: () => void) => { changed = listener; return () => {} } }
     const workbench = {
-      documents: store({ documents: [{ id: 't', connectionId: 'bq', provider: 'bigquery', database: 'sales' }], busy: false }),
+      documents,
       queries: store({ t: { bigQuerySession: { connectionId: 'bq', info: { sessionId: 's', tempTables: Array.from({ length: 20 }, (_, index) => `stage_${index}`), tempTableCount: 20, scratchTables: [], lastDataset: '' } } } }),
       connections: store([{ id: 'bq', providerId: 'bigquery', options: { provider: 'bigquery', project: 'billing' } }]),
       settings: store({ values: { 'queryExecution.bigQuery.queryMode': 'session' } }), commands: { execute: vi.fn() }, targets: { setBigQueryMode: vi.fn(async () => {}) }
@@ -372,8 +374,17 @@ describe('a choice of one', () => {
       act(() => { temps().focus() })
       press('Tab')
       expect(popover().contains(document.activeElement) && document.activeElement !== temps()).toBe(true)
+      // While documents are busy the mode cannot be chosen, and Tab goes past it instead of staying on the list.
+      act(() => { open = { ...open, busy: true }; changed() })
+      const focused = () => document.activeElement === temps() ? 'list' : document.activeElement!.textContent
+      act(() => { temps().focus() })
+      const order = [1, 2, 3].map(() => { press('Tab'); return focused() })
+      expect(order.filter(name => name === 'list')).toHaveLength(1)
+      expect(order).toContain('Close')
     } finally { Object.defineProperty(window, 'innerHeight', { configurable: true, value: height }); vi.restoreAllMocks() }
     expect([declared('.bigquery-session-temps .bigquery-session-value', 'overflow-y'), declared('.bigquery-session-popover', 'overflow')]).toEqual(['auto', 'hidden auto'])
+    // The ring of the list stands beside its names, which keep their place.
+    expect(['margin-inline', 'padding-inline'].map(property => declared('.bigquery-session-temps[data-scrolls] .bigquery-session-value', property))).toEqual(['calc(-1 * var(--varia-space-1))', 'var(--varia-space-1)'])
   })
   it('waits for a deliberate pick where it writes files, goes back to a server or rebuilds a graph', () => {
     // Each control by its label or, where the page has others that filter what is held, by what its choice calls.

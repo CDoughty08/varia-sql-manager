@@ -26,8 +26,8 @@ export type MinimapState = 'shown' | 'small' | 'whole'
 export interface CanvasOptions {
   root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: PlanCamera; colors: CanvasColors
   select(id: string): void
-  /** The statement the outline and the statement list show, which a plan opens on when its whole batch would be unreadable. */
-  activeStatement?(): number
+  /** What a plan opens on when its whole batch would be unreadable (openingFit). Undefined: the batch all the same. */
+  openingTarget?(): Rect | undefined
   /** `resized`: the pane's size or a new layout moved the camera, not the person. */
   cameraChanged(camera: PlanCamera, resized?: true): void; failed(): void
   /** The graph is on screen for the first time. */
@@ -294,11 +294,15 @@ export class PlanCanvas {
   }
   private fitOpening(resized?: true): void {
     const map = this.options.minimap && this.hasMinimapRoom ? this.minimapPlace : undefined
-    this.moveCamera({ ...openingFit(this.options.layout, this.options.activeStatement?.() ?? 0, this.width, this.height, map), fitted: 'opening' }, true, resized)
+    this.moveCamera({ ...openingFit(this.options.layout.bounds, this.options.openingTarget?.(), this.width, this.height, map), fitted: 'opening' }, true, resized)
   }
-  /** The host shows another statement. A plan still as it opened may be on one statement alone, which is then this one. */
-  activeStatementChanged(): void {
-    if (this.camera.fitted === 'opening' && this.width > 1 && this.height > 1) this.fitOpening(true)
+  /** The host has another target to open on: a plan still as it opened goes there. */
+  openingTargetChanged(): void {
+    if (this.camera.fitted === 'opening') this.openAgain()
+  }
+  /** As if it had just opened, also where the camera came from a linked viewer. */
+  openAgain(): void {
+    if (this.width > 1 && this.height > 1) this.fitOpening(true)
   }
   /** A live plan or an edited document can put the fitted statement elsewhere, also while no canvas shows it. When it is gone, the whole batch is what is left to fit. */
   private refit(): void {

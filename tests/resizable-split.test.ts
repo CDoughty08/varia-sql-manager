@@ -616,12 +616,13 @@ describe('SplitSash and PlanPaneSizer consolidation', () => {
     expect(onCommit).not.toHaveBeenCalled()
   })
 
-  it('gives a plan pane at most a third of a body it shares with another plan, and keeps the width the user chose', () => {
-    expect([planPaneWidth(260, 140, undefined), planPaneWidth(260, 140, 1200), planPaneWidth(260, 140, 600), planPaneWidth(260, 140, 300)]).toEqual([260, 260, 200, 140])
-    const commit = vi.fn(), sash = mount(createElement(PlanPaneSizer, { name: 'outline', value: 180, minimum: 120, room: 600, defaultWidth: 220, resize: vi.fn(), commit })).querySelector<HTMLElement>('.plan-pane-sizer')!
-    expect(sash.getAttribute('aria-valuemax')).toBe('200')
+  it('gives a plan pane its part of a body it shares with another plan, so the graph beside two has the largest, and keeps the width the user chose', () => {
+    expect([planPaneWidth(260, 140, undefined), planPaneWidth(260, 140, 1200), planPaneWidth(260, 140, 600), planPaneWidth(260, 140, 300)]).toEqual([260, 260, 180, 140])
+    for (const room of [480, 700, 1200]) expect(room - planPaneWidth(600, 120, room) - planPaneWidth(600, 140, room)).toBeGreaterThan(planPaneWidth(600, 140, room))
+    const commit = vi.fn(), sash = mount(createElement(PlanPaneSizer, { name: 'outline', value: 160, minimum: 120, room: 600, defaultWidth: 220, resize: vi.fn(), commit })).querySelector<HTMLElement>('.plan-pane-sizer')!
+    expect(sash.getAttribute('aria-valuemax')).toBe('180')
     act(() => { sash.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) })
-    expect(commit).toHaveBeenLastCalledWith(200)
+    expect(commit).toHaveBeenLastCalledWith(180)
   })
 
   it('routes PlanPaneSizer keyboard (Arrow/Shift+Arrow/Home/End), focusOnPointerDown, double-click reset, drag commit, and cancel/lostcapture revert through SplitSash', () => {

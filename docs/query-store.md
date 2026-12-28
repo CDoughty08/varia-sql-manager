@@ -44,7 +44,8 @@ Before executing, `ActionService` verifies that the database is writable (`sys.d
 
 Drag the dividers under the ranked list and the plan timeline to resize them (arrow keys work too, and a double-click resets);
 the plan takes the rest, and the page scrolls when that is too little for it. Sizes are remembered on this computer.
-While the page reads the queries, at first and on **Refresh**, the list's header says **Loading…**.
+While the page reads the queries, at first and on **Refresh**, the list's header says **Loading…**; on Overview it is beside the buttons
+that open the other views.
 When you choose another query, the timeline, the plan actions and the plan before it stay, dimmed and unavailable, until its own arrive.
 When you choose another plan, the graph before it stays the same way until the new one is drawn.
 

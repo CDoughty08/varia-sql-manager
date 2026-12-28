@@ -623,9 +623,8 @@ describe('shared control styles', () => {
   it('turns a disclosure\'s chevron down while it is open, in place of the browser\'s triangle', () => {
     expect(value('.ui-summary', 'list-style')).toBe('none')
     expect(value('details[open] > .ui-summary > .ui-summary-twisty', 'transform')).toBe('rotate(90deg)')
-    // The text beside the chevron lays itself out: a folder's count at the far end, a long plan name cut with an ellipsis.
+    // The text beside the chevron lays itself out: a folder's count at the far end.
     expect([value('.connect-folder-summary > .ui-summary-text', 'display'), value('.connect-folder-summary > .ui-summary-text', 'justify-content')]).toEqual(['flex', 'space-between'])
-    expect(allRules.find(({ selector }) => selector === '.comparison-provenance .ui-summary-text')?.declarations).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
   })
 
   it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {
