@@ -17,6 +17,8 @@ export interface ColumnLineageBinding {
   readonly taskId: string
   readonly taskName: string
   readonly taskKey?: string
+  /** The Data Flow has not arrived, or could not be read, so what follows is empty without meaning that it has no columns. */
+  readonly unread?: 'loading' | 'failed'
   readonly components: readonly SsisDataFlowComponentDto[]
   readonly tracesByLineageId: Readonly<Record<string, SsisColumnTraceDto>>
   readonly diagnostics: readonly SsisDataFlowDiagnosticDto[]

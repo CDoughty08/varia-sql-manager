@@ -14,6 +14,7 @@ import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import type { NewDatabaseContextState, NewDatabaseKeys } from '../core/contextkeys'
 import { dialogEnter, type EnterTarget } from '../dialogs/dialog-keys'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -68,6 +69,9 @@ export interface NewDatabaseState {
   readonly revision: number
   /** Problems show once OK or Script was tried, or the field was edited (`touched`). */
   readonly touched: boolean
+  /** What is still being filled in, so its problems wait: 'name' until it was typed, and an added row's key until its name was
+   *  left. OK and Script end the wait for all of them. */
+  readonly fresh: readonly (number | 'name')[]
   readonly error?: ActionError
   readonly steps?: readonly ActionStep[]
   readonly frame: FrameState
@@ -91,6 +95,8 @@ export interface NewDatabaseServiceOptions extends CustomDocumentTargetOptions {
   readonly serverFiles?: { pick(request: ServerFilePick): Promise<string | undefined> }
   readonly focusEditor?: () => void
   readonly focus?: (id: string) => void
+  /** Focuses the first field the document marks as wrong, in view with what it says. */
+  readonly focusProblem?: (id: string) => void
   readonly timers?: Timers
   readonly newId?: () => string
 }
@@ -178,6 +184,28 @@ export function newDatabaseStateProblems(state: NewDatabaseState): readonly NewD
   return newDatabaseProblems(state.name, newDatabaseDesign(state), state.model ? newDatabaseFacts(state.model) : undefined)
 }
 
+/** Focuses the first field the document marks as wrong, in view with what it says. */
+export function focusNewDatabaseProblem(id: string): void {
+  const sections = findInWindows(`[data-new-database="${CSS.escape(id)}"]`)?.querySelector<HTMLElement>('.document-sections')
+  const controls = 'input:not(:disabled), select:not(:disabled), button:not(:disabled)'
+  const wrong = sections?.querySelector<HTMLElement>('[aria-invalid="true"]')
+  sections?.querySelector('.property-field-error')?.scrollIntoView({ block: 'nearest' })
+  ;((wrong?.matches(controls) ? wrong : wrong?.querySelector<HTMLElement>(controls)) ?? sections)?.focus()
+}
+/** Whether a problem is about something still being filled in (`fresh`). */
+function waits(state: NewDatabaseState, problem: NewDatabaseProblem): boolean {
+  if (problem.field === 'name') return state.fresh.includes('name')
+  const row = (problem.file === undefined ? undefined : state.files[problem.file]) ?? (problem.filegroup === undefined ? undefined : state.filegroups[problem.filegroup])
+  return !!row && state.fresh.includes(row.key)
+}
+/** The problems the document shows, and those of rows still being filled in, whose room it keeps so that leaving one moves nothing.
+ *  While the database has no name, that is said, and not that the files which follow it have none either; what else is wrong with them is. */
+export function newDatabaseShownProblems(state: NewDatabaseState): { readonly shown: readonly NewDatabaseProblem[]; readonly waiting: readonly NewDatabaseProblem[] } {
+  if (!state.touched) return { shown: [], waiting: [] }
+  const problems = newDatabaseStateProblems(state).filter(problem => problem.file === undefined || problem.column !== 'name' || state.files[problem.file].named || state.name.trim() !== '')
+  return { shown: problems.filter(problem => !waits(state, problem)), waiting: problems.filter(problem => waits(state, problem) && problem.field !== 'name') }
+}
+
 /**
  * New Database as a document (D1b, mock-up M5): one tab per New Database…, its General, Options and Filegroups pages as
  * sections, and the Script drawer, which previews what OK runs. The design lives here, so the tab can be switched away from
@@ -234,7 +262,7 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     const folderNodeId = folder ? node.id : this.options.explorer.databasesFolderOf(node.id)
     this.put({
       id: document.id, title, server: connection.server, ...connection.login ? { login: connection.login } : {}, ...folderNodeId === undefined ? {} : { folderNodeId },
-      phase: 'loading', name: '', owner: '', files: [], filegroups: [], collation: '', containment: 'NONE', ledger: false, options: {}, scoped: {}, revision: 0, touched: false,
+      phase: 'loading', name: '', owner: '', files: [], filegroups: [], collation: '', containment: 'NONE', ledger: false, options: {}, scoped: {}, revision: 0, touched: false, fresh: ['name'],
       frame: initialFrameState(sections), script: { state: 'idle', message: newDatabaseMessages.noScript }
     })
     void this.describe(document.id)
@@ -283,7 +311,7 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     const state = this.get(id)
     if (!state || !this.canEdit(id) || state.name === name) return
     const first = state.files[0]?.key, log = state.files.find(row => row.type === 'log')?.key
-    this.edit(id, { name, files: state.files.map(row => row.named ? row : row.key === first ? { ...row, name } : row.key === log ? { ...row, name: `${name}_log` } : row) })
+    this.edit(id, { name, fresh: state.fresh.filter(item => item !== 'name'), files: state.files.map(row => row.named ? row : row.key === first ? { ...row, name } : row.key === log ? { ...row, name: `${name}_log` } : row) })
   }
   setOwner(id: string, owner: string): void { if (this.canEdit(id) && this.get(id)?.owner !== owner) this.edit(id, { owner }) }
   setCollation(id: string, collation: string): void { if (this.canEdit(id) && this.get(id)?.collation !== collation) this.edit(id, { collation }) }
@@ -313,7 +341,7 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
       growth: type === 'filestream' ? { enabled: false } : template?.growth ?? { enabled: true, unit: 'mb', by: 64 },
       path: folderOf(type === 'log' ? state.model.logPath : state.model.dataPath, separator)
     }
-    this.edit(id, { files: [...state.files, row] })
+    this.edit(id, { files: [...state.files, row], fresh: [...state.fresh, row.key] })
     return row.key
   }
   /** Whether Remove can take a file: any but the primary data file and the last log file (a database needs both). */
@@ -359,8 +387,13 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     const state = this.get(id)
     if (!state || !this.canEdit(id) || state.filegroups.length >= actionLimits.newDatabaseFilegroups) return undefined
     const key = ++this.keys
-    this.edit(id, { filegroups: [...state.filegroups, { key, name: '', type, readOnly: false, isDefault: false, autogrowAllFiles: false }] })
+    this.edit(id, { filegroups: [...state.filegroups, { key, name: '', type, readOnly: false, isDefault: false, autogrowAllFiles: false }], fresh: [...state.fresh, key] })
     return key
+  }
+  /** The focus left the database's name, or an added file's or filegroup's: its problems show from now on. */
+  leaveName(id: string, key: 'name' | number): void {
+    const state = this.get(id)
+    if (state?.fresh.includes(key)) this.patch(id, { fresh: state.fresh.filter(item => item !== key), touched: true })
   }
   /** Remove: a filegroup but PRIMARY, once no file is in it. */
   removeFilegroup(id: string, key: number): void {
@@ -383,17 +416,18 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     const state = this.get(id)
     if (!state || state.frame === frame) return
     const opened = frame.scriptOpen && !state.frame.scriptOpen
-    this.patch(id, { frame })
+    this.patch(id, { frame, ...opened ? { touched: true, fresh: [] } : {} })
     if (opened) this.schedulePreview(id, 0)
   }
   dismissError(id: string): void { if (this.get(id)?.error) this.patch(id, { error: undefined }) }
 
   // --- OK, Stop ------------------------------------------------------------------------------------------------------
 
-  /** Whether OK can run: read, nothing running, its server connected, a login that may create one, and no problem. */
+  /** Whether OK can run: read, nothing running, its server connected, a login that may create one, and no problem but those of a
+   *  file or filegroup, which OK says and goes to: a new row's shows as the press on OK leaves it, and must not take OK away from under it. */
   canCreate(id: string): boolean {
     const state = this.get(id)
-    return !!state?.model && state.phase === 'ready' && this.live(id) && state.model.canCreate && newDatabaseStateProblems(state).length === 0
+    return !!state?.model && state.phase === 'ready' && this.live(id) && state.model.canCreate && newDatabaseStateProblems(state).every(problem => problem.file !== undefined || problem.filegroup !== undefined)
   }
   /** OK: one at a time per document; resolves true once the database was created (and the tab closed). */
   create(id: string): Promise<boolean> {
@@ -408,7 +442,8 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     if (!state?.model || state.phase !== 'ready') return false
     if (!this.live(id)) { this.patch(id, { error: error('CONNECTION_LOST', newDatabaseMessages.disconnected) }); return false }
     const problems = newDatabaseStateProblems(state)
-    if (problems.length) { this.patch(id, { touched: true, error: error('NOT_SUPPORTED', problems[0].message) }); this.show(id); return false }
+    // The form says each problem at its field, so nothing repeats it: the first wrong field takes the focus.
+    if (problems.length) { this.patch(id, { touched: true, fresh: [], error: undefined }); this.show(id); this.options.focusProblem?.(id); return false }
     if (!state.model.canCreate) { this.patch(id, { error: error('PERMISSION_DENIED', newDatabaseMessages.cannotCreate) }); return false }
     const connectionId = this.connectionOf(id)!
     const requestId = this.begin(id, 'create'), request = this.requests.get(id)
@@ -464,7 +499,7 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     if (!current || this.disposed) return
     if (text === undefined) {
       const script = current.script
-      this.patch(id, { touched: true, scriptNotice: script.state === 'failed' ? script.error.message : script.state === 'idle' ? script.message : 'No script was produced.' })
+      this.patch(id, { touched: true, fresh: [], scriptNotice: script.state === 'failed' ? script.error.message : script.state === 'idle' ? script.message : 'No script was produced.' })
       return
     }
     try {
@@ -570,8 +605,9 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
   private patch(id: string, patch: Partial<NewDatabaseState>): void {
     const state = this.get(id)
     if (!state || this.disposed) return
-    const next = { ...state, ...patch } as NewDatabaseState & Record<string, unknown>
-    for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
+    // A run's steps belong to what it said: they go when that is dismissed or something else is said.
+    const next = { ...state, ...'error' in patch ? { steps: undefined } : {}, ...patch } as NewDatabaseState & Record<string, unknown>
+    for (const key of ['steps', ...Object.keys(patch)]) if (next[key] === undefined) delete next[key]
     this.put(next)
   }
   private put(state: NewDatabaseState): void {

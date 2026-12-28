@@ -174,8 +174,11 @@ export const deleteJobHistoryRequestSchema = z.object({
  *  rolled back), which the confirmation shows, since the viewer has no login name to compare owners with. */
 export function deleteHistoryUnavailable(input: {
   readonly role: AgentRole; readonly purge?: boolean; readonly checked: number; readonly live: boolean
+  /** Jobs are checked, but the list that says which has not been read. */
+  readonly unread?: boolean
 }): string | undefined {
   if (!input.live) return 'Connect to the server first.'
+  if (input.unread) return 'The jobs have not been read yet.'
   if (input.checked === 0) return 'Check one or more jobs in Select logs first.'
   if (input.checked > agentLimits.historyJobs) return `Check at most ${agentLimits.historyJobs} jobs: each one is its own call in one transaction.`
   if (input.role === 'unknown') return "Reading this login's SQL Server Agent role…"

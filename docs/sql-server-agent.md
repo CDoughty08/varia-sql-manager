@@ -1022,6 +1022,9 @@ While Agent cannot run jobs, a header chip (**Agent stopped**, **Agent XPs off**
 Job Activity Monitor but without **Start Agent…**; with Agent stopped it says that no new job history is written.
 **History not read** (with Retry) stands over the runs read before when a later read fails.
 
+Opened for a job by its name, the viewer shows that job checked at once. **Loading job history…** stands in place of the runs
+until the first read of the checked jobs and window answers; only then does it say that there are no runs.
+
 #### Job history
 
 - **Read** (`agent.history`, docs/live.md). `sp_help_jobhistory` with `@mode = N'FULL'`, which every Agent role may

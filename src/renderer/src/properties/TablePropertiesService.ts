@@ -10,7 +10,7 @@ import type { ObjectRef } from '../../../shared/explorer/refs.ts'
 import { scriptMenuState, type ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { defaultScriptingOptions, type ScriptingOptions } from '../../../shared/scripting/options.ts'
 import { selectTopRowsScript } from '../../../shared/sql/identifiers'
-import { addPropertyRow, initialTableDraft, patchPropertyRow, tableChanged, tableConfirmation, tableErrors, tableRequest, type ExtendedPropertyRow, type TableDraft } from '../dialogs/table-properties'
+import { addPropertyRow, initialTableDraft, patchPropertyRow, propertyKey, tableChanged, tableConfirmation, tableErrors, tableRequest, type ExtendedPropertyRow, type TableDraft } from '../dialogs/table-properties'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
@@ -48,6 +48,8 @@ export interface TablePropertiesState {
   /** Moves only with the person's edits (and Discard Changes): what the close prompt compares. */
   readonly edits: number
   readonly changed: boolean
+  /** Added extended properties whose empty name was not left yet, so it is no error; Apply and Script end the wait. */
+  readonly freshRows?: readonly string[]
   /** Whether the last Apply completed is unknown (the server or backend went, or Stop got no answer): Apply waits for a Refresh. */
   readonly stale: boolean
   readonly error?: ActionError
@@ -259,7 +261,13 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
     if (!state?.draft || !this.canEdit(id) || state.model?.extendedPropertiesTruncated) return undefined
     const key = `new-${++this.rows}`
     this.setDraft(id, addPropertyRow(state.draft, key))
+    this.patch(id, { freshRows: [...state.freshRows ?? [], key] })
     return key
+  }
+  /** The focus left an added property's name: one left empty is said from now on. */
+  leaveProperty(id: string, key: string): void {
+    const state = this.get(id)
+    if (state?.freshRows?.includes(key) && state.draft?.extendedProperties.some(row => row.key === key && row.name === '')) this.patch(id, { freshRows: state.freshRows.filter(item => item !== key) })
   }
   patchProperty(id: string, key: string, patch: Partial<Pick<ExtendedPropertyRow, 'name' | 'value' | 'removed'>>): void {
     const state = this.get(id)
@@ -290,12 +298,16 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
     if (!state || state.frame === frame) return
     const opened = frame.scriptOpen && !state.frame.scriptOpen
     const nextTab = isTableInspectorTab(frame.section) ? frame.section : state.activeTab
-    this.patch(id, { frame, activeTab: nextTab })
+    this.patch(id, { frame, activeTab: nextTab, ...opened ? { freshRows: undefined } : {} })
     if (opened) this.schedulePreview(id, 0)
   }
+  /** The problems to show. */
   errors(id: string): Map<string, string> {
     const state = this.get(id)
-    return state?.model && state.draft ? tableErrors(state.model, state.draft) : new Map()
+    if (!state?.model || !state.draft) return new Map()
+    const errors = tableErrors(state.model, state.draft)
+    for (const row of state.draft.extendedProperties) if (row.name === '' && state.freshRows?.includes(row.key)) errors.delete(propertyKey(row, 'name'))
+    return errors
   }
 
   // --- Reading -------------------------------------------------------------------------------------------------------
@@ -367,7 +379,7 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
     if (state.phase !== 'ready') return false
     const built = tableRequest(state.target, state.model, state.draft)
     if (!built) return true
-    if ('problem' in built) { this.patch(id, { error: error('NOT_SUPPORTED', built.problem) }); this.show(id); return false }
+    if ('problem' in built) { this.patch(id, { freshRows: undefined, error: error('NOT_SUPPORTED', built.problem) }); this.show(id); return false }
     const confirmation = tableConfirmation(state.model, built)
     if (confirmation) {
       // Main's message box; a failure, a close or a lost server meanwhile counts as Cancel, and Cancel sends nothing.
@@ -444,7 +456,7 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
       if (!current || !connectionId || !isCurrentDeliver()) return
       if (text === undefined) {
         const script = current.script
-        this.patch(id, { scriptNotice: script.state === 'failed' ? script.error.message : script.state === 'idle' ? script.message : 'No script was produced.' })
+        this.patch(id, { freshRows: undefined, scriptNotice: script.state === 'failed' ? script.error.message : script.state === 'idle' ? script.message : 'No script was produced.' })
         return
       }
       try {

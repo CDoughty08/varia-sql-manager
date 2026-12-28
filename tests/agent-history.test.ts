@@ -125,6 +125,8 @@ describe("agent.history's shared rules", () => {
     expect(deleteHistoryUnavailable({ ...base, role: 'user' })).toContain('SQLAgentOperatorRole')
     expect(deleteHistoryUnavailable({ ...base, role: 'unknown' })).toContain('Reading')
     expect(deleteHistoryUnavailable({ ...base, role: 'sysadmin', checked: 0 })).toContain('Check')
+    // A job shows as checked before the list that says which has been read: it is not asked for again.
+    expect(deleteHistoryUnavailable({ ...base, role: 'sysadmin', checked: 0, unread: true })).toBe('The jobs have not been read yet.')
     expect(deleteHistoryUnavailable({ ...base, role: 'sysadmin', checked: agentLimits.historyJobs + 1 })).toContain(String(agentLimits.historyJobs))
     expect(deleteHistoryUnavailable({ ...base, role: 'sysadmin', live: false })).toContain('Connect')
   })
