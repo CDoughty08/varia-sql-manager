@@ -131,9 +131,15 @@ describe('results toolbar in a narrow pane', () => {
     expect(Number(value(`${header} > .rg-ct`, 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
     expect(Number(value('.rt-strip', 'flex')?.split(' ')[1])).toBeGreaterThanOrEqual(1e6)
     expect(value('.rt-inline-right', 'flex')).toBe('0 1 auto')
-    // A selected comparison's tab stays whole beside its filters (ResultsTabs sets its room), with some left for them and the
-    // overflow button. There the facts give way before the filters' words, all at once.
-    expect(value('.rt-strip', 'min-width')).toBe('max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - 140px))')
+    // A selected comparison's tab stays whole (ResultsTabs sets its room) while the overflow button and its filters have
+    // theirs. There the facts give way before the filters' words, all at once.
+    expect(value('.rt-strip', 'min-width')).toBe('max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - var(--rt-beside)))')
+    // Room is kept only for what is there: a row without filters leaves theirs to the tab, before any fact.
+    expect(['.rt-results', '.rt-results:has(> .rt-overflow)', '.rt-results:has(.rs-filters)'].map(selector => value(selector, '--rt-beside'))).toEqual(['4px', '60px', '140px'])
+    // In a strip narrower than that its name is cut, clear of the fade on each side with more tabs, and not its Close button.
+    const chosen = '.rt-tab[data-comparison][data-selected]'
+    expect([chosen, `${chosen}:not(:only-child)`, `${chosen}:not(:first-child, :last-child)`].map(selector => value(selector, 'max-width'))).toEqual(['100%', 'calc(100% - var(--varia-space-4))', 'calc(100% - 2 * var(--varia-space-4))'])
+    expect([value('.rt-tab > [role="tab"]', 'min-width'), value('.rt-tab .rt-name', 'text-overflow'), value('.rt-tab > [role="tab"] > .codicon, .rt-tab > .rt-close', 'flex')]).toEqual(['0', 'ellipsis', 'none'])
     expect(value('.rt-inline-right .rs-filters', 'flex')).toBe('0 1 auto')
     expect(Number(value('.rt-inline-right > .result-about > .rt-facts', 'flex-shrink'))).toBeGreaterThanOrEqual(1e6)
     // A name and a filter's words can end in an ellipsis, so they give way before the facts, which are whole or not there.

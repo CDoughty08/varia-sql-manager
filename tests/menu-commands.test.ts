@@ -1252,6 +1252,8 @@ describe('Query Output commands', () => {
     expect(pivots()).toHaveLength(1)
     // A comparison and a plan set offer no Pivot, from a menu or a key; nor does Compare take a Pivot or a plan set.
     await compare.compare(tab.id, key(1))
+    // It took the focus, which the builder follows: back to the group it was on.
+    results.focusEntry(tab.id, key(1))
     const sets = results.getSnapshot()[tab.id].sets
     expect(sets.map(set => set.label ?? set.number)).toEqual([1, 2, 'Pivot of Result 2', 3, 'Differences: Result 1 → Result 2'])
     for (const place of [3, 4]) {

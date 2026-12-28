@@ -2277,9 +2277,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-results { position: relative; display: flex; flex: none; align-items: flex-end; gap: 2px; height: 28px; box-sizing: border-box; padding: 3px 4px 0; overflow: hidden; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 /* The tabs scroll and have their picker, so they give way before the selected result's facts, down to about one
    tab. The weights are a million apart, so the facts never lose the fraction of a pixel that would end them in an ellipsis.
-   A selected comparison's tab, which has no widest, stays whole with its Close button (--rt-selected-room: its width) while
-   its filters and the overflow button have theirs. */
-.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - 140px)); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+   A selected comparison's tab keeps its whole name and its Close button (--rt-selected-room: its width) before the facts
+   too. Only the overflow button and its filters have theirs first (--rt-beside); in less, the name is cut, never the button. */
+.rt-results { --rt-beside: 4px; }
+.rt-results:has(> .rt-overflow) { --rt-beside: 60px; }
+.rt-results:has(.rs-filters) { --rt-beside: 140px; }
+.rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - var(--rt-beside))); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rt-strip::-webkit-scrollbar { display: none; }
 .rt-results[data-clip-start] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-end] .rt-strip { mask-image: linear-gradient(to left, transparent, CanvasText var(--varia-space-4)); }
@@ -2290,8 +2293,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rt-tab[data-selected] > [role="tab"] { font-weight: 600; }
 /* A tab that shows a name the query gave ends it in an ellipsis at its widest (--varia-resultTab); its tooltip has it
    whole. An unnamed result's tab is as wide as its words, as before, and so is a comparison's, whose sides are shortened
-   in the middle instead. */
+   in the middle instead: only a strip narrower than the selected one, clear of the fades beside it, cuts its name. */
 .rt-tab[data-named] { max-width: var(--varia-resultTab); }
+.rt-tab[data-comparison][data-selected] { max-width: 100%; }
+.rt-tab[data-comparison][data-selected]:not(:only-child) { max-width: calc(100% - var(--varia-space-4)); }
+.rt-tab[data-comparison][data-selected]:not(:first-child, :last-child) { max-width: calc(100% - 2 * var(--varia-space-4)); }
 .rt-tab .rt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rt-tab > [role="tab"] > .codicon, .rt-tab > .rt-close { flex: none; }
 .rt-overflow { display: inline-flex; flex: none; align-items: center; gap: 2px; align-self: center; height: 20px; margin: 0 0 3px auto; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }

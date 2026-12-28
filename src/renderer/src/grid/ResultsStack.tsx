@@ -693,12 +693,12 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     return () => shown.dispose()
   }, [visible, resultsSearch, tabId])
   const revealSeq = search?.reveal ?? 0, revealEntry = search?.revealEntry
-  const stackReveal = useRef<EntryKey | undefined>(undefined)
+  const stackReveal = useRef<{ readonly key: EntryKey; readonly made?: boolean } | undefined>(undefined)
   useLayoutEffect(() => {
     if (!visible || revealEntry === undefined || !tab.sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
     if (!sets.some(entry => entry.key === revealEntry) && effectiveStmt !== 'all') setSelectedStmt('all')
     if (collapsedEntries.has(revealEntry)) toggle(revealEntry)
-    stackReveal.current = revealEntry
+    stackReveal.current = { key: revealEntry }
   }, [visible, revealSeq, revealEntry])
   const revealAtMount = useRef(revealFocused)
   useLayoutEffect(() => {
@@ -706,15 +706,16 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     if (!revealAtMount.current || key === undefined || !sets.some(entry => entry.key === key)) return
     revealAtMount.current = false
     if (collapsedEntries.has(key)) toggle(key)
-    stackReveal.current = key
+    stackReveal.current = { key }
   }, [])
-  // A new comparison goes last, often below what the stack shows: it is scrolled to, as Tabs selects it.
+  // A new comparison goes last, often below what the stack shows: it is scrolled to, as Tabs selects it, unless that takes
+  // the result with the focus out of view, whose next key would scroll back. A comparison given the focus asks for itself.
   const compared = useRef({ view, comparisons: tab.comparisons })
   useLayoutEffect(() => {
     const known = compared.current
     compared.current = { view, comparisons: tab.comparisons }
     const made = known.view === view ? tab.comparisons.find(slot => !known.comparisons.some(item => item.key === slot.key)) : undefined
-    if (made) stackReveal.current = made.key
+    if (made) stackReveal.current = { key: made.key, made: true }
   }, [view, tab.comparisons])
   const [revealTick, setRevealTick] = useState(0)
   type Reveal = ReturnType<typeof stackReveals.takeRequest>
@@ -736,7 +737,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     if (!sets.some(entry => entry.key === key) && effectiveStmt !== 'all') setSelectedStmt('all')
     if (collapsedEntries.has(key)) toggle(key)
     setFocused(key)
-    stackReveal.current = key
+    stackReveal.current = { key }
     const stack = stackRef.current, active = stack?.ownerDocument.activeElement
     commandFocus.current = stack && active && stack.contains(active) ? request : undefined
   }, [revealTick])
@@ -753,14 +754,21 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     grid.focus({ preventScroll: true })
   })
   useLayoutEffect(() => {
-    const element = stackRef.current, key = stackReveal.current
-    if (!visible || key === undefined) return
+    const element = stackRef.current, asked = stackReveal.current
+    if (!visible || asked === undefined) return
+    const { key } = asked
     const index = sets.findIndex(entry => entry.key === key)
     if (index < 0) { if (!tab.sets.some(entry => entry.key === key)) stackReveal.current = undefined; return }
     if (!element || index >= layout.offsets.length || collapsed.has(index) || paneHeight <= 0) return
     stackReveal.current = undefined
     const top = revealScrollTop(layout, index, element.scrollTop, element.clientHeight)
     if (top === undefined) return
+    if (asked.made) {
+      const active = element.ownerDocument.activeElement
+      const holder = active && element.contains(active) ? active.closest('.rs-item')?.querySelector('[data-caption-entry]')?.getAttribute('data-caption-entry') : undefined
+      const at = holder ? sets.findIndex(entry => entry.key === holder) : -1
+      if (at >= 0 && at !== index && layout.offsets[at] < Math.min(top, layout.total - element.clientHeight)) return
+    }
     element.scrollTop = top
     view.stackScrollTop = element.scrollTop
     syncScrollRange(element.scrollTop)
@@ -837,7 +845,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     if (effectiveStmt !== 'all' && (entry.descriptor.statementSlot ?? 0) !== effectiveStmt) setSelectedStmt('all')
     if (collapsedEntries.has(entry.key)) toggle(entry.key)
     focus(entry.key)
-    stackReveal.current = entry.key
+    stackReveal.current = { key: entry.key }
     setRevealTick(tick => tick + 1)
   }
 

@@ -340,6 +340,44 @@ describe('the stacked results', () => {
     }
   })
 
+  it('give a comparison made with Compare with Previous Result the focus, and stay with a result used meanwhile', async () => {
+    const { results, client, compare, keys, draw, grid, focused, all } = fixture()
+    paneHeight = 450
+    draw()
+    const stack = all('.rs-stack')[0]
+    const use = (key: string) => { grid(key)!.focus(); grid(key)!.click() }
+    /** Compares a result with the one before it; the answer waits until `meanwhile` is done. */
+    const ask = async (key: string, meanwhile = () => {}) => {
+      const left = client.handle(results.getSnapshot().t1.groups[keys.indexOf(key) - 1].table.entry.descriptor.resultId)!
+      const answer = vi.mocked(left.diff).getMockImplementation()!
+      let finish = () => {}
+      vi.mocked(left.diff).mockImplementationOnce(async (...asked) => { await new Promise<void>(resolve => { finish = resolve }); return answer(...asked) })
+      act(() => use(key))
+      const comparing = compare.compare('t1', key)
+      await act(async () => { for (let turn = 0; turn < 10; turn++) await Promise.resolve() })
+      act(meanwhile)
+      // The pane draws the comparison as soon as it is added, before it is asked for.
+      const drawn = results.subscribe(() => { draw() })
+      await act(async () => { finish(); await comparing })
+      drawn()
+      draw()
+    }
+    await ask(keys[1])
+    const first = results.getSnapshot().t1.comparisons[0].key
+    expect(document.activeElement).toBe(grid(first))
+    expect(focused()).toEqual([first])
+    expect(stack.scrollTop).toBe(parseFloat(all('.rs-item').at(-1)!.style.top))
+    // The first result is used while the next comparison is made: it keeps the focus and its place.
+    act(() => { stack.scrollTop = 0; stack.dispatchEvent(new Event('scroll')) })
+    draw()
+    let top = -1
+    await ask(keys[2], () => { use(keys[0]); top = stack.scrollTop })
+    draw()
+    expect(results.getSnapshot().t1.comparisons).toHaveLength(2)
+    expect(document.activeElement).toBe(grid(keys[0]))
+    expect(stack.scrollTop).toBe(top)
+  })
+
   it('close a view by its caption\'s button, a Table\'s closing its group, moving the focus to the next caption, then the Results tab', () => {
     const { results, client, keys, draw, names, grids, splitters } = fixture()
     const [one, two, three, pivot] = keys

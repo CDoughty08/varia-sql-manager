@@ -416,8 +416,9 @@ the popover or switched pair meanwhile; with the palette over it, it stays and o
 runs; failures show in the popover, or the toolbar once it has closed. A run has one comparison of two results each way
 round: when it already has the popover's pair, the button reads **Show It** and goes to it, or **Update** when the
 popover's Exact text differs, which changes that comparison in place. Asking again while it runs does nothing; asking
-with other options gives up the first run and starts again with them. **Compare with Previous Result** goes to the
-comparison the run has and never turns its Exact text off; its Exact Text form turns it on.
+with other options gives up the first run and starts again with them. **Compare with Previous Result** gives the
+focus to the comparison it makes, unless you used another result meanwhile. It goes to the comparison the run has and
+never turns its Exact text off; its Exact Text form turns it on.
 
 The comparison is a diff after the results, laid out by **Options › Query Results › SQL Server › Results to Grid ›
 Comparisons › Layout** (`queryResults.compare.layout`). **One row** (the default) shows each entry once: a changed value
@@ -541,9 +542,10 @@ the changed, added and removed rows are; pressing a mark scrolls there. A sort o
 
 The toolbar's **Results as Tabs** button switches the current query between one group at a time and **Stacked**, which shows
 all groups together. You can also use **Results as Tabs** in the palette or the **Window** menu. Stacked scrolls to a
-comparison when you make it or ask for one it has, and gives it room for its header and about four rows under its toolbar
-and notices. When its options leave it fewer rows or notices, it keeps its height, so its toolbar stays in place, until
-the pane or the results change. The arrow keys scroll the stack too when the selected cell would leave the view.
+comparison when you make it or ask for one it has, unless you are using another result it would scroll out of view, and
+gives it room for its header and about four rows under its toolbar and notices. When its options leave it fewer rows or
+notices, it keeps its height, so its toolbar stays in place, until the pane or the results change. The arrow keys scroll
+the stack too when the selected cell would leave the view.
 **Show results** (`queryResults.grid.layout`) in Options sets the default. The button is among the first buttons to
 fold in [narrow panes](#narrow-and-short-panes).
 
@@ -562,8 +564,8 @@ fold in [narrow panes](#narrow-and-short-panes).
   because rows mix column types.
 - A comparison's tab reads old → new ("Result 1 → Result 3") beside the comparison icon, each side shortened in the
   middle past 16 characters ("Open ord…sult 1) → Open ord…sult 3)"); its tooltip and accessible name are its full name.
-- In a narrow pane the selected comparison keeps its whole tab with its close button, and its filters are beside the tabs.
-  Its row and column counts leave first, then the filters' words are cut short.
+- In a narrow pane the selected comparison keeps its tab with its close button, and its filters are beside the tabs. Its
+  row and column counts leave first, then the filters' words are cut short, and last the tab's own name.
 - Only the visible grid is mounted. Each grid keeps its scroll position, column widths, selection, orientation,
   sort and filters. If you leave at the bottom or right edge, switching back at the same size keeps that edge in view.
   When a taller pane moves a grid up from its last rows, such as with the output on the right, the grid goes back to them

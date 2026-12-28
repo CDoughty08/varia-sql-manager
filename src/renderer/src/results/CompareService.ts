@@ -1045,7 +1045,12 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const exact = o.exact ?? isCrossEnginePair(tab, from, entryOf(tab?.sets, key))
     // The run's comparison of the pair is focused and never turned Exact text off; the Exact Text variant turns it on (D13).
     const shown = this.existing(tabId, from.key, key)
-    if (!shown) { await this.comparePair(tabId, from.key, key, { exact, remember: true }); return }
+    if (!shown) {
+      const made = await this.comparePair(tabId, from.key, key, { exact, remember: true })
+      // A new one takes the focus too, unless another result was used while it was made.
+      if (made && 'key' in made && this.results.getSnapshot()[tabId]?.focused === tab?.focused) this.show(tabId, made.key)
+      return
+    }
     this.show(tabId, shown.key)
     if (o.exact && !this.stateOf(tabId, shown)?.exact) await this.replace(tabId, shown.key, { exact: true })
   }

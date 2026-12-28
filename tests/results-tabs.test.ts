@@ -133,6 +133,16 @@ describe('results as tabs', () => {
     draw()
     // The last tab: 103 px and the fade over the tabs before it.
     expect(row.style.getPropertyValue('--rt-selected-room')).toBe('119px')
+    // A long name a narrow strip cuts still asks for its whole width (223 px and the fade), so the room does not shrink with it.
+    const tab = all('.rt-tab[data-selected]')[0], name = tab.querySelector('.rt-name')!
+    act(() => { results.focusEntry('t1', three) })
+    draw()
+    Object.defineProperty(tab, 'offsetWidth', { configurable: true, get: () => 206 })
+    Object.defineProperty(name, 'clientWidth', { configurable: true, get: () => 141 })
+    Object.defineProperty(name, 'scrollWidth', { configurable: true, get: () => 158 })
+    act(() => { results.focusEntry('t1', diff) })
+    draw()
+    expect(row.style.getPropertyValue('--rt-selected-room')).toBe('239px')
     act(() => { results.focusEntry('t1', three) })
     draw()
     expect(row.style.getPropertyValue('--rt-selected-room')).toBe('')

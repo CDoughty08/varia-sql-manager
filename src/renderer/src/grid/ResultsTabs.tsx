@@ -32,9 +32,12 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   const selected = boxes.find(item => item.el.hasAttribute('data-selected'))
   // The room a comparison's tab asks the strip for (styles.css), clear of the fade on each side that has more tabs.
   const fades = (selected !== boxes[0] ? stripFade : 0) + (selected !== boxes[boxes.length - 1] ? stripFade : 0)
-  const room = selected?.el.hasAttribute('data-comparison') ? `${selected.width + fades}px` : ''
+  // It asks for its whole name, also while a strip narrower than that cuts it: by its cut width the two would shrink in turn.
+  const name = selected?.el.hasAttribute('data-comparison') ? selected.el.querySelector<HTMLElement>('.rt-name') : null
+  const cut = name ? Math.max(0, name.scrollWidth - name.clientWidth) : 0
+  const room = selected && name ? `${selected.width + cut + fades}px` : ''
   const contentEnd = boxes.reduce((max, box) => Math.max(max, box.left + box.width), 0)
-  const effectiveTotal = Math.max(totalWidth, contentEnd)
+  const effectiveTotal = Math.max(totalWidth, contentEnd) + cut
   // Write phase, after all reads. The room comes first: the strip needs it on the early return below too.
   if (row.style.getPropertyValue('--rt-selected-room') !== room) row.style.setProperty('--rt-selected-room', room)
   // Break the +1 overflow hysteresis trap: when `.rt-overflow` is visible and the pane widens enough that every tab
