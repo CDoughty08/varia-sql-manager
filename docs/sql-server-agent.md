@@ -114,8 +114,9 @@ keep their place.
   document waits for.
 - **Disconnected** takes the place of the object's own state while the server is not connected, in the header and in a job's
   Vitals, and of the live state in Job Activity Monitor, the overview, the Log File Viewer and a run's page. Its popover, like
-  Kept from last session's then, has **Reconnect…**. A chip that goes once the server is back leaves its focus in the document. What was last read and unsaved changes stay; the lists of Job Activity
-  Monitor and the Log File Viewer are read again once the server is back.
+  Kept from last session's then, has **Reconnect…**. What was last read and unsaved changes stay; the lists of Job Activity
+  Monitor and the Log File Viewer are read again once the server is back. The focus of a chip that goes then moves into the
+  document.
 - **Commands in the header** follow their own document, also while a tab in another group or window is the active one
   (`document-args.ts`).
 - **Narrow headers** give way in order: the path a step at a time (the server's name last), the words after the title,
