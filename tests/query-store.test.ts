@@ -544,6 +544,37 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     host.remove()
   })
 
+  it('says that the queries are on their way through both reads of a refresh, and that there are none only once they are read', async () => {
+    const { service } = createHarness(), documentId = 'qs-reading'
+    const seed = {
+      documentId, connectionId: connId, serverLabel: 'sql01', database: 'SalesDb', view: 'regressed' as const, window: '1h' as const, metric: 'duration' as const, statistic: 'avg' as const, searchText: '',
+      loadingOverview: true, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false, rows: [], rowsTruncated: false,
+      script: { open: false, size: 0.28, content: { state: 'idle' as const, message: '' } }
+    }
+    service.seedDocument(seed)
+    const fakeWorkbench = {
+      queryStore: service, documents: { newQuery: vi.fn(), focusActive: vi.fn() }, commands: { execute: vi.fn() }, platform: 'win32', settings: new SnapshotStore({ values: {} }),
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: resolveBuiltin('dark'), fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 })
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId }) })) })
+    const none = /No matching queries|No query selected|0 queries|No force failures|No Query Store options/
+    for (const busy of [{}, { loadingOverview: false, loadingRanked: true }]) {
+      await act(async () => { service.seedDocument({ ...seed, ...busy }) })
+      expect(host.textContent).toContain('Loading queries…')
+      expect(host.textContent).not.toMatch(none)
+    }
+    await act(async () => { service.seedDocument({ ...seed, loadingOverview: false }) })
+    expect(host.textContent).toContain('No query selected')
+    expect(host.textContent).not.toContain('Loading')
+    await act(async () => { service.seedDocument({ ...seed, view: 'overview' }) })
+    expect(host.textContent).not.toMatch(none)
+    await act(async () => { root.unmount() })
+    host.remove()
+  })
+
   it('renders QueryStoreDocument cleanly with controls, overview, and SQL 2016 waitTime hidden', async () => {
     const { service } = createHarness()
     const docId = 'qs-render-1'
