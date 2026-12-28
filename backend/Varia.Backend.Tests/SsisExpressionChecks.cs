@@ -606,6 +606,12 @@ internal static class SsisExpressionChecks
                 && (await EvaluateWithout("@[User::ArchivePath]", [])).ResultValue!.EndsWith("142800", StringComparison.Ordinal)
                 && (await EvaluateWithout("@[User::ArchivePath]", ["User::StagingRowCount"])).ResultValue?.EndsWith("142800", StringComparison.Ordinal) != true,
                 "A removed variable is not found with its saved value, but with a test value");
+            // An unsaved value goes with the request, and can be as long as a design value.
+            async Task<string?> LengthOf(int chars) => (await EvaluateWithout("LEN(@[User::Shadowed])", [], new() { ["@[User::Shadowed]"] = new(new string('x', chars), DataType: "DT_WSTR") })).ResultValue;
+            var tooLong = false;
+            try { await LengthOf(65_537); }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { tooLong = true; }
+            check(await LengthOf(65_536) == "65536" && tooLong, "A test value can be 65,536 characters long and no longer");
             var badRemoved = 0;
             foreach (var removed in new List<string>[] { [""], [new string('x', 261)], [.. Enumerable.Repeat("User::X", 1_025)] })
             {

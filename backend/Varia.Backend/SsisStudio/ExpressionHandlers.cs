@@ -15,7 +15,7 @@ internal static class ExpressionHandlerLimits
     public const int MaxDescriptionChars = 4_096;
     public const int MaxOverrides = 128;
     public const int MaxOverrideKeyChars = 260;
-    public const int MaxOverrideValueChars = 4_096;
+    public const int MaxOverrideValueChars = 65_536;
     public const int MaxDesignValueChars = 65_536;
 }
 

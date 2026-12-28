@@ -56,7 +56,9 @@ export const ssisExpressionLimits = {
   maxParentScopes: 128,
   maxOverrides: 128,
   maxOverrideKeyChars: 260,
-  maxOverrideValueChars: 4_096,
+  maxOverrideValueChars: 65_536,
+  /** All values together, so that they fit in one request. */
+  maxOverrideChars: 1_000_000,
   maxDesignValueChars: 65_536
 } as const
 

@@ -1,5 +1,6 @@
 // The values an expression is evaluated with where they are not the saved package's own.
 import type { SsisExpressionVariableRef } from './expression-hook.ts'
+import { namesInExpression } from './expression-scope.ts'
 import { ssisExpressionLimits, type SsisExpressionOverrideInput } from './expressions.ts'
 
 export type SsisExpressionOverrides = Readonly<Record<string, SsisExpressionOverrideInput>>
@@ -16,17 +17,22 @@ function overrideKey(token: string): string {
   return name.includes('::') ? name : `user::${name}`
 }
 
-function isVariableReferencedInExpression(exprLower: string, scope: string, name: string): boolean {
-  if (!exprLower) return false
-  const nameLower = name.toLowerCase()
-  if (exprLower.includes(formatVariableToken(scope, name).toLowerCase())) return true
-  if (scope === 'Column') {
-    if (/^[a-z_][a-z0-9_]*$/i.test(name)) {
-      return new RegExp(`(?<![a-z0-9_])${nameLower}(?![a-z0-9_])`).test(exprLower)
-    }
-    return false
+/** The names an expression uses: its own and those in the saved expressions of the variables it names. */
+function usedNames(expression: string, variables: readonly SsisExpressionVariableRef[]): ReadonlySet<string> {
+  const used = new Set(namesInExpression(expression))
+  const waiting = variables.filter(variable => variable.expression)
+  for (let next: number; (next = waiting.findIndex(variable => namesVariable(used, variable))) >= 0;) {
+    for (const name of namesInExpression(waiting.splice(next, 1)[0]!.expression!)) used.add(name)
   }
-  return exprLower.includes(`@[${nameLower}]`) || exprLower.includes(`@${nameLower}`)
+  return used
+}
+
+const namesVariable = (used: ReadonlySet<string>, { scope, name }: SsisExpressionVariableRef): boolean => used.has(`${scope}::${name}`.toLowerCase()) || used.has(name.toLowerCase())
+
+function namesColumn(exprLower: string, name: string): boolean {
+  const nameLower = name.toLowerCase()
+  if (exprLower.includes(`[${nameLower}]`)) return true
+  return /^[a-z_][a-z0-9_]*$/.test(nameLower) && new RegExp(`(?<![a-z0-9_])${nameLower}(?![a-z0-9_])`).test(exprLower)
 }
 
 function normalizeSsisOverrideType(rawType: string | undefined): string | undefined {
@@ -81,8 +87,9 @@ function defaultColumnSampleValue(ssisType: string | undefined): string {
 }
 
 /**
- * The test values and, up to the limit of one request, the values of the variables the saved package does not have like this:
- * the columns of a Data Flow, unsaved variables and, without a package, all of them. Those the expression names come first.
+ * The test values and, up to the limits of one request, the values of the variables the saved package does not have like this:
+ * the columns of a Data Flow, unsaved variables and, without a package, all of them. Those the expression uses come first; if
+ * they do not all fit, `problem` says so, because the backend would take the saved values for the rest.
  */
 export function expressionOverrides({ expression, variables = [], savedPackage, typed = {} }: {
   readonly expression: string
@@ -90,12 +97,14 @@ export function expressionOverrides({ expression, variables = [], savedPackage, 
   /** The backend reads the package's variables itself. */
   readonly savedPackage: boolean
   readonly typed?: SsisExpressionOverrides
-}): SsisExpressionOverrides {
+}): { readonly overrides: SsisExpressionOverrides; readonly problem?: string } {
   const entries = Object.entries(typed).slice(0, ssisExpressionLimits.maxOverrides)
   const seen = new Set(entries.map(([token]) => overrideKey(token)))
   const exprLower = expression.toLowerCase()
-  const named: typeof entries = []
+  const names = usedNames(expression, variables)
+  const used: typeof entries = []
   const others: typeof entries = []
+  const needed = new Set<string>()
   for (const variable of variables) {
     const isColumn = variable.scope === 'Column'
     if (!isColumn && savedPackage && !variable.unsaved) continue
@@ -104,11 +113,23 @@ export function expressionOverrides({ expression, variables = [], savedPackage, 
     const dataType = normalizeSsisOverrideType(variable.dataType)
     const value = variable.isNull ? undefined : variable.valuePreview ?? (isColumn ? defaultColumnSampleValue(dataType) : undefined)
     if (value === undefined && !variable.isNull && !dataType) continue
-    // One too long value would have the whole request refused.
-    if (token.length > ssisExpressionLimits.maxOverrideKeyChars || (value?.length ?? 0) > ssisExpressionLimits.maxOverrideValueChars) continue
     seen.add(overrideKey(token))
+    const isUsed = isColumn ? namesColumn(exprLower, variable.name) : namesVariable(names, variable)
+    if (isUsed && !isColumn) needed.add(token)
     const entry = { ...(value !== undefined ? { value } : {}), isNull: variable.isNull ?? false, ...(dataType ? { dataType } : {}) }
-    ;(isVariableReferencedInExpression(exprLower, variable.scope, variable.name) ? named : others).push([token, entry])
+    ;(isUsed ? used : others).push([token, entry])
   }
-  return Object.fromEntries([...entries, ...named, ...others].slice(0, ssisExpressionLimits.maxOverrides))
+  let chars = entries.reduce((sum, [, entry]) => sum + (entry.value?.length ?? 0), 0)
+  for (const [token, entry] of [...used, ...others]) {
+    const length = entry.value?.length ?? 0
+    // One too long value would have the whole request refused.
+    if (entries.length < ssisExpressionLimits.maxOverrides && token.length <= ssisExpressionLimits.maxOverrideKeyChars
+      && length <= ssisExpressionLimits.maxOverrideValueChars && chars + length <= ssisExpressionLimits.maxOverrideChars) {
+      entries.push([token, entry])
+      chars += length
+    } else if (needed.has(token)) {
+      return { overrides: {}, problem: 'This expression uses more unsaved values than a preview can take. Save the variables first.' }
+    }
+  }
+  return { overrides: Object.fromEntries(entries) }
 }

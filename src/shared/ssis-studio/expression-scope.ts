@@ -144,11 +144,14 @@ export function removedVariables(snapshot: SsisPackageVariablesSnapshot, positio
     .filter(name => name.length <= ssisExpressionLimits.maxOverrideKeyChars)
 }
 
+/** What an expression names with an `@`, in lower case: `user::name`, or `name` where it leaves the namespace out. */
+export const namesInExpression = (expression: string): readonly string[] =>
+  [...expression.matchAll(/@(?:\[([^\]]+)\]|([\p{L}_][\p{L}\p{N}_]*(?:::[\p{L}_][\p{L}\p{N}_]*)?))/gu)].map(([, bracketed, plain]) => (bracketed ?? plain ?? '').trim().toLowerCase())
+
 /** The variables an expression names, as `@[User::Name]`, `@User::Name` or `@Name`, out of those in its scope. */
 export function expressionReferences<T extends SsisScopedVariable>(expression: string, inScope: ReadonlyMap<string, T>): ReadonlyMap<string, T> {
   const found = new Map<string, T>()
-  for (const [, bracketed, plain] of expression.matchAll(/@(?:\[([^\]]+)\]|([\p{L}_][\p{L}\p{N}_]*(?:::[\p{L}_][\p{L}\p{N}_]*)?))/gu)) {
-    const name = (bracketed ?? plain ?? '').trim().toLowerCase()
+  for (const name of namesInExpression(expression)) {
     const key = name.includes('::') || inScope.has(`user::${name}`) ? (name.includes('::') ? name : `user::${name}`) : [...inScope.keys()].find(other => other.endsWith(`::${name}`))
     const variable = key === undefined ? undefined : inScope.get(key)
     if (key !== undefined && variable) found.set(key, variable)
@@ -179,7 +182,7 @@ export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, p
       name: variable.name,
       dataType: variable.ssisType,
       ...valueOf(variable),
-      ...(isUnsaved(variable, saved.get(key)) ? { unsaved: true } : {})
+      ...(isUnsaved(variable, saved.get(key)) ? { unsaved: true } : variable.evaluateAsExpression && variable.expression?.trim() ? { expression: variable.expression } : {})
     })),
     ...snapshot.systemVariables.map(variable => ({ scope: 'System', name: variable.name, dataType: variable.ssisType, valuePreview: variable.previewValue }))
   ]

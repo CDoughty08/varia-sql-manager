@@ -71,8 +71,8 @@ export function useVariablePreviews({ store, projectId, packageId, evaluate }: {
       if (!stale) return
       const { row, basis } = stale
       const position = { scopeId: row.scopeId }, removed = removedVariables(session.snapshot!, position, session.rows)
-      const overrides = expressionOverrides({ expression: row.expression, variables: expressionVariableRefs(session.snapshot!, position, session.rows), savedPackage: true })
-      const outcome = await evaluateRef.current({
+      const { overrides, problem } = expressionOverrides({ expression: row.expression, variables: expressionVariableRefs(session.snapshot!, position, session.rows), savedPackage: true })
+      const outcome: Partial<EditableVariableRow> = problem ? { evaluationError: problem } : await evaluateRef.current({
         ...(projectId ? { projectId } : {}),
         packageId,
         scopeId: row.scopeId,

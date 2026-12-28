@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { SsisExpressionEditorRequest } from '../../../shared/ssis-studio/expression-hook'
-import { expressionOverrides, formatVariableToken, type SsisExpressionOverrides } from '../../../shared/ssis-studio/expression-overrides'
+import { expressionOverrides, formatVariableToken } from '../../../shared/ssis-studio/expression-overrides'
 import type { SsisExpressionScope } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisExpressionFunctionCatalog,
@@ -100,7 +100,7 @@ export default function ExpressionEditorModal({
   }, [textareaEl])
 
   // The test values typed here win over what the caller knows better than the saved package.
-  const ipcOverrides = useMemo<SsisExpressionOverrides>(() => {
+  const { overrides: ipcOverrides, problem: overridesProblem } = useMemo(() => {
     const typed = Object.entries(overrides).map(([token, entry]): [string, SsisExpressionOverrideInput] => [token, {
       ...(entry.isNull ? {} : { value: entry.value }),
       isNull: entry.isNull,
@@ -127,6 +127,10 @@ export default function ExpressionEditorModal({
     }
     setEvaluating(false)
     if (awaitsScope) return
+    if (overridesProblem) {
+      setEvalTransportError(overridesProblem)
+      return
+    }
     const spinnerTimer = window.setTimeout(() => {
       if (evalSeqRef.current === seq) setEvaluating(true)
     }, 250)
@@ -160,7 +164,7 @@ export default function ExpressionEditorModal({
       window.clearTimeout(debounceTimer)
       window.clearTimeout(spinnerTimer)
     }
-  }, [awaitsScope, evaluate, expression, ipcOverrides, ipcOverridesKey, request.allowAssignment, request.packageId, request.projectId, request.removedVariables, scope.parentScopeIds, scope.scopeId])
+  }, [awaitsScope, evaluate, expression, ipcOverrides, ipcOverridesKey, overridesProblem, request.allowAssignment, request.packageId, request.projectId, request.removedVariables, scope.parentScopeIds, scope.scopeId])
 
   const highlightSegments = useMemo(() => tokenizeSsisExpressionForHighlight(expression), [expression])
 

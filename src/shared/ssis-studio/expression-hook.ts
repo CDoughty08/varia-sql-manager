@@ -9,6 +9,8 @@ export interface SsisExpressionVariableRef {
   readonly isNull?: true
   /** The saved package does not have it like this, so it is evaluated with this value. */
   readonly unsaved?: true
+  /** The expression the backend evaluates it with, itself with the unsaved values. */
+  readonly expression?: string
 }
 
 export interface SsisExpressionEditorRequest {

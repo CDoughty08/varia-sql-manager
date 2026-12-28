@@ -2,9 +2,10 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
+import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionVariableRef } from '../src/shared/ssis-studio/expression-hook'
 import {
   ssisEvaluateExpressionSchema,
+  ssisExpressionLimits,
   ssisSavePackageVariablesSchema,
   ssisSaveProjectParamsSchema,
   tokenizeSsisExpressionForHighlight,
@@ -491,7 +492,7 @@ describe('Unsaved variables in an expression', () => {
       expect(preview('Inner')).toBe('NULL')
       expect(evaluateExpression.mock.lastCall![0].overrides!['@[User::Inner]']).toEqual({ isNull: true, dataType: 'DT_WSTR' })
       const inner = (await openEditor('Alone')).find(variable => variable.name === 'Inner')!
-      expect(expressionOverrides({ expression: '@Inner', variables: [inner], savedPackage: true })).toEqual({ '@[User::Inner]': { isNull: true, dataType: 'DT_WSTR' } })
+      expect(expressionOverrides({ expression: '@Inner', variables: [inner], savedPackage: true }).overrides).toEqual({ '@[User::Inner]': { isNull: true, dataType: 'DT_WSTR' } })
     })
 
     it('are tried once for each edit when they cannot be calculated', async () => {
@@ -501,6 +502,14 @@ describe('Unsaved variables in an expression', () => {
       await settle()
       await settle()
       expect(evaluateExpression).toHaveBeenCalledTimes(2)
+    })
+
+    it('are not calculated from the saved value when the new one is too long to send', async () => {
+      const { type, evaluateExpression, settle } = await openGrid()
+      type('x'.repeat(ssisExpressionLimits.maxOverrideValueChars + 1))
+      await settle()
+      expect(evaluateExpression.mock.calls.filter(([input]) => input.expression.includes('StagingRowCount'))).toEqual([])
+      expect(document.body.innerHTML).toContain('This expression uses more unsaved values than a preview can take.')
     })
   })
 
@@ -568,16 +577,50 @@ describe('Unsaved variables in an expression', () => {
   it('lets a test value win however the variable is spelled, and stays within the limits of a request', () => {
     const variable = (name: string, valuePreview = '1') => ({ scope: 'User', name, dataType: 'DT_I4', valuePreview, unsaved: true as const })
     for (const token of ['@[user::x]', '@X', '@[X]']) {
-      expect(expressionOverrides({ expression: token, variables: [variable('X')], savedPackage: true, typed: { [token]: { value: '7' } } })).toEqual({ [token]: { value: '7' } })
+      expect(expressionOverrides({ expression: token, variables: [variable('X')], savedPackage: true, typed: { [token]: { value: '7' } } }).overrides).toEqual({ [token]: { value: '7' } })
     }
-    const many = expressionOverrides({ expression: '@[User::Last]', variables: [...Array.from({ length: 200 }, (_, index) => variable(`V${index}`)), variable('Last'), variable('Long', 'x'.repeat(5_000))], savedPackage: true })
+    const { overrides: many, problem } = expressionOverrides({ expression: '@[User::Last]', variables: [...Array.from({ length: 200 }, (_, index) => variable(`V${index}`)), variable('Last'), variable('Long', 'x'.repeat(5_000))], savedPackage: true })
     expect(Object.keys(many)).toHaveLength(128)
     expect(many['@[User::Last]']).toBeDefined()
-    expect(expressionOverrides({ expression: '@[User::Long]', variables: [variable('Long', 'x'.repeat(5_000))], savedPackage: true })).toEqual({})
+    expect(problem).toBeUndefined()
+  })
+
+  it('sends a value as long as a variable can have, and says so when those the expression uses do not all fit', () => {
+    const variable = (name: string, valuePreview = '1') => ({ scope: 'User', name, dataType: 'DT_WSTR', valuePreview, unsaved: true as const })
+    const long = 'x'.repeat(ssisExpressionLimits.maxDesignValueChars)
+    const sent = (expression: string, variables: readonly SsisExpressionVariableRef[], typed = {}) => expressionOverrides({ expression, variables, savedPackage: true, typed })
+    expect(sent('@Long', [variable('Long', long)]).overrides['@[User::Long]']!.value).toHaveLength(long.length)
+    const tooMany = Array.from({ length: 129 }, (_, index) => variable(`V${index}`))
+    const tooLong = Array.from({ length: 20 }, (_, index) => variable(`L${index}`, long))
+    const plus = (variables: readonly { readonly name: string }[]) => variables.map(item => `@${item.name}`).join('+')
+    for (const variables of [tooMany, tooLong, [variable('Longer', `${long}x`)]]) {
+      expect(sent(plus(variables), variables)).toEqual({ overrides: {}, problem: expect.stringContaining('more unsaved values') })
+      // What the expression does not use is left out without a word: @V1280 is not @V128, nor @L190 @L19.
+      expect(sent(`@${variables.at(-1)!.name}0`, variables).problem).toBeUndefined()
+      // A test value takes the place of the variable's own.
+      expect(sent(`@${variables.at(-1)!.name}`, variables, { [`@[User::${variables.at(-1)!.name}]`]: { value: '' } }).problem).toBeUndefined()
+    }
+    const saved = { scope: 'User', name: 'Path', dataType: 'DT_WSTR', valuePreview: '', expression: '@[User::Folder] + "x"' }
+    const folder = { ...saved, name: 'Folder', expression: '@[User::V128]' }
+    expect(sent('@[User::Path]', [...tooMany, saved, folder]).overrides['@[User::V128]']).toBeDefined()
+    expect(sent('@[User::Path]', [variable('V128', `${long}x`), saved, folder]).problem).toBeDefined()
   })
 })
 
 describe('ExpressionEditorModal', () => {
+  it('does not evaluate with a saved value where the unsaved one cannot be sent', async () => {
+    vi.useFakeTimers()
+    const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
+      valid: true, resultType: 'DT_WSTR', resultValue: 'old', isNull: false, tokens: [], diagnostics: [], referencedVariables: []
+    }))
+    const variables = [{ scope: 'User', name: 'Long', dataType: 'DT_WSTR', valuePreview: 'x'.repeat(ssisExpressionLimits.maxOverrideValueChars + 1), unsaved: true as const }]
+    mount(createElement(ExpressionEditorModal, { request: { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '@[User::Long]', variables }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+    await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Evaluation Unavailable')
+    expect(document.body.textContent).toContain('This expression uses more unsaved values than a preview can take.')
+  })
+
   it('evaluates an assignment as one only where the caller accepts it', async () => {
     vi.useFakeTimers()
     const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
