@@ -155,7 +155,9 @@ export function VerbButton({ verb, className, waiting = false }: { readonly verb
   const held = verb.disabled && (focused || waiting)
   const words = verb.short === undefined ? verb.label : <>{verb.short}<span className="visually-hidden">{verb.label.slice(verb.short.length)}</span></>
   return <button type="button" className={className} data-command={verb.command} data-reserve={verb.reserve} title={verb.title} aria-pressed={verb.pressed}
-    disabled={verb.disabled && !held} aria-disabled={held || undefined} onClick={() => { if (!verb.disabled) verb.run() }}
+    disabled={verb.disabled && !held} aria-disabled={held || undefined}
+    // A verb that replaces the one just pressed (New Database's OK, then Stop) can appear under the pointer: the second press of a double-click is not for it.
+    onClick={event => { if (!verb.disabled && !(verb.emphasis === 'danger' && event.detail > 1)) verb.run() }}
     // Enter still down from the button before this one (OK, then Stop in its place) does not press it.
     onKeyDown={event => { if (event.repeat && event.key === 'Enter') event.preventDefault() }}
     onFocus={() => setFocused(true)}
@@ -280,6 +282,8 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
   /** Content with its own scrolling structure (for example lazy sections), keeping the header mounted while it loads. */
   readonly body?: ReactNode
   readonly children?: ReactNode
+  /** What the last action left (a failure with its actions, the steps of the run) or what holds the document back, in a strip under the content, so that it moves nothing above it. */
+  readonly outcome?: ReactNode
   /** Between the content and the Script drawer: a property sheet's FieldHintStrip. */
   readonly hint?: ReactNode
   /** The document's frame state (its service keeps it); needed with sections or a Script drawer. */
@@ -299,7 +303,7 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
  * service, and every change goes back through `onFrame`.
  */
 export function DocumentFrameView(props: DocumentFrameViewProps) {
-  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, hint, frame, onFrame, script, attributes, onKeyDown } = props
+  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, outcome, hint, frame, onFrame, script, attributes, onKeyDown } = props
   const change = onFrame ?? (() => {})
   // A run begun from a field (Enter in New Database, Ctrl+S) turns the fields off: Stop has the focus until the field can take it back.
   const root = useRef<HTMLDivElement>(null), heldFocus = useHeldFocus(root, () => undefined, () => runStop(root.current))
@@ -308,6 +312,7 @@ export function DocumentFrameView(props: DocumentFrameViewProps) {
     {facts.length > 0 && <FactLine facts={facts} />}
     {banner && <div className="document-banner">{banner}</div>}
     {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
+    {outcome && <div className="document-outcome">{outcome}</div>}
     {!body && hint}
     {script && frame && <ScriptDrawer id={id} open={frame.scriptOpen} size={frame.scriptSize} {...script}
       onToggle={() => change(setScriptOpen(frame, !frame.scriptOpen))} onResize={size => change(resizeScript(frame, size))} />}

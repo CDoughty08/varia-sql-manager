@@ -39,6 +39,24 @@ describe('shared control styles', () => {
     ])
     expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
   })
+  it('keeps an extended property\'s bin level with its name and value, whose cell has room for a line under it', () => {
+    const cells = base.filter(({ selector }) => selector.startsWith('.properties-extended') && / td(?![\w-])/.test(selector)).flatMap(({ selector, declarations }) => declarations.filter(item => item.property === 'vertical-align').map(item => [selector, item.value]))
+    expect(cells).toEqual([['.properties-extended .object-dialog-grid td', 'top']])
+    // As tall as the fields beside it, the bin and Restore alike.
+    const button = base.find(rule => rule.selector === '.properties-extended .object-dialog-grid td > button')?.declarations
+    expect(button?.find(item => item.property === 'height')?.value).toBe('var(--varia-control)')
+  })
+  it('sets the servers of the Disconnect question apart, and keeps what belongs to one together', () => {
+    const value = (selector: string, property: string) => base.find(rule => rule.selector === selector)?.declarations.find(item => item.property === property)?.value
+    expect([value('.disconnect-servers > li + li', 'margin-top'), value('.disconnect-servers p', 'margin')]).toEqual(['var(--varia-space-3)', 'var(--varia-space-1) 0 0'])
+  })
+  it('keeps the red border of a field with an error under the pointer', () => {
+    // Any field's hover outranks one class and [aria-invalid], so it leaves fields with an error alone.
+    const hovers = base.filter(({ selector, declarations }) => /^(?:select|input|textarea\.property-input|\.new-database-cell):hover/.test(selector) && declarations.some(item => item.property === 'border-color'))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => selector.includes(':hover'))
+    expect(hovers).toHaveLength(4)
+    for (const selector of hovers) expect(selector).toContain('[aria-invalid="true"]')
+  })
   it('shows Find\'s match count at Cell Preview\'s default width, by the class names Monaco has', () => {
     expect(value('.cell-preview-editor .monaco-editor .find-widget.reduced-find-widget:not(.narrow-find-widget) .matchesCount', 'display')).toBe('flex')
     const widget = readFileSync('node_modules/monaco-editor/esm/vs/editor/contrib/find/browser/findWidget.js', 'utf8')
@@ -931,7 +949,9 @@ describe('forced colors', () => {
   it('shows the values of the object dialogs\' and documents\' grids: paths scrolled to their end, statuses and choices whole', () => {
     // An input scrolled to its end paints nothing with an ellipsis, which every input has.
     expect(value('input', 'text-overflow')).toBe('ellipsis')
-    expect(value('.attach-database-path > .attach-database-cell', 'text-overflow')).toBe('clip')
+    expect(value('input.end-input', 'text-overflow')).toBe('clip')
+    // A default name (a placeholder) has nothing to scroll, so its field cuts it at the start.
+    expect([value('.end-input:placeholder-shown:not(:focus)', 'direction'), value('.end-input:placeholder-shown:not(:focus)', 'text-overflow')]).toEqual(['rtl', 'ellipsis'])
     // One rule sizes Status for its longest word, in Attach Databases and Delete Object; Detach's holds Take Offline's chip.
     const status = base.filter(rule => rule.selector.includes('.attach-col-status') && rule.selector.includes('.object-dialog-delete-object')).flatMap(rule => rule.declarations)
     expect(status.map(({ property, value }) => `${property} ${value}`)).toEqual(['width calc(11ch + var(--varia-space-6) * 1.5)'])

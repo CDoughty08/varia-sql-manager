@@ -1772,7 +1772,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       await act(async () => closeBtn.click())
       expect(onClose).not.toHaveBeenCalled()
       // Dismiss confirm-close with Cancel so dialog stays open
-      const cancelPrompt = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')!
+      const cancelPrompt = [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(b => b.textContent?.trim() === 'Cancel')!
       await act(async () => cancelPrompt.click())
 
       // M4: applyIncomingRequest resets sqlFolderDraft so the incoming server doesn't inherit stale draft
@@ -1780,8 +1780,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
         incomingRequest: { seq: 1, kind: 'reconnect', options: { ...connectionDefaults('win32'), server: 'incoming-srv', database: '' } }
       })
       // Confirm replacing unsaved form via "Don't Save"
-      const dontSave = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === "Don't Save")
-      if (dontSave) await act(async () => dontSave.click())
+      await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('.sub-dialog button')].find(b => b.textContent === "Don't Save")!.click())
       expect(host.querySelector<HTMLSelectElement>('#connect-folder')!.value).toBe('')
 
       // M3: Re-select profile1 (assigned to Prod), edit database Sales -> Finance (changes member key), verify Folder still shows Prod, and Connect inherits Prod + prunes old key

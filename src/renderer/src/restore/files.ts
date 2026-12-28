@@ -1,6 +1,6 @@
 // Restore Files and Filegroups (D1g), pure: the grid's rows (the files of the newest full and file backups, or their filegroups
 // under Restore as filegroup, then the log backups that follow the chosen one), the request actions.script and actions.execute
-// take, the problems that mark the two sections, the steps RestoreFilesRun.cs takes, the confirm bar's lines, and the run's
+// take, the problems that mark the two sections, the steps RestoreFilesRun.cs takes, the question's lines, and the run's
 // words. The document is Restore Database's (RestoreService, mode 'files'); vitest holds each rule.
 import {
   backupSetTypeSpecs, restoreFilesRecoveryLabels, restoreLimits, restoreMessages, restoreStepTitles, restoreTargetProblem, pathFileName, type BackupFileRow, type BackupSetRow,
@@ -11,7 +11,7 @@ import { restoreFilesOptionsProblems, type RestoreFilesRequest } from '../../../
 import type { RestoredDatabase } from '../../../shared/actions/schema.ts'
 import { serverPathKey, serverPathProblem } from '../../../shared/actions/files.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
-import { destinationOf, sourceSets, type RestoreDraft, type RestoreFacts } from './model'
+import { destinationOf, restoreNeeds, sourceSets, type RestoreDraft, type RestoreFacts } from './model'
 import { setWhere, type PlannedStep } from './run'
 
 /** What Restore Files and Filegroups adds to the draft. */
@@ -210,11 +210,11 @@ export interface FilesProblems { readonly general: readonly string[]; readonly o
 export function filesProblems(draft: RestoreDraft, facts: RestoreFacts): FilesProblems {
   const general: string[] = [], options: string[] = []
   const name = draft.destination
-  if (!name) general.push('Choose the database whose files to restore.')
+  if (!name) general.push(restoreNeeds.filesDatabase)
   else if (facts.server && !filesDestination(draft, facts)) general.push(`The database ${name} is not on the server: files restore only into an existing database.`)
   const target = name ? restoreTargetProblem(name) : undefined
   if (target) general.push(target)
-  if (draft.source === 'device' && draft.devices.length === 0) general.push('Add the backup files to restore from.')
+  if (draft.source === 'device' && draft.devices.length === 0) general.push(restoreNeeds.devices)
   if (facts.sets.length > 0 && filesBaseSets(draft, facts).length === 0) general.push(restoreMessages.noFileBase)
   const base = filesBase(draft, facts)
   if (base && draft.files?.set === base.id && !(facts.setFiles && Object.hasOwn(facts.setFiles, base.id))) general.push(restoreMessages.filesNotRead)
@@ -275,7 +275,7 @@ export function plannedFileSteps(request: RestoreFilesRequest): PlannedStep[] {
 }
 
 /**
- * The confirm bar's lines before a file restore runs, each only when its fact applies (Varia's, as Restore Database's are):
+ * The question's lines before a file restore runs, each only when its fact applies (Varia's, as Restore Database's are):
  * WITH REPLACE, and files that would stay restoring because no log backup taken after them is restored.
  */
 export function filesConfirmLines(draft: RestoreDraft, facts: RestoreFacts): string[] {

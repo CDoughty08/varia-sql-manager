@@ -334,7 +334,10 @@ function ExtendedPropertiesTab({ state, model, draft, editable: documentEditable
           const errorAria = (id: string, error: string | undefined) => error ? { 'aria-invalid': true as const, 'aria-errormessage': `${id}-error`, 'aria-describedby': `${id}-error` } : {}
           return <tr key={row.key} data-removed={row.removed || undefined}>
             <td><input id={nameId} className="property-input" type="text" aria-label={`Name of ${label}`} maxLength={128} spellCheck={false} value={row.name} disabled={!rowEdit}
-              data-changed={nameChanged || undefined} {...errorAria(nameId, nameError)} title={nameError} onChange={event => service.patchProperty(state.id, row.key, { name: event.target.value })} />
+              data-changed={nameChanged || undefined} {...errorAria(nameId, nameError)} title={nameError} onChange={event => service.patchProperty(state.id, row.key, { name: event.target.value })}
+              onBlur={event => { if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) service.leaveProperty(state.id, row.key) }} />
+              {/* The room of the line an empty name may come to show, so leaving the field moves nothing under the click. */}
+              {!nameError && state.freshRows?.includes(row.key) && <span className="property-field-note property-field-reserve" data-reserve={tableNotes.emptyName} aria-hidden="true" />}
               {nameError && <span id={`${nameId}-error`} className="property-field-error"><Icon name="error" />{nameError}</span>}</td>
             <td>{readOnlyNote ? <span className="property-value" title={readOnlyNote}>{row.value}{row.origin?.truncated ? '…' : ''}{row.origin?.type ? ` (${row.origin.type})` : ''}</span>
               : <input id={valueId} className="property-input" type="text" aria-label={`Value of ${label}`} maxLength={tableLimits.extendedPropertyValue} spellCheck={false} value={row.value} disabled={!rowEdit}

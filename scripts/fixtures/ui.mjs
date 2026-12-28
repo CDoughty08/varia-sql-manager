@@ -253,7 +253,7 @@ export const part = {
   objectDialogSteps: '.object-dialog-steps',
   objectDialogCaption: '.object-dialog-caption',
   // Attach Databases: a path cell's file name, which stays visible while its folder gives way
-  attachPathName: '.attach-path-name',
+  pathTextName: '.path-text-name',
   stepList: '.step-list',
   stepListText: '.step-list-text',
   formattingRule: '.sql-fmt-rule-row',
@@ -1641,7 +1641,7 @@ export const attachFileNameShown = cell => cell.evaluate((td, selector) => {
   range.selectNodeContents(name)
   const text = range.getBoundingClientRect().width, own = name.getBoundingClientRect(), box = td.getBoundingClientRect()
   return own.width > 0 && own.width >= text - 0.01 && own.right <= box.right - parseFloat(getComputedStyle(td).paddingRight) + 0.01
-}, part.attachPathName)
+}, part.pathTextName)
 /** Whether a text input shows the end of its value (an Attach Databases path's file name) rather than its start. */
 export const inputShowsEnd = input => input.evaluate(element => element.scrollLeft + element.clientWidth >= element.scrollWidth - 1)
 /**

@@ -28,7 +28,7 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
   !state.restored ? undefined : live ? keptAgentText.notReread(noun) : keptAgentText.restored(noun, state.server)
 
 /**
- * An Agent document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
+ * A document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
  * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
  * A state that comes with the read has its `room` from the start, and the read's progress stands there until it does.

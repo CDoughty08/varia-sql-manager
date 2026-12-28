@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { act, createElement } from 'react'
+import { act, createElement, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,9 +12,10 @@ import type { ApiResult } from '../src/shared/contracts'
 import { longRunMessages } from '../src/shared/long-runs'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { setScriptOpen } from '../src/renderer/src/kit/document-frame'
 import RestoreDatabase from '../src/renderer/src/restore/RestoreDatabase'
 import { restoreServiceMessages } from '../src/renderer/src/restore/RestoreService'
-import { closesConnections, draftProblems, sameDatabase } from '../src/renderer/src/restore/model'
+import { closesConnections, draftProblems, restoreNeeds, sameDatabase } from '../src/renderer/src/restore/model'
 import { confirmLines, confirmTabNames, outcomeOf, overallPercent, plannedSteps, restoredText, runSteps, sectionSummaries, setWhere, stopQuestion } from '../src/renderer/src/restore/run'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
@@ -73,9 +74,10 @@ async function opened(options: { readonly facts?: () => RestoreServerFacts | und
   return { ...fixture, id, state, sent, pending, progress, keys, reconcile }
 }
 
-function mount(fixture: Awaited<ReturnType<typeof opened>>): HTMLElement {
+function mount(fixture: Awaited<ReturnType<typeof opened>>, strict = false): HTMLElement {
   const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
-  act(() => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) })) })
+  const tree = createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(RestoreDatabase, { documentId: fixture.id }) })
+  act(() => { root.render(strict ? createElement(StrictMode, null, tree) : tree) })
   cleanups.push(() => { act(() => { root.unmount() }); container.remove() })
   return container
 }
@@ -140,6 +142,70 @@ describe('Restore Database\'s page while it checks', () => {
     expect(current()).toBe(marked)
     await act(async () => { pending.resolve(reply({ steps: [{ status: 'failed', title: restoreStepTitles.full }], error: { code: 'SQL_ERROR', message: 'The database is in use.', retryable: true } })); await settled() })
     expect([state().run?.phase, current(), column.scrollTop]).toEqual(['failed', marked, order.indexOf(marked) * 600])
+  })
+})
+
+describe('what a restore still needs', () => {
+  it('asks for the backup files in the Device row, as an error only once the script was asked for', async () => {
+    const fixture = await opened(), { restore, id, state } = fixture, page = mount(fixture)
+    const device = () => page.querySelector<HTMLElement>(`[data-field="restore-${id}-device"]`)!
+    const marks = () => [...page.querySelectorAll<HTMLElement>('.document-nav [data-section]')].filter(item => item.querySelector('[data-icon="error"], .codicon-error')).length
+    act(() => restore.updateDraft(id, { source: 'device' }))
+    // Nothing goes above the switch that was just pressed, so it stays under the pointer.
+    expect(page.querySelector('.restore-problems')).toBeNull()
+    expect([device().querySelector('.property-field-note')?.textContent, device().querySelector('.property-field-error'), marks()]).toEqual([restoreNeeds.devices, null, 0])
+    act(() => restore.setFrame(id, setScriptOpen(state().frame, true)))
+    expect([device().querySelector('.property-field-note'), device().querySelector('.property-field-error')?.textContent, marks()]).toEqual([null, restoreNeeds.devices, 1])
+    expect(page.querySelector('.restore-problems')).toBeNull()
+    // Another source starts again.
+    act(() => restore.updateDraft(id, { source: 'database' }))
+    act(() => restore.updateDraft(id, { source: 'device' }))
+    expect([device().querySelector('.property-field-note')?.textContent, marks()]).toEqual([restoreNeeds.devices, 0])
+    // One of the drawer's own ways out asks for the script as well.
+    await act(async () => { await restore.deliver(id, 'newQuery') })
+    expect([device().querySelector('.property-field-note'), device().querySelector('.property-field-error')?.textContent, marks()]).toEqual([null, restoreNeeds.devices, 1])
+  })
+  it('says the same of Restore Files and Filegroups\' own page', async () => {
+    const fixture = await opened(), { restore } = fixture, id = restore.open(conn, 'Sales', 41, 'files')
+    await settled()
+    const page = mount({ ...fixture, id }), field = (name: string) => page.querySelector<HTMLElement>(`[data-field="restore-${id}-${name}"]`)!
+    act(() => restore.updateDraft(id, { source: 'device' }))
+    expect(page.querySelector('.restore-problems')).toBeNull()
+    expect([field('device').querySelector('.property-field-note')?.textContent, field('device').querySelector('.property-field-error')]).toEqual([restoreNeeds.devices, null])
+    act(() => restore.setFrame(id, setScriptOpen(restore.get(id)!.frame, true)))
+    expect([field('device').querySelector('.property-field-note'), field('device').querySelector('.property-field-error')?.textContent]).toEqual([null, restoreNeeds.devices])
+    act(() => restore.setFrame(id, setScriptOpen(restore.get(id)!.frame, false)))
+    act(() => restore.updateDraft(id, { source: 'database' }))
+    const destination = field('destination').querySelector('select')!
+    destination.focus()
+    act(() => restore.updateDraft(id, { destination: '' }))
+    expect([field('destination').querySelector('.property-field-error'), field('destination').querySelector('.property-field-reserve')?.getAttribute('data-reserve')]).toEqual([null, restoreNeeds.filesDatabase])
+    act(() => destination.blur())
+    expect([field('destination').querySelector('.property-field-error')?.textContent, destination.getAttribute('aria-invalid')]).toEqual([restoreNeeds.filesDatabase, 'true'])
+  })
+  it('keeps each file\'s name in view: in Select backup devices, and at the end of the folder fields', async () => {
+    const fixture = await opened(), { restore, id } = fixture, page = mount(fixture)
+    act(() => restore.updateDraft(id, { source: 'device', devices: ['B:\\Backup\\Sales_full1.bak'] }))
+    act(() => restore.openDialog(id, 'devices'))
+    const row = [...document.querySelectorAll('[role="option"]')].find(item => item.textContent!.includes('Sales_full1.bak'))!
+    expect([row.querySelector('.path-text-folder')?.textContent, row.querySelector('.path-text-name')?.textContent]).toEqual(['B:\\Backup\\', 'Sales_full1.bak'])
+    act(() => restore.openDialog(id, undefined))
+    act(() => restore.updateDraft(id, { relocate: true }))
+    const folders = [...page.querySelectorAll('.restore-files .property-input, [data-restore-section="files"] .property-input')]
+    expect(folders.length).toBeGreaterThan(2)
+    expect(folders.filter(input => input.getAttribute('type') === 'text' && !input.classList.contains('end-input'))).toEqual([])
+  })
+  it('says that the destination is empty once its field is left', async () => {
+    const fixture = await opened(), { restore, id } = fixture, page = mount(fixture)
+    const field = () => page.querySelector<HTMLElement>(`[data-field="restore-${id}-destination"]`)!
+    const input = field().querySelector('input')!
+    input.focus()
+    act(() => restore.updateDraft(id, { destination: '' }))
+    expect([field().querySelector('.property-field-error'), field().querySelector('.property-field-reserve')?.getAttribute('data-reserve')]).toEqual([null, restoreNeeds.destination])
+    act(() => input.blur())
+    expect(field().querySelector('.property-field-error')?.textContent).toBe(restoreNeeds.destination)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(page.querySelector('[data-restore-section="general"] .restore-problems')).toBeNull()
   })
 })
 
@@ -212,7 +278,7 @@ describe('Restore Database\'s run, pure', () => {
   })
 })
 
-describe('Restore Database\'s confirm bar (owner decision 4, critic A7 and A11b)', () => {
+describe('Restore Database\'s question (owner decision 4, critic A7 and A11b)', () => {
   it('asks nothing for a new database, and only what applies over an existing one', async () => {
     const { restore, id, state } = await opened()
     const draft = state().draft!, facts = state().facts
@@ -266,7 +332,7 @@ describe('Restore Database\'s confirm bar (owner decision 4, critic A7 and A11b)
     expect(problems({ tailLog: true, tailLogFile: 'L:\\LOG\\\\Sales_log.ldf ' })).toEqual(['Backup file: The file is a file of the database Sales.'])
     expect(problems({ tailLog: true, tailLogFile: 'B:\\Backup\\Sales_tail.bak' })).toEqual([])
   })
-  it('reads the server again, waits on the bar, runs on Restore, and withdraws it on Cancel or a change', async () => {
+  it('reads the server again, waits on the question, runs on Restore, and withdraws it on Cancel or a change', async () => {
     const { restore, id, state, api, sent, documents, sessionStates, keys } = await opened()
     // A query of this window in Sales with an open transaction, which closing connections would roll back.
     documents.newQuery('BEGIN TRAN', 'Orders.sql', conn, 'Sales')
@@ -279,7 +345,7 @@ describe('Restore Database\'s confirm bar (owner decision 4, critic A7 and A11b)
     expect(api.describeObject.mock.calls.length).toBe(reads + 1)
     expect(api.describeObject.mock.calls.at(-1)![0].restore).toEqual({ kind: 'history' })
     expect(state().run).toMatchObject({ phase: 'confirm', database: 'Sales', existed: true, replace: true })
-    // While the bar asks, Restore is not runnable again (a second run would withdraw the bar under the user's answer).
+    // While it asks, Restore is not runnable again (a second run would withdraw the question under the user's answer).
     expect(restore.canRun(id)).toBe(false)
     expect(keys()).toMatchObject({ runnable: false })
     expect(state().run!.confirm).toEqual([
@@ -302,6 +368,136 @@ describe('Restore Database\'s confirm bar (owner decision 4, critic A7 and A11b)
     expect(sent()[0]).toMatchObject({ action: 'restore', target: { kind: 'database', name: 'Sales' }, identity: { id: 7 }, restore: { replace: true, closeConnections: true, tailLog: { noRecovery: true } } })
     expect(state().run).toMatchObject({ phase: 'running', requestId: sent()[0]!.requestId })
     expect(keys()).toMatchObject({ runnable: false, running: true, refreshable: false })
+  })
+})
+
+describe('Restore Database\'s questions on the page', () => {
+  const question = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+  const answer = (label: string) => act(async () => { [...question()!.querySelectorAll('button')].find(button => button.textContent === label)!.click(); await settled() })
+  const header = (page: HTMLElement) => page.querySelector('.document-header')!.textContent
+
+  it('asks over the page, moving nothing in it, and takes leaving it for Cancel', async () => {
+    const fixture = await opened(), { restore, id, state, sent } = fixture, page = mount(fixture)
+    act(() => restore.updateDraft(id, { closeConnections: true }))
+    const ask = () => act(async () => { await restore.run(id); await settled() })
+    await ask()
+    expect(question()!.getAttribute('aria-label')).toBe('Restore Database')
+    expect(document.getElementById(question()!.getAttribute('aria-describedby')!)!.textContent).toContain('Closing existing connections ends 3 sessions in Sales')
+    expect(page.contains(question())).toBe(false)
+    expect(page.querySelector('.document-banner')?.childElementCount ?? 0).toBe(0)
+    expect(page.querySelector('.document-outcome')).toBeNull()
+    await answer('Cancel')
+    expect([question(), state().run, sent()]).toEqual([null, undefined, []])
+    // Another tab in front unmounts the document: the question does not wait where nobody sees it.
+    await ask()
+    expect(question()).not.toBeNull()
+    await act(async () => { cleanups.pop()!() })
+    expect([question(), state().run, sent()]).toEqual([null, undefined, []])
+  })
+  it('waits while the other workspace covers the document, and takes no focus there', async () => {
+    const fixture = await opened(), { restore, id, state, sent } = fixture, page = mount(fixture)
+    page.className = 'workspace-layer'
+    const cover = (hidden: boolean) => act(async () => { if (hidden) page.dataset.workspaceHidden = 'true'; else delete page.dataset.workspaceHidden; await settled() })
+    act(() => restore.updateDraft(id, { closeConnections: true }))
+    // The user leaves while the server is read, so the question comes up in a hidden document.
+    await cover(true)
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    cleanups.push(() => elsewhere.remove())
+    elsewhere.focus()
+    await act(async () => { await restore.run(id); await settled() })
+    expect([question(), state().run?.phase, document.activeElement]).toEqual([null, 'confirm', elsewhere])
+    await cover(false)
+    expect([state().run?.phase, question()?.contains(document.activeElement), document.activeElement?.textContent]).toEqual(['confirm', true, 'Cancel'])
+    // Leaving once it is up answers it, as a press elsewhere does.
+    await cover(true)
+    expect([question(), state().run, sent()]).toEqual([null, undefined, []])
+    await cover(false)
+    expect(question()).toBeNull()
+  })
+  it('stays up under React\'s development double run, as npm run dev draws it', async () => {
+    const fixture = await opened(), { restore, id, state, api } = fixture
+    mount(fixture, true)
+    await act(async () => { restore.updateDraft(id, { closeConnections: true }); await restore.run(id); await settled() })
+    expect([state().run?.phase, document.activeElement?.textContent, question()?.contains(document.activeElement)]).toEqual(['confirm', 'Cancel', true])
+    await answer('Restore')
+    await act(async () => { void restore.stop(id); await settled() })
+    expect([state().run?.phase, document.activeElement?.textContent, question()?.contains(document.activeElement)]).toEqual(['running', 'Keep restoring', true])
+    await answer('Stop')
+    expect([question(), api.cancelObjectActions.mock.calls.length]).toEqual([null, 1])
+  })
+  it('moves the focus to the Run panel also when the panel is drawn only after the first frame', async () => {
+    const fixture = await opened(), { restore, id, state } = fixture
+    mount(fixture)
+    await act(async () => { restore.updateDraft(id, { closeConnections: true }); await restore.run(id); await settled() })
+    // While the answer is handled, a frame runs at once, before React draws what it changed; what that frame asks for waits.
+    const next = window.requestAnimationFrame.bind(window)
+    let answering = true, inFrame = false
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      if (!answering || inFrame) return next(callback)
+      inFrame = true
+      try { callback(0) } finally { inFrame = false }
+      return 0
+    })
+    cleanups.push(() => frames.mockRestore())
+    await act(async () => { [...question()!.querySelectorAll('button')].find(button => button.textContent === 'Restore')!.click(); answering = false; await settled() })
+    expect(state().run?.phase).toBe('running')
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`restore-${id}-run`))
+  })
+  it('asks before Stop the same way, and Keep restoring goes on', async () => {
+    const fixture = await opened(), { restore, id, state, api } = fixture, page = mount(fixture)
+    await act(async () => { restore.updateDraft(id, { closeConnections: true }); await restore.run(id); await settled() })
+    await answer('Restore')
+    expect([state().run?.phase, question()]).toEqual(['running', null])
+    const stop = () => act(async () => { void restore.stop(id); await settled() })
+    await stop()
+    expect([question()!.getAttribute('aria-label'), page.contains(question())]).toEqual(['Stop the restore', false])
+    await answer('Keep restoring')
+    expect([question(), state().run?.phase, api.cancelObjectActions.mock.calls.length]).toEqual([null, 'running', 0])
+    await stop()
+    await answer('Stop')
+    expect([question(), api.cancelObjectActions.mock.calls.length]).toEqual([null, 1])
+  })
+  it('gives way to the menus, which keep the focus: F10 answers it with the safe answer and stays on the menu bar', async () => {
+    const fixture = await opened(), { restore, id, state, menus, sent } = fixture
+    mount(fixture)
+    const attached = menus.attach(window)
+    // The menu bar's button, which the title bar focuses once it has drawn the menus' state.
+    const bar = document.body.appendChild(document.createElement('nav')), file = bar.appendChild(document.createElement('button'))
+    bar.className = 'title-bar-menus'
+    file.dataset.menu = 'file'
+    cleanups.push(() => { attached.dispose(); bar.remove() })
+    const frames = () => act(async () => { for (let frame = 0; frame < 6; frame++) await new Promise(resolve => requestAnimationFrame(resolve)) })
+    const f10 = async () => {
+      expect(question()?.contains(document.activeElement)).toBe(true)
+      await act(async () => { menus.handleAccessKey('f10', new KeyboardEvent('keydown', { key: 'F10' })); await settled() })
+      expect([question(), menus.controller.view.menubar.focused]).toEqual([null, 'file'])
+      file.focus()
+      await frames()
+      expect([menus.controller.view.menubar.focused, document.activeElement]).toEqual(['file', file])
+      act(() => { menus.close('escape'); file.blur() })
+    }
+    await act(async () => { restore.updateDraft(id, { closeConnections: true }); await restore.run(id); await settled() })
+    await f10()
+    expect([state().run, sent()]).toEqual([undefined, []])
+    await act(async () => { await restore.run(id); await settled() })
+    await answer('Restore')
+    await frames()
+    await act(async () => { void restore.stop(id); await settled() })
+    await f10()
+    expect([state().run?.phase, state().run?.stopConfirm]).toEqual(['running', undefined])
+  })
+  it('says that it reads the server in the header, and what the check found under the form', async () => {
+    const fixture = await opened(), { restore, id, state } = fixture, page = mount(fixture)
+    const held = deferred<ApiResult<ActionDescribeResult>>()
+    fixture.api.describeObject.mockImplementation(() => held.promise)
+    await act(async () => { void restore.run(id); await settled() })
+    expect(header(page)).toContain('Reading the server before the restore…')
+    expect(page.querySelector('.document-banner')?.childElementCount ?? 0).toBe(0)
+    await act(async () => { held.resolve({ ok: false, error: 'The server could not be read.' }); await settled() })
+    expect(header(page)).not.toContain('Reading the server before the restore…')
+    expect(state().draft).toBeDefined()
+    expect(page.querySelector('.document-outcome')!.textContent).toContain('The server could not be read.')
+    expect(page.querySelector('.document-banner')?.childElementCount ?? 0).toBe(0)
   })
 })
 

@@ -2,7 +2,8 @@ import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import {
   assignConnectionToFolder, connectionFolderLimits, connectionFolderMemberKey, createConnectionFolder, deleteConnectionFolder, emptyConnectionFoldersState,
   folderIdOfConnection, folderOfConnection, pruneConnectionFolderAssignments, renameConnectionFolder, reorderConnectionFolder,
-  reorderConnectionInFolder, setConnectionFolderCollapsed, type ConnectionFolder, type ConnectionFolderMemberKeyOptions, type ConnectionFoldersState, type FolderMutationResult
+  removedConnectionFolder, reorderConnectionInFolder, restoreConnectionFolder, setConnectionFolderCollapsed, type ConnectionFolder,
+  type ConnectionFolderMemberKeyOptions, type ConnectionFoldersState, type FolderMutationResult, type RemovedConnectionFolder
 } from '../../../shared/connection-folders'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -150,10 +151,22 @@ export class ConnectionFoldersService extends SnapshotStore<ConnectionFoldersSta
     return result
   }
 
-  deleteFolder(folderId: string): boolean {
-    const result = deleteConnectionFolder(this.getSnapshot(), folderId)
-    if (result.removed) this.commit(result.state, base => deleteConnectionFolder(base, folderId).state)
-    return result.removed
+  /** What was deleted, for `restoreFolder`; undefined when there was no such folder. */
+  deleteFolder(folderId: string): RemovedConnectionFolder | undefined {
+    const removed = removedConnectionFolder(this.getSnapshot(), folderId)
+    if (removed) this.commit(deleteConnectionFolder(this.getSnapshot(), folderId).state, base => deleteConnectionFolder(base, folderId).state)
+    return removed
+  }
+
+  restoreFolder(removed: RemovedConnectionFolder): FolderMutationResult {
+    const result = restoreConnectionFolder(this.getSnapshot(), removed)
+    if (result.ok) {
+      this.commit(result.state, base => {
+        const replayed = restoreConnectionFolder(base, removed)
+        return replayed.ok ? replayed.state : base
+      })
+    }
+    return result
   }
 
   setCollapsed(folderId: string, collapsed: boolean): void {
