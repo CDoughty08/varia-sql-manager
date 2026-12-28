@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 import { focusDocumentAfter } from './kit/focus-lost'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
-import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
+import { isSqlServerTarget, type ConnectionDetailField, type ConnectionDetails } from '../../shared/connection-targets'
 import { shellContribution, type ShellHost, type SsisShellHost } from './contributions/shell'
 import { isLiveConnection } from './services/connection-availability'
 import { backendSeverity } from './services/backend'
@@ -56,7 +56,7 @@ import { busyRequestNotice, nextConnectReconnecting, planConnectFollowUp, planCo
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { QueryRunReview } from './editor/QueryRunReview'
-import { detailsOf, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
+import { detailsOf, optionsWith, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
 import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, pendingQueryCallbacks, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
 import { acceptInteractiveConnection, interactiveConnectChangedMessage } from './services/connection-receipts'
 import type { ReconnectFailure } from './services/startup-reconnect'
@@ -490,6 +490,8 @@ export default function App() {
   const disconnectServer = useStableCallback((id: string, remove?: boolean) => disconnect(id, remove))
   /** The connection being made was asked for from the backend's notice, over a document that is still the one in use. */
   const connectKeepsFocusRef = useRef(false)
+  /** The connection being made was asked for from a kept document, so connecting must not open a new empty query tab. */
+  const stayInDocumentRef = useRef(false)
   /** Once connected: the new server in Object Explorer has the focus, or with `keepFocus` the active document. */
   const focusConnected = useCallback((keepFocus: boolean) => {
     focusWhenDrawn(nextFrame, () => { if (keepFocus) focusAfterNotice(); else workspaceRef.current?.reveal('explorer', { focus: true }) }, { preserveUserInput: true })
@@ -507,6 +509,7 @@ export default function App() {
       setPendingMonitor(plan.pendingMonitor)
       pendingBridgeSqlRef.current = plan.pendingBridgeSql
       connectKeepsFocusRef.current = !!plan.keepFocus
+      stayInDocumentRef.current = !!plan.stayInDocument
       setIncomingConnect(undefined)
       setShowConnect(1)
       return
@@ -619,6 +622,27 @@ export default function App() {
         })
       }
       if (event.type === 'activity.connectRequested') triggerConnect({ kind: 'monitor', engine: 'sqlserver' })
+      if (event.type === 'kept.connectRequested') {
+        const tab = documents.get(event.tabId)
+        const rawTarget = tab?.targetId ? workbench.connectionTargets.get(tab.targetId) : undefined
+        const target = rawTarget && isSqlServerTarget(rawTarget) ? rawTarget : undefined
+        const remembered = target ? workbench.connections.getSnapshot().find(item => item.targetId === target.id) : undefined
+        const pinTarget = !!target && target.inExplorer
+        const fallbackServer = event.server.trim()
+        triggerConnect({
+          kind: 'reconnect',
+          engine: 'sqlserver',
+          keepFocus: true,
+          stayInDocument: true,
+          ...(target ? {
+            ...(pinTarget ? { reconnecting: remembered?.id ?? target.id, targetId: target.id } : {}),
+            options: remembered?.options ?? optionsWith(target.options, target.details),
+            autoReconnect: target.details.autoReconnect
+          } : fallbackServer ? {
+            options: { ...connectionDefaults(workbench.platform), server: fallbackServer }
+          } : {})
+        })
+      }
       if (event.type === 'ssis.openInSqlWorkbench') {
         const { plan } = event
         const initialSql = plan.initialSql ?? ''
@@ -701,6 +725,7 @@ export default function App() {
     setPendingMonitor(!!request.pendingMonitor)
     pendingBridgeSqlRef.current = request.pendingBridgeSql
     connectKeepsFocusRef.current = !!request.keepFocus
+    stayInDocumentRef.current = !!request.stayInDocument
   }, [])
   async function finishConnected(opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel', changedMessage = 'This connection changed while reviewing its details. Select it again to reconnect.'): Promise<boolean> {
     detailsReviewRef.current = undefined
@@ -710,6 +735,8 @@ export default function App() {
       if (choice === 'cancel') return true
       const info = finishConnectionDetails(workbench.connections, opened, choice)
       if (!info) { setExplorerError(changedMessage); return false }
+      const stayInDocument = stayInDocumentRef.current
+      stayInDocumentRef.current = false
       showConnectRef.current = 0
       setShowConnect(0)
       setIncomingConnect(undefined)
@@ -749,7 +776,7 @@ export default function App() {
       }
       const bridgeSql = pendingBridgeSqlRef.current
       pendingBridgeSqlRef.current = undefined
-      const next = planConnectFollowUp({ workspace: workbench.workspace.active, bridge: !!bridgeSql, reused: !!opened.reused, connection: info, dialog: workbench.dialogs.current })
+      const next = planConnectFollowUp({ workspace: workbench.workspace.active, bridge: !!bridgeSql, reused: !!opened.reused, stayInDocument, connection: info, dialog: workbench.dialogs.current })
       // A provisional root can appear while Connect still holds focus. Transfer it only after the picker has unmounted.
       if (next.focusExplorer) focusConnected(connectKeepsFocusRef.current)
       if (bridgeSql) {
@@ -793,6 +820,9 @@ export default function App() {
     </main>,
     [queryStatusBar, statusTop, versions]
   )
+  const reconnectConnection = reconnecting ? workbench.connections.get(reconnecting) : undefined
+  const reconnectTargetId = reconnecting ? (reconnectConnection ? reconnectConnection.targetId : reconnecting) : undefined
+  const reconnectTarget = reconnectTargetId ? workbench.connectionTargets.get(reconnectTargetId) : undefined
   return <div className="app" ref={appRef}>
     <WorkspaceScope workspace={activeWorkspace}><AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} /></WorkspaceScope>
     <div className="workspace-stack">
@@ -824,7 +854,7 @@ export default function App() {
     {/* First of the dialogs: the ones it can lead to (Connect after its Reconnect, a file picker) cover it when they draw in this window. */}
     <ObjectDialog />
     {environmentFor && <EnvironmentDialog key={environmentFor} connectionId={environmentFor} onClose={() => setEnvironmentFor(undefined)} />}
-    {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnecting && workbench.connectionTargets.get(workbench.connections.get(reconnecting)?.targetId ?? '') ? workbench.connections.get(reconnecting)?.targetId : undefined} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect : undefined} initialEngine={connectEngine} onConnected={connected} onClose={() => { pendingBridgeSqlRef.current = undefined; detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setConnectEngine(undefined); setPendingExecute(undefined); setPendingExecuteKind(undefined); setPendingMonitor(false) }} />}
+    {showConnect > 0 && <ConnectDialog initial={options} initialFailure={initialConnectFailure} raise={showConnect} incomingRequest={incomingConnect} onAcceptRequest={acceptConnectRequest} reviewOpen={!!detailsReview} review={detailsReview ? <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} /> : undefined} initialTargetId={reconnectTarget?.id} initialAutoReconnect={reconnecting ? workbench.connections.details(reconnecting)?.autoReconnect ?? reconnectTarget?.details.autoReconnect : undefined} initialEngine={connectEngine} onConnected={connected} onClose={() => { pendingBridgeSqlRef.current = undefined; connectKeepsFocusRef.current = false; stayInDocumentRef.current = false; detailsReview?.association?.abandon(true); detailsReviewRef.current = undefined; setDetailsReviewNotice(''); setDetailsReview(undefined); showConnectRef.current = 0; setShowConnect(0); setIncomingConnect(undefined); setReconnecting(undefined); setConnectEngine(undefined); setPendingExecute(undefined); setPendingExecuteKind(undefined); setPendingMonitor(false) }} />}
     {showConnect === 0 && detailsReview && <ConnectionDetailsDialog current={detailsReview.current} selected={detailsReview.selected} server={workbench.connections.get(detailsReview.id)?.server ?? ''} database={workbench.connections.get(detailsReview.id)?.database ?? ''} account={workbench.connections.get(detailsReview.id)?.login} notice={detailsReviewNotice || undefined} onChoose={choice => { void finishConnected(detailsReview, choice).catch(error => setExplorerError(errorText(error))) }} />}
     <DisconnectDialog service={workbench.disconnectPrompts} />
     <QueryRunReview service={workbench.queryHints.runReview} />

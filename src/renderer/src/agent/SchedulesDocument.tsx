@@ -259,7 +259,8 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   </div>
   return <DocumentFrameView id={`agent-schedules-${documentId}`} title="Schedules"
     crumbs={[{ label: state.server }, { label: 'SQL Server Agent' }]}
-    state={<DocumentState progress={progress} unread={unreadNotice(state)} unreadLabel={schedulesText.unreadLabel} kept={keptNotice(state, 'schedules', service.live(documentId))}>
+    state={<DocumentState progress={progress} unread={unreadNotice(state)} unreadLabel={schedulesText.unreadLabel} kept={keptNotice(state, 'schedules', service.live(documentId))}
+      keptTarget={{ documentId, server: state.server, noun: 'schedules', isLive: () => service.live(documentId) }}>
       {model && <StatusPill tone="neutral" icon={null} label={`${formatCount(model.schedules.length)} ${plural(model.schedules.length, 'schedule')}`} />}
     </DocumentState>}
     tools={tools} verbs={[...refreshVerbs, newScheduleVerb]} attributes={{ 'data-agent-schedules': documentId }} body={body} />

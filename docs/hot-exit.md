@@ -73,8 +73,8 @@ query, following the setting and the pinned shelf as a query does; a clean one i
   password typed is not kept, so the close asks about it as before (AutoRecover keeps
   only its last copy from before the password was typed).
 - **Reopening.** The tab reopens with its changes and its unsaved mark, disconnected, with a **Kept from last session** chip in its header whose
-  popover says that its server must connect. When that target connects (at start, by Connect, or by reconnecting), the document reads
-  the object again and puts the changes on top, saying so. Where the object was also changed on the server, the
+  popover says that its server must connect and offers **Connect**. When that target connects (at start, by Connect, or by reconnecting), the document reads
+  the object again and puts the changes on top, saying so. If the server is connected under a different login or connection settings, or the kept target was not matched automatically, the document never rebinds silently; instead, the chip's popover lists the live connection(s) for that server with their logins and offers **Use this connection** to attach explicitly (alongside **Connect**). Where the object was also changed on the server, the
   document's own values win and the notice asks to check them before saving; a job changed since opens the job document's
   field-by-field comparison, with Reload and keep my changes.
   If that read fails, a notification says why, the chip stays, and the changes stay on last session's read: a proxy's, credential's, alert's or operator's Save waits
@@ -83,7 +83,7 @@ query, following the setting and the pinned shelf as a query does; a clean one i
   source, Compare with source) is not kept. A Create several jobs table is not kept, so closing it asks; a row's full
   editor is clean while its row takes its edits, and comes back as a New Job only once it is a copy of its own.
 - **AutoRecover** keeps the same state for an unsaved Agent document at its interval (once per change), with its target
-  (a document with no saved connection target is not copied), and Recover reopens it the same way. A kept state that cannot be read (a different shape, a damaged file) reopens
+  and non-secret target registration metadata (server, authentication, TLS settings, and verified account — never passwords or tokens; a document with no saved connection target is not copied), so Recover reopens and re-attaches it when the same server and account connect even if that server was added since the last clean quit. A kept state that cannot be read (a different shape, a damaged file) reopens
   nothing for that document and names it.
 
 ## Table Designer drafts
@@ -98,9 +98,11 @@ and the pinned shelf as a query does; a clean or already-created designer is not
 - **Reopening.** The tab reopens with its columns, properties and unsaved mark, disconnected, saying the draft was kept
   and that its server must connect before saving. Edits stay available locally while disconnected. When that target
   connects (at start, by Connect, or by reconnecting), the designer attaches and refreshes the database's schemas and
-  version band in place while preserving every unsaved edit.
+  version band in place while preserving every unsaved edit. When the target is not matched automatically (for example,
+  a different login or an older recovery copy), the **Restored** chip's popover offers **Use this connection** for live
+  connections to that server (naming their logins) or **Connect**.
 - **AutoRecover** keeps the same state for an unsaved Table Designer draft at its interval (once per change), with its
-  target, and Recover reopens it the same way. An unreadable or corrupted kept state reopens nothing for that tab and
+  target and non-secret target registration metadata, and Recover reopens it the same way. An unreadable or corrupted kept state reopens nothing for that tab and
   names it.
 
 ## Storage

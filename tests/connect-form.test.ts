@@ -260,8 +260,8 @@ describe('Connect dialog v2 form', () => {
     // Already open + plain Connect button: raises only, never clearing reconnecting or pendingExecute.
     expect(planConnectRequest(true, false, 2, { kind: 'open' }, blank)).toEqual({ action: 'raise' })
     // Reconnect from the backend's notice leaves the focus with the document, through a dialog opened for it or one already open.
-    expect(planConnectRequest(false, false, 1, { kind: 'reconnect', options: serverA, keepFocus: true }, blank)).toMatchObject({ action: 'open', keepFocus: true })
-    expect(planConnectRequest(true, false, 2, { kind: 'reconnect', options: serverA, keepFocus: true }, blank)).toMatchObject({ action: 'incoming', request: { keepFocus: true } })
+    expect(planConnectRequest(false, false, 1, { kind: 'reconnect', options: serverA, keepFocus: true, stayInDocument: true }, blank)).toMatchObject({ action: 'open', keepFocus: true, stayInDocument: true })
+    expect(planConnectRequest(true, false, 2, { kind: 'reconnect', options: serverA, keepFocus: true, stayInDocument: true }, blank)).toMatchObject({ action: 'incoming', request: { keepFocus: true, stayInDocument: true } })
     // Already open + F5 on another tab: emits an incoming request so App waits for ConnectDialog to accept it.
     expect(planConnectRequest(true, false, 2, { kind: 'execute', pendingExecute: 'tab-b', reconnecting: 'target-b', targetId: 'target-b', options: serverA, autoReconnect: 'off' }, blank)).toEqual({
       action: 'incoming',
@@ -284,6 +284,7 @@ describe('Connect dialog v2 form', () => {
     const elsewhere = { connectionId: 'other', targetId: 'target-b' }, resumed = { connectionId: 'new', targetId: 'target-a' }, waiting = { connectionId: 'lost', targetId: 'target-a' }
     expect(plan()).toEqual({ focusExplorer: true, document: 'query' })
     expect(plan({ reused: true })).toEqual({ focusExplorer: true })
+    expect(plan({ stayInDocument: true })).toEqual({ focusExplorer: true })
     // A dialog on another server only keeps the focus.
     expect(plan({ dialog: elsewhere })).toEqual({ focusExplorer: false, document: 'query' })
     expect(plan({ dialog: { connectionId: 'other' }, connection: { id: 'new' } })).toEqual({ focusExplorer: false, document: 'query' })

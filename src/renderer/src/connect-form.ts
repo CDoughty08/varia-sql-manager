@@ -30,6 +30,7 @@ export interface ConnectIncomingRequest {
   readonly pendingMonitor?: boolean
   readonly pendingBridgeSql?: PendingBridgeSql
   readonly keepFocus?: boolean
+  readonly stayInDocument?: boolean
 }
 export interface ConnectRequestTrigger {
   readonly kind: 'open' | 'reconnect' | 'execute' | 'monitor' | 'bridge'
@@ -42,12 +43,14 @@ export interface ConnectRequestTrigger {
   readonly pendingBridgeSql?: PendingBridgeSql
   /** Once connected, the active document takes the focus rather than Object Explorer. */
   readonly keepFocus?: boolean
+  /** Once connected, stay on the current document instead of opening a new empty query tab. */
+  readonly stayInDocument?: boolean
   /** The engine a request without server details is for (F5 on a query tab, Activity Monitor): a closed dialog opens a
    *  new connection of that type, not the type History used last. An open dialog keeps its form. */
   readonly engine?: ProviderId
 }
 export type ConnectRequestPlan =
-  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingExecuteKind?: 'batch' | 'statement'; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql; readonly keepFocus?: boolean }
+  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingExecuteKind?: 'batch' | 'statement'; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql; readonly keepFocus?: boolean; readonly stayInDocument?: boolean }
   | { readonly action: 'raise'; readonly ignoredKind?: ConnectIncomingRequest['kind'] }
   | { readonly action: 'incoming'; readonly request: ConnectIncomingRequest }
 
@@ -88,7 +91,8 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
       ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {}),
-      ...(trigger.keepFocus ? { keepFocus: true } : {})
+      ...(trigger.keepFocus ? { keepFocus: true } : {}),
+      ...(trigger.stayInDocument ? { stayInDocument: true } : {})
     }
   }
   if (trigger.kind === 'open') return { action: 'raise' }
@@ -106,7 +110,8 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
       ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {}),
-      ...(trigger.keepFocus ? { keepFocus: true } : {})
+      ...(trigger.keepFocus ? { keepFocus: true } : {}),
+      ...(trigger.stayInDocument ? { stayInDocument: true } : {})
     }
   }
 }
@@ -116,17 +121,18 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
  * SSIS Studio always opens. A connection an object dialog waited for lets that dialog go on, so it takes no query and opens none; a
  * reused one only shows its root. An open object dialog, whichever server it is on, keeps the focus.
  */
-export function planConnectFollowUp({ workspace, bridge, reused, connection, dialog }: {
+export function planConnectFollowUp({ workspace, bridge, reused, stayInDocument = false, connection, dialog }: {
   readonly workspace: 'sql' | 'ssis'
   readonly bridge: boolean
   readonly reused: boolean
+  readonly stayInDocument?: boolean
   readonly connection: { readonly id: string; readonly targetId?: string }
   readonly dialog?: { readonly connectionId: string; readonly targetId?: string }
 }): { readonly focusExplorer: boolean; readonly document?: 'bridge' | 'query' } {
   // Connecting from SSIS Studio (Deploy, Import) keeps the focus there, and neither spawns a hidden query tab nor focuses the inert Object Explorer.
   if (workspace === 'ssis' && !bridge) return { focusExplorer: false }
   const resumed = !!dialog && (dialog.connectionId === connection.id || (dialog.targetId !== undefined && dialog.targetId === connection.targetId))
-  return { focusExplorer: !dialog, ...bridge ? { document: 'bridge' } : reused || resumed ? {} : { document: 'query' } }
+  return { focusExplorer: !dialog, ...bridge ? { document: 'bridge' } : reused || resumed || stayInDocument ? {} : { document: 'query' } }
 }
 
 /** Limits for Connect's resizable saved-connections rail; shared between CSS/layout and tests. */

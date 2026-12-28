@@ -269,7 +269,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   return <>
     <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications"
       crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-      state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'notifications', operatorsDocuments.live(state.id))} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
+      state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'notifications', operatorsDocuments.live(state.id))} keptTarget={{ documentId: state.id, server: state.server, noun: 'notifications', isLive: () => operatorsDocuments.live(state.id) }} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
       attributes={{ 'data-agent-operators': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorsDocuments.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

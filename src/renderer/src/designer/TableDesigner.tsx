@@ -1,8 +1,10 @@
 import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { columnPropertySpecs, designerCommandEntries, designerStrings, designerToolbar, tablePropertySpecs, type DesignerCommandId } from '../../../shared/designer/catalog.ts'
+import { keptDesignerText } from '../../../shared/designer/kept.ts'
 import { identityAllowed, parseTypeText } from '../../../shared/designer/type-text.ts'
+import { emptyConnections, emptyDocuments, KeptRebindPopoverContent, liveRebindCandidates } from '../agent/DocumentState'
 import { useCommandsEnabled, useKeybindingLabel } from '../core/useCommand'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
@@ -56,15 +58,31 @@ export function columnGroups(state: Pick<DesignerState, 'identityExpanded'>, row
 }
 
 /** Why the design is as it is, for as long as it is: the table exists already, or the design waits for its server. */
-function StateChip({ label, icon, detail }: { label: string; icon: 'lock' | 'history'; detail: string }) {
+function StateChip({ label, icon, detail, restored }: {
+  label: string
+  icon: 'lock' | 'history'
+  detail: string
+  restored?: { readonly documentId: string; readonly server: string; readonly isLive: () => boolean }
+}) {
   const [open, setOpen] = useState(false)
-  return <StateChipPopover open={open} onOpenChange={setOpen} tone="info" placement="below" align="end" triggerClassName="table-designer-chip" triggerTitle={detail} popoverAriaLabel={label}
+  const workbench = useOptionalWorkbench()
+  const list = useServiceSnapshot(workbench?.connections ?? emptyConnections)
+  useServiceSnapshot(workbench?.documents ?? emptyDocuments)
+  const live = restored ? restored.isLive() : false
+  const candidates = restored && !live ? liveRebindCandidates(workbench, list, restored.server, restored.documentId) : []
+  const attachText = (count: number) => keptDesignerText.restoredAttach(restored?.server ?? '', count)
+  const triggerTitle = restored ? (live ? keptDesignerText.notReread : candidates.length > 0 ? attachText(candidates.length) : detail) : detail
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone="info" placement="below" align="end" triggerClassName="table-designer-chip" triggerTitle={triggerTitle} popoverAriaLabel={label}
+    autoFocusOnKeyboard={!!restored}
     triggerContent={<><Icon name={icon} /><span>{label}</span></>}>
-    <p className="table-designer-chip-detail">{detail}</p>
+    {dismiss => restored
+      ? <KeptRebindPopoverContent documentId={restored.documentId} server={restored.server} isLive={restored.isLive}
+        disconnectedText={detail} connectedText={keptDesignerText.notReread} attachText={attachText} dismiss={dismiss} />
+      : <p className="table-designer-chip-detail">{detail}</p>}
   </StateChipPopover>
 }
 
-const Toolbar = memo(function Toolbar({ id, propertiesVisible, phase, notice }: { id: string; propertiesVisible: boolean; phase: DesignerState['phase']; notice?: string }) {
+const Toolbar = memo(function Toolbar({ id, propertiesVisible, phase, notice, server, restored }: { id: string; propertiesVisible: boolean; phase: DesignerState['phase']; notice?: string; server: string; restored?: boolean }) {
   const { commands: service, designers } = useWorkbench()
   const removable = useCommandsEnabled([{ id: 'tableDesigner.removePrimaryKey' }])[0]
   const ids: DesignerCommandId[] = designerToolbar.map(cmd => cmd === 'tableDesigner.setPrimaryKey' && removable ? 'tableDesigner.removePrimaryKey' : cmd)
@@ -79,7 +97,8 @@ const Toolbar = memo(function Toolbar({ id, propertiesVisible, phase, notice }: 
     <span className="table-designer-status" role="status">{phase === 'loading' ? designerStrings.reading : phase === 'saving' ? designerStrings.savingStatus : ''}</span>
     {phase === 'saving' && <button className="ui-button" data-control-size="dense" data-control-variant="secondary"
       onClick={() => { void service.execute('tableDesigner.stop', { tabId: id }, 'toolbar'); designers.focus(id) }}>Stop</button>}
-    {notice && <StateChip label={phase === 'saved' ? designerStrings.savedChip : designerStrings.restoredChip} icon={phase === 'saved' ? 'lock' : 'history'} detail={notice} />}
+    {notice && <StateChip label={phase === 'saved' ? designerStrings.savedChip : designerStrings.restoredChip} icon={phase === 'saved' ? 'lock' : 'history'} detail={notice}
+      restored={phase !== 'saved' && restored ? { documentId: id, server, isLive: () => designers.live(id) } : undefined} />}
   </div>
 })
 
@@ -145,7 +164,7 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
   }
   const prompt = state.prompt
   return <div className="table-designer" data-designer={state.id}>
-    <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} phase={state.phase} notice={state.notice} />
+    <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} phase={state.phase} notice={state.notice} server={state.server} restored={state.restored} />
     <div className="table-designer-main">
       <div className="table-designer-content" ref={content}>
         <div className="table-designer-top" style={{ flexBasis: `${split * 100}%` }}>

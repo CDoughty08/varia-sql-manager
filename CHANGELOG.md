@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Saving crash-recovered SQL Server Agent documents and Table Designer drafts:** AutoRecover now keeps non-secret connection target metadata so recovered Agent documents (Schedules, Jobs, Alerts, Operators, Proxies, Credentials) and Table Designer drafts attach automatically when you reconnect to the same server and login, even if that server was added since the last clean quit. When a server is connected under a different login or an older recovery copy has no target metadata, the **Kept from last session** / **Restored** chip popover offers **Use this connection** (showing each matching connection's login) or **Connect** instead of leaving Save and Refresh disabled.
 
 ## [0.13.2] - 2026-12-26
 

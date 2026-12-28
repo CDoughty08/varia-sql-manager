@@ -48,7 +48,14 @@ export async function connectSavedProfile(
   if (matching.some(target => target.lifecycle.state === 'connecting' || target.lifecycle.state === 'disconnecting')) {
     return { ok: false, error: 'This connection is already changing.', cancelled: true }
   }
-  const prior = matching.find(target => ['disconnected', 'lost'].includes(target.lifecycle.state))
+  // Never hijack a hidden (!inExplorer) SQL target (such as a crash-recovered or removed-from-Explorer target) or an
+  // uncredentialed principal-pinned Explorer target when using a saved password: a fresh target prevents silent rebind
+  // without a verified principal, avoids failing completeConnect on credential mismatch, avoids leaking a ghost Explorer
+  // node on failure, and lets attachTarget auto-rebind verified kept documents and prune the old hidden target.
+  const prior = matching.find(target =>
+    ['disconnected', 'lost'].includes(target.lifecycle.state)
+    && !(entry.kind === 'sql' && (!target.inExplorer || (target.expectedPrincipal && !target.credential && entry.hasSavedPassword)))
+  )
   const foreground = pauseStartup ? startupReconnect?.beginManual?.() : undefined
   if (prior) startupReconnect?.cancel?.(prior.id)
   const details = detailsOf(options, entry.profile.autoReconnect ?? 'inherit'), requestId = crypto.randomUUID()

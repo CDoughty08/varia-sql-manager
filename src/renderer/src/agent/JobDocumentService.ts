@@ -57,7 +57,7 @@ import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
 import { leaveFields, notShownYet, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
-import { liveConnectionOn } from './kept-documents'
+import { liveConnectionOn, liveTargetConnection } from './kept-documents'
 import { disposeStepModels } from './step-models'
 import {
   applyReplace, copiedScheduleKey, createFromCompare, createFromDraft, createFromLimits, createFromProblems, createFromText, jobCopySource, replaceMatches, withCopyScheduleChoice,
@@ -1762,16 +1762,18 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const draft = value?.draft as AgentJobDraft | undefined
     if (!value || !model || !draft || !Array.isArray(model.steps) || !sameShape(initialAgentJobDraft(model), draft) || !Array.isArray(draft.steps?.steps) || !Array.isArray(draft.schedules)) throw new Error(keptAgentText.unreadable(kept.name))
     if (!this.options.documents.openKeptCustom) throw new Error(keptAgentText.unreadable(kept.name))
+    const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
+    const server = live ? (live.displayName || live.server) : value.server
+    const login = live ? live.login : value.login
     const document = this.options.documents.openKeptCustom('agentJob', agentJobTabName(value.target.kind === 'agentJob' ? value.target.name : undefined), kept.database ?? 'msdb', kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
-      id: document.id, target: value.target, server: value.server, ...value.login ? { login: value.login } : {}, phase: 'ready', model, draft, revision: 1, edits: 0, changes: 0, restored: true,
+      id: document.id, target: value.target, server, ...login ? { login } : {}, phase: 'ready', model, draft, revision: 1, edits: 0, changes: 0, restored: true,
       frame: initialFrameState(jobSections), script: { state: 'idle', message: noScriptNotice }
     })
     this.afterDraft(document.id)
     this.options.documents.setDirty(document.id, true)
-    const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
-    if (live) this.options.documents.update(document.id, { connectionId: live })
+    if (live) this.options.documents.update(document.id, { connectionId: live.id })
     return document
   }
   attachesOnReconnect(id: string): boolean { return !!this.get(id)?.restored }
@@ -1816,6 +1818,18 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  rebindKeptTarget(id: string, connectionId: string, targetId: string): boolean {
+    const state = this.get(id)
+    if (this.disposed || !state?.restored || this.live(id)) return false
+    const connection = liveTargetConnection(this.options.connections, this.options.targetIdOf, connectionId, targetId)
+    if (!connection) return false
+    this.targetBindings.bindTarget(id, targetId)
+    this.rereadOn.delete(id)
+    const server = connection.displayName || connection.server
+    if (state.server !== server || state.login !== connection.login)
+      this.patch(id, { server, login: connection.login })
+    return true
+  }
   closed(id: string): void {
     this.feedback.clear(id)
     this.options.notices?.dismissByKey(stepDeletionToastKey(id), { silent: true })

@@ -12,6 +12,7 @@ import type { RestoredSession } from '../src/shared/contracts'
 import { sessionWriteSchema } from '../src/main/session-store'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
 import { keptNotice } from '../src/renderer/src/agent/DocumentState'
+import { connectSavedProfile } from '../src/renderer/src/services/connect-profile'
 import { keptSession, restoreSession } from '../src/renderer/src/services/session'
 import { documentLoss, documentToast, connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -681,5 +682,396 @@ describe('closing a SQL Server Agent document', () => {
     expect(documentLoss(f.notifications, id)).toContain(keptAgentText.schedulesGone(1))
     await f.documents.close(id)
     expect(documentLoss(f.notifications, id)).toBeUndefined()
+  })
+})
+
+describe('crash recovery when the server was added since the last clean quit (UI-013)', () => {
+  const connectOn = (f: ReturnType<typeof bench>, tid: string, handleId: string, opts = connectionOptions, login = 'reader') => {
+    const attempt = f.connections.beginConnect(opts, 1, tid)!
+    const authentication: ConnectionAuthentication = { principal: { provider: 'sqlserver', authentication: opts.authentication, id: login } }
+    expect(f.connections.accept({ ...connectionInfo(handleId, 1), server: opts.server, database: opts.database, login }, opts, tid, authentication, attempt).status).toBe('accepted')
+    f.targets.rememberConnection(handleId, tid)
+    f.targets.attachTarget(tid, handleId, true)
+  }
+
+  it('writes non-secret target metadata on AutoRecover and automatically picks up Schedules after a crash when the same server and login reconnect', async () => {
+    const schedule = keptSchedule(1, 'Nightly')
+    const first = bench()
+    first.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    const oldTargetId = uuid(101), newTargetId = uuid(102), profileId = uuid(103), revision = uuid(104)
+    const attempt = first.connections.beginConnect(connectionOptions, 1, oldTargetId)!
+    const authentication: ConnectionAuthentication = {
+      principal: { provider: 'sqlserver', authentication: connectionOptions.authentication, id: 'reader' },
+      credential: { profileId, revision }
+    }
+    expect(first.connections.accept({ ...connectionInfo(uuid(50), 1), server: connectionOptions.server, database: connectionOptions.database, login: 'reader' }, connectionOptions, oldTargetId, authentication, attempt).status).toBe('accepted')
+    first.targets.rememberConnection(uuid(50), oldTargetId)
+    first.targets.attachTarget(oldTargetId, uuid(50), true)
+    const openId = first.schedules.open(uuid(50))
+    await settled()
+    first.schedules.select(openId, '1')
+    first.schedules.update(openId, { ...scheduleFieldsOf(schedule), name: 'Nightly renamed' })
+    await first.recovery.flush()
+    const written = first.api.writeRecovery.mock.calls.map(([record]) => record).find(record => record.kind === 'agentSchedules')!
+    expect(written.targetId).toBe(oldTargetId)
+    expect(written.target).toMatchObject({
+      options: { server: connectionOptions.server, authentication: connectionOptions.authentication, username: connectionOptions.username },
+      expectedPrincipal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' }
+    })
+    expect('credential' in (written.target ?? {})).toBe(false)
+    expect(JSON.stringify(written.target)).not.toContain('password')
+    expect(recoveryWriteSchema.safeParse(written).success).toBe(true)
+
+    // Crash and restart on a fresh workspace that does NOT contain oldTargetId: Recover Selected, then connect to server-a.
+    const second = bench()
+    second.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    second.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'agentSchedules', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    second.api.texts.set(written.id, { text: written.text, kind: 'agentSchedules', eol: 'lf', targetId: written.targetId, target: written.target })
+    await second.recovery.recover([written.id])
+
+    const recovered = second.documents.getSnapshot().documents.find(doc => doc.kind === 'agentSchedules')!
+    expect(recovered.targetId).toBe(oldTargetId)
+    expect(recovered.connectionId).toBeUndefined()
+    expect(second.schedules.get(recovered.id)).toMatchObject({ restored: true })
+    // Registered offline as hidden with resumeWanted: false and no credential reference so it never clutters Object Explorer, triggers silent startup reconnect, or hijacks ConnectDialog matchingTarget.
+    expect(second.connectionTargets.get(oldTargetId)).toMatchObject({ inExplorer: false, resumeWanted: false, lifecycle: { state: 'disconnected' } })
+    expect(second.connectionTargets.get(oldTargetId)?.credential).toBeUndefined()
+
+    // User connects to the same server + login via a new target id: Schedules automatically picks it up, rereads, and enables Save/Refresh.
+    connectOn(second, newTargetId, uuid(60))
+    await settled()
+    expect(second.documents.get(recovered.id)).toMatchObject({ targetId: newTargetId, connectionId: uuid(60), dirty: true })
+    expect(second.schedules.live(recovered.id)).toBe(true)
+    expect(second.schedules.get(recovered.id)?.restored).toBeUndefined()
+    expect(second.schedules.get(recovered.id)?.drafts['1']?.fields.name).toBe('Nightly renamed')
+    expect(second.schedules.canSave(recovered.id)).toBe(true)
+    // The old hidden offline target is pruned once no document references it.
+    expect(second.connectionTargets.get(oldTargetId)).toBeUndefined()
+  })
+
+  it('attaches immediately when the same server and login are already connected before Recover Selected, updating displayName and tab title', async () => {
+    const schedule = keptSchedule(1, 'Nightly')
+    const first = bench()
+    first.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    connectOn(first, uuid(111), uuid(50), { ...connectionOptions, displayName: 'Old Primary' })
+    const openId = first.schedules.open(uuid(50))
+    await settled()
+    first.schedules.select(openId, '1')
+    first.schedules.update(openId, { ...scheduleFieldsOf(schedule), name: 'Already live edit' })
+    await first.recovery.flush()
+    const written = first.api.writeRecovery.mock.calls.map(([record]) => record).find(record => record.kind === 'agentSchedules')!
+
+    const second = bench()
+    second.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    const newTargetId = uuid(112)
+    connectOn(second, newTargetId, uuid(60), { ...connectionOptions, displayName: 'New Primary' })
+    second.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'agentSchedules', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    second.api.texts.set(written.id, { text: written.text, kind: 'agentSchedules', eol: 'lf', targetId: written.targetId, target: written.target })
+    await second.recovery.recover([written.id])
+    await settled()
+
+    const recovered = second.documents.getSnapshot().documents.find(doc => doc.kind === 'agentSchedules')!
+    expect(recovered).toMatchObject({ targetId: newTargetId, connectionId: uuid(60), name: 'Schedules - New Primary' })
+    expect(second.schedules.live(recovered.id)).toBe(true)
+    expect(second.schedules.get(recovered.id)?.server).toBe('New Primary')
+    expect(second.schedules.get(recovered.id)?.restored).toBeUndefined()
+    expect(second.schedules.get(recovered.id)?.drafts['1']?.fields.name).toBe('Already live edit')
+  })
+
+  it('never silently rebinds across a different login, different TLS setting, or legacy recovery copy without target metadata, and allows explicit rebind', async () => {
+    const schedule = keptSchedule(1, 'Nightly')
+    const first = bench()
+    first.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    connectOn(first, uuid(121), uuid(50), connectionOptions, 'sa')
+    const openId = first.schedules.open(uuid(50))
+    await settled()
+    first.schedules.select(openId, '1')
+    first.schedules.update(openId, { ...scheduleFieldsOf(schedule), name: 'Kept edit' })
+    await first.recovery.flush()
+    const written = first.api.writeRecovery.mock.calls.map(([record]) => record).find(record => record.kind === 'agentSchedules')!
+
+    // 1. Different login on the same server -> must NOT silently rebind.
+    const diffLogin = bench()
+    diffLogin.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    diffLogin.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'agentSchedules', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    diffLogin.api.texts.set(written.id, { text: written.text, kind: 'agentSchedules', eol: 'lf', targetId: written.targetId, target: written.target })
+    await diffLogin.recovery.recover([written.id])
+    const doc1 = diffLogin.documents.getSnapshot().documents.find(doc => doc.kind === 'agentSchedules')!
+    connectOn(diffLogin, uuid(122), uuid(60), { ...connectionOptions, username: 'appuser' }, 'appuser')
+    await settled()
+    expect(diffLogin.schedules.live(doc1.id)).toBe(false)
+    expect(diffLogin.schedules.get(doc1.id)?.restored).toBe(true)
+    expect(diffLogin.api.describeObject).not.toHaveBeenCalled()
+
+    // Explicit rebind ("Use this connection") attaches, rereads, preserves the edit, and enables Save.
+    expect(diffLogin.targets.rebindKeptDocument(doc1.id, uuid(60))).toBe(true)
+    await settled()
+    expect(diffLogin.documents.get(doc1.id)).toMatchObject({ targetId: uuid(122), connectionId: uuid(60) })
+    expect(diffLogin.schedules.live(doc1.id)).toBe(true)
+    expect(diffLogin.schedules.get(doc1.id)?.restored).toBeUndefined()
+    expect(diffLogin.schedules.get(doc1.id)?.drafts['1']?.fields.name).toBe('Kept edit')
+    expect(diffLogin.schedules.canSave(doc1.id)).toBe(true)
+
+    // 2. Different TLS setting (trustServerCertificate flipped) -> must NOT silently rebind.
+    const diffTls = bench()
+    diffTls.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    diffTls.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'agentSchedules', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    diffTls.api.texts.set(written.id, { text: written.text, kind: 'agentSchedules', eol: 'lf', targetId: written.targetId, target: written.target })
+    await diffTls.recovery.recover([written.id])
+    const doc2 = diffTls.documents.getSnapshot().documents.find(doc => doc.kind === 'agentSchedules')!
+    connectOn(diffTls, uuid(123), uuid(61), { ...connectionOptions, trustServerCertificate: !connectionOptions.trustServerCertificate }, 'sa')
+    await settled()
+    expect(diffTls.schedules.live(doc2.id)).toBe(false)
+    expect(diffTls.schedules.get(doc2.id)?.restored).toBe(true)
+
+    // 3. Legacy recovery copy without `target` metadata -> must NOT silently rebind, but explicit rebind works.
+    const legacy = bench()
+    legacy.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    legacy.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'agentSchedules', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    legacy.api.texts.set(written.id, { text: written.text, kind: 'agentSchedules', eol: 'lf', targetId: written.targetId })
+    await legacy.recovery.recover([written.id])
+    const doc3 = legacy.documents.getSnapshot().documents.find(doc => doc.kind === 'agentSchedules')!
+    connectOn(legacy, uuid(124), uuid(62), connectionOptions, 'sa')
+    await settled()
+    expect(legacy.schedules.live(doc3.id)).toBe(false)
+    expect(legacy.targets.rebindKeptDocument(doc3.id, uuid(62))).toBe(true)
+    await settled()
+    expect(legacy.schedules.live(doc3.id)).toBe(true)
+    expect(legacy.schedules.get(doc3.id)?.restored).toBeUndefined()
+  })
+
+  it('supports explicit rebinding across all kept SQL Server Agent document kinds', async () => {
+    const operatorModel = (): AgentOperatorDocumentModel => ({ ...gridModel(), operator: operator(9, 'DBA') })
+    const setupDescribe = (f: ReturnType<typeof bench>) => {
+      const read = f.api.describeObject.getMockImplementation()!
+      f.api.describeObject.mockImplementation(async params => {
+        const value = { agentAlert: { agentAlertDocument: alertModel() }, agentOperator: { agentOperatorDocument: operatorModel() }, agentOperators: { agentOperators: gridModel() } }[params.dialog as string]
+        return value ? { ok: true, value: { ...value, elapsedMs: 1 } as ActionDescribeResult } : read(params)
+      })
+    }
+    const source = bench()
+    setupDescribe(source)
+    connectOn(source, uuid(131), uuid(50))
+    const on = uuid(50)
+    const jobId = source.jobDocuments.openJob(on, 'Nightly load')
+    const alertId = source.alertDocuments.open(on, { kind: 'agentAlert', name: 'Severity 017' })
+    const operatorId = source.operatorDocuments.open(on, { kind: 'agentOperator', name: 'DBA' })
+    const operatorsId = source.operatorsDocuments.open(on, { kind: 'agent' })
+    const proxyId = source.proxyDocuments.openProxy(on, 'FileShareWriter')
+    const credId = source.credentialDocuments.openCredential(on, 'FileShareWriterCred')
+    await settled()
+    source.jobDocuments.updateDraft(jobId, { description: 'Mine' })
+    source.alertDocuments.updateDraft(alertId, draft => ({ ...draft, delay: 300 }))
+    source.operatorDocuments.updateDraft(operatorId, draft => ({ ...draft, email: 'mine@example.test' }))
+    source.operatorsDocuments.updateDraft(operatorsId, matrix => withCell(matrix, 'Severity 017', 'Backup', notifyEmail))
+    source.proxyDocuments.updateDraft(proxyId, { description: 'Mine' })
+    source.credentialDocuments.updateDraft(credId, { identity: 'CONTOSO\\svc-new' })
+
+    const kinds = [
+      { kind: 'agentJob' as const, state: source.documents.keepCustom(jobId)!, name: 'Job Properties - Nightly load', live: (f: ReturnType<typeof bench>, id: string) => f.jobDocuments.live(id), restored: (f: ReturnType<typeof bench>, id: string) => f.jobDocuments.get(id)?.restored },
+      { kind: 'agentAlert' as const, state: source.documents.keepCustom(alertId)!, name: 'Alert Properties - Severity 017', live: (f: ReturnType<typeof bench>, id: string) => f.alertDocuments.live(id), restored: (f: ReturnType<typeof bench>, id: string) => f.alertDocuments.get(id)?.restored },
+      { kind: 'agentOperator' as const, state: source.documents.keepCustom(operatorId)!, name: 'Operator Properties - DBA', live: (f: ReturnType<typeof bench>, id: string) => f.operatorDocuments.live(id), restored: (f: ReturnType<typeof bench>, id: string) => f.operatorDocuments.get(id)?.restored },
+      { kind: 'agentOperators' as const, state: source.documents.keepCustom(operatorsId)!, name: 'Operators and Notifications', live: (f: ReturnType<typeof bench>, id: string) => f.operatorsDocuments.live(id), restored: (f: ReturnType<typeof bench>, id: string) => f.operatorsDocuments.get(id)?.restored },
+      { kind: 'agentProxy' as const, state: source.documents.keepCustom(proxyId)!, name: 'Proxy Account Properties - FileShareWriter', live: (f: ReturnType<typeof bench>, id: string) => f.proxyDocuments.live(id), restored: (f: ReturnType<typeof bench>, id: string) => f.proxyDocuments.get(id)?.restored },
+      { kind: 'credential' as const, state: source.documents.keepCustom(credId)!, name: 'Credential Properties - FileShareWriterCred', live: (f: ReturnType<typeof bench>, id: string) => f.credentialDocuments.live(id), restored: (f: ReturnType<typeof bench>, id: string) => f.credentialDocuments.get(id)?.restored }
+    ]
+
+    const fresh = bench()
+    setupDescribe(fresh)
+    connectOn(fresh, uuid(132), uuid(60))
+    for (const item of kinds) {
+      const doc = fresh.documents.reopenKept(item.kind, { name: item.name, state: item.state, targetId: uuid(131) })
+      expect(item.live(fresh, doc.id)).toBe(false)
+      expect(fresh.targets.rebindKeptDocument(doc.id, uuid(60))).toBe(true)
+      await settled()
+      expect(item.live(fresh, doc.id)).toBe(true)
+      expect(item.restored(fresh, doc.id)).toBeUndefined()
+    }
+  })
+
+  it('matches a uniquely matching live target even when the old targetId is already offline and database casing differs', async () => {
+    const schedule = keptSchedule(1, 'Nightly')
+    const first = bench()
+    first.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    const oldTargetId = uuid(141), liveTargetId = uuid(142)
+    connectOn(first, oldTargetId, uuid(50), { ...connectionOptions, database: 'master' }, 'sa')
+    const openId = first.schedules.open(uuid(50))
+    await settled()
+    first.schedules.select(openId, '1')
+    first.schedules.update(openId, { ...scheduleFieldsOf(schedule), name: 'Case-insensitive db' })
+    await first.recovery.flush()
+    const written = first.api.writeRecovery.mock.calls.map(([record]) => record).find(record => record.kind === 'agentSchedules')!
+
+    const second = bench()
+    second.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    // Seed oldTargetId as an offline target (e.g. from workspace or a previous recovered document) AND connect liveTargetId with uppercase database.
+    second.connectionTargets.add({
+      id: oldTargetId,
+      options: written.target!.options,
+      details: { autoReconnect: 'inherit' },
+      expectedPrincipal: written.target!.expectedPrincipal,
+      inExplorer: false,
+      resumeWanted: false
+    })
+    connectOn(second, liveTargetId, uuid(60), { ...connectionOptions, database: 'MASTER' }, 'sa')
+    second.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'agentSchedules', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    second.api.texts.set(written.id, { text: written.text, kind: 'agentSchedules', eol: 'lf', targetId: written.targetId, target: written.target })
+    await second.recovery.recover([written.id])
+    await settled()
+
+    const recovered = second.documents.getSnapshot().documents.find(doc => doc.kind === 'agentSchedules')!
+    expect(recovered).toMatchObject({ targetId: liveTargetId, connectionId: uuid(60) })
+    expect(second.schedules.live(recovered.id)).toBe(true)
+    expect(second.schedules.get(recovered.id)?.restored).toBeUndefined()
+  })
+
+  it('preserves displayName and clears stale login when explicitly rebinding a kept Agent document', async () => {
+    const first = bench()
+    connectOn(first, uuid(151), uuid(50), { ...connectionOptions, displayName: 'Old Alias' }, 'old_login')
+    const jobId = first.jobDocuments.openJob(uuid(50), 'Nightly load')
+    await settled()
+    first.jobDocuments.updateDraft(jobId, { description: 'Edited' })
+    const state = first.documents.keepCustom(jobId)!
+
+    const second = bench()
+    const newTargetId = uuid(152), newConnId = uuid(60)
+    const winOpts = { server: connectionOptions.server, database: 'master', authentication: 'windows' as const, trustServerCertificate: true, encrypt: 'mandatory' as const, displayName: 'Prod Primary' }
+    const attempt = second.connections.beginConnect(winOpts, 1, newTargetId)!
+    const auth: ConnectionAuthentication = { principal: { provider: 'sqlserver', authentication: 'windows', id: 'CONTOSO\\dba' } }
+    expect(second.connections.accept({ ...connectionInfo(newConnId, 1), server: winOpts.server, database: 'master', displayName: 'Prod Primary', login: undefined }, winOpts, newTargetId, auth, attempt).status).toBe('accepted')
+    second.targets.rememberConnection(newConnId, newTargetId)
+    second.targets.attachTarget(newTargetId, newConnId, true)
+
+    const doc = second.documents.reopenKept('agentJob', { name: 'Job Properties - Nightly load', state, targetId: uuid(151) })
+    expect(second.jobDocuments.get(doc.id)).toMatchObject({ server: 'Old Alias', login: 'old_login' })
+
+    expect(second.targets.rebindKeptDocument(doc.id, newConnId)).toBe(true)
+    await settled()
+    expect(second.jobDocuments.get(doc.id)).toMatchObject({ server: 'Prod Primary' })
+    expect(second.jobDocuments.get(doc.id)?.login).toBeUndefined()
+  })
+
+  it('connectSavedProfile (Connect Folder) opens a fresh target with saved password, auto-rebinds recovered Schedules, and prunes the old hidden target', async () => {
+    const schedule = keptSchedule(1, 'Nightly')
+    const first = bench()
+    first.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    const oldTargetId = uuid(161), profileId = uuid(162), revision = uuid(163), newConnId = uuid(164)
+    connectOn(first, oldTargetId, uuid(50), connectionOptions, 'reader')
+    const openId = first.schedules.open(uuid(50))
+    await settled()
+    first.schedules.select(openId, '1')
+    first.schedules.update(openId, { ...scheduleFieldsOf(schedule), name: 'Folder connect edit' })
+    await first.recovery.flush()
+    const written = first.api.writeRecovery.mock.calls.map(([record]) => record).find(record => record.kind === 'agentSchedules')!
+
+    const second = bench()
+    second.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    second.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'agentSchedules', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    second.api.texts.set(written.id, { text: written.text, kind: 'agentSchedules', eol: 'lf', targetId: written.targetId, target: written.target })
+    await second.recovery.recover([written.id])
+
+    const recovered = second.documents.getSnapshot().documents.find(doc => doc.kind === 'agentSchedules')!
+    expect(second.connectionTargets.get(oldTargetId)).toMatchObject({ inExplorer: false })
+    expect(second.connectionTargets.get(oldTargetId)?.credential).toBeUndefined()
+
+    const connectSpy = vi.fn(async (_options: typeof connectionOptions, request?: { targetId?: string }) => ({
+      ok: true as const,
+      value: {
+        ...connectionInfo(newConnId, 1),
+        server: connectionOptions.server,
+        database: connectionOptions.database,
+        login: 'reader',
+        targetId: request?.targetId,
+        authentication: {
+          principal: { provider: 'sqlserver' as const, authentication: 'sql' as const, id: 'reader' },
+          credential: { profileId, revision }
+        }
+      }
+    }))
+    const acceptSpy = vi.fn(async () => ({ ok: true as const, value: { accepted: true, retained: true } }))
+    const cancelSpy = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const outcome = await connectSavedProfile({
+      api: { connect: connectSpy as never, acceptConnectionRequest: acceptSpy as never, cancelConnectionRequests: cancelSpy as never },
+      connections: second.connections,
+      targets: second.targets,
+      backend: second.backend,
+      documents: second.documents
+    }, {
+      kind: 'sql',
+      hasSavedPassword: true,
+      profile: {
+        id: profileId,
+        options: connectionOptions,
+        favorite: false,
+        registered: false,
+        saved: true,
+        autoReconnect: 'inherit'
+      }
+    })
+
+    expect(outcome).toEqual({ ok: true, connectionId: newConnId })
+    const sentTargetId = connectSpy.mock.calls[0]?.[1]?.targetId
+    expect(sentTargetId).toBeTruthy()
+    expect(sentTargetId).not.toBe(oldTargetId)
+    await settled()
+
+    expect(second.documents.get(recovered.id)).toMatchObject({ targetId: sentTargetId, connectionId: newConnId, dirty: true })
+    expect(second.schedules.live(recovered.id)).toBe(true)
+    expect(second.schedules.get(recovered.id)?.restored).toBeUndefined()
+    expect(second.schedules.get(recovered.id)?.drafts['1']?.fields.name).toBe('Folder connect edit')
+    expect(second.connectionTargets.get(oldTargetId)).toBeUndefined()
+  })
+
+  it('connectSavedProfile does not hijack a hidden SQL target without expectedPrincipal, never leaks a ghost Explorer node on failure, and never silently rebinds unverified docs', async () => {
+    const schedule = keptSchedule(1, 'Nightly')
+    const s = encodeKeptState({
+      version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: connectionOptions.server,
+      model: { ...schedulesModel(), schedules: [schedule] } as unknown as Record<string, unknown>,
+      draft: { 1: { base: schedule, fields: { ...scheduleFieldsOf(schedule), name: 'Unverified edit' }, jobs: [] } },
+      extra: { view: 'all', filter: '' }
+    })!
+    const oldTargetId = uuid(171), profileId = uuid(172), revision = uuid(173), newConnId = uuid(174)
+    const f = bench()
+    f.models.schedules = { ...schedulesModel(), schedules: [schedule] }
+    const doc = f.documents.reopenKept('agentSchedules', { name: `Schedules - ${connectionOptions.server}`, state: s, targetId: oldTargetId })
+    // Simulate a hidden recovery target whose unpinned expectedPrincipal was stripped by main.
+    f.connectionTargets.add({
+      id: oldTargetId,
+      options: { server: connectionOptions.server, database: connectionOptions.database, authentication: 'sql', username: connectionOptions.username, trustServerCertificate: connectionOptions.trustServerCertificate, encrypt: connectionOptions.encrypt },
+      details: { autoReconnect: 'inherit' },
+      inExplorer: false,
+      resumeWanted: false
+    })
+    const profile = { id: profileId, options: connectionOptions, favorite: false, registered: false, saved: true, autoReconnect: 'inherit' as const }
+
+    // 1. Failed connect must not hijack oldTargetId or promote a ghost Explorer node.
+    const failConnect = vi.fn(async (_opts: typeof connectionOptions, _request?: { targetId?: string }) => ({ ok: false as const, error: 'Server unreachable.' }))
+    const failed = await connectSavedProfile({
+      api: { connect: failConnect as never, acceptConnectionRequest: vi.fn() as never, cancelConnectionRequests: vi.fn(async () => ({ ok: true as const, value: undefined })) as never },
+      connections: f.connections, targets: f.targets, backend: f.backend, documents: f.documents
+    }, { kind: 'sql', hasSavedPassword: true, profile })
+    expect(failed).toEqual({ ok: false, error: 'Server unreachable.' })
+    expect(failConnect.mock.calls[0]?.[1]?.targetId).not.toBe(oldTargetId)
+    expect(f.connectionTargets.get(oldTargetId)?.inExplorer).toBe(false)
+    expect(f.connectionTargets.getSnapshot().filter(target => target.inExplorer)).toHaveLength(0)
+
+    // 2. Successful connect opens a fresh target and does NOT silently rebind the unverified kept document.
+    const okConnect = vi.fn(async (_opts: typeof connectionOptions, request?: { targetId?: string }) => ({
+      ok: true as const,
+      value: {
+        ...connectionInfo(newConnId, 1), server: connectionOptions.server, database: connectionOptions.database, login: 'reader', targetId: request?.targetId,
+        authentication: { principal: { provider: 'sqlserver' as const, authentication: 'sql' as const, id: 'reader' }, credential: { profileId, revision } }
+      }
+    }))
+    const ok = await connectSavedProfile({
+      api: { connect: okConnect as never, acceptConnectionRequest: vi.fn(async () => ({ ok: true as const, value: { accepted: true, retained: true } })) as never, cancelConnectionRequests: vi.fn(async () => ({ ok: true as const, value: undefined })) as never },
+      connections: f.connections, targets: f.targets, backend: f.backend, documents: f.documents
+    }, { kind: 'sql', hasSavedPassword: true, profile })
+    expect(ok).toEqual({ ok: true, connectionId: newConnId })
+    expect(okConnect.mock.calls[0]?.[1]?.targetId).not.toBe(oldTargetId)
+    await settled()
+    expect(f.schedules.live(doc.id)).toBe(false)
+    expect(f.schedules.get(doc.id)?.restored).toBe(true)
+    expect(f.documents.get(doc.id)?.targetId).toBe(oldTargetId)
   })
 })

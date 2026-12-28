@@ -25,7 +25,7 @@ import { settingsDocumentOptions } from '../../src/renderer/src/services/documen
 import { FileService } from '../../src/renderer/src/services/files'
 import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
-import { RecoveryService } from '../../src/renderer/src/services/recovery'
+import { RecoveryService, recoveryTargetBindings } from '../../src/renderer/src/services/recovery'
 import { UnsavedReviewService } from '../../src/renderer/src/services/unsaved-review'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
 import { SqlFormattingService } from '../../src/renderer/src/services/sql-formatting'
@@ -550,6 +550,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   // AutoRecover's timer runs only when a test advances it.
   const recoveryTimers = manualTimers()
   const recovery = new RecoveryService({ api, documents, files, settings, warn: message => commands.reportWarning(message), timers: recoveryTimers.timers, server: id => connections.get(id)?.server,
+    ...recoveryTargetBindings(connectionTargets),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs) })
   const resultSelection = new ResultSelectionService(results)
   const targets = new TargetService(documents, queries, connections, files, connectionTargets)
