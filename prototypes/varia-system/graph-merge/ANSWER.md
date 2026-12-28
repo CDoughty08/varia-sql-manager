@@ -164,13 +164,14 @@ So Git gave a wrong file without a word in 121 of 1,918, about 6 in 100. In 27 t
 the file of Git is right. The random edits are not like the work of people, so the shares say nothing about real files.
 
 An oracle in the tests judges the random files. It reads the text by itself, line by line, and has its own rules for names, wires and notes. It
-shares no code with the merge or the reader. It says if a file is right, but not if a question was needed. For that there are only the single
-cases and the comparison with Git. The long runs found faults in both. Where the merged file was right, the oracle or the way of making the edits
-was corrected. Where it was not, the merge was. The graphs of this version are 6,000 with seeds from 0 and 24,000 with seeds from 910
-million, and with *Keep going* 3,000 from 0 and 20,000 from 920 million. 20,000 more from 940 million are not in the counts. Those with
-*Keep going* have more edits than in the version before, so they also ask more often. An earlier version passed 180,000 without it, and six of these that had shown faults are tried on every run, so the counts above have 12 merges more. The oracle finds only what it compares: most of
-the list above was added when a review had found a fault there. The edits do not write the same `var` line twice into one block, because the
-oracle cannot tell the two apart. A single case has that.
+shares no code with the merge or the reader. It says if a file is right, but not if a question was needed. For that there are only the single cases
+and the comparison with Git. The long runs found faults in both. Where the merged file was right, the oracle or the way of making the edits was
+corrected. Where it was not, the merge was. The graphs of this version are 6,000 with seeds from 0 and 24,000 with seeds from 910 million, and with
+*Keep going* 3,000 from 0 and 20,000 from 920 million. 20,000 more from 940 million are not in the counts. Those with *Keep going* have more edits
+than in the version before, so they also ask more often. An earlier version passed 180,000 without it, and six of these that had shown faults are
+tried on every run, so the counts above have 12 merges more. The oracle finds only what it compares: most of the list above was added when a review
+had found a fault there. The edits do not write the same `var` line twice into one block, because the oracle cannot tell the two apart. A single
+case has that.
 
 ### Pairs of edits
 
