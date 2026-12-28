@@ -578,6 +578,9 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
       await act(async () => { service.seedDocument({ ...seed, view: 'overview', options, loadingOverview: busy }) })
       expect(shown()).toContain('64 MB')
       expect(shown().includes('Loading')).toBe(busy)
+      // The word stands beside the buttons, not among the views they open.
+      expect(host.querySelectorAll('.qs-overview-jumps')).toHaveLength(1)
+      expect(host.querySelector('.qs-overview-jumps')!.textContent).not.toContain('Loading')
     }
     await act(async () => { root.unmount() })
     host.remove()

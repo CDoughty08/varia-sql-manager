@@ -160,11 +160,13 @@ describe('LogFileViewer Option A', () => {
     expect(area()).toBe('Loading job history…')
     expect(checked()).toEqual(['Nightly'])
     expect(host.querySelector('.lfv-sources')!.textContent).toContain('Reading the jobs…')
+    expect(fixture.logViewer.deleteUnavailable(id)).toBe('The jobs have not been read yet.')
     // The jobs are read, and the sample that named the job answered for the view before it: it says nothing of its runs.
     history.tables.set(`${agentHistoryProbe}:2`, jobs); history.tables.set(`${agentHistoryProbe}:0`, tableOf(0, []))
     await act(async () => { history.deliver(read(2)); await settled() })
     expect(fixture.logViewer.get(id)).toEqual(expect.objectContaining({ checked: [nightly] }))
     expect(fixture.logViewer.get(id)).not.toHaveProperty('pendingJob')
+    expect(fixture.logViewer.deleteUnavailable(id)).not.toBe('The jobs have not been read yet.')
     expect(area()).toContain('Loading job history…')
     expect(area()).not.toContain('No runs')
     expect(checked()).toEqual(['Nightly'])
@@ -189,7 +191,8 @@ describe('LogFileViewer Option A', () => {
     expect(host.querySelector('.lfv-grid')!.textContent).not.toContain('Loading')
     // Unchecked before the jobs are read, the job is not checked again when they are.
     expect(fixture.logViewer.allChecked(id)).toBe('mixed')
-    await act(async () => { fixture.logViewer.toggleSourceCategory(id, 'jobs'); await settled() })
+    await act(async () => { history.set({ status: 'live' }); fixture.logViewer.toggleSourceCategory(id, 'jobs'); await settled() })
+    expect(fixture.logViewer.deleteUnavailable(id)).toContain('Check one or more jobs')
     expect(fixture.logViewer.get(id)).toEqual(expect.objectContaining({ checked: [] }))
     expect(fixture.logViewer.get(id)).not.toHaveProperty('pendingJob')
     history.tables.set(`${agentHistoryProbe}:2`, jobs)

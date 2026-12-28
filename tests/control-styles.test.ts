@@ -162,6 +162,16 @@ describe('shared control styles', () => {
   it('lets the actions of a BigQuery job card take another row before they leave the card', () => {
     for (const row of ['.bq-job-card-actions', '.bq-job-dest-actions']) expect([value(row, 'flex-wrap'), value(row, 'flex-shrink'), value(row, 'flex'), value(row, 'min-width')], row).toEqual(['wrap', undefined, undefined, '0'])
   })
+  it('keeps the header of BigQuery Properties at one height when a failed refresh adds its chip', () => {
+    const own = (selector: string, property: string, narrow = false) => allRules.filter(rule => rule.selector === selector && rule.at.length > 0 === narrow).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    const chip = '.bq-props-state > .state-chip-trigger.document-kept-chip'
+    // The pills and the chip share one line that is as tall without the chip, and the pills give up their words first.
+    expect([own('.bq-props-state', 'display'), own('.bq-props-state', 'flex-wrap'), own('.bq-props-state', 'min-height')]).toEqual(['flex', undefined, own(chip, 'height')])
+    expect(compare(specificity(chip), specificity('.state-chip-trigger.document-kept-chip'))).toBeGreaterThan(0)
+    expect([own('.bq-props-pills', 'grid-auto-flow'), own('.bq-props-pills', 'grid-auto-columns')]).toEqual(['column', 'minmax(48px, max-content)'])
+    // Where the heading wraps, that line is always its own, and the verbs go under the title or not whatever is in it.
+    expect([own('.bq-props-state', 'flex', true), own('.document-heading:has(> .bq-props-state)', 'flex', true)]).toEqual(['1 0 100%', '1 1 0'])
+  })
   it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
     expect(value('.step-list', 'line-height')).toBe('var(--varia-line-sm)')

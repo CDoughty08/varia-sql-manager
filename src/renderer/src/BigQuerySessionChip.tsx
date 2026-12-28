@@ -173,7 +173,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
   useLayoutEffect(() => { placeAgain.current?.() }, [info])
   const placed = !!coords
   useLayoutEffect(() => {
-    if (open && placed && keyboard.current) popover.current?.querySelector<HTMLButtonElement>('button:not(:disabled):not([tabindex="-1"])')?.focus({ preventScroll: true })
+    if (open && placed && keyboard.current) popover.current?.querySelector<HTMLButtonElement>('button:not(:disabled):not([tabindex="-1"])')?.focus()
   }, [open, placed])
   if (!bigQuery || !tab) return null
   const chip = sessionChipModel(info, fresh, billing)
@@ -192,7 +192,8 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
     const at = items.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLElement)
     const next = event.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at + 1) % items.length
     event.preventDefault(); event.stopPropagation()
-    items[next]?.focus({ preventScroll: true })
+    // In a very short window the whole popover scrolls, and the focus brings its control into view.
+    items[next]?.focus()
   }
   const temps = info?.tempTables ?? [], more = (info?.tempTableCount ?? 0) - temps.length
   const host = open ? trigger.current?.ownerDocument.body : undefined

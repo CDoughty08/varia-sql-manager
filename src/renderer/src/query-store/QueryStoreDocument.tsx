@@ -437,13 +437,13 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   </div>
                 </div>
 
-                <div className="qs-overview-jumps">
+                <div className="qs-overview-tools">
                   <div className="qs-overview-jumps" role="group" aria-label="Open Query Store view">
-                  {(['regressed', 'topResource', 'tracked', 'forcedPlans'] as const).map(v => (
-                    <button key={v} type="button" className="qs-btn" disabled={qsOff || doc.disconnected} onClick={() => queryStore.setView(documentId, v)}>
-                      {queryStoreViewSpecs[v].label}
-                    </button>
-                  ))}
+                    {(['regressed', 'topResource', 'tracked', 'forcedPlans'] as const).map(v => (
+                      <button key={v} type="button" className="qs-btn" disabled={qsOff || doc.disconnected} onClick={() => queryStore.setView(documentId, v)}>
+                        {queryStoreViewSpecs[v].label}
+                      </button>
+                    ))}
                   </div>
                   {ranking && <span className="qs-pane-meta">Loading…</span>}
                 </div>

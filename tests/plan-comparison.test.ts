@@ -20,6 +20,10 @@ describe('the differences tables', () => {
       const name = startMostWidth(differenceWidths[table.columns[0].name], width)!, left = startMostWidth(differenceWidths.Left, width - name)!
       expect(Math.abs(startMostWidth(differenceWidths.Right, width - name - left)! - left), `values in ${width} px`).toBeLessThanOrEqual(1)
     }
+    // The metrics' names give up room last: beside Object Explorer in a 1024 px window they have what the values and the change can spare.
+    const name = differenceWidths[operatorDifferences(node('a'), node('b')).columns[0].name]
+    expect([startMostWidth(name, 680), startMostWidth(differenceWidths.Left, 680 - 256)]).toEqual([256, 92])
+    expect(startMostWidth(name, 1160)).toBe(400)
   })
 })
 describe('conservative deterministic matching', () => {

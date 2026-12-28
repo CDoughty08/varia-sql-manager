@@ -647,11 +647,13 @@ export function BigQueryInspectorBody({
   const retry = live ? () => controller.refresh({ keepDdl: true }) : undefined
   const refreshFailed = value && view.error
   const state = <>
-    <span className="bq-props-pills">
-      <StatusPill tone="neutral" variant="tag" size="small" label="BigQuery" />
-      {pills.map(pill => <StatusPill key={pill.id} tone={pill.tone} size="small" icon={null} label={pill.label} title={pill.title} />)}
+    <span className="bq-props-state">
+      <span className="bq-props-pills">
+        <StatusPill tone="neutral" variant="tag" size="small" label="BigQuery" />
+        {pills.map(pill => <StatusPill key={pill.id} tone={pill.tone} size="small" icon={null} label={pill.label} title={pill.title} />)}
+      </span>
+      {refreshFailed && <RefreshFailedChip message={refreshFailed} context={errorContext} retry={retry} />}
     </span>
-    {refreshFailed && <RefreshFailedChip message={refreshFailed} context={errorContext} retry={retry} />}
     {/* There before the failure is, or a screen reader would not announce it. */}
     <span className="visually-hidden" role="status">{refreshFailed ? `Refresh failed. ${refreshFailed}` : ''}</span>
   </>

@@ -938,7 +938,9 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!state) return 'Open the Log File Viewer first.'
     if (state.confirm?.running) return 'Delete History is running.'
     const checked = this.checkedJobs(id)
+    const unread = state.pendingJob !== undefined || checked.length === 0 && state.checked?.length !== 0 && !this.handles.get(id)?.table(agentHistoryProbe, 2)
     return deleteHistoryUnavailable({
+      unread,
       role: this.role(id), purge: state.profile.status === 'ready' ? state.profile.profile.purgeHistory : undefined, checked: checked.length, live: this.live(id)
     })
   }

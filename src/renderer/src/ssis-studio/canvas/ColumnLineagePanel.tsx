@@ -154,7 +154,8 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           onClick={() => setPanelTab('lineage')}
         >
           <TabLabel text="Lineage" />
-          {!unread && <span className="ssis-sub-tab-count">{Object.keys(tracesByLineageId).length}</span>}
+          {/* An unread Data Flow has no count, but its room is kept, so Diagnostics stays put when the count comes. */}
+          <span className="ssis-sub-tab-count" data-room={unread ? 'empty' : ''} aria-hidden={unread ? true : undefined}>{unread ? '' : Object.keys(tracesByLineageId).length}</span>
         </button>
         <button
           type="button"

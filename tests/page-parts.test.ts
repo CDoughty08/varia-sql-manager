@@ -376,11 +376,19 @@ describe('a choice of one', () => {
       expect(popover().contains(document.activeElement) && document.activeElement !== temps()).toBe(true)
       // While documents are busy the mode cannot be chosen, and Tab goes past it instead of staying on the list.
       act(() => { open = { ...open, busy: true }; changed() })
+      // In a window too short for the rest too, the popover scrolls, so each stop is brought into view: nothing holds the scroll back.
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
       const focused = () => document.activeElement === temps() ? 'list' : document.activeElement!.textContent
       act(() => { temps().focus() })
       const order = [1, 2, 3].map(() => { press('Tab'); return focused() })
       expect(order.filter(name => name === 'list')).toHaveLength(1)
       expect(order).toContain('Close')
+      expect(focus.mock.calls.slice(-3)).toEqual([[], [], []])
+      press('Escape')
+      focus.mockClear()
+      act(() => { chip.click() })
+      expect(popover().contains(document.activeElement)).toBe(true)
+      expect(focus.mock.calls.at(-1)).toEqual([])
     } finally { Object.defineProperty(window, 'innerHeight', { configurable: true, value: height }); vi.restoreAllMocks() }
     expect([declared('.bigquery-session-temps .bigquery-session-value', 'overflow-y'), declared('.bigquery-session-popover', 'overflow')]).toEqual(['auto', 'hidden auto'])
     // The ring of the list stands beside its names, which keep their place.
