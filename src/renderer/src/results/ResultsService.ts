@@ -424,6 +424,8 @@ export interface GridViewState {
   rowsBefore?: number
   /** The width the values of the column that fills the grid (`fillColumn`) ask for, which it never goes under. */
   fillBase?: number; selection?: GridSelection
+  /** The owner cleared the selection (GridView.clearSelection): no first cell becomes current until a press or a key selects. */
+  cleared?: boolean
   /** Opt-in for this comparison's statistics. A replacement result starts without it. */
   profileStatistics?: boolean
   /** A follow-tail grid (a live log): whether its last frame showed the last row. A grid built over a state with false

@@ -4914,6 +4914,11 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; overflow-wrap: anywhere; }
 .ssis-references-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--varia-space-2); align-items: start; }
 .ssis-references-field > label, .ssis-references-label { padding-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
+/* What a typed value must be sits under its field, closer than the next field. */
+.ssis-references-field > .property-field-note, .ssis-references-field > .property-field-error { grid-column: 2; margin-top: calc(-1 * var(--varia-space-1)); }
+/* The note and the room of the longest one share a place. */
+.ssis-value-rule { display: grid; grid-column: 2; margin-top: calc(-1 * var(--varia-space-1)); }
+.ssis-value-rule > p { grid-area: 1 / 1; margin: 0; }
 .ssis-references-field > label.checkbox-label { color: var(--varia-foreground); }
 .ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
 .ssis-references-picker > .search-field { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
@@ -6816,7 +6821,9 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-task-delta[data-tone="running"] { color: var(--varia-list-highlightForeground); font-weight: 600; }
 .ssis-timeline-row[data-running] .ssis-task { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-list-highlightForeground); }
 .ssis-run-state-pills { display: contents; }
-.ssis-run-state-pills > .status-pill, .ssis-run-state-pills > .live-pill { flex: none; align-self: center; }
+.ssis-run-state-pills > .status-pill { flex: none; align-self: center; }
+.ssis-run-state-pills > .live-pill { flex: 0 1 auto; align-self: center; min-width: 30px; }
+.ssis-run-state-pills > .live-pill > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A stop on its way takes the room the heading has left, down to its icons, which have their place before it comes. */
 .document-heading .state-chip-trigger.ssis-state-chip.fill, .ssis-stopping-room { box-sizing: border-box; flex: 1 1 0; min-width: 48px; max-width: max-content; }
 .document-heading .ssis-stopping-room { flex: none; width: 48px; }
@@ -6836,8 +6843,9 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-stopping { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; padding: 0; list-style: none; }
 .ssis-stopping > li { display: flex; align-items: center; gap: var(--varia-space-3); }
 .ssis-stopping span { flex: 1; min-width: 0; }
-/* Which run this is stays whole in the header; what it ran gives way first. */
-.document-frame[data-ssis-run] .document-title { flex: none; }
+/* Which list or run this is stays whole in the header: the words beside it give way first, then the live state's. A package's
+   page is named after the package, which can be long, so that title may still be cut. */
+.ssis-monitor-list .document-title, .document-frame[data-ssis-run] .document-title { flex: none; }
 .ssis-steps { display: inline-flex; gap: var(--varia-space-1); }
 .ssis-step { justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; }
 /* The run stepped from, while the next is read: dimmed once that takes longer than a moment. */
@@ -6984,7 +6992,7 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .object-dialog-grid.ssis-exec-table th:first-child, .object-dialog-grid.ssis-exec-table td:first-child { border-left-width: 1px; }
 .object-dialog-grid.ssis-exec-table th { position: sticky; top: 0; z-index: 1; border-top-width: 1px; }
 .ssis-exec-table th[data-column="word"] { width: 6em; }
-.ssis-exec-table th[data-column="source"] { width: max(7em, 34cqw - 8em); }
+.ssis-exec-table th[data-column="source"] { width: max(9em, 34cqw - 8em); }
 .ssis-exec-table th[data-column="action"] { width: 9em; }
 .ssis-exec-table th[data-column="handling"] { width: 10em; }
 /* One row height whether a row holds a field or words. */
@@ -6994,6 +7002,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-exec-table td > input[type="checkbox"] { display: block; }
 .ssis-exec-table td > button { height: var(--varia-control); padding-block: 0; }
 .properties-table > .ssis-exec-table td[data-column="source"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* What is wrong is read, not cut: on two lines where one is too short, which the row has the height for as it is. */
+.properties-table > .ssis-exec-table td[data-invalid] { position: relative; padding-block: 0; color: var(--varia-errorForeground); line-height: var(--varia-line-xs); white-space: normal; }
 .ssis-exec-table tr[data-overridden] { background: var(--varia-list-hoverBackground); }
 .ssis-exec-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-0) var(--varia-space-2); }
 .ssis-exec-name > :where(bdi), .ssis-exec-name > :where(label), .ssis-exec-name > :where(span) { min-width: 0; max-width: 100%; }
@@ -8193,6 +8203,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .workspace-switch-btn > .status-dot[data-run="running"]::before { content: ''; position: absolute; inset: -2px; box-sizing: border-box; border: 2px solid var(--varia-badge-background); border-top-color: var(--varia-focusBorder); border-radius: 50%; animation: oe-spin var(--varia-motion-spin) linear infinite; }
 :root.varia-reduced-motion .workspace-switch-btn > .status-dot[data-run="running"]::before { animation: none; }
 .workspace-switch-btn > .status-dot[data-run="finished"] { background: var(--varia-focusBorder); box-shadow: 0 0 0 1px var(--varia-focusBorder); }
+/* In the place of SSIS Studio's icon, whose width it keeps. */
+#workspace-tab-ssis > .status-dot { margin: 0 calc((var(--varia-glyph-sm) - 6px) / 2); }
 .workspace-switch-count { display: inline-flex; align-items: center; justify-content: center; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .workspace-switch-count[data-empty] { visibility: hidden; }
 .workspace-switch-btn.active .workspace-switch-count { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
@@ -11189,41 +11201,17 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   text-overflow: ellipsis;
 }
 .ssis-dv-btn { height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); white-space: nowrap; }
-.ssis-dv-notice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: var(--varia-size-xs);
-  border-bottom: 1px solid var(--varia-editorGroup-border);
-  background: var(--varia-editorWidget-background);
-  color: var(--varia-foreground);
-}
-.ssis-dv-notice.is-warn { background: var(--varia-banner-warningBackground); }
-.ssis-dv-notice.is-err { background: var(--varia-banner-errorBackground); }
-.ssis-dv-notice.is-ok { background: var(--varia-sideBar-background); }
-.ssis-dv-notice > span:not(.codicon) { flex: 1 1 200px; min-width: 0; }
-/* The choices of an export stay together: beside the text, or below it at the end where the text would be a narrow column. */
-.ssis-dv-notice:has(> .ssis-dv-notice-actions) > span:not(.codicon) { flex-basis: min(320px, calc(100% - var(--varia-glyph-md) - 8px)); }
-.ssis-dv-notice-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
-.ssis-dv-find-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--varia-editorGroup-border);
-  background: var(--varia-sideBar-background);
-}
-.ssis-dv-find-input {
-  width: 240px;
-  max-width: 45vw;
-}
-.ssis-dv-find-count {
-  font-size: var(--varia-size-xs);
-  color: var(--varia-descriptionForeground);
-  font-variant-numeric: tabular-nums;
-  min-width: 68px;
+.state-chip-popover.ssis-dv-export-popover { width: min(440px, calc(100vw - 16px)); max-width: none; }
+.ssis-dv-export { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-2); }
+.ssis-dv-export > p { margin: 0; overflow-wrap: anywhere; }
+.ssis-dv-export-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); }
+.ssis-dv-export-actions > .segmented { margin-inline-end: auto; }
+/* One control high, from the edge of the toolbar over the grid's 22px header to the space above the first row's text, so a
+   match there stays readable; clear of the scroll bar. */
+.ssis-dv-find-bar { position: absolute; top: calc(-1 * var(--varia-space-0)); right: var(--varia-space-3); z-index: 6; width: 440px; max-width: calc(100% - var(--varia-space-5)); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.ssis-dv-find-count { flex: none; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
+@container ssis-dv (max-width: 399px) {
+  .ssis-dv-find-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .ssis-dv-body {
   position: relative;

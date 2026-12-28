@@ -551,6 +551,62 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     }
   })
 
+  it('says on the SSIS Studio tab how a package ended behind SQL Workbench, until SSIS Studio is shown', () => {
+    const fixture = workbenchFixture()
+    const studio = new SnapshotStore<{ readonly executionsByPackage: Readonly<Record<string, { readonly status: string }>> }>({ executionsByPackage: {} })
+    const run = (states: Readonly<Record<string, string>>) => act(() => { (studio as unknown as { publish(next: unknown): void }).publish({ executionsByPackage: Object.fromEntries(Object.entries(states).map(([id, status]) => [id, { status }])) }) })
+    const popped = new Set<string>(), open = new Set(['A', 'B', 'C', 'D'])
+    const workbench = {
+      ...fixture, ssisStudio: studio,
+      ssisDocuments: { ...fixture.ssisDocuments, getSnapshot: () => ({ documents: [...open].map(id => ({ id: `pkg:${id}`, kind: 'package', packageId: id, name: `${id}.dtsx` })) }) },
+      ssisEditorGroups: { windowOf: (id: string) => popped.has(id) ? 'window-2' : undefined }
+    } as unknown as Workbench
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const tab = () => host.querySelector<HTMLElement>('#workspace-tab-ssis')!
+    const state = () => [tab().querySelector('.status-dot')?.getAttribute('data-run'), tab().querySelector('.visually-hidden')?.textContent, /\((.*?)\)/.exec(tab().title)?.[1]]
+    const none = [undefined, undefined, 'author, script, build, and deploy SSIS solutions']
+    try {
+      act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(WorkspaceSwitcher) })) })
+      run({ A: 'running', B: 'running' })
+      run({ A: 'failed', B: 'running' })
+      expect(state()).toEqual([undefined, undefined, '1 package running; A.dtsx failed'])
+      run({ A: 'failed', B: 'succeeded' })
+      expect(state()).toEqual(['finished', '(packages finished)', 'B.dtsx succeeded, A.dtsx failed'])
+      act(() => { fixture.workspace.switchTo('ssis') })
+      expect(state()).toEqual(none)
+      // What ended in sight is not news later.
+      run({ A: 'running', B: 'succeeded' })
+      run({ A: 'cancelled', B: 'succeeded' })
+      act(() => { fixture.workspace.switchTo('sql') })
+      expect(state()).toEqual(none)
+      open.delete('A')
+      run({ A: 'running' })
+      run({ A: 'failed' })
+      expect(state()).toEqual(none)
+      open.add('A')
+      popped.add('pkg:A')
+      run({ A: 'running' })
+      run({ A: 'failed' })
+      expect(state()).toEqual(none)
+      popped.clear()
+      run({ A: 'running' })
+      run({ A: 'cancelled' })
+      expect(state()).toEqual(['finished', '(package finished)', 'A.dtsx canceled'])
+      // The solution closed: SSIS Studio has nothing of it to show.
+      run({})
+      expect(state()).toEqual(none)
+      run({ A: 'running', B: 'running', C: 'running', D: 'running' })
+      run({ A: 'succeeded', B: 'succeeded', C: 'succeeded', D: 'failed' })
+      expect(state()[2]).toBe('D.dtsx failed, C.dtsx succeeded, B.dtsx succeeded, 1 more finished')
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      fixture.dispose()
+    }
+  })
+
   it('keeps the menus, the switcher and the live connection count in their places in both workspaces', () => {
     const fixture = workbenchFixture(), workbench = fixture as unknown as Workbench
     const host = document.createElement('div')

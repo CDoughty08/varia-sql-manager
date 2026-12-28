@@ -114,6 +114,22 @@ describe('a grid whose rows are what commands act on', () => {
     grid.view.dispose(); plain.view.dispose()
   })
 
+  it('shows no current cell after its owner cleared the selection, until a key or a press selects', async () => {
+    const grid = mount({ rows: 5, columns: 3 })
+    await grid.frame()
+    grid.key('ArrowDown')
+    grid.view.clearSelection()
+    expect(grid.onSelection).toHaveBeenLastCalledWith(undefined)
+    await grid.frame()
+    expect([grid.view.currentSelection(), grid.root.querySelector('[role="gridcell"][aria-selected="true"]')]).toEqual([undefined, null])
+    // Also with other rows, and none in between: the first cell stays for the user to choose.
+    for (const rows of [0, 4]) { const next = source(rows, 3); grid.view.swap(next.handle, descriptor(next.handle), row => row); await grid.frame() }
+    expect(grid.view.currentSelection()).toBeUndefined()
+    grid.key('ArrowDown')
+    expect(grid.view.currentSelection()?.active).toEqual({ row: 0, column: 0 })
+    grid.view.dispose()
+  })
+
   it("picks no row from a column's header, Ctrl+Space or a menu on the corner, where another grid selects the column or everything", async () => {
     const grid = mount({ rows: 5, columns: 3, pickedRows: true }), plain = mount({ rows: 5, columns: 3 })
     await grid.frame(); await plain.frame()

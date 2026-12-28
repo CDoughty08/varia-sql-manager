@@ -199,7 +199,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
   const canActual = useCommandEnabled('query.includeActualPlan', args)
   const canLive = useCommandEnabled('query.includeLivePlan', args)
   const canEstimate = useCommandEnabled('query.estimatePlan', args)
-  const [actual, live] = useCommandsToggled(['query.includeActualPlan', 'query.includeLivePlan'], args)
+  const [actual, live] = useCommandsToggled([{ id: 'query.includeActualPlan', args }, { id: 'query.includeLivePlan', args }])
   const keys = {
     actual: useKeybindingLabel('query.includeActualPlan'),
     estimate: useKeybindingLabel('query.estimatePlan')

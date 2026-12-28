@@ -58,6 +58,9 @@ export interface CommandContext {
   /** State keys the menu's target stands in for the workbench's (a Search Objects result's, for the selection's): preconditions
    *  and menu `when` clauses read them over the workbench's own. */
   readonly state?: Partial<ContextKeys>
+  /** The document the command is judged by in place of the active one: a page's own button, which stays as it is while a
+   *  document in another group is in use. Menus and keys leave it out. */
+  readonly judgedBy?: string
   /** A job step menu's item (Steps › Flow): the action On success › or On failure › sets, or the type Add step after › adds. */
   readonly agentStep?: { readonly which?: 'success' | 'fail'; readonly action?: 1 | 2 | 3 | 4; readonly target?: string; readonly subsystem?: string }
   /** Filter by category ›'s item: the job category to filter the Jobs folder by, or null for All categories. */

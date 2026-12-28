@@ -74,6 +74,18 @@ describe('menu service', () => {
     expect(order).toEqual(['closed', 'restore editor'])
     expect(fixture.commands.getSnapshot().error).toBe('“Save” is no longer available: something changed after the menu opened.')
   })
+  it('says why instead when the command knows, as one whose menu opened before it had read what it is for', async () => {
+    const { menus, fixture } = setup()
+    let reason: string | undefined
+    vi.spyOn(fixture.commands, 'isEnabled').mockImplementation(() => !reason)
+    vi.spyOn(fixture.commands, 'unavailableReason').mockImplementation(() => reason)
+    menus.controller.openContext(menus.resolve('ssis.operation.context', { kind: 'ssisOperations', tabId: 't1' }), { kind: 'point', x: 0, y: 0 }, { keyboard: true, label: 'Operation' })
+    const { items } = menus.controller.view.levels[0]
+    expect(items[indexOf(items, 'ssis.stopOperation')]).toMatchObject({ enabled: true })
+    reason = 'Operation 103 cannot be stopped.'
+    menus.controller.click(0, indexOf(items, 'ssis.stopOperation'))
+    expect(fixture.commands.getSnapshot()).toEqual({ error: reason, kind: 'warning' })
+  })
   it('returns focus when the menus close without a choice, but not when one menu replaces another', () => {
     const { menus, state, order } = setup()
     menus.controller.focusMenubar('edit')

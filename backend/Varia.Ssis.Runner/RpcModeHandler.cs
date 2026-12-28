@@ -1038,7 +1038,7 @@ public sealed class RpcModeHandler : IDisposable
             var infoCount = 0;
             var truncated = false;
 
-            void AddDiag(string code, string severity, string message, string? nodeId = null, string? objectName = null)
+            void AddDiag(string code, string severity, string message, string? nodeId, string? objectName, string? surface, string? parentTaskId)
             {
                 if (severity == "error") errorCount++;
                 else if (severity == "warning") warningCount++;
@@ -1059,20 +1059,22 @@ public sealed class RpcModeHandler : IDisposable
                 };
                 if (!string.IsNullOrWhiteSpace(nodeId)) entry["nodeId"] = Clip(nodeId, 4096);
                 if (!string.IsNullOrWhiteSpace(objectName)) entry["objectName"] = Clip(objectName, 260);
+                if (DiagnosticSurface(surface) is { } place) entry["surface"] = place;
+                if (!string.IsNullOrWhiteSpace(parentTaskId)) entry["parentTaskId"] = Clip(parentTaskId, 4096);
                 diagnostics.Add(entry);
             }
 
             foreach (var b in verdict.Blockers)
             {
-                AddDiag(b.RuleCode, "error", b.Message, b.NodeId, b.NodeName);
+                AddDiag(b.RuleCode, "error", b.Message, b.NodeId, b.NodeName, b.Surface, b.DataFlowTaskId);
             }
             foreach (var w in verdict.Warnings)
             {
-                AddDiag(w.RuleCode, "warning", w.Message, w.NodeId, w.NodeName);
+                AddDiag(w.RuleCode, "warning", w.Message, w.NodeId, w.NodeName, w.Surface, w.DataFlowTaskId);
             }
             foreach (var info in verdict.InfoNotes)
             {
-                AddDiag(info.RuleCode, "info", info.Message, info.NodeId, info.NodeName);
+                AddDiag(info.RuleCode, "info", info.Message, info.NodeId, info.NodeName, info.Surface, info.DataFlowTaskId);
             }
             foreach (var ld in lint.Diagnostics)
             {
@@ -1081,7 +1083,7 @@ public sealed class RpcModeHandler : IDisposable
                     : string.Equals(ld.Severity, "warning", StringComparison.OrdinalIgnoreCase)
                         ? "warning"
                         : "info";
-                AddDiag(ld.Code, sev, ld.Message, ld.NodeId, ld.ObjectName);
+                AddDiag(ld.Code, sev, ld.Message, ld.NodeId, ld.ObjectName, ld.Surface, ld.ParentTaskId);
             }
 
             var ok = errorCount == 0;
@@ -1124,6 +1126,14 @@ public sealed class RpcModeHandler : IDisposable
             if (hasStage) _stageStore.Abort(stageId!);
         }
     }
+
+    /// <summary>The Problems panel's name for where a finding is; the portability rules call a connection manager "connection".</summary>
+    private static string? DiagnosticSurface(string? surface) => surface switch
+    {
+        "connection" => "connections",
+        "controlFlow" or "dataFlow" or "eventHandlers" or "connections" or "variables" or "package" => surface,
+        _ => null,
+    };
 
     private static async Task<object> HandleConnectionTestAsync(JsonElement parameters, RpcRequestContext context)
     {

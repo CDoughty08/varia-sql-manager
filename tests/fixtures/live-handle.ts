@@ -17,6 +17,8 @@ export interface FakeLiveHandle extends LiveHandle {
   holdArgsApplied: boolean
   /** Explicitly sets `appliedSeq` for a probe (simulating backend ack of cleared filters/args). */
   applyArgs(probe: LiveProbeId, seq?: number): void
+  /** The backend's word on the args in force: only the probe's next read answers them, or rows it holds do. */
+  argsWait(probe: LiveProbeId, waits: boolean): void
   /** Replaces the view's snapshot and tells its subscribers. */
   set(snapshot: Partial<LiveSnapshot>): void
   /** Delivers a tick to `onTick` listeners, as the service does before it acknowledges one. */
@@ -35,6 +37,10 @@ export function fakeLiveHandle(spec: LiveSpec, owner: LiveOwner): FakeLiveHandle
     subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
     set: next => { snapshot = { ...snapshot, ...next }; for (const listener of [...listeners]) listener() },
     applyArgs: (probe, seq = argsSeq) => { applied.set(probe, seq) },
+    argsWait: (probe, waits) => {
+      const { argsWait: _before, ...rest } = snapshot.probes[probe] ?? { state: 'paused', intervalMs: 5000, effectiveIntervalMs: 5000 }
+      handle.set({ probes: { ...snapshot.probes, [probe]: { ...rest, ...waits ? { argsWait: true as const } : {} } } })
+    },
     deliver: tick => {
       if (!handle.holdArgsApplied) {
         for (const sample of tick.samples) { applied.set(sample.probe, argsSeq); if (!sample.resorted) sampled.set(sample.probe, argsSeq) }

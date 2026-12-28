@@ -36,6 +36,7 @@ export interface LiveGridView extends Disposable {
   prepare(handle: ResultHandle, firstRow: number, signal?: AbortSignal): Promise<void>
   revealEnd(): void
   currentSelection(): GridSelection | undefined
+  clearSelection(): void
   peekRow(row: number, columns: readonly number[]): readonly (string | null)[] | undefined
   lastViewport(): GridViewport | undefined
 }
@@ -272,6 +273,8 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   /** The table the grid shows, if any. */
   get shown(): LiveTable | undefined { return this.table }
 
+  /** Selects nothing until the user does (GridView.clearSelection): what the owner changed took the chosen row away. */
+  clearSelection(): void { this.view?.clearSelection() }
   /** Scrolls to the last row; follow tail goes on from there. */
   jumpToEnd(): void {
     this.view?.revealEnd()

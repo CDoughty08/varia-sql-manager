@@ -1368,6 +1368,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   active window's: `useCommandEnabled` and the other hooks of `useCommand.ts` do so, and a component that calls
   `commands.isEnabled` or `isToggled` itself while it draws passes `scoped(args, useWorkspaceScope())`
   (`tests/window-workspace-scope.test.ts`).
+- **Document of a button.** A page's own buttons are judged by that page, not by the active document, so they stay as they
+  are while a query in another group is in use: `CommandArgs.judgedBy` names the document whose context keys count.
+  `useHeaderVerbs` sets it for every verb whose arguments name a `tabId`, and the Table Designer's toolbar sets it itself.
+  Menus and keys leave it out: they act on the active document.
 - **Provider gating.** Commands, submenus, Explorer kinds, object actions, live sources, settings pages and Script As
   kinds have `providers`, SQL Server only when absent. Commands (object and server actions' commands take their spec's)
   are gated at run time, and submenus in Object Explorer's menu: `CommandService.isEnabled` checks a command against `activeDocumentProvider`, or

@@ -52,6 +52,7 @@ const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 const copyBytesLimit = Math.min(maxClipboardText, wire.jobs.copyBytes)
 const maxSortKeys = 4
 const maxFilterFacetValues = 10_000
+export const maxDataViewerMatches = 25_000
 const windowCacheSize = 64
 const unsortedKeys: readonly DataViewerSortKey[] = []
 const emptyFilters: DataViewerFilters = new Map()
@@ -400,7 +401,6 @@ export function findDataViewerMatches(
   const needle = caseSensitive ? query : query.toLowerCase()
   const matches: DataViewerMatch[] = []
   const cells = new Set<number>()
-  const maxMatches = 25_000
 
   for (let row = 0; row < source.rowCount; row++) {
     for (let col = 0; col < source.columns.length; col++) {
@@ -410,10 +410,10 @@ export function findDataViewerMatches(
       if (haystack.includes(needle)) {
         matches.push({ row, column: col })
         cells.add(cellKey(row, col))
-        if (matches.length >= maxMatches) break
+        if (matches.length >= maxDataViewerMatches) break
       }
     }
-    if (matches.length >= maxMatches) break
+    if (matches.length >= maxDataViewerMatches) break
   }
 
   return { matches, cells }

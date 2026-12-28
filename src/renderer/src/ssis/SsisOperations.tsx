@@ -258,6 +258,8 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
   const [unfolded, setUnfolded] = useState<'filters' | 'window' | undefined>(undefined)
   const focusWindow = useCallback(() => findInWindows(`[id="${windowFieldId(documentId)}"]`)?.focus(), [documentId])
   useLayoutEffect(() => { if (unfolded === 'window') focusWindow() }, [unfolded, focusWindow])
+  /** Whether a press on the list opens its menu, and so previews nothing behind it: a right press, or Control+click on macOS. */
+  const opensMenu = (event: MouseEvent) => event.button === 2 || (event.button === 0 && workbench.gestures.matches('grid.secondaryClick', event))
   const connected = service.connected(documentId), page = useRef<HTMLDivElement>(null)
   // The tiles and filters stop with the connection, and the popover closes with its button: focus on one goes to the list, not nowhere.
   useLayoutEffect(() => {
@@ -305,9 +307,10 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
     { command: 'ssis.openExecution' as const, args: { tabId: documentId }, label: 'Open' },
     { command: 'ssis.openRunTab' as const, args: { tabId: documentId }, label: 'Open in tab' },
     { command: 'ssis.openRunBeside' as const, args: { tabId: documentId }, label: 'Open beside' },
-    { command: 'ssis.refreshOperations' as const, args: { tabId: documentId }, label: 'Refresh' },
+    { command: 'ssis.refreshOperations' as const, args: { tabId: documentId }, label: 'Refresh', reason: live.pausedBy === 'user' ? operationsText.resumeFirst : undefined },
     { command: 'ssis.pauseOperations' as const, args: { tabId: documentId }, label: 'Pause' }
   ]
+  const filtersWait = service.filtersWait(documentId)
   // The pill says the view is live; the badge speaks only while its data is out of date, so the header keeps room for where it is.
   const stale = connected && !end && !failing && (probe?.state === 'stale' || probe?.state === 'failing') ? { since: probe.lastSampleAt ?? Date.now() } : undefined
   // Without the server the counts are of the last read, so they say when that was instead of Now.
@@ -317,10 +320,10 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
     onChange={change => service.update(documentId, change)} onChangeWithDrafts={updateWithDrafts} onClear={clearAll} />
   return <DocumentFrame id={`ssis-operations-${documentId}`} title={operationsTitle} subtitle={operationsPresetSpecs[state.preset].title}
     state={<span className="ssis-run-state-pills">
-      <span className="visually-hidden" role="status">{failing && operationsStale}</span>
+      <span className="visually-hidden" role="status">{failing ? operationsStale : filtersWait && operationsText.waitingFilters}</span>
       {!connected ? <StatusPill tone="warning" label="Disconnected" title={operationsText.disconnected(state.label)} />
         : failing ? <HeaderChip documentId={documentId} tone="warning" label={staleLabel(probe?.lastSampleAt ?? Date.now(), Date.now())} name={operationsStale}>{problem}</HeaderChip>
-        : <LivePill {...probePillStatus(live, operationsProbe, probeSpec.intervalMs.default)} />}
+        : <LivePill {...probePillStatus(live, operationsProbe, probeSpec.intervalMs.default)} {...filtersWait ? { filtersWait } : {}} />}
       <StoppingChip state={state} />
     </span>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-ssis-operations': documentId }}>
@@ -351,8 +354,10 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
         </div> : filters}
         <div className="ssis-operations-grid" ref={menuTarget}
           onPointerDownCapture={event => {
-            if (rowPressed(event)) service.choosePreview(documentId, event.button === 0 ? 'click' : 'context')
+            if (rowPressed(event)) service.choosePreview(documentId, event.button === 0 && !opensMenu(event) ? 'click' : 'context')
           }}
+          // After the grid has selected what the press is on, and before the menu opens.
+          onPointerDown={event => { if (opensMenu(event) && !rowPressed(event)) service.cancelPreviewChoice(documentId) }}
           onKeyDownCapture={event => {
             if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', ' '].includes(event.key)) service.choosePreview(documentId)
           }}
@@ -365,9 +370,9 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
               <LiveGridPane live={handle} probe={operationsProbe} label="Operations" contextMenu={false} sortable={false} widest={operationsWidest} stopped={connected ? undefined : operationsText.disconnected(state.label)} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)} />
               {problem && !failing && <div className="ssis-operations-empty">{problem}</div>}
               {connected && rows === 0 && <EmptyState className="ssis-operations-empty" icon="ssis-package"
-                title={isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
-                detail={emptyDetail(state.filters)}
-                actions={isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId, { preventScroll: true }) }, primary: true }]
+                title={filtersWait ? 'Operations are paused' : isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
+                detail={filtersWait ? 'The filters apply when you resume.' : emptyDetail(state.filters)}
+                actions={filtersWait ? [{ label: 'Resume', run: () => { service.togglePause(documentId); service.focus(documentId, { preventScroll: true }) }, primary: true }] : isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId, { preventScroll: true }) }, primary: true }]
                   : [{ label: 'Choose window', run: () => { if (compact) setUnfolded('window'); else focusWindow() } }]} />}
             </>}
         </div>
