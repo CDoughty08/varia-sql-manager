@@ -39,7 +39,8 @@ sash (below them when the tab is narrower than 760 px), is [the details pane](#t
 
 **The header's Search** (View › Search…, Ctrl+Q on Windows) lists objects below the queries and commands it matches: names
 only, Fuzzy Match, every connected server, as you type (nothing without text), at most 50 hits per server with server
-and database. It never builds an index; a server without one (`objectExplorer.search.indexOnConnect` off) is named in a
+and database. A command is listed when it has a word of what you typed, not when only its scattered letters match (F1
+still finds those), and one that cannot run now comes after those that can. It never builds an index; a server without one (`objectExplorer.search.indexOnConnect` off) is named in a
 message until built (Build index in Search Objects, or Rebuild Search Index). A hit reveals its object in Object
 Explorer, which takes focus. The last row, *See all in Search Objects*, opens a tab with the text and Fuzzy Match on (All
 servers when several are connected). New text drops stale hits at once, so Enter never reveals a stale object; a row

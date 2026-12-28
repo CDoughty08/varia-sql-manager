@@ -1904,7 +1904,7 @@ internal sealed partial class ObjectSearchService : IDisposable
         {
             command.CommandText = ObjectSearchSql.Prologue + (ids is null ? ObjectSearchSql.ModuleCall : ObjectSearchSql.ModuleCallIds);
             command.Parameters.Add(new SqlParameter("@db", SqlDbType.NVarChar, 128) { Value = database });
-            command.Parameters.Add(new SqlParameter("@stmt", SqlDbType.NVarChar, -1) { Value = batch });
+            command.Parameters.Add(new SqlParameter("@stmt", SqlDbType.NVarChar, -1) { Value = OwnSql.Mark(batch) });
         }
         if (ids is not null) command.Parameters.Add(new SqlParameter("@ids", SqlDbType.NVarChar, -1) { Value = ids });
     }
@@ -2009,7 +2009,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             command.CommandTimeout = 0;
             command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.ModuleCall;
             command.Parameters.Add(new SqlParameter("@db", System.Data.SqlDbType.NVarChar, 128) { Value = Msdb });
-            command.Parameters.Add(new SqlParameter("@stmt", System.Data.SqlDbType.NVarChar, -1) { Value = ObjectSearchSql.AgentBatch(definitions) });
+            command.Parameters.Add(new SqlParameter("@stmt", System.Data.SqlDbType.NVarChar, -1) { Value = OwnSql.Mark(ObjectSearchSql.AgentBatch(definitions)) });
             var index = await ReadBatchAsync(command, rows => reader.ReadAgentAsync(rows, alerts, proxies, definitions, budgetSource.Token),
                 read => { if (forceSave) read.ForceSave = true; state.Index.PutAgent(read); }, budgetSource.Token);
             return index is null ? AgentSkip("TOO_LARGE", "SQL Server Agent's objects do not fit in the index's memory (" + Size + " across every connection).") : null;

@@ -25,7 +25,7 @@ export default function PeekTab({ documentId }: { readonly documentId: string })
   if (!view || !open) return null
   const node = open.node, connection = connectionList.find(item => item.id === node.connectionId)
   const args: CommandArgs = { target: { kind: 'explorer', node }, state: selectionContextOf(node, { insertable: insertTextFor(node.ref) !== undefined }) }
-  const verbs: Verb[] = [{ command: 'peek.refresh', label: 'Refresh' }, { command: 'explorer.scriptAs', args, label: 'Script As…' },
+  const verbs: Verb[] = [{ command: 'peek.refresh', args: { tabId: documentId }, label: 'Refresh' }, { command: 'explorer.scriptAs', args, label: 'Script As…' },
     ...actionMenuState(node).properties !== '' ? [{ command: 'explorer.properties', args } satisfies Verb] : []]
   const server = connection?.displayName || connection?.server || peekMessages.notConnected
   const crumbs = peekCrumbs(open, server)

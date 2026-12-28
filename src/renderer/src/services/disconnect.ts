@@ -1,7 +1,7 @@
 import { targetServerName, type BackendConnectionHandle } from '../../../shared/connection-targets'
 import type { ProviderId } from '../../../shared/providers'
 import type { SessionCloseNote, SessionPlanEntry } from '../../../shared/sessions'
-import type { DisconnectPromptRequest, DisconnectChoice } from '../disconnect/DisconnectPromptService'
+import type { DisconnectPromptRequest, DisconnectChoice, DisconnectPromptTab } from '../disconnect/DisconnectPromptService'
 import type { ConnectionOperation, ConnectionTargetService } from './connection-targets'
 import type { PreparedQueryClose } from './files'
 import type { PreparedSessions } from './queries'
@@ -92,6 +92,10 @@ const message = (error: unknown) => error instanceof Error ? error.message : 'Th
 const documentChanged = 'An affected document or query session changed while confirming disconnect. Review the latest state before trying again.'
 const changed = 'The connection changed while confirming disconnect. Review its current state before trying again.'
 
+/** How the question lists a tab, and whether it runs, waits with nothing sent, or runs a job that can be left running. */
+const promptTab = ({ id, name, dirty, unsent }: DisconnectDocument, running: boolean, job = false): DisconnectPromptTab =>
+  ({ id, name, dirty, running: running && !unsent, ...running && unsent ? { unsent: true as const } : running && job ? { job: true as const } : {} })
+
 const idsOf = (documents: readonly DisconnectDocument[]) => documents.map(document => document.id)
 
 /** One disconnect's point of no return: its last question is answered, and its first connection leaves next. */
@@ -113,6 +117,8 @@ class Leaving {
   private queryIds: ReadonlySet<string> = new Set()
   /** Running multi-target tabs that use it: cancelled with the sessions, never closed or ended. */
   runningMulti: readonly DisconnectDocument[] = []
+  /** Every multi-target tab with it among its targets, or running on it. */
+  multi: readonly DisconnectDocument[] = []
   /** A disconnect or reconnect during a prompt invalidates the review even if the backend reuses a handle value. */
   invalidated = false
   readonly unsubscribe: () => void
@@ -142,6 +148,7 @@ class Leaving {
         ? document.runningConnectionIds.includes(handle.id)
         : (document.multiTargets?.some(item => item.connectionId === handle.id && (item.targetId === undefined || item.targetId === targetId)) ?? false)
     ))
+    this.multi = this.approved.filter(document => document.query && isMulti(document) && (this.runningMulti.includes(document) || (document.multiTargets?.some(item => item.connectionId === handle.id) ?? false)))
   }
   /** Its single-server queries (never multi-target tabs, which stay open and only detach this target). */
   get queries(): readonly DisconnectDocument[] { return this.approved.filter(document => this.queryIds.has(document.id)) }
@@ -262,7 +269,9 @@ export class DisconnectCoordinator {
         const queries = idsOf(leaving.flatMap(item => item.queries))
         const multi = new Set(idsOf(leaving.flatMap(item => item.runningMulti)))
         const choice = queries.length ? await host.confirm({
-          servers: leaving.map(({ targetId, name, queries }) => ({ targetId, name, tabs: queries.map(({ id, name, dirty, running, unsent, job }) => ({ id, name, dirty, running: running && !unsent, ...unsent ? { unsent: true as const } : running && job ? { job: true as const } : {} })) })),
+          servers: leaving.map(({ targetId, name, queries, multi, runningMulti }) => ({ targetId, name, tabs: queries.map(document => promptTab(document, document.running, document.job)),
+            // Their run is asked about as an ordinary one, and only where it uses this server.
+            ...multi.length ? { targetOf: multi.map(document => promptTab(document, runningMulti.includes(document))) } : {} })),
           ...folder !== undefined ? { folder } : {}
         }) : 'keep-tabs'
         if (choice === 'cancel') { all({ status: 'cancelled' }); return }

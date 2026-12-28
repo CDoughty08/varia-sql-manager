@@ -80,18 +80,18 @@ export function outputRun({ documents, results, menuTargets }: Sources, args?: C
 }
 
 /** Freeze the run and any grid a tool would use before a menu or palette can restore another control’s focus.
- *  Compare requires a used grid. Save and Transpose can also use the first grid. */
-export function captureTool(sources: Sources, args?: CommandArgs, fallback?: 'used' | 'first'): CommandArgs | undefined {
+ *  Without one, `fallback` takes the grid used last, else the first, as the toolbar's buttons do. With `grid` (Compare, Pin
+ *  as Baseline), focus in another view, such as Messages, names no grid either; with `first` it names that view. */
+export function captureTool(sources: Sources, args?: CommandArgs, fallback?: 'grid' | 'first'): CommandArgs | undefined {
   const target = commandView(sources.menuTargets, args)
   if (target?.view === 'live') return { ...args, target }
   const run = outputRun(sources, args, target)
   if (!run) return args
   const { tab, tabId, grid } = run
-  const entry = grid?.set ?? (fallback === 'first' ? sources.results.focusedEntry(tabId)
-    : fallback === 'used' && tab.focused ? sources.results.currentEntry(tabId, tab.focused) : undefined)
+  const entry = grid?.set ?? (fallback ? sources.results.focusedEntry(tabId) : undefined)
   return {
     ...args, tabId, outputQueryId: tab.queryId,
-    ...target && (target.view === 'grid' || fallback !== 'used') ? { target } : {},
+    ...target && (target.view === 'grid' || fallback !== 'grid') ? { target } : {},
     ...entry && args?.outputEntry === undefined ? { outputEntry: { key: entry.key, result: entry.handle.key } } : {}
   }
 }

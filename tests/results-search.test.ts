@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { focusInRun } from '../src/renderer/src/grid/GridView'
 import { cellKey } from '../src/renderer/src/grid/marks'
 import { ResultError, type ResultHandle, type SearchOptions } from '../src/renderer/src/results/ResultClient'
-import { entryOf, type EntryKey, type GridSort, type ResultSetEntry, type TabResults } from '../src/renderer/src/results/ResultsService'
+import { entryOf, type EntryKey, type GridSort, type ResultSetEntry, type TabResults, type TabViewState } from '../src/renderer/src/results/ResultsService'
 import { announceDelayMs, ResultsSearchService, searchAnnouncement, searchBoxKeyAction, searchCount, searchCountTitle, searchDelayMs, type TabSearch } from '../src/renderer/src/results/search'
 import { compactCount } from '../src/renderer/src/results/status'
 import type { ResultColumn, ResultDescriptor, ResultsSearchResult } from '../src/shared/contracts'
@@ -33,6 +33,8 @@ function fixture(o: { maxMatches?: number } = {}) {
   const listeners = new Set<() => void>()
   const sorts = new Map<number, GridSort>()
   let tab: TabResults | undefined
+  /** The entry last used, and each grid's active cell, by entry key. */
+  const at: { focused?: EntryKey; cells: Map<EntryKey, { row: number; column: number }> } = { cells: new Map() }
   const searches: { index: number; text: string; fromRow: number; o: SearchOptions; resolve(): void; reject(error: Error): void; handle: ResultHandle }[] = []
   /** A set whose handle answers searches from `matches` when the test resolves them. */
   const set = (index: number, columns: string[], matches: readonly (readonly [number, number])[], rows = 100, complete = true): ResultSetEntry => {
@@ -53,7 +55,9 @@ function fixture(o: { maxMatches?: number } = {}) {
     getSnapshot: () => (tab ? { t1: tab } : {}) as Readonly<Record<string, TabResults>>,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
     // `sorts` is by the place each set was made for (its result id less one), wherever the set stands now.
-    sortOf: (_tabId: string, key: EntryKey) => { const entry = entryOf(tab?.sets, key); return entry && sorts.get(entry.descriptor.resultId - 1) }
+    sortOf: (_tabId: string, key: EntryKey) => { const entry = entryOf(tab?.sets, key); return entry && sorts.get(entry.descriptor.resultId - 1) },
+    focusedEntry: () => entryOf(tab?.sets, at.focused) ?? tab?.sets[0],
+    viewState: () => ({ grids: new Map([...at.cells].map(([key, active]) => [key, { selection: { entry: key, blocks: [], active } }])) }) as unknown as TabViewState
   }
   const service = new ResultsSearchService({ results, timers, maxMatches: o.maxMatches })
   const show = (sets: ResultSetEntry[], queryId = 'q1', settled = true, status: TabResults['status'] = 'completed') => {
@@ -65,7 +69,7 @@ function fixture(o: { maxMatches?: number } = {}) {
   /** Answers the searches asked so far, one at a time, as the backend would. */
   const answerAll = async () => { for (let i = 0; i < 50; i++) { const next = searches.shift(); if (!next) { await settle(); if (!searches.length) return; continue } next.resolve(); await settle() } }
   const search = (): TabSearch => service.of('t1')
-  return { service, timers, advance, searches, set, show, hide, settle, answerAll, search, sorts }
+  return { service, timers, advance, searches, set, show, hide, settle, answerAll, search, sorts, at }
 }
 
 describe('the count beside the results search', () => {
@@ -100,6 +104,117 @@ describe('ResultsSearchService', () => {
     service.step('t1', -1)
     expect(search().current).toBe(2)
     expect(searchCount(search(), String)).toBe('3 of 3')
+  })
+
+  it('starts in the result on screen at its active cell, and leaves it only when it has no match or a step passes its last', async () => {
+    const { service, searches, set, show, settle, answerAll, search, at } = fixture()
+    show([set(0, ['a'], [[0, 0], [1, 0], [2, 0]]), set(1, ['b', 'c'], [[1, 0], [4, 0], [4, 1], [9, 0]]), set(2, ['d'], [])])
+    at.focused = 'e2'
+    at.cells.set('e2', { row: 4, column: 1 })
+    service.setText('t1', 'x', true)
+    // The grid on screen is searched first; the ones before it add their matches to its place as they answer.
+    expect(searches.map(entry => entry.index)).toEqual([1])
+    searches.shift()!.resolve()
+    await settle()
+    expect(search()).toMatchObject({ status: 'searching', total: 4, current: 2, reveal: 1, revealEntry: 'e2' })
+    await answerAll()
+    expect(search()).toMatchObject({ status: 'done', total: 7, current: 5, reveal: 1, revealEntry: 'e2' })
+    expect(search().marks.get('e2')!.current).toEqual({ row: 4, column: 1 })
+    expect(searchCount(search(), String)).toBe('6 of 7')
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 6, revealEntry: 'e2' })
+    service.step('t1', 1)
+    expect(search()).toMatchObject({ current: 0, revealEntry: 'e1' })
+
+    // Matches only above the active cell: the grid's first, not another result's.
+    at.cells.set('e2', { row: 50, column: 0 })
+    service.setText('t1', 'xy', true)
+    await answerAll()
+    expect(search()).toMatchObject({ current: 3, revealEntry: 'e2' })
+    // None in the result on screen: the next result that has one, around the end.
+    at.focused = 'e3'
+    service.setText('t1', 'x', true)
+    await answerAll()
+    expect(search()).toMatchObject({ current: 0, revealEntry: 'e1' })
+  })
+
+  it('starts far down a result without reading its matches from the top, and reads its first when none follow', async () => {
+    const { service, searches, set, show, answerAll, search, at } = fixture({ maxMatches: 3 })
+    const matches: [number, number][] = Array.from({ length: 10 }, (_, i) => [i * 100, 0])
+    show([set(0, ['a'], matches, 1_000)])
+    at.cells.set('e1', { row: 650, column: 0 })
+    service.setText('t1', 'x', true)
+    // From a little above the active cell, so matches on screen above it are marked too.
+    expect(searches[0].fromRow).toBe(450)
+    await answerAll()
+    expect(search()).toMatchObject({ current: 7, total: 10 })
+    expect(search().marks.get('e1')).toMatchObject({ current: { row: 700, column: 0 } })
+    at.cells.set('e1', { row: 950, column: 0 })
+    service.setText('t1', 'xy', true)
+    await answerAll()
+    expect(search()).toMatchObject({ current: 0, reveal: 2 })
+    expect(search().marks.get('e1')).toMatchObject({ current: { row: 0, column: 0 } })
+  })
+
+  it('starts at the active cell of a wide result, where the matches above it alone fill the first answer', async () => {
+    const { service, searches, set, show, settle, answerAll, search, at } = fixture({ maxMatches: 100 })
+    // Ten matches in every row: 100 of them end 10 rows down from where the search starts reading.
+    const matches: [number, number][] = Array.from({ length: 4_000 }, (_, i) => [Math.floor(i / 10), i % 10])
+    show([set(0, Array.from({ length: 10 }, (_, i) => `c${i}`), matches, 400)])
+    at.cells.set('e1', { row: 300, column: 4 })
+    service.setText('t1', 'x', true)
+    const asked: number[] = []
+    while (searches.length) { asked.push(searches[0].fromRow); searches.shift()!.resolve(); await settle() }
+    // Closer, with rows above it marked too: half the ten rows an answer holds.
+    expect(asked).toEqual([100, 296])
+    expect(search().marks.get('e1')).toMatchObject({ current: { row: 300, column: 4 } })
+    expect(search()).toMatchObject({ current: 3_004, total: 4_000 })
+    // Rows above that match far less than those just before the cell: read from its own row then.
+    const uneven: [number, number][] = [...Array.from({ length: 10 }, (_, i): [number, number] => [100 + i * 15, 0]), ...Array.from({ length: 1_000 }, (_, i): [number, number] => [250 + Math.floor(i / 10), i % 10])]
+    const other = fixture({ maxMatches: 20 })
+    other.show([other.set(0, Array.from({ length: 10 }, (_, i) => `c${i}`), uneven, 400)])
+    other.at.cells.set('e1', { row: 300, column: 0 })
+    other.service.setText('t1', 'x', true)
+    await other.answerAll()
+    expect(other.search().marks.get('e1')).toMatchObject({ current: { row: 300, column: 0 } })
+    await answerAll()
+  })
+
+  it('starts column names, and both, in the result on screen too, and again when the results change before its match is found', async () => {
+    const { service, searches, set, show, answerAll, search, at } = fixture()
+    const sets = [set(0, ['name', 'note'], [[0, 1]]), set(1, ['id', 'name', 'none'], [[3, 0]])]
+    show(sets)
+    at.focused = 'e2'
+    at.cells.set('e2', { row: 5, column: 2 })
+    service.setMode('t1', 'columns')
+    service.setText('t1', 'n')
+    expect(search()).toMatchObject({ total: 4, current: 3, revealEntry: 'e2' })
+    expect(search().marks.get('e2')!.currentColumn).toBe(2)
+    service.setMode('t1', 'both')
+    expect(search()).toMatchObject({ status: 'searching', current: 3, revealEntry: 'e2' })
+    await answerAll()
+    expect(search()).toMatchObject({ status: 'done', total: 6, current: 4, revealEntry: 'e2' })
+    expect(search().marks.get('e2')!.currentColumn).toBe(2)
+
+    service.setMode('t1', 'values')
+    show(sets, 'q1', true, 'failed')
+    searches.splice(0, 1)
+    await answerAll()
+    expect(search()).toMatchObject({ status: 'done', total: 2, current: 1, revealEntry: 'e2' })
+  })
+
+  it('starts in the grid a stack is scrolled to, while the stack says so', async () => {
+    const { service, set, show, answerAll, search, at } = fixture()
+    show([set(0, ['a'], [[0, 0]]), set(1, ['b'], [[0, 0]])])
+    at.focused = 'e1'
+    const shown = service.trackShown('t1', () => 'e2')
+    service.setText('t1', 'x', true)
+    await answerAll()
+    expect(search().revealEntry).toBe('e2')
+    shown.dispose()
+    service.setText('t1', 'xy', true)
+    await answerAll()
+    expect(search().revealEntry).toBe('e1')
   })
 
   it('reads the next run when a step leaves the one held, forward, back, and around the ends', async () => {

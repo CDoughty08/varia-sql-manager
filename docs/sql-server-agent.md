@@ -77,8 +77,8 @@ and the document an item opens says what the login may do.
 | No role, or no msdb access | Nothing; the node says why (`PERMISSION_DENIED`, `NO_DB_ACCESS`) | Nothing |
 
 - msdb decides. A refusal is a value, and the document stays open with its edits and says what was refused.
-- An object the login can see but not change opens read-only with the reason. Only sysadmin writes alerts, operators,
-  proxies and a job's owner.
+- An object the login can see but not change opens read-only, with a **Read-only** chip in the header whose popover gives
+  the reason. Only sysadmin writes alerts, operators, proxies and a job's owner.
 - The tree's job, alert and operator verbs are not greyed by role: msdb refuses them ([Not built yet](#not-built-yet)).
 - A fact the login cannot read is unknown, never a guess: no state chip, no Database Mail warning, no elapsed time.
 
@@ -106,12 +106,25 @@ keep their place.
   unsaved changes asks first (`ReloadQuestion.tsx`), as closing the tab does. A second one stands beside it only when
   unsaved schedule changes were dropped because their schedule was deleted. A started job has the one notification every
   Start has (**View activity**).
+- **A job being read** already has its tabs, facts, tools and Vitals, with placeholders and the tools off, so nothing
+  moves when it arrives. The header keeps room for the job's state, where **Reading the job…** stands meanwhile, as it does
+  for an alert's, an operator's and a proxy's. A long owner is cut where its row ends, with the whole name in its tooltip. New Job shows only
+  its header until the start panel is there.
+- **A narrow document's header** (640 px or less) keeps its path, title and state on one line, over a row for its buttons, so a
+  state that comes, changes or goes never moves the page. The path is cut first.
 - **Progress** shows in the room the header has left over, or as a spinner alone, except in Agent Overview and the Log
   File Viewer.
 - **Reload to edit** shows in the header after a save whose result could not be read back (**Refresh to see changes** in
   Schedules, whose other schedules can still be edited). It stays after the notification is dismissed.
 - **Kept from last session** shows until the server connects and the document is read again; its popover says what the
   document waits for.
+- **Disconnected** takes the place of the object's own state while the server is not connected, in the header and in a job's
+  Vitals, and of the live state in Job Activity Monitor, the overview, the Log File Viewer and a run's page. Its popover, like
+  Kept from last session's then, has **Reconnect…**. What was last read and unsaved changes stay; the lists of Job Activity
+  Monitor and the Log File Viewer are read again once the server is back. The focus of a chip that goes then moves into the
+  document.
+- **Commands in the header** follow their own document, also while a tab in another group or window is the active one
+  (`document-args.ts`).
 - **Narrow headers** give way in order: the path a step at a time (the server's name last), the words after the title,
   the state's words down to its icon, then the title. A job's **Compare…** and **Copy to Server…** become icons.
 - **Something new opens clean**, the same for New Job, New Alert, New Operator, New Proxy, New Credential and a new
@@ -125,9 +138,9 @@ keep their place.
   triangle. A new object shows none until something is typed, a required field is left empty or Save is tried, unless it
   opened as a copy; until then `Problems` in Vitals says what a new job or schedule still needs, under the other
   problems.
-- **The focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `ObjectInspectorFrame` and Schedules)
+- **The focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `DocumentFrame`, `ObjectInspectorFrame` and Schedules)
   while a save or a read turns its controls off. The control has it back once it can take it, or the one drawn in its
-  place, or else the section's tab; in Schedules the selected schedule's row, so a schedule just created has it. A
+  place, or else the section's tab, and a run's Stop has it meanwhile; in Schedules the selected schedule's row, so a schedule just created has it. A
   button that opens a part in its own place passes it into that part, and back when the part closes (`useFocusNext`): a
   proxy's **New credential** and **Use an existing one**, an alert's **New operator**, an SSIS step's **Show as
   fields**. New Job's first choice passes it to the new job's Name, and attaching, removing, restoring or copying a
@@ -521,7 +534,9 @@ so Varia never writes a cut command or a renumbering it could not see.
 ##### SSIS package steps
 
 One scroll with the package, its parameters, environment, 32-bit runtime and logging. A command Varia cannot read field
-by field is edited as text.
+by field, such as the T-SQL of a step whose type you changed, is edited as text. **Choose a package…** beside it clears
+the text and opens the fields on the package; the notification's Undo puts the text back, and goes as soon as the step has a
+command again. Once the text can be read, the button is **Show as fields**.
 
 The package is one combobox (`SsisPackagePicker`) holding its `\SSISDB\Folder\Project\Package` path.
 
@@ -717,7 +732,8 @@ what stops Save) on two lines that are cut rather than wrapped, and the selected
 - **Editor.** SSMS's fields (Occurs, Daily frequency, Duration), with [time fields](#time-fields) and the platform's
   date field, preset chips that only fill those fields, without moving them, as choosing a frequency does not either
   ("Every day at…", "Weekdays at…", "Weekly on…", "Every N minutes", "Monthly on day…", and under More… agent start, CPU
-  idle and one time), SSMS's sentence and the next five runs in server time. Disabled, agent-start and idle schedules
+  idle and one time), SSMS's sentence and the next five runs in server time. **No end date** is a box beside the end date;
+  unchecking it puts back the date the schedule was read with, or a year on. Disabled, agent-start and idle schedules
   say why they have none. An ending time of 00:00 is 23:59:59, as msdb stores it. Past SSMS's own limits that msdb
   accepts, such as every 365 days, the editor warns instead of refusing. A schedule as read is checked only once it is
   changed. Managed Instance offers no CPU idle and refuses a schedule set to it; an idle schedule warns where Agent has
@@ -725,12 +741,12 @@ what stops Save) on two lines that are cut rather than wrapped, and the selected
 - **Free-slot check** (sysadmin): this schedule's next runs, each lasting the job's usual duration (the median of its
   last 10 successful runs, or a minute when it has none, never under a second), against the runs of every other enabled
   job's schedules lasting theirs.
-- **Shared schedules.** An **Also used by** card names the other jobs and says a change moves them too, with **Copy for
-  this job only** (detach the shared one as read, add a copy that keeps the edits). Once its name, Enabled or timing
-  changes, a warning banner takes the card's place, naming the other jobs and counting those the login cannot see. Its
-  Copy keeps a changed name (an unchanged one gets "(copy)"); for a rename alone it says the other jobs take the new
-  name, not that their runs change.
-- **Rights.** A schedule the login neither owns nor may change is read-only with Copy. One msdb hides from the login
+- **Shared schedules.** A notice above the fields names the other jobs on one line (an **Also used by** card under the
+  fields lists them all), counts those the login cannot see and says a change applies to them too, with **Copy for this job only**
+  (detach the shared one as read, add a copy that keeps the edits). Once its name, Enabled or timing changes, the notice
+  turns into a warning in the same place. Neither that nor the read that names the jobs changes its height, so no field
+  moves; for a rename alone it says the other jobs take the new name, not that their runs change. Copy keeps a changed name (an unchanged one gets "(copy)").
+- **Rights.** A schedule the login neither owns nor may change is read-only with Copy, in an **Also used by** card. One msdb hides from the login
   (another login's, below SQLAgentReaderRole) can be neither removed nor copied, since `sp_detach_schedule` could not
   find it.
 - **Add** searches the shared schedules the login can see, whoever owns them, by name or by when they run ("night",
@@ -838,7 +854,7 @@ connection ("Schedules - server"), in place of SSMS's Manage Schedules dialog. T
 `Grid | Timeline` switch, All, Unused and Disabled views, and a filter that matches schedule names, job names (sysadmin,
 whose read has the links) and when schedules run.
 
-- **Grid**: name, when, an Enabled switch that saves at once, the Jobs count, **Used by** (the first job and how many
+- **Grid**: name (a dot after it marks unsaved changes), when, an Enabled switch that saves at once, the Jobs count, **Used by** (the first job and how many
   more, with a **Shared** tag where more than one job uses it; all of them in its tooltip and for screen readers; below
   sysadmin the count, until the schedule is selected and its jobs read), **Next Run** and owner.
 - **Detail**: the selected schedule's editor (the job document's), its next five runs and the jobs using it, with Attach
@@ -849,10 +865,12 @@ whose read has the links) and when schedules run.
   the read after another save lets it pass over someone else's change. A STALE save reads again and shows their change
   with yours on top, to save again. Closing asks Save / Don't Save; Save saves each changed schedule in turn and stops
   at the first refused. Only a save under way stops the close.
-- **Shared schedules.** A change to the name, Enabled or timing of a schedule more than one job will use (counting the
-  draft's attaches and detaches, and jobs the login cannot see) shows a warning banner naming those jobs, each a link,
-  says which are still being read or could not be listed, and Save reads "Save · changes n jobs". **Save as new
-  schedule** moves the edits to a new schedule's draft (named "… (copy)" unless the name was changed) and returns the
+- **Shared schedules.** A schedule more than one job uses has a notice above its fields naming those jobs, each a link,
+  on one line (its tooltip and Jobs using it list them all), and saying which are still being read or could not be listed. A
+  change to the name, Enabled or timing turns it into a warning in the same place. Its height stays the same through that, the
+  read of the jobs and another Attach. Save reads "Save ·
+  changes n jobs", counting the draft's attaches and detaches and the jobs the login cannot see. For a schedule that only
+  the draft's Attach makes shared, the warning is under the fields. **Save as new schedule** moves the edits to a new schedule's draft (named "… (copy)" unless the name was changed) and returns the
   shared one to its settings as read, keeping its job attaches and detaches. The new schedule starts with no jobs:
   attach the ones that should use it before Create. With another new schedule unsaved, it goes to that one first.
 - **Roles.** Below sysadmin the Enabled switch works on another login's schedule only for a member of
@@ -1004,7 +1022,8 @@ never logs it, scrubs the secret from any error text, and Script writes `<secret
 
 ### Log File Viewer
 
-One document per connection ("Log File Viewer - server"), focused if open with its sources replaced. Job › View History,
+One document per connection ("Log File Viewer - server"), focused if open with its sources replaced: job history unchecks
+the error logs, and a log unchecks the jobs. Job › View History,
 the Agent node's and the Jobs folder's View History, Job Activity Monitor's View History (the selected jobs, at most
 `historyJobs`), View Agent Log on the Error Logs folder (Current) or a log (that log, with no job checked), Management ›
 SQL Server Logs and the palette's SQL Server Agent: View History open it. The first list takes the focus; opened for a
@@ -1021,6 +1040,9 @@ list's Message column takes the width the others leave (`fillColumn` in `GridVie
 While Agent cannot run jobs, a header chip (**Agent stopped**, **Agent XPs off**, **Agent unavailable**) says why, as in
 Job Activity Monitor but without **Start Agent…**; with Agent stopped it says that no new job history is written.
 **History not read** (with Retry) stands over the runs read before when a later read fails.
+
+Opened for a job by its name, the viewer shows that job checked at once. **Loading job history…** stands in place of the runs
+until the first read of the checked jobs and window answers; only then does it say that there are no runs.
 
 #### Job history
 

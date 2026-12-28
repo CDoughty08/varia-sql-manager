@@ -10,8 +10,9 @@ export interface FocusAdapter { capture(): unknown; restore(target: unknown): vo
 /**
  * Returns focus to the element that had it before the quick input or a menu opened, so the chosen command (Undo, Find,
  * Cut) acts on it. When that element is gone, cannot take focus (hidden with its query), or is inside a dialog that is
- * no longer the open one, the active document (the query editor, or a table designer) gets focus instead, unless a dialog is open. With no query either, a menubar
- * button or menu item gives focus up: once the menus have closed, nothing acts on its keys.
+ * no longer the open one, the active document (the query editor, or a table designer) gets focus instead, unless a dialog is open. A menubar
+ * button or menu item gives focus up first: once the menus have closed, nothing acts on its keys, and a document that takes
+ * the focus on the next frame would leave it there (`focusHeld`).
  */
 export function domFocusAdapter(
   documents: Pick<DocumentService, 'getSnapshot' | 'focusActive'> & Partial<Pick<DocumentService, 'editorOf'>>,
@@ -50,9 +51,9 @@ export function domFocusAdapter(
       const sameWindow = isActiveInWindow
         ? (!activeId || isActiveInWindow(activeId))
         : (!activeView || (activeEditorView ? activeEditorView === activeView : (!windows.main || activeView === windows.main)))
-      if (!anyModal && sqlWorkspaceActive && sameWindow && documents.getSnapshot().documents.length) { documents.focusActive(); return }
       const element = windows.activeElement()
       if (isElement(element) && element.closest('.menu-layer, .title-bar-menus')) element.blur()
+      if (!anyModal && sqlWorkspaceActive && sameWindow && documents.getSnapshot().documents.length) documents.focusActive()
     }
   }
 }

@@ -12,7 +12,7 @@ import { displayText } from '../../../shared/explorer/refs.ts'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { catalogDatabase, ssisLimits } from '../../../shared/ssis/catalog.ts'
-import { buildExecutePackageScript, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey } from '../../../shared/ssis/execute-script.ts'
+import { buildExecutePackageScript, invalidParameterValues, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey } from '../../../shared/ssis/execute-script.ts'
 import { preparePresetForSave, type SsisExecutePreset } from '../../../shared/ssis/presets.ts'
 import type { SsisExecutePackage, SsisExecuteParameter, SsisPackageExecuteModel, SsisPropertyOverride } from '../../../shared/ssis/schema.ts'
 import { onUnexpectedError } from '../core/errors'
@@ -390,7 +390,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     this.patch(id, { executing: false, cancelRequested: undefined, unconfirmed: { requestId } })
   }
 
-  /** Whether Execute can run now: loaded, connected, not executing, no missing required params, and custom logging name set when level is 100. */
+  /** Whether Execute can run now: loaded, connected, not executing, no missing required params, no value its parameter's type refuses, and custom logging name set when level is 100. */
   canExecute(id: string | undefined): boolean {
     const state = this.get(id)
     if (!state || !state.model || state.loading || state.error || state.stale || locked(state) || state.gone || state.disconnected || this.disposed) return false
@@ -398,6 +398,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const referenceId = state.draft.useEnvironment ? (state.draft.referenceId ?? undefined) : undefined
     if (!environmentReady(state)) return false
     if (missingRequiredParameters(state.model, referenceId, state.draft.overrides).length > 0) return false
+    if (invalidParameterValues(state.model, state.draft.overrides).size > 0) return false
     if (state.pendingPresetSecrets.length > 0 || state.pendingPresetPropertySecretIds.length > 0) return false
     if (state.draft.loggingLevel === 100 && state.draft.customizedLoggingLevel.trim().length === 0) return false
     if (state.draft.dumpOnEvent && !isValidDumpEventCode(state.draft.dumpEventCode)) return false

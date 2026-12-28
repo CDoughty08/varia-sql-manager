@@ -438,6 +438,69 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(liveRegion.textContent).toContain('Selected stage S00: Input')
   })
 
+  it('lists the stages while forced colors are on, and keeps the stage and the keyboard focus as the list and the graph take turns', async () => {
+    const listeners = new Set<() => void>()
+    let forced = true
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return query === '(forced-colors: active)' && forced },
+      addEventListener: (_: string, listener: () => void) => { listeners.add(listener) }, removeEventListener: (_: string, listener: () => void) => { listeners.delete(listener) }
+    }))
+    cleanups.push(() => { vi.unstubAllGlobals() })
+    const force = async (on: boolean) => { forced = on; await act(async () => { for (const listener of [...listeners]) listener() }); await flush() }
+    const { host } = await mount(createElement(BigQueryPlanViewer, {
+      connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'bq_job_1', location: 'US', api: { bigQueryJobPlan: vi.fn(async () => ({ ok: true as const, value: samplePlan })) }
+    }))
+    await flush()
+    const graph = () => host.querySelector<HTMLElement>('.bq-plan-canvas-host')
+    const cards = () => [...host.querySelectorAll<HTMLElement>('[role="listbox"][aria-label="Query plan stages"] [role="option"]')]
+    expect([graph(), cards().length]).toEqual([null, sampleStages.length])
+    await act(async () => { cards()[1].focus(); cards()[1].click() })
+
+    await force(false)
+    expect(cards()).toEqual([])
+    expect(document.activeElement).toBe(graph())
+    await force(true)
+    expect(graph()).toBeNull()
+    expect(cards()[1].getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(cards()[1])
+
+    // Focus that is elsewhere stays there.
+    const elsewhere = document.body.appendChild(document.createElement('button'))
+    cleanups.push(() => { elsewhere.remove() })
+    elsewhere.focus()
+    await force(false)
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
+  it('selects stages in the list with the graph\'s keys, from one tab stop, and brings the selected one into view', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(forced-colors: active)', addEventListener() {}, removeEventListener() {} }))
+    cleanups.push(() => { vi.unstubAllGlobals() })
+    const shown: (string | null)[] = []
+    const reveal = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement, options) { shown.push(this.querySelector('strong')!.textContent); expect(options).toEqual({ block: 'nearest' }) })
+    cleanups.push(() => { reveal.mockRestore() })
+    const { host } = await mount(createElement(BigQueryPlanViewer, {
+      connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'bq_job_1', location: 'US', api: { bigQueryJobPlan: vi.fn(async () => ({ ok: true as const, value: samplePlan })) }
+    }))
+    await flush()
+    const cards = [...host.querySelectorAll<HTMLElement>('[role="option"]')], last = cards.length - 1
+    const state = () => ({ stops: cards.flatMap((card, index) => card.tabIndex === 0 ? [index] : []), selected: cards.findIndex(card => card.getAttribute('aria-selected') === 'true'), focus: cards.indexOf(document.activeElement as HTMLElement) })
+    const at = (index: number) => ({ stops: [index], selected: index, focus: index })
+    expect(shown).toEqual([sampleStages[0].name])
+    await act(async () => { cards[0].focus() })
+    for (const [key, index] of [['ArrowRight', 1], ['ArrowDown', 2], ['ArrowLeft', 1], ['ArrowUp', 0], ['ArrowUp', last], ['ArrowRight', 0], ['End', last], ['Home', 0]] as const) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      await act(async () => { document.activeElement!.dispatchEvent(event) })
+      expect([state(), event.defaultPrevented, shown.at(-1)], key).toEqual([at(index % cards.length), true, sampleStages[index % cards.length].name])
+    }
+    // A link of the inspector to an input stage.
+    await act(async () => { cards[last].click() })
+    shown.length = 0
+    const input = host.querySelector<HTMLElement>('.bq-plan-input-chip')!
+    await act(async () => { input.click() })
+    expect(shown).toEqual([cards[state().selected].querySelector('strong')!.textContent])
+    expect(state().selected).not.toBe(last)
+  })
+
   it('caches completed BigQuery plans across unmount/remount so switching panes does not refetch', async () => {
     const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
     const first = await mount(

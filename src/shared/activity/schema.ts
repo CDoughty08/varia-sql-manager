@@ -22,8 +22,9 @@ export interface ActivityFilter {
   readonly table: ActivityTable
   /** Sessions only. */
   readonly view?: ViewChip
-  /** Sessions only: SQL Server's own sessions, and Varia's pool sessions (query tabs always show). */
+  /** Sessions only: SQL Server's own sessions. */
   readonly showSystem?: boolean
+  /** Sessions and Recent Expensive Queries only: Varia's pool sessions (query tabs always show), or its own queries. */
   readonly showVaria?: boolean
   /** Resource Waits' tables only: leave out benign rows (on when absent). */
   readonly hideBenign?: boolean
@@ -38,7 +39,7 @@ export interface ActivityFilter {
   readonly columnFilters?: readonly ActivityColumnFilter[]
 }
 
-const processesOnly = ['view', 'showSystem', 'showVaria'] as const
+const processesOnly = ['view', 'showSystem'] as const
 const filesOnly = ['fileView', 'latencyWarningMs', 'latencyErrorMs'] as const
 const latencyMs = z.number().int().min(1).max(activityLimits.fileLatencyMs)
 
@@ -65,6 +66,7 @@ export const activityFilterSchema = z.object({
   const spec = tableSpecs[filter.table]
   if (filter.table !== 'sessions') {
     for (const key of processesOnly) if (filter[key] !== undefined) context.addIssue({ code: 'custom', path: [key], message: `Only Sessions takes ${key}.` })
+    if (filter.showVaria !== undefined && filter.table !== 'recentQueries') context.addIssue({ code: 'custom', path: ['showVaria'], message: 'Only Sessions and Recent Expensive Queries take showVaria.' })
   }
   if (filter.table !== 'files') {
     for (const key of filesOnly) if (filter[key] !== undefined) context.addIssue({ code: 'custom', path: [key], message: `Only Data File I/O takes ${key}.` })
