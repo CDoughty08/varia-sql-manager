@@ -272,13 +272,15 @@ seed>` for more graphs, `pairs all` for every pair of kinds of edits with its nu
   - A container and a step in it that only fit together. One side makes a `sequence` one transaction, and the other side changes a wire in it
     to `on=failure`, which the design refuses there, or gives a step in it another connection, so that it is not in the transaction. Only the
     compiler will know these rules
-  - What a changed step, variable or loop hands out. `from=price.rejected` stays, also if `price` now calls a file without that output. Only
-    an `output` line in the step itself is compared. How another step fills a result other than with `from=` or `value=` in its own line, such as
-    `add` in a Function, is not compared either, because the reader of S0-05 does not know a result by its name
+  - What a changed step, container, variable or loop hands out. `from=price.rejected` stays, also if `price` now calls a file without that output.
+    Only whether the step still has an `output` line of that name is compared. If one side changes `output most from=b.x` of a container to
+    `from=c.x`, a new reader of `most` gets that without a question. `from=n` stays if the `value=` or the type of `var n` changes. If one side
+    changes `for-each shop in=shops` to `in=offices`, a new value `from=shop.TillCount` in a step that is in the loop already comes without a
+    question. Only a new step in the loop asks
+  - How a result is filled other than with `from=` or `value=` in its own line, such as with `add` in a step. The reader of S0-05 does not know a
+    result by its name
   - A value over another name, if the way there goes over the item of a loop or the `value=` of a variable. The check follows steps, `into`, and
     what a container hands out
-    `from=n` stays if the `value=` or the type of `var n` changes. If one side changes `for-each shop in=shops` to `in=offices`, a new value
-    `from=shop.TillCount` in a step that is in the loop already comes without a question. Only a new step in the loop asks
   - `error` in a `catch`. One side adds `value="error.Message"` to a step in it, and the other side moves that step out of the `catch`, or into
     the `finally`, where `error` means nothing. The reader of S0-05 does not know that name, so S1-03 has to teach it
   - C# behind words that the reader does not know as C#, such as `when=`, and names in `.cs`, `.sql` and `.function` files
