@@ -64,6 +64,8 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
 
     private async Task<bool> JoinAsync()
     {
+        // A server that has just started takes connections before it is ready for this.
+        foreach (var box in new[] { Main, Copy }) await UntilAsync("the server is ready for groups", async () => await Master(box).ScalarAsync("SELECT CONVERT(int, SERVERPROPERTY('HadrManagerStatus'))") is 1);
         try
         {
             foreach (var side in Sides)
