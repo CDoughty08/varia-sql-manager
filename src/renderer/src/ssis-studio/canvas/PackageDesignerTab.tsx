@@ -2945,8 +2945,9 @@ export default function PackageDesignerTab({
     for (const listener of [...propSourceListenersRef.current]) listener()
   }, [model, graphMeta, revisionTick, availableConnections, ownerProject?.protectionLevel])
 
+  const packageLoaded = Boolean(model && graphMeta)
   useEffect(() => {
-    if (!ssisDocuments) return
+    if (!ssisDocuments || !packageLoaded) return
     const source = createPackageLivePropertySource({
       packageId,
       ...(projectId ? { projectId } : {}),
@@ -2984,7 +2985,7 @@ export default function PackageDesignerTab({
     })
     const disp = ssisDocuments.properties.registerLiveSource(source)
     return () => disp.dispose()
-  }, [ssisDocuments, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
+  }, [ssisDocuments, packageLoaded, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
 
   const resolveCanvasPropertyTarget = useCallback((nodeId?: string, constraintId?: string): SsisPropertyTarget | null => {
     if (!model || !graphMeta) return null

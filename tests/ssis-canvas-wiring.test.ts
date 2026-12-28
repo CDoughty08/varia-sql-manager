@@ -174,6 +174,19 @@ const designers = [
 const meets = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 
 describe('a run of the package designer', () => {
+  it('offers its properties to the Properties pane once the package is loaded, not before', async () => {
+    const offered: unknown[] = [], register = SsisPropertiesStore.prototype.registerLiveSource
+    vi.spyOn(SsisPropertiesStore.prototype, 'registerLiveSource').mockImplementation(function (this: SsisPropertiesStore, source) {
+      offered.push([source.packageName, source.describe({ kind: 'package', packageId, packageName: 'Nightly.dtsx' }) !== null])
+      return register.call(this, source)
+    })
+    let offeredWhileLoading = -1
+    await mountDesigner('Control Flow', nightly, 2, { studio: { loadPackageGraph: async () => { await Promise.resolve(); offeredWhileLoading = offered.length; return nightly } } })
+    expect(offeredWhileLoading).toBe(0)
+    expect(offered.length).toBeGreaterThan(0)
+    expect(offered.every(entry => JSON.stringify(entry) === '["Nightly",true]')).toBe(true)
+  })
+
   const execution = (status: string, more: object = {}) => ({
     executionsByPackage: { [packageId]: { runId: 'run-1', packageId, packageName: 'Nightly', scope: 'package', status, targetBand: '16.0', startedAtMs: 1, nodeStatuses: {}, pathRowCounts: {}, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0, skippedExecutableIds: [], ...more } }
   })

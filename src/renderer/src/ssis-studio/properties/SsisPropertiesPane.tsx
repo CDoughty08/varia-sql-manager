@@ -57,7 +57,7 @@ function targetMeta(target: SsisPropertyTarget | null): { readonly kindLabel: st
 }
 
 export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequestClose: () => void }) {
-  const { ssisStudio, ssisDocuments } = useWorkbench()
+  const { ssisStudio, ssisDocuments, notifications } = useWorkbench()
   const store = ssisDocuments.properties
 
   const target = useServiceSelector(store, s => s.target)
@@ -74,6 +74,13 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     void sourcesRev
     return target ? store.liveSourceFor(target) : undefined
   }, [store, target, sourcesRev])
+  // Open, but its designer has not loaded it (yet): the file's properties stay, and cannot be changed or saved here.
+  const openingPackageId = useServiceSelector(ssisStudio, s => {
+    const id = target && target.kind !== 'project' && target.kind !== 'connection' ? target.packageId : undefined
+    return id && s.openPackages.some(pkg => pkg.id === id) ? id : undefined
+  })
+  const opening = openingPackageId !== undefined && !store.hasLivePackage(openingPackageId)
+  const openingProblem = opening ? 'Not changed: the designer was still opening this package.' : null
 
   // Disk-backed load state for .dtproj, closed .dtsx, .conmgr
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
@@ -371,7 +378,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       liveSource.apply(target, descriptorId, nextValue)
       return
     }
-    if (!draft) return
+    if (!draft || openingProblem) return
     if (target.kind === 'project') {
       const cur = draft as SsisPropertyDraft<SsisProjectPropertiesDto>
       const updated = applyProjectPropertyChange(cur.value, descriptorId, nextValue)
@@ -398,12 +405,13 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       if (updated === cur.value) return
       store.setDraft({ ...cur, value: updated, dirty: true, error: undefined })
     }
-  }, [target, targetKey, liveSource, draft, store])
+  }, [target, targetKey, liveSource, draft, store, openingProblem])
 
-  const checkValue = useCallback((descriptorId: string, nextValue: string | undefined) => (target && liveSource?.valueProblem?.(target, descriptorId, nextValue)) ?? null, [target, liveSource])
+  const checkValue = useCallback((descriptorId: string, nextValue: string | undefined) => openingProblem ?? (target && liveSource?.valueProblem?.(target, descriptorId, nextValue)) ?? null, [target, liveSource, openingProblem])
 
   const handleEditExpression = useCallback(async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
     if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return null
+    if (openingProblem) return openingProblem
     const isDirectValueExpression = Boolean(descriptor.expressionEditor && !descriptor.supportsExpression)
     const expressionName = descriptor.expressionName ?? descriptor.label
     const projectId = ('projectId' in target && target.projectId)
@@ -450,13 +458,14 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       }
     }
     return null
-  }, [target, targetKey, liveSource, store, checkValue])
+  }, [target, targetKey, liveSource, store, checkValue, openingProblem])
 
   const handleAddCustom = useCallback((key: string, value: string): string | null => {
     if (!target) return 'No target selected.'
     if (liveSource?.addCustomAttribute) {
       return liveSource.addCustomAttribute(target, key, value)
     }
+    if (openingProblem) return openingProblem
     if (!draft) return 'Properties are not loaded.'
     try {
       if (target.kind === 'project') {
@@ -475,12 +484,16 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     } catch (err) {
       return err instanceof Error ? err.message : 'Could not add attribute.'
     }
-  }, [target, liveSource, draft, store])
+  }, [target, liveSource, draft, store, openingProblem])
 
   const handleRemoveCustom = useCallback((descriptor: SsisPropertyDescriptor) => {
     if (!target) return
     if (liveSource?.removeCustomAttribute) {
       liveSource.removeCustomAttribute(target, descriptor.xmlKey)
+      return
+    }
+    if (openingProblem) {
+      notifications.notify({ key: 'ssis:props-opening', severity: 'info', message: openingProblem })
       return
     }
     if (!draft) return
@@ -496,7 +509,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         store.setDraft({ ...cur, value: { ...cur.value, properties: nextProps }, dirty: true, error: undefined })
       }
     }
-  }, [target, liveSource, draft, store])
+  }, [target, liveSource, draft, store, openingProblem, notifications])
 
   const meta = targetMeta(target)
   const targetLabel = target
@@ -634,7 +647,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         icon="list-flat"
         title="No object selected"
         detail="Click a project, package, canvas background, task, constraint, or connection manager to inspect its properties."
-      /> : loadingKey === targetKey ? <EmptyState
+      /> : loadingKey === targetKey || (opening && !descriptors && !loadError) ? <EmptyState
         className="ssis-properties-empty"
         icon="loading"
         title={`Loading ${targetLabel}…`}

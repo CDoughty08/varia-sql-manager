@@ -750,6 +750,73 @@ describe('PR 2 round-1 review regression guards', () => {
     expect(snap.openPackages.map(p => p.id)).toEqual(['pkg-1'])
   })
 
+  it('keeps the properties of the file until the designer has loaded the package, and says an object is gone only then', async () => {
+    const store = new SsisPropertiesStore(), target = { kind: 'package' as const, packageId: 'pkg-1', packageName: 'LoadSales.dtsx' }
+    let openPackages: { id: string; name: string }[] = []
+    const base = { ...initialSsisStudioSnapshot(), workspace: emptySsisWorkspace() }
+    let snapshot = { ...base, openPackages }
+    const listeners = new Set<() => void>(), reads: ((value: unknown) => void)[] = [], notify = vi.fn()
+    const setOpen = (open: boolean) => act(() => {
+      openPackages = open ? [{ id: 'pkg-1', name: 'LoadSales.dtsx' }] : []
+      snapshot = { ...base, openPackages }
+      for (const listener of [...listeners]) listener()
+    })
+    const workbench = {
+      ssisStudio: {
+        getSnapshot: () => snapshot, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }, activeProjectId: () => undefined, setActivePanel: vi.fn(),
+        getPackageProperties: () => new Promise(resolve => { reads.push(resolve) })
+      },
+      ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups, panes: { location: () => 'grid' }, notifications: { notify }, menuTargets: { register: () => {} },
+      menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
+    }
+    const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+    // Everything the pane says on its way, not only what is left at the end.
+    const said = new Set<string>()
+    const look = () => {
+      said.add(host.querySelector('.ssis-props-body .empty-state')?.textContent ?? 'properties')
+      if (/Synced with package\.dtsx/.test(host.textContent!)) said.add('a made-up name')
+    }
+    const observer = new MutationObserver(look)
+    observer.observe(host, { childList: true, subtree: true, characterData: true })
+    cleanups.push(() => observer.disconnect())
+    const saidSince = () => { const all = [...said]; said.clear(); return all }
+
+    act(() => store.select(target))
+    expect(host.textContent).toContain('Loading LoadSales')
+    await act(async () => { reads.shift()!({ packageName: 'LoadSales', properties: samplePackageProps() }); await Promise.resolve() })
+    const description = () => host.querySelector<HTMLInputElement>('[aria-label="Description"]')
+    expect(description()?.value).toBe('Initial package description')
+    saidSince()
+
+    // Opened, not loaded yet: the same field stays, and does not take what could not be saved.
+    setOpen(true)
+    const field = description()!
+    act(() => { setFieldValue(field, 'Typed too early') })
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Description: Not changed: the designer was still opening this package.')
+    expect(store.draft('package:pkg-1')?.dirty).toBe(false)
+
+    const history = new ControlFlowHistory(sampleModel())
+    const source = createPackageLivePropertySource({
+      packageId: 'pkg-1', getModel: () => history.current, getGraphMeta: () => ({ packageName: 'LoadSales', relativePath: 'LoadSales.dtsx', dtsId: '{1}', refId: 'Package', protectionLevel: 'DontSaveSensitive', packageProperties: samplePackageProps() }),
+      getAuthoritativeDataFlows: () => ({}), getProjectProtectionLevel: () => undefined, getRevision: () => 1, subscribe: never, commitModel: next => { history.pushLogical(next) }, isDirty: () => history.isLogicalDirty, save: async () => true
+    })
+    let registration!: { dispose(): void }
+    await act(async () => { registration = store.registerLiveSource(source); await Promise.resolve() })
+    expect(host.textContent).toContain('Synced with LoadSales.dtsx')
+    expect(store.draft('package:pkg-1')).toBeUndefined()
+    expect(saidSince()).toEqual(['properties'])
+
+    // Without properties to keep, loading is all it says; an object that a loaded package does not hold is gone.
+    const task = { kind: 'executable' as const, packageId: 'pkg-1', executableId: 'nowhere', executableName: 'Prepare' }
+    await act(async () => { registration.dispose(); store.select(task); await Promise.resolve() })
+    expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Loading Prepare')
+    await act(async () => { registration = store.registerLiveSource(source); await Promise.resolve() })
+    expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Selected object is no longer available')
+    act(() => registration.dispose())
+    store.dispose()
+  })
+
   it('refreshes clean project/connection drafts on unlock/reload, opens fx editor on pc:expression, and lists Data Flow objects for parent task (#5, #6, #9, #10)', async () => {
     // #6: Background model updates must not hijack away from a Project or Connection Manager
     const emptyNodes = new Set<string>()

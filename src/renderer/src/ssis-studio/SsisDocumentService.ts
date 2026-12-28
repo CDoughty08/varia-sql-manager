@@ -209,10 +209,6 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     readonly navigationRequest?: SsisPackageNavigationRequest
     readonly activate?: boolean
   }): SsisDocument {
-    const closedPkgDraftKey = `package:${input.id}`
-    if (this.properties.draft(closedPkgDraftKey)?.dirty === false) {
-      this.properties.clearDraft(closedPkgDraftKey)
-    }
     this.packages.ensure(input.id, input.name, input.projectId, input.initialSubTab)
     const doc = this.upsertDocument({
       id: ssisPackageDocId(input.id),

@@ -38,7 +38,7 @@ export interface SsisPropertyObjectOption {
 
 /**
  * A live, in-memory property source registered by an open designer (Control Flow / Event Handlers per package,
- * Data Flow per task). Edits apply to the designer's history as one undoable step and mark the package dirty;
+ * Data Flow per task) once its model has loaded; until then the pane stays with what it read from the file. Edits apply to the designer's history as one undoable step and mark the package dirty;
  * `save()` is the designer's own Ctrl+S and resolves true only when persistence succeeded.
  */
 export interface SsisLivePropertySource {
@@ -284,7 +284,8 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     prevUnsub?.()
     this.sources.set(source.key, source)
     this.sourceUnsubs.set(source.key, source.subscribe(() => this.bumpSources()))
-    // If a clean closed-package draft existed for this package, clear it immediately on live handoff.
+    // First the source, then its clean draft from the file goes: the pane never has neither.
+    this.bumpSources()
     if (source.key === liveSourceKeyForPackage(source.packageId)) {
       const pkgKey = `package:${source.packageId}`
       const existingDraft = this.drafts.get(pkgKey)
@@ -292,7 +293,6 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
         this.clearDraft(pkgKey)
       }
     }
-    this.bumpSources()
     return {
       dispose: () => {
         if (this.sources.get(source.key) !== source) return
@@ -311,7 +311,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     return key ? this.sources.get(key) : undefined
   }
 
-  /** True when `packageId` is open in a designer (its edits must route through the live model). */
+  /** True when `packageId` is open and loaded in a designer (its edits must route through the live model). */
   hasLivePackage(packageId: string): boolean {
     return this.sources.has(liveSourceKeyForPackage(packageId))
   }

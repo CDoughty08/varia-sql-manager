@@ -89,6 +89,7 @@
 - **An empty Binding Contract panel beside shared scripts:** It took half the width of the code to say that there is nothing to bind. The panel now opens by itself only for a script with contract slots. **Bindings** still opens and closes it.
 - **Two package variables with the same name:** A failed save pushed the grid down with a message that stayed after the name was corrected and named the scope by its internal name. Both names are now marked as you type. Saving shows a notification with the name of the scope, and it goes with your next edit.
 - **`Project.params` moving down after every save:** A message that the parameters were saved stayed above the grid. The button and the tab already say so, and it is gone. In `Project.params`, Env Matrix and Find in Solution, failures and other messages no longer move the rows either, and an empty grid says why it could not be read.
+- **Properties claiming an open package is gone:** Opening a package emptied the Properties pane, which said "Selected object is no longer available" and named a file that does not exist before the same properties came back. The properties now stay while the package opens.
 
 ## [0.13.2] - 2026-12-26
 
