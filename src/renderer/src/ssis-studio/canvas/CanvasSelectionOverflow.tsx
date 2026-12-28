@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import type { IconId } from '../../../../shared/icons'
 import { isNode } from '../../core/focus'
+import { watchCovered } from '../../core/windows'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 
@@ -142,6 +143,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     }
     doc.addEventListener('pointerdown', onPointerDown, true)
     doc.addEventListener('focusin', onFocusIn, true)
+    const covered = watchCovered(triggerRef.current, () => setOpen(false))
     const menuController = workbench?.menus?.controller
     const unsubMenus = menuController?.subscribe(() => {
       const view = menuController.view
@@ -150,6 +152,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     return () => {
       doc.removeEventListener('pointerdown', onPointerDown, true)
       doc.removeEventListener('focusin', onFocusIn, true)
+      covered.dispose()
       unsubMenus?.()
     }
   }, [open, workbench])

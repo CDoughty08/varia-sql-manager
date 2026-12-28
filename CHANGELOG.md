@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changes to everyday use
+
+- **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
+
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
@@ -91,6 +95,17 @@
 - **BigQuery execution plan that ignored high contrast:** The graph stayed dark with a Windows contrast theme on. The plan now shows its stages as a list while such a theme is on, and the graph again when you turn it off.
 - **Query hints that ignored high contrast:** The labels and buttons in the query text kept their dark or light fill with a Windows contrast theme on. They now use the contrast theme's colors.
 - **No lines between panes in high contrast:** With a Windows contrast theme on, Object Explorer, the editor and the results ran into each other, and a splitter did not show that it was hovered or had the focus. There is now a thin line between them, and the splitter you point at or move with the keyboard is highlighted.
+- **A key pressed after closing a tab's menu could close the tab:** Right-clicking a tab left the keyboard on it, so Backspace or Delete closed it. If you choose nothing in the menu, or press a shortcut that is not for a tab, the keyboard now goes back to where it was, or to the document on screen if nothing had it. This also holds when you switch workspaces over the menu and come back.
+- **Two-key shortcuts did nothing over an open menu:** Ctrl+K Ctrl+\\, which a tab's menu shows for Split Down, now splits that tab while the menu is open. After Ctrl+K over a menu, the next shortcut is no longer lost.
+- **The keyboard was lost when a panel closed, opened or moved:** Typing and F5 did nothing until you clicked. The keyboard now goes to a panel that is still open, or to the one you opened or moved, in SSIS Studio too. Resetting or loading a window layout keeps it as well.
+- **Variables and Column Lineage opened without the keyboard:** Opening one from the Window menu, or with its button, now puts the keyboard in it, as Properties does. It stays there when the panel turns to another package, when you delete a variable or save, and in Properties when the property you were in is not there for the next object.
+- **Opening a Data Flow from the Control Flow lost the keyboard:** Its canvas now has it, so keys work without a click first. It also has it when Column Lineage comes up over the panel you were in.
+- **Switching SSIS tabs with Ctrl+Tab lost the keyboard:** It now goes from one package's canvas to the next, so keys work there at once.
+- **Typing did nothing right after Varia started:** The query on screen now has the keyboard, also when your last tabs are restored. An SSIS package has it on its canvas as soon as it is loaded. A panel or query that reopens in its own window has it there when you come to that window. So does a window that opens when you load a saved window layout.
+- **Tab names cut off the table or database:** Tabs of the table designer, Properties, Restore, comparisons and SQL Server Agent now shorten the name of the page first, so you can tell two tables apart.
+- **The caret position moved in the status bar when the SQL check changed:** The SQL label now comes before the line and column, so they stay in place, as do INS, the line endings and the encoding. They no longer move when the first memory figure appears either.
+- **Query windows grew taller at every restart:** A query or panel in its own window now comes back at the size it had.
+- **Menus stayed open over the other workspace:** The Plan menu, the Execution Target menu in SSIS Studio and other menus, filters and cards now close when you switch workspaces with the keyboard. The list of tabs out of view and the search options close too, and are no longer open when you come back.
 
 ## [0.13.2] - 2026-12-26
 

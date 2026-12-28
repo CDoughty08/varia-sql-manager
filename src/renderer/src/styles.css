@@ -1493,7 +1493,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; margin-block: auto; }
 .tab-remembered-server { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The tab of a server's own page: the page's words, which its icon says too, give way before the server it is on. */
+/* The tab of a server's or an object's own page: the page's words, which its icon says too, give way before what it is on. */
 .tab-name[data-page-first] { display: flex; }
 .tab-name[data-page-first] > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .tab-name[data-page-first] > span:first-child { flex-shrink: 1e6; min-width: 3ch; }
@@ -3372,7 +3372,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
 .status-bar.query-popout-footer > .editor-status { margin-right: 0; }
-.editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); }
+.editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .editor-status-group + .editor-status-group::before { content: ''; width: 1px; height: 12px; background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 /* The file group sets gap: 0 for its dot separators, so its group separator keeps its own space. */
 .editor-status-group.editor-status-file::before { margin-right: var(--varia-space-2); }
@@ -3382,9 +3382,20 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Beside a separator, a button's own padding reaches into the gap, so its text stands as far from the line as plain text does. */
 .editor-status-mode { margin-right: calc(-1 * var(--varia-space-1)); }
 .editor-status-size-warning, .editor-status-sql { margin: 0 calc(-1 * var(--varia-space-1)); }
-/* The last one ends inside the segment, or it would be cut there; the segment's own margin gives that room back. */
-.editor-status-group:last-child .editor-status-size-warning, .editor-status-group:last-child .editor-status-sql { margin-right: 0; }
-.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-right: var(--varia-space-1); }
+/* The first one starts inside the segment, and a warning alone there ends inside it, or they would be cut; the segment's own
+   margin gives that room back. */
+.editor-status-group:first-child .editor-status-size-warning, .editor-status-group:first-child .editor-status-sql { margin-left: 0; }
+.status-bar > .editor-status:has(> .editor-status-group:first-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-left: var(--varia-space-1); }
+.editor-status-group:last-child .editor-status-size-warning { margin-right: 0; }
+.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child .editor-status-size-warning) { margin-right: var(--varia-space-1); }
+/* Short of room, the SQL chip's words give way before the caret's place and the file's facts after it. */
+.editor-status-sql-group { flex-shrink: 1; min-width: calc(var(--varia-glyph-sm) + var(--varia-space-2)); }
+.editor-status-sql { min-width: 0; }
+.editor-status-sql > [data-icon] { flex-shrink: 0; }
+.editor-status-sql > [data-icon] + span { overflow: hidden; text-overflow: ellipsis; }
+/* Room for three digits each, so typing moves neither them nor the chip before them. A narrow bar leaves it to the names. */
+.editor-status-position .reserved-label, .memory-indicator .reserved-label { justify-items: start; }
+@media (max-width: 860px) { .editor-status-position [data-reserve] { display: none; } }
 .editor-status-file { gap: 0; }
 .editor-status-file > :where(span) + :where(span)::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
@@ -3392,6 +3403,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (max-width: 620px) {
   .query-popout-footer .editor-status-file:not(:has(> .editor-status-readonly)), .query-popout-footer .editor-status-file > span:not(.editor-status-readonly) { display: none; }
   .query-popout-footer .editor-status-file > .editor-status-readonly::before { content: none; }
+  .query-popout-footer .editor-status:not(:has(> .editor-status-file > .editor-status-readonly)) .editor-status-mode { margin-right: 0; }
 }
 /* The main window is as narrow only zoomed in. Its status bar folds in steps, so the connection, the memory figure and the bell
    stay: the character, line endings and encoding, then the words of the size warning, then INS and the login, then the words
@@ -3399,6 +3411,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (max-width: 720px) {
   .status-bar:not(.query-popout-footer) .editor-status-character, .status-bar:not(.query-popout-footer) .editor-status-file:not(:has(> .editor-status-readonly)), .status-bar:not(.query-popout-footer) .editor-status-file > span:not(.editor-status-readonly) { display: none; }
   .status-bar:not(.query-popout-footer) .editor-status-file > .editor-status-readonly::before { content: none; }
+  .status-bar:not(.query-popout-footer) .editor-status:not(:has(> .editor-status-file > .editor-status-readonly)) .editor-status-mode { margin-right: 0; }
   .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
 }
 /* Today's BigQuery spend never gives way either, so in every narrow bar it keeps its icon alone, before the dataset would lose
@@ -3436,6 +3449,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position { display: none; }
+  /* Without INS either, its separator would stand alone. */
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-caret:not(:has(> .editor-status-mode[aria-pressed="true"])) { display: none; }
 }
 @media (max-width: 480px) {
   .query-popout-footer .query-status-server + .query-status-login, .query-popout-footer .query-status-server + .query-status-login + .status-spid-room { display: none; }
@@ -8278,6 +8293,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-studio-shell { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: clip; }
 .ssis-outer-dock { flex: 1; min-height: 0; min-width: 0; }
 .ssis-doc-panel { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* A document or a pane itself is no control: it holds the focus until something in it can. */
+.ssis-doc-panel:focus-visible, .ssis-variables-dock:focus-visible, .ssis-column-lineage-pane:focus-visible { outline: none; }
 .ssis-editor-empty { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; overflow: hidden; }
 .ssis-editor-empty > .editor-group-actions { position: absolute; top: 4px; right: 6px; z-index: 6; }
 .ssis-editor-empty > .ssis-start-page { flex: 1; min-height: 0; }

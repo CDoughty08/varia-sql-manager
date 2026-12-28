@@ -37,6 +37,7 @@ import {
 } from './properties-store'
 import SsisProjectPasswordModal from './SsisProjectPasswordModal'
 import SsisPropertiesObjectPicker from './SsisPropertiesObjectPicker'
+import PaneKeyboard from './PaneKeyboard'
 import PanePackageName from './PanePackageName'
 import SsisPropertyGrid from './SsisPropertyGrid'
 import './ssis-properties.css'
@@ -578,7 +579,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     }
   }, [ssisStudio])
 
-  return <section
+  return <><PaneKeyboard pane="properties" /><section
     ref={paneRef}
     className="ssis-properties-pane"
     aria-label="Properties"
@@ -731,5 +732,5 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       }}
       onCancel={() => store.dismissPasswordPrompt()}
     />
-  </section>
+  </section></>
 }

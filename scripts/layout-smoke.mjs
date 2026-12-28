@@ -97,6 +97,15 @@ async function typeSql(sql) {
   await page.keyboard.press('Control+A'); await page.keyboard.insertText(sql)
   await expect.poll(text).toContain(sql.replaceAll(' ', '\u00a0'))
 }
+/** Keys reach the shown query with no click first; its text is as before afterwards. */
+async function typesInQuery() {
+  await expect(editorTextbox(page)).toBeFocused()
+  const before = await text()
+  await page.keyboard.type('99')
+  await expect.poll(text).not.toBe(before)
+  await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace')
+  await expect.poll(text).toBe(before)
+}
 async function drag(locator, dx, dy) {
   const box = await locator.boundingBox()
   expect(box).not.toBeNull()
@@ -258,11 +267,14 @@ try {
     await movePane(page, 'explorer', side)
     if (side === 'bottom') await expect.poll(explorerWidth).toBeGreaterThan(resizedWidth * 2)
     else await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+    // Its menu had the keyboard: the panel keeps it where it goes.
+    await expect(pane('explorer').locator(':focus')).toHaveCount(1)
   }
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   // So does one that was tabbed with the editor, or that had the whole window to itself once the editor closed.
   await movePane(page, 'explorer', 'tab:editor')
   await expect(pane('editor')).toBeHidden()
+  await expect(pane('explorer').locator(':focus')).toHaveCount(1)
   await movePane(page, 'explorer', 'left')
   await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
   await closePaneButton(page, 'editor').click()
@@ -275,6 +287,26 @@ try {
   await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
   await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
   console.log('Layout checks: a panel keeps its width when it closes and opens, docks elsewhere and back, or was tabbed or alone.')
+  // The keyboard stays with a panel that shows, as panels close and open: no key is lost and none needs a click first.
+  const connectButton = pane('explorer').getByRole('button', { name: 'Connect to server', exact: true })
+  await windowPane('explorer')
+  await expect(connectButton).toBeFocused()
+  await closePaneButton(page, 'explorer').click()
+  await typesInQuery()
+  await windowPane('explorer')
+  await closePaneButton(page, 'editor').click()
+  await expect(connectButton).toBeFocused()
+  await windowPane('editor')
+  await typesInQuery()
+  await closePaneButton(page, 'explorer').click()
+  await closePaneButton(page, 'editor').click()
+  await expect(emptyState(dockEmpty(page)).getByRole('button', { name: 'Open Query editor', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await typesInQuery()
+  await windowPane('explorer')
+  await expect.poll(explorerWidth).toBeCloseTo(resizedWidth, 0)
+  await expect.poll(async () => await x('explorer') < await x('editor')).toBe(true)
+  console.log('Layout checks: closing and opening panels leaves the keyboard in one that shows, or on the empty workspace\'s button.')
   // Real pointer docking, followed by a keyboard-accessible move action.
   await aimGuide(paneTab(page, 'explorer'), pane('editor'), 'right')
   await page.screenshot({ path: resolve('artifacts', 'docking-guides.png') })
@@ -404,10 +436,20 @@ try {
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
   await expect(outputPane(page)).toHaveCount(0)
   await expect(layoutError(page)).toHaveCount(0)
+  // The keyboard goes to the query that shows again, from the dialog and from the menu.
+  const closeBoth = async () => {
+    for (const id of ['explorer', 'editor']) await closePaneButton(page, id).click()
+    await expect(emptyState(dockEmpty(page)).getByRole('button', { name: 'Open Query editor', exact: true })).toBeFocused()
+  }
+  await closeBoth()
   await manage()
   await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Default layout restored.')
   await done()
+  await expect(editorTextbox(page)).toBeFocused()
+  await closeBoth()
+  await menu('layout.reset')
+  await expect(editorTextbox(page)).toBeFocused()
   console.log('Layout checks: docked split layouts persist across restarts, and legacy floatingGroups fold into the grid on import.')
   // A window-level release or interrupted workspace drag must restore the nested editor's pointer input.
   for (const signal of ['pointerup', 'pointercancel', 'blur', 'Escape', 'missed-release']) {
