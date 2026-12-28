@@ -20,6 +20,8 @@ import type { SsisPerfSnapshot } from '../src/shared/ssis-studio/perf'
 import { ssisHostMethodPolicies, ssisHostSensitiveMethods } from '../src/shared/ssis-host/methods'
 import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
 import ProblemsPanel from '../src/renderer/src/ssis-studio/ProblemsPanel'
+import { SsisDiagnosticsAndDiffController } from '../src/renderer/src/ssis-studio/services/diagnostics-and-diff'
+import type { SsisServiceHost, SsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -538,6 +540,24 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     const relintBtn = [...el.querySelectorAll('button')].find(b => b.textContent?.includes('Re-lint'))
     act(() => { (relintBtn as HTMLButtonElement).click() })
     expect(onRefreshLint).toHaveBeenCalledTimes(1)
+  })
+
+  it('forgets a Validate that is still running when its results are cleared', async () => {
+    let snapshot = { diagnosticsByPackage: {} } as SsisStudioSnapshot
+    let answer = (_result: unknown): void => {}
+    const controller = new SsisDiagnosticsAndDiffController({
+      api: { ssisStudio: { validatePackage: () => new Promise(done => { answer = done }) } },
+      isDisposed: () => false,
+      getSnapshot: () => snapshot,
+      patch: (update: Partial<SsisStudioSnapshot>) => { snapshot = { ...snapshot, ...update } }
+    } as unknown as SsisServiceHost)
+    const running = controller.validatePackage('p')
+    expect(snapshot.diagnosticsByPackage.p?.validating).toBe(true)
+    controller.clearValidationDiagnostics('p')
+    expect(snapshot.diagnosticsByPackage.p).toMatchObject({ validating: false, validationStale: false, validationStatus: 'idle' })
+    answer({ ok: true, value: { supported: true, packageId: 'p', diagnostics: sampleLinter, truncated: false, status: 'failure', mode: 'full', elapsedMs: 1, ranAt: 1 } })
+    await running
+    expect(snapshot.diagnosticsByPackage.p).toMatchObject({ validating: false, validationDiagnostics: [], validationStatus: 'idle' })
   })
 
   it('disables Validate in Restricted Mode while keeping Re-lint active in ProblemsPanel', () => {

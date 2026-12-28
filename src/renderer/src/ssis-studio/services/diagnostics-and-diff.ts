@@ -155,6 +155,9 @@ export class SsisDiagnosticsAndDiffController {
   clearValidationDiagnostics(packageId: string): void {
     this.validateGenByPackage.set(packageId, (this.validateGenByPackage.get(packageId) ?? 0) + 1)
     this.patchPackageDiagnostics(packageId, {
+      // The answer of a check still running is dropped, so it may not leave the button waiting for it.
+      validating: false,
+      validationStale: false,
       validationDiagnostics: [],
       validationTruncated: false,
       validationStatus: 'idle',

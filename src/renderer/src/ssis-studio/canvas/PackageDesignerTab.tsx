@@ -126,6 +126,7 @@ import {
   executableNameProblem,
   findConstraintAnywhere,
   findExecutableAnywhere,
+  packageHasPropertyTarget,
   shouldPublishPackagePropertySelection,
   type PackageCanvasSelectionSnapshot
 } from '../properties/package-live-source'
@@ -675,10 +676,32 @@ export default function PackageDesignerTab({
     }
   }, [durableStore, packageId, ssisStudio])
 
+  const pruneSelectionAgainst = useCallback((nextModel: PackageDesignerModel) => {
+    const valid = collectModelEntityIds(nextModel)
+    setSelectedNodes(prev => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (valid.nodes.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+    setSelectedConstraints(prev => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (valid.constraints.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [])
+
   /** The package version a tab without the session store was read from; the store keeps its own. */
   const fileSha256Ref = useRef<string | undefined>(undefined)
   // Load package graph from backend via SsisStudioService
-  const reloadPackageGraph = useCallback(async () => {
+  const reloadPackageGraph = useCallback(async ({ changedOnDisk = false }: { readonly changedOnDisk?: boolean } = {}) => {
     scopeMutationGenRef.current += 1
     const loaded = await ssisStudio.loadPackageGraph(packageId)
     if (!mountedRef.current) return
@@ -716,11 +739,17 @@ export default function PackageDesignerTab({
         : (dfTasks[0]?.id ?? null)
       durableStore.syncControlFlowDirty(packageId)
     }
+    if (changedOnDisk) for (const canvas of [cfCanvasHandleRef.current, ehCanvasHandleRef.current]) canvas?.fitIfLost()
+    pruneSelectionAgainst(nextModel)
     setGraphMeta(nextMeta)
     setModel(nextModel)
+    ssisDocuments?.properties.replaceTargetIf(
+      target => target.kind !== 'connection' && target.kind !== 'project' && target.packageId === packageId && !packageHasPropertyTarget(nextModel, loaded.packageName, target),
+      { kind: 'package', packageId, ...(projectId ? { projectId } : {}), packageName: loaded.packageName }
+    )
     setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : (dfTasks[0]?.id ?? null)))
     setRevisionTick(t => t + 1)
-  }, [durableStore, packageId, packageName, projectId, ssisStudio])
+  }, [durableStore, packageId, packageName, projectId, pruneSelectionAgainst, ssisDocuments, ssisStudio])
 
   // Reload open package canvas cleanly from disk after an external disk mutation (e.g., opt-in Blueprint Re-apply).
   const lastReloadSeqRef = useRef(durableSession?.lastReloadSeq ?? packageReloadSeq)
@@ -737,8 +766,9 @@ export default function PackageDesignerTab({
       layoutTimerRef.current = null
     }
     pendingLayoutRef.current = null
-    void reloadPackageGraph().then(() => {
+    void reloadPackageGraph({ changedOnDisk: true }).then(() => {
       if (mountedRef.current) {
+        ssisStudio.clearValidationDiagnostics(packageId)
         void ssisStudio.lintPackage(packageId)
         schedulePortabilityAnalyze(undefined, 150)
       }
@@ -1154,28 +1184,6 @@ export default function PackageDesignerTab({
     setModel(nextModel)
     setRevisionTick(t => t + 1)
   }, [durableSession, durableStore, graphMeta, packageId, subTab, ehTargetId, ehEventName, scheduleLayoutSave])
-
-  const pruneSelectionAgainst = useCallback((nextModel: PackageDesignerModel) => {
-    const valid = collectModelEntityIds(nextModel)
-    setSelectedNodes(prev => {
-      let changed = false
-      const next = new Set<string>()
-      for (const id of prev) {
-        if (valid.nodes.has(id)) next.add(id)
-        else changed = true
-      }
-      return changed ? next : prev
-    })
-    setSelectedConstraints(prev => {
-      let changed = false
-      const next = new Set<string>()
-      for (const id of prev) {
-        if (valid.constraints.has(id)) next.add(id)
-        else changed = true
-      }
-      return changed ? next : prev
-    })
-  }, [])
 
   const syncDataFlowsAcrossHistoryStep = useCallback((
     beforeModel: PackageDesignerModel,

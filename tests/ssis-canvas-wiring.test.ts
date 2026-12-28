@@ -24,7 +24,7 @@ import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/sr
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface Placed extends Rect { readonly id: string }
-interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
+interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
 const engines = vi.hoisted((): FakeEngine[] => [])
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
@@ -32,6 +32,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     selected: ReadonlySet<string> = new Set()
     readonly cameras: Camera[] = []
     runReveals = 0
+    fits = 0
     revealPending = false
     runActive = false
     dropContainer: string | null = null
@@ -48,7 +49,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     setDropContainer(id: string | null) { this.dropContainer = id }
     clientToWorld(x: number, y: number) { return { x, y } }
     cancelRunReveal() { this.revealPending = false }
-    zoomToFit() {}
+    zoomToFit() { this.fits++ }
     setRunActive(active: boolean) { this.runActive = active }
     update(scene: SsisCanvasOptions['scene'], selected: ReadonlySet<string>) { this.options.scene = scene; this.items = scene.nodes; this.selected = selected }
     updateDataFlow(scene: { components: readonly Placed[] }, selected: ReadonlySet<string>) { this.items = scene.components; this.selected = selected }
@@ -853,5 +854,73 @@ describe('what the designers pass on', () => {
     expect(shell).toMatch(/if \(pane === 'columnLineage'\) lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\(pane, options\)/)
     expect(shell).toMatch(/lineagePane\.chosen\(\)\n\s*outerShellRef\.current\?\.reveal\('columnLineage', \{ raise: true \}\)/)
     expect(shell).toMatch(/ssisPanes\.set\(each\(showing\), each\(location\)\)\n\s*lineagePane\.layoutChanged\(\)/)
+  })
+})
+
+describe('a package that is read again after it changed on disk', () => {
+  // The fake canvas shows 320 by 240 from the origin.
+  const at = (y: number): SsisPackageGraphDto['layout'] => ({ ...nightly.layout, controlFlow: { nodes: { 'Package\\Child': saved(60, y), 'Package\\Prepare': saved(60, y + 140) }, annotations: [] } })
+  const link = { id: 'link', refId: 'Package.PrecedenceConstraints[Link]', objectName: 'Link', fromRefId: 'Package\\Child', toRefId: 'Package\\Prepare', value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false }
+  const linked = { ...nightly, precedenceConstraints: [link] } as unknown as SsisPackageGraphDto
+  const reload = { packageReloadSeqByPackage: { [packageId]: 1 } }
+  const thePackage = { kind: 'package', packageId, packageName: 'Nightly' }
+
+  it('fits its Control Flow only when nothing of it is in view', async () => {
+    let graph = linked
+    const { engine, changeStudio } = await mountDesigner('Control Flow', linked, 2, { studio: { loadPackageGraph: async () => graph } })
+    const fits = engine.fits
+    graph = { ...nightly, layout: at(100) }
+    await act(async () => { changeStudio(reload) })
+    expect(engine.items[0]!.y).toBe(100)
+    expect(engine.fits).toBe(fits)
+    graph = { ...nightly, layout: at(2_000) }
+    await act(async () => { changeStudio({ packageReloadSeqByPackage: { [packageId]: 2 } }) })
+    expect(engine.items[0]!.y).toBe(2_000)
+    expect(engine.fits).toBe(fits + 1)
+  })
+
+  it.each([['', false], [' even when it is pinned', true]])('shows the package in Properties once the selected item is gone%s, and forgets what Validate found', async (_name, pinned) => {
+    let graph = linked
+    const clearValidationDiagnostics = vi.fn()
+    const { engine, properties, changeStudio } = await mountDesigner('Control Flow', linked, 2, { studio: { loadPackageGraph: async () => graph, clearValidationDiagnostics } })
+    await act(async () => { engine.options.onSelectConstraint('link') })
+    expect(properties.target).toMatchObject({ kind: 'constraint', constraintId: 'link' })
+    properties.setPinned(pinned)
+    await act(async () => { changeStudio(reload) })
+    expect(properties.target).toMatchObject({ kind: 'constraint', constraintId: 'link' })
+    expect(properties.pinned).toBe(pinned)
+    expect(clearValidationDiagnostics).toHaveBeenCalledTimes(1)
+    graph = nightly
+    await act(async () => { changeStudio({ packageReloadSeqByPackage: { [packageId]: 2 } }) })
+    expect(properties.target).toEqual(thePackage)
+    expect(properties.pinned).toBe(false)
+  })
+
+  it('keeps the tasks still in it selected and drops the others', async () => {
+    let graph = nightly
+    const { engine, changeStudio } = await mountDesigner('Control Flow', nightly, 2, { studio: { loadPackageGraph: async () => graph } })
+    await act(async () => { engine.options.onSelectNodes(new Set(['a', 'b'])) })
+    graph = { ...nightly, executables: [nightly.executables[1]!] }
+    await act(async () => { changeStudio(reload) })
+    expect([...engine.selected]).toEqual(['b'])
+  })
+
+  it('keeps the place and the selection of its Data Flow, and fits that too once nothing is in view', async () => {
+    let loaded = flow
+    const { engine, properties, changeStudio } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow: async () => loaded } })
+    await act(async () => { engine.options.dataFlow!.onSelectComponents(new Set(['a'])) })
+    const fits = engine.fits
+    loaded = { ...flow }
+    await act(async () => { changeStudio(reload) })
+    expect(engine.fits).toBe(fits)
+    expect([...engine.selected]).toEqual(['a'])
+    properties.setPinned(true)
+    loaded = { ...flow, components: [flow.components[1]!], taskLayout: { nodes: { [`${flowRef}\\b`]: saved(60, 2_000) }, annotations: [] } }
+    await act(async () => { changeStudio({ packageReloadSeqByPackage: { [packageId]: 2 } }) })
+    expect(engine.items.map(item => item.id)).toEqual(['b'])
+    expect(engine.fits).toBe(fits + 1)
+    expect([...engine.selected]).toEqual([])
+    expect(properties.target).not.toMatchObject({ kind: 'dfComponent' })
+    expect(properties.pinned).toBe(false)
   })
 })

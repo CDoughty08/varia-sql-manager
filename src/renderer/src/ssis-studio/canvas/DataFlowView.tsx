@@ -60,7 +60,7 @@ import {
   resolveDataFlowPropertySelection,
   type DataFlowLivePropertySourceHandle
 } from './dataflow-properties'
-import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect, type CanvasCamera } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, showsNone, unionRect, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import type { SelectionOverflowItem } from './CanvasSelectionOverflow'
 import DesignerSaveState from './DesignerSaveState'
@@ -460,6 +460,7 @@ export default function DataFlowView({
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const [engineReadyTick, setEngineReadyTick] = useState(0)
   const pendingZoomToFitRef = useRef(false)
+  const pendingFitIfLostRef = useRef<{ readonly from: DataFlowScene } | null>(null)
   const pendingRevealRef = useRef<readonly string[] | null>(null)
   const pendingInitCameraRef = useRef<CanvasCamera | null>(null)
   const lastHandledFocusSeqRef = useRef(0)
@@ -760,7 +761,8 @@ export default function DataFlowView({
     syncDirtyRegistrations()
   }, [syncDirtyRegistrations, notifyCameraListeners])
 
-  const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto) => {
+  /** `shown` is what the canvas showed of the same task before a reload, which keeps its place and what is still there of its selection. */
+  const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto, shown?: Pick<DataFlowTaskSession, 'camera' | 'selectedComponents' | 'selectedPaths'>) => {
     const loaded = ofOpenTask(saved)
     // The rename has already moved the layout to the new RefId, where the saved package's own does not find it.
     const taskLayout = (loaded === saved ? undefined : readAuthoritativeSidecar().dataFlows[loaded.taskRefId]) ?? loaded.taskLayout
@@ -782,12 +784,12 @@ export default function DataFlowView({
       },
       tracesByLineageId: loaded.tracesByLineageId,
       diagnostics: loaded.diagnostics,
-      selectedComponents: new Set(),
-      selectedPaths: new Set(),
+      selectedComponents: new Set(loaded.components.flatMap(item => shown?.selectedComponents.has(item.id) ? item.id : [])),
+      selectedPaths: new Set(loaded.paths.flatMap(item => shown?.selectedPaths.has(item.id) ? item.id : [])),
       activeLineageId: null,
       propagationPlan: null,
       propagationPrevCols: [],
-      ...(taskLayout.viewport ? {
+      ...(shown?.camera ? { camera: shown.camera } : taskLayout.viewport ? {
         camera: {
           x: taskLayout.viewport.x,
           y: taskLayout.viewport.y,
@@ -1008,6 +1010,7 @@ export default function DataFlowView({
     if (packageReloadSeq === 0) return
     const reloadGen = ++loadGenerationRef.current
     cancelPendingViewportAndLayout()
+    const shown = currentSessionTaskIdRef.current === resolvedTaskId ? { camera: cameraRef.current, selectedComponents: latestRef.current.selectedComponents, selectedPaths: latestRef.current.selectedPaths } : undefined
     currentSessionTaskIdRef.current = null
     taskSessionsRef.current.clear()
     syncDirtyRegistrations()
@@ -1021,7 +1024,13 @@ export default function DataFlowView({
       if (cancelled || !mountedRef.current || loadGenerationRef.current !== reloadGen) return
       setLoadError('')
       setLoadErrorCode('')
-      applyLoadedGraph(loaded)
+      pendingFitIfLostRef.current = { from: latestRef.current.scene }
+      applyLoadedGraph(loaded, shown)
+      ssisDocuments.properties.replaceTargetIf(
+        target => (target.kind === 'dfComponent' || target.kind === 'dfPath') && target.packageId === packageGraph.packageId && target.taskId === targetTaskId
+          && !(target.kind === 'dfComponent' ? loaded.components.some(item => item.id === target.componentId) : loaded.paths.some(item => item.id === target.pathId)),
+        { kind: 'package', packageId: packageGraph.packageId, ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}), packageName: loaded.packageName }
+      )
     }).catch(error => {
       if (!cancelled && mountedRef.current && loadGenerationRef.current === reloadGen) {
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS Data Flow pipeline.')
@@ -1029,7 +1038,7 @@ export default function DataFlowView({
       }
     })
     return () => { cancelled = true }
-  }, [packageReloadSeq, packageGraph.packageId, resolvedTaskId, ssisStudio, applyLoadedGraph, syncDirtyRegistrations, cancelPendingViewportAndLayout])
+  }, [packageReloadSeq, packageGraph.packageId, packageGraph.projectId, resolvedTaskId, ssisStudio, ssisDocuments, applyLoadedGraph, syncDirtyRegistrations, cancelPendingViewportAndLayout])
 
   // Debounced Clean-Git layout-only save to `.varia/<Package>.dtsx.varia.json` (`dataFlows` section ONLY, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextTaskLayout: SsisCanvasLayoutDto) => {
@@ -2713,6 +2722,10 @@ export default function DataFlowView({
     if (eng && eng.isReady() && pendingZoomToFitRef.current && scene.components.length > 0) {
       pendingZoomToFitRef.current = false
       eng.zoomToFit(false)
+    }
+    if (eng && eng.isReady() && pendingFitIfLostRef.current && scene !== pendingFitIfLostRef.current.from) {
+      pendingFitIfLostRef.current = null
+      if (showsNone(scene.components, eng.getCamera(), eng.getViewportSize())) eng.zoomToFit(false)
     }
     const added = pendingRevealRef.current
     if (eng && eng.isReady() && added) {

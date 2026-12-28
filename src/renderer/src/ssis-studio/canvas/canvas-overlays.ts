@@ -282,6 +282,9 @@ export const cutShare = (item: Rect, camera: Camera, size: Size): number => hidd
 /** Whether any of `item` is on a canvas of this size. */
 export const isOnCanvas = (item: Rect, camera: Camera, size: Size): boolean => overlap(placed(item, camera), { x: 0, y: 0, ...size }) > 0
 
+/** Whether a laid out canvas shows none of the items, as after a reload that removed the ones it was scrolled to. */
+export const showsNone = (items: readonly Rect[], camera: Camera, size: Size): boolean => size.width > 0 && size.height > 0 && !items.some(item => isOnCanvas(item, camera, size))
+
 /** The smallest rectangle around the given ones, or null for none. */
 export function unionRect(rects: readonly Rect[]): Rect | null {
   if (rects.length === 0) return null

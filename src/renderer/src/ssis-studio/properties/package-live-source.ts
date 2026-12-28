@@ -117,6 +117,23 @@ export function executableNameProblem(model: PackageDesignerModel, executableId:
   return found ? changedNameProblem(found.executable.objectName, next, findSiblingExecutableNames(found.eventHandler?.eventHandler.executables ?? model.executables, executableId)) : null
 }
 
+/** Whether what Properties shows of a package is still in it. The items inside a Data Flow count as long as their task exists. */
+export function packageHasPropertyTarget(
+  model: PackageDesignerModel,
+  packageName: string,
+  target: Exclude<SsisPropertyTarget, { readonly kind: 'project' | 'connection' }>
+): boolean {
+  switch (target.kind) {
+    case 'package': return true
+    case 'executable': return !!findExecutableAnywhere(model, target.executableId)
+    case 'multiExecutable': return target.executableIds.filter(id => findExecutableAnywhere(model, id)).length > 1
+    case 'constraint': return !!findConstraintAnywhere(model, target.constraintId)
+    case 'eventHandler': return !!findEventHandlerInModel(model, target.eventHandlerId, packageName)
+    case 'dfComponent':
+    case 'dfPath': return !!findExecutableAnywhere(model, target.taskId)
+  }
+}
+
 export function findConstraintAnywhere(
   model: PackageDesignerModel,
   constraintId: string

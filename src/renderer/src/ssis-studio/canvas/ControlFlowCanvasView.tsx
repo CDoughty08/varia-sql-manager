@@ -26,7 +26,7 @@ import {
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
-import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect, type CanvasCamera } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, showsNone, unionRect, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
@@ -42,6 +42,8 @@ export interface ControlFlowCanvasHandle {
   zoomIn(): void
   zoomOut(): void
   zoomToFit(): void
+  /** Fits the diagram that comes next, unless one of its tasks is in view. */
+  fitIfLost(): void
   resetZoom(): void
   cancelInteraction(): boolean
   getViewportCenterWorld(): Point
@@ -198,6 +200,7 @@ export default function ControlFlowCanvasView({
   const pendingPanNodeIdRef = useRef<string | null>(null)
   const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly from: ControlFlowScene } | null>(null)
   const pendingZoomToFitRef = useRef(false)
+  const pendingFitIfLostRef = useRef<{ readonly from: ControlFlowScene } | null>(null)
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingViewportRef = useRef<{
     readonly camera: CanvasCamera
@@ -588,6 +591,7 @@ export default function ControlFlowCanvasView({
     const nextCompositeKey = `${packageId}::${scopeKey}`
     if (lastScopeKeyRef.current === nextCompositeKey) return
     lastScopeKeyRef.current = nextCompositeKey
+    pendingFitIfLostRef.current = null
     flushViewportTimer()
     const eng = engineRef.current
     const vp = latestRef.current.layout.viewport
@@ -631,6 +635,10 @@ export default function ControlFlowCanvasView({
         pendingZoomToFitRef.current = false
         eng.zoomToFit(false)
       }
+      if (pendingFitIfLostRef.current && scene !== pendingFitIfLostRef.current.from) {
+        pendingFitIfLostRef.current = null
+        if (showsNone(scene.nodes, eng.getCamera(), eng.getViewportSize())) eng.zoomToFit(false)
+      }
       const pendingNodeId = pendingPanNodeIdRef.current
       if (pendingNodeId) {
         const node = scene.nodeById.get(pendingNodeId)
@@ -667,6 +675,7 @@ export default function ControlFlowCanvasView({
         pendingZoomToFitRef.current = false
         eng.zoomToFit()
       },
+      fitIfLost: () => { pendingFitIfLostRef.current = { from: latestRef.current.scene } },
       resetZoom: () => engineRef.current?.resetZoom(),
       cancelInteraction: () => engineRef.current?.cancelInteraction() ?? false,
       getViewportCenterWorld: () => {

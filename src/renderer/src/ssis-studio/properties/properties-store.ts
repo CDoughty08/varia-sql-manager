@@ -258,6 +258,12 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     if (snap.passwordPrompt) this.publish({ ...snap, passwordPrompt: null })
   }
 
+  /** Shows `replacement` when the target matches `predicate`, even while it is pinned: what was pinned is gone. */
+  replaceTargetIf(predicate: (target: SsisPropertyTarget) => boolean, replacement: SsisPropertyTarget): void {
+    const snap = this.getSnapshot()
+    if (!this.disposed && snap.target && predicate(snap.target)) this.publish({ ...snap, target: replacement, pinned: false })
+  }
+
   /** Clears the target when it belongs to `packageId` (package closed) or matches `predicate`. */
   clearTargetIf(predicate: (target: SsisPropertyTarget) => boolean): void {
     const snap = this.getSnapshot()
