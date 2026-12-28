@@ -57,6 +57,12 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number,
 
 const variableKey = (row: EditableVariableRow) => `${row.scopeId}\0${row.namespace.trim() || 'User'}\0${row.name.trim()}`.toLowerCase()
 
+/** The rows of a save's answer. Each keeps the `localKey` it was sent with, so the grid keeps its row, and the focus in it, when the save gives it an id. */
+function savedVariableRows(saved: readonly SsisPackageVariableView[], sent: readonly EditableVariableRow[]): EditableVariableRow[] {
+  const keys = new Map(sent.map(row => [variableKey(row), row.localKey]))
+  return saved.map(toEditableVariableRow).map(row => ({ ...row, localKey: keys.get(variableKey(row)) ?? row.localKey }))
+}
+
 /** Why the names of some rows cannot be saved, by `localKey`: empty, or also the name of another row of the scope; SSIS compares names without case. */
 export function variableNameProblems(rows: readonly EditableVariableRow[]): ReadonlyMap<string, string> {
   const counts = new Map<string, number>()
@@ -394,7 +400,8 @@ export class VariablesSessionStore implements Disposable {
     session.error = ''
     this.notify(packageId)
     try {
-      const items: SsisVariableSaveItem[] = session.rows.map(r => ({
+      const sent = session.rows
+      const items: SsisVariableSaveItem[] = sent.map(r => ({
         ...(r.dtsId ? { dtsId: r.dtsId } : {}),
         scopeId: r.scopeId,
         namespace: r.namespace.trim() || 'User',
@@ -417,7 +424,7 @@ export class VariablesSessionStore implements Disposable {
       })
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
-      session.rows = saved.variables.map(toEditableVariableRow)
+      session.rows = savedVariableRows(saved.variables, sent)
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0

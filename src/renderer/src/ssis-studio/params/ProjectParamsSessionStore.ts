@@ -46,6 +46,12 @@ export function toEditableParamRow(p: SsisProjectParamView, index: number, all: 
   }
 }
 
+/** The rows of a save's answer. Each keeps the `localKey` it was sent with, so the grid keeps its row, and the focus in it, when the save gives it an id. */
+function savedParamRows(saved: readonly SsisProjectParamView[], sent: readonly EditableParamRow[]): EditableParamRow[] {
+  const keys = new Map(sent.map(row => [row.name.trim(), row.localKey]))
+  return saved.map(toEditableParamRow).map(row => ({ ...row, localKey: keys.get(row.name) ?? row.localKey }))
+}
+
 /** Why the names of some rows cannot be saved, by `localKey`. */
 export function paramNameProblems(rows: readonly EditableParamRow[]): ReadonlyMap<string, string> {
   return new Map(rows.filter(row => row.name.trim() === '').map(row => [row.localKey, 'Enter a name for the parameter.']))
@@ -256,7 +262,8 @@ export class ProjectParamsSessionStore implements Disposable {
     session.notice = ''
     this.notify(projectId)
     try {
-      const payload: SsisProjectParamSaveItem[] = session.rows.map(row => {
+      const sent = session.rows
+      const payload: SsisProjectParamSaveItem[] = sent.map(row => {
         const trimmedName = row.name.trim()
         const previousName = row.stagedSecretName && row.stagedSecretName !== trimmedName
           ? row.stagedSecretName
@@ -274,7 +281,7 @@ export class ProjectParamsSessionStore implements Disposable {
           description: row.description
         }
       })
-      const secrets = session.rows.filter(row => row.sensitive && row.hasValue).length
+      const secrets = sent.filter(row => row.sensitive && row.hasValue).length
       const saver = options?.saveParams ?? this.host.saveParams
       const saved = await saver({
         projectId,
@@ -284,7 +291,7 @@ export class ProjectParamsSessionStore implements Disposable {
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
       session.protectionLevel = saved.protectionLevel
-      session.rows = saved.parameters.map(toEditableParamRow)
+      session.rows = savedParamRows(saved.parameters, sent)
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0

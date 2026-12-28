@@ -25,6 +25,7 @@ import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEdi
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/params/ProjectParamsSessionStore'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
+import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 
 const cleanups: (() => void)[] = []
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -861,5 +862,73 @@ describe('the name of a new row', () => {
     act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Parameter'))!.click() })
     typed(host, 'Region')
     expect(search.value).toBe('')
+  })
+
+  /** Saves as the key does, without a click that takes the focus: refused, then accepted with a new id, then again with that id. */
+  const keepsFocus = async (host: HTMLElement, save: () => Promise<boolean>, saved: () => string[]) => {
+    const input = document.activeElement as HTMLInputElement
+    for (const name of ['', 'Later', 'Latest']) {
+      act(() => { setInputValue(input, name) })
+      await act(async () => { expect(await save()).toBe(name !== '') })
+      expect(document.activeElement).toBe(input)
+      if (name) expect([saved().at(-1), input.value]).toEqual([name, name])
+    }
+    // A stored row without an id is known by its name, which a save can change.
+    const old = host.querySelector<HTMLInputElement>('input[aria-label$=" name NoId"]')!
+    old.focus()
+    act(() => { setInputValue(old, 'Renamed') })
+    await act(async () => { await save() })
+    expect(document.activeElement).toBe(old)
+    expect([saved().includes('Renamed'), old.value]).toEqual([true, 'Renamed'])
+    const keys = [...host.querySelectorAll<HTMLElement>('tr[data-row-key]')].map(row => row.dataset.rowKey)
+    expect(new Set(keys).size).toBe(saved().length)
+  }
+
+  it('keeps the focus while a variable is saved', async () => {
+    let stored: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: [...varsSnapshot.variables, { ...varsSnapshot.variables[0]!, id: '', dtsId: '', name: 'NoId' }] }
+    const store = new VariablesSessionStore({
+      loadVariables: async () => stored,
+      saveVariables: async input => stored = {
+        ...stored,
+        variables: input.variables.map((item, index) => {
+          const scope = stored.scopes.find(s => s.id === item.scopeId)!, id = item.dtsId ?? (item.name.startsWith('Late') ? `{NEW-${index}}` : '')
+          return { ...varsSnapshot.variables[0]!, ...item, id, dtsId: id, scopeName: scope.name, scopeKind: scope.kind, value: item.value ?? null }
+        })
+      },
+      registerDirtyDocument: () => ({ dispose: () => {} }),
+      markDocumentClean: () => {}
+    })
+    const host = mount(createElement(VariablesDock, {
+      projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad.dtsx', sessionStore: store,
+      loadVariables: async () => stored, saveVariables: async () => stored
+    }))
+    await act(async () => { await Promise.resolve() })
+    act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Variable'))!.click() })
+    await keepsFocus(host, () => store.save('pkg-1'), () => stored.variables.map(v => v.name))
+  })
+
+  it('keeps the focus while a parameter is saved', async () => {
+    const parameter = { id: '{1}', name: 'BatchName', dataType: 18, dataTypeName: 'String', sensitive: false, required: false, hasValue: true, value: 'Daily', description: '' }
+    let stored: SsisProjectParamsSnapshot = {
+      projectKey: 'proj-key', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false,
+      parameters: [parameter, { ...parameter, id: '', name: 'NoId' }]
+    }
+    const store = new ProjectParamsSessionStore({
+      loadParams: async () => stored,
+      saveParams: async input => stored = {
+        ...stored,
+        parameters: input.parameters.map((item, index) => ({ ...parameter, ...item, id: item.id ?? (item.name.startsWith('Late') ? `{NEW-${index}}` : ''), value: item.value ?? null }))
+      },
+      setSecret: async () => true,
+      registerDirtyDocument: () => ({ dispose: () => {} }),
+      markDocumentClean: () => {}
+    })
+    const host = mount(createElement(ProjectParamsTab, {
+      projectId: 'proj-1', projectName: 'SalesEtl', sessionStore: store,
+      loadParams: async () => stored, saveParams: async () => stored, setSecret: async () => true
+    }))
+    await act(async () => { await Promise.resolve() })
+    act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Parameter'))!.click() })
+    await keepsFocus(host, () => store.save('proj-1'), () => stored.parameters.map(p => p.name))
   })
 })
