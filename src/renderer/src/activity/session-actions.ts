@@ -59,8 +59,11 @@ export function sessionColumns(table: SessionTable): string[] {
   return rowColumns.filter(id => tableSpecs[table].columns.some(column => column.id === id)).map(id => liveColumnId(table, id))
 }
 
-/** The columns that tell a table's session from a later one with its id: SQL Server reuses ids (LiveGridPane's `identity`). */
-export const sessionIdentity = (table: SessionTable): string[] => [liveColumnId(table, 'loginTime')]
+/** What tells a table's session from a later one with its id, since SQL Server reuses ids (LiveGridPane's `identity`): the login
+ *  time, or the client. A pooled connection gets a new login time each time its application opens it again, with the same client;
+ *  and EXECUTE AS changes the login name under the same login time. */
+export const sessionIdentity = (table: SessionTable): string[][] =>
+  [['loginTime'], ['hostProcessId', 'hostName', 'login']].map(group => group.map(id => liveColumnId(table, id)))
 
 const integer = (text: string | null | undefined): number | undefined => {
   if (text == null || !/^-?\d+$/.test(text.trim())) return undefined

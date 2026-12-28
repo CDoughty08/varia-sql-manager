@@ -368,7 +368,7 @@ describe('Activity Monitor session selection (UI-010)', () => {
   })
 
   it('takes a reused session id for another session, also while the pane is away', async () => {
-    const fx = await sessions(), reused = { ...three[1], login: 'other_login', loginTime: '2026-11-09 09:30:00.000' }
+    const fx = await sessions(), reused = { ...three[1], hostProcessId: '5200', loginTime: '2026-11-09 09:30:00.000' }
     await fx.click(1)
     await fx.away(() => fx.deliver(liveTable(0, [three[1], three[0], three[2]])))
     expect(fx.lastView().currentSelection()?.active.row).toBe(0)
@@ -386,9 +386,10 @@ describe('Activity Monitor session selection (UI-010)', () => {
   })
 
   it.each([
-    ['blocking', 1, blockingRow('57', 'app_orders'), 'chainLoginTime'],
-    ['activeQueries', 2, activeRow('57', '0', 'SalesDb'), 'activeLoginTime']
-  ] as const)('takes a reused session id in %s for another session', async (pane, index, row, column) => {
+    ['processes', 0, three[0], 'loginTime', { hostProcessId: 'hostProcessId', hostName: 'hostName', login: 'login' }],
+    ['blocking', 1, blockingRow('57', 'app_orders'), 'chainLoginTime', { hostProcessId: 'chainHostProcessId', hostName: 'chainHostName', login: 'chainLogin' }],
+    ['activeQueries', 2, activeRow('57', '0', 'SalesDb'), 'activeLoginTime', { hostProcessId: 'activeHostProcessId', hostName: 'activeHostName', login: 'activeLogin' }]
+  ] as const)('keeps a pooled session of %s picked when its application opens the connection again, and takes its id from another client for another session', async (pane, index, row, column, client) => {
     const fx = await setup(pane)
     const show = (next: Record<string, string>) => act(async () => { fx.deliver(liveTable(index, [next])); await settled() })
     await show(row)
@@ -398,9 +399,28 @@ describe('Activity Monitor session selection (UI-010)', () => {
     expect(fx.paletteEnabled()).toEqual(on)
     // The session's next request is still the session picked.
     if (pane === 'activeQueries') { await show({ ...row, activeStartTime: '2026-11-09 09:00:00.000' }); expect(fx.paletteEnabled()).toEqual(on) }
-    await show({ ...row, [column]: '2026-11-09 09:30:00.000' })
-    expect(fx.lastView().currentSelection()).toBeUndefined()
-    expect(fx.paletteEnabled()).toEqual(off)
+    // The connection reset of a pool gives the session a new login time and nothing else.
+    const again = { ...row, [column]: '2026-11-09 09:10:00.000' }
+    await show(again)
+    expect(fx.lastView().currentSelection()?.active.row).toBe(0)
+    expect(fx.paletteEnabled()).toEqual(on)
+    await fx.away(() => fx.deliver(liveTable(index, [row])))
+    expect(fx.paletteEnabled()).toEqual(on)
+    // EXECUTE AS changes the login name alone.
+    await show({ ...row, [client.login]: 'impersonated' })
+    expect(fx.paletteEnabled()).toEqual(on)
+    await show(row)
+    // With a new login time, any other client is another session, and so is one that names no process.
+    let hour = 10
+    for (const [id, text] of [[client.hostProcessId, '5200'], [client.hostName, 'APP-02'], [client.login, 'other_login'], [client.hostProcessId, '']] as const) {
+      const from = id === client.hostProcessId && text === '' ? { ...row, [id]: '' } : row
+      await show(from)
+      if (!fx.lastView().currentSelection()) await act(async () => { fx.lastView().key(new KeyboardEvent('keydown', { key: 'ArrowDown' })); await settled() })
+      expect(fx.paletteEnabled(), id).toEqual(on)
+      await show({ ...from, [id]: text, [column]: `2026-11-09 ${hour++}:30:00.000` })
+      expect(fx.lastView().currentSelection(), id).toBeUndefined()
+      expect(fx.paletteEnabled(), id).toEqual(off)
+    }
   })
 
   it('clears Blocking selection when the selected session leaves the chain, never jumps to a neighbour, and keeps column selection', async () => {

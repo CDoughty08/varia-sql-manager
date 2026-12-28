@@ -76,8 +76,8 @@ export interface LiveGridState extends GridViewState {
   keysIn?: string
   /** `pickedRows`: the row keys read in that result, so a remount over a newer one keeps exactly the picked rows. */
   rowKeys?: ReadonlyMap<number, string>
-  /** `identity`: those rows' identity texts. */
-  rowIdentities?: ReadonlyMap<number, string>
+  /** `identity`: what those rows' identity columns read. */
+  rowIdentities?: ReadonlyMap<number, RowIdentity>
   /** How many rows that result had, and whether `rowKeys` came from a read of them all rather than of a few. */
   rowCount?: number
   allKeys?: boolean
@@ -98,9 +98,10 @@ export interface LiveGridOptions {
   readonly pickedRows?: boolean
   /** GridView's `columnSelection`, which the created view has too. */
   readonly columnSelection?: boolean
-  /** With `pickedRows`, the catalogue ids of columns that tell a row from a later one with the same key (a session's login
-   *  time, since SQL Server reuses session ids): a picked row whose texts here changed has left, as if its key had. */
-  readonly identity?: readonly string[]
+  /** With `pickedRows`, groups of columns (catalogue ids) that tell a row from a later one with the same key, since SQL Server
+   *  reuses session ids: a picked row stays while the texts of any one group are unchanged, and has left, as if its key had, once
+   *  every group changed. A group after the first says nothing while its first column is NULL. */
+  readonly identity?: readonly (readonly string[])[]
   /** Kept by the owner across remounts; the grid writes where it is into it. */
   readonly state?: LiveGridState
   /** Builds the grid once the table's first result is there (a GridView over the shell's root in the app). */
@@ -142,8 +143,10 @@ export function trackedRowMap(known: ReadonlyMap<number, string>, tracked: LiveT
 function answeredKeys(tracked: LiveTable['tracked']): ReadonlySet<string> {
   return new Set(tracked?.keys && tracked.keys.length === tracked.rows.length ? tracked.keys : [])
 }
+/** A row's text for each `identity` group; undefined for a group that says nothing about the row. */
+export type RowIdentity = readonly (string | undefined)[]
 /** Row keys known in a revision, and whether they came from a read of all its rows rather than of some. */
-interface RowKeys { readonly keys: ReadonlyMap<number, string>; readonly all: boolean; /** With `identity`: the rows' identity texts. */ readonly identities?: ReadonlyMap<number, string> }
+interface RowKeys { readonly keys: ReadonlyMap<number, string>; readonly all: boolean; /** With `identity`. */ readonly identities?: ReadonlyMap<number, RowIdentity> }
 /**
  * Where picked rows went, from the keys known in the old revision (of `count` rows) and those read in `next`; a row that left
  * the source is in no place, though `next` still shows it. When either revision's keys were not all read, where a picked row
@@ -162,8 +165,8 @@ function pickedMap(selection: GridSelection | undefined, before: RowKeys, count:
   return row => {
     const at = places.get(before.keys.get(row) ?? '') ?? -1
     if (at < 0 || !after.identities) return at
-    const was = before.identities?.get(row)
-    return was !== undefined && was === after.identities.get(at) ? at : -1
+    const was = before.identities?.get(row), now = after.identities.get(at)
+    return was?.some((text, group) => text !== undefined && text === now?.[group]) ? at : -1
   }
 }
 /** The rows a selection holds across a swap: the active row and each block of cells' or rows' anchor and focus rows. */
@@ -206,7 +209,19 @@ export function keyOfRow(window: RowWindow, row: number, columns: readonly numbe
   const key = texts.join(unitSeparator)
   return key.length <= limits.live.keyCharacters ? key : undefined
 }
-/** Groups sorted rows into reads of at most `span` rows each. */
+/** A row's text for one `identity` group, from the windows that hold its columns; undefined when a cell could not be read or was
+ *  cut, or, for a group that says nothing without its first column (`needsFirst`), when that is NULL. */
+function identityOf(windows: readonly RowWindow[], row: number, columns: readonly number[], needsFirst: boolean): string | undefined {
+  const texts: string[] = []
+  for (const [at, column] of columns.entries()) {
+    const window = windows.find(item => column >= item.colStart && column < item.colEnd)
+    const text = window && keyOfRow(window, row, [column])
+    if (text === undefined || needsFirst && at === 0 && text === '') return undefined
+    texts.push(text)
+  }
+  return texts.join(unitSeparator)
+}
+/** Groups sorted rows (or columns) into reads of at most `span` rows each. */
 export function readSpans(rows: readonly number[], span: number): { first: number; count: number }[] {
   const sorted = [...new Set(rows)].sort((a, b) => a - b), spans: { first: number; count: number }[] = []
   for (const row of sorted) {
@@ -222,15 +237,17 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   private readonly index: number
   private readonly spec: LiveTableSpec
   private readonly keyColumns: number[]
-  private readonly identityColumns: number[]
+  /** `identity`'s groups as column indexes, and the spans of columns their reads take. */
+  private readonly identityGroups: number[][]
+  private readonly identitySpans: { readonly first: number; readonly count: number }[]
   private view: LiveGridView | undefined
   private table: LiveTable | undefined
   /** Row → key, for rows of the shown revision whose keys are known (read, or placed there by tracking). */
   private known = new Map<number, string>()
   /** `pickedRows`: every row of the shown revision was read for `known`, not just the ones `track` follows. */
   private allKnown = false
-  /** `identity`: the identity texts of the shown revision's rows. */
-  private identities: ReadonlyMap<number, string> | undefined
+  /** `identity`: what the shown revision's rows read. */
+  private identities: ReadonlyMap<number, RowIdentity> | undefined
   /**
    * Row → key, for selected rows whose key the grid knew before a swap that the backend had not answered yet (it sampled
    * under an older track list): the selection stays at the row's index, which may now hold another row, so the grid goes
@@ -277,7 +294,10 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     if (!spec) throw new Error('The probe has no such table.')
     this.spec = spec
     this.keyColumns = spec.mode === 'snapshot' ? spec.key.map(id => spec.columns.findIndex(column => column.id === id)) : []
-    this.identityColumns = (o.pickedRows && o.identity || []).map(id => spec.columns.findIndex(column => column.id === id)).filter(column => column >= 0)
+    this.identityGroups = (o.pickedRows && o.identity || []).map(group => group.map(id => spec.columns.findIndex(column => column.id === id)))
+    if (this.identityGroups.some(group => group.includes(-1))) throw new Error('The table has no such identity column.')
+    // The columns can be far apart, with every cell between them: only those close together share a read.
+    this.identitySpans = readSpans(this.identityGroups.flat(), 4)
     // After each applied tick, before it is acknowledged: the grid shows the newest revision when the next one is written.
     this.stopTick = o.live.onTick(() => { try { this.sync() } catch (error) { onUnexpectedError(error) } })
     // The view's status says why a released result is gone (dormant or stopped), and its settings hold the sort.
@@ -555,24 +575,22 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
    */
   private readKeys(table: LiveTable, wanted: () => boolean): Promise<RowKeys | undefined> {
     const read = async () => {
-      const keys = new Map<number, string>(), identities = new Map<number, string>(), rows = table.handle.getSnapshot().rowsAvailable
+      const keys = new Map<number, string>(), identities = new Map<number, RowIdentity>(), rows = table.handle.getSnapshot().rowsAvailable
       if (this.keyColumns.length === 0) return { keys, all: true }
-      const answer = (all: boolean): RowKeys => ({ keys, all, ...this.identityColumns.length > 0 ? { identities } : {} })
-      const windowOf = (columns: readonly number[], first: number, count: number) =>
-        table.handle.getWindow(first, count, { colStart: Math.min(...columns), colEnd: Math.max(...columns) + 1, display: false, maxCellChars: limits.live.keyCharacters + 1 })
+      const answer = (all: boolean): RowKeys => ({ keys, all, ...this.identityGroups.length > 0 ? { identities } : {} })
+      const windowOf = (first: number, count: number, colStart: number, colEnd: number) => table.handle.getWindow(first, count, { colStart, colEnd, display: false, maxCellChars: limits.live.keyCharacters + 1 })
       let failed = false
       for (let first = 0; first < rows;) {
         if (this.disposed || !wanted()) return undefined
         try {
-          // The identity is read by itself: its columns can be far from the key's, with every cell between them.
           const count = Math.min(4096, rows - first)
-          const [window, identity] = await Promise.all([windowOf(this.keyColumns, first, count), this.identityColumns.length > 0 ? windowOf(this.identityColumns, first, count) : undefined])
-          const read = Math.min(window.count, identity?.count ?? window.count)
+          const [window, ...spans] = await Promise.all([windowOf(first, count, Math.min(...this.keyColumns), Math.max(...this.keyColumns) + 1), ...this.identitySpans.map(span => windowOf(first, count, span.first, span.first + span.count))])
+          const read = Math.min(window.count, ...spans.map(span => span.count))
           if (read <= 0) throw new Error('No rows came.')
           for (let row = first; row < first + read; row++) {
-            const key = keyOfRow(window, row, this.keyColumns), text = identity && keyOfRow(identity, row, this.identityColumns)
+            const key = keyOfRow(window, row, this.keyColumns)
             if (key !== undefined) keys.set(row, key)
-            if (text !== undefined) identities.set(row, text)
+            if (spans.length > 0) identities.set(row, this.identityGroups.map((group, at) => identityOf(spans, row, group, at > 0)))
           }
           first += read
         } catch (error) {

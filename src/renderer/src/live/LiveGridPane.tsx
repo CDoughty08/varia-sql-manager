@@ -69,8 +69,8 @@ export interface LiveGridPaneProps {
   readonly pickedRows?: boolean
   /** Whether a whole column can be selected from its header or with Ctrl+Space (true by default; false in Job Activity Monitor). Read when the grid is built. */
   readonly columnSelection?: boolean
-  /** With `pickedRows`, the columns that tell a row from a later one with its key (LiveGridOptions). Read when the grid is built. */
-  readonly identity?: readonly string[]
+  /** With `pickedRows`, the groups of columns that tell a row from a later one with its key (LiveGridOptions). Read when the grid is built. */
+  readonly identity?: readonly (readonly string[])[]
   /** The column (its index in the probe's table) that takes the room the others leave: a log's message. Read when the grid is built. */
   readonly fillColumn?: number
   /** Find in Results (Ctrl+F) in this grid: the owner's own filter box, since a live view has no Find. */
