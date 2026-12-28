@@ -92,12 +92,12 @@ export function stackLayout(paneHeight: number, count: number, weights: readonly
 }
 
 /**
- * The layout after only `changed` sets (comparisons whose options were pressed) show something else. Nothing above the
- * control just pressed may move, and the stack may not get shorter, which would clamp its scroll and move it too: every
- * other set keeps its height, and a changed one only grows, downwards.
+ * The layout after only some sets (comparisons whose options were pressed) show something else: `needs` has the height each
+ * of them needs now, by place. Nothing above the control just pressed may move, and the stack may not get shorter, which
+ * would clamp its scroll and move it too: every other set keeps its height, and these only grow, downwards.
  */
-export function heldLayout(before: StackLayout, next: StackLayout, changed: ReadonlySet<number>, paneHeight: number): StackLayout {
-  const heights = before.heights.map((height, index) => changed.has(index) ? Math.max(height, next.heights[index]) : height)
+export function heldLayout(before: readonly number[], needs: ReadonlyMap<number, number>, paneHeight: number): StackLayout {
+  const heights = before.map((height, index) => Math.max(height, needs.get(index) ?? 0))
   const offsets: number[] = []
   let top = 0
   for (const height of heights) { offsets.push(top); top += height + g.splitter }

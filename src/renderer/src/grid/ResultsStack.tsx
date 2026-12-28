@@ -485,18 +485,22 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const extraMin = useMemo(() => multi || count > 1 ? sets.map(entry => entryChromeHeight({ ...tab, comparisonNotices }, entry)) : undefined, [multi, count, sets, tab, comparisonNotices])
   // Sized anew when the pane, the sets, their shares or a result's own rows change. A comparison that shows something else
   // (its options pressed, a notice dismissed) keeps the rest in place (`heldLayout`), until one of those changes again. A
-  // splitter dragged meanwhile starts from the heights on screen, and a reset ends it.
-  const placed = useRef<{ readonly by: readonly unknown[]; readonly entryWeights: typeof entryWeights; readonly layout: StackLayout; readonly shows: readonly string[]; readonly changed: ReadonlySet<EntryKey> }>(undefined)
+  // splitter dragged meanwhile moves the heights on screen as they are, and a reset ends it.
+  const placed = useRef<{ readonly by: readonly unknown[]; readonly entryWeights: typeof entryWeights; readonly layout: StackLayout; readonly shows: readonly string[]; readonly needs: readonly string[]; readonly held: boolean }>(undefined)
   const next = useMemo(() => {
     const layout = stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} })
     const by = [view, paneHeight, resets, collapsedEntries, multi, ...sets.flatMap((entry, at) => entry.descriptor.kind === 'diff' ? [entry.key] : [entry.key, content[at], extraMin?.[at]])]
     const shows = sets.map(entry => entry.descriptor.kind === 'diff' ? `${setKey(entry.descriptor)} ${comparisonNotices.get(entry.key) ?? 0}` : '')
+    const needs = sets.map((entry, at) => entry.descriptor.kind === 'diff' ? `${shows[at]} ${content[at]} ${extraMin?.[at]}` : '')
     const was = placed.current
-    if (paneHeight <= 0 || !was || was.by.length !== by.length || was.by.some((value, at) => value !== by[at])) return { by, entryWeights, layout, shows, changed: new Set<EntryKey>() }
-    const changed = new Set([...was.changed, ...sets.flatMap((entry, at) => shows[at] === was.shows[at] ? [] : [entry.key])])
-    const before = weights && entryWeights !== was.entryWeights ? { ...was.layout, heights: weights } : was.layout
+    if (paneHeight <= 0 || !was || was.by.length !== by.length || was.by.some((value, at) => value !== by[at])) return { by, entryWeights, layout, shows, needs, held: false }
     // A new comparison still settles (its grid says whether its columns fit) as any other result does.
-    return { by, entryWeights, layout: changed.size === 0 ? layout : heldLayout(before, layout, new Set(sets.flatMap((entry, at) => changed.has(entry.key) ? [at] : [])), paneHeight), shows, changed }
+    if (!was.held && shows.every((show, at) => show === was.shows[at])) return { by, entryWeights, layout, shows, needs, held: false }
+    // Dragged shares are the heights themselves here: `layout` spreads them over the pane, so a comparison takes from it only
+    // what its rows need, and only as they change, or every step of a splitter would make it grow again.
+    const heights = weights && entryWeights !== was.entryWeights ? weights : was.layout.heights
+    const grown = new Map(needs.flatMap((need, at): [number, number][] => need === was.needs[at] ? [] : [[at, Math.min(layout.heights[at], content[at] ?? Infinity)]]))
+    return { by, entryWeights, layout: heldLayout(heights, grown, paneHeight), shows, needs, held: true }
   }, [view, paneHeight, count, weights, entryWeights, resets, minHeight, content, collapsed, collapsedEntries, extraMin, multi, sets, comparisonNotices])
   useLayoutEffect(() => { placed.current = next }, [next])
   const layout = next.layout
@@ -536,7 +540,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     placedAt.current = element.clientHeight
     kept.current = undefined
   }, [view])
-  const drag = useRef<{ index: number; pointerId: number; startY: number; heights: readonly number[]; floors: readonly number[]; frame?: () => void; y: number } | undefined>(undefined)
+  const drag = useRef<{ index: number; pointerId: number; startY: number; heights: readonly number[]; floors: readonly number[]; frame?: () => void; y: number; moved?: boolean } | undefined>(undefined)
   const setWeights = (next: number[] | undefined) => {
     const byEntry = next && new Map(sets.map((entry, place): [EntryKey, number] => [entry.key, next[place]]))
     view.weights = byEntry
@@ -799,7 +803,8 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     const state = drag.current
     if (!state || state.pointerId !== event.pointerId) return
     state.y = event.clientY
-    if (state.frame) return
+    if (state.y !== state.startY) state.moved = true
+    if (!state.moved || state.frame) return
     state.frame = nextFrame(() => {
       state.frame = undefined
       if (drag.current === state) setWeights(dragSplitter(state.heights, state.index, state.y - state.startY, state.floors, collapsed))
@@ -809,7 +814,8 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     const state = drag.current
     if (!state || state.pointerId !== event.pointerId) return
     state.frame?.()
-    setWeights(dragSplitter(state.heights, state.index, event.clientY - state.startY, state.floors, collapsed))
+    // A click alone moves nothing, so the second one of a double-click still finds the splitter.
+    if (state.moved || event.clientY !== state.startY) setWeights(dragSplitter(state.heights, state.index, event.clientY - state.startY, state.floors, collapsed))
     drag.current = undefined
   }
   const splitterKey = (index: number, event: KeyboardEvent<HTMLDivElement>) => {

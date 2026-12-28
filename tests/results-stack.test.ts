@@ -63,12 +63,12 @@ afterEach(() => {
 })
 
 /** Results 1 to 3, each with more rows than its share of the pane shows, and a pivot of Result 3 after them. `names`: the
- *  query's names for Results 1 to 3 (a `#Name` marker), none by default. */
-function fixture(queryNames: readonly (string | undefined)[] = []) {
+ *  query's names for Results 1 to 3 (a `#Name` marker), none by default. `held`: the rows each has. */
+function fixture(queryNames: readonly (string | undefined)[] = [], held = 10_000) {
   const client = fakeResultClient(), events = new EventBus()
   const api = { copyResults: vi.fn<VariaApi['copyResults']>(), saveResults: vi.fn<VariaApi['saveResults']>(), cancelResultsJob: vi.fn<VariaApi['cancelResultsJob']>(), onResultsJob: vi.fn<VariaApi['onResultsJob']>(() => () => {}) }
   const results = new ResultsService({ client, api, events, frame: callback => callback() })
-  const rows = { rowsRead: 10_000, rowsStored: 10_000, rowsAvailable: 10_000 }
+  const rows = { rowsRead: held, rowsStored: held, rowsAvailable: held }
   results.begin('t1', 'q1')
   void results.finish('t1', 'q1', { summary: summaryOf([1, 2, 3].map(id => descriptor(id, { index: id - 1, ...rows, ...queryNames[id - 1] ? { name: queryNames[id - 1] } : {} }))) })
   results.addSet('t1', descriptor(803, { index: 2, kind: 'pivot', ...rows }), `Pivot of ${queryNames[2] ?? 'Result 3'}`, ['1:3'])
@@ -337,6 +337,72 @@ describe('the stacked results', () => {
     draw()
     expect(heights().at(-1)).toBeLessThan(sizes.at(-1)!)
     expect(total()).toBe(1200)
+  })
+
+  it('move a splitter by its own step alone while comparisons keep their place in a pane with room to spare', () => {
+    const { results, draw, heights, key: press, all } = fixture([], 8)
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    const labels = ['Differences: Result 1 → Result 2', 'Differences: Result 2 → Result 3'], sources = [['1:1', '1:2'], ['1:2', '1:3']]
+    const replace = (at: number, id: number, rows: number) => { results.replaceComparison('t1', made[at], diff(id, rows), labels[at], sources[at], { moved: new Map() }); draw() }
+    const pointer = (type: string, clientY: number) => act(() => { all('.rs-splitter')[3].dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, button: 0, clientY }), { pointerId: 1 })) })
+    paneHeight = 3000
+    draw()
+    const made = labels.map((label, at) => results.addSet('t1', diff(901 + at, 8), label, sources[at])!)
+    draw()
+    for (const splitter of all('.rs-splitter')) splitter.setPointerCapture = () => {}
+    const automatic = heights(), row = g.rowHeight
+    expect(automatic.reduce((sum, height) => sum + height, 0)).toBeLessThan(2000)
+    // A click that moves nothing gives no result a share, whether or not a comparison has shown something else.
+    const click = () => { pointer('pointerdown', 500); pointer('pointermove', 500); act(() => { vi.advanceTimersByTime(50) }); pointer('pointerup', 500) }
+    click()
+    expect(heights()).toEqual(automatic)
+    replace(0, 911, 7)
+    click()
+    expect(heights()).toEqual(automatic)
+    expect(results.viewState('t1').weights).toBeUndefined()
+    // Each step moves the one boundary a row, and the comparisons stay as they are.
+    const [one, two, ...rest] = automatic
+    for (let step = 1; step <= 3; step++) { press('ArrowUp', 0); expect(heights()).toEqual([one - step * row, two + step * row, ...rest]) }
+    press('Home', 0)
+    const least = heights()
+    press('ArrowUp', 0)
+    expect(heights()).toEqual(least)
+    // The boundary between the comparisons too, with the keys and the pointer.
+    press('ArrowUp', 3)
+    pointer('pointerdown', 500)
+    pointer('pointermove', 490)
+    pointer('pointerup', 490)
+    const dragged = heights()
+    expect(dragged).toEqual([...least.slice(0, 3), least[3] - row - 10, least[4] + row + 10, ...least.slice(5)])
+    click()
+    expect(heights()).toEqual(dragged)
+    // The one below shows fewer rows: neither grows. Then the one above shows many, and takes room only for itself.
+    replace(1, 912, 1)
+    expect(heights()).toEqual(dragged)
+    replace(0, 913, 500)
+    const long = heights()
+    expect(long[4]).toBeGreaterThan(dragged[4])
+    expect([...long.slice(0, 4), ...long.slice(5)]).toEqual([...dragged.slice(0, 4), ...dragged.slice(5)])
+    // The other's option leaves it as tall.
+    replace(1, 914, 2)
+    expect(heights()).toEqual(long)
+  })
+
+  it('leave a comparison as tall as it is when another one gives up its rows', () => {
+    const { results, draw, heights } = fixture()
+    const diff = (id: number, rows: number) => descriptor(id, { index: 0, kind: 'diff', rowsRead: rows, rowsStored: rows, rowsAvailable: rows })
+    paneHeight = 3000
+    draw()
+    const first = results.addSet('t1', diff(901, 500), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    const second = results.addSet('t1', diff(902, 500), 'Differences: Result 2 → Result 3', ['1:2', '1:3'])!
+    draw()
+    const before = heights()
+    results.replaceComparison('t1', first, diff(911, 400), 'Differences: Result 1 → Result 2', ['1:1', '1:2'], { moved: new Map() })
+    draw()
+    expect(heights()).toEqual(before)
+    results.replaceComparison('t1', second, diff(912, 1), 'Differences: Result 2 → Result 3', ['1:2', '1:3'], { moved: new Map() })
+    draw()
+    expect(heights()).toEqual(before)
   })
 
   it('scroll to a comparison that is there already when it is asked for again', async () => {
