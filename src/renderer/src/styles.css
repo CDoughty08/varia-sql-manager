@@ -6094,8 +6094,14 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .agent-schedules-detail-head h3 { flex: 1; min-width: 0; }
 .agent-schedules-link { margin-left: auto; padding: 0 var(--varia-space-1); color: var(--varia-resultsGrid-linkForeground); background: transparent; border: 0; }
 .agent-schedules-attach { display: flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
-.agent-schedules-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-left: 2px solid var(--varia-errorForeground); }
-.agent-schedules-confirm p { flex-basis: 100%; margin: 0; }
+/* Docked at the bottom edge of the detail pane so the question stays visible without shifting the fields above it. */
+.agent-schedules-confirm { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); border-left: 2px solid var(--varia-errorForeground); background: var(--varia-editor-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.agent-schedules-confirm-text { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.agent-schedules-confirm-text > p { margin: 0; overflow-wrap: anywhere; }
+.agent-schedules-confirm-actions { display: flex; align-items: center; gap: var(--varia-space-2); }
+.agent-schedules-confirm button { border-color: var(--varia-button-border); }
+.agent-schedules-confirm button.danger, .agent-schedules-confirm button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); border-color: currentColor; font-weight: 600; }
+@media (forced-colors: active) { .agent-schedules-confirm button:disabled { opacity: 1; color: GrayText; } }
 /* A shared schedule once edited: the jobs the change moves, with the way out (Save as new schedule, or Copy for this job only). */
 .agent-schedule-shared-banner { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); }
 .agent-schedule-shared-banner > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-warningForeground); }
@@ -7910,6 +7916,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-split[data-stacked="true"] .agent-schedules-detail,
 .agent-schedules-split[data-stacked="true"] .agent-schedules-detail-body,
 .agent-schedules-split[data-stacked="true"] .agent-schedules-grid-wrap { overflow: visible; }
+.agent-schedules-split[data-stacked="true"] .agent-schedules-confirm { position: sticky; bottom: 0; z-index: 2; }
 .agent-schedule-editor .property-field { grid-template-columns: 160px minmax(0, 1fr); align-items: start; }
 .agent-schedule-editor .property-field-label { min-height: var(--varia-control); align-items: center; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* Under this width the names go above their fields, so a row's phrases fit one under another. */

@@ -313,6 +313,49 @@ try {
   expect(new Set(rowHeights).size, 'enabled and disabled schedules have rows of one height').toBe(1)
   await grid.getByRole('button', { name: 'Quarter end', exact: true }).click()
   const detail = page.getByRole('region', { name: 'Schedule Quarter end', exact: true })
+  // Delete opens its inline confirmation docked inside the 1440x900 viewport, focuses Cancel, leaves the fields above steady,
+  // styles its confirming Delete button as danger, and returns focus to the toolbar Delete button on Escape or Cancel.
+  const [beforeDeleteW, beforeDeleteH] = await page.evaluate(() => [window.innerWidth, window.innerHeight])
+  await resizeContent(app, page, 1440, 900)
+  const schedulesBar = page.getByRole('toolbar', { name: 'Schedules', exact: true })
+  const toolbarDelete = schedulesBar.getByRole('button', { name: 'Delete', exact: true })
+  const nameBeforeDelete = await detail.getByLabel('Name', { exact: true }).boundingBox()
+  const toolbarDangerColor = await toolbarDelete.evaluate(button => getComputedStyle(button).color)
+  await toolbarDelete.click()
+  const deletePrompt = detail.getByRole('alertdialog', { name: 'Delete schedule', exact: true })
+  await expect(deletePrompt).toBeVisible()
+  await expect(deletePrompt).toContainText('Delete the schedule Quarter end?')
+  const confirmCancel = deletePrompt.getByRole('button', { name: 'Cancel', exact: true })
+  const confirmDelete = deletePrompt.getByRole('button', { name: 'Delete', exact: true })
+  await expect(confirmCancel).toBeFocused()
+  await expect(toolbarDelete).toBeDisabled()
+  const [detailBox, promptBox, nameAfterDelete, viewportHeight, confirmStyles] = await Promise.all([
+    detail.boundingBox(),
+    deletePrompt.boundingBox(),
+    detail.getByLabel('Name', { exact: true }).boundingBox(),
+    page.evaluate(() => window.innerHeight),
+    Promise.all([
+      confirmDelete.evaluate(button => ({ color: getComputedStyle(button).color, weight: Number(getComputedStyle(button).fontWeight) })),
+      confirmCancel.evaluate(button => getComputedStyle(button).color)
+    ])
+  ])
+  expect(promptBox.height, 'the delete prompt has visible height').toBeGreaterThan(0)
+  expect(promptBox.y, 'the delete prompt stays inside the detail pane').toBeGreaterThanOrEqual(detailBox.y - 1)
+  expect(promptBox.y + promptBox.height, 'the delete prompt stays above the detail pane bottom').toBeLessThanOrEqual(detailBox.y + detailBox.height + 1)
+  expect(promptBox.y + promptBox.height, 'the delete prompt is visible inside the 1440x900 window').toBeLessThanOrEqual(viewportHeight)
+  expect(Math.round(nameAfterDelete.y), 'opening the delete prompt does not shift the fields above').toBe(Math.round(nameBeforeDelete.y))
+  expect(confirmStyles[0].color, 'the confirming Delete button uses the danger foreground color').toBe(toolbarDangerColor)
+  expect(confirmStyles[0].color, 'the confirming Delete button stands out from Cancel').not.toBe(confirmStyles[1])
+  expect(confirmStyles[0].weight, 'the confirming Delete button is semibold').toBeGreaterThanOrEqual(600)
+  await page.keyboard.press('Escape')
+  await expect(deletePrompt).toHaveCount(0)
+  await expect(toolbarDelete).toBeFocused()
+  await toolbarDelete.click()
+  await expect(confirmCancel).toBeFocused()
+  await confirmCancel.click()
+  await expect(deletePrompt).toHaveCount(0)
+  await expect(toolbarDelete).toBeFocused()
+  await resizeContent(app, page, beforeDeleteW, beforeDeleteH)
   await detail.getByLabel('Name', { exact: true }).fill('Quarter close')
   await detail.getByRole('button', { name: 'Save · 1 change', exact: true }).click()
   await seeToast(page, 'Saved Quarter close.')

@@ -3,16 +3,17 @@
 // schedule's editor (the job document's ScheduleEditor), the jobs that use it with Attach and Detach, and "Save · n changes"; or, with
 // Timeline chosen (AG-14), SchedulesTimeline: when the jobs run over the next 24 hours or 7 days. SchedulesService keeps every state; this
 // only draws it.
-import { memo, useDeferredValue, useMemo, useRef, useState } from 'react'
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { scheduleFieldsOf, type AgentScheduleRecord, type AgentSchedulesModel } from '../../../shared/actions/agent-schedule.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { agentNextRun, formatRun, freq, nextRuns, scheduleWhen, type AgentMoment } from '../../../shared/agent/schedule.ts'
+import { focusHeld } from '../core/modal'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import { saveVerbLabel } from '../kit/document-frame'
 import { DocumentFrameView, useHeaderVerbs, VerbButton, type HeaderVerb } from '../kit/DocumentFrame'
-import { useHeldFocus } from '../kit/held-focus'
+import { useFocusNext, useHeldFocus } from '../kit/held-focus'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
@@ -35,12 +36,19 @@ function nextRunText(record: AgentScheduleRecord, model: AgentSchedulesModel, no
   return next ? { text: formatRun(next), muted: false } : { text: '—', muted: true }
 }
 
-function Detail({ state, service }: { readonly state: SchedulesState; readonly service: SchedulesService }) {
+function Detail({ state, service, onCancelDelete }: { readonly state: SchedulesState; readonly service: SchedulesService; readonly onCancelDelete: () => void }) {
   const [attaching, setAttaching] = useState('')
+  const confirmRef = useRef<HTMLDivElement>(null), cancelRef = useRef<HTMLButtonElement>(null)
   const key = state.selected
   const draft = service.draft(state.id)
+  const record = key && draft ? service.record(state.id, key) : undefined
+  // The safe answer takes focus and scrolls the question into view (needed in narrow stacked mode), so a stray Enter deletes nothing.
+  useEffect(() => {
+    if (!state.confirmDelete || !record || focusHeld()) return
+    confirmRef.current?.scrollIntoView?.({ block: 'nearest' })
+    cancelRef.current?.focus()
+  }, [state.confirmDelete, record?.id])
   if (!key || !draft) return <EmptyState icon="agent-schedule" title="No schedule selected" detail="Choose a schedule to edit it here, or make one with New schedule." />
-  const record = service.record(state.id, key)
   const readOnly = service.readOnly(state.id, record)
   const now = service.now(state.id)
   const jobs = service.draftJobs(state.id)
@@ -55,6 +63,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   const changes = service.changes(state.id), saveable = service.canSave(state.id), blocked = saveable ? undefined : service.saveBlocked(state.id)
   const busy = !!state.busy, save = saveVerbLabel(key !== newScheduleKey, changes)
   const idPrefix = `agent-schedules-${state.id}-${key}`
+  const confirmTextId = `${idPrefix}-delete-confirm`
   // A change to a schedule other jobs use moves them too: say so once it is edited, naming them (the owner's copied job changed its source's).
   const sharedCount = service.sharedEdit(state.id)
   const unseen = sharedCount && record ? Math.max(0, sharedCount - jobs.length) : 0
@@ -112,14 +121,20 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
             <button type="button" disabled={!attaching || busy} onClick={() => { service.toggleJob(state.id, attaching, true); setAttaching('') }}><Icon name="add" />Attach</button>
           </div>}
         </section>} />
-      {state.confirmDelete && record && <div className="agent-schedules-confirm" role="alertdialog" aria-label="Delete schedule">
-        <p>{schedulesText.deleteConfirm(record.name)}</p>
-        {record.jobCount > 0 && <p className="field-note">{schedulesText.inUse(record.jobCount)}</p>}
-        <button type="button" className="danger" onClick={() => { void service.confirmDelete(state.id) }}>Delete</button>
-        <button type="button" onClick={() => service.cancelDelete(state.id)}>Cancel</button>
-      </div>}
       <p className="field-note">Edits to the selected schedule save on their own, guarded by its version; the grid's Enabled switch saves at once.</p>
     </div>
+    {state.confirmDelete && record && <div ref={confirmRef} className="agent-schedules-confirm" role="alertdialog" aria-label="Delete schedule" aria-describedby={confirmTextId}
+      // Escape answers no, as Cancel does, and returns focus to the toolbar Delete button.
+      onKeyDown={event => { if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return; event.preventDefault(); event.stopPropagation(); onCancelDelete() }}>
+      <div id={confirmTextId} className="agent-schedules-confirm-text">
+        <p>{schedulesText.deleteConfirm(record.name)}</p>
+        {record.jobCount > 0 && <p className="field-note">{schedulesText.inUse(record.jobCount)}</p>}
+      </div>
+      <div className="agent-schedules-confirm-actions">
+        <button type="button" className="danger" disabled={!service.canDelete(state.id)} onClick={() => { void service.confirmDelete(state.id) }}>Delete</button>
+        <button ref={cancelRef} type="button" data-schedule-delete-cancel onClick={onCancelDelete}>Cancel</button>
+      </div>
+    </div>}
   </div>
 }
 
@@ -199,10 +214,12 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const timelineRead = useMemo(() => model && timelineFiltered(model, timelineFilter), [model, timelineFilter])
   const jobNames = useMemo(() => scheduleJobNames(model, state?.scheduleJobs), [model, state?.scheduleJobs])
   const refreshVerbs = useHeaderVerbs([{ command: 'agentSchedules.refresh', args: { tabId: documentId }, label: 'Refresh' }])
-  const filterBox = useRef<HTMLInputElement>(null), root = useRef<HTMLDivElement>(null)
+  const filterBox = useRef<HTMLInputElement>(null), root = useRef<HTMLDivElement>(null), deleteButton = useRef<HTMLButtonElement>(null)
+  const focusNext = useFocusNext()
   // A save turns the fields off, and a created or deleted schedule takes the one being edited away: the focus goes to the selected one's row.
   const heldFocus = useHeldFocus(root, () => state?.busy ? undefined : root.current?.querySelector<HTMLElement>('.agent-schedules-row[aria-current]') ?? filterBox.current)
   if (!state) return null
+  const cancelDelete = () => { focusNext(() => deleteButton.current); service.cancelDelete(documentId) }
   const counts = { all: model?.schedules.length ?? 0, unused: model?.schedules.filter(record => record.jobCount === 0).length ?? 0, disabled: model?.schedules.filter(record => !record.enabled).length ?? 0 }
   const viewId = `agent-schedules-view-${documentId}`
   const modeId = `agent-schedules-mode-${documentId}`
@@ -235,7 +252,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
           segments={[{ value: 'all', label: `All ${counts.all}` }, { value: 'unused', label: `Unused ${counts.unused}` }, { value: 'disabled', label: `Disabled ${counts.disabled}` }]} />
         <span className="activity-tools-separator" aria-hidden="true" />
         <button type="button" className="activity-tool" disabled={busy || !service.draft(documentId)} onClick={() => service.duplicate(documentId)}><Icon name="copy" />Duplicate</button>
-        <button type="button" className="activity-tool danger" disabled={!service.canDelete(documentId)} onClick={() => service.askDelete(documentId)}><Icon name="trash" />Delete</button>
+        <button ref={deleteButton} type="button" className="activity-tool danger" disabled={!service.canDelete(documentId) || !!state.confirmDelete} onClick={() => service.askDelete(documentId)}><Icon name="trash" />Delete</button>
       </>}
       <span className="field-note agent-schedules-time">Times are server time</span>
     </div>
@@ -245,7 +262,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
       onSpan={span => service.setSpan(documentId, span)} onOpenJob={name => service.openJob(documentId, name)} onOpenSchedule={id => service.openSchedule(documentId, id)} />
       : model && <ResizableSplit className="agent-schedules-split" mainClassName="agent-schedules-main" railClassName="agent-schedules-rail"
         storageKey="agent.schedules.detail" side="right" defaultWidth={472} minWidth={360} maxWidth={660} minOtherWidth={340} narrowStackWidth={680}
-        label="Resize schedule detail" railLabel="Schedule detail" rail={<Detail key={state.selected ?? ''} state={state} service={service} />}>
+        label="Resize schedule detail" railLabel="Schedule detail" rail={<Detail key={state.selected ?? ''} state={state} service={service} onCancelDelete={cancelDelete} />}>
         <div className="agent-schedules-grid-wrap">
           <ScheduleGrid documentId={documentId} rows={rows} {...state.selected ? { selected: state.selected } : {}} edited={Object.keys(state.drafts).sort().join(',')} busy={busy}
             service={service} model={model} operatorRole={!!state.operatorRole} jobNames={jobNames} />
