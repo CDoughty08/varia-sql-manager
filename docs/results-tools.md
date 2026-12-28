@@ -160,7 +160,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   for every grid as **Column filter width** and **Column filter height** in Options › Query Results › SQL Server ›
   Results to Grid.
 - A sort or filter that fails leaves the grid as it was and shows the whole reason in a notification, which stays until
-  you dismiss it. A funnel's values that cannot be listed say why in the funnel.
+  you dismiss it or the same action fails again on that result. A funnel's values that cannot be listed say why in the funnel.
 - **Clear Filters** (grid menu › Filter, Ctrl+Shift+L in a grid, ⇧⌘L on macOS) takes every filter off the grid; the
   result's caption takes them off one at a time.
 - **Search** (results toolbar, Ctrl+F in a grid) finds matching cells in every grid of the run, in memory, comparing text
@@ -413,7 +413,7 @@ with " (exact text)" after them when Exact text is on.
 
 **Compare** (or Enter) starts it; the popover closes when it is ready and the comparison takes focus (unless you closed
 the popover or switched pair meanwhile; with the palette over it, it stays and offers Show It). **Cancel** shows while it
-runs; failures show in the popover, or the toolbar once it has closed. A run has one comparison of two results each way
+runs; failures show in the popover, or in a notification naming both results once it has closed. A run has one comparison of two results each way
 round: when it already has the popover's pair, the button reads **Show It** and goes to it, or **Update** when the
 popover's Exact text differs, which changes that comparison in place. Asking again while it runs does nothing; asking
 with other options gives up the first run and starts again with them. **Compare with Previous Result** gives the
@@ -770,7 +770,7 @@ The **Messages** tab holds the run's log. A query that returns results also show
 | Returns no results | Only in the **Messages** tab, which opens by itself. |
 | Returns results, with only row counts and Varia's own notes | Only in the **Messages** tab. |
 | Returns results and an error, `PRINT` or `RAISERROR` output | Also in the strip, which opens by itself when the grids have room for it, with the first error's heading and text in view. In a shorter pane it stays one line, with the first error in it if there is one. |
-| Returns results and is canceled by you | In the **Messages** tab, in red. The cancel does not count as an error, and does not show or open the strip. |
+| Returns results and is canceled by you | In the **Messages** tab, in red. The cancel does not count as an error, and does not show or open the strip. When Varia asked BigQuery to stop the job, its note about the job and what it may still bill also shows in the strip, closed to one line. |
 | Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
 
 A result that a cancel, a timeout or an error stopped early says which under its grid. The rows read before that stay.

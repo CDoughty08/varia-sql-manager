@@ -250,7 +250,7 @@ const foldAttr = (fold: number): string => comparisonFolds.slice(0, fold).join('
 
 /**
  * Folds the toolbar to its width (`comparisonFolds`, as the results toolbar does) whenever the bar changes width or its
- * content mutates, caching per-level width bounds so steady-state resizes run with zero `scrollWidth` reflows, zero child
+ * content mutates or its window's fonts arrive, caching per-level width bounds so steady-state resizes run with zero `scrollWidth` reflows, zero child
  * ResizeObserver feedback loops, and zero `aria-pressed` triggers. Keeps its one Tab stop on its first shown button.
  */
 function useComparisonFold(ref: RefObject<HTMLDivElement | null>): void {
@@ -258,7 +258,7 @@ function useComparisonFold(ref: RefObject<HTMLDivElement | null>): void {
     const element = ref.current
     if (!element) return
     const maxFold = comparisonFolds.length
-    // Cached per-level bounds invalidated only when real toolbar content mutates (never on resize or aria-pressed):
+    // Cached per-level bounds invalidated only when real toolbar content mutates or fonts load (never on resize or aria-pressed):
     // - `needed[k]`: exact minimum width when fold `k` overflowed (flex-shrink items are already at min-width).
     // - `fitsAt[k]`: tight upper bound where fold `k` fit (`min(clientWidth - gapWidth, scrollWidth)`).
     const needed: (number | undefined)[] = Array(maxFold + 1).fill(undefined)
@@ -324,19 +324,25 @@ function useComparisonFold(ref: RefObject<HTMLDivElement | null>): void {
         syncTabStop()
       }
     }
+    const remeasure = () => {
+      needed.fill(undefined)
+      fitsAt.fill(undefined)
+      fit(true)
+    }
     fit(true)
     const watched = observeResize([element], () => fit(false))
     const view = element.ownerDocument.defaultView
     const isLiveRegion = (node: Node | null) =>
       (node?.nodeType === 1 ? node as Element : node?.parentElement)?.closest('[aria-live], .visually-hidden') !== null
     const added = view ? new view.MutationObserver(records => {
-      if (!records.some(record => !isLiveRegion(record.target))) return
-      needed.fill(undefined)
-      fitsAt.fill(undefined)
-      fit(true)
+      if (records.some(record => !isLiveRegion(record.target))) remeasure()
     }) : undefined
     added?.observe(element, { childList: true, subtree: true, characterData: true })
-    return () => { added?.disconnect(); watched.dispose() }
+    // A new query window draws the toolbar before its style sheets apply: what was measured then says nothing of its width.
+    // Its icon font loads once they do.
+    const fonts = element.ownerDocument.fonts
+    fonts?.addEventListener?.('loadingdone', remeasure)
+    return () => { fonts?.removeEventListener?.('loadingdone', remeasure); added?.disconnect(); watched.dispose() }
   }, [])
 }
 

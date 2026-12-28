@@ -228,8 +228,8 @@ export const layoutFor = (wanted: DiffLayout, pairs: number): { readonly layout:
 export const fallbackText = 'Too many columns to show one row per entry, so two rows are shown.'
 const sameOptions = (a: CompareOptions, b: CompareOptions): boolean => a.exact === b.exact && a.layout === b.layout && a.context === b.context && JSON.stringify(a.match ?? null) === JSON.stringify(b.match ?? null)
 
-/** What a failure said away from the popover starts with, as its reason alone does not say what failed. */
-const compareFailed = 'Could not compare the results: '
+/** What a failure said away from the popover starts with, as its reason alone does not say which comparison failed. */
+const compareFailed = ([from, to]: readonly [string, string]): string => `Could not compare ${from} with ${to}: `
 /** The refusal of a comparison a run has no room for (plan: Concurrency and limits, the 1,000 rule). */
 export const compareFullText = `This query's results already hold ${formatCount(resultLimits.sets)} results, comparisons and pivots included, the most a run keeps. Close some results to compare these.`
 
@@ -1001,7 +1001,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       // A change of the pair's comparison is refused on that comparison, whose notice asks it again with Changes only.
       else if (rows && shown) this.refuse(shown.key, { exact: picker.exact, ...context })
       else if (rows && outcome.options) this.setActionable(tabId, picker.queryId, oldId, newId, outcome.options)
-      else this.results.fail(tabId, newId, compareFailed + outcome.error, outcome.code)
+      else this.results.fail(tabId, newId, `compare:${oldId}`, compareFailed(pairNames(sides.oldSide, sides.newSide, this.results.getSnapshot()[tabId]?.sets)) + outcome.error, outcome.code)
       return undefined
     }
     if (outcome === undefined || !same || (o.holdsFocus && !o.holdsFocus())) return undefined
@@ -1077,9 +1077,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (leaving !== undefined) { this.show(tabId, leaving); return undefined }
     const pairing = pairColumns(from.descriptor.columns, to.descriptor.columns), pairs = pairing.pairs.length
     const { layout, fallback } = layoutFor(o.layout ?? this.layout(), pairs)
-    const [fromName, toName] = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
-      ? comparedNames(from, to, tab.sets)
-      : [fromSide.name, toSide.name]
+    const [fromName, toName] = pairNames(fromSide, toSide, tab.sets)
     // The match remembered for the pair of names (D3), for a first run from the popover or Compare with Previous Result: a
     // key column that no longer pairs leaves it to Automatic, and the comparison says so.
     const remembered = o.remember && !o.match ? this.rememberedMatch(tabId, fromName, toName) : undefined
@@ -1107,7 +1105,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       const rows = code === 'DIFF_ROWS_TOO_LARGE'
       if (this.shows(tabId, tab.queryId, old, neu, o.exact)) this.update(tabId, rows ? { error: rowsRefusedText, refusedRows: true } : { error: text })
       else if (rows) this.setActionable(tabId, tab.queryId, old, neu, options)
-      else this.results.fail(tabId, neu, compareFailed + text, code)
+      else this.results.fail(tabId, neu, `compare:${old}`, compareFailed([fromName, toName]) + text, code)
       return undefined
     }
     // A run keeps at most resultLimits.sets results, derived ones included: one that would pass it, counting those in
@@ -1192,9 +1190,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (!localSide) return undefined
     const from = fromSide.entry, to = toSide.entry
     const crossBudget = fromSide.kind !== 'sameTab' || toSide.kind !== 'sameTab'
-    const [fromName, toName] = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
-      ? comparedNames(from, to, tab.sets)
-      : [fromSide.name, toSide.name]
+    const [fromName, toName] = pairNames(fromSide, toSide, tab.sets)
     if (old !== info.left || neu !== info.right) {
       // The pair's comparison, or another one swapping into it, is focused instead (D9).
       const other = this.existing(tabId, old, neu)
@@ -1518,9 +1514,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   pickerMatch(tabId: string): { readonly text: string; readonly remembered: boolean } | undefined {
     const tab = this.results.getSnapshot()[tabId], sides = this.sidesOf(tabId)
     if (!tab || !sides) return undefined
-    const [oldName, newName] = sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab'
-      ? comparedNames(sides.old, sides.neu, tab.sets)
-      : [sides.oldSide.name, sides.newSide.name]
+    const [oldName, newName] = pairNames(sides.oldSide, sides.newSide, tab.sets)
     const remembered = this.rememberedMatch(tabId, oldName, newName)
     return remembered ? { text: rememberedLabel(remembered), remembered: true } : { text: 'Automatic', remembered: false }
   }
@@ -1541,10 +1535,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   private setActionable(tabId: string, queryId: string, old: EntryKey, neu: EntryKey, options: CompareOptions): void {
     const tab = this.results.getSnapshot()[tabId], fromSide = this.resolveSide(tabId, old), toSide = this.resolveSide(tabId, neu)
     if (!tab || !fromSide || !toSide) return
-    const names = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
-      ? comparedNames(fromSide.entry, toSide.entry, tab.sets)
-      : [fromSide.name, toSide.name] as const
-    this.publish({ ...this.getSnapshot(), actionable: { ...this.getSnapshot().actionable, [tabId]: { queryId, old, neu, names: [names[0], names[1]], text: rowsRefusedText, options } } })
+    const names = pairNames(fromSide, toSide, tab.sets)
+    this.publish({ ...this.getSnapshot(), actionable: { ...this.getSnapshot().actionable, [tabId]: { queryId, old, neu, names, text: rowsRefusedText, options } } })
   }
   /** Clears the tab's actionable notice: dismissed, acted on, or (with `old` and `neu`) once that pair's comparison is shown. */
   clearActionable(tabId: string, old?: EntryKey, neu?: EntryKey): void {
@@ -1649,6 +1641,9 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   }
 }
 
+/** A pair's names, old then new: those of two of the run's results are told apart by their numbers when they share a name. */
+const pairNames = (old: CompareSide, neu: CompareSide, sets: readonly ResultSetEntry[] | undefined): [string, string] =>
+  old.kind === 'sameTab' && neu.kind === 'sameTab' ? comparedNames(old.entry, neu.entry, sets) : [old.name, neu.name]
 function localToSide(tabId: string, entry: ResultSetEntry, sets: readonly ResultSetEntry[]): CompareSide {
   return { id: entry.key, kind: 'sameTab', entry, tabId, name: comparedNames(entry, entry, sets)[0] }
 }

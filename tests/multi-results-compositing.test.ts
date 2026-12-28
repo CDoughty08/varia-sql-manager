@@ -1773,7 +1773,7 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
     const fail = vi.spyOn(results, 'fail')
     await pivot.update('t1', combinedKey)
     expect(missingHandle.pivot).not.toHaveBeenCalled()
-    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', combinedKey, expect.stringMatching(/^Could not update .*no longer in/))
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', combinedKey, 'pivot', expect.stringMatching(/^Could not update .*no longer in/))
   })
 
   it('R3-3: Stacked stepResult/jumpResult step over every statement grid in stacked order and ResultsStack resets statement filter on reveal', () => {
@@ -2001,7 +2001,7 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
     results.removeTargetEntries('t1', 'dev-01')
     await results.rebuildCombined('t1', key)
     expect(combine).toHaveBeenCalledOnce()
-    expect(failed).toEqual([{ type: 'results.failed', tabId: 't1', entry: key, text: 'Could not rebuild Combined: There is not enough result memory to combine these rows.', code: 'TOO_LARGE' }])
+    expect(failed).toEqual([{ type: 'results.failed', tabId: 't1', entry: key, work: 'combined', text: 'Could not rebuild Combined: There is not enough result memory to combine these rows.', code: 'TOO_LARGE' }])
     expect(results.getSnapshot().t1.jobNotice).toBe('')
   })
 
@@ -2423,8 +2423,8 @@ describe('Round 4 adversarial regression checks (Domain 4: Results & CSS)', () =
     const error = pivot.getSnapshot().tabs.t1.error
     expect(error).toBeDefined()
     expect(error).toContain('Amount')
-    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', combinedKey, expect.stringMatching(/^Could not update /))
-    expect(fail.mock.calls[0][2]).toContain(error)
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', combinedKey, 'pivot', expect.stringMatching(/^Could not update /))
+    expect(fail.mock.calls[0][3]).toContain(error)
     // Existing Pivot stays intact.
     expect(results.getSnapshot().t1.groups.find(group => group.table.key === combinedKey)?.pivot?.key).toBe(pivotKeyBefore)
   })

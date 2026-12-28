@@ -108,6 +108,8 @@ describe('Messages and the status line', () => {
     expect(messagesSummary([{ text: 'printed', kind: 'print' }, cancel])).toEqual({ count: 2, errors: 0, errorText: 'no errors', label: 'Messages, 2 messages, no errors', readable: true })
     expect(messagesSummary([info('(1 row affected)'), cancel]).readable).toBe(false)
     expect(messagesSummary([failed, cancel])).toMatchObject({ errors: 1, errorText: '1 error', firstError: 'No.' })
+    // What BigQuery may still bill for the stopped job is something to read, not an error.
+    expect(messagesSummary([info('(1 row affected)'), cancel, { text: 'Varia asked BigQuery to cancel job p:US.j.', kind: 'server' }])).toMatchObject({ errors: 0, errorText: 'no errors', readable: true })
   })
   it('count no server\'s cancel of a multi-server run either, in the words the backend uses for it', () => {
     const source = (name: string) => readFileSync(join(import.meta.dirname, '../backend/Varia.Backend/MultiQuery', name), 'utf8')

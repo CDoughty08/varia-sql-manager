@@ -3,7 +3,8 @@ import { mainDocument, windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 
 const savedKey = (tabId: string) => `results.saved:${tabId}`
-const failedKey = (tabId: string, entry: string) => `results.failed:${tabId}:${entry}`
+/** Only the same work on the same result replaces what its last failure said. */
+const failedKey = (tabId: string, entry: string, work: string) => `results.failed:${tabId}:${entry}:${work}`
 
 function focusLastToast(): void {
   const activeDoc = windows.activeDocument()
@@ -41,7 +42,7 @@ export function notificationsContribution({ commands, notifications, events, doc
     if (event.type === 'results.failed') {
       const name = documents.get(event.tabId)?.name
       notifications.notify({
-        severity: 'error', message: name && !output.onScreen(event.tabId, 'results') ? `${name}: ${event.text}` : event.text, whole: true, key: failedKey(event.tabId, event.entry),
+        severity: 'error', message: name && !output.onScreen(event.tabId, 'results') ? `${name}: ${event.text}` : event.text, whole: true, key: failedKey(event.tabId, event.entry, event.work),
         report: { ...event.code ? { code: event.code } : {}, ...name ? { context: name } : {} }
       })
       return

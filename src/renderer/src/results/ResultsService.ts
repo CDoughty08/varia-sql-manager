@@ -44,6 +44,8 @@ export type RunStatus = 'running' | QueryStatus | 'lost' | 'closed'
  * views, grid state, jobs) is kept by this key, so it stays with the entry when the entries around it come and go.
  */
 export type EntryKey = string
+/** What failed over a result (`ResultsService.fail`): a comparison is told apart by its other side, the old one. */
+export type ResultWork = 'sort' | 'filter' | 'highlight' | 'findHighlights' | 'pivot' | 'combined' | `compare:${EntryKey}`
 /**
  * One result set of the run, named everywhere by its `key` (the grid's `data-result-entry`), never by its place in the
  * list. `ordinal` is an original result's number in its run (`descriptor.index + 1`); a result Varia made (a pivot, a
@@ -1756,7 +1758,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     } catch (error) {
       const current = this.runs.get(tabId)
       if (!abort.signal.aborted && !this.disposed && current === run && current.status !== 'closed' && current.status !== 'lost') {
-        this.fail(tabId, combinedKey, `Could not rebuild Combined: ${error instanceof Error ? error.message : String(error)}`, error)
+        this.fail(tabId, combinedKey, 'combined', `Could not rebuild Combined: ${error instanceof Error ? error.message : String(error)}`, error)
       }
       return undefined
     } finally {
@@ -2771,7 +2773,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private addFilter(tabId: string, run: Run, index: EntryKey, others: readonly GridFilter[], item: GridFilter | readonly GridFilter[], at = others.length, built?: () => void): boolean {
     const items = Array.isArray(item) ? item as readonly GridFilter[] : [item as GridFilter]
     if (others.length + items.length > wire.views.maxFilters) {
-      this.fail(tabId, index, `Could not filter the results: a grid takes at most ${wire.views.maxFilters} filters. Remove ${others.length + items.length - wire.views.maxFilters === 1 ? 'one' : 'some'} first.`)
+      this.fail(tabId, index, 'filter', `Could not filter the results: a grid takes at most ${wire.views.maxFilters} filters. Remove ${others.length + items.length - wire.views.maxFilters === 1 ? 'one' : 'some'} first.`)
       return false
     }
     this.applyView(tabId, run, index, run.sorts.get(index)?.keys ?? [], [...others.slice(0, at), ...items, ...others.slice(at)], 'filter', built)
@@ -2837,7 +2839,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       return true
     }
     if ('rows' in filter && filter.rows.length > wire.views.maxFilterValues) {
-      this.fail(tabId, index, `Could not filter the results: a filter holds at most ${formatCount(wire.views.maxFilterValues)} values.`)
+      this.fail(tabId, index, 'filter', `Could not filter the results: a filter holds at most ${formatCount(wire.views.maxFilterValues)} values.`)
       return false
     }
     // A list of the grid's own result, or a BigQuery value list of it (whose own small result holds the values).
@@ -3400,10 +3402,10 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.schedule(tabId)
   }
   /** Work the user asked for over a result failed: an error notification, which keeps the whole reason until it is dismissed.
-   *  `error` is what failed, or its code. The toolbar's notice (`notify`) is for plain facts: it is short, stands beside how the run went, and leaves by itself. */
-  fail(tabId: string, entry: EntryKey, text: string, error?: unknown): void {
+   *  It replaces only the notification of the same `work` on that result. `error` is what failed, or its code. The toolbar's notice (`notify`) is for plain facts: it is short, stands beside how the run went, and leaves by itself. */
+  fail(tabId: string, entry: EntryKey, work: ResultWork, text: string, error?: unknown): void {
     const code = typeof error === 'string' ? error : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
-    this.events.emit({ type: 'results.failed', tabId, entry, text, ...code ? { code } : {} })
+    this.events.emit({ type: 'results.failed', tabId, entry, work, text, ...code ? { code } : {} })
   }
   private clearJobNotice(tabId: string): void {
     const timer = this.noticeTimers.get(tabId)
@@ -3524,7 +3526,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       // A declined cost prompt ran nothing: the grid keeps what it showed, and nothing needs saying.
       if (error instanceof RemoteDeclined) return
       const reason = error instanceof Error ? error.message : 'The rows could not be sorted.'
-      this.fail(tabId, index, (action === 'filter' ? 'Could not filter the results: ' : 'Could not sort the results: ') + reason, error)
+      this.fail(tabId, index, action, (action === 'filter' ? 'Could not filter the results: ' : 'Could not sort the results: ') + reason, error)
     })
   }
 

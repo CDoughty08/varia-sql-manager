@@ -1220,14 +1220,14 @@ describe('an out-of-date Pivot and Update', () => {
     await pivot.update('t1', kept.key)
     const tooLarge = 'There is not enough result memory to pivot these rows. Close other results and try again, or close Pivot of Result 1 and build it again.'
     expect(results.getSnapshot().t1.groups[0].pivot).toBe(kept)
-    expect(fail).toHaveBeenLastCalledWith('t1', one, 'Could not update Pivot of Result 1: ' + tooLarge, 'TOO_LARGE')
+    expect(fail).toHaveBeenLastCalledWith('t1', one, 'pivot', 'Could not update Pivot of Result 1: ' + tooLarge, 'TOO_LARGE')
     expect(results.getSnapshot().t1.jobNotice).toBe('')
     expect(pivot.getSnapshot().tabs.t1.error).toBe(tooLarge)
     expect(client.released()).toEqual([])
     // Refused because the query's budget stopped: the backend's sentence.
     shown.pivot.mockRejectedValueOnce(new ResultError('BUDGET_STOPPED', "This query's results filled its result memory, so it can store nothing more. Run the query again returning fewer rows."))
     await pivot.update('t1', kept.key)
-    expect(fail).toHaveBeenLastCalledWith('t1', one, "Could not update Pivot of Result 1: This query's results filled its result memory, so it can store nothing more. Run the query again returning fewer rows.", 'BUDGET_STOPPED')
+    expect(fail).toHaveBeenLastCalledWith('t1', one, 'pivot', "Could not update Pivot of Result 1: This query's results filled its result memory, so it can store nothing more. Run the query again returning fewer rows.", 'BUDGET_STOPPED')
     // Cancelled from the caption by the group's number, while the builder follows another group: the builder's own Cancel
     // stops nothing of this group's, the caption's does, and the late answer is released.
     const building = deferred<Awaited<ReturnType<FakeHandle['pivot']>>>()
@@ -1747,7 +1747,7 @@ describe("a Pivot following its Table's filters", () => {
     expect(f.group().pivot).toBe(kept)
     expect(f.stale()).toBe(true)
     // A notification says why: nobody asked for this build, and the builder may be closed or on another group.
-    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', f.group().table.key, 'Could not update Pivot of Result 1: There is not enough result memory to pivot these rows. Close other results and try again, or close Pivot of Result 1 and build it again.', 'TOO_LARGE')
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', f.group().table.key, 'pivot', 'Could not update Pivot of Result 1: There is not enough result memory to pivot these rows. Close other results and try again, or close Pivot of Result 1 and build it again.', 'TOO_LARGE')
     // Publishes that change nothing it reads (a sort over the same filters, hiding and showing it) ask nothing more.
     const sorted = view(f.first, 2, filtered.filters)
     await f.show(sorted, 1)
@@ -2124,7 +2124,7 @@ describe("a Pivot following its Table's filters", () => {
     await wait()
     expect(f2.pivot).toHaveBeenCalledWith({ rows: [0], values: [{ aggregate: 'count' }] }, expect.anything())
     expect(f.pivot.getSnapshot().tabs.t1.error).toBe('The draft could not be pivoted.')
-    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', f.group().table.key, 'Could not update Pivot of Result 1: The automatic rebuild failed.', undefined)
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', f.group().table.key, 'pivot', 'Could not update Pivot of Result 1: The automatic rebuild failed.', undefined)
     expect(f.stale()).toBe(true)
   })
 

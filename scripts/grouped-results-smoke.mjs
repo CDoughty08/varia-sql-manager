@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, cellPreview, cellPreviewPinned, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, messagesStripShows, outputStatus, part, pivotFieldsHeight, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  anyResultGrid, backendReady, cellPreview, cellPreviewPinned, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, comparisonTools, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, messagesStripShows, outputStatus, part, pivotFieldsHeight, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
   resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, outputView, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -862,6 +862,24 @@ try {
   await dockQueryPopoutBack(own)
   await expect.poll(() => strip(editorGroupForDocument(page, { id: firstId }))).toBe(chosen - 6)
   console.log('Grouped results checks: each query keeps the height of its Messages strip beside another query, in its own window and back in a group.')
+
+  // 13. A new query window draws a comparison's toolbar before its style sheets apply: it still folds to the window, with
+  // Save, its only one, inside it.
+  await editorTextbox(second).focus()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText('SELECT * FROM Items -- DIFF_FIXTURE')
+  await page.keyboard.press('F5')
+  await expect(anyResultGrid(second).getByRole('columnheader', { name: /^ItemId/ })).toBeVisible()
+  await resultTab(second, 'Result 2').click()
+  await gridCell(resultGrid(second, 'Result 2'), 0, 0).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Compare with Previous Result', exact: true }).click()
+  await expect(comparisonTools(second, 'Result 3')).toBeVisible()
+  const compared = await moveQueryToWindow(application, activeDocument(page))
+  compared.on('pageerror', error => failures.push(error.message))
+  await expect.poll(() => fitsAcross(comparisonTools(compared, 'Result 3'))).toBe(true)
+  await expect(comparisonTools(compared, 'Result 3').getByRole('button', { name: 'Save Results As', exact: true })).toBeInViewport({ ratio: 1 })
+  await dockQueryPopoutBack(compared)
+  console.log('Grouped results checks: a comparison moved to its own window keeps its Save button in it.')
   expect(failures).toEqual([])
   console.log('Grouped results checks passed: tabs and view tabs with one grid, state kept across switches, Find Next across tabs, closing with focus, the Messages strip, a row too long to fit, switching from a grid with its focus kept and Stacked again.')
 } catch (error) {

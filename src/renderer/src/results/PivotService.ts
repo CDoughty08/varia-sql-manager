@@ -275,7 +275,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     const resolved = this.resolveRecipe(group)
     if ('error' in resolved) {
       this.fail(tabId, group.ordinal, resolved.error, false)
-      this.results.fail(tabId, group.table.key, updateFailed(group) + resolved.error)
+      this.results.fail(tabId, group.table.key, 'pivot', updateFailed(group) + resolved.error)
       this.refresh(tabId)
       return
     }
@@ -449,7 +449,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
         // toolbar the cancel, while the run is still the one it updated (a new run or a closed tab has nothing to say it about).
         if (error && (item.update || item.cancelled) && this.results.getSnapshot()[tabId]?.queryId === item.queryId) {
           if (item.cancelled) this.results.notify(tabId, error)
-          else this.results.fail(tabId, group.table.key, updateFailed(group) + error, code)
+          else this.results.fail(tabId, group.table.key, 'pivot', updateFailed(group) + error, code)
         }
         this.refresh(tabId)
         this.publishBuilding()

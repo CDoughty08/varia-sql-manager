@@ -66,7 +66,7 @@ describe('highlights', () => {
     results.setSelection('t1', keyAt(results, 't1', 0), rows(keyAt(results, 't1', 0), 2, 3))
     await highlights.highlight('t1', keyAt(results, 't1', 0), 1)
     await settle()
-    expect(fail).toHaveBeenCalledWith('t1', keyAt(results, 't1', 0), 'Could not find the highlighted rows: This result is windowed in BigQuery.', expect.any(Error))
+    expect(fail).toHaveBeenCalledWith('t1', keyAt(results, 't1', 0), 'findHighlights', 'Could not find the highlighted rows: This result is windowed in BigQuery.', expect.any(Error))
     await highlights.highlight('t1', keyAt(results, 't1', 0), 1)
     await settle()
     expect(handle.identify).toHaveBeenCalledTimes(2)
@@ -231,7 +231,7 @@ describe('highlights', () => {
     }
     expect(second.findRows).toHaveBeenCalledTimes(1 + highlightLimits.retryMs.length)
     expect(notify).toHaveBeenCalledTimes(1)
-    expect(notify).toHaveBeenCalledWith('t1', keyAt(results, 't1', 0), 'Could not find the highlighted rows: The backend is busy.', expect.any(Error))
+    expect(notify).toHaveBeenCalledWith('t1', keyAt(results, 't1', 0), 'findHighlights', 'Could not find the highlighted rows: The backend is busy.', expect.any(Error))
     timers.advance(60_000)
     await settle()
     expect(second.findRows).toHaveBeenCalledTimes(1 + highlightLimits.retryMs.length)

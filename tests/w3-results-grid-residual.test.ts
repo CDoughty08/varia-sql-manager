@@ -96,6 +96,9 @@ describe('H24: ComparisonToolbar fold cache, single-element ResizeObserver & no 
       ;(window as unknown as { ResizeObserver: unknown }).ResizeObserver = origRO
       ;(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = origRO
     })
+    const fonts = new EventTarget()
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
+    cleanups.push(() => { Reflect.deleteProperty(document, 'fonts') })
 
     const f = resultsFixture()
     f.results.begin('t1', 'q1')
@@ -207,6 +210,18 @@ describe('H24: ComparisonToolbar fold cache, single-element ResizeObserver & no 
     pos.textContent = 'Change 12,345 of 99,999'
     await Promise.resolve()
     expect(scrollWidthReads).toBeGreaterThan(0)
+    expect(bar.dataset.fold).toBe('chips')
+
+    // A new query window measures the toolbar before its style sheets apply: those widths are measured again once its
+    // icon font has loaded, which no resize would do.
+    foldWidths = [900, 860, 820, 740, 660, 580, 500, 400, 340]
+    pos.textContent = 'Change 1 of 9'
+    await Promise.resolve()
+    expect(bar.dataset.fold).toBe('')
+    foldWidths = [1100, 960, 840, 740, 640, 540, 440, 360, 280]
+    for (const cb of roCallbacks) cb()
+    expect(bar.dataset.fold).toBe('')
+    fonts.dispatchEvent(new Event('loadingdone'))
     expect(bar.dataset.fold).toBe('chips')
   })
 })

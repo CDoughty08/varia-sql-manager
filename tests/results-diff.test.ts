@@ -126,7 +126,7 @@ describe('result diffs', () => {
     const fail = vi.spyOn(results, 'fail')
     vi.mocked(first.diff).mockRejectedValueOnce(new ResultError('TOO_LARGE', 'There is not enough result memory to compare these results. Close other results and try again.'))
     await compare.compare('t1', keyAt(results, 't1', 1))
-    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', keyAt(results, 't1', 1), 'Could not compare the results: There is not enough result memory to compare these results. Close other results and try again.', 'TOO_LARGE')
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', keyAt(results, 't1', 1), `compare:${keyAt(results, 't1', 0)}`, 'Could not compare Result 1 with Result 2: There is not enough result memory to compare these results. Close other results and try again.', 'TOO_LARGE')
     expect(results.getSnapshot().t1.sets).toHaveLength(2)
     await compare.compare('t1', keyAt(results, 't1', 1))
     expect(compare.getSnapshot().info.size).toBe(1)

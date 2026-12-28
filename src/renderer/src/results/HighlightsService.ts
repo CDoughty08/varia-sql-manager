@@ -214,7 +214,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
       await this.refresh(tabId, index)
     } catch (error) {
       if ((error as Error).name === 'AbortError') return
-      this.results.fail(tabId, entry.key, 'Could not highlight the rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'), error)
+      this.results.fail(tabId, entry.key, 'highlight', 'Could not highlight the rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'), error)
     } finally {
       release?.()
     }
@@ -317,7 +317,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
         return true
       }, error => {
         if (marks.bound === binding && (error as Error).name !== 'AbortError') {
-          this.results.fail(tabId, entry.key, 'Could not find the highlighted rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'), error)
+          this.results.fail(tabId, entry.key, 'findHighlights', 'Could not find the highlighted rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'), error)
           binding.failed = true
         }
         return false
@@ -369,7 +369,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
           }, highlightLimits.retryMs[marks.retries++])
           return
         }
-        this.results.fail(tabId, entry.key, 'Could not find the highlighted rows: ' + (error instanceof Error ? error.message : 'The search failed.'), error)
+        this.results.fail(tabId, entry.key, 'findHighlights', 'Could not find the highlighted rows: ' + (error instanceof Error ? error.message : 'The search failed.'), error)
       } finally {
         if (marks.finding.get(handle) === version) marks.finding.delete(handle)
       }
