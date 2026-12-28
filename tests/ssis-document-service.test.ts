@@ -223,6 +223,31 @@ function createHarness(options: {
 }
 
 describe('PR 3 — SsisDocumentService', () => {
+  it('lists the shared scripts again once a save has renamed a component that uses one', async () => {
+    const { studio, apiMock } = createHarness()
+    const usage = (targetId: string, packageName = 'Main') => ({ projectId: 'proj-1', packageName, targetId, kind: 'scriptComponent', isLinked: true })
+    const shared = (...usages: object[]) => ({ ok: true, value: { sharedScripts: [{ name: 'Trim', kind: 'scriptComponent', sourcePath: 'shared-scripts/Trim', usages }] } } as never)
+    const flow = { id: 'df-1', refId: 'Package\\Load', hasDataFlow: true, executables: [], eventHandlers: [] }
+    const save = async (names: readonly string[]) => {
+      apiMock.saveDataFlow.mockResolvedValueOnce({ ok: true, value: { saved: true, packageId: 'pkg-1', taskId: 'df-1', dataFlow: { taskRefId: flow.refId, components: names.map(name => ({ refId: `${flow.refId}\\${name}` })) } } })
+      apiMock.listSharedScripts.mockClear()
+      await studio.saveDataFlow({ packageId: 'pkg-1', taskId: 'df-1', components: [], paths: [] })
+      return apiMock.listSharedScripts.mock.calls.length
+    }
+    const saveGraph = async (refId: string) => {
+      apiMock.listSharedScripts.mockClear()
+      await studio.savePackageGraph({ packageId: 'pkg-1', executables: [{ ...flow, refId: 'Package\\Seq', hasDataFlow: false, executables: [{ ...flow, refId }] }], precedenceConstraints: [], eventHandlers: [] } as unknown as Parameters<typeof studio.savePackageGraph>[0])
+      return apiMock.listSharedScripts.mock.calls.length
+    }
+    // One of another package, or of another task of this one, says nothing about this save.
+    apiMock.listSharedScripts.mockResolvedValue(shared(usage('Package\\Load\\Trim'), usage('Package\\Load\\Other', 'Child')))
+    await studio.refreshSharedScripts('sol-1')
+    expect(await save(['Trim', 'Source'])).toBe(0)
+    expect(await save(['Trim names', 'Source'])).toBe(1)
+    expect(await saveGraph('Package\\Load')).toBe(0)
+    expect(await saveGraph('Package\\Seq\\Load')).toBe(1)
+  })
+
   it('keeps the Variables pane on the package whose tab is active', async () => {
     const { docs } = createHarness()
     const one = docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })

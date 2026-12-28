@@ -52,6 +52,7 @@ import type {
   SsisSaveProjectPropertiesResult
 } from '../../../../shared/ssis-studio/properties'
 import { PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
+import { isMissingFrom, isOutsideDataFlows, refreshAfterRename } from './shared-script-usages'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, connectionViewFor } from './workspace-collection'
 
@@ -443,6 +444,7 @@ export class SsisConnectionsAndPackagesController {
     if (!this.host.isDisposed()) {
       this.host.indexPackageExecutablesMeta(input.packageId, { executables: input.executables })
       this.host.markValidationStale(input.packageId)
+      refreshAfterRename(this.host, input.packageId, isOutsideDataFlows(input))
     }
     return saved
   }
@@ -465,7 +467,10 @@ export class SsisConnectionsAndPackagesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.saveDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
     const saved = await this.changes.save(input, next => ssis.saveDataFlow!(next))
-    if (!this.host.isDisposed()) this.host.markValidationStale(input.packageId)
+    if (!this.host.isDisposed()) {
+      this.host.markValidationStale(input.packageId)
+      refreshAfterRename(this.host, input.packageId, isMissingFrom(saved.dataFlow))
+    }
     return saved
   }
 

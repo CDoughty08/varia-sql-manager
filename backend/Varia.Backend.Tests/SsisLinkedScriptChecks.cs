@@ -38,6 +38,7 @@ static class SsisLinkedScriptChecks
             await RunBackendDispatcherRpcChecksAsync(check, tempRoot, json);
             await RunReviewFindingRegressionChecksAsync(check, tempRoot, json);
             RunLinkAndPromoteChecks(check, tempRoot);
+            await RunRenamedComponentChecksAsync(check, tempRoot, json);
         }
         finally
         {
@@ -1092,6 +1093,102 @@ static class SsisLinkedScriptChecks
             "LinkToSharedScript rejects linking a scriptTask shared script to a scriptComponent target");
     }
 
+    private static async Task RunRenamedComponentChecksAsync(Action<bool, string> check, string tempRoot, JsonSerializerOptions json)
+    {
+        var solRoot = Path.Combine(tempRoot, "rename-sol");
+        var projDir = Path.Combine(solRoot, "Proj");
+        Directory.CreateDirectory(projDir);
+        foreach (var name in new[] { "Trim", "Mask" })
+        {
+            var dir = Path.Combine(solRoot, "shared-scripts", name);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, name + ".cs"), "namespace Varia.SharedScripts { public sealed class " + name + " { public void ProcessRow() { } } }", Utf8NoBom);
+            File.WriteAllText(Path.Combine(dir, SsisScriptManifest.FileName),
+                SsisScriptManifestSerializer.Write(new SsisScriptManifest { Kind = "scriptComponent", IsShared = true, VstaProjectName = null, TargetServerVersion = null }), Utf8NoBom);
+        }
+
+        var pkg = new DtsxPackage { ObjectName = "Rename", DtsId = "{30303030-3030-3030-3030-303030303030}" };
+        var dft = new DtsxExecutable
+        {
+            ObjectName = "DFT",
+            DtsId = "{40404040-4040-4040-4040-404040404040}",
+            RefId = @"Package\DFT",
+            CreationName = "Microsoft.Pipeline",
+            ExecutableType = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline(),
+        };
+        dft.DataFlow.Components.Add(BuildSampleScriptComponent("SC_30303030303030303030303030303030", "InCol", "1", "OutCol", "2"));
+        // SSIS writes no numeric ids since the 2012 package format.
+        var second = BuildSampleScriptComponent("SC_40404040404040404040404040404040", "InCol", "3", "OutCol", "4", "MaskScript");
+        second.Id = "";
+        dft.DataFlow.Components.Add(second);
+        pkg.Executables.Add(dft);
+        var pkgPath = Path.Combine(projDir, "Rename.dtsx");
+        File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), Utf8NoBom);
+
+        using var dispatcher = new SsisStudioDispatcher();
+        async Task<T> Send<T>(string method, object args) =>
+            (T)await dispatcher.DispatchAsync("ssisStudio." + method, JsonSerializer.SerializeToElement(args, json), json, CancellationToken.None);
+        async Task<string> Links()
+        {
+            var found = await Send<SsisStudioScriptsInspectResult>("scripts.inspect", new { rootPath = solRoot, packagePath = pkgPath });
+            return string.Join(", ", found.Scripts.OrderBy(s => s.TargetId, StringComparer.Ordinal).Select(s => $"{s.TargetId[8..]}={(s.IsLinked ? s.SourcePath : "none")}"));
+        }
+        async Task Rename(Func<string, string> next, bool withLayout)
+        {
+            var flow = await Send<SsisStudioLoadDataFlowResult>("loadDataFlow", new { rootPath = solRoot, packagePath = pkgPath, taskId = dft.DtsId });
+            string NewRef(string? path, string name) => (path ?? "").Replace($"{flow.TaskRefId}\\{name}", $"{flow.TaskRefId}\\{next(name)}", StringComparison.Ordinal);
+            await Send<SsisStudioSaveDataFlowResult>("saveDataFlow", new SsisStudioSaveDataFlowArgs(
+                solRoot, pkgPath, dft.DtsId,
+                [.. flow.Components.Select(c => new SsisStudioDataFlowComponentEditDto(
+                    c.Id, next(c.Name), c.ComponentClassId, NewRef(c.RefId, c.Name), c.Description, null, c.Properties, c.Connections))],
+                [], withLayout ? flow.TaskLayout : null));
+        }
+
+        await Send<SsisStudioScriptsLinkSharedResult>("scripts.linkShared", new { rootPath = solRoot, packagePath = pkgPath, targetId = @"Package\DFT\EmailScript", sharedSourcePath = "shared-scripts/Trim" });
+        await Send<SsisStudioScriptsLinkSharedResult>("scripts.linkShared", new { rootPath = solRoot, packagePath = pkgPath, targetId = @"Package\DFT\MaskScript", sharedSourcePath = "shared-scripts/Mask" });
+        CheckLinks(await Links(), @"DFT\EmailScript=shared-scripts/Trim, DFT\MaskScript=shared-scripts/Mask", "Two Script Components of a Data Flow are linked");
+
+        await Rename(name => name == "EmailScript" ? "Clean Email" : name == "MaskScript" ? "Mask Email" : name, withLayout: true);
+        CheckLinks(await Links(), @"DFT\Clean Email=shared-scripts/Trim, DFT\Mask Email=shared-scripts/Mask", "Renamed Script Components keep their shared scripts");
+
+        var xml = File.ReadAllText(pkgPath);
+        check(xml.Contains("SC_30303030303030303030303030303030", StringComparison.Ordinal) && Count(xml, "name=\"InCol\"") == 2 && Count(xml, "public class ScriptMain") == 2,
+            "Renamed components are the ones the package had, with what the designer does not send");
+
+        await Rename(name => name == "Clean Email" ? "Mask Email" : "Clean Email", withLayout: false);
+        CheckLinks(await Links(), @"DFT\Clean Email=shared-scripts/Mask, DFT\Mask Email=shared-scripts/Trim", "Script Components that swap their names take their shared scripts along");
+
+        await Rename(name => name == "Mask Email" ? "mask email" : name, withLayout: false);
+        CheckLinks(await Links(), @"DFT\Clean Email=shared-scripts/Mask, DFT\mask email=shared-scripts/Trim", "A new name that differs only in case keeps the shared script");
+
+        var graph = await Send<SsisStudioLoadPackageGraphResult>("loadPackageGraph", new SsisStudioLoadPackageGraphArgs(solRoot, pkgPath));
+        await Send<SsisStudioSavePackageGraphResult>("savePackageGraph", new SsisStudioSavePackageGraphArgs(
+            solRoot, pkgPath, [.. graph.Executables.Select(e => e with { ObjectName = "Load", RefId = @"Package\Load" })], graph.PrecedenceConstraints, graph.EventHandlers));
+        CheckLinks(await Links(), @"Load\Clean Email=shared-scripts/Mask, Load\mask email=shared-scripts/Trim", "Script Components of a renamed Data Flow Task keep their shared scripts");
+
+        // An undo after a save brings the component back under its former name, which the package no longer has.
+        var last = await Send<SsisStudioLoadDataFlowResult>("loadDataFlow", new { rootPath = solRoot, packagePath = pkgPath, taskId = dft.DtsId });
+        await Send<SsisStudioSaveDataFlowResult>("saveDataFlow", new SsisStudioSaveDataFlowArgs(
+            solRoot, pkgPath, dft.DtsId,
+            [.. last.Components.Select(c => c.Name == "mask email"
+                ? new SsisStudioDataFlowComponentEditDto(@"Package\Load\Trim", "Trim", c.ComponentClassId, @"Package\Load\Trim", c.Description, null, c.Properties, c.Connections)
+                : new SsisStudioDataFlowComponentEditDto(c.Id, c.Name, c.ComponentClassId, c.RefId, c.Description, null, c.Properties, c.Connections))],
+            []));
+        CheckLinks(await Links(), @"Load\Clean Email=shared-scripts/Mask, Load\Trim=shared-scripts/Trim", "A Script Component that an undo renamed back keeps its shared script");
+
+        var index = await Send<SsisStudioScriptsIndexSharedResult>("scripts.indexShared", new
+        {
+            rootPath = solRoot,
+            projects = new[] { new { projectId = "p1", projectName = "Proj", projectDirectoryPath = projDir } },
+        });
+        var used = string.Join(", ", index.SharedScripts.SelectMany(s => s.Usages.Select(u => $"{s.Name}: {u.TargetId}")).Order(StringComparer.Ordinal));
+        check(used == @"Mask: Package\Load\Clean Email, Trim: Package\Load\Trim", "The shared script list names the renamed components, each once, not " + used);
+
+        static int Count(string text, string part) => text.Split(part).Length - 1;
+        void CheckLinks(string found, string expected, string name) => check(found == expected, found == expected ? name : $"{name}, not {found}");
+    }
+
     private static DtsxPackage BuildSampleScriptTaskPackage(string packageName, string taskDtsId, string vstaProjectName)
     {
         var pkg = new DtsxPackage { ObjectName = packageName, DtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}" };
@@ -1110,20 +1207,20 @@ static class SsisLinkedScriptChecks
         return pkg;
     }
 
-    private static DtsxPipelineComponent BuildSampleScriptComponent(string vstaName, string inColName, string inLineageId, string outColName, string outLineageId)
+    private static DtsxPipelineComponent BuildSampleScriptComponent(string vstaName, string inColName, string inLineageId, string outColName, string outLineageId, string name = "EmailScript")
     {
         var comp = new DtsxPipelineComponent
         {
             Id = "10",
-            RefId = @"Package\DFT\EmailScript",
-            Name = "EmailScript",
+            RefId = @$"Package\DFT\{name}",
+            Name = name,
             ComponentClassId = "Microsoft.ManagedComponentHost",
         };
-        var input = new DtsxComponentInput { Id = "11", RefId = @"Package\DFT\EmailScript.Inputs[Input 0]", Name = "Input 0" };
+        var input = new DtsxComponentInput { Id = "11", RefId = @$"Package\DFT\{name}.Inputs[Input 0]", Name = "Input 0" };
         input.InputColumns.Add(new DtsxPipelineColumn { Name = inColName, LineageId = inLineageId, DataType = "wstr", UsageType = "readOnly" });
         comp.Inputs.Add(input);
 
-        var output = new DtsxComponentOutput { Id = "12", RefId = @"Package\DFT\EmailScript.Outputs[Output 0]", Name = "Output 0", SynchronousInputId = "11" };
+        var output = new DtsxComponentOutput { Id = "12", RefId = @$"Package\DFT\{name}.Outputs[Output 0]", Name = "Output 0", SynchronousInputId = "11" };
         output.OutputColumns.Add(new DtsxPipelineColumn { Name = outColName, LineageId = outLineageId, DataType = "wstr" });
         comp.Outputs.Add(output);
 
