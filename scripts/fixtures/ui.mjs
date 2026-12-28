@@ -253,7 +253,7 @@ export const part = {
   objectDialogSteps: '.object-dialog-steps',
   objectDialogCaption: '.object-dialog-caption',
   // Attach Databases: a path cell's file name, which stays visible while its folder gives way
-  attachPathName: '.attach-path-name',
+  pathTextName: '.path-text-name',
   stepList: '.step-list',
   stepListText: '.step-list-text',
   formattingRule: '.sql-fmt-rule-row',
@@ -270,6 +270,7 @@ export const part = {
   // The document frame
   documentHeader: '.document-header',
   documentProgress: '.document-progress',
+  documentStateRoom: '.document-state-room',
   /** The header's kind of document ("Folder Properties") and the fact line. */
   documentSubtitle: '.document-subtitle',
   documentFacts: '.document-facts',
@@ -1655,7 +1656,7 @@ export const attachFileNameShown = cell => cell.evaluate((td, selector) => {
   range.selectNodeContents(name)
   const text = range.getBoundingClientRect().width, own = name.getBoundingClientRect(), box = td.getBoundingClientRect()
   return own.width > 0 && own.width >= text - 0.01 && own.right <= box.right - parseFloat(getComputedStyle(td).paddingRight) + 0.01
-}, part.attachPathName)
+}, part.pathTextName)
 /** Whether a text input shows the end of its value (an Attach Databases path's file name) rather than its start. */
 export const inputShowsEnd = input => input.evaluate(element => element.scrollLeft + element.clientWidth >= element.scrollWidth - 1)
 /**
@@ -1844,12 +1845,12 @@ export const fieldHint = frame => frame.locator(part.fieldHint)
 export const livePill = scope => scope.locator(part.livePill)
 /** A document's title, its one level 1 heading. */
 export const documentTitle = frame => frame.getByRole('heading', { level: 1 })
-/** What the document is doing now ("Saving the job…"), in the room its header has left over. */
+/** What the document is doing now ("Saving the job…"), in the room its header has left over, or the state's while that is awaited. */
 export const documentProgress = frame => documentHeader(frame).locator(part.documentProgress)
 /** What is wrong with where a header's parts are: a path cut while the progress has room, a chevron without its step's words, a part cut before the one that
  *  gives way ahead of it has gone, a title that is cut, or a part of the heading that runs past it towards the buttons. Empty when all fit. */
-export const documentHeadingProblems = frame => documentTitle(frame).evaluate((title, { progress, pill, pillLabel, subtitle }) => {
-  const heading = title.parentElement, end = heading.getBoundingClientRect().right, room = heading.querySelector(progress)?.getBoundingClientRect().width ?? 0
+export const documentHeadingProblems = frame => documentTitle(frame).evaluate((title, { progress, stateRoom, pill, pillLabel, subtitle }) => {
+  const heading = title.parentElement, end = heading.getBoundingClientRect().right, room = heading.querySelector(`:scope > ${progress}`)?.getBoundingClientRect().width ?? 0
   const cut = [...heading.querySelectorAll('nav li > :first-child')].filter(crumb => crumb.scrollWidth > crumb.clientWidth).map(crumb => crumb.textContent)
   // What shows of a box inside the path, which hides the steps it has no room for.
   const shown = item => {
@@ -1866,14 +1867,14 @@ export const documentHeadingProblems = frame => documentTitle(frame).evaluate((t
     text.selectNodeContents(item)
     return text.getBoundingClientRect().width > item.getBoundingClientRect().width + 0.005
   }
-  const words = [...heading.children].filter(item => item.matches(pill)).flatMap(item => [...item.querySelectorAll(pillLabel)]), widthOf = item => item?.getBoundingClientRect().width ?? 0
+  const words = [...heading.querySelectorAll(`:scope > ${pill}, :scope > ${stateRoom} > ${pill}`)].flatMap(item => [...item.querySelectorAll(pillLabel)]), widthOf = item => item?.getBoundingClientRect().width ?? 0
   const about = widthOf(heading.querySelector(subtitle))
   const early = [...words.filter(label => isCut(label) && about > 1).map(label => `the state "${label.textContent}" is cut beside ${about.toFixed(1)} px of the words after the title`),
     ...isCut(title) ? words.filter(label => widthOf(label) > 1).map(label => `the title is cut beside ${widthOf(label).toFixed(1)} px of the state "${label.textContent}"`) : []]
   return [...early, ...bare.length ? [`the path shows a chevron without its words (${bare.join(', ')})`] : [], ...cut.length && room > 1 ? [`the path is cut (${cut.join(', ')}) beside ${Math.round(room)} px kept for progress`] : [],
     ...title.scrollWidth > title.clientWidth ? [`the title is cut to ${title.clientWidth} of ${title.scrollWidth} px`] : [],
     ...[...heading.children].filter(item => item.getBoundingClientRect().right > end + 0.5).map(item => `${item.textContent} ends ${Math.round(item.getBoundingClientRect().right - end)} px past the heading`)]
-}, { progress: part.documentProgress, pill: part.statusPill, pillLabel: part.statusPillLabel, subtitle: part.documentSubtitle })
+}, { progress: part.documentProgress, stateRoom: part.documentStateRoom, pill: part.statusPill, pillLabel: part.statusPillLabel, subtitle: part.documentSubtitle })
 /** The header's controls and verbs, a group named after the document's title. */
 export const documentActions = (frame, title) => frame.getByRole('group', named(title + ' actions'))
 export const documentContent = frame => frame.locator(part.documentContent)

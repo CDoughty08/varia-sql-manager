@@ -77,6 +77,25 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(outsideRefreshDrawer).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-df-refresh-notice|ssis-selection-bar)|role="alert"|role="status"/)
   })
 
+  it("says what New Database is doing in its header and what came of it under its form, never above it", () => {
+    const src = read('src', 'renderer', 'src', 'new-database', 'NewDatabase.tsx')
+    const frame = sliceBetween(src, '<DocumentFrame id={`new-database-', '</FieldHints>', 'NewDatabase.tsx')
+    // Its server's state and a missing permission are in the header too, and nowhere else.
+    expect(frame).toMatch(/state=\{<DocumentState progress=\{progress\}><ServerState [^\n]*>\s*\{forbidden && <NoticeChip label="No permission"[^\n]*\/>\}\s*<\/ServerState><\/DocumentState>\}/)
+    expect(sliceBetween(src, 'const outcome = ', '\n  </>\n', 'NewDatabase.tsx')).not.toMatch(/canCreate|forbidden|disconnected/)
+    expect(frame).toContain('outcome={outcome}')
+    expect(frame).not.toContain('banner=')
+  })
+
+  it("asks Restore's questions over its form, and says what a check found under it", () => {
+    const src = read('src', 'renderer', 'src', 'restore', 'RestoreDatabase.tsx')
+    expect(sliceBetween(src, 'function VerbQuestion(', '\n}\n', 'RestoreDatabase.tsx')).toMatch(/<StateChipPopover open anchor=\{anchor\}/)
+    // The Run panel, and a failure with no form to move, are all that is above the sections.
+    expect(sliceBetween(src, 'const banner = <>', '\n  </>\n', 'RestoreDatabase.tsx').trim().split('\n').map(line => line.trim().replace(/ state=.*/, ''))).toEqual([
+      '{!draft && failure}', "{run && run.phase !== 'checking' && run.phase !== 'confirm' && <RunPanel"
+    ])
+  })
+
   it('mounts nothing between the toolbar and the column grid in TableDesigner.tsx', () => {
     const designer = read('src', 'renderer', 'src', 'designer', 'TableDesigner.tsx')
     const between = sliceBetween(designer, '<Toolbar id=', '<div className="table-designer-main">', 'TableDesigner.tsx')

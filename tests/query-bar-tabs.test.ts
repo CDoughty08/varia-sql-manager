@@ -565,6 +565,22 @@ describe('refined 2-line DocumentTab', () => {
     expect(view.host.getAttribute('aria-description')).toContain('Disconnected')
   })
 
+  it('marks a page whose server is gone as it marks a query, on the line its name is on', async () => {
+    const { connections, documents, mount } = fixture()
+    for (const kind of ['databaseProperties', 'tableProperties', 'newDatabase', 'restoreDatabase', 'activityMonitor'] as const) {
+      const server = `server-${kind}`
+      connections.add(connectionInfo(server), connectionOptions)
+      const page = documents.openCustom(kind, kind, server, 'AppData')
+      const view = await mount(createElement(DocumentTab, tabProps(page.id)))
+      expect(view.host.querySelector('.tab-disconnected')).toBeNull()
+      await act(async () => connections.disconnected(server))
+      // Activity Monitor's page says it in its own way.
+      expect(!!view.host.querySelector('.tab-title > .tab-disconnected')).toBe(kind !== 'activityMonitor')
+      expect(view.host.querySelector('.tab-metadata')).toBeNull()
+      expect(view.host.getAttribute('aria-description')).toContain('Disconnected')
+    }
+  })
+
   it('closes a query on a middle-click of its tab through File › Close', async () => {
     const { documents, mount, workbench } = fixture()
     const tab = documents.create('SQLQuery1.sql', '', 'AppData')

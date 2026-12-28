@@ -342,10 +342,15 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       }
       const docId = peekTabs.open(tableNode)!
       const el = mount(createElement(WorkbenchProvider, { workbench, children: createElement(PeekTabView, { documentId: docId }) }))
+      // The tabs whose counts come later have the room for them from the start, and keep it.
+      const roomy = () => [...el.querySelectorAll<HTMLElement>('[role="tab"]')].filter(tab => tab.querySelector('.inspector-tab-count[data-room]')).map(tab => tab.dataset.inspectorTab)
+      const counted = ['columns', 'tableObjects', 'dependencies']
+      expect(roomy()).toEqual(counted)
       await act(async () => {
         finishPeek()
         await new Promise(resolve => setImmediate(resolve))
       })
+      expect(roomy()).toEqual(counted)
       const frame = el.querySelector<HTMLElement>('[data-peek-tab]')!
       expect(frame).not.toBeNull()
       expect(frame.getAttribute('data-inspector-surface')).toBe('full')

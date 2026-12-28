@@ -77,8 +77,8 @@ and the document an item opens says what the login may do.
 | No role, or no msdb access | Nothing; the node says why (`PERMISSION_DENIED`, `NO_DB_ACCESS`) | Nothing |
 
 - msdb decides. A refusal is a value, and the document stays open with its edits and says what was refused.
-- An object the login can see but not change opens read-only with the reason. Only sysadmin writes alerts, operators,
-  proxies and a job's owner.
+- An object the login can see but not change opens read-only, with a **Read-only** chip in the header whose popover gives
+  the reason. Only sysadmin writes alerts, operators, proxies and a job's owner.
 - The tree's job, alert and operator verbs are not greyed by role: msdb refuses them ([Not built yet](#not-built-yet)).
 - A fact the login cannot read is unknown, never a guess: no state chip, no Database Mail warning, no elapsed time.
 
@@ -106,6 +106,12 @@ keep their place.
   unsaved changes asks first (`ReloadQuestion.tsx`), as closing the tab does. A second one stands beside it only when
   unsaved schedule changes were dropped because their schedule was deleted. A started job has the one notification every
   Start has (**View activity**).
+- **A job being read** already has its tabs, facts, tools and Vitals, with placeholders and the tools off, so nothing
+  moves when it arrives. The header keeps room for the job's state, where **Reading the job…** stands meanwhile, as it does
+  for an alert's, an operator's and a proxy's. A long owner is cut where its row ends, with the whole name in its tooltip. New Job shows only
+  its header until the start panel is there.
+- **A narrow document's header** (640 px or less) keeps its path, title and state on one line, over a row for its buttons, so a
+  state that comes, changes or goes never moves the page. The path is cut first.
 - **Progress** shows in the room the header has left over, or as a spinner alone, except in Agent Overview and the Log
   File Viewer.
 - **Reload to edit** shows in the header after a save whose result could not be read back (**Refresh to see changes** in
@@ -125,9 +131,9 @@ keep their place.
   triangle. A new object shows none until something is typed, a required field is left empty or Save is tried, unless it
   opened as a copy; until then `Problems` in Vitals says what a new job or schedule still needs, under the other
   problems.
-- **The focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `ObjectInspectorFrame` and Schedules)
+- **The focus stays in the document** (`src/renderer/src/kit/held-focus.ts`, in `DocumentFrame`, `ObjectInspectorFrame` and Schedules)
   while a save or a read turns its controls off. The control has it back once it can take it, or the one drawn in its
-  place, or else the section's tab; in Schedules the selected schedule's row, so a schedule just created has it. A
+  place, or else the section's tab, and a run's Stop has it meanwhile; in Schedules the selected schedule's row, so a schedule just created has it. A
   button that opens a part in its own place passes it into that part, and back when the part closes (`useFocusNext`): a
   proxy's **New credential** and **Use an existing one**, an alert's **New operator**, an SSIS step's **Show as
   fields**. New Job's first choice passes it to the new job's Name, and attaching, removing, restoring or copying a
@@ -1021,6 +1027,9 @@ list's Message column takes the width the others leave (`fillColumn` in `GridVie
 While Agent cannot run jobs, a header chip (**Agent stopped**, **Agent XPs off**, **Agent unavailable**) says why, as in
 Job Activity Monitor but without **Start Agent…**; with Agent stopped it says that no new job history is written.
 **History not read** (with Retry) stands over the runs read before when a later read fails.
+
+Opened for a job by its name, the viewer shows that job checked at once. **Loading job history…** stands in place of the runs
+until the first read of the checked jobs and window answers; only then does it say that there are no runs.
 
 #### Job history
 

@@ -52,7 +52,8 @@ password in both versions, remove it in each one. Treat both copies as private w
 ## Connection folders
 
 - In **Connect**, choose **+ Folder** in the Saved & Recent rail to organize saved connections into user-named folders.
-  Folders support inline **Rename**, **Delete** (moving members back to ungrouped), collapse/expand, drag-to-reorder,
+  Folders support inline **Rename**, **Delete** (moving members back to ungrouped, with **Undo** beside the message that
+  says so), collapse/expand, drag-to-reorder,
   dragging connections into or out of folders (or reordering within a folder), and assigning a folder from **Labels &
   Custom Properties** (applied on **Save** or **Connect**). Folder membership is keyed per connection profile
   (including database/dataset, TLS/advanced settings, and alias) so multiple profiles on the same server can belong to
@@ -64,11 +65,14 @@ password in both versions, remove it in each one. Treat both copies as private w
 - Turn on **Tools › Options › Environment › Object Explorer › Group connections by folder**
   (`objectExplorer.groupConnectionsByFolder`, or **Object Explorer: Group Connections by Folder** in the Command
   Palette) to group connected and offline server roots under their folder headers in Object Explorer.
-- Folder headers show connected/total counts, support drag-to-reorder (for folders and servers between folders), and
+- Folder headers show connected/total counts, where the total is every connection of the folder as Connect lists it, open
+  or not (`1/6`, and `0/6` with none connected). They support drag-to-reorder (for folders and servers between folders), and
   expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
-  **Disconnect Folder** in their context menu. Connect Folder is off while everything in the folder is connected or
-  connecting. Sticky server headers continue to pin the active server root while
-  scrolling inside grouped folders.
+  **Disconnect Folder** in their context menu. While Connect Folder runs, one notice says how many servers it set out to
+  connect; at the end it says how many of those connected and, for each server that did not, why; servers that were open already are
+  not in its numbers. A server you connect yourself meanwhile counts as connected, and one you remove does not count. Connect
+  Folder is off while everything in the folder is connected, connecting or waiting for its turn. Sticky server headers continue to pin the active server root while scrolling inside grouped
+  folders.
 - In grouped Object Explorer, a server dropped on a folder's header (which is outlined), or on the lower half of the
   folder's last row (its last server, or that server's last open row), goes last in that folder, even when that row is
   the tree's last. Dropped below the tree's last row, or on the lower half of that row when it belongs to an ungrouped
@@ -146,7 +150,7 @@ type in the right-pane header, **Reset** sits at the top of the connections rail
 open on Connection Properties, newly typed passwords offer a show/hide toggle (saved passwords never leave main and show
 an inline saved-password indicator instead), **Advanced** opens inline with filtering and a count badge, and **Connection
 String** adds Copy and Parse & Fill Form. Removing a History entry offers inline **Undo** (restoring its recency, though
-any remembered password was already removed and must be re-entered). The footer keeps Test Connection beside Save,
+any remembered password was already removed and must be re-entered); the form stays as you left it, and is the entry's again if it showed that one. The footer keeps Test Connection beside Save,
 Connect and Cancel. When SQL Server returns error `18487` (password expired) or `18488` (password must be changed at
 first login), Connect opens an inline **Change Password** panel showing the current login and server, prompts for the
 new password and confirmation (plus the current password when none is entered or saved), says in one line under the
@@ -189,6 +193,9 @@ say at the dialog's width, so typing a password or loading the databases moves n
 could not be loaded may take more lines. BigQuery's project and dataset lines do the same, and its account line keeps
 room for a usual account name.
 
+Moving into Database Name loads its list, except with Microsoft Entra MFA, where listing the databases needs a browser
+sign-in: there only the button beside the field loads them, and it (or Escape) stops the wait.
+
 Typing the settings of a saved connection fills in its labels too (Name, Color, Environment and Open tabs read-only by
 default), as choosing it from the list does, so Connect and Cancel do not ask about labels you never changed. The labels
 follow whichever saved connection the settings name, a chosen one whose database you edit included, and typing another
@@ -213,7 +220,8 @@ not among them; a failure shows the same error, details and Copy details as a fa
 certificate and tests again rather than connecting. While it runs the
 form is locked, the button reads Stop, and Escape or Cancel stops the test without closing the dialog. Cancel, Escape or the
 close button asks **Save changes to *name*?** (Save, Don't Save, Cancel) when a saved entry has edits that were not saved.
-For a connection that is not saved yet, they ask **Save *name* to History?** (the server when it has no name) once
+Choosing another saved connection asks the same before it replaces the form of its server type; a double-click or Enter
+connects after the answer. For a connection that is not saved yet, all of these ask **Save *name* to History?** (the server when it has no name) once
 the user has changed the form (server, login, settings or labels), no saved entry already has its settings, and Save is
 available (a server and authentication filled in); a Save that then fails (such as for a blank Custom environment label), or that saves but could not keep or forget a password as asked or left Object Explorer connections needing the new one, says so and keeps the dialog open. Removing the entry the form edits, or a typed password alone, does not ask.
 Focus stays in the dialog: a press on its text focuses the dialog, and a button that saving disables or Remove takes
@@ -236,7 +244,8 @@ choose again from its latest state.
 
 ## Attached queries
 
-When queries are attached, Disconnect asks to keep their tabs, close query tabs or cancel.
+When queries are attached, Disconnect asks to keep their tabs, close query tabs or cancel. Multi-server and Cross-Engine
+tabs that have the server among their targets are listed apart: they stay open whatever the answer.
 
 - **Disconnect Folder** and **Disconnect Selected** ask once for all their connections, listing each with its query tabs
   (a folder's in the order the folder shows them). Every answer (unsaved changes and transactions too) comes before the
