@@ -3,7 +3,6 @@ import { lstat, readdir, readFile } from 'node:fs/promises'
 import { extname, join, relative } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import { scriptLangLimits, type ScriptLangFileInput } from '../../shared/ssis-lang-host/methods'
 import {
   ssisExecutionListTargetsSchema,
@@ -24,6 +23,7 @@ import { canonicalizeWorkspaceRoot, resolveContainedChild, resolveContainedPath 
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export class SsisPortabilityUntrustedError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
@@ -62,14 +62,6 @@ interface PreviewSnapshotRecord {
   readonly canMigrate: boolean
   readonly fileHashes: ReadonlyMap<string, string>
   readonly createdAtMs: number
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 function isGeneratedScriptFile(relativePath: string): boolean {

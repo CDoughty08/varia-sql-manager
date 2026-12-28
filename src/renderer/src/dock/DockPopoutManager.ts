@@ -60,6 +60,10 @@ export interface DockPopoutManagerConfig<TPaneId extends string, TPopoutPaneId e
   /** Remembers where the panes are docked and closes them there. */
   readonly undock: (ids: readonly TPaneId[]) => void
   readonly reveal: (id: TPaneId) => void
+  /** The user closed a window, and its panels docked again; `active` was the one it showed. */
+  readonly onWindowClosed: (active: TPaneId) => void
+  /** A saved layout opened a window: what gives the keyboard its first place there, for as long as the window is open. */
+  readonly onWindowRestored: (id: string, target: Window) => Disposable
   readonly onRecordsChanged: (records: readonly DockPopoutRecord<TPopoutPaneId>[]) => void
   readonly onChanged: (source: 'popout') => void
   readonly onVisibilityChanged: () => void
@@ -140,6 +144,7 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
     }
     const target = child, frame = prepared, listeners = attached
     const measure = popoutMeasure(target, { x, y, width, height }, zoom)
+    let first: Disposable | undefined
     const closed = () => this.windowClosed(layout.id)
     const resized = () => { measure(); this.config.onChanged('popout') }
     target.addEventListener('pagehide', closed)
@@ -157,11 +162,13 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
       dispose: () => {
         target.removeEventListener('pagehide', closed)
         target.removeEventListener('resize', resized)
+        first?.dispose()
         listeners.dispose()
         frame.dispose()
       }
     }
     this.setRecords([...this._records, record])
+    if (restoring) first = this.config.onWindowRestored(layout.id, target)
     return true
   }
 
@@ -179,6 +186,7 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
     }
     this.setRecords(this._records.filter(item => item !== record))
     for (const pane of record.panes) this.config.reveal(pane)
+    this.config.onWindowClosed(record.active)
   }
 
   closeCancelled(): void {

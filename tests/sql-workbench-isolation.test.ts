@@ -121,7 +121,7 @@ describe('Cross-Workspace SQL Workbench Isolation Suite (Section 5.2)', () => {
     f.ssisDocuments.setPinned(pkg1.id, true)
     f.ssisDocuments.reorder([pkg1.id, pkg2.id, params.id, ov1.id, diff.id])
     f.ssisEditorGroups.setTabRows('main:g1', { pinned: 4, unpinned: 5 })
-    await f.ssisDocuments.closeOthers(pkg1.id)
+    await f.ssisDocuments.closeIds([pkg2.id, params.id, ov1.id, diff.id])
     await f.ssisDocuments.closeAll({ force: true })
     expect(f.ssisDocuments.getSnapshot().documents).toHaveLength(0)
 

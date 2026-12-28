@@ -1107,6 +1107,19 @@ describe('editor group tab shelves', () => {
       // From the button of an open list, Up goes to its last tab without closing it.
       opener.focus()
       expect([press('ArrowUp'), open, at()]).toEqual([true, true, last])
+
+      // The other workspace covers the list's while it is open: it would be open again on return.
+      const layer = document.createElement('div'), hide = vi.mocked(HTMLElement.prototype.hidePopover), toggle = (newState: string) => list.dispatchEvent(Object.assign(new Event('beforetoggle'), { newState }))
+      layer.className = 'workspace-layer'
+      view.list.replaceWith(layer)
+      layer.append(view.list)
+      const cover = async (hidden: boolean) => { layer.setAttribute('data-workspace-hidden', String(hidden)); await new Promise(resolve => { setTimeout(resolve) }); return hide.mock.contexts.splice(0) }
+      hide.mockClear()
+      toggle('open')
+      expect(await cover(true)).toEqual([list])
+      toggle('closed')
+      await cover(false)
+      expect(await cover(true)).toEqual([])
     } finally {
       HTMLElement.prototype.hidePopover = hidePopover
       act(() => { root.unmount() })

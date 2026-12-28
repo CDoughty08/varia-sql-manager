@@ -2,6 +2,7 @@ import type { EditorPopoutBounds } from '../../../shared/editor-groups'
 import { editorPopoutLimits } from '../../../shared/popouts'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { nextFrame } from '../core/frame'
+import { firstFocus } from '../core/start-focus'
 import type { Disposable } from '../core/types'
 import type { PopoutWindowKind } from '../core/windows'
 import { KeptLength } from '../popouts/kept-length'
@@ -154,6 +155,8 @@ export interface BuildPopoutRecordOptions {
   readonly dipBounds: EditorPopoutBounds
   readonly pendingInit: NonNullable<EditorPopoutRecord['pendingInit']>
   readonly suppressInitialFocus?: boolean
+  /** Gives the keyboard to what a window restored behind the active one shows, once the user first comes to it. */
+  readonly onFirstFocus?: () => void
   readonly onClosed: () => void
 }
 
@@ -176,6 +179,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     try { target.removeEventListener('focus', onInitialFocus) } catch {}
     try { target.removeEventListener('pointerdown', clearSuppress, true) } catch {}
   }
+  const first = suppressInitialFocus && options.onFirstFocus ? firstFocus(target, options.onFirstFocus) : undefined
   const resized = () => { record.bounds = measureWindowBounds(record) }
   const record: EditorPopoutRecord = {
     id: options.id,
@@ -200,6 +204,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
         try { target.removeEventListener('focus', onInitialFocus) } catch {}
         try { target.removeEventListener('pointerdown', clearSuppress, true) } catch {}
       }
+      first?.dispose()
       status.dispose()
       listeners.dispose()
       frame.dispose()
@@ -211,6 +216,8 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     target.addEventListener('focus', onInitialFocus)
     target.addEventListener('pointerdown', clearSuppress, true)
     focusTimer = setTimeout(clearSuppress, 2000)
+    // After the listener above, which keeps the focus that opening the window gave it from counting.
+    first?.wait()
   }
   return record
 }

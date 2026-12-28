@@ -209,6 +209,7 @@ try {
   })
   await expect(pane(page, 'explorer')).toHaveCount(0)
   await expect(pane(explorer, 'explorer')).toBeVisible()
+  await expect(explorerTree(explorer)).toBeFocused()
   // Escape in its empty search box returns to its tree, in its own window.
   await explorerSearchBox(explorer).focus()
   await explorer.keyboard.press('Escape')
@@ -264,10 +265,20 @@ try {
   await expect(outputPane(page)).toBeVisible()
   await expect(openMenus(page)).toHaveCount(0)
   const auxiliary = await popsOut(() => movePane(page, 'explorer', 'window'))
+  // Each window has a place for the keyboard: the panel's in its own, and the query's in the one it left.
+  await expect(explorerTree(auxiliary)).toBeFocused()
+  await expect(editorTextbox(page)).toBeFocused()
   await movePane(auxiliary, 'explorer', 'main')
   await expect(pane(page, 'explorer')).toBeVisible()
+  await expect(explorerTree(page)).toBeFocused()
   await expect.poll(windowCount).toBe(1)
   await expect.poll(explorerWidth).toBeCloseTo(dockedWidth, 0)
+  // Closed with its X, the window leaves the keyboard with the query, which has had it since the panel left.
+  const closing = await popsOut(() => movePane(page, 'explorer', 'window'))
+  await expect(explorerTree(closing)).toBeFocused()
+  await closing.close()
+  await expect(pane(page, 'explorer')).toBeVisible()
+  await expect(editorTextbox(page)).toBeFocused()
   console.log('Popout checks: closing a popout docks its panel back and takes its palette and context menu along, and Move Back docks the panel too.')
 
   // 5b. OS query popout window: Move into New Window from the query tab menu, security boundary, Monaco 0.58.0 editing

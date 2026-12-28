@@ -36,6 +36,8 @@ export interface WorkspaceShellHandle<TPaneId extends string> {
   manage(mode?: 'save' | 'load'): void
   reset(): void
   reveal(id: TPaneId, options?: { focus?: boolean; raise?: boolean; raiseInactive?: boolean }): void
+  /** Puts a docked pane back in front of its tab group without making the group the active one: the user works elsewhere. */
+  uncover(id: TPaneId): void
   close(id: TPaneId): void
   /** Programmatic close bypassing `beforeClose` (used after a higher-level close/unload flow already confirmed dirty state). */
   forceClose(id: TPaneId): void

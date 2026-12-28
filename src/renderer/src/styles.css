@@ -1493,7 +1493,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; margin-block: auto; }
 .tab-remembered-server { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The tab of a server's own page: the page's words, which its icon says too, give way before the server it is on. */
+/* The tab of a server's or an object's own page: the page's words, which its icon says too, give way before what it is on. */
 .tab-name[data-page-first] { display: flex; }
 .tab-name[data-page-first] > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .tab-name[data-page-first] > span:first-child { flex-shrink: 1e6; min-width: 3ch; }
@@ -3372,7 +3372,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-bar.query-popout-footer > .query-status { margin-left: 0; margin-right: auto; }
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
 .status-bar.query-popout-footer > .editor-status { margin-right: 0; }
-.editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); }
+.editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .editor-status-group + .editor-status-group::before { content: ''; width: 1px; height: 12px; background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 /* The file group sets gap: 0 for its dot separators, so its group separator keeps its own space. */
 .editor-status-group.editor-status-file::before { margin-right: var(--varia-space-2); }
@@ -3382,9 +3382,20 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Beside a separator, a button's own padding reaches into the gap, so its text stands as far from the line as plain text does. */
 .editor-status-mode { margin-right: calc(-1 * var(--varia-space-1)); }
 .editor-status-size-warning, .editor-status-sql { margin: 0 calc(-1 * var(--varia-space-1)); }
-/* The last one ends inside the segment, or it would be cut there; the segment's own margin gives that room back. */
-.editor-status-group:last-child .editor-status-size-warning, .editor-status-group:last-child .editor-status-sql { margin-right: 0; }
-.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-right: var(--varia-space-1); }
+/* The first one starts inside the segment, and a warning alone there ends inside it, or they would be cut; the segment's own
+   margin gives that room back. */
+.editor-status-group:first-child .editor-status-size-warning, .editor-status-group:first-child .editor-status-sql { margin-left: 0; }
+.status-bar > .editor-status:has(> .editor-status-group:first-child :is(.editor-status-size-warning, .editor-status-sql)) { margin-left: var(--varia-space-1); }
+.editor-status-group:last-child .editor-status-size-warning { margin-right: 0; }
+.status-bar:not(.query-popout-footer) > .editor-status:has(> .editor-status-group:last-child .editor-status-size-warning) { margin-right: var(--varia-space-1); }
+/* Short of room, the SQL chip's words give way before the caret's place and the file's facts after it. */
+.editor-status-sql-group { flex-shrink: 1; min-width: calc(var(--varia-glyph-sm) + var(--varia-space-2)); }
+.editor-status-sql { min-width: 0; }
+.editor-status-sql > [data-icon] { flex-shrink: 0; }
+.editor-status-sql > [data-icon] + span { overflow: hidden; text-overflow: ellipsis; }
+/* Room for three digits each, so typing moves neither them nor the chip before them. A narrow bar leaves it to the names. */
+.editor-status-position .reserved-label, .memory-indicator .reserved-label { justify-items: start; }
+@media (max-width: 860px) { .editor-status-position [data-reserve] { display: none; } }
 .editor-status-file { gap: 0; }
 .editor-status-file > :where(span) + :where(span)::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
@@ -3392,6 +3403,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (max-width: 620px) {
   .query-popout-footer .editor-status-file:not(:has(> .editor-status-readonly)), .query-popout-footer .editor-status-file > span:not(.editor-status-readonly) { display: none; }
   .query-popout-footer .editor-status-file > .editor-status-readonly::before { content: none; }
+  .query-popout-footer .editor-status:not(:has(> .editor-status-file > .editor-status-readonly)) .editor-status-mode { margin-right: 0; }
 }
 /* The main window is as narrow only zoomed in. Its status bar folds in steps, so the connection, the memory figure and the bell
    stay: the character, line endings and encoding, then the words of the size warning, then INS and the login, then the words
@@ -3399,6 +3411,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (max-width: 720px) {
   .status-bar:not(.query-popout-footer) .editor-status-character, .status-bar:not(.query-popout-footer) .editor-status-file:not(:has(> .editor-status-readonly)), .status-bar:not(.query-popout-footer) .editor-status-file > span:not(.editor-status-readonly) { display: none; }
   .status-bar:not(.query-popout-footer) .editor-status-file > .editor-status-readonly::before { content: none; }
+  .status-bar:not(.query-popout-footer) .editor-status:not(:has(> .editor-status-file > .editor-status-readonly)) .editor-status-mode { margin-right: 0; }
   .status-bar:not(.query-popout-footer) > .status-scripting:not(:empty) { min-width: 10em; }
 }
 /* Today's BigQuery spend never gives way either, so in every narrow bar it keeps its icon alone, before the dataset would lose
@@ -3436,6 +3449,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
   .status-bar.query-popout-footer:has(.query-txn-status-chip, > .status-environment) .query-status-server[data-squeezed] ~ .query-status-database::before { opacity: 0; }
   .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-position { display: none; }
+  /* Without INS either, its separator would stand alone. */
+  .status-bar:not(.query-popout-footer):has(.query-txn-status-chip, .bigquery-spend-chip, > .status-environment) .editor-status-caret:not(:has(> .editor-status-mode[aria-pressed="true"])) { display: none; }
 }
 @media (max-width: 480px) {
   .query-popout-footer .query-status-server + .query-status-login, .query-popout-footer .query-status-server + .query-status-login + .status-spid-room { display: none; }
@@ -8278,6 +8293,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-studio-shell { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: clip; }
 .ssis-outer-dock { flex: 1; min-height: 0; min-width: 0; }
 .ssis-doc-panel { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* A document or a pane itself is no control: it holds the focus until something in it can. */
+.ssis-doc-panel:focus-visible, .ssis-variables-dock:focus-visible, .ssis-column-lineage-pane:focus-visible { outline: none; }
 .ssis-editor-empty { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; overflow: hidden; }
 .ssis-editor-empty > .editor-group-actions { position: absolute; top: 4px; right: 6px; z-index: 6; }
 .ssis-editor-empty > .ssis-start-page { flex: 1; min-height: 0; }
@@ -8290,7 +8307,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-dock .dv-render-overlay[style*="visibility: hidden"] * { visibility: hidden !important; pointer-events: none !important; }
 .ssis-diff-view.is-hidden { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; clip-path: inset(100%) !important; }
 .ssis-diff-view.is-hidden * { visibility: hidden !important; pointer-events: none !important; }
-.ssis-diff-header-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex: none; }
+.ssis-diff-header-actions { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
 
 /* Left Solution Explorer sidebar aligned with Object Explorer chrome */
 .ssis-explorer { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-sideBar-background); color: var(--varia-foreground); container: explorer / inline-size; }
@@ -8491,6 +8508,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-modal[tabindex="-1"]:focus { outline: none; }
 .ssis-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); align-items: end; }
 @media (max-width: 600px) { .ssis-form-grid { grid-template-columns: 1fr; } }
+/* An error under one of two fields side by side leaves the other where it is. */
+.ssis-new-project-modal .ssis-form-grid { align-items: start; }
+.ssis-form-field input[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
+@media (forced-colors: active) { .ssis-form-field input[aria-invalid="true"]:not(:focus-visible) { outline: 2px dashed CanvasText; outline-offset: -2px; } }
 .ssis-form-span { grid-column: 1 / -1; }
 .ssis-form-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ssis-form-field > label:not(.ssis-checkbox-row) { display: inline-flex; align-items: center; height: 22px; min-height: 22px; line-height: var(--varia-line-xs); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -8986,12 +9007,14 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-empty-state strong { display: block; color: var(--varia-settings-headerForeground); font-size: var(--varia-size-md); margin-bottom: 4px; }
 .ssis-empty-state p { margin: 0; font-size: var(--varia-size-sm); }
 
-.ssis-grid-scroll { flex: 1; min-height: 0; overflow: auto; }
+.ssis-grid-scroll { container: ssis-grid / inline-size; flex: 1; min-height: 0; overflow: auto; }
 .ssis-studio-grid { width: 100%; border-collapse: collapse; font-size: var(--varia-size-sm); }
 .ssis-studio-grid.ssis-params-grid { table-layout: fixed; min-width: 1120px; }
 .ssis-studio-grid.ssis-vars-grid { table-layout: fixed; min-width: 820px; }
 .ssis-studio-grid thead th { position: sticky; top: 0; z-index: 2; height: 26px; padding: 0 var(--varia-space-2); text-align: left; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-resultsGrid-headerForeground); background: var(--varia-resultsGrid-headerBackground); border-bottom: 1px solid var(--varia-editorGroup-border); border-right: 1px solid var(--varia-sideBarSectionHeader-border); white-space: nowrap; }
 .ssis-studio-grid tbody tr { height: 30px; border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
+/* A name scrolled to stays clear of the sticky header, with the row before it in sight. */
+.ssis-studio-grid input[aria-invalid="true"] { scroll-margin-block: 56px; }
 .ssis-studio-grid tbody tr:hover { background: var(--varia-list-hoverBackground); }
 .ssis-studio-grid tbody tr.is-system-var { opacity: 0.82; }
 .ssis-studio-grid td { padding: 3px var(--varia-space-2); vertical-align: middle; white-space: nowrap; }
@@ -9012,12 +9035,21 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-col-var-preview { width: 13%; }
 .ssis-grid-empty { text-align: center; padding: var(--varia-space-5) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 
+/* As wide as what can be seen of a grid wider than its pane, and it stays there when the grid scrolls sideways. */
+.ssis-studio-grid .ssis-grid-empty.is-error { padding-inline: 0; text-align: left; white-space: normal; }
+.ssis-grid-empty.is-error > .inline-error { box-sizing: border-box; position: sticky; left: 0; width: 100cqw; }
+.ssis-grid-rereading { margin: 0; min-height: var(--varia-line-sm); color: var(--varia-descriptionForeground); }
+
 .ssis-param-name-cell, .ssis-secret-cell, .ssis-secret-editor { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; min-width: 0; }
+/* What the value is, not the value itself: in the font of the interface, and cut before it pushes the buttons out of the cell. */
+.ssis-secret-cell > .ssis-pill { min-width: 0; font-family: var(--varia-font-ui); }
+.ssis-secret-cell > .ssis-pill > span:not(.codicon) { overflow: hidden; text-overflow: ellipsis; }
 .ssis-scope-cell, .ssis-toggle-cell { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; min-width: 0; }
 .ssis-ns-prefix { color: var(--varia-descriptionForeground); font-weight: 600; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); flex: none; }
 .ssis-grid-input { height: 22px; padding: 0 6px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); width: 100%; min-width: 0; flex: 1 1 0; box-sizing: border-box; }
 .ssis-val-input { min-width: 0; }
 .ssis-grid-select { height: 22px; padding: 0 5px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; text-overflow: ellipsis; }
+@media (forced-colors: active) { .ssis-grid-input[aria-invalid="true"]:not(:focus), .ssis-grid-select[aria-invalid="true"]:not(:focus) { outline: 2px dashed CanvasText; outline-offset: -2px; } }
 .ssis-desc-input { font-family: var(--varia-font-ui); width: 100%; min-width: 0; }
 .ssis-mini-btn { height: 21px; padding: 0 7px; font-size: var(--varia-size-xs); flex: none; }
 .ssis-toggle-cell { cursor: pointer; }
@@ -11259,6 +11291,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   overflow: hidden;
 }
 .ssis-sdiff-header {
+  container: ssis-diff-head / inline-size;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -11276,9 +11309,11 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   flex-wrap: wrap;
 }
 .ssis-diff-title {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-size: var(--varia-size-md);
   color: var(--varia-settings-headerForeground);
 }
@@ -11329,6 +11364,20 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   font-size: var(--varia-size-xs);
   color: var(--varia-foreground);
   cursor: pointer;
+}
+.ssis-diff-pick { min-width: 0; max-width: 320px; }
+.ssis-diff-pick > span:not([data-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The document tab names the comparison, so a narrow pane gives the title's room to the mode control and the controls. */
+@container ssis-diff-head (max-width: 599px) {
+  .ssis-diff-title > strong,
+  .ssis-diff-title > .ssis-diff-branch { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ssis-diff-field input,
+  .ssis-diff-field select,
+  .ssis-diff-controls-row > select { min-width: 0; width: 132px; }
+  .ssis-diff-field.is-grow { flex-basis: 160px; min-width: 140px; }
+  .ssis-diff-field.is-grow input { width: 100%; }
+  .ssis-diff-field.is-compact { flex: none; }
+  .ssis-diff-pick { max-width: 180px; }
 }
 .ssis-diff-pr-banner {
   display: flex;
@@ -11492,6 +11541,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   overflow: hidden;
 }
 .ssis-diff-summary-bar {
+  container: ssis-diff-summary / inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -11507,24 +11557,33 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex-wrap: wrap;
 }
+.ssis-diff-summary-left > strong,
+.ssis-diff-sides-label > span:not([data-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-diff-sides-label {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   color: var(--varia-descriptionForeground);
 }
+.ssis-diff-sides-label > [data-icon] { flex: none; }
 .ssis-diff-summary-counts {
+  position: relative;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  white-space: nowrap;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .ssis-diff-count.is-added { color: var(--varia-successForeground); }
 .ssis-diff-count.is-modified { color: var(--varia-warningForeground); }
 .ssis-diff-count.is-removed { color: var(--varia-errorForeground); }
+@container ssis-diff-summary (max-width: 599px) {
+  .ssis-diff-count-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 .ssis-diff-content-stack {
   flex: 1;
   min-height: 0;
@@ -11647,10 +11706,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   flex-direction: column;
   min-height: 0;
 }
-/* The filters move to a second line in a narrow rail; the title itself never breaks. */
+/* One row at every width: the filters become a list in a narrow rail, and only then may the title give way. */
 .ssis-diff-tree-hdr {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -11661,6 +11719,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   border-bottom: 1px solid var(--varia-panel-border);
   background: var(--varia-sideBar-background);
 }
+.ssis-diff-tree-title,
+.ssis-diff-tree-hdr > .ssis-bar-choice { flex: none; }
+.ssis-diff-tree-hdr > .ssis-bar-choice { margin-left: auto; }
+.ssis-diff-tree-hdr .segmented-option { padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
+.ssis-diff-tree-title { overflow: hidden; text-overflow: ellipsis; }
+.ssis-diff-tree-hdr:has(> .ssis-bar-choice[data-overflowed]) > .ssis-diff-tree-title { flex: 0 1 auto; min-width: 0; }
 .ssis-diff-tree-list {
   flex: 1;
   min-height: 0;
@@ -11725,6 +11789,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
 }
+.ssis-diff-item-meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ssis-diff-detail-pane {
   flex: 1;
   min-width: 0;
@@ -11749,6 +11814,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   margin-left: auto;
 }
 .ssis-diff-prop-table-card {
+  container: ssis-diff-props / inline-size;
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
@@ -11774,6 +11840,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   flex-shrink: 0;
 }
 .ssis-diff-section-title {
+  flex: none;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -11786,6 +11854,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Less than this leaves the hint a word or two. */
+@container ssis-diff-props (max-width: 519px) { .ssis-diff-section-hint { display: none; } }
 .ssis-diff-prop-table-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -11793,6 +11863,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 }
 .ssis-diff-prop-table {
   width: 100%;
+  /* Below this the frame scrolls sideways: values would break every few letters. */
+  min-width: 440px;
   border-collapse: collapse;
   table-layout: fixed;
   font-size: var(--varia-size-xs);
@@ -11809,10 +11881,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   border-bottom: 1px solid var(--varia-panel-border);
   white-space: nowrap;
 }
-.ssis-diff-prop-table th.col-prop { width: 28%; }
-.ssis-diff-prop-table th.col-before { width: 29%; }
-.ssis-diff-prop-table th.col-after { width: 29%; }
-.ssis-diff-prop-table th.col-status { width: 14%; text-align: right; }
+/* The label and its button need the same room at every width; the other columns share what is left. */
+.ssis-diff-prop-table th.col-status { width: 116px; text-align: right; }
 .ssis-diff-prop-tr {
   border-bottom: 1px solid var(--varia-resultsGrid-gridlines);
   cursor: pointer;
@@ -11871,7 +11941,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
-  border-radius: var(--varia-radius-pill);
+  border-radius: var(--varia-radius-sm);
   background: var(--varia-statusPill-neutralBackground);
   color: var(--varia-statusPill-neutralForeground);
   font-style: italic;
@@ -11897,7 +11967,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   align-items: center;
   gap: 4px;
   padding: 1px 8px;
-  border-radius: var(--varia-radius-pill);
+  border-radius: var(--varia-radius-sm);
   font-family: var(--varia-font-mono);
   font-size: var(--varia-size-xs);
   font-weight: 600;
@@ -11921,7 +11991,6 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   overflow-wrap: anywhere;
 }
 .ssis-diff-val-pill.is-badge {
-  border-radius: var(--varia-radius-pill);
   font-weight: 600;
   padding: 1px 8px;
 }
@@ -12127,6 +12196,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-diff-monaco-title { flex: 1 1 0; min-width: min(180px, 100%); max-width: none; }
   .ssis-diff-monaco-controls { flex-shrink: 1; flex-wrap: wrap; }
   .ssis-diff-monaco-sides { order: 1; flex: 1 0 100%; }
+}
+@container ssis-code-diff (width < 280px) {
+  .ssis-diff-monaco-title { min-width: min(120px, 100%); }
+  .ssis-diff-mode-toggle > .reserved-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .ssis-diff-lang-pill {
   display: inline-flex;

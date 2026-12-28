@@ -251,7 +251,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 ## Query editor and language services
 
-- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are canceled before their text models are released. A diff shows the layout its switch names at any width (`useInlineViewWhenSpaceIsLimited: false`), follows its host's height (`observeResize` with a `layout` given the host's size; `automaticLayout` only in a document that stays in the main window, since its observer never fires in a popout), and hides the overview's slider while everything fits (`markWhenItFits`); `tests/diff-editor-lint.test.ts` holds every diff editor to this.
+- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are canceled before their text models are released. A diff shows the layout its switch names at any width (`useInlineViewWhenSpaceIsLimited: false`), follows its host's height (`observeResize` with a `layout` given the host's size; `automaticLayout` only in a document that stays in the main window, since its observer never fires in a popout), and hides the overview's slider while everything fits (`markWhenItFits`). Its layout is switched only through `updateDiffLayout`, because Monaco leaves the old text unwrapped after an inline view; `tests/diff-editor-lint.test.ts` holds every diff editor to this.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
@@ -1386,7 +1386,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `KeybindingService` (`src/renderer/src/core/keybindings.ts`) is the only key listener and routes keys to an open menu
   first; main handles no keys (`tests/keyboard-lint.test.ts`). Electron roles are commands (`role`): native menus show
   the role, custom menus and the palette run it through `varia:run-role`. Varia's two-part chords are `bridge`
-  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Monaco has two other rules:
+  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Over an open menu Monaco never sees the
+  prefix, so `KeybindingService` runs that chord itself: a tab's command on the menu's tab, any other in the editor's text
+  only; a second key that makes no chord is an ordinary one. Monaco has two other rules:
   Enter starting a new line instead of accepting a suggestion while a SQL editor's `variaSuggestKeepsWord` key is set
   (`registerSuggestEnter`, `src/renderer/src/languages/suggest-enter.ts`; the key follows the suggest widget's focused
   item, read through Monaco internals that `tests/monaco-keybindings.test.ts` pins), and Escape closing Peek's card (`registerPeekCardEscape`), while a query editor's `variaPeekCard` key is set (never in Peek's
@@ -1513,6 +1515,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     canceled, or a limit reached.
     A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
+    Its grid documents (Variables, `Project.params`, Env Matrix) say failures and outcomes through `useSsisDocumentToasts`; a
+    failure goes with the next edit. When nothing could be read it is an `InlineError` in the grid instead. Its Retry reads
+    again, so a failed save is never shown there: reading would drop the edits. `GridReadFailure` keeps the message and the
+    focus on Retry while it reads. Then the focus goes to the first field of the grid's rows, or in Package Variables, a pane
+    `PaneKeyboard` keeps, to the control the pane marks `data-pane-focus`, its filter box.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
     its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
   - A dialog asks about unsaved changes in its footer (`DialogFooter`'s `confirm`), never in a banner above the form. Discard comes
@@ -1523,7 +1530,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
-    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger. A popover whose trigger is in a
+    presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger (`watchCovered`,
+    `src/renderer/src/core/windows.ts`; every menu, popover and card a workspace draws in the page's `body` uses it, or it would stay over the other one, and so does a native popover inside a workspace, which would be open again on return; those the status bar opens go with its segments, or serve both). A popover whose trigger is in a
     query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`; Restore's two questions as well), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
@@ -1552,6 +1560,22 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     go into its window's one live region (`promptStatusOf`); popovers
     the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
     (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
+  - **The keyboard always has a place.** `startFocus` (`src/renderer/src/core/start-focus.ts`) gives it to the shown document
+    once the start or restore is done, unless its editor panel is closed. A window a saved layout or session opened gets its
+    place the same way (`firstFocus`) once the user comes to it: a panel window its shown panel, a query window its query. A dialog that is open then, such as the one the layout was loaded in, only puts
+    it off until it has closed. An SSIS document's panel is drawn before its content
+    and holds the focus only until something in it can (`data-focus-stand-in`, `handOnFocus` in
+    `src/renderer/src/ssis-studio/document-focus.ts`), its visible canvas first. `DockShell` (`focusPane`, `focusRemaining`,
+    `focusReturned`, `focusCovered`, `focusRelaid`, and `focusLeft` in a panel window) keeps the keyboard in a panel that shows as panels close, open and move and as a layout is reset or
+    loaded, trying again for a few frames because a panel is drawn, or moves, after the call. A pane Varia brings up by itself
+    (Column Lineage with a Data Flow) is revealed with `raiseInactive`, never `raise` or `focus`, which are for what the user
+    asked for: it takes the keyboard only from a panel it covers, and then the shown document gets it. `PaneKeyboard` keeps it
+    in Variables, Properties and Column Lineage as they turn to another package or the control that had it goes or is disabled,
+    and is drawn again in a part of them that renders on its own; the package
+    designer moves it between its own surfaces, and Next Query, Previous Query and Go to Query take it from one SSIS document to
+    the next (`EditorGroupService.focusDocument`), for a document is hidden with what had it. `DockShell` yields to any press since,
+    `firstFocus` to one in its own window, and neither brings a window forward over the one in use: the main window's editor then gets the focus
+    when the user comes back.
   - **Bars around a query keep focus in it, and their controls in place.** Dividers and the blank parts of the status bar
     and the Query Bar leave focus where it is (`keepFocusOnChrome`, `src/renderer/src/core/keep-focus.ts`), as do the Query
     Bar's buttons. Such a press sends no `mousedown` and moves no focus by itself, so what closes at an outside press listens

@@ -49,6 +49,7 @@ export interface PopoutCoordinatorHost {
   reconcile(defaultToMain?: boolean): void
   publish(overrideActiveId?: string): void
   focusLater(doc?: Document): void
+  focusShown(windowId: string | undefined): void
   withReconciling<T>(run: () => T): T
   totalGroupCount(): number
   isDisposed(): boolean
@@ -563,6 +564,7 @@ export class EditorPopoutCoordinator {
       dipBounds,
       pendingInit: { documents: win.documents, active: activeId, layout: win.json },
       suppressInitialFocus,
+      onFirstFocus: () => this.host.focusShown(win.id),
       onClosed: () => this.popoutClosed(win.id)
     })
     for (const docId of win.documents) this.owners.set(docId, win.id)

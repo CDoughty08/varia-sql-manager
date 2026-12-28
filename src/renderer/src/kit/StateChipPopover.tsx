@@ -2,7 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEve
 import { createPortal } from 'react-dom'
 import { isNode } from '../core/focus'
 import { modalOpen } from '../core/modal'
-import { observeResize, watchModals, windows } from '../core/windows'
+import { coveredLayer, observeResize, watchCovered, watchModals, windows } from '../core/windows'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import {
   getStatePopoverStackOffset,
@@ -77,9 +77,6 @@ function documentOf(control: Element): Element | null {
   const own = control.closest('[data-document-frame]')
   return own?.parentElement?.closest('[data-document-frame]') ?? own
 }
-
-/** Whether the other workspace covers this one, which stays mounted under it. */
-const coveredLayer = (layer: Element | null | undefined) => layer?.getAttribute('data-workspace-hidden') === 'true'
 
 /**
  * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
@@ -323,12 +320,8 @@ export default function StateChipPopover({
       disposers.push(() => adoption.dispose())
 
       // The popover is outside the workspace of its trigger, which keeps its place while the other workspace covers it.
-      const layer = trigger?.closest('.workspace-layer')
-      if (layer && typeof MutationObserver === 'function') {
-        const switched = new MutationObserver(() => { if (coveredLayer(layer)) close(false) })
-        switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
-        disposers.push(() => switched.disconnect())
-      }
+      const switched = watchCovered(trigger, () => close(false))
+      disposers.push(() => switched.dispose())
     }
 
     if (dismissOnModal) {
