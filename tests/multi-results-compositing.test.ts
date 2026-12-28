@@ -19,7 +19,7 @@ import { combinedTargetCount, comparisonTabLabel, jumpResult, pickerRequests, pi
 import { CompareService, isCrossEnginePair } from '../src/renderer/src/results/CompareService'
 import ComparePopover from '../src/renderer/src/results/ComparePopover'
 import MessagesView from '../src/renderer/src/results/MessagesView'
-import MultiRunSummary, { normalizeMultiEnvironment } from '../src/renderer/src/results/MultiRunSummary'
+import MultiRunSummary, { multiOutcomeInfo, normalizeMultiEnvironment } from '../src/renderer/src/results/MultiRunSummary'
 import OutputPane, { discardNotice, hasResultsView, outputViewOf, summaryRoom, useLayoutFocus } from '../src/renderer/src/results/OutputPane'
 import { multiRowsText } from '../src/renderer/src/results/status'
 import { PivotService, pivotable, pivotGroup } from '../src/renderer/src/results/PivotService'
@@ -308,6 +308,25 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     act(() => { msgBtn.click() })
     expect(setView).toHaveBeenCalledWith(doc.id, 'messages')
     expect(f.output.get(doc.id)).toMatchObject({ shown: true, view: 'messages' })
+  })
+
+  it('says that a running query is being canceled, in the summary and in the output\'s line, until it ends', () => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const doc = f.documents.create('update.sql', 'UPDATE dbo.T SET a = 1', 'SalesDB')
+    f.results.begin(doc.id, 'q1', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets } })
+    const run = (canceling?: true) => vi.spyOn(f.queries, 'getSnapshot').mockReturnValue({ [doc.id]: { running: { queryId: 'q1', connectionId: 'a', startedAt: 1, multi: true, ...canceling ? { canceling } : {} } } } as never)
+    const said = () => {
+      const host = mount(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(MultiRunSummary, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id]!, active: true }) }))
+      return host.querySelector('.multi-outcome-badge')!.textContent
+    }
+    run()
+    expect(said()).toBe('Running')
+    run(true)
+    expect(said()).toBe('Canceling…')
+    const running = f.results.getSnapshot()[doc.id]!
+    expect([multiOutcomeInfo(running).label, multiOutcomeInfo(running, true)]).toEqual(['Running', { label: 'Canceling…', tone: 'running', icon: 'loading' }])
+    expect(multiOutcomeInfo({ ...running, status: 'cancelled' }, true).label).toBe('Canceled')
   })
 
   it('says the same rows in the summary and in the output toolbar, and puts each card\'s state in one place', () => {

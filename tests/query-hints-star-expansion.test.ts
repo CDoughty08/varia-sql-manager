@@ -1144,6 +1144,13 @@ describe('passive stars and Quick Fix parity', () => {
 })
 
 describe('lossless object paths', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('reads LEFT and RIGHT calls in a join condition as functions for %s', dialect => {
+    for (const on of ["LEFT(a.x, 1) = 'x' AND a.y = b.y", 'a.y = b.y AND RIGHT(a.x, 4) = b.code AND b.z = 1', 'a.y = LEFT(b.y, 2)']) {
+      const [star] = findStarsInQuery(`SELECT * FROM ds.t1 a JOIN ds.t2 b ON ${on} LEFT JOIN ds.t3 c ON 1 = 1`, dialect)
+      expect(star.sources.map(source => source.kind === 'object' ? source.parts.join('.') : source.kind), on).toEqual(['ds.t1', 'ds.t2', 'ds.t3'])
+    }
+  })
+
   it('accepts a canonical SQL Server match only for its exact request and preserves distinct alias lookups', async () => {
     const [star] = findStarsInQuery('SELECT * FROM dbo.orders a JOIN dbo.ORDERS b ON a.id = b.id', 'sqlserver')
     const dialect = 'sqlserver' as const

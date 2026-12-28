@@ -67,6 +67,9 @@ afterEach(() => {
   else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
 })
 
+/** No query runs. */
+const noQueries = {}, idleQueries = { subscribe: () => () => {}, getSnapshot: () => noQueries }
+
 /** Results 1 to 3, each with more rows than its share of the pane shows, and a pivot of Result 3 after them. `names`: the
  *  query's names for Results 1 to 3 (a `#Name` marker), none by default. `held`: the rows each has. */
 function fixture(queryNames: readonly (string | undefined)[] = [], held = 10_000) {
@@ -91,7 +94,7 @@ function fixture(queryNames: readonly (string | undefined)[] = [], held = 10_000
   const commands = { execute: vi.fn(async () => true) }
   const pivot = new PivotService(results)
   const compare = new CompareService(results)
-  const workbench = { results, resultsSearch, commands, pivot, compare } as unknown as Workbench
+  const workbench = { results, queries: idleQueries, resultsSearch, commands, pivot, compare } as unknown as Workbench
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -844,7 +847,7 @@ describe('the stacked results', () => {
     results.begin('peek', 'q1', undefined, { bare: true })
     void results.finish('peek', 'q1', { summary: summaryOf([descriptor(1)]) })
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
+    const workbench = { results, queries: idleQueries, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -1129,7 +1132,7 @@ describe('Round 5 multi-server statement-filtered close focus', () => {
     })
 
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
+    const workbench = { results, queries: idleQueries, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -1207,7 +1210,7 @@ describe('Round 6 multi-server statement filter focus', () => {
     })
 
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
+    const workbench = { results, queries: idleQueries, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)

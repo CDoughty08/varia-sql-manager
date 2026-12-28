@@ -56,7 +56,7 @@ export const shadows = {
  * selection, and their highlight), animating only transform and opacity; reduced motion (`reducedMotionClass` on the
  * root) sets all three to 0. The loops (Varia's spinners, Monaco's codicon spinners and the live dot) have their own
  * periods and stop under reduced motion through `animation: none`. `delay` holds a loading
- * placeholder back (as an animation delay) and is not motion, so reduced motion leaves it alone.
+ * placeholder back (as an animation delay), and the look of a running query, and is not motion, so reduced motion leaves it alone.
  */
 export const motion = {
   fast: { ms: 80, use: 'Hover and pressed fills.' },
@@ -64,7 +64,7 @@ export const motion = {
   move: { ms: 180, use: 'List items moving to a new place, in or out, and highlights that follow a selection there (the column profile\'s cards); transform and opacity only.' },
   spin: { ms: 1500, use: 'One turn of a loading spinner (a loop).' },
   pulse: { ms: 2000, use: 'One beat of the live dot, 0.5 Hz (a loop).' },
-  delay: { ms: 300, use: 'The wait before a loading placeholder appears, so a quick load never flashes one. Not motion: reduced motion keeps it.' }
+  delay: { ms: 300, use: 'The wait before a loading placeholder appears, or a query looks like it is running, so a quick one never flashes. Not motion: reduced motion keeps it.' }
 } as const
 export const motionEasing = 'cubic-bezier(0.2, 0, 0, 1)'
 /** The transitions reduced motion turns off; loops are stopped per rule instead. */
