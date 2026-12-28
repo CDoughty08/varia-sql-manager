@@ -52,7 +52,13 @@ sealed class Failover(Proof proof, Pair pair)
         var failover = new Failover(proof, pair) { _coordinator = coordinator, _hasty = hasty };
         await failover.EachMomentAsync(rounds);
         await failover.MistakesAsync();
-        if (pair is SqlServerPair servers) await SqlServerCopies.SameMarkerAsync(proof, servers);
+        await failover.BetweenAsync();
+        if (pair is SqlServerPair servers)
+        {
+            await SqlServerCopies.AwayAsync(proof, servers);
+            await SqlServerCopies.SameMarkerAsync(proof, servers);
+            await SqlServerCopies.EndedAsync(proof, servers, coordinator);
+        }
         if (pair is not PostgresPair postgres) return;
         await PostgresCopies.WaitingAsync(proof, postgres);
         await PostgresCopies.EndedAsync(proof, postgres, coordinator);
@@ -106,11 +112,7 @@ sealed class Failover(Proof proof, Pair pair)
             }
             loads.AddRange(await ConfirmAsync(Moment.ConfirmedLate));
             var waiting = plans(side).Where(plan => plan.Moment > Moment.ConfirmedLate).Select(plan => Begin(side, plan)).ToList();
-            await Task.WhenAll(waiting.Select(async load =>
-            {
-                // A load that ends before its moment says why.
-                if (await Task.WhenAny(load.Ready.Task, load.Running).WaitAsync(TimeSpan.FromSeconds(90)) != load.Ready.Task) throw new InvalidOperationException($"{load.Moment} ended too early: {string.Join(" | ", load.Run.Story)}");
-            }));
+            await Task.WhenAll(waiting.Select(load => ReadyAsync($"{side.Name}, {load.Moment}", load.Run, load.Ready.Task, load.Running)));
             return [.. loads, .. waiting];
         }
         var bySide = await Task.WhenAll(pair.Sides.Select(BeginAsync));
@@ -163,6 +165,16 @@ sealed class Failover(Proof proof, Pair pair)
             foreach (var load in bySide[i]) results.Add(await JudgeAsync(round, pair.Sides[i], load, old[i]));
         proof.Say(FormattableString.Invariant($"failover {round + 1}: linked in {linked / 1000.0:0.0} s, dead after {_dying:0} ms, the copy had taken over after {_away[^1]:0.0} s, all in {clock.Elapsed.TotalSeconds:0} s"));
         return results;
+    }
+
+    /// <summary>A load that does not come to its moment says why. If it lost contact before that, its next attempt waits for a failover that does not come.</summary>
+    private static async Task ReadyAsync(string name, StepRun run, Task ready, Task running)
+    {
+        var first = await Task.WhenAny(ready, running, Task.Delay(TimeSpan.FromSeconds(90)));
+        if (first == ready) return;
+        string story;
+        lock (run.Story) story = string.Join(" | ", run.Story);
+        throw new InvalidOperationException($"{name} {(first == running ? "ended too early" : "did not come to its moment in 90 seconds")}: {story}", running.Exception);
     }
 
     private static Task AtPointAsync(Load load, Machine machine, string said, Task killed)
@@ -357,6 +369,64 @@ sealed class Failover(Proof proof, Pair pair)
         var trusting = results.Where(one => one.Moment is Moment.CommitOnItsWay or Moment.CommitDone).ToList();
         int caught = trusting.Count(one => one is { Verdict: Verdict.Wrong } && one.What.Contains("counts as loaded and has no rows"));
         proof.Case("mistake: a look that trusts the number without the server", caught == trusting.Count, $"caught in {caught} of {trusting.Count}, such as: {trusting[0].What}");
+    }
+
+    /// <summary>The copy takes over, and the word of the old server arrives, just between the two things that Rune reads about an Unknown.</summary>
+    private async Task BetweenAsync()
+    {
+        const int loads = 3;
+        await pair.LinkAsync();
+        var side = pair.Sides[1];
+        await pair.FallBehindAsync(side);
+        await Task.WhenAll(pair.Sides.Select(pair.BeforeTheKillAsync));
+        bool dead = false;
+        var there = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        (StepRun Run, Task Running) Begin(string? mistake, List<Task> all)
+        {
+            Machine? old = null;
+            StepRun run = null!;
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task BetweenThemAsync()
+            {
+                if (!reached.TrySetResult()) return;
+                await there.Task;
+                old!.Database.Set(Line.Pass);
+                old.Thaw();
+                await Pair.UntilAsync("the word of the old server has arrived", async () => (await _coordinator.ReadAsync(run.Attempts[0])).Reported == nameof(Outcome.Committed));
+            }
+            Task StallAsync(Machine machine, string said)
+            {
+                if (said != "noted") return Task.CompletedTask;
+                old = machine;
+                var caught = machine.Database.HoldNext(Direction.Reply);
+                _ = Task.Run(async () => { await caught; await machine.FreezeAsync(); });
+                return Task.CompletedTask;
+            }
+            run = new StepRun(_coordinator, side.Sees, Way.All[0], mistake) { UntilThere = () => dead ? there.Task : Task.CompletedTask, Between = BetweenThemAsync };
+            var running = Task.Run(() => run.RunAsync(atPoint: StallAsync));
+            all.Add(ReadyAsync($"{side.Name}, stalled until Rune looks", run, reached.Task, running));
+            return (run, running);
+        }
+        var ready = new List<Task>();
+        var some = new[] { null, StepRun.LooksFirst }.SelectMany(mistake => Enumerable.Range(0, loads).Select(_ => (Mistake: mistake, Load: Begin(mistake, ready)))).ToList();
+        await Task.WhenAll(ready);
+        dead = true;
+        await pair.Main.KillAsync();
+        await pair.TakeOverAsync();
+        there.SetResult();
+        await Task.WhenAll(some.Select(one => one.Load.Running));
+        var old = (await pair.OldMainComesBackAsync())[1];
+        async Task<List<(Verdict Verdict, string What)>> JudgeAsync(string? mistake)
+        {
+            var judged = new List<(Verdict, string)>();
+            foreach (var one in some.Where(one => one.Mistake == mistake)) judged.Add(await Checker.JudgeAsync(_coordinator, side.Target, one.Load.Run, Way.All[0], old));
+            return judged;
+        }
+        var right = await JudgeAsync(null);
+        proof.Case("the copy takes over and the word of the old server arrives while Rune looks at an Unknown: a person is asked", right.All(one => one.Verdict == Verdict.Unknown), $"{right.Count(one => one.Verdict == Verdict.Unknown)} of {loads}");
+        var hasty = await JudgeAsync(StepRun.LooksFirst);
+        proof.Case("left out: Rune looks at the target before it reads the word, and the load is lost without a word", hasty.All(one => one is { Verdict: Verdict.Wrong } && one.What.Contains("counts as loaded and has no rows")), $"{hasty.Count(one => one.Verdict == Verdict.Wrong)} of {loads}, such as: {hasty[0].What}");
     }
 
     private static string Count<T>(IEnumerable<Result> some, Func<Result, T> what) where T : notnull => string.Join(", ", some.GroupBy(what).OrderByDescending(group => group.Count()).Select(group => $"{group.Count()} {group.Key}"));

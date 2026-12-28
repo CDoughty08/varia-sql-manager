@@ -26,7 +26,7 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
 {
     private const int MaxAttempts = 4;
     /// <summary>Rules that are left out on purpose.</summary>
-    public const string CountsLate = "counts a late result", TrustsNumber = "trusts the number", ForgetsCopy = "forgets the copy";
+    public const string CountsLate = "counts a late result", TrustsNumber = "trusts the number", ForgetsCopy = "forgets the copy", LooksFirst = "looks before it reads the word";
     public string Step { get; } = Guid.NewGuid().ToString("N");
     public List<string> Attempts { get; } = [];
     public List<string> Story { get; } = [];
@@ -38,6 +38,8 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
     public bool AllEnded { get; private set; } = true;
     /// <summary>Waits while the database is away, which is before each attempt after the first and before each look.</summary>
     public Func<Task> UntilThere { get; init; } = () => Task.CompletedTask;
+    /// <summary>For a test: what happens between the two things that Rune reads about an Unknown, the word of the old worker and the target.</summary>
+    public Func<Task> Between { get; init; } = () => Task.CompletedTask;
     /// <summary>Every look at an old transaction, with what it said.</summary>
     public List<Sight> Sights { get; } = [];
     private readonly ITarget _target = ITarget.Of(login);
@@ -100,13 +102,20 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
         return sight == Sight.Committed ? Decision.Loaded : Decision.NotLoaded;
     }
 
-    /// <summary>Is the target still the one that the old attempt wrote to? Then a result that came late settles it. If a copy took over, it does not.</summary>
+    /// <summary>Is the target still the one that the old attempt wrote to? Then a result that came late settles it. If a copy took over, it does not.
+    /// The look comes after the word. The other way round, a copy could take over and the word arrive between the two, and it would count.</summary>
     private async Task<Attempt> HearAsync(Attempt attempt)
     {
         await UntilThere();
         if (attempt.State != State.Unknown || attempt.Decision != Decision.None || attempt.Old is null) return attempt;
-        if ((await _target.WhatChangedAsync(attempt.Old)).Length > 0) await coordinator.AskAsync(new Request("moved", attempt.Id));
-        else if ((await coordinator.ReadAsync(attempt.Id)).Reported == nameof(Outcome.Committed)) await coordinator.AskAsync(new Request("settle", attempt.Id, Decision: Decision.Loaded, Why: "the old worker confirmed it"));
+        async Task<bool> HeardAsync() => (await coordinator.ReadAsync(attempt.Id)).Reported == nameof(Outcome.Committed);
+        async Task<bool> MovedAsync() => (await ReachAsync(() => _target.WhatChangedAsync(attempt.Old))).Length > 0;
+        bool looksFirst = mistake == LooksFirst, one = await (looksFirst ? MovedAsync() : HeardAsync());
+        await Between();
+        bool other = await (looksFirst ? HeardAsync() : MovedAsync());
+        var (heard, moved) = looksFirst ? (other, one) : (one, other);
+        if (moved) await coordinator.AskAsync(new Request("moved", attempt.Id));
+        else if (heard) await coordinator.AskAsync(new Request("settle", attempt.Id, Decision: Decision.Loaded, Why: "the old worker confirmed it"));
         return await coordinator.ReadAsync(attempt.Id);
     }
 

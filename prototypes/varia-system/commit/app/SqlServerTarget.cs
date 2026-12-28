@@ -94,7 +94,7 @@ sealed class SqlServerTarget(Server server) : ITarget
         return [.. changed];
     }
 
-    /// <summary>What SQL Server shows of a commit that was ended while it waited for its copy was not tried.</summary>
+    /// <summary>While SQL Server waits for the copy, the rows of a commit that was ended cannot be read, so nothing is settled. If it goes on without the copy, it promises none.</summary>
     public Task<bool> CopyHasItAsync() => Task.FromResult(true);
 
     public async Task<int> CountAsync(string step) => (int)(await ScalarAsync("SELECT (SELECT count(*) FROM dbo.Loaded WHERE step = @step) + (SELECT count(*) FROM dbo.Triggered WHERE step = @step)", ("@step", step)))!;

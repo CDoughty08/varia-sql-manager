@@ -1,7 +1,112 @@
-/// <summary>Failovers of SQL Server after which the marks of a restore are the same although a confirmed load is gone.</summary>
+/// <summary>Failovers of SQL Server after which a confirmed load is gone and little or nothing reveals it.</summary>
 static class SqlServerCopies
 {
     private const string Log = "last_log_backup_lsn", Fork = "recovery_fork_guid";
+
+    /// <summary>The copy dies or stops, the main server goes on alone, as it does by default, and confirms a load. Then the main server dies, and the copy takes over. It was
+    /// complete when it last heard something, so a synchronous one does not know that it is behind.</summary>
+    public static async Task AwayAsync(Proof proof, SqlServerPair pair)
+    {
+        // By turns killed and stopped.
+        const int rounds = 4;
+        pair.Watch = null;
+        var ends = new List<(Side Side, bool Early, bool Gone, string[] Changed)>();
+        for (int i = 0; i < rounds; i++)
+        {
+            await pair.LinkAsync();
+            await pair.GoOnAloneAsync(pair.Sides[0]);
+            await Task.WhenAll(pair.Sides.Select(pair.BeforeTheKillAsync));
+            var loads = new List<(Side Side, string Early, string Late, OldTransaction Old)>();
+            foreach (var side in pair.Sides)
+            {
+                var (early, _) = await LoadAsync(new SqlServerTarget(side.Sees));
+                await Pair.UntilAsync("the copy has the first load", async () => await new SqlServerTarget(pair.Direct(pair.Copy, side)).CountAsync(early) == WorkerSettings.Rows);
+                loads.Add((side, early, "", null!));
+            }
+            bool killed = i % 2 == 0;
+            await (killed ? pair.Copy.KillAsync() : pair.Copy.PauseAsync());
+            for (int j = 0; j < loads.Count; j++)
+            {
+                await pair.MissesCopyAsync(loads[j].Side);
+                var (late, old) = await LoadAsync(new SqlServerTarget(loads[j].Side.Sees));
+                loads[j] = loads[j] with { Late = late, Old = old };
+            }
+            await pair.Main.KillAsync();
+            await (killed ? pair.Copy.StartAsync() : pair.Copy.GoOnAsync());
+            await pair.TakeOverAsync();
+            foreach (var (side, early, late, old) in loads)
+            {
+                var sees = new SqlServerTarget(side.Sees);
+                ends.Add((side, await sees.CountAsync(early) == WorkerSettings.Rows, await sees.CountAsync(late) == 0, await sees.WhatChangedAsync(old)));
+            }
+            await pair.OldMainComesBackAsync();
+        }
+        foreach (var side in pair.Sides)
+        {
+            var some = ends.Where(one => one.Side == side).ToList();
+            int gone = some.Count(one => one.Early && one.Gone), same = some.Count(one => !one.Changed.Contains(Fork));
+            string detail = $"{gone} of {rounds} are gone, {same} with the same {Fork}; changed: {string.Join("; ", some.Select(one => Tell(one.Changed)))}";
+            if (side.Behind) proof.Case($"an asynchronous copy was away and takes over: a confirmed load is gone, and the {Fork} is new", gone == rounds && same == 0, detail);
+            else proof.Case($"a limit: a synchronous copy was away, the main server went on alone, and the copy takes over: a confirmed load is gone, and the {Fork} is the same", gone == rounds && same == rounds && some.All(one => one.Changed is ["server"]), detail);
+        }
+    }
+
+    private static string Tell(string[] changed) => changed.Length == 0 ? "nothing" : string.Join(" and ", changed);
+
+    /// <summary>An administrator ends the connection of a commit that waits for its copy, which has stopped. One target waits for the copy without an end, the other
+    /// goes on alone after a while.</summary>
+    public static async Task EndedAsync(Proof proof, SqlServerPair pair, CoordinatorHost coordinator)
+    {
+        const int count = 5;
+        pair.Watch = null;
+        await pair.LinkAsync();
+        var (waits, alone) = (pair.Sides[0], pair.Sides[1]);
+        await pair.GoOnAloneAsync(alone);
+        await Task.WhenAll(pair.Sides.Select(pair.BeforeTheKillAsync));
+        bool dead = false;
+        TaskCompletionSource there = new(TaskCreationOptions.RunContinuationsAsynchronously), go = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Way person = Way.All[0];
+        var loads = pair.Sides.SelectMany(side => Enumerable.Range(0, count).Select(_ =>
+        {
+            var noted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var run = new StepRun(coordinator, side.Sees, person) { UntilThere = () => dead ? there.Task : Task.CompletedTask };
+            var running = Task.Run(() => run.RunAsync(atPoint: (_, said) => { if (said != "noted") return Task.CompletedTask; noted.TrySetResult(); return go.Task; }));
+            return (Side: side, Run: run, Noted: noted.Task, Running: running);
+        })).ToList();
+        await Task.WhenAll(loads.Select(one => one.Noted)).WaitAsync(TimeSpan.FromSeconds(60));
+        await pair.Copy.PauseAsync();
+        go.SetResult();
+        // The administrator is not in a database of the group, because that may soon refuse everybody.
+        var admin = new SqlServerTarget(pair.Direct(pair.Main, waits) with { Database = "master" });
+        await Task.WhenAll(loads.Select(async one =>
+        {
+            int session = int.Parse((await coordinator.ReadAsync(one.Run.Attempts[0])).Old!.Connection!.Split(' ')[0]);
+            await Pair.UntilAsync("the commit waits for the copy", async () => await admin.ScalarAsync("SELECT count(*) FROM sys.dm_exec_requests WHERE session_id = @session AND wait_type = 'HADR_SYNC_COMMIT'", ("@session", session)) is 1, 20);
+            await admin.ScalarAsync($"KILL {session}");
+        }));
+        async Task<int> SettledAsync(Side side)
+        {
+            int settled = 0;
+            foreach (var one in loads.Where(one => one.Side == side)) if (await coordinator.ReadAsync(one.Run.Attempts[0]) is { State: State.Unknown, Decision: Decision.Loaded }) settled++;
+            return settled;
+        }
+        await Pair.UntilAsync("the main server goes on alone, and Rune settles the loads", async () => await SettledAsync(alone) == count, 40);
+        int waiting = count - await SettledAsync(waits);
+        dead = true;
+        await pair.Main.KillAsync();
+        // It dies too, because it would still find in its memory what had been sent to it while it had stopped.
+        await pair.Copy.KillAsync();
+        await pair.Copy.StartAsync();
+        await pair.TakeOverAsync();
+        there.SetResult();
+        await Task.WhenAll(loads.Select(one => one.Running)).WaitAsync(TimeSpan.FromSeconds(120));
+        async Task<(Verdict Verdict, string What)[]> JudgeAsync(Side side) => await Task.WhenAll(loads.Where(one => one.Side == side).Select(one => Checker.JudgeAsync(coordinator, side.Target, one.Run, person)));
+        var asked = await JudgeAsync(waits);
+        proof.Case("the connection of a commit that waits for its copy is ended, and the copy takes over without it: Rune does not settle it before, and a person is asked", waiting == count && asked.All(one => one.Verdict == Verdict.Unknown), $"{waiting} of {count} were not settled before the failover, and {asked.Count(one => one.Verdict == Verdict.Unknown)} wait for a person after it");
+        var lost = await JudgeAsync(alone);
+        proof.Case("a limit: the same with REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 0: the main server goes on alone, Rune settles the load as loaded, and it is lost without a word", lost.All(one => one is { Verdict: Verdict.Wrong } && one.What.Contains("counts as loaded and has no rows")), $"{lost.Count(one => one.Verdict == Verdict.Wrong)} of {count}, such as: {lost[0].What}");
+        await pair.OldMainComesBackAsync();
+    }
 
     /// <summary>A is the main server, and B takes over. A load is confirmed on B. B dies before A has heard of it, and A is the main server again. B becomes its
     /// copy, once anew and once in its old group. Then A dies, and B takes over again. No copy was behind.</summary>
@@ -57,7 +162,6 @@ static class SqlServerCopies
             proof.Case($"the date of the database {(side == anew ? "reveals that" : "does not reveal it if")} {name}", dates == (side == anew ? 0 : rounds), $"create_date is the same {dates} of {rounds} times, and the start of the server {some.Count(one => one.SameStart)} times");
         }
         var backed = ends.Where(one => one.BackedUp).ToList();
-        string Tell(string[] changed) => changed.Length == 0 ? "nothing" : string.Join(" and ", changed);
         proof.Case("a lower last_log_backup_lsn reveals such a load only until the log has been backed up again", backed.All(one => one is { There: true, Gone: true } && one.Changed.Contains(Log) && !one.Later.Contains(Log)) && backed.Any(one => one.Later.Length == 0), string.Join("; ", backed.Select(one => $"first {Tell(one.Changed)}, later {Tell(one.Later)}")));
     }
 

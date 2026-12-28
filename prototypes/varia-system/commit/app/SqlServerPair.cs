@@ -169,6 +169,12 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         }
     }
 
+    /// <summary>As every group has it by default: if the copy no longer answers, the main server goes on without it.</summary>
+    public Task GoOnAloneAsync(Side side) => Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] SET (REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 0)");
+
+    public Task MissesCopyAsync(Side side) => UntilAsync($"the main server misses the copy of {side.Database}", async () =>
+        await Master(Main).ScalarAsync("SELECT s.connected_state_desc FROM sys.dm_hadr_availability_replica_states AS s JOIN sys.availability_groups AS g ON g.group_id = s.group_id WHERE s.is_local = 0 AND g.name = @group", ("@group", side.Database)) is "DISCONNECTED");
+
     /// <summary>From now on the copies of both targets are complete.</summary>
     public void BothComplete() => Sides = [.. Sides.Select(side => side with { Behind = false })];
 
