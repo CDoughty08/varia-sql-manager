@@ -49,19 +49,27 @@ const floating = /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 // A decimal takes its sign on either side, as .NET's NumberStyles.Number does.
 const decimal = /^(?:[+-](?:\d[\d,]*(?:\.\d*)?|\.\d+)|(?:\d[\d,]*(?:\.\d*)?|\.\d+)\s*[+-]?)$/
 const largestDecimal = 2n ** 96n - 1n
-const guid = /^(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|\{[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\}|\([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\))$/i
-const guidInParts = /^\{0x[\da-f]{1,8},0x[\da-f]{1,4},0x[\da-f]{1,4},\{0x[\da-f]{1,2}(?:,0x[\da-f]{1,2}){7}\}\}$/i
-const dateWords = new Set(('january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec '
+// .NET reads each group of digits as a number of its own: it may start with + or 0x, and in the form in parts with any zeros.
+const groups = '[\\da-f+x]{8}(?:-[\\da-f+x]{4}){3}-[\\da-f+x]{12}'
+const guid = new RegExp(`^(?:[\\da-f]{32}|${groups}|\\{${groups}\\}|\\(${groups}\\))$`, 'i')
+const guidInParts = /^\{0x[+0x]*[\da-f]{1,8}(?:,0x[+0x]*[\da-f]{1,8}){2},\{0x[+0x]*[\da-f]{1,2}(?:,0x[+0x]*[\da-f]{1,2}){7}\}\}$/i
+const dateWords = new Set(('january february march april may june july august september october november december jan feb mar apr jun jul aug sep oct nov dec '
   + 'monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun a p am pm t z gmt utc ad bc d').split(' '))
 
-/** Only text that is clearly no date: without a digit, with a word no date has, with a day or time that does not exist, or before `firstYear`. */
+// Beside a month's name or a bare AM or PM, .NET may read 5:73 or 13.70 as other parts of a date.
+const loosely = /jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|:\s*[ap]/i
+
+/** Only text that is clearly no date: without a digit, digits alone, with a word no date has, with a day or time that does not exist, or before `firstYear`. */
 function notDate(text: string, firstYear: number): boolean {
-  if (!/\d/.test(text) || (text.match(/[a-z]+/gi) ?? []).some(word => !dateWords.has(word.toLowerCase()))) return true
-  if ([...text.matchAll(/(?<!\d)(\d{1,2}):(\d{1,2})(?!\d)/g)].some(([, hour, minute]) => Number(hour) > 24 || Number(minute) > 59)) return true
-  const [, year, month, day] = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)/.exec(text) ?? []
-  const [, usMonth, usDay, usYear] = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?!\d)/.exec(text) ?? []
+  if (!/\d/.test(text) || /^\d+$/.test(text) || (text.match(/[a-z]+/gi) ?? []).some(word => !dateWords.has(word.toLowerCase()))) return true
+  if (loosely.test(text)) return false
+  if ([...text.matchAll(/(?<!\d|:)(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?(?!\d)/g)].some(([, hour, minute, second = 0]) => Number(hour) > 24 || Number(minute) > 59 || Number(second) > 59)) return true
+  const [, year, month, day] = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/.exec(text) ?? []
+  const [, usMonth, usDay, usYear] = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?!\d)/.exec(text) ?? []
   if (year === undefined && usYear === undefined) return false
-  const y = Number(year ?? usYear), m = Number(month ?? usMonth), d = Number(day ?? usDay)
+  // Two digits are a year from 1950 to 2049.
+  const written = Number(year ?? usYear), y = usYear?.length === 2 ? written + (written < 50 ? 2000 : 1900) : written
+  const m = Number(month ?? usMonth), d = Number(day ?? usDay)
   return y < firstYear || m < 1 || m > 12 || d < 1 || d > new Date(Date.UTC(y, m, 0)).getUTCDate()
 }
 

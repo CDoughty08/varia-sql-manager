@@ -10,8 +10,8 @@ import Icon from '../Icon'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import SearchField from '../kit/SearchField'
+import { ssisProjectParamType } from '../../../shared/ssis-studio/data-types'
 import {
-  describeProjectParamDataType,
   normalizeSsisBoolOption,
   validateProjectParamRows,
   validateSsisDesignValue
@@ -58,6 +58,8 @@ function protectionBadge(level: SsisProtectionLevel): { readonly label: string; 
   }
 }
 
+const invalidField = '[data-row-field="true"][aria-invalid="true"]'
+
 export default function ProjectParamsTab({
   projectId,
   projectName,
@@ -75,7 +77,7 @@ export default function ProjectParamsTab({
 }: ProjectParamsTabProps) {
   const workbench = useOptionalWorkbench()
   const sectionRef = useRef<HTMLElement | null>(null)
-  const pendingFocusInvalidRef = useRef(false)
+  const [invalidFocus, setInvalidFocus] = useState(0)
   const loadParamsRef = useRef(loadParams)
   loadParamsRef.current = loadParams
   const saveParamsRef = useRef(saveParams)
@@ -116,10 +118,6 @@ export default function ProjectParamsTab({
     }
   }, [isDurable])
 
-  useEffect(() => {
-    pendingFocusInvalidRef.current = false
-  }, [projectId])
-
   const prevEnvNameRef = useRef<string | undefined>(ssisdbEnvName)
   useEffect(() => {
     if (ssisdbEnvName && ssisdbOverrides && ssisdbEnvName !== prevEnvNameRef.current) {
@@ -133,6 +131,10 @@ export default function ProjectParamsTab({
   // Secret input draft stays strictly ephemeral in React local state and never enters the durable store.
   const [editingSecretKey, setEditingSecretKey] = useState<string | null>(null)
   const [secretDraft, setSecretDraft] = useState('')
+  const editSecretDraft = (draft: string) => {
+    setSecretDraft(draft)
+    activeStore.secretDraftChanged(projectId)
+  }
   const [secretBusy, setSecretBusy] = useState(false)
 
   useEffect(() => () => {
@@ -174,16 +176,8 @@ export default function ProjectParamsTab({
   const handleSave = useCallback(async (): Promise<boolean> => {
     const ok = await activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) })
     if (!ok) {
-      const invalidEl = sectionRef.current?.querySelector<HTMLElement>('[data-row-field="true"][aria-invalid="true"]')
-      if (invalidEl) {
-        invalidEl.focus()
-      } else {
-        const cur = activeStore.get(projectId)
-        if (cur && validateProjectParamRows(cur.rows).issues.length > 0 && cur.filter.trim().length > 0) {
-          pendingFocusInvalidRef.current = true
-          activeStore.setFilter(projectId, '')
-        }
-      }
+      const cur = activeStore.get(projectId)
+      if (cur && validateProjectParamRows(cur.rows).marked) setInvalidFocus(request => request + 1)
     }
     return ok
   }, [activeStore, projectId])
@@ -206,12 +200,17 @@ export default function ProjectParamsTab({
   } = session
   const validation = useMemo(() => validateProjectParamRows(rows), [rows])
 
+  // Once the marks of a refused save are drawn: a row refused before it may no longer be marked, and a filter may hide the one that is.
   useEffect(() => {
-    if (!pendingFocusInvalidRef.current) return
-    if (filter.trim().length > 0) return
-    pendingFocusInvalidRef.current = false
-    sectionRef.current?.querySelector<HTMLElement>('[data-row-field="true"][aria-invalid="true"]')?.focus()
-  }, [rows, filter])
+    if (invalidFocus === 0) return
+    const field = sectionRef.current?.querySelector<HTMLElement>(invalidField)
+    if (field) field.focus()
+    else if (session.filter) {
+      activeStore.setFilter(projectId, '')
+      setInvalidFocus(request => request + 1)
+    }
+    // Only a request moves the focus, not a later edit or filter.
+  }, [invalidFocus])
   const envPresets = [
     ...(ssisdbEnvName && ssisdbOverrides ? [{ value: 'custom', label: `SSISDB Ref: ${ssisdbEnvName}` }] : []),
     { value: 'none', label: 'Design Defaults (Local)' },
@@ -413,9 +412,10 @@ export default function ProjectParamsTab({
             const isEditingSecret = editingSecretKey === row.localKey
             const rowValidation = validation.byKey.get(row.localKey)
             const nameError = rowValidation?.nameError ?? null
+            const typeError = rowValidation?.typeError ?? null
             const valueError = rowValidation?.valueError ?? null
             const hasTypeOption = ssisProjectParamTypes.some(t => t.code === row.dataType)
-            const fallbackTypeInfo = hasTypeOption ? null : describeProjectParamDataType(row.dataType)
+            const fallbackTypeInfo = hasTypeOption ? null : ssisProjectParamType(row.dataType)
             const boolSelectValue = row.dataType === 3 ? normalizeSsisBoolOption(row.value) : null
             const secretValueError = isEditingSecret && secretDraft.length > 0
               ? validateSsisDesignValue(secretDraft, 'projectParam', row.dataType)
@@ -439,11 +439,14 @@ export default function ProjectParamsTab({
               <td>
                 <select
                   className="ui-field ssis-grid-select"
+                  data-row-field="true"
                   aria-label={`Data type for ${row.name}`}
+                  aria-invalid={typeError ? true : undefined}
+                  title={typeError ?? undefined}
                   value={row.dataType}
                   onChange={event => updateRow(row.localKey, { dataType: Number(event.target.value) })}
                 >
-                  {fallbackTypeInfo && <option value={row.dataType}>{`${fallbackTypeInfo.friendlyName} (${fallbackTypeInfo.ssisType})`}</option>}
+                  {fallbackTypeInfo && <option value={row.dataType}>{`${fallbackTypeInfo.name} (${fallbackTypeInfo.ssisType})`}</option>}
                   {ssisProjectParamTypes.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
                 </select>
               </td>
@@ -460,13 +463,13 @@ export default function ProjectParamsTab({
                       autoComplete="new-password"
                       value={secretDraft}
                       disabled={secretBusy}
-                      onChange={event => setSecretDraft(event.target.value)}
+                      onChange={event => editSecretDraft(event.target.value)}
                       onKeyDown={event => {
                         if (event.key === 'Enter') {
                           event.preventDefault()
                           if (!secretBusy && secretDraft.length > 0) void commitSecretDraft(row)
                         }
-                        if (event.key === 'Escape') { setEditingSecretKey(null); setSecretDraft('') }
+                        if (event.key === 'Escape') { setEditingSecretKey(null); editSecretDraft('') }
                       }}
                     />
                     <button
@@ -482,7 +485,7 @@ export default function ProjectParamsTab({
                       className="ui-button ssis-mini-btn"
                       data-control-variant="secondary"
                       disabled={secretBusy}
-                      onClick={() => { setEditingSecretKey(null); setSecretDraft('') }}
+                      onClick={() => { setEditingSecretKey(null); editSecretDraft('') }}
                     >
                       Cancel
                     </button>

@@ -2932,13 +2932,15 @@ Failures reach the renderer as `{ ok: false, error, code, details? }`; messages 
 **Connect details.** `details` comes with a failed `connections.connect` or `connections.databases` open, and with
 `BACKEND_ERROR`; the Connect dialog shows them in **Error details** under a failed Connect or **Load databases**, as SSMS
 does. Shape: `{ number?: int32, state?: 0–255, class?: 0–255, server?: str ≤ 256, reason?: 'certificate', exception?: str
-≤ 512 }`: SqlClient's first error and the server that answered (the typed server when SqlClient names none). `reason`
+≤ 512, row?, field? }`: SqlClient's first error and the server that answered (the typed server when SqlClient names none). `reason`
 'certificate' means the server certificate is untrusted by chain or name (`SEC_E_UNTRUSTED_ROOT`,
 `SEC_E_WRONG_PRINCIPAL`, `CERT_E_UNTRUSTEDROOT`, `CERT_E_CHAINING`, or an `AuthenticationException` about the
 certificate; never `CERT_E_WRONG_USAGE`); the dialog then offers **Trust server certificate and connect**, except under
 Strict encryption or a pinned Server Certificate or Host Name in Certificate. An unexpected-exception `BACKEND_ERROR`
 carries only `exception`: types and HRESULTs from the outer exception inwards, at most four
-(`System.InvalidOperationException (0x80131509) > System.DllNotFoundException (0x80131524)`), never messages. Details
+(`System.InvalidOperationException (0x80131509) > System.DllNotFoundException (0x80131524)`), never messages. A refused
+`ssisStudio.savePackageVariables` or `ssisStudio.saveProjectParams` carries only `row?: 1–1,024` and `field?: 'name' |
+'value'`, the row of the request and what of it was refused, for the editor to mark. Details
 never hold the connection string or password; main treats details with other members or out of bounds as a contained
 violation.
 

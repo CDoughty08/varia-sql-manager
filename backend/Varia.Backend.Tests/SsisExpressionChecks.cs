@@ -811,7 +811,7 @@ internal static class SsisExpressionChecks
                         cleanCreated.SolutionSessionId, cleanDir, cleanPkgPath, cleanCreated.ProjectPath, cleanCreated.ProjectGuid,
                         [new(null, "Package", "User", "RowThreshold", dataType, badVal, false, false, false, false, false, "")]), json), json, CancellationToken.None);
                 }
-                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && ex.Message.Contains("Row 1", StringComparison.Ordinal) && ex.Message.Contains("RowThreshold", StringComparison.Ordinal))
+                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && ex.Message.Contains("Row 1", StringComparison.Ordinal) && ex.Message.Contains("RowThreshold", StringComparison.Ordinal) && ex.Details is { Row: 1, Field: "value" })
                 {
                     refusedVarValueCount++;
                 }
@@ -823,10 +823,10 @@ internal static class SsisExpressionChecks
             var invalidVarNameCases = new (string Ns, string Name)[]
             {
                 ("User", "Row]Bad::x"),
-                ("User", "1LeadingDigit"),
-                ("User", "Has Space"),
-                ("User", "Bad[Bracket]"),
+                ("User", "a::b"),
+                ("User", "Bad[Bracket"),
                 ("Bad::Ns", "GoodName"),
+                ("Bad:", "GoodName"),
                 (" System ", "GoodName")
             };
             var refusedVarNameCount = 0;
@@ -838,7 +838,7 @@ internal static class SsisExpressionChecks
                         cleanCreated.SolutionSessionId, cleanDir, cleanPkgPath, cleanCreated.ProjectPath, cleanCreated.ProjectGuid,
                         [new(null, "Package", ns, badName, 8, "ok", false, false, false, false, false, "")]), json), json, CancellationToken.None);
                 }
-                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && (ex.Details is { Row: 1, Field: "name" } || ns == " System "))
                 {
                     refusedVarNameCount++;
                 }
@@ -859,8 +859,34 @@ internal static class SsisExpressionChecks
                 ]), json), json, CancellationToken.None);
             check(validVarsSaved.Variables.Count == 6
                 && validVarsSaved.Variables.Single(v => v.Name == "RowThreshold") is { EvaluatedPreview: "500", EvaluationError: null }
-                && validVarsSaved.Variables.Single(v => v.Name == "ExprInt") is { EvaluatedPreview: "501", EvaluationError: null },
-                "savePackageVariables accepts valid typed values and expression-driven variables");
+                && validVarsSaved.Variables.Single(v => v.Name == "ExprInt") is { EvaluatedPreview: "501", EvaluationError: null, Value: "" }
+                && !File.ReadAllText(cleanPkgPath).Contains("ignored-when-expr", StringComparison.Ordinal),
+                "savePackageVariables accepts valid typed values, and stores no design value of the wrong type under an expression");
+
+            // SSIS takes any name its brackets can hold, and the namespace is the file's: neither stops an edit of another variable.
+            var bracketedPkg = new DtsxPackage
+            {
+                ObjectName = "LoadSales",
+                RefId = "Package",
+                DtsId = "{CCCCCCCC-1111-2222-3333-444444444444}",
+                ProtectionLevel = SsisProtectionLevel.DontSaveSensitive,
+                Variables =
+                [
+                    new DtsxVariable { DtsId = "{D3333333-1111-1111-1111-111111111111}", RefId = "Package.Variables[User::Order Count]", ObjectName = "Order Count", Namespace = "User", DataType = 3, Value = "4" },
+                    new DtsxVariable { DtsId = "{D4444444-1111-1111-1111-111111111111}", RefId = "Package.Variables[Contoso.Etl [old]::Load-Date]", ObjectName = "Load-Date", Namespace = "Contoso.Etl [old]", DataType = 8, Value = "x" },
+                    new DtsxVariable { DtsId = "{D5555555-1111-1111-1111-111111111111}", RefId = "Package.Variables[User::Limit]", ObjectName = "Limit", Namespace = "User", DataType = 3, Value = "1" }
+                ]
+            };
+            File.WriteAllText(cleanPkgPath, DtsxSerializer.Write(bracketedPkg, DtsxSaveMode.CleanGit, stripSensitive: true));
+            var bracketedSaved = (SsisStudioPackageVariablesResult)await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                cleanCreated.SolutionSessionId, cleanDir, cleanPkgPath, cleanCreated.ProjectPath, cleanCreated.ProjectGuid,
+                [
+                    new("{D3333333-1111-1111-1111-111111111111}", "Package", "User", "Order Count", 3, "4", false, false, false, false, false, ""),
+                    new("{D4444444-1111-1111-1111-111111111111}", "Package", "Contoso.Etl [old]", "Load-Date", 8, "x", false, false, false, false, false, ""),
+                    new("{D5555555-1111-1111-1111-111111111111}", "Package", "User", "Limit", 3, "0", false, false, false, false, true, "@[User::Order Count] + 1")
+                ]), json), json, CancellationToken.None);
+            check(bracketedSaved.Variables.Count == 3 && bracketedSaved.Variables.Single(v => v.Name == "Limit").EvaluatedPreview == "5",
+                "A variable still saves beside names in brackets and a namespace the package came with");
 
             // 4. Pre-existing .dtsx with invalid design value and invalid name on disk STILL opens cleanly with no green preview
             var preExistingBadPkg = new DtsxPackage
@@ -903,7 +929,7 @@ internal static class SsisExpressionChecks
                 ("DateParam", 16, "2026-02-30"),
                 ("DecParam", 15, "not-decimal"),
                 ("Row]Bad::x", 18, "ok"),
-                ("1BadName", 18, "ok")
+                ("a::b", 18, "ok")
             };
             var refusedParamCount = 0;
             foreach (var (name, dataType, val) in invalidParamCases)
@@ -937,6 +963,7 @@ internal static class SsisExpressionChecks
             {
                 refusedBadSensParam = true;
                 badSensErr = ex.Message;
+                check(ex.Details is { Row: 1, Field: "value" }, "saveProjectParams says which row's secret it refused");
             }
             check(refusedBadSensParam && badSensErr is not null && !badSensErr.Contains("SECRET_BAD_INT_999", StringComparison.Ordinal),
                 "saveProjectParams refuses invalid staged secret for Int32 parameter without echoing the secret value");
@@ -995,14 +1022,25 @@ internal static class SsisExpressionChecks
             check(refusedPrevSensSwitch && prevSensSwitchErr is not null && !prevSensSwitchErr.Contains("LEGACY_SECRET_STR_888", StringComparison.Ordinal),
                 "saveProjectParams validates preserved decrypted sensitive param value on type change without echoing secret");
 
-            // 7. The identifiers and design values the editors take (tests/ssis-expressions-ui.test.ts, tests/ssis-values.test.ts)
-            check(SsisDesignValidation.IsValidIdentifier("_ok_1")
-                && SsisDesignValidation.IsValidIdentifier("Übersicht_2")
-                && SsisDesignValidation.IsValidIdentifier(new string('a', 256))
-                && !SsisDesignValidation.IsValidIdentifier(new string('a', 257))
-                && !SsisDesignValidation.IsValidIdentifier("Row]Bad::x")
-                && !SsisDesignValidation.IsValidIdentifier("\uD800"),
-                "SsisDesignValidation identifier rules cover Unicode letters, 256/257 bounds, and unpaired surrogates");
+            // A value that is still encrypted is no secret to cache, nor text to check against the type.
+            var cipherDoc = new ProjectParamsDocument();
+            cipherDoc.Parameters.Add(new SsisProjectParameter { Id = "{F2222222-1111-1111-1111-111111111111}", Name = "CipherPort", DataType = 9, Sensitive = true, Value = "Q0lQSEVSVEVYVA==", Salt = "c2FsdA==", Iv = "aXY=" });
+            var cipherXml = ProjectParamsSerializer.Write(cipherDoc, stripSensitive: false);
+            File.WriteAllText(cleanParamsPath, cipherXml);
+            bool CipherCached() => state.HasSecret(cleanCreated.SolutionSessionId, cleanCreated.ProjectGuid, "projectParam", "Project.params", "CipherPort");
+            await dispatcher.DispatchAsync("ssisStudio.getProjectParams", JsonSerializer.SerializeToElement(new SsisStudioGetProjectParamsArgs(
+                cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid), json), json, CancellationToken.None);
+            check(cipherXml.Contains("Q0lQSEVSVEVYVA==", StringComparison.Ordinal) && !CipherCached(), "getProjectParams does not keep a value that is still encrypted as the secret");
+            var cipherSaved = (SsisStudioProjectParamsResult)await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid, "DontSaveSensitive",
+                [new("{F2222222-1111-1111-1111-111111111111}", "CipherPort", null, 9, true, false, null, false, "edited")]), json), json, CancellationToken.None);
+            check(cipherSaved.Parameters.Single() is { Name: "CipherPort", Description: "edited" } && !CipherCached(),
+                "saveProjectParams neither checks nor keeps a value that is still encrypted");
+
+            // 7. The names and design values the editors take (tests/ssis-expressions-ui.test.ts, tests/ssis-values.test.ts)
+            check(new[] { "_ok_1", "Übersicht_2", "Order Count", "Load-Date", "Rows#", "a:b", "😀", new string('a', 256) }.All(name => SsisDesignValidation.ValidateName(name, "Name") is null)
+                && new[] { "", " ", new string('a', 257), "Row]Bad", "Row[Bad", "a::b", "a\u0001b", "\uD800", "\uFFFF" }.All(name => SsisDesignValidation.ValidateName(name, "Name") is not null),
+                "SsisDesignValidation takes every name @[User::Name] can hold, up to 256 characters");
 
             using var valueCases = JsonDocument.Parse(File.ReadAllText(Fixtures.Path("tests/fixtures/ssis-values.json")));
             var designTypes = new Dictionary<string, SsisDataType>

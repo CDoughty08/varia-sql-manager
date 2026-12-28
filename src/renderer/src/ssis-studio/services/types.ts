@@ -7,7 +7,7 @@ import type {
   SsisRemoteExtensionInspectResponse,
   SsisRemoteHostsSnapshot
 } from '../../../../shared/ssis-studio/remote-hosts'
-import type { ApiResult, SsisStudioApi, VariaApi } from '../../../../shared/contracts'
+import type { ApiResult, ErrorDetails, SsisStudioApi, VariaApi } from '../../../../shared/contracts'
 import type {
   SsisProjectSummary,
   SsisRecentView,
@@ -472,8 +472,9 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
 
 export function unwrap<T>(result: ApiResult<T>): T {
   if (!result.ok) {
-    const err = new Error(result.error) as Error & { code?: string }
+    const err = new Error(result.error) as Error & { code?: string; details?: ErrorDetails }
     if (result.code) err.code = result.code
+    if (result.details) err.details = result.details
     throw err
   }
   return result.value

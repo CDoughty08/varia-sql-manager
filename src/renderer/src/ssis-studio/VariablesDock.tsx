@@ -16,11 +16,8 @@ import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
-import {
-  describeVariableDataType,
-  normalizeSsisBoolOption,
-  validateVariableRows
-} from '../../../shared/ssis-studio/variable-validation'
+import { ssisVariableType } from '../../../shared/ssis-studio/data-types'
+import { normalizeSsisBoolOption, validateVariableRows } from '../../../shared/ssis-studio/variable-validation'
 import {
   VariablesSessionStore,
   type EditableVariableRow
@@ -57,6 +54,8 @@ function scopeKindLabel(kind: SsisScopeKind): string {
   }
 }
 
+const invalidField = '[data-row-field="true"][aria-invalid="true"]'
+
 export default function VariablesDock({
   projectId,
   packageId,
@@ -73,7 +72,7 @@ export default function VariablesDock({
 }: VariablesDockProps) {
   const workbench = useOptionalWorkbench()
   const sectionRef = useRef<HTMLElement | null>(null)
-  const pendingFocusInvalidRef = useRef(false)
+  const [invalidFocus, setInvalidFocus] = useState(0)
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
   activePackageRef.current = packageId
@@ -116,7 +115,6 @@ export default function VariablesDock({
   // Clear pending per-row expression eval tokens when switching packages.
   useEffect(() => {
     evalSeqByRowRef.current.clear()
-    pendingFocusInvalidRef.current = false
   }, [packageId])
 
   const refresh = useCallback(async (force = false) => {
@@ -143,17 +141,8 @@ export default function VariablesDock({
   const handleSave = useCallback(async (): Promise<boolean> => {
     const ok = await activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) })
     if (!ok) {
-      const invalidEl = sectionRef.current?.querySelector<HTMLElement>('[data-row-field="true"][aria-invalid="true"]')
-      if (invalidEl) {
-        invalidEl.focus()
-      } else {
-        const cur = activeStore.get(packageId)
-        if (cur && validateVariableRows(cur.rows).issues.length > 0 && (cur.scopeFilter !== 'all' || cur.filter.trim().length > 0)) {
-          pendingFocusInvalidRef.current = true
-          activeStore.setScopeFilter(packageId, 'all')
-          activeStore.setFilter(packageId, '')
-        }
-      }
+      const cur = activeStore.get(packageId)
+      if (cur && validateVariableRows(cur.rows).marked) setInvalidFocus(request => request + 1)
     }
     return ok
   }, [activeStore, packageId])
@@ -175,12 +164,18 @@ export default function VariablesDock({
 
   const validation = useMemo(() => validateVariableRows(rows), [rows])
 
+  // Once the marks of a refused save are drawn: a row refused before it may no longer be marked, and a filter may hide the one that is.
   useEffect(() => {
-    if (!pendingFocusInvalidRef.current) return
-    if (scopeFilter !== 'all' || filter.trim().length > 0) return
-    pendingFocusInvalidRef.current = false
-    sectionRef.current?.querySelector<HTMLElement>('[data-row-field="true"][aria-invalid="true"]')?.focus()
-  }, [rows, scopeFilter, filter])
+    if (invalidFocus === 0) return
+    const field = sectionRef.current?.querySelector<HTMLElement>(invalidField)
+    if (field) field.focus()
+    else if (session.filter || session.scopeFilter !== 'all') {
+      activeStore.setScopeFilter(packageId, 'all')
+      activeStore.setFilter(packageId, '')
+      setInvalidFocus(request => request + 1)
+    }
+    // Only a request moves the focus, not a later edit or filter.
+  }, [invalidFocus])
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
@@ -408,12 +403,13 @@ export default function VariablesDock({
           </tr> : <>
             {filteredUserRows.map(row => {
               const rowValidation = validation.byKey.get(row.localKey)
-              const nameError = rowValidation?.namespaceError ?? rowValidation?.nameError ?? null
+              const nameError = rowValidation?.nameError ?? null
+              const typeError = rowValidation?.typeError ?? null
               const valueError = rowValidation?.valueError ?? null
               const isExpr = row.evaluateAsExpression && row.expression.trim().length > 0
-              const previewError = isExpr ? row.evaluationError : (valueError ?? row.evaluationError)
+              const previewError = isExpr ? row.evaluationError : (typeError ?? valueError ?? row.evaluationError)
               const hasTypeOption = ssisVariableTypes.some(t => t.code === row.dataType)
-              const fallbackTypeInfo = hasTypeOption ? null : describeVariableDataType(row.dataType)
+              const fallbackTypeInfo = hasTypeOption ? null : ssisVariableType(row.dataType)
               const boolSelectValue = row.dataType === 11 ? normalizeSsisBoolOption(row.value) : null
               return <tr key={row.localKey} data-var-name={`${row.namespace}::${row.name}`}>
                 <td className="ssis-cell-mono">
@@ -456,14 +452,17 @@ export default function VariablesDock({
                 <td>
                   <select
                     className="ui-field ssis-grid-select"
+                    data-row-field="true"
                     aria-label={`Data type for ${row.name}`}
+                    aria-invalid={typeError ? true : undefined}
+                    title={typeError ?? undefined}
                     value={row.dataType}
                     onChange={event => {
                       const code = Number(event.target.value)
-                      const info = describeVariableDataType(code)
+                      const { ssisType } = ssisVariableType(code)
                       updateRow(row.localKey, {
                         dataType: code,
-                        ssisType: info.ssisType,
+                        ssisType,
                         ...(isExpr ? {} : {
                           evaluatedPreview: row.sensitive ? (row.hasValue ? '[SENSITIVE]' : '(empty)') : (row.value ?? ''),
                           evaluationError: null
@@ -471,7 +470,7 @@ export default function VariablesDock({
                       })
                     }}
                   >
-                    {fallbackTypeInfo && <option value={row.dataType}>{`${fallbackTypeInfo.friendlyName} (${fallbackTypeInfo.ssisType})`}</option>}
+                    {fallbackTypeInfo && <option value={row.dataType}>{`${fallbackTypeInfo.name} (${fallbackTypeInfo.ssisType})`}</option>}
                     {ssisVariableTypes.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
                   </select>
                 </td>

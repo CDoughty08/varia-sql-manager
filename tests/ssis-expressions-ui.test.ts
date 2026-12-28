@@ -16,7 +16,8 @@ import {
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
 import { expressionVariableRefs, nearestScopeId, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
-import { isValidSsisIdentifier } from '../src/shared/ssis-studio/variable-validation'
+import { validateSsisName } from '../src/shared/ssis-studio/variable-validation'
+import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/params/ProjectParamsSessionStore'
 import type { SsisEventHandlerDto, SsisExecutableDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
 import { reparentExecutables, type PackageDesignerModel } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { createPackageLivePropertySource } from '../src/renderer/src/ssis-studio/properties/package-live-source'
@@ -803,12 +804,123 @@ describe('what the Expression Editor lists', () => {
 })
 
 describe('UI-009: SSIS variable and Project.params validation', () => {
+  type Host = ConstructorParameters<typeof VariablesSessionStore>[0]
+  type ParamsHost = ConstructorParameters<typeof ProjectParamsSessionStore>[0]
+  const documents = { registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} }
+  const variablesStore = (loadVariables: Host['loadVariables'], saveVariables: Host['saveVariables'], reportRefusal: Host['reportRefusal']) =>
+    new VariablesSessionStore({ loadVariables, saveVariables, reportRefusal, ...documents })
+  const paramsStore = (loadParams: ParamsHost['loadParams'], saveParams: ParamsHost['saveParams'], setSecret: ParamsHost['setSecret'], reportRefusal: ParamsHost['reportRefusal']) =>
+    new ProjectParamsSessionStore({ loadParams, saveParams, setSecret, reportRefusal, ...documents })
+  const refusal = (row: number, field: 'name' | 'value') => Object.assign(new Error(`Row ${row} ('x'): refused`), { code: 'INVALID_PARAMS', details: { row, field } })
+
+  it('marks the row the backend refused until that field is edited, and leaves its save to the backend', async () => {
+    const base = { scopeId: 'Package', scopeName: 'DailyWarehouseLoad', scopeKind: 'package' as const, namespace: 'Contoso.Etl', readOnly: false, raiseChangedEvent: false, evaluateAsExpression: false, expression: '', evaluationError: null }
+    const loaded: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: [
+      { ...base, id: 'v1', dtsId: '{V1}', name: 'Order Count', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4', value: '5', hasValue: true, sensitive: false, evaluatedPreview: '5' },
+      { ...base, id: 'v2', dtsId: '{V2}', name: 'RunAt', dataType: 7, dataTypeName: 'DateTime', ssisType: 'DT_DBTIMESTAMP', value: '2026-12-28', hasValue: true, sensitive: false, evaluatedPreview: '2026-12-28' },
+      { ...base, id: 'v3', dtsId: '{V3}', name: 'Port', dataType: 3, dataTypeName: 'Int32', ssisType: 'DT_I4', value: null, hasValue: true, sensitive: true, evaluatedPreview: '[SENSITIVE]' }
+    ] }
+    const saveVariables = vi.fn<Host['saveVariables']>(async () => loaded), reportRefusal = vi.fn()
+    const store = variablesStore(async () => loaded, saveVariables, reportRefusal)
+    const host = mount(createElement(VariablesDock, { projectId: 'p', packageId: 'k', packageName: 'LoadSales.dtsx', loadVariables: async () => loaded, saveVariables, sessionStore: store }))
+    await act(async () => { await Promise.resolve() })
+    // Neither the name with a space nor a namespace of the package's own stops the save of another variable.
+    expect(host.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0)
+    const save = async () => { await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Save')!.click(); await Promise.resolve() }) }
+    const runAt = host.querySelector<HTMLInputElement>('input[aria-label="Value for RunAt"]')!, row = runAt.closest('tr')!
+    // A date only the backend refuses.
+    act(() => { setInputValue(runAt, 'Fri, 01/01/32') })
+    expect(runAt.getAttribute('aria-invalid')).toBeNull()
+
+    saveVariables.mockRejectedValueOnce(refusal(2, 'value'))
+    await save()
+    expect(runAt.title).toBe('Value is not a valid DateTime (DT_DBTIMESTAMP).')
+    expect(runAt.getAttribute('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(runAt)
+    expect(row.querySelector('.ssis-eval-preview-text')).toBeNull()
+    expect(host.querySelector('.ssis-inline-banner')).toBeNull()
+    expect(reportRefusal).toHaveBeenLastCalledWith('k', 'Cannot save package variables: Contoso.Etl::RunAt — Value is not a valid DateTime (DT_DBTIMESTAMP).')
+
+    // Another row's edit keeps the mark, and the next save asks the backend again.
+    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for Order Count"]')!, '6') })
+    expect(runAt.getAttribute('aria-invalid')).toBe('true')
+    saveVariables.mockRejectedValueOnce(refusal(3, 'value'))
+    await save()
+    expect(saveVariables).toHaveBeenCalledTimes(2)
+    // A masked value has no field: its type is marked, and the row refused before no longer is.
+    const portType = host.querySelector<HTMLSelectElement>('select[aria-label="Data type for Port"]')!
+    expect(runAt.getAttribute('aria-invalid')).toBeNull()
+    expect(portType.title).toBe('The secret value is not a valid Int32 (DT_I4).')
+    expect(document.activeElement).toBe(portType)
+    act(() => {
+      portType.value = '8'
+      portType.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0)
+
+    saveVariables.mockRejectedValueOnce(refusal(1, 'name'))
+    await save()
+    expect(host.querySelector('input[aria-label="Variable name Order Count"]')?.getAttribute('aria-invalid')).toBe('true')
+
+    // Any other failure stays in the pane, whatever is edited next.
+    saveVariables.mockRejectedValueOnce(new Error('The file is read-only.'))
+    await save()
+    act(() => { setInputValue(runAt, '2026-12-29') })
+    expect(host.querySelector('.ssis-inline-banner')?.textContent).toContain('The file is read-only.')
+    expect(reportRefusal.mock.lastCall).toEqual(['k'])
+  })
+
+  it('does not mark a row that was edited while the backend was refusing it', async () => {
+    const loaded: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: varsSnapshot.variables.slice(0, 1) }
+    let refuse!: () => void
+    const store = variablesStore(async () => loaded, () => new Promise((_, reject) => { refuse = () => reject(refusal(1, 'value')) }), undefined)
+    await store.load('p', 'k', 'LoadSales.dtsx')
+    const key = store.get('k')!.rows[0]!.localKey, saved = store.save('k')
+    store.updateRow('k', key, { value: '7' })
+    refuse()
+    expect(await saved).toBe(false)
+    expect(store.get('k')!.rows[0]!.refusal).toBeUndefined()
+  })
+
+  it('marks the data type of a project parameter whose secret the backend refused, until the type or the secret changes', async () => {
+    const loaded: SsisProjectParamsSnapshot = { projectKey: 'p', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false, parameters: [
+      { id: '{P1}', name: 'ApiToken', dataType: 18, dataTypeName: 'String', sensitive: true, required: false, hasValue: true, value: null, description: '' }
+    ] }
+    const saveParams = vi.fn<ParamsHost['saveParams']>(async () => { throw refusal(1, 'value') }), reportRefusal = vi.fn()
+    const store = paramsStore(async () => loaded, saveParams, async () => true, reportRefusal)
+    const host = mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesETL', loadParams: async () => loaded, saveParams, setSecret: async () => true, sessionStore: store }))
+    await act(async () => { await Promise.resolve() })
+    const type = host.querySelector<HTMLSelectElement>('select[aria-label="Data type for ApiToken"]')!
+    const refuse = async () => {
+      act(() => {
+        type.value = '9'
+        type.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Save Changes'))!.click(); await Promise.resolve() })
+      expect(type.title).toBe('The secret value is not a valid Int32 (DT_I4).')
+      expect(document.activeElement).toBe(type)
+    }
+    await refuse()
+    expect(host.querySelector('.ssis-inline-banner')).toBeNull()
+    expect(reportRefusal).toHaveBeenLastCalledWith('p', 'Cannot save Project.params: $Project::ApiToken — The secret value is not a valid Int32 (DT_I4).')
+    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Description for ApiToken"]')!, 'Port') })
+    expect(type.getAttribute('aria-invalid')).toBe('true')
+    await act(async () => { await store.stageSecret('p', store.get('p')!.rows[0]!.localKey, '42') })
+    expect(type.getAttribute('aria-invalid')).toBeNull()
+    await refuse()
+    act(() => {
+      type.value = '18'
+      type.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(type.getAttribute('aria-invalid')).toBeNull()
+  })
+
   it('enforces SSIS identifier rules and typed design values in Zod save schemas', () => {
     const projectId = '11111111-1111-4111-8111-111111111111'
     const packageId = '22222222-2222-4222-8222-222222222222'
 
     // Invalid names rejected
-    for (const badName of ['Row]Bad::x', '1Leading', 'Has Space', 'Bad[0]', '']) {
+    for (const badName of ['Row]Bad::x', 'a::b', 'Bad[0', 'Tab\there', '']) {
       expect(ssisSavePackageVariablesSchema.safeParse({
         packageId,
         variables: [{
@@ -825,6 +937,22 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
           value: 'ok', clearSecret: false, description: ''
         }]
       }).success, `param name ${badName}`).toBe(false)
+    }
+
+    // Any other name is written in brackets, and only the backend knows which namespaces a package already has.
+    for (const name of ['Order Count', 'Load-Date', 'Rows#', '1st', 'a:b']) {
+      expect(ssisSavePackageVariablesSchema.safeParse({
+        packageId,
+        variables: [{
+          scopeId: 'Package', namespace: 'Contoso.Etl [old]', name, dataType: 8, value: 'ok',
+          sensitive: false, clearSecret: false, readOnly: false, raiseChangedEvent: false,
+          evaluateAsExpression: false, expression: ''
+        }]
+      }).success, `var name ${name}`).toBe(true)
+      expect(ssisSaveProjectParamsSchema.safeParse({
+        projectId,
+        parameters: [{ name, dataType: 18, sensitive: false, required: false, value: 'ok', clearSecret: false, description: '' }]
+      }).success, `param name ${name}`).toBe(true)
     }
 
     // Invalid typed values rejected
@@ -914,10 +1042,12 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
       }))
     }))
 
+    const reportRefusal = vi.fn()
     const host = mount(createElement(VariablesDock, {
       projectId: 'proj-1',
       packageId: 'pkg-bad',
       packageName: 'LoadSales.dtsx',
+      sessionStore: variablesStore(loadVariables, saveVariables, reportRefusal),
       loadVariables,
       saveVariables
     }))
@@ -937,7 +1067,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
 
     const badNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Variable name Row]Bad::x"]')!
     expect(badNameInput.getAttribute('aria-invalid')).toBe('true')
-    expect(badNameInput.title).toContain('letter')
+    expect(badNameInput.title).toContain("'::'")
 
     // Fix RowThreshold -> green preview returns and aria-invalid clears, while remaining errors still refuse Save
     act(() => { setInputValue(thresholdVal, '100') })
@@ -947,10 +1077,13 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const saveBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Save')!
     await act(async () => { saveBtn.click(); await Promise.resolve() })
     expect(saveVariables).toHaveBeenCalledTimes(0)
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Cannot save package variables')
+    // Nothing appears above the grid, whose field now has the focus; the first edit takes the notice away.
+    expect(host.querySelector('.ssis-inline-banner')).toBeNull()
+    expect(reportRefusal.mock.calls).toEqual([['pkg-bad', expect.stringContaining('Cannot save package variables')]])
 
     // Changing RowThreshold back to invalid text immediately strips green preview
     act(() => { setInputValue(thresholdVal, 'bad text') })
+    expect(reportRefusal.mock.lastCall).toEqual(['pkg-bad'])
     expect(thresholdVal.getAttribute('aria-invalid')).toBe('true')
     expect(thresholdRow.querySelector('.ssis-eval-preview-text')).toBeNull()
 
@@ -993,9 +1126,11 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     }))
     const setSecret = vi.fn(async () => true)
 
+    const reportRefusal = vi.fn()
     const host = mount(createElement(ProjectParamsTab, {
       projectId: 'proj-bad-id',
       projectName: 'SalesETL',
+      sessionStore: paramsStore(loadParams, saveParams, setSecret, reportRefusal),
       loadParams,
       saveParams,
       setSecret
@@ -1009,7 +1144,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
 
     const badNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Parameter name Row]Bad::x"]')!
     expect(badNameInput.getAttribute('aria-invalid')).toBe('true')
-    expect(badNameInput.title).toContain('letter')
+    expect(badNameInput.title).toContain("'::'")
 
     // Trying to stage a non-integer secret for sensitive Int32 parameter refuses without echoing the secret
     const setSecretBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set Secret')!
@@ -1020,9 +1155,11 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const setBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!
     await act(async () => { setBtn.click(); await Promise.resolve() })
     expect(setSecret).toHaveBeenCalledTimes(0)
-    const alertText = host.querySelector('[role="alert"]')?.textContent ?? ''
-    expect(alertText).toContain('Int32')
-    expect(alertText).not.toContain('SECRET_NOT_INT_XYZ')
+    expect(reportRefusal).toHaveBeenLastCalledWith('proj-bad-id', expect.stringContaining('Int32'))
+    expect(JSON.stringify(reportRefusal.mock.calls)).not.toContain('SECRET_NOT_INT_XYZ')
+    // Correcting the secret takes the notice away before Set is pressed.
+    act(() => { setInputValue(secretInput, '42') })
+    expect(reportRefusal.mock.lastCall).toEqual(['proj-bad-id'])
 
     // Editing one field makes dirty -> clicking Save refuses while the other row is still invalid
     act(() => { setInputValue(valInput, '42') })
@@ -1030,7 +1167,8 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const saveBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Save Changes'))!
     await act(async () => { saveBtn.click(); await Promise.resolve() })
     expect(saveParams).toHaveBeenCalledTimes(0)
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Cannot save Project.params')
+    expect(host.querySelector('.ssis-inline-banner')).toBeNull()
+    expect(reportRefusal).toHaveBeenLastCalledWith('proj-bad-id', expect.stringContaining('Cannot save Project.params'))
 
     // Fixing the invalid name lets Save succeed
     act(() => { setInputValue(badNameInput, 'RowGood') })
@@ -1040,14 +1178,10 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(saveParams.mock.calls[0]![0].parameters.find(p => p.name === 'RowGood')?.previousName).toBe('Row]Bad::x')
   })
 
-  it('matches the identifiers C# SsisDesignValidation takes', () => {
-    // Identifiers: Unicode letters, 256/257 bounds, unpaired surrogates, Zod 257-char length error
-    expect(isValidSsisIdentifier('_ok_1')).toBe(true)
-    expect(isValidSsisIdentifier('Übersicht_2')).toBe(true)
-    expect(isValidSsisIdentifier('a'.repeat(256))).toBe(true)
-    expect(isValidSsisIdentifier('a'.repeat(257))).toBe(false)
-    expect(isValidSsisIdentifier('Row]Bad::x')).toBe(false)
-    expect(isValidSsisIdentifier('\uD800')).toBe(false)
+  it('takes the names C# SsisDesignValidation takes', () => {
+    const taken = (name: string) => validateSsisName(name, 'Name') === null
+    expect(['_ok_1', 'Übersicht_2', 'Order Count', 'Load-Date', 'Rows#', 'a:b', '😀', 'a'.repeat(256)].filter(name => !taken(name))).toEqual([])
+    expect(['', ' ', 'a'.repeat(257), 'Row]Bad', 'Row[Bad', 'a::b', 'a\u0001b', '\uD800', '\uFFFF'].filter(taken)).toEqual([])
     const tooLongParam = ssisSaveProjectParamsSchema.safeParse({
       projectId: '11111111-1111-4111-8111-111111111111',
       parameters: [{ name: 'a'.repeat(257), dataType: 18, sensitive: false, required: false, value: '', clearSecret: false, description: '' }]

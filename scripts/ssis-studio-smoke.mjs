@@ -41,6 +41,7 @@ import {
   toolbarEdges,
   toolbarReach,
   toolbarAction,
+  toasts,
   toolboxRowFaults,
   widestGap
 } from './fixtures/ui.mjs'
@@ -972,6 +973,24 @@ try {
   await varsPane.evaluate(node => { node.style.width = '830px' })
   // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
+  // A wrong value, its refused save and the next key leave the grid as it is: no wider, and the field where it was.
+  const threshold = varsGrid.getByLabel('Value for RowThreshold', { exact: true })
+  const varsLayout = async () => ({ y: (await threshold.boundingBox()).y, overflow: await varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth) })
+  const varsBefore = await varsLayout(), varsRefusal = toasts(page).filter({ hasText: 'Cannot save package variables' })
+  await threshold.fill('abc')
+  await expect(varsGrid.getByText('Value is not a valid Int32 (DT_I4).', { exact: true })).toBeVisible()
+  expect(await varsLayout()).toEqual(varsBefore)
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsRefusal).toBeVisible()
+  await expect(threshold).toBeFocused()
+  expect(await varsLayout()).toEqual(varsBefore)
+  await threshold.press('End')
+  await threshold.press('d')
+  await expect(varsRefusal).toHaveCount(0)
+  expect(await varsLayout()).toEqual(varsBefore)
+  await threshold.fill('500')
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsBar.getByRole('button', { name: 'Saved', exact: true })).toBeVisible()
   // Narrower than its columns need, the grid scrolls instead of cutting a date or the text of a button.
   await varsPane.evaluate(node => { node.style.width = '540px' })
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBeGreaterThan(200)

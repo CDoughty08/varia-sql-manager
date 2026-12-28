@@ -2,6 +2,7 @@ import { dirname, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
+import { BackendError } from '../backend/errors'
 import {
   ssisCancelSchema,
   ssisCloseSolutionSchema,
@@ -106,7 +107,9 @@ function asFailure(error: unknown, fallback: string): ApiResult<never> {
   const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
     ? (error as { code: ErrorCode }).code
     : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
+  // Which row and field of a save was refused, for the editor to mark. Other details stay here.
+  const { row, field } = error instanceof BackendError ? error.details ?? {} : {}
+  return { ok: false, error: message, ...(code ? { code } : {}), ...(row !== undefined ? { details: { row, ...(field ? { field } : {}) } } : {}) }
 }
 
 /** Prompts the user explicitly before adding an external sibling `.dtproj` outside the solution directory. */

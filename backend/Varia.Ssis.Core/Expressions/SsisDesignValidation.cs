@@ -9,45 +9,38 @@ namespace Varia.Ssis.Core.Expressions;
 /// </summary>
 public static class SsisDesignValidation
 {
-    public const int MaxIdentifierChars = 256;
+    public const int MaxNameChars = 256;
 
     /// <summary>
-    /// Returns true when <paramref name="value"/> (after trimming) is a valid SSIS identifier
-    /// that can safely appear in <c>@[Namespace::Name]</c> and <c>@[$Project::Name]</c> syntax:
-    /// starts with a Unicode letter or underscore, followed only by letters, decimal digits, or underscores.
+    /// What is wrong with a name that <c>@[User::Name]</c> or <c>@[$Project::Name]</c> has to hold; null when nothing is.
+    /// SSIS takes any other name there, such as <c>Order Count</c>. validateSsisName in variable-validation.ts has the same rule.
     /// </summary>
-    public static bool IsValidIdentifier(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return false;
-        var trimmed = value.Trim();
-        if (trimmed.Length == 0 || trimmed.Length > MaxIdentifierChars) return false;
-
-        var first = true;
-        foreach (var rune in trimmed.EnumerateRunes())
-        {
-            if (first)
-            {
-                if (!Rune.IsLetter(rune) && rune.Value != '_') return false;
-                first = false;
-            }
-            else if (!Rune.IsLetter(rune) && !Rune.IsDigit(rune) && rune.Value != '_')
-            {
-                return false;
-            }
-        }
-        return !first;
-    }
-
-    public static string? ValidateIdentifier(string? value, string label)
+    public static string? ValidateName(string? value, string label)
     {
         var trimmed = value?.Trim() ?? string.Empty;
         if (trimmed.Length == 0)
             return $"{label} is required.";
-        if (trimmed.Length > MaxIdentifierChars)
-            return $"{label} exceeds maximum length of {MaxIdentifierChars} characters.";
-        if (!IsValidIdentifier(trimmed))
-            return $"{label} must start with a letter or '_' and contain only letters, digits, or '_'.";
-        return null;
+        if (trimmed.Length > MaxNameChars)
+            return $"{label} exceeds maximum length of {MaxNameChars} characters.";
+        return BreaksReference(trimmed) ? $"{label} cannot contain '[', ']', '::' or control characters." : null;
+    }
+
+    /// <summary>A namespace is followed by <c>::</c>, so it cannot end with a colon either.</summary>
+    public static string? ValidateNamespace(string? value) =>
+        ValidateName(value, "Variable namespace")
+        ?? (value!.TrimEnd().EndsWith(':') ? "Variable namespace cannot end with ':'." : null);
+
+    private static bool BreaksReference(string name)
+    {
+        if (name.Contains("::", StringComparison.Ordinal)) return true;
+        for (var i = 0; i < name.Length; i++)
+        {
+            var ch = name[i];
+            if (char.IsSurrogatePair(name, i)) i++;
+            // The last three are characters no XML file can hold.
+            else if (ch is '[' or ']' || char.IsControl(ch) || char.IsSurrogate(ch) || ch is '\uFFFE' or '\uFFFF') return true;
+        }
+        return false;
     }
 
     public static string? ValidateDesignValue(string? value, SsisDataType dataType)
@@ -55,25 +48,5 @@ public static class SsisDesignValidation
         if (SsisValue.TryParseDesignValue(value ?? string.Empty, dataType, out _))
             return null;
         return $"Value is not a valid {dataType.ToFriendlyName()} ({dataType.ToSsisString()}).";
-    }
-
-    public static string? ValidateVariableDesignValue(
-        string? value,
-        int dataTypeCode,
-        bool sensitive,
-        bool evaluateAsExpression,
-        string? expression)
-    {
-        if (sensitive || (evaluateAsExpression && !string.IsNullOrWhiteSpace(expression)))
-            return null;
-        var dt = SsisDataType.FromDtsxVariableTypeCode(dataTypeCode);
-        return ValidateDesignValue(value, dt);
-    }
-
-    public static string? ValidateProjectParamDesignValue(string? value, int dataTypeCode, bool sensitive)
-    {
-        if (sensitive) return null;
-        var dt = SsisDataType.FromProjectParamTypeCode(dataTypeCode);
-        return ValidateDesignValue(value, dt);
     }
 }

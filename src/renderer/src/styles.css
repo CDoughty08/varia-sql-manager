@@ -9025,6 +9025,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-env-override-val { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--varia-resultsGrid-linkForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .ssis-muted-cell { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .ssis-eval-preview-text { display: block; width: 100%; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; color: var(--varia-successForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+/* The message is longer than the column: cut in its cell, whole in the tooltip. */
+.ssis-vars-grid td > .ssis-pill.error { box-sizing: border-box; max-width: 100%; vertical-align: middle; }
+.ssis-vars-grid td > .ssis-pill.error > [data-icon] { flex: none; }
+.ssis-vars-grid td > .ssis-pill.error > span:not([data-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .ssis-fx-btn { display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 100%; min-width: 0; padding: 0 8px; border-radius: var(--varia-radius-sm); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); border: 1px solid var(--varia-editorGroup-border); background: var(--varia-tile-background); color: var(--varia-descriptionForeground); cursor: pointer; }
 .ssis-fx-btn.has-expr { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); border-color: var(--varia-focusBorder); }
