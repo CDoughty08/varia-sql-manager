@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Closing a running SSIS package tab or toggling Data Viewers froze its status:** Scrubbing Live Data Viewers on tab or panel close no longer drops subsequent execution logs, node statuses, or completion/cancellation events for the running package, so reopening the tab and pressing **Stop** updates the Run Bar cleanly to **Canceled**.
 
 ## [0.13.2] - 2026-12-26
 

@@ -14,13 +14,21 @@ import { ssisHostMethodPolicies, ssisHostMethods, ssisHostSensitiveResponseMetho
 import { SsisHostConnection } from '../src/main/ssis-host/connection'
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
 import { SsisDataViewerBufferStore, SsisExecutionService, registerSsisStudioExecutionIpc, type SsisExecutionServiceDeps } from '../src/main/ssis-studio/execution'
-import { buildDataViewerId, ssisDataViewerLimits, ssisExecutionLimits, type SsisDataViewerColumn, type SsisExecutionEvent, type SsisExecutionLogEntry } from '../src/shared/ssis-studio/execution'
+import { buildDataViewerId, ssisDataViewerAllowSchema, ssisDataViewerLimits, ssisExecutionLimits, type SsisDataViewerColumn, type SsisExecutionEvent, type SsisExecutionLogEntry } from '../src/shared/ssis-studio/execution'
 import { sqlTypeLabel } from '../src/renderer/src/grid/measure'
 import { selectAll } from '../src/renderer/src/grid/selection'
 import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, dataViewerWidest, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
-import { viewerSampleNote, viewerStatusBadge } from '../src/renderer/src/ssis-studio/DataViewerPanel'
+import {
+  clearReopenedViewerTombstones,
+  filterTombstonedLiveViewers,
+  pruneStaleRunViewerTombstones,
+  recordClosedViewerTombstones,
+  viewerSampleNote,
+  viewerStatusBadge
+} from '../src/renderer/src/ssis-studio/DataViewerPanel'
 import { canvasStatusLabels, runStatusChip } from '../src/renderer/src/ssis-studio/run-status-labels'
-import { boundedLog } from '../src/renderer/src/ssis-studio/services/execution-reducer'
+import { boundedLog, SsisExecutionEventReducer } from '../src/renderer/src/ssis-studio/services/execution-reducer'
+import { initialSsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 import { buildExecutionOutputGroups } from '../src/renderer/src/ssis-studio/ExecutionOutputLog'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
@@ -1265,5 +1273,1044 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
       const declared = /const int MaxBatchRows = ([\d_]+);/.exec(readFileSync(file, 'utf8'))?.[1]
       expect(Number(declared?.replaceAll('_', '')), file).toBe(ssisDataViewerLimits.maxBatchRows)
     }
+  })
+
+  it('keeps log, nodeStatus, and completed events flowing after a package-wide viewer scrub while dropping viewer batches', () => {
+    const trackLocalLongRun = vi.fn()
+    const releaseLocalLongRun = vi.fn()
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun,
+      releaseLocalLongRun
+    })
+    let snap = initialSsisStudioSnapshot('linux')
+
+    snap = reducer.reduceExecutionEventBatch(snap, [{
+      type: 'started',
+      runId: 'run-loop',
+      packageId: 'pkg-loop',
+      packageName: 'LongLoop.dtsx',
+      scope: 'package',
+      targetBand: '16.0',
+      ssisHostPid: 42,
+      skippedExecutableIds: []
+    }])
+    expect(snap.executionsByPackage['pkg-loop']?.status).toBe('running')
+
+    // Package-wide viewer scrub (no viewerId) must only tombstone viewer events, never the run itself.
+    reducer.rememberViewerTombstone('run-loop', undefined, 'pkg-loop')
+    expect(reducer.tombstonedViewerRunPackages.has('run-loop\0pkg-loop')).toBe(true)
+    expect(reducer.tombstonedRunPackages.has('run-loop\0pkg-loop')).toBe(false)
+    expect(reducer.isViewerTombstoned('run-loop', 'dv-any', 'pkg-loop')).toBe(true)
+
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'viewerMeta',
+        runId: 'run-loop',
+        packageId: 'pkg-loop',
+        viewerId: 'dv-1',
+        taskId: 'dft-1',
+        pathId: 'path-1',
+        pathName: 'Main Path',
+        iterationIndex: 1,
+        columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+        optimizedOutCount: 0,
+        columnsTruncated: false,
+        paused: false
+      },
+      {
+        type: 'viewerBatch',
+        runId: 'run-loop',
+        packageId: 'pkg-loop',
+        viewerId: 'dv-1',
+        seq: 1,
+        iterationIndex: 1,
+        bufferIndex: 1,
+        rows: [['100']],
+        totalRowsSeen: 1,
+        rowsSampled: 1,
+        truncatedCells: 0,
+        rowsCapped: false,
+        bytesCapped: false,
+        paused: false,
+        endOfRowset: false
+      },
+      {
+        type: 'nodeStatus',
+        runId: 'run-loop',
+        packageId: 'pkg-loop',
+        updates: [{ executableId: 'task-1', name: 'Loop Body', status: 'running' }]
+      },
+      {
+        type: 'log',
+        runId: 'run-loop',
+        packageId: 'pkg-loop',
+        entries: [{ seq: 1, timestamp: '2026-12-06T03:00:01.000Z', level: 'info', source: 'Loop Body', message: 'Iteration 5' }]
+      }
+    ])
+
+    expect(snap.liveViewersByPackage['pkg-loop']).toBeUndefined()
+    expect(snap.executionsByPackage['pkg-loop']?.nodeStatuses['task-1']).toBe('running')
+    expect(snap.executionsByPackage['pkg-loop']?.logs.map(e => e.message)).toEqual(['Iteration 5'])
+
+    snap = reducer.reduceExecutionEventBatch(snap, [{
+      type: 'completed',
+      runId: 'run-loop',
+      packageId: 'pkg-loop',
+      status: 'cancelled',
+      elapsedMs: 1530,
+      errorCount: 0,
+      warningCount: 0,
+      droppedEvents: 0,
+      message: 'Canceled by user'
+    }])
+
+    expect(snap.executionsByPackage['pkg-loop']?.status).toBe('cancelled')
+    expect(snap.executionsByPackage['pkg-loop']?.nodeStatuses['task-1']).toBe('cancelled')
+    expect(snap.executionsByPackage['pkg-loop']?.elapsedMs).toBe(1530)
+    expect(releaseLocalLongRun).toHaveBeenCalledWith('run-loop')
+  })
+
+  it('keeps reporting status and cancellation across package tab close/reopen and Data Viewers off/on toggles', async () => {
+    let execListener: ((event: SsisExecutionEvent) => void) | undefined
+    const stopExecution = vi.fn(async ({ runId }: { runId: string }) => ({ ok: true as const, value: { runId, stopped: true, found: true } }))
+    const scrubSpy = vi.fn(async () => ({ ok: true as const, value: { scrubbed: 1 } }))
+    const controlSpy = vi.fn(async (input: { runId: string; viewerId: string; action: string }) => ({
+      ok: true as const,
+      value: { runId: input.runId, viewerId: input.viewerId, action: input.action, applied: true, found: true, state: 'detached' }
+    }))
+    const startExecution = vi.fn(async () => ({
+      ok: true as const,
+      value: { supported: true as const, runId: 'run-1', packageName: 'LongLoop.dtsx', scope: 'package' as const, targetBand: '16.0' }
+    }))
+    const workspace = {
+      kind: 'solution' as const,
+      solutionId: 'sol-1',
+      name: 'ContosoEtl',
+      trusted: true,
+      projects: [{
+        id: 'proj-1',
+        name: 'SalesEtl',
+        state: 'loaded' as const,
+        trusted: true,
+        packages: [{ id: 'pkg-1', name: 'LongLoop.dtsx', relativePath: 'LongLoop.dtsx', protectionLevel: 'DontSaveSensitive' }],
+        connectionManagers: []
+      }]
+    }
+    const studio = new SsisStudioService({
+      platform: 'linux',
+      confirmClose: async () => ({ ok: true, value: 'discard' }),
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: workspace }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { available: true, entries: [] } }),
+        startExecution,
+        stopExecution,
+        controlDataViewer: controlSpy,
+        scrubDataViewers: scrubSpy,
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => {
+          execListener = cb
+          return () => { execListener = undefined }
+        }
+      } as never
+    })
+    await vi.waitFor(() => expect(studio.getSnapshot().workspace.kind).toBe('solution'))
+
+    const longRunDispose = vi.fn()
+    const longRunsSub = studio.useLongRuns({ begin: () => ({ dispose: longRunDispose }) })
+
+    studio.openPackage({ id: 'pkg-1', name: 'LongLoop.dtsx', projectId: 'proj-1' })
+    await studio.startLocalExecution({ packageId: 'pkg-1', scope: 'package' }, 'LongLoop.dtsx')
+    execListener?.({
+      type: 'started',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      packageName: 'LongLoop.dtsx',
+      scope: 'package',
+      targetBand: '16.0',
+      ssisHostPid: 101,
+      skippedExecutableIds: []
+    })
+    execListener?.({
+      type: 'viewerMeta',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-1',
+      taskId: 'dft-1',
+      pathId: 'path-1',
+      pathName: 'Path 1',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    execListener?.({
+      type: 'viewerBatch',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-1',
+      seq: 1,
+      iterationIndex: 1,
+      bufferIndex: 1,
+      rows: [['1']],
+      totalRowsSeen: 1,
+      rowsSampled: 1,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    })
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']?.['dv-1']?.rows).toHaveLength(1)
+
+    // 1. Toggle Data Viewers OFF during run: detaches/scrubs viewers, drops late batches, keeps run telemetry flowing.
+    studio.detachActiveDataViewers('pkg-1')
+    studio.scrubDataViewers('pkg-1')
+    execListener?.({
+      type: 'viewerBatch',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-1',
+      seq: 2,
+      iterationIndex: 1,
+      bufferIndex: 2,
+      rows: [['late-dv1']],
+      totalRowsSeen: 2,
+      rowsSampled: 2,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    })
+    execListener?.({
+      type: 'viewerMeta',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-2',
+      taskId: 'dft-2',
+      pathId: 'path-2',
+      pathName: 'Path 2',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']).toBeUndefined()
+
+    // 2. Toggle Data Viewers BACK ON during the same active run: detached dv-1 stays dropped, future dv-2 streams in.
+    studio.clearViewerPackageTombstone('pkg-1')
+    execListener?.({
+      type: 'viewerBatch',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-1',
+      seq: 3,
+      iterationIndex: 1,
+      bufferIndex: 3,
+      rows: [['still-dropped-dv1']],
+      totalRowsSeen: 3,
+      rowsSampled: 3,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    })
+    execListener?.({
+      type: 'viewerMeta',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-2',
+      taskId: 'dft-2',
+      pathId: 'path-2',
+      pathName: 'Path 2',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    execListener?.({
+      type: 'viewerBatch',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-2',
+      seq: 1,
+      iterationIndex: 1,
+      bufferIndex: 1,
+      rows: [['live-dv2']],
+      totalRowsSeen: 1,
+      rowsSampled: 1,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    })
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']?.['dv-1']).toBeUndefined()
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']?.['dv-2']?.rows).toEqual([['live-dv2']])
+
+    // 3. Close package tab while running, emit log & nodeStatus while closed, reopen tab, then Stop -> Canceled.
+    studio.closePackage('pkg-1')
+    expect(studio.getSnapshot().openPackages).toHaveLength(0)
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']).toBeUndefined()
+
+    execListener?.({
+      type: 'log',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      entries: [{ seq: 10, timestamp: '2026-12-06T03:00:05.000Z', level: 'info', source: 'Loop', message: 'Still ticking while closed' }]
+    })
+    execListener?.({
+      type: 'nodeStatus',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      updates: [{ executableId: 'loop-1', name: 'Loop', status: 'running' }]
+    })
+    studio.flushPendingExecutionEvents()
+    expect(studio.getSnapshot().executionsByPackage['pkg-1']?.logs.map(e => e.message)).toContain('Still ticking while closed')
+    expect(studio.getSnapshot().executionsByPackage['pkg-1']?.nodeStatuses['loop-1']).toBe('running')
+
+    studio.openPackage({ id: 'pkg-1', name: 'LongLoop.dtsx', projectId: 'proj-1' })
+    await studio.stopLocalExecution('run-1')
+    expect(stopExecution).toHaveBeenCalledWith({ runId: 'run-1' })
+
+    execListener?.({
+      type: 'completed',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      status: 'cancelled',
+      elapsedMs: 2100,
+      errorCount: 0,
+      warningCount: 0,
+      droppedEvents: 0,
+      message: 'Execution canceled.'
+    })
+    expect(studio.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('cancelled')
+    expect(studio.getSnapshot().executionsByPackage['pkg-1']?.nodeStatuses['loop-1']).toBe('cancelled')
+    expect(longRunDispose).toHaveBeenCalledTimes(1)
+
+    // clearViewerPackageTombstone must NOT un-tombstone a finished run's late viewer events.
+    studio.clearViewerPackageTombstone('pkg-1')
+    execListener?.({
+      type: 'viewerMeta',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-late-after-cancel',
+      taskId: 'dft-3',
+      pathId: 'path-3',
+      pathName: 'Path 3',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']).toBeUndefined()
+
+    // 4. Starting a new run accepts new viewers while keeping prior run's late viewer events dropped.
+    startExecution.mockResolvedValueOnce({
+      ok: true as const,
+      value: { supported: true as const, runId: 'run-2', packageName: 'LongLoop.dtsx', scope: 'package' as const, targetBand: '16.0' }
+    })
+    await studio.startLocalExecution({ packageId: 'pkg-1', scope: 'package' }, 'LongLoop.dtsx')
+    execListener?.({
+      type: 'viewerMeta',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-old-run',
+      taskId: 'dft-1',
+      pathId: 'path-1',
+      pathName: 'Old',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    execListener?.({
+      type: 'viewerMeta',
+      runId: 'run-2',
+      packageId: 'pkg-1',
+      viewerId: 'dv-1',
+      taskId: 'dft-1',
+      pathId: 'path-1',
+      pathName: 'Fresh Run',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']?.['dv-old-run']).toBeUndefined()
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']?.['dv-1']?.pathName).toBe('Fresh Run')
+
+    // 5. Solution close / deactivate (stopActiveExecutions) STILL tombstones the whole run.
+    await studio.deactivate()
+    execListener?.({
+      type: 'log',
+      runId: 'run-2',
+      packageId: 'pkg-1',
+      entries: [{ seq: 99, timestamp: '2026-12-06T03:00:10.000Z', level: 'info', source: 'Loop', message: 'Late after deactivate' }]
+    })
+    execListener?.({
+      type: 'viewerBatch',
+      runId: 'run-2',
+      packageId: 'pkg-1',
+      viewerId: 'dv-1',
+      seq: 99,
+      iterationIndex: 1,
+      bufferIndex: 99,
+      rows: [['late-after-deactivate']],
+      totalRowsSeen: 1,
+      rowsSampled: 1,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    })
+    execListener?.({
+      type: 'completed',
+      runId: 'run-2',
+      packageId: 'pkg-1',
+      status: 'cancelled',
+      elapsedMs: 300,
+      errorCount: 0,
+      warningCount: 0,
+      droppedEvents: 0,
+      message: 'Late completion'
+    })
+    studio.flushPendingExecutionEvents()
+    // All events for run-2 were dropped by tombstonedRunPackages: logs stayed empty, status never updated, viewer stayed scrubbed.
+    expect(studio.getSnapshot().executionsByPackage['pkg-1']?.logs).toEqual([])
+    expect(studio.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('starting')
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-1']).toBeUndefined()
+
+    longRunsSub.dispose()
+    studio.dispose()
+  })
+
+  it('syncs active-run viewer un-tombstoning to Main so future viewers export after OFF->ON toggle while scrubbed viewers stay tombstoned', async () => {
+    let activeRuns: readonly { readonly runId: string; readonly packageId: string; readonly packageName: string; readonly scope: 'package'; readonly status: 'running'; readonly targetBand: '16.0'; readonly startedAt: string }[] = [{
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      packageName: 'Sync.dtsx',
+      scope: 'package',
+      status: 'running',
+      targetBand: '16.0',
+      startedAt: '2026-12-06T03:00:00.000Z'
+    }]
+    const writtenFiles = new Map<string, string>()
+    const execService = new SsisExecutionService({
+      session: {} as unknown as SsisExecutionServiceDeps['session'],
+      trust: { isTrusted: async () => true },
+      client: {
+        supported: true,
+        getActiveRuns: () => activeRuns,
+        getActiveForPackage: () => activeRuns[0] ?? null
+      } as unknown as SsisExecutionServiceDeps['client'],
+      chooseExportFile: async (_suggested, fmt) => ({ path: '/tmp/dv2.csv', format: fmt ?? 'csv' }),
+      writeExportFile: async (path, data) => { writtenFiles.set(path, Buffer.from(data).toString('utf8')) }
+    })
+
+    const handlers = new Map<string, (event: unknown, arg: unknown) => Promise<unknown>>()
+    registerSsisStudioExecutionIpc({
+      ipcMain: { handle: (channel, fn) => { handlers.set(channel, fn as never) } },
+      trusted: () => true,
+      execution: execService
+    })
+    const invoke = <T>(channel: string, arg?: unknown) => handlers.get(channel)!({}, arg) as Promise<T>
+
+    let execListener: ((event: SsisExecutionEvent) => void) | undefined
+    const emit = (event: SsisExecutionEvent) => {
+      execService.recordExecutionEvent(event)
+      execListener?.(event)
+    }
+
+    const studio = new SsisStudioService({
+      platform: 'linux',
+      confirmClose: async () => ({ ok: true, value: 'discard' }),
+      ssisStudio: {
+        scrubDataViewers: (input?: unknown) => invoke('varia:ssis-studio-viewer-scrub', input),
+        clearViewerPackageTombstone: (input: unknown) => invoke('varia:ssis-studio-viewer-allow', input),
+        exportDataViewer: (input: unknown) => invoke('varia:ssis-studio-viewer-export', input),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => {
+          execListener = cb
+          return () => { execListener = undefined }
+        }
+      } as never
+    })
+
+    emit({
+      type: 'started',
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      packageName: 'Sync.dtsx',
+      scope: 'package',
+      targetBand: '16.0',
+      ssisHostPid: 55,
+      skippedExecutableIds: []
+    })
+    emit({
+      type: 'viewerMeta',
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      viewerId: 'dv-1',
+      taskId: 'dft-1',
+      pathId: 'path-1',
+      pathName: 'Path 1',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    emit({
+      type: 'viewerBatch',
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      viewerId: 'dv-1',
+      seq: 1,
+      iterationIndex: 1,
+      bufferIndex: 1,
+      rows: [['secret-1']],
+      totalRowsSeen: 1,
+      rowsSampled: 1,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    })
+    expect(execService.viewerBuffers.getBuffer('run-sync', 'dv-1')?.rows).toEqual([['secret-1']])
+
+    // Close Data Viewers -> scrubs dv-1 and tombstones run-sync in both Renderer and Main.
+    studio.scrubDataViewers('pkg-sync')
+    await Promise.resolve()
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-sync']).toBeUndefined()
+    expect(execService.viewerBuffers.getBuffer('run-sync', 'dv-1')).toBeUndefined()
+
+    // Reopen Data Viewers while run-sync is still active -> clears run-wide tombstone in both Renderer and Main.
+    studio.clearViewerPackageTombstone('pkg-sync')
+    await Promise.resolve()
+
+    // Already-scrubbed dv-1 stays permanently tombstoned in both Renderer and Main (P0-13).
+    emit({
+      type: 'viewerBatch',
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      viewerId: 'dv-1',
+      seq: 2,
+      iterationIndex: 1,
+      bufferIndex: 2,
+      rows: [['resurrected-secret']],
+      totalRowsSeen: 2,
+      rowsSampled: 2,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    })
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-sync']?.['dv-1']).toBeUndefined()
+    expect(execService.viewerBuffers.getBuffer('run-sync', 'dv-1')).toBeUndefined()
+    await expect(studio.exportDataViewer({ runId: 'run-sync', viewerId: 'dv-1', format: 'csv' })).rejects.toThrow(/No buffered Data Viewer data/)
+
+    // Future viewer dv-2 buffers in both Renderer and Main, and Export succeeds.
+    emit({
+      type: 'viewerMeta',
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      viewerId: 'dv-2',
+      taskId: 'dft-2',
+      pathId: 'path-2',
+      pathName: 'Path 2',
+      iterationIndex: 1,
+      columns: [{ name: 'Code', lineageId: '2', dataType: 'DT_WSTR' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    emit({
+      type: 'viewerBatch',
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      viewerId: 'dv-2',
+      seq: 1,
+      iterationIndex: 1,
+      bufferIndex: 1,
+      rows: [['OK-42']],
+      totalRowsSeen: 1,
+      rowsSampled: 1,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: true
+    })
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-sync']?.['dv-2']?.rows).toEqual([['OK-42']])
+    expect(execService.viewerBuffers.getBuffer('run-sync', 'dv-2')?.rows).toEqual([['OK-42']])
+    const exported = await studio.exportDataViewer({ runId: 'run-sync', viewerId: 'dv-2', format: 'csv', includeHeaders: true })
+    expect(exported?.rows).toBe(1)
+    expect(writtenFiles.get('/tmp/dv2.csv')).toContain('OK-42')
+
+    // Once the run finishes and is scrubbed, Main refuses to un-tombstone it.
+    studio.scrubDataViewers('pkg-sync')
+    await Promise.resolve()
+    activeRuns = []
+    emit({
+      type: 'completed',
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      status: 'succeeded',
+      elapsedMs: 500,
+      errorCount: 0,
+      warningCount: 0,
+      droppedEvents: 0,
+      message: 'Done'
+    })
+    expect(execService.clearViewerPackageTombstone({ packageId: 'pkg-sync', runId: 'run-sync' })).toEqual({ cleared: false })
+    emit({
+      type: 'viewerMeta',
+      runId: 'run-sync',
+      packageId: 'pkg-sync',
+      viewerId: 'dv-3',
+      taskId: 'dft-3',
+      pathId: 'path-3',
+      pathName: 'Late',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '3', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    expect(execService.viewerBuffers.getBuffer('run-sync', 'dv-3')).toBeUndefined()
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-sync']).toBeUndefined()
+
+    studio.dispose()
+  })
+
+  it('bounds all tombstone sets with FIFO eviction without evicting on duplicate adds', () => {
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun: () => {},
+      releaseLocalLongRun: () => {}
+    })
+    for (let i = 0; i < 500; i++) {
+      reducer.rememberViewerTombstone(`vrun-${i}`, undefined, `pkg-${i}`)
+      reducer.rememberRunPackageTombstone(`rrun-${i}`, `pkg-${i}`)
+    }
+    // Re-adding an existing key at capacity must not evict the oldest entry.
+    reducer.rememberViewerTombstone('vrun-499', undefined, 'pkg-499')
+    reducer.rememberRunPackageTombstone('rrun-499', 'pkg-499')
+    expect(reducer.tombstonedViewerRunPackages.has('vrun-0\0pkg-0')).toBe(true)
+    expect(reducer.tombstonedRunPackages.has('rrun-0\0pkg-0')).toBe(true)
+
+    // Adding a 501st distinct key evicts only the oldest entry and keeps size capped at 500.
+    reducer.rememberViewerTombstone('vrun-500', undefined, 'pkg-500')
+    reducer.rememberRunPackageTombstone('rrun-500', 'pkg-500')
+    expect(reducer.tombstonedViewerRunPackages.size).toBe(500)
+    expect(reducer.tombstonedViewerRunPackages.has('vrun-0\0pkg-0')).toBe(false)
+    expect(reducer.tombstonedViewerRunPackages.has('vrun-500\0pkg-500')).toBe(true)
+    expect(reducer.tombstonedRunPackages.size).toBe(500)
+    expect(reducer.tombstonedRunPackages.has('rrun-0\0pkg-0')).toBe(false)
+    expect(reducer.tombstonedRunPackages.has('rrun-500\0pkg-500')).toBe(true)
+  })
+
+  it('drops orphaned column-less viewerBatch events after reopening mid-stream and blocks varia:ssis-studio-viewer-allow across Main teardown, stop, reset, deleted package, and untrusted IPC', async () => {
+    // 1. Strict schema validation for varia:ssis-studio-viewer-allow
+    expect(ssisDataViewerAllowSchema.safeParse({ packageId: 'pkg-1' }).success).toBe(true)
+    expect(ssisDataViewerAllowSchema.safeParse({ packageId: 'pkg-1', runId: 'run-1' }).success).toBe(true)
+    expect(ssisDataViewerAllowSchema.safeParse({}).success).toBe(false)
+    expect(ssisDataViewerAllowSchema.safeParse({ packageId: '' }).success).toBe(false)
+    expect(ssisDataViewerAllowSchema.safeParse({ packageId: 'x'.repeat(257) }).success).toBe(false)
+    expect(ssisDataViewerAllowSchema.safeParse({ packageId: 'pkg-1', runId: 'r'.repeat(ssisExecutionLimits.maxRunIdChars + 1) }).success).toBe(false)
+    expect(ssisDataViewerAllowSchema.safeParse({ packageId: 'pkg-1', extra: true }).success).toBe(false)
+
+    // 2. Untrusted IPC sender rejected
+    let packageExists = true
+    const activeRuns = [{
+      runId: 'run-sec',
+      packageId: 'pkg-sec',
+      packageName: 'Sec.dtsx',
+      scope: 'package' as const,
+      status: 'running' as const,
+      targetBand: '16.0',
+      startedAt: '2026-12-06T03:00:00.000Z'
+    }]
+    const stopSpy = vi.fn(async (runId: string) => ({ runId, stopped: true, found: true }))
+    const resetSpy = vi.fn(async () => {})
+    const execService = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: (id: string) => {
+          if (!packageExists || id !== 'pkg-sec') throw new Error('Package removed')
+          return { packageId: id, canonicalRoot: '/repo', canonicalPath: '/repo/Sec.dtsx', relativePath: 'Sec.dtsx', targetServerVersion: 'SQLServer2022' }
+        },
+        invokeBackend: async () => { throw new Error('unused') }
+      } as unknown as SsisExecutionServiceDeps['session'],
+      trust: { isTrusted: async () => true },
+      client: {
+        supported: true,
+        getActiveRuns: () => activeRuns,
+        getActiveForPackage: () => activeRuns[0] ?? null,
+        stop: stopSpy,
+        reset: resetSpy
+      } as unknown as SsisExecutionServiceDeps['client']
+    })
+
+    let isTrustedSender = false
+    const handlers = new Map<string, (event: unknown, arg: unknown) => Promise<unknown>>()
+    registerSsisStudioExecutionIpc({
+      ipcMain: { handle: (channel, fn) => { handlers.set(channel, fn as never) } },
+      trusted: () => isTrustedSender,
+      execution: execService
+    })
+    const allowHandler = handlers.get('varia:ssis-studio-viewer-allow')!
+    const scrubHandler = handlers.get('varia:ssis-studio-viewer-scrub')!
+    expect(await allowHandler({}, { packageId: 'pkg-sec' })).toEqual({ ok: false, error: 'Untrusted IPC sender.' })
+    isTrustedSender = true
+    expect(await allowHandler({}, { packageId: 'pkg-sec', extra: 1 })).toMatchObject({ ok: false })
+
+    // 3. Reopening mid-stream after viewerMeta was dropped must drop orphaned column-less viewerBatch in Main & Renderer,
+    //    then accept a fresh viewerMeta + viewerBatch on the next iteration.
+    let execListener: ((event: SsisExecutionEvent) => void) | undefined
+    const studio = new SsisStudioService({
+      platform: 'linux',
+      confirmClose: async () => ({ ok: true, value: 'discard' }),
+      ssisStudio: {
+        scrubDataViewers: (input?: unknown) => scrubHandler({}, input),
+        clearViewerPackageTombstone: (input: unknown) => allowHandler({}, input),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => {
+          execListener = cb
+          return () => { execListener = undefined }
+        }
+      } as never
+    })
+    const emit = (event: SsisExecutionEvent) => {
+      execService.recordExecutionEvent(event)
+      execListener?.(event)
+    }
+
+    emit({ type: 'started', runId: 'run-sec', packageId: 'pkg-sec', packageName: 'Sec.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+    studio.scrubDataViewers('pkg-sec')
+    await Promise.resolve()
+
+    // While closed, dv-mid's viewerMeta arrives and is dropped.
+    emit({
+      type: 'viewerMeta',
+      runId: 'run-sec',
+      packageId: 'pkg-sec',
+      viewerId: 'dv-mid',
+      taskId: 'dft-1',
+      pathId: 'path-1',
+      pathName: 'Mid',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+
+    // User reopens Data Viewers mid-stream before next batch -> orphaned viewerBatch MUST be dropped (0 columns).
+    studio.clearViewerPackageTombstone('pkg-sec')
+    await Promise.resolve()
+    emit({
+      type: 'viewerBatch',
+      runId: 'run-sec',
+      packageId: 'pkg-sec',
+      viewerId: 'dv-mid',
+      seq: 2,
+      iterationIndex: 1,
+      bufferIndex: 2,
+      rows: [['orphaned-secret']],
+      totalRowsSeen: 2,
+      rowsSampled: 2,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    })
+    expect(execService.viewerBuffers.getBuffer('run-sec', 'dv-mid')).toBeUndefined()
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-sec']).toBeUndefined()
+
+    // Next iteration sends fresh viewerMeta + viewerBatch -> accepted cleanly.
+    emit({
+      type: 'viewerMeta',
+      runId: 'run-sec',
+      packageId: 'pkg-sec',
+      viewerId: 'dv-mid',
+      taskId: 'dft-1',
+      pathId: 'path-1',
+      pathName: 'Mid',
+      iterationIndex: 2,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    emit({
+      type: 'viewerBatch',
+      runId: 'run-sec',
+      packageId: 'pkg-sec',
+      viewerId: 'dv-mid',
+      seq: 3,
+      iterationIndex: 2,
+      bufferIndex: 3,
+      rows: [['iter2-ok']],
+      totalRowsSeen: 3,
+      rowsSampled: 1,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: true
+    })
+    expect(execService.viewerBuffers.getBuffer('run-sec', 'dv-mid')?.rows).toEqual([['iter2-ok']])
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-sec']?.['dv-mid']?.rows).toEqual([['iter2-ok']])
+
+    // 4. Deleted package fails closed even if run is still in activeRuns.
+    await scrubHandler({}, { packageId: 'pkg-sec' })
+    packageExists = false
+    expect(await allowHandler({}, { packageId: 'pkg-sec', runId: 'run-sec' })).toEqual({ ok: true, value: { cleared: false } })
+    packageExists = true
+
+    // 5. Stopping run cannot be un-tombstoned during stop grace window.
+    await execService.stop('run-sec')
+    expect(await allowHandler({}, { packageId: 'pkg-sec', runId: 'run-sec' })).toEqual({ ok: true, value: { cleared: false } })
+
+    // 6. Main-initiated teardown scrub (non-reversible) and reset() lock the run irreversibly.
+    const execService2 = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: (id: string) => ({ packageId: id, canonicalRoot: '/repo', canonicalPath: '/repo/Sec.dtsx', relativePath: 'Sec.dtsx', targetServerVersion: 'SQLServer2022' }),
+        invokeBackend: async () => { throw new Error('unused') }
+      } as unknown as SsisExecutionServiceDeps['session'],
+      trust: { isTrusted: async () => true },
+      client: {
+        supported: true,
+        getActiveRuns: () => activeRuns,
+        getActiveForPackage: () => activeRuns[0] ?? null,
+        stop: stopSpy,
+        reset: resetSpy
+      } as unknown as SsisExecutionServiceDeps['client']
+    })
+    execService2.scrubDataViewers({ packageId: 'pkg-sec' })
+    expect(execService2.clearViewerPackageTombstone({ packageId: 'pkg-sec', runId: 'run-sec' })).toEqual({ cleared: false })
+    execService2.recordExecutionEvent({
+      type: 'viewerMeta',
+      runId: 'run-sec',
+      packageId: 'pkg-sec',
+      viewerId: 'dv-after-teardown',
+      taskId: 'dft-1',
+      pathId: 'path-1',
+      pathName: 'Teardown',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    expect(execService2.viewerBuffers.getBuffer('run-sec', 'dv-after-teardown')).toBeUndefined()
+
+    const execService3 = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: (id: string) => ({ packageId: id, canonicalRoot: '/repo', canonicalPath: '/repo/Sec.dtsx', relativePath: 'Sec.dtsx', targetServerVersion: 'SQLServer2022' }),
+        invokeBackend: async () => { throw new Error('unused') }
+      } as unknown as SsisExecutionServiceDeps['session'],
+      trust: { isTrusted: async () => true },
+      client: {
+        supported: true,
+        getActiveRuns: () => activeRuns,
+        getActiveForPackage: () => activeRuns[0] ?? null,
+        stop: stopSpy,
+        reset: resetSpy
+      } as unknown as SsisExecutionServiceDeps['client']
+    })
+    await execService3.reset()
+    expect(execService3.clearViewerPackageTombstone({ packageId: 'pkg-sec', runId: 'run-sec' })).toEqual({ cleared: false })
+
+    // 7. Renderer clearViewerPackageTombstone refuses to invoke Main IPC after deactivate() tombstones the whole run.
+    const allowSpy = vi.fn(async () => ({ ok: true as const, value: { cleared: true } }))
+    let listener2: ((event: SsisExecutionEvent) => void) | undefined
+    const studio2 = new SsisStudioService({
+      platform: 'linux',
+      confirmClose: async () => ({ ok: true, value: 'discard' }),
+      ssisStudio: {
+        clearViewerPackageTombstone: allowSpy,
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => {
+          listener2 = cb
+          return () => { listener2 = undefined }
+        }
+      } as never
+    })
+    listener2?.({ type: 'started', runId: 'run-deact', packageId: 'pkg-deact', packageName: 'D.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+    await studio2.deactivate()
+    studio2.clearViewerPackageTombstone('pkg-deact')
+    expect(allowSpy).not.toHaveBeenCalled()
+
+    studio.dispose()
+    studio2.dispose()
+  })
+
+  it('keeps Renderer and Main in sync during Stop grace window, avoids cloning snapshots on dropped orphaned batches, tombstones buffered runs on empty scrub, ignores bogus stop runIds, and enforces panel tombstone helpers', async () => {
+    // 1. Renderer stopLocalExecution -> clearViewerPackageTombstone during stop grace window stays tombstoned in both Renderer and Main.
+    const allowSpy = vi.fn(async () => ({ ok: true as const, value: { cleared: false } }))
+    const stopExecSpy = vi.fn(async ({ runId }: { runId: string }) => ({ ok: true as const, value: { runId, stopped: true, found: true } }))
+    let listener: ((event: SsisExecutionEvent) => void) | undefined
+    const studio = new SsisStudioService({
+      platform: 'linux',
+      confirmClose: async () => ({ ok: true, value: 'discard' }),
+      ssisStudio: {
+        stopExecution: stopExecSpy,
+        clearViewerPackageTombstone: allowSpy,
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => {
+          listener = cb
+          return () => { listener = undefined }
+        }
+      } as never
+    })
+    listener?.({ type: 'started', runId: 'run-grace', packageId: 'pkg-grace', packageName: 'Grace.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+    studio.scrubDataViewers('pkg-grace')
+    await studio.stopLocalExecution('run-grace')
+    // Before 'completed' arrives, toggling Data Viewers back ON must NOT clear the tombstone or invoke Main IPC.
+    studio.clearViewerPackageTombstone('pkg-grace')
+    expect(allowSpy).not.toHaveBeenCalled()
+    listener?.({
+      type: 'viewerMeta',
+      runId: 'run-grace',
+      packageId: 'pkg-grace',
+      viewerId: 'dv-grace',
+      taskId: 'dft-1',
+      pathId: 'p1',
+      pathName: 'Grace Path',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    expect(studio.getSnapshot().liveViewersByPackage['pkg-grace']).toBeUndefined()
+    studio.dispose()
+
+    // 2. Dropped orphaned viewerBatch must not clone/publish a new snapshot reference in SsisExecutionEventReducer.
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun: () => {},
+      releaseLocalLongRun: () => {}
+    })
+    const baseSnap = initialSsisStudioSnapshot('linux')
+    const afterOrphan = reducer.reduceExecutionEventBatch(baseSnap, [{
+      type: 'viewerBatch',
+      runId: 'run-orphan',
+      packageId: 'pkg-orphan',
+      viewerId: 'dv-orphan',
+      seq: 1,
+      iterationIndex: 1,
+      bufferIndex: 1,
+      rows: [['ignored']],
+      totalRowsSeen: 1,
+      rowsSampled: 1,
+      truncatedCells: 0,
+      rowsCapped: false,
+      bytesCapped: false,
+      paused: false,
+      endOfRowset: false
+    }])
+    expect(afterOrphan).toBe(baseSnap)
+
+    // 3. SsisDataViewerBufferStore.scrub({}, { reversible: true }) tombstones buffered non-active runs too.
+    const store = new SsisDataViewerBufferStore()
+    store.recordEvent({
+      type: 'viewerMeta',
+      runId: 'run-finished',
+      packageId: 'pkg-fin',
+      viewerId: 'dv-1',
+      taskId: 'dft-1',
+      pathId: 'p1',
+      pathName: 'P1',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    expect(store.scrub({}, { reversible: true })).toBe(1)
+    store.recordEvent({
+      type: 'viewerMeta',
+      runId: 'run-finished',
+      packageId: 'pkg-fin',
+      viewerId: 'dv-sibling',
+      taskId: 'dft-2',
+      pathId: 'p2',
+      pathName: 'P2',
+      iterationIndex: 1,
+      columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }],
+      optimizedOutCount: 0,
+      columnsTruncated: false,
+      paused: false
+    })
+    expect(store.getBuffer('run-finished', 'dv-sibling')).toBeUndefined()
+
+    // 4. Bogus stop(runId) calls must not evict a real active run from stoppingRuns.
+    const activeRun = {
+      runId: 'run-real',
+      packageId: 'pkg-real',
+      packageName: 'Real.dtsx',
+      scope: 'package' as const,
+      status: 'running' as const,
+      targetBand: '16.0',
+      startedAt: '2026-12-06T03:00:00.000Z'
+    }
+    const execService = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: (id: string) => ({ packageId: id, canonicalRoot: '/repo', canonicalPath: '/repo/Real.dtsx', relativePath: 'Real.dtsx', targetServerVersion: 'SQLServer2022' }),
+        invokeBackend: async () => { throw new Error('unused') }
+      } as unknown as SsisExecutionServiceDeps['session'],
+      trust: { isTrusted: async () => true },
+      client: {
+        supported: true,
+        getActiveRuns: () => [activeRun],
+        getActiveForPackage: () => activeRun,
+        stop: async (runId: string) => ({ runId, stopped: true, found: runId === 'run-real' })
+      } as unknown as SsisExecutionServiceDeps['client']
+    })
+    execService.scrubDataViewers({ packageId: 'pkg-real' }, { reversible: true })
+    await execService.stop('run-real')
+    for (let i = 0; i < 2060; i++) await execService.stop(`bogus-run-${i}`)
+    expect(execService.clearViewerPackageTombstone({ packageId: 'pkg-real', runId: 'run-real' })).toEqual({ cleared: false })
+
+    // 5. PackageDesignerTab viewer-tombstone helpers: OFF -> ON keeps scrubbed dv-1 hidden, surfaces dv-2 (even if detached from attachedViewers),
+    //    refuses clearing on terminal run, and prunes stale run entries on runId change.
+    const closed = new Set<string>()
+    const scrubbedLive = new Set<string>()
+    recordClosedViewerTombstones(closed, scrubbedLive, { 'dv-1': { runId: 'run-1' } }, 'run-1', [{ viewerId: 'dv-1' }, { viewerId: 'dv-2' }])
+    expect(filterTombstonedLiveViewers({ 'dv-1': { runId: 'run-1' }, 'dv-2': { runId: 'run-1' } }, closed)).toEqual({})
+
+    // Terminal run reopen must not clear tombstones.
+    expect(clearReopenedViewerTombstones(closed, scrubbedLive, 'cancelled', 'run-1')).toBe(false)
+    expect(closed.has('run-1:dv-2')).toBe(true)
+
+    // Active run reopen clears dv-2 (even without passing attachedViewers) while keeping live-scrubbed dv-1 hidden.
+    expect(clearReopenedViewerTombstones(closed, scrubbedLive, 'running', 'run-1')).toBe(true)
+    expect(filterTombstonedLiveViewers({ 'dv-1': { runId: 'run-1' }, 'dv-2': { runId: 'run-1' } }, closed)).toEqual({ 'dv-2': { runId: 'run-1' } })
+
+    // New runId prunes prior run tombstones cleanly.
+    pruneStaleRunViewerTombstones(closed, scrubbedLive, 'run-2')
+    expect(closed.size).toBe(0)
+    expect(scrubbedLive.size).toBe(0)
   })
 })

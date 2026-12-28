@@ -95,7 +95,12 @@ import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import ConnectionManagersTray from '../ConnectionManagersTray'
-import DataViewerPanel from '../DataViewerPanel'
+import DataViewerPanel, {
+  clearReopenedViewerTombstones,
+  filterTombstonedLiveViewers,
+  pruneStaleRunViewerTombstones,
+  recordClosedViewerTombstones
+} from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
 import ToolbarOverflow, { overflowItem, overflowText } from '../ToolbarOverflow'
 import DesignerSaveState from './DesignerSaveState'
@@ -1920,27 +1925,11 @@ export default function PackageDesignerTab({
   const execStatus = execState?.status ?? 'idle'
   const attachedViewers = useMemo(() => attachedViewersSlice ?? [], [attachedViewersSlice])
   const closedViewerTombstonesRef = useRef<Set<string>>(new Set())
-  const liveViewers = useMemo(() => {
-    const raw = liveViewersSlice
-    if (!raw) return {}
-    const tombstones = closedViewerTombstonesRef.current
-    if (tombstones.size === 0) return raw
-    let filtered: Record<string, (typeof raw)[string]> | undefined
-    for (const [vid, viewer] of Object.entries(raw)) {
-      if (tombstones.has(`${viewer.runId}:${vid}`)) {
-        if (!filtered) {
-          filtered = {}
-          for (const [k, v] of Object.entries(raw)) {
-            if (k === vid) break
-            filtered[k] = v
-          }
-        }
-      } else if (filtered) {
-        filtered[vid] = viewer
-      }
-    }
-    return filtered ?? raw
-  }, [liveViewersSlice])
+  const scrubbedLiveViewerKeysRef = useRef<Set<string>>(new Set())
+  const liveViewers = useMemo(
+    () => filterTombstonedLiveViewers(liveViewersSlice, closedViewerTombstonesRef.current),
+    [liveViewersSlice]
+  )
   const liveViewerCount = Object.keys(liveViewers).length
   const totalViewerCount = Math.max(attachedViewers.length, liveViewerCount)
 
@@ -1953,15 +1942,19 @@ export default function PackageDesignerTab({
     prevLiveViewerCountRef.current = liveViewerCount
   }, [liveViewerCount])
 
+  useEffect(() => {
+    pruneStaleRunViewerTombstones(closedViewerTombstonesRef.current, scrubbedLiveViewerKeysRef.current, execState?.runId)
+  }, [execState?.runId])
+
+  const handleOpenDataViewers = useCallback(() => {
+    if (clearReopenedViewerTombstones(closedViewerTombstonesRef.current, scrubbedLiveViewerKeysRef.current, execStatus, execState?.runId)) {
+      ssisStudio.clearViewerPackageTombstone?.(packageId)
+    }
+    setDataViewerOpen(true)
+  }, [ssisStudio, packageId, execStatus, execState?.runId])
+
   const handleCloseDataViewers = useCallback(() => {
-    for (const [vid, viewer] of Object.entries(liveViewersSlice ?? {})) {
-      closedViewerTombstonesRef.current.add(`${viewer.runId}:${vid}`)
-    }
-    if (execState?.runId) {
-      for (const spec of attachedViewers) {
-        closedViewerTombstonesRef.current.add(`${execState.runId}:${spec.viewerId}`)
-      }
-    }
+    recordClosedViewerTombstones(closedViewerTombstonesRef.current, scrubbedLiveViewerKeysRef.current, liveViewersSlice, execState?.runId, attachedViewers)
     prevLiveViewerCountRef.current = 0
     setDataViewerOpen(false)
     ssisStudio.detachActiveDataViewers(packageId)
@@ -3457,7 +3450,7 @@ export default function PackageDesignerTab({
         title="Toggle Live Data Viewers panel (GridView)"
         onClick={() => {
           if (dataViewerOpen) handleCloseDataViewers()
-          else setDataViewerOpen(true)
+          else handleOpenDataViewers()
         }}
       >
         <Icon name="eye" />

@@ -230,6 +230,7 @@ import type {
 } from './ssis-studio/diagnostics.ts'
 import type {
   SsisActiveExecutionSnapshot,
+  SsisDataViewerAllowInput,
   SsisDataViewerControlInput,
   SsisDataViewerControlResult,
   SsisDataViewerExportInput,
@@ -2082,6 +2083,7 @@ export interface SsisStudioApi {
   stopExecution?(input: SsisStopExecutionInput): Promise<ApiResult<SsisStopExecutionResult>>
   controlDataViewer?(input: SsisDataViewerControlInput): Promise<ApiResult<SsisDataViewerControlResult>>
   scrubDataViewers?(input?: SsisDataViewerScrubInput): Promise<ApiResult<{ readonly scrubbed: number }>>
+  clearViewerPackageTombstone?(input: SsisDataViewerAllowInput): Promise<ApiResult<{ readonly cleared: boolean }>>
   exportDataViewer?(input: SsisDataViewerExportInput): Promise<ApiResult<SsisDataViewerExportResult | null>>
   buildIspac?(input: SsisBuildIspacInput): Promise<ApiResult<SsisBuildIspacView>>
   listCatalog?(input: SsisListCatalogInput): Promise<ApiResult<SsisDiffDeployView>>

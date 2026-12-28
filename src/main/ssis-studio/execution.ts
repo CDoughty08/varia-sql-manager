@@ -9,6 +9,7 @@ import { exportText, type PageAt, type TextColumn, type TextFormat, type WriteCh
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
+  ssisDataViewerAllowSchema,
   ssisDataViewerControlSchema,
   ssisDataViewerExportSchema,
   ssisDataViewerLimits,
@@ -19,6 +20,7 @@ import {
   isNumericSsisDataType,
   ssisBaseType,
   type SsisActiveExecutionSnapshot,
+  type SsisDataViewerAllowInput,
   type SsisDataViewerColumn,
   type SsisDataViewerControlInput,
   type SsisDataViewerControlResult,
@@ -154,6 +156,7 @@ export class SsisDataViewerBufferStore {
   private readonly buffers = new Map<string, StoredViewerBuffer>()
   private readonly tombstonedKeys = new Set<string>()
   private readonly tombstonedRuns = new Set<string>()
+  private readonly lockedRuns = new Set<string>()
   private totalBytes = 0
 
   get totalBufferedBytes(): number {
@@ -183,7 +186,7 @@ export class SsisDataViewerBufferStore {
   }
 
   private isTombstoned(runId: string, viewerId: string): boolean {
-    return this.tombstonedRuns.has(runId) || this.tombstonedKeys.has(`${runId}:${viewerId}`)
+    return this.lockedRuns.has(runId) || this.tombstonedRuns.has(runId) || this.tombstonedKeys.has(`${runId}:${viewerId}`)
   }
 
   recordEvent(event: SsisExecutionEvent): void {
@@ -213,27 +216,16 @@ export class SsisDataViewerBufferStore {
     if (event.type === 'viewerBatch') {
       if (this.isTombstoned(event.runId, event.viewerId)) return
       const key = `${event.runId}:${event.viewerId}`
-      let buf = this.buffers.get(key)
-      if (!buf) {
-        buf = {
-          runId: event.runId,
-          viewerId: event.viewerId,
-          packageId: event.packageId,
-          pathName: event.viewerId,
-          columns: [],
-          rows: [],
-          byteSize: 0,
-          bytesCapped: false
-        }
-        this.buffers.set(key, buf)
-      }
+      const buf = this.buffers.get(key)
+      // Drop orphaned batches whose viewerMeta was scrubbed/dropped (no schema to display or export).
+      if (!buf || buf.columns.length === 0) return
 
       for (const rawRow of event.rows) {
         if (buf.rows.length >= ssisDataViewerLimits.maxRowsPerViewer) {
           buf.bytesCapped = true
           break
         }
-        const colLimit = buf.columns.length > 0 ? buf.columns.length : Math.min(rawRow.length, ssisDataViewerLimits.maxColumns)
+        const colLimit = buf.columns.length
         const clampedRow: (string | null)[] = new Array(colLimit)
         let rowBytes = 16
         for (let c = 0; c < colLimit; c++) {
@@ -260,15 +252,21 @@ export class SsisDataViewerBufferStore {
     }
   }
 
-  tombstoneRun(runId: string): void {
-    this.rememberTombstone(this.tombstonedRuns, runId)
+  tombstoneRun(runId: string, options?: { readonly reversible?: boolean }): void {
+    this.rememberTombstone(options?.reversible ? this.tombstonedRuns : this.lockedRuns, runId)
   }
 
-  scrub(filter?: SsisDataViewerScrubInput): number {
+  clearRunTombstone(runId: string): boolean {
+    if (this.lockedRuns.has(runId)) return false
+    return this.tombstonedRuns.delete(runId)
+  }
+
+  scrub(filter?: SsisDataViewerScrubInput, options?: { readonly reversible?: boolean }): number {
+    const runSet = options?.reversible ? this.tombstonedRuns : this.lockedRuns
     if (filter?.runId && filter?.viewerId) {
       this.rememberTombstone(this.tombstonedKeys, `${filter.runId}:${filter.viewerId}`)
     } else if (filter?.runId) {
-      this.rememberTombstone(this.tombstonedRuns, filter.runId)
+      this.rememberTombstone(runSet, filter.runId)
     }
 
     let removed = 0
@@ -277,10 +275,9 @@ export class SsisDataViewerBufferStore {
       const matchViewer = !filter?.viewerId || buf.viewerId === filter.viewerId
       const matchPkg = !filter?.packageId || buf.packageId === filter.packageId
       if (matchRun && matchViewer && matchPkg) {
-        if (filter?.packageId && !filter.viewerId) {
-          this.rememberTombstone(this.tombstonedRuns, buf.runId)
-        } else {
-          this.rememberTombstone(this.tombstonedKeys, key)
+        this.rememberTombstone(this.tombstonedKeys, key)
+        if (!filter?.viewerId) {
+          this.rememberTombstone(runSet, buf.runId)
         }
         this.totalBytes = Math.max(0, this.totalBytes - buf.byteSize)
         // Detach array refs rather than mutating in place so concurrent export snapshots stay immutable.
@@ -309,6 +306,7 @@ export class SsisDataViewerBufferStore {
  */
 export class SsisExecutionService {
   readonly viewerBuffers = new SsisDataViewerBufferStore()
+  private readonly stoppingRuns = new Set<string>()
 
   constructor(private readonly deps: SsisExecutionServiceDeps) {}
 
@@ -320,7 +318,10 @@ export class SsisExecutionService {
     this.viewerBuffers.recordEvent(event)
   }
 
-  scrubDataViewers(filter?: SsisDataViewerScrubInput): { readonly scrubbed: number } {
+  scrubDataViewers(
+    filter?: SsisDataViewerScrubInput,
+    options?: { readonly reversible?: boolean }
+  ): { readonly scrubbed: number } {
     // Also tombstone active in-flight runs whose first viewerMeta/viewerBatch has not yet arrived.
     if (!filter?.viewerId) {
       const activeRuns = typeof this.deps.client.getActiveRuns === 'function' ? this.deps.client.getActiveRuns() : []
@@ -328,11 +329,31 @@ export class SsisExecutionService {
         const matchPkg = !filter?.packageId || run.packageId === filter.packageId
         const matchRun = !filter?.runId || run.runId === filter.runId
         if (matchPkg && matchRun) {
-          this.viewerBuffers.tombstoneRun(run.runId)
+          this.viewerBuffers.tombstoneRun(run.runId, options)
         }
       }
     }
-    return { scrubbed: this.viewerBuffers.scrub(filter) }
+    return { scrubbed: this.viewerBuffers.scrub(filter, options) }
+  }
+
+  clearViewerPackageTombstone(input: SsisDataViewerAllowInput): { readonly cleared: boolean } {
+    if (typeof this.deps.session?.resolvePackageTarget === 'function') {
+      try {
+        this.deps.session.resolvePackageTarget(input.packageId)
+      } catch {
+        return { cleared: false }
+      }
+    }
+    const activeRuns = typeof this.deps.client.getActiveRuns === 'function' ? this.deps.client.getActiveRuns() : []
+    let cleared = false
+    for (const run of activeRuns) {
+      if (run.packageId !== input.packageId) continue
+      if (input.runId && run.runId !== input.runId) continue
+      if (run.status !== 'starting' && run.status !== 'paused' && run.status !== 'running') continue
+      if (this.stoppingRuns.has(run.runId)) continue
+      if (this.viewerBuffers.clearRunTombstone(run.runId)) cleared = true
+    }
+    return { cleared }
   }
 
   async start(input: SsisStartExecutionInput): Promise<SsisStartExecutionResult> {
@@ -503,6 +524,15 @@ export class SsisExecutionService {
   }
 
   stop(runId: string): Promise<SsisStopExecutionResult> {
+    const isActive = typeof this.deps.client.getActiveRuns !== 'function'
+      || this.deps.client.getActiveRuns().some(r => r.runId === runId)
+    if (isActive) {
+      this.stoppingRuns.add(runId)
+      if (this.stoppingRuns.size > MAX_TOMBSTONED_VIEWERS) {
+        const oldest = this.stoppingRuns.keys().next().value
+        if (oldest !== undefined) this.stoppingRuns.delete(oldest)
+      }
+    }
     return this.deps.client.stop(runId)
   }
 
@@ -608,7 +638,7 @@ export class SsisExecutionService {
   }
 
   async reset(): Promise<void> {
-    this.viewerBuffers.scrub()
+    this.scrubDataViewers()
     await this.deps.client.reset()
   }
 
@@ -688,8 +718,13 @@ export function registerSsisStudioExecutionIpc(deps: SsisStudioExecutionIpcDeps)
 
   register('varia:ssis-studio-viewer-scrub', arg => {
     const input = ssisDataViewerScrubSchema.parse(arg ?? {})
-    return execution.scrubDataViewers(input)
+    return execution.scrubDataViewers(input, { reversible: true })
   }, 'Could not scrub live SSIS Data Viewer buffers.')
+
+  register('varia:ssis-studio-viewer-allow', arg => {
+    const input = ssisDataViewerAllowSchema.parse(arg)
+    return execution.clearViewerPackageTombstone(input)
+  }, 'Could not resume live SSIS Data Viewer buffering.')
 
   register('varia:ssis-studio-viewer-export', async arg => {
     const input = ssisDataViewerExportSchema.parse(arg)

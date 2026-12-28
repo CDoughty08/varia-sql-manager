@@ -1537,7 +1537,25 @@ try {
   }
   // Persisted Timeline dock height carries across package tab switches.
   expect(Math.abs((await cpTimeline.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(4)
-  console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
+  // UI-003: Closing Data Viewers or closing & reopening a package tab during an active run must not freeze its status.
+  const cpToolbar = page.getByRole('toolbar', { name: /CrossPlatformDemo.*designer toolbar/ })
+  await clickToolbarAction(cpRunBar, 'Pause at Start')
+  await cpRunBar.getByRole('button', { name: 'Run Package', exact: true }).click()
+  await expect(cpRunBar.getByRole('status')).toHaveText('Paused', { timeout: 30_000 })
+  await clickToolbarAction(cpToolbar, /Data Viewers/)
+  const cpDvPanel = page.getByRole('region', { name: 'Live Data Viewers', exact: true })
+  await expect(cpDvPanel).toBeVisible()
+  await cpDvPanel.getByRole('button', { name: 'Close Data Viewers', exact: true }).click()
+  await expect(cpDvPanel).toBeHidden()
+  await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().getByRole('button', { name: /^Close / }).click()
+  await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/)).toHaveCount(0)
+  await cpPkgItem.dblclick()
+  await expect(cpToolbar).toBeVisible({ timeout: 20_000 })
+  await expect(cpRunBar.getByRole('status')).toHaveText('Paused', { timeout: 10_000 })
+  await cpRunBar.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(cpRunBar.getByRole('status')).toHaveText('Canceled', { timeout: 15_000 })
+  await expect(cpRunBar.getByRole('button', { name: 'Run Package', exact: true })).toBeEnabled()
+  console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt + tab close/reopen Stop) verified.')
   await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().getByRole('button', { name: /^Close / }).click()
   await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/)).toHaveCount(0)
 
