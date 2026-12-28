@@ -131,11 +131,13 @@ sealed class PostgresTarget(Server server) : ITarget
     }
 
     /// <summary>A copy receives the log in order. So once it has a new small commit, it has every commit before it. The message is only in the log, and
-    /// nothing reads it. If the time runs out, the driver cancels the waiting, and the server warns.</summary>
+    /// nothing reads it. If the time runs out, the driver cancels the waiting, and the server warns. It has to wait in the same way as the commit of a load, which
+    /// waits also if the database has "off".</summary>
     public async Task<bool> CopyHasItAsync()
     {
         await using var connection = await new PostgresTarget(server) { Timeout = 1 }.OpenAsync();
-        if (await ScalarAsync(connection, "SELECT current_setting('synchronous_standby_names') = '' OR current_setting('synchronous_commit') IN ('off', 'local')") is true) return true;
+        await ScalarAsync(connection, WaitForTheDisk);
+        if (await ScalarAsync(connection, "SELECT current_setting('synchronous_standby_names') = '' OR current_setting('synchronous_commit') = 'local'") is true) return true;
         bool warned = false;
         connection.Notice += (_, said) => warned |= said.Notice.InvariantSeverity == "WARNING";
         await using var transaction = await connection.BeginTransactionAsync();

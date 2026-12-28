@@ -48,6 +48,8 @@ static class PostgresCopies
             }
         await Task.Delay(TimeSpan.FromSeconds(6));
         var early = loads.Select(one => one.Commit.IsCompleted).ToList();
+        // This lets go every commit that still waits, so it comes after what was counted.
+        var emptied = await EmptiedAsync(side);
         await pair.Main.KillAsync();
         var ended = await Task.WhenAll(loads.Select(one => one.Commit.WaitAsync(TimeSpan.FromSeconds(60))));
         await pair.TakeOverAsync();
@@ -65,8 +67,36 @@ static class PostgresCopies
             }
             proof.Case(ways[way].Name, confirmed == (ways[way].Confirmed ? Loads : 0) && warned == (ways[way].Warned ? Loads : 0) && there == 0, $"{confirmed} of {Loads} confirmed, {warned} with a warning, {there} on the copy{(said is null ? "" : $"; {said}")}");
         }
+        int silent = emptied.Count(one => one.Said is { Outcome: Outcome.Committed, Why: null }), kept = 0;
+        foreach (var (step, _) in emptied) if (await admin.CountAsync(step) > 0) kept++;
+        proof.Case("a limit: an administrator empties synchronous_standby_names while a commit waits for its copy, and it is confirmed without a warning", silent == Loads && kept == 0, $"{silent} of {Loads} confirmed without a warning, {kept} on the copy");
         foreach (var one in loads) await one.Load.DisposeAsync();
         await pair.OldMainComesBackAsync();
+    }
+
+    /// <summary>What an administrator does when a copy is gone for longer: the server no longer waits for one.</summary>
+    private static async Task<List<(string Step, (Outcome Outcome, string? Why) Said)>> EmptiedAsync(Side side)
+    {
+        var admin = (PostgresTarget)side.Target;
+        var some = new List<(string Step, ILoad Load, Task<(Outcome Outcome, string? Why)> Commit)>();
+        for (int i = 0; i < Loads; i++)
+        {
+            string step = Guid.NewGuid().ToString("N");
+            var load = await new PostgresTarget(side.Sees).BeginAsync(step, step);
+            await load.AddRowsAsync(0, WorkerSettings.Rows);
+            await load.LookInsideAsync();
+            some.Add((step, load, Task.Run(load.CommitAsync)));
+            await Pair.UntilAsync("the commit waits for the copy", async () => await admin.ScalarAsync("SELECT count(*) FROM pg_stat_activity WHERE application_name = @step AND wait_event = 'SyncRep'", ("step", step)) is 1L);
+        }
+        await admin.ScalarAsync("ALTER SYSTEM SET synchronous_standby_names = ''");
+        await admin.ScalarAsync("SELECT pg_reload_conf()");
+        var said = new List<(string, (Outcome, string?))>();
+        foreach (var (step, load, commit) in some)
+        {
+            said.Add((step, await commit.WaitAsync(TimeSpan.FromSeconds(20))));
+            await load.DisposeAsync();
+        }
+        return said;
     }
 
     /// <summary>An administrator ends the connection of a commit that waits for its copy. The load is Unknown, and the server says "committed" although the
@@ -133,13 +163,17 @@ static class PostgresCopies
         var asks = await EndAsync(person);
         var checks = await EndAsync(check);
         var forgets = await EndAsync(person, StepRun.ForgetsCopy);
+        // A load turns "off" into "on" for itself, so its commit waits all the same. This change must not wait for the copy.
+        await admin.ScalarAsync($"SET synchronous_commit = local; ALTER DATABASE {side.Database} SET synchronous_commit = off");
+        var off = await EndAsync(person);
         await Task.Delay(TimeSpan.FromSeconds(3));
+        int offOpen = await OpenAsync(off);
         int asksOpen = await OpenAsync(asks), checksOpen = await OpenAsync(checks), forgetsOpen = await OpenAsync(forgets);
         dead = true;
         await pair.Main.KillAsync();
         await pair.TakeOverAsync();
         there.SetResult();
-        foreach (var (name, some, open) in new[] { ("by a login that may ask", asks, asksOpen), ("by a check of your own without that right", checks, checksOpen) })
+        foreach (var (name, some, open) in new[] { ("by a login that may ask", asks, asksOpen), ("by a check of your own without that right", checks, checksOpen), ("by a login that may ask, in a database with synchronous_commit = off", off, offOpen) })
         {
             var judged = await JudgeAsync(some);
             proof.Case($"the connection of a commit that waits for its copy is ended, and the copy takes over without it: a person is asked although the rows were seen {name}", open == Loads && judged.All(one => one.Verdict == Verdict.Unknown), $"{open} of {Loads} were not settled before the failover, and {judged.Count(one => one.Verdict == Verdict.Unknown)} wait for a person after it");

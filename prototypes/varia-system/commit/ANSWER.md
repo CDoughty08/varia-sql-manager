@@ -84,6 +84,11 @@ green runs do not prove it.
 mistake of its own. That is repaired, and the test now sets up the copy again. The test judges the loads at the end, so
 the 10 failovers before it say nothing.
 
+**Two cases are newer than the last full run** and not in its numbers: a [commit whose copy is given
+up](#a-commit-that-waits-for-its-copy-on-postgresql), and a connection that is ended in a database with
+`synchronous_commit = off`. Their numbers on this page are from PostgreSQL 18.6 on a PC. The workflow runs both on
+PostgreSQL 19, so the failover has 93 cases now.
+
 ### The failover
 
 The table of the loads is [below](#what-happened-to-the-loads). From the kill until the copy could be used, with the
@@ -196,6 +201,8 @@ purpose. What that login shows is also what is left whenever the answer is *cann
 - SQL Server 2022 (16.0.4335.5) and 2025 (17.0.5075.4), Developer edition, in containers on the same machine
 - For the cost of the two rules: a PC with an Intel Core Ultra 9 285K, 64 GB of memory, an NVMe disk, Windows 11, and
   SQL Server 2025 (17.0.1000.7), Developer edition
+- For the two newer cases and one trial by hand of the failover: the same PC, with PostgreSQL 18.6 in containers of
+  podman on WSL
 - .NET 11, Microsoft.Data.SqlClient 7.1.2, Microsoft.SqlServer.TransactSql.ScriptDom 180.154.0,
   Microsoft.Data.Sqlite.Core 11.0.0, SQLitePCLRaw.bundle_e_sqlite3 3.0.5
 - SQLite with a write-ahead log and `synchronous = FULL`
@@ -303,7 +310,9 @@ All are for [platform-recovery.md](../../../docs/platform-recovery.md), unless a
    arrive](../../../docs/platform-recovery.md#did-it-arrive): add that a result counts only if the server, the restore
    marker and, on PostgreSQL, the timeline and the start are still those that the load read. Rune looks when the result
    arrives, whether its attempt still runs or is Unknown by then. If they are the same, the result also settles an
-   Unknown. Otherwise it is Unknown, a person decides, and the screen says that the old server had committed it.
+   Unknown. Otherwise it is Unknown, and the screen says that the old server had committed it. A person decides, unless
+   it was already Unknown and the step is set to *Run it again*. That goes on, or asks here too: [both have a
+   price](#a-result-that-comes-late).
 2. [Wait until the old attempt is
    over](../../../docs/platform-recovery.md#wait-until-the-old-attempt-is-over-then-look): *On SQL Server it also reads
    what a restore would change*. Add: and on PostgreSQL the timeline, as
@@ -319,11 +328,11 @@ All are for [platform-recovery.md](../../../docs/platform-recovery.md), unless a
 5. The same section is about SQL Server only. For PostgreSQL say that another timeline or another system identifier asks
    a person too, and that neither can say if something is missing.
 6. [Ask before committing](../../../docs/platform-recovery.md#ask-before-committing): on PostgreSQL, a commit that comes
-   back with a warning about its copy is *committed* with a note, and Rune sets no time limit for a commit. And in [Wait
-   until the old attempt is
+   back with a warning about its copy is *committed* with a note, and Rune sets no time limit for a commit. No warning
+   comes if an administrator tells the server to stop waiting for copies. And in [Wait until the old attempt is
    over](../../../docs/platform-recovery.md#wait-until-the-old-attempt-is-over-then-look): if commits wait for a copy,
    *loaded* counts only once the copy has it too, also for *My own check*. Until then Rune waits, as if the transaction
-   still ran.
+   still ran. The small commit that asks for this needs `synchronous_commit` on, as the load has it.
 7. The help for a target with a copy: say that *committed* means that this server has it. If the copy may be behind, a
    failover can lose loads that Rune calls committed, and only the list of executions since then tells which.
 
@@ -469,8 +478,14 @@ says nothing about the copy. If that one was behind, the load is gone, Rune call
 
 So now Rune looks at the target before any result counts. Is the server, the restore marker or the timeline still the
 one that the load wrote to? If so, the result counts, and it also settles an Unknown, as before. If not, the load is
-Unknown for a person, with the note that the old server had committed it. In 60 failovers with 240 loads of the first
-kind and 120 of the second, none was settled in silence.
+Unknown, with the note that the old server had committed it. In 60 failovers with 240 loads of the first kind and 120 of
+the second, none was settled in silence.
+
+Then a person decides, with one exception: **an attempt that was already Unknown still runs again if its step is set to
+*Run it again*,** also when that word has come. After a failover to a complete copy this doubled 8 of 8 loads, each with
+an alert. To a copy that was behind it was right, 8 of 8 loaded once. That was a trial by hand on PostgreSQL 18.6, with
+every word there before Rune decided. I left it so, because it is what the setting says. But Rune knows more here than
+usual, so it could also ask a person. That is not built.
 
 - **The price.** One small query for each load. And after a failover to a complete copy the result does not count
   either, because the server is another one. A look at the rows settles it.
@@ -486,8 +501,8 @@ kind and 120 of the second, none was settled in silence.
 
 ### A commit that waits for its copy, on PostgreSQL
 
-With `synchronous_standby_names`, a commit is confirmed only when the copy has it. Four things end that waiting without
-the copy. After three of them the server confirms it. The load is then confirmed, and a failover loses it although the
+With `synchronous_standby_names`, a commit is confirmed only when the copy has it. Five things end that waiting without
+the copy. After four of them the server confirms it. The load is then confirmed, and a failover loses it although the
 copy counted as complete. 5 of 5 each time:
 
 | What ends the waiting | What the server says | What Rune can do |
@@ -495,6 +510,12 @@ copy counted as complete. 5 of 5 each time:
 | SQL of your own with `SET synchronous_commit = local` | *Committed,* without a word | Set it back to what it was in its last statement before the commit. Then 0 of 5 were confirmed. S0-16 set it back only from `off` |
 | Somebody cancels the request, with `pg_cancel_backend` | *Committed,* with a warning: `canceling wait for synchronous replication due to user request` | Read the warning, and say that the copy may not have the load |
 | The driver's own time limit runs out, which sends the same cancel | The same | Set no time limit for the commit |
+| An administrator empties `synchronous_standby_names` and reloads, the usual step when a copy is gone for longer | *Committed,* without a word | Nothing at that moment. From then on the server promises no copy, as with one that is behind |
+
+So reading the warning is not enough. If the line was cut before the setting was emptied, Rune finds no copy to wait for
+and settles the load as loaded, 5 of 5 in the review of this proof. Rune could compare the setting with the one that the
+load began with. I would not: the administrator decided that commits no longer wait, and a person would be asked about
+each load that waited just then. What helps is to [look after a failover](#loads-that-were-confirmed-and-are-gone).
 
 **Somebody ends the connection** with `pg_terminate_backend`, while the commit waits. Then the worker gets no answer,
 and the load is Unknown. That is right. But from that moment `pg_xact_status` says *committed* and the rows can be read,
@@ -511,7 +532,12 @@ commit is confirmed without a warning, the copy has every commit before it:
 | The copy receives again | 0 of 5 | Settled by the server without a person, 5 of 5, and the rows are there |
 | The copy takes over without the load | 0 of 5 | A person is asked, 5 of 5 |
 | The same with *My own check*, which sees the rows, and without the right to ask | 0 of 5 | A person is asked, 5 of 5 |
+| The copy takes over without the load, and the database has `synchronous_commit = off` | 0 of 5 | A person is asked, 5 of 5 |
 
+- **The small commit has to wait in the same way as the load did.** If the database has `synchronous_commit = off`, a
+  load [turns it on for itself](#settings-of-the-connection), so it waits for the copy. The connection of the small
+  commit must do the same. Before it did, Rune read `off` there, did not ask the copy, and settled 5 of 5 loads that
+  were then gone.
 - **Every login can do this.** It makes no object. It writes a few bytes to the log of the target each time.
 - **What it costs.** While the copy is away, Rune waits, as the commit itself would. The proof asks again about every
   second.
