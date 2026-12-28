@@ -134,7 +134,7 @@ vi.mock('../src/renderer/src/core/windows', () => ({
   observeResize: () => ({ dispose() {} }),
   observeIntersection: () => ({ dispose() {} }),
   windowOf: (node: Node) => node.ownerDocument?.defaultView ?? window,
-  windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) }
+  windows: { all: () => [], onDidAdopt: vi.fn(() => ({ dispose() {} })) }
 }))
 
 import {
