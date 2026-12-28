@@ -251,12 +251,15 @@ sealed class Page
         static bool KeepsGoing(Block box) => (box.IsLane ? box.Parent! : box).Inside.Exists(one => one.Word == "keep-going" && !one.Words.Contains("#false"));
         if (step.Contains(from)) return Repeats(step) && step.Word != "while" ? KeepsGoing(step) || !step.Inside.Any(one => one.IsItem && Failed(one)) : null;
         var box = from.Up.First(at => at.Contains(step));
+        // A Data Flow fails as one, so nobody relies on what else in it still runs then.
+        if (box.Word == "dataflow") return null;
         Block one = from.Up.Last(at => at != box && box.Contains(at)), other = step.Up.Last(at => at != box && box.Contains(at));
-        return one.IsLane || other.IsLane || box.Word == "dataflow" || KeepsGoing(box) || !Failed(one) || !Links.Exists(link => link.To == other) || Behind(one, false).Contains(step) || Behind(other, false).Contains(from);
+        return one.IsLane || other.IsLane || KeepsGoing(box) || !Failed(one) || !Links.Exists(link => link.To == other) || Behind(one, false).Contains(step) || Behind(other, false).Contains(from);
     }
 
     /// <summary>All values that a line reads, also the rows of a wire.</summary>
-    public IEnumerable<Use> Reads => Values.Values.SelectMany(uses => uses).Where(use => use.Kind != "into").Concat(Wires.Where(wire => wire.How == "rows").Select(wire => new Use(wire.To + " rows", wire.Block, wire.Block.Property("from")!, "rows", wire.From)));
+    public List<Use> Reads => reads ??= [.. Values.Values.SelectMany(uses => uses).Where(use => use.Kind != "into").Concat(Wires.Where(wire => wire.How == "rows").Select(wire => new Use(wire.To + " rows", wire.Block, wire.Block.Property("from")!, "rows", wire.From)))];
+    List<Use>? reads;
 
     static bool Repeats(Block block) => block.Word is "for-each" or "while";
 
@@ -281,10 +284,37 @@ sealed class Page
         if (use.Means.Split(' ') is not [var place, var kind, ..] || kind == "item") return "there";
         var reader = use.Block.Owner;
         bool Succeeds(Block block) => Runs(block, fails, Root, []) && End(block, fails, []) == "good";
-        if (!Runs(reader, fails, Root, [])) return "unread";
+        if (!Runs(reader, fails, Root, []) || HandsOut(use.Block) && End(reader, fails, []) != "good") return "unread";
         if (kind != "step") return "filled by " + string.Join(' ', Fillers(use, Succeeds, 1).Select(one => one.Writer.Id));
         var step = Items[place];
-        return step.Contains(reader) || reader.Contains(step) || Succeeds(step) ? "there" : "nothing";
+        return step.Contains(reader) || reader.Contains(step) && !HandsOut(use.Block) || Succeeds(step) ? "there" : "nothing";
+    }
+
+    /// <summary>A line with which a graph or a container gives something to others, when all in it is done.</summary>
+    static bool HandsOut(Block line) => line.Up.TakeWhile(at => at != line.Owner).LastOrDefault() is { Word: "output" or "result" } && line.Owner.Holds;
+
+    readonly Dictionary<string, HashSet<string>> origins = [];
+
+    /// <summary>
+    /// Every step from which something comes to this line, and what is taken of it: from the line itself, from who fills a variable that it
+    /// reads, and from what those steps read.
+    /// </summary>
+    public HashSet<string> Origins(string tag)
+    {
+        if (origins.TryGetValue(tag, out var known)) return known;
+        HashSet<string> found = [], seen = [];
+        Follow(Reads.Where(use => use.Tag == tag));
+        return origins[tag] = found;
+
+        void Follow(IEnumerable<Use> uses)
+        {
+            foreach (var use in uses.Where(use => use.Kind != "naming" && use.Means.Split(' ') is [_, "step" or "var", ..]))
+            {
+                found.Add(use.Means);
+                foreach (var step in use.Means.Split(' ')[1] == "step" ? [Items[use.Means.Split(' ')[0]]] : Fillers(use, _ => true, 2).Select(one => one.Writer))
+                    if (seen.Add(step.Id!)) { found.Add(step.Id!); Follow(Reads.Where(one => one.Block.Owner == step)); }
+            }
+        }
     }
 
     bool IsEarlier(Block one, Block other) => one != other && !one.Contains(other) && Waits(other, one.Id!) > 0;
@@ -305,7 +335,7 @@ sealed class Page
         int When(Block writer)
         {
             if (writer.Contains(reader)) return -1;
-            if (reader.Contains(writer)) return reader.Word == "while" ? 0 : -1;
+            if (reader.Contains(writer)) return HandsOut(use.Block) ? 2 : reader.Word == "while" ? 0 : -1;
             return Waits(use.Block, writer.Id!) is > 0 and var wait ? wait : reader.Id != null && Waits(writer, reader.Id) > 0 ? -1 : 0;
         }
         bool IsHidden(Block writer) => writers.Exists(other => other != writer && When(other) >= sure && Only(other).Count == 0 && (When(writer) < 0 ? Shared(writer).TrueForAll(loop => loop.Contains(other)) : IsEarlier(writer, other)));
@@ -477,6 +507,15 @@ static class Oracle
             if (seen.Count > 0 && (from[0].Contains(key) ? !seen.Contains(now) : seen.Exists(one => one != now))) faults.Add($"{key} comes from {now} and not from {string.Join(" or ", seen)}");
         }
 
+        // A line that all have can get a value over fewer steps than before. If a side took away where it came from, it may not come from there.
+        // With another word, such as bind for map, it is another line. Of two names that are one in C#, this takes the first one,
+        // so there a step that changed its place would look like another value.
+        if (new[] { origin, yours, theirs, merged }.All(page => page.Twins.Count == 0)) foreach (var tag in merged.Reads.Select(use => use.Tag).Distinct().Where(tag => new[] { origin, yours, theirs }.All(page => page.Reads.Any(use => use.Tag == tag && use.Block.Word == merged.Reads.Find(one => one.Tag == tag)!.Block.Word))))
+        {
+            HashSet<string> mine = yours.Origins(tag), other = theirs.Origins(tag);
+            foreach (var one in merged.Origins(tag).Intersect(origin.Origins(tag)).Where(one => !mine.Contains(one) || !other.Contains(one))) faults.Add($"{tag} still comes from {one}");
+        }
+
         // A step that does not run by itself, such as one in a catch, cannot be the only one that fails.
         List<string?> failures = [null, .. merged.Items.Values.Where(item => item != merged.Root && merged.Runs(item.Id!, null)).Select(item => item.Id)];
 
@@ -485,6 +524,8 @@ static class Oracle
         foreach (var use in merged.Reads)
         {
             var key = $"{use.Tag} {use.Means}";
+            // Which of two things a name in C# finds is not decided if both are called the same there. Here a side may take the other one.
+            if (use.Kind == "code" && new[] { yours, theirs }.Any(page => page.Twins.Count > 0 && page.Reads.Exists(one => one.Tag == use.Tag && one.Path == use.Path && one.Means != use.Means))) continue;
             Page.Use? first = written[0][key].FirstOrDefault(), mine = written[1][key].FirstOrDefault(), other = written[2][key].FirstOrDefault();
             foreach (var fails in failures)
             {
@@ -609,7 +650,7 @@ static class Oracle
                     bool? was = Before(origin), mine = Before(yours), other = Before(theirs);
                     var isOneWord = merged.Tagged[inside[i]].Word == merged.Tagged[inside[j]].Word && !merged.Tagged[inside[i]].IsItem;
                     // Each side added one at the same place, so nobody has said which one comes first. These have names, or are a set.
-                    if (isOneWord && merged.Tagged[inside[i]].Word is not ("bind" or "map" or "var" or "undoes" or "into") && mine == null && other == null && !inside[(i + 1)..j].Exists(tag => merged.Tagged[tag].Word == merged.Tagged[inside[i]].Word && yours.Tagged.ContainsKey(tag) && theirs.Tagged.ContainsKey(tag))) faults.Add($"{inside[i]} and {inside[j]} have an order that nobody chose");
+                    if (isOneWord && merged.Tagged[inside[i]].Word is not ("bind" or "map" or "var" or "undoes" or "into" or "result") && !(merged.Tagged[inside[i]].Word == "output" && block == merged.Root) && mine == null && other == null && !inside[(i + 1)..j].Exists(tag => merged.Tagged[tag].Word == merged.Tagged[inside[i]].Word && yours.Tagged.ContainsKey(tag) && theirs.Tagged.ContainsKey(tag))) faults.Add($"{inside[i]} and {inside[j]} have an order that nobody chose");
                     if (isOneWord ? (mine == null || other == null ? mine ?? other ?? true : mine == other || other == was ? mine : other) == false : was == false && mine == false && other == false) faults.Add($"{inside[i]} and {inside[j]} changed places");
                 }
         }

@@ -403,7 +403,7 @@ public sealed partial class Version
     }
 
     /// <summary>Statements that a step can have several of. For any other word, two of them in one of the files say so.</summary>
-    static readonly HashSet<string> Repeated = ["after", "in", "bind", "set", "map", "column", "param", "parameter", "var", "input", "output", "header"];
+    static readonly HashSet<string> Repeated = ["after", "in", "bind", "set", "map", "column", "param", "parameter", "var", "input", "output", "result", "header"];
     public static bool CanRepeat(string word) => Repeated.Contains(word);
     /// <summary>
     /// Whether two settings with this word can stand in any order. It counts for every word that is not here, such as column, case, or output:
@@ -413,8 +413,9 @@ public sealed partial class Version
     {
         // Each gives one thing its value, and that has a name.
         "bind" or "set" or "map" or "param" or "header" => true,
-        // Others find these by their names, also the outputs of the whole file.
+        // Others find these by their names, also results and the outputs of the whole file.
         "parameter" or "var" or "input" or "in" => true,
+        "result" => true,
         "output" => setting.Parent!.Item?.IsRoot == true,
         // These are a set of steps.
         "undoes" or "restart-if-changed" => true,

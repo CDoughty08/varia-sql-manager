@@ -11,7 +11,7 @@ static class RandomTests
     /// <summary>Longer runs found faults of the merge with these. They are tried each time.</summary>
     static readonly int[] Found = [11441, 25577, 200008861, 200026221, 300000711, 300012995];
 
-    /// <summary>With isKeeping, some containers keep going after a failure, and each side can change that too.</summary>
+    /// <summary>With isKeeping, some containers keep going after a failure, some hand out values, and each side can change that and take a value from further back.</summary>
     public static void Run(Cases cases, int count, int first, bool isKeeping = false)
     {
         cases.Run(isKeeping ? "random edits with Keep going" : "random edits on both sides", () =>
@@ -129,12 +129,14 @@ static class RandomTests
         var origin = sample ?? maker.Graph();
         // This has its own random numbers, so that the graphs without it stay as they are.
         var other = new Random(~seed);
-        if (isKeeping) origin = KeepGoing(KeepGoing(origin, other), other);
+        if (isKeeping) origin = HandOut(HandOut(KeepGoing(KeepGoing(origin, other), other), other, maker), other, maker);
         var what = new List<string>();
         string Side(string mark)
         {
             var text = isKeeping && other.Next(2) == 0 ? KeepGoing(origin, other) : origin;
             if (text != origin) what.Add($"{mark}: Keep going");
+            if (isKeeping && other.Next(3) == 0) { text = HandOut(text, other, maker); what.Add($"{mark}: hand out"); }
+            if (isKeeping && other.Next(3) == 0) { text = FromFurtherBack(text, other); what.Add($"{mark}: from further back"); }
             for (var i = random.Next(1, 4); i > 0; i--)
             {
                 var (now, done) = Edit(text, origin, random, mark, maker);
@@ -167,6 +169,40 @@ static class RandomTests
         var at = boxes[random.Next(boxes.Count)];
         if (lines[at + 1].EndsWith(" keep-going #true", StringComparison.Ordinal)) lines.RemoveAt(at + 1);
         else lines.Insert(at + 1, $"{lines[at][..(lines[at].Length - lines[at].TrimStart().Length)]}  keep-going #true");
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>A graph, sequence or loop hands out a value of a step in it, or a variable.</summary>
+    static string HandOut(string text, Random random, Maker maker)
+    {
+        var boxes = new GraphFile(KdlReader.Read(text)).Items.Where(item => item.IsRoot || item.Word is "sequence" or "for-each").ToList();
+        var box = boxes[random.Next(boxes.Count)];
+        var known = box.WithAllInside.Where(item => item.Word == "step" && item.Name != null).Select(item => PathIn(item, box)).OfType<string>().Concat(box.Settings.Where(node => node.Name == "var").Select(node => node.Arguments.First().Value.Text)).ToList();
+        var lines = text.Split('\n').ToList();
+        var at = lines.FindIndex(line => line.EndsWith($" id={box.Id} {{", StringComparison.Ordinal));
+        if (known.Count == 0 || at < 0) return text;
+        lines.Insert(at + 1, $"{lines[at][..(lines[at].Length - lines[at].TrimStart().Length)]}  {(box.Word == "for-each" ? "result" : "output")} {maker.Tag()} from={known[random.Next(known.Count)]}");
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>The path of the step from that container. Null if it stands in a lane or in something without a name.</summary>
+    static string? PathIn(GraphItem step, GraphItem box)
+    {
+        var path = step.Name + ".x";
+        for (var at = step.Parent!; at != box; at = at.Parent!) { if (at.IsLane || at.Name == null) return null; path = $"{at.Name}.{path}"; }
+        return path;
+    }
+
+    /// <summary>A line no longer reads a step, but what that step reads itself, if the same name leads there.</summary>
+    static string FromFurtherBack(string text, Random random)
+    {
+        var page = new Page(text);
+        var all = page.Reads.Where(use => use.Block.Property("from") == use.Path && use.Means.Split(' ') is [_, "step", ..])
+            .SelectMany(use => page.Reads.Where(back => back.Block.Owner.Id == use.Means.Split(' ')[0] && back.Block != use.Block && back.Kind is "from" or "rows" && back.Means.Length > 0 && back.Kind == use.Kind && page.Means(use.Block, back.Path, use.Kind == "rows" ? "wire" : use.Kind) == back.Means).Select(back => (use, back))).ToList();
+        if (all.Count == 0) return text;
+        var (line, from) = all[random.Next(all.Count)];
+        var lines = text.Split('\n');
+        lines[line.Block.Number] = lines[line.Block.Number].Replace($"from={line.Path}", $"from={from.Path}");
         return string.Join('\n', lines);
     }
 

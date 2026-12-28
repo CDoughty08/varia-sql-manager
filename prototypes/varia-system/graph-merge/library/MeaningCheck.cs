@@ -33,6 +33,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         SourceTable values = new(merged, now), before = new(origin, was);
         SourceTable[] known = [new(yours, sides[0]), new(theirs, sides[1])];
         CompareSources(values, before, known);
+        if (questions.Count == 0) CompareBehind(now, values, before, known);
         if (questions.Count == 0) CompareAround();
         if (questions.Count == 0) CompareLevels();
         if (questions.Count == 0) CompareWaiting(now, was, sides);
@@ -238,7 +239,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     /// </summary>
     void CompareSources(SourceTable now, SourceTable was, SourceTable[] known)
     {
-        foreach (var (key, (source, reading, _, _)) in now.All)
+        foreach (var (key, (source, reading, _, _, _)) in now.All)
         {
             var all = known.Select(side => side.All.GetValueOrDefault(key)?.Source).ToArray();
             // If the value is new, everyone who wrote it must get what he saw. Else it is enough that one side made it so.
@@ -247,6 +248,41 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
         }
 
         static string Say(Source? source) => source == null ? "do not have this there" : $"let it give {source.Text}";
+    }
+
+    /// <summary>
+    /// A line can get the same value over another way. One side lets a line read s.big and no longer x.rows, because x only read s.big. The
+    /// other side lets x read s.small, so that the line gets that. Each line is as its author wrote it, and what the second one changed is gone
+    /// for the first one. So for each line, everything behind its value is compared. What one side took away may not be there any more.
+    /// </summary>
+    void CompareBehind(WaitTable items, SourceTable now, SourceTable was, SourceTable[] known)
+    {
+        var lost = new Dictionary<string, (HashSet<string> From, HashSet<string> Over)>();
+        foreach (var line in now.Lines)
+        {
+            var (from, over) = now.Behind(line);
+            from.IntersectWith(was.Behind(line).From);
+            from.ExceptWith(known[0].Behind(line).From.Intersect(known[1].Behind(line).From).ToList());
+            if (from.Count > 0) lost[line] = (from, over);
+        }
+        // What stands behind such a line gets it from there, and that is no question of its own.
+        foreach (var (line, (from, over)) in lost.Where(one => !one.Value.Over.Any(before => lost.TryGetValue(before, out var other) && !other.Over.Contains(one.Key))))
+        {
+            var element = merged.ByKey[line];
+            // If a step is one of them, what is read of it says no more.
+            var gone = from.Where(one => one.IndexOf('|') is var at && (at < 0 || !from.Contains(one[..at]))).Order(StringComparer.Ordinal).ToList();
+            HashSet<string> mine = known[0].Behind(line).From, other = known[1].Behind(line).From;
+            questions.Add(new("behind " + line, $"Where {(element.Kind == ElementKind.Item ? Merger.Name(element) : $"{Merger.Name(element)} of {Merger.Owner(element)}")} gets its value from", Say(mine), Say(other), $"In the merged file, it still comes from {Names(gone)}"));
+
+            string Say(HashSet<string> side) => gone.Where(side.Contains).ToList() is { Count: > 0 } there ? $"let it come from {Names(there)}" : $"do not let it come from {Names(gone)} any more";
+        }
+
+        string Names(List<string> all) => string.Join(" and ", all.Select(one =>
+        {
+            var parts = one.Split('|');
+            var name = items.Items.TryGetValue(parts[0].TrimStart('#'), out var step) ? Called(step) : parts[0][(parts[0].LastIndexOf('/') + 1)..];
+            return parts.Length > 1 && parts[1].Length > 0 ? $"{parts[1].TrimStart('.')} of {name}" : name;
+        }));
     }
 
     static IEnumerable<(string Key, Waiting Waits, GraphReading Reading)> Reads(Version version, WaitTable table)
@@ -554,7 +590,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 // fill a variable any more, and the other one another step, that is a question too.
                 if (mine == null ? its : other == null ? my : old == null ? my && its : b == a ? its : c == a ? my : (my || its) && (b == "by ") == (c == "by ")) continue;
                 var reader = value.Reading.Owner;
-                questions.Add(new("value " + key, $"What {NameOf(value.Reading)} gives to {value.Reading.Statement.Name} of {reader.Label} {When(fails, items)}", Say(mine, b), Say(other, c), $"In the merged file, {Called(reader)} runs then, and {Told(found)}"));
+                questions.Add(new("value " + key, $"What {NameOf(value.Reading)} gives to {value.Reading.Statement.Name} of {reader.Label} {When(fails, items)}", Say(mine, b), Say(other, c), $"In the merged file, {Called(reader)} {(value.IsAtEnd ? "ends well" : "runs")} then, and {Told(found)}"));
                 break;
 
                 // Where nobody read it then, a step must have succeeded, and a variable may have what it can have there otherwise too.
@@ -563,7 +599,7 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
 
             static bool IsNone(string finds) => finds.StartsWith(SourceTable.None, StringComparison.Ordinal);
             string? In(SourceTable side, Value? one, RunTable table, string? fails) => one == null ? null : side.Found(one, value, table, Run(table, fails, items));
-            string Say(Value? one, string? finds) => one == null ? "do not have this there" : finds == null ? $"do not let {Called(value.Reading.Owner)} run then" : finds == SourceTable.There ? "let it give the value of that step" : $"have it so that {Told(finds)}";
+            string Say(Value? one, string? finds) => one == null ? "do not have this there" : finds == null ? $"do not let {Called(value.Reading.Owner)} {(value.IsAtEnd ? "end well" : "run")} then" : finds == SourceTable.There ? "let it give the value of that step" : $"have it so that {Told(finds)}";
             string Told(string finds) => IsNone(finds) ? "that step has not succeeded, so there is no value" : finds == "by " ? "no step has filled it" : $"it has the value of {string.Join(" and ", finds[3..].Split(", ").Select(id => items.Items.TryGetValue(id[1..], out var step) ? Called(step) : id))}";
         }
     }

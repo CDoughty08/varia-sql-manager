@@ -333,6 +333,58 @@ static class PairTests
               }
             } // k
             """)),
+        ("results of a graph and of a loop", Graph("""
+            output total from=n
+            output last from=p.b.x
+            var n value=0
+            step a tool=t0 id=a1 {
+              into n tag=v1
+            }
+            sequence p id=p1 {
+              after a on=success
+              output most from=b.x
+              step b tool=t0 id=b1 {
+                bind v2 from=n
+              }
+              step c tool=t0 id=c1 {
+                after b on=success
+                bind v3 from=b.x
+              }
+            } // p
+            for-each l in="list" id=l1 {
+              after p on=success
+              result sum from=e.x
+              step d tool=t0 id=d1 {
+                bind v4 "1"
+              }
+              step e tool=t0 id=e1 {
+                after d on=success
+                bind v5 from=d.x
+              }
+            } // l
+            step f tool=t0 id=f1 {
+              after l on=success
+              bind v6 from=n
+              bind v7 from=l.sum
+            }
+            """)),
+        ("rows over several steps", Graph("""
+            dataflow f id=f1 {
+              step s tool=t0 id=s1 {
+                output big v1
+                output small v2
+              }
+              step x tool=t0 id=x1 {
+                in rows from=s.big
+              }
+              step y tool=t0 id=y1 {
+                in rows from=x.rows
+              }
+              step w tool=t0 id=w1 {
+                in rows from=y.rows
+              }
+            } // f
+            """)),
         (Rest, Graph("""
             var n value=0
             sequence p id=p1 {
@@ -559,6 +611,24 @@ static class PairTests
                 foreach (var with in beside.Items.Where(other => other == item || !other.IsLane && before.Uses.Any(use => use.IsOrderWire && use.Owner == other && use.Target?.Item == item)))
                     Do(word == "sequence" ? "wrap" : "wrap in a loop", $"wrap {(with == item ? "" : with.Name + " and ")}{name} in a {word}", editor => editor.Wrap(with == item ? [item.Id!] : [item.Id!, with.Id!], new NewItem(word, $"w{side}", [], [])), text => text.Replace($"for-each w{side} id", $"for-each w{side} in=\"list\" id"));
         }
+        // What a graph or a container hands out, from each step in it and from a variable.
+        foreach (var box in before.Items.Where(box => box.IsRoot || box.Word is "sequence" or "for-each"))
+        {
+            var at = Array.FindIndex(lines, line => line.EndsWith($" id={box.Id} {{", StringComparison.Ordinal));
+            var word = box.Word == "for-each" ? "result" : "output";
+            foreach (var step in box.WithAllInside.Where(item => item.Word == "step" && item.Parent!.Word != "dataflow" && Up(item).TakeWhile(one => one != box).All(one => !one.IsLane && one.Name != null))) Hand(string.Join('.', Up(step).TakeWhile(one => one != box).Reverse().Select(one => one.Name)) + ".x");
+            if (before.Root.Settings.Exists(node => node.Name == "var")) Hand("n");
+            void Hand(string from) => Line("read a value at the end of a container", at, $"{lines[at]}\n{lines[at][..(lines[at].Length - lines[at].TrimStart().Length)]}  {word} r{side} from={from}");
+        }
+        // A line reads what stands one step further back, or lies behind the variable that it reads.
+        foreach (var (line, i) in lines.Select((line, i) => (line, i)).Where(one => one.line.Contains(" from=", StringComparison.Ordinal)))
+        {
+            var use = page.Reads.FirstOrDefault(use => use.Block.Number == i);
+            if (use?.Means.Split(' ') is not [var id, var kind and ("step" or "var"), ..]) continue;
+            foreach (var back in kind == "step" ? page.Reads.Where(one => one.Block.Owner.Id == id && one.Block != use.Block).Select(one => one.Path) : before.Items.Where(item => item.Settings.Exists(node => node.Name == "into")).Select(item => string.Join('.', Up(item).TakeWhile(one => !one.Contains(before.Item(use.Block.Owner.Id!))).Reverse().Select(one => one.Name)) + ".x"))
+                Line("read the same value over another name", i, line.Replace($"from={use.Path}", $"from={back}"));
+        }
+        foreach (var (line, i) in lines.Select((line, i) => (line, i)).Where(one => one.line.Contains("in rows from=s.big", StringComparison.Ordinal))) Line("read other rows", i, line.Replace("s.big", "s.small"));
         foreach (var stage in items.Where(item => item.Word == "stage"))
         {
             var path = string.Join('.', Up(stage).Reverse().Select(item => item.Name));
