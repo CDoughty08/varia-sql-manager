@@ -203,21 +203,18 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
     public async Task CopyAgainAsync(Side anew, Side goesOn)
     {
         await Copy.StartAsync();
-        // It comes back as a main server too. It becomes a copy only if its group is offline and the other server has started again since. Before that the command is refused with error 41104.
+        // It comes back as a main server too, so its group has to be offline first.
         await UntilAsync($"{goesOn.Database} is offline", async () =>
         {
             if (await HasRoleAsync(Copy, goesOn, "RESOLVING")) return true;
             await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{goesOn.Database}] OFFLINE");
             return false;
         });
-        await Main.KillAsync();
-        await Main.StartAsync();
-        await UntilAsync($"the server is a copy in {goesOn.Database} again", async () =>
+        for (int i = 1; !await StepDownAsync(goesOn); i++)
         {
-            if (await HasRoleAsync(Copy, goesOn, "SECONDARY")) return true;
-            await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{goesOn.Database}] SET (ROLE = SECONDARY)");
-            return false;
-        });
+            if (i == 6) throw new TimeoutException($"The server does not become a copy in {goesOn.Database} again.");
+            Console.WriteLine($"  {Copy.Name}: it did not become a copy in {goesOn.Database} again, try {i}");
+        }
         await UntilAsync($"{goesOn.Database} follows", async () => { await Master(Copy).ScalarAsync($"ALTER DATABASE [{goesOn.Database}] SET HADR RESUME"); return true; });
         await UntilAsync($"{goesOn.Database} is complete", () => CompleteAsync(goesOn));
 
@@ -227,6 +224,25 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
         await LinkAsync([anew]);
         // If the new copy needed another start of its server, the other target has to follow again too.
         await UntilAsync($"{goesOn.Database} is still complete", () => CompleteAsync(goesOn));
+    }
+
+    /// <summary>The offline server becomes a copy only after new starts of the main server. Until there were enough of them, the command is refused with error 41104.
+    /// Mostly one is enough.</summary>
+    private async Task<bool> StepDownAsync(Side side)
+    {
+        await Main.KillAsync();
+        await Main.StartAsync();
+        try
+        {
+            await UntilAsync($"the server is a copy in {side.Database} again", async () =>
+            {
+                if (await HasRoleAsync(Copy, side, "SECONDARY")) return true;
+                await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] SET (ROLE = SECONDARY)");
+                return false;
+            }, 20);
+            return true;
+        }
+        catch (TimeoutException) { return false; }
     }
 
     private async Task<bool> CompleteAsync(Side side) =>
