@@ -375,7 +375,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     inspector. Retire on edit, rebind, composition or disposal, including any open picker. While the SQL and its target
     are unchanged (a run, its evidence, an index refresh), retire only the actions and the inspector: the injected text
     rests in place and is swapped once, when the new facts and wildcards are in, or dropped if none will come. A running
-    BigQuery job keeps its session from answering the analysis, so incomplete facts wait for the end of the run. Types
+    BigQuery job keeps its session from answering the analysis, so incomplete facts wait for the end of the run,
+    and actions drawn from them wait for it even while its checks and prompts are open. Types
     known from an earlier run or estimate last until the run ends. Tagged hits bypass
     definition gestures. The unpackaged smoke hook supplies positions and labels without a language request.
   - Resolve label appearance by hint ID in `shared/theme/query-hints.ts`. Inline text and statement actions

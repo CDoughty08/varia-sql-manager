@@ -136,8 +136,10 @@ interface AnalysisContext {
 
 const RESERVED: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
 const JOIN_WORDS = new Set(['JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'NATURAL', 'OUTER'])
-const FROM_END = new Set(['WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'WINDOW', 'ORDER', 'LIMIT', 'OFFSET', 'FETCH', 'SET', 'SELECT', 'WHEN', 'OPTIONS', 'PIVOT', 'UNPIVOT', 'UNION', 'INTERSECT', 'EXCEPT'])
-const PREDICATE_END = new Set(['GROUP', 'ORDER', 'LIMIT', 'OFFSET', 'FETCH', 'WINDOW', 'UNION', 'INTERSECT', 'EXCEPT', 'SET', 'WHEN', 'VALUES', 'RETURNING'])
+// OFFSET ends neither: its clause only follows LIMIT, and elsewhere the word is a name, as in `WITH OFFSET offset`.
+// A predicate ends only at reserved words, since any other can be a column in it.
+const FROM_END = new Set(['WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'WINDOW', 'ORDER', 'LIMIT', 'FETCH', 'SET', 'SELECT', 'WHEN', 'OPTIONS', 'PIVOT', 'UNPIVOT', 'UNION', 'INTERSECT', 'EXCEPT'])
+const PREDICATE_END = new Set(['GROUP', 'ORDER', 'LIMIT', 'FETCH', 'WINDOW', 'UNION', 'INTERSECT', 'EXCEPT', 'SET', 'WHEN'])
 const NOT_ALIAS_WORDS = new Set([...FROM_END, ...JOIN_WORDS, 'ON', 'USING', 'WITH', 'AS', 'FOR', 'TABLESAMPLE', 'AND', 'OR', 'NOT', 'FROM', 'INTO', 'BY'])
 const NON_COLUMN_WORDS = new Set([
   'AND', 'OR', 'NOT', 'IN', 'IS', 'NULL', 'TRUE', 'FALSE', 'BETWEEN', 'LIKE', 'ILIKE', 'REGEXP', 'CONTAINS',
@@ -195,7 +197,8 @@ function tokenize(sql: string): Tok[] {
       out.push({ kind: 'punctuation', start: tok.end - 1, end: tok.end, text: '.', upper: '' })
       continue
     }
-    out.push({ ...tok, text, upper: tok.kind === 'word' ? keywordOf(text, out) : '' })
+    // After a dot any word is a name: `t.order` starts no clause.
+    out.push({ ...tok, text, upper: tok.kind === 'word' && out.at(-1)?.text !== '.' ? keywordOf(text, out) : '' })
   }
   return out
 }
@@ -998,7 +1001,9 @@ export async function analyzeBigQueryCostHygieneResult(
     if (uniquePaths.size >= COST_HYGIENE_MAX_TABLES) return
     const resolved = resolveTablePath(parts, defaults)
     if (!resolved) {
-      if (uncertain && resolveTablePath(parts, uncertain)) limited = true
+      // These two name no dataset: a temporary table, which has no other name, and views that get no hints.
+      const ownPlace = parts.length === 2 && /^(?:_SESSION|INFORMATION_SCHEMA)$/i.test(parts[0])
+      if (!ownPlace && uncertain && resolveTablePath(parts, uncertain)) limited = true
       return
     }
     const key = starPathKey(resolved)

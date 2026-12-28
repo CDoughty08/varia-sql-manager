@@ -980,6 +980,15 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     ['SELECT a FROM ((SELECT a FROM t))', true],
     ['FROM p.d.t |> WHERE a > 1 |> EXTEND a AS b, c |> LEFT JOIN u USING (a)', true],
     ['FROM t |> AGGREGATE COUNT(*)', true],
+    // A temporary table named as one, and views that never get hints.
+    ['SELECT q FROM _SESSION.tmp', false],
+    ['SELECT q FROM `_session.tmp` JOIN _SESSION.other USING (q)', false],
+    ['SELECT q FROM INFORMATION_SCHEMA.SCHEMATA', false],
+    ['SELECT * FROM information_schema.`TABLES`', false],
+    ['SELECT q FROM _SESSION.tmp JOIN d.u USING (q)', true],
+    ['SELECT q FROM INFORMATION_SCHEMA', true],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET offset', false],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET offset JOIN u ON TRUE', true],
     // A table after all: another query's name, one declared later, a path quoted as one, and names around a derived table.
     ['SELECT 1 FROM `p.d.t` t; SELECT * FROM t.items', true],
     ['SELECT * FROM t.items, `p.d.t` t', true],
@@ -1003,6 +1012,8 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
 
   it.each([
     ['SELECT 1 FROM a, UNNEST(a.x) AS i WITH OFFSET AS pos, b JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a, UNNEST(a.x) AS i WITH OFFSET offset JOIN b ON b.x = offset JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a, a.x WITH OFFSET offset, b JOIN c ON b.limit = c.order JOIN d ON TRUE LIMIT 5 OFFSET 2', ['p.d.a', 'p.d.b', 'p.d.c', 'p.d.d']],
     ['FROM a |> WHERE x > 1 |> JOIN b USING (x) |> EXTEND y, z |> CROSS JOIN c', ['p.d.a', 'p.d.b', 'p.d.c']],
     ['SELECT 1 FROM (a JOIN b ON a.x = b.x) JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
     ['SELECT 1 FROM ((a JOIN b USING (x)) JOIN c USING (y))', ['p.d.a', 'p.d.b', 'p.d.c']],
@@ -1030,6 +1041,17 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const deep = 100_000, started = performance.now()
     await codes('SELECT 1 FROM ' + '('.repeat(deep) + 'events' + ')'.repeat(deep))
     expect(performance.now() - started).toBeLessThan(5_000)
+  })
+
+  it('reads a filter past a name that looks like the start of a clause, and stops at the clause', async () => {
+    const codes = async (sql: string) => (await analyzeBigQueryCostHygiene(sql, { project: 'proj', dataset: 'analytics' }, async requests => requests.map(({ path }): LanguageLookupAnswer => ({
+      state: 'ready', path, object: { name: 'events', kind: 'bqTable', detailed: true, bytes: 200 * MiB, partitioning: 'DAY on event_date', requirePartitionFilter: true } as LanguageLookupObject,
+      items: [{ name: 'event_date', kind: 'bqColumn', type: 'DATE', nullable: true }], truncated: false
+    } as LanguageLookupAnswer)))).map(hint => hint.code)
+    for (const filter of ['offset < 3', 'e.offset < 3', 'e.order = 1', 'e.limit > e.group', 'values > 3'])
+      expect(await codes(`SELECT id FROM events e, UNNEST(e.items) i WITH OFFSET offset WHERE ${filter} AND e.event_date = '2026-01-01'`), filter).toEqual([])
+    expect(await codes("SELECT id FROM events e JOIN proj.other.u ON u.offset = e.offset AND e.event_date = '2026-01-01' AND u.event_date = e.event_date")).toEqual([])
+    expect(await codes('SELECT id FROM events e WHERE id > 1 ORDER BY event_date LIMIT 5 OFFSET 2')).toEqual(['unfiltered-partition'])
   })
 
   it('takes only the WHERE of a pipe for a filter, not the stages after it', async () => {

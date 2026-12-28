@@ -111,6 +111,8 @@ interface Slot {
   layoutLimited?: boolean
   /** The resting labels stay until the BigQuery run ends: its facts so far know too little to replace them. */
   waitsForRun?: boolean
+  /** The actions at the end of a line were left out until the BigQuery run ends, which has its SQL analyzed again. */
+  holdsActions?: boolean
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
   stars?: WildcardHints
   wideApproval?: object
@@ -447,9 +449,14 @@ export class QueryHintController implements Disposable {
 
   /** Whether a job of this BigQuery query runs. Its session answers nothing else meanwhile, so an analysis knows only what
    *  the SQL itself says. */
-  private jobRuns({ id, provider }: Binding): boolean {
-    const running = provider === 'bigquery' ? this.deps.queries.getSnapshot()[id]?.running : undefined
+  private jobRuns(binding: Binding): boolean {
+    const running = this.bigQueryRun(binding)
     return !!running && !running.gated
+  }
+
+  /** The run of this BigQuery query, its checks and prompts included. */
+  private bigQueryRun({ id, provider }: Binding) {
+    return provider === 'bigquery' ? this.deps.queries.getSnapshot()[id]?.running : undefined
   }
 
   private view(slot: Slot, binding: Binding): HintView {
@@ -609,9 +616,9 @@ export class QueryHintController implements Disposable {
       if (slot.demand) slot.watch ??= this.service.watch(slot.binding.model)
       this.present(slot)
       // The run ended. The analysis that follows is asked for a moment later (query.finished), so look again before the next paint.
-      if (slot.waitsForRun && slot.frame === undefined && !this.jobRuns(slot.binding)) {
+      if (slot.frame === undefined && (slot.waitsForRun && !this.jobRuns(slot.binding) || slot.holdsActions && !this.bigQueryRun(slot.binding))) {
         slot.frame = slot.page.defaultView?.requestAnimationFrame(() => {
-          slot.frame = slot.waitsForRun = slot.cursor = undefined
+          slot.frame = slot.waitsForRun = slot.holdsActions = slot.cursor = undefined
           this.present(slot)
           this.queue(slot)
         })
@@ -724,7 +731,7 @@ export class QueryHintController implements Disposable {
       slot.view = slot.waitsForRun = undefined
     }
     slot.facts = slot.labels = slot.run = undefined
-    slot.layoutLimited = false
+    slot.layoutLimited = slot.holdsActions = false
     slot.cteAtCaret = undefined
   }
 
@@ -810,7 +817,10 @@ export class QueryHintController implements Disposable {
     const canDescribe = slot.demand?.families.includes('describeSchema') && describe.available(owner)
     const canRun = !!facts?.executions && this.deps.queries.canExecute(id)
     slot.canRun = canRun
-    const cursor = JSON.stringify([caret, selections, canDescribe, canRun])
+    const incomplete = !!slot.demand && (!facts || facts.isIncomplete)
+    // The end of the run retires the actions again, so those drawn from what it leaves unknown would come and go twice.
+    const holdsActions = incomplete && !!this.bigQueryRun(binding)
+    const cursor = JSON.stringify([caret, selections, canDescribe, canRun, holdsActions])
     const mappings = slot.demand?.families.some(id => id === 'insertTarget' || id === 'setMapping' || id === 'lineage' ||
       id === 'trace' || id === 'implicitConversion' || id === 'narrowing')
     if (facts && (mappings || slot.demand?.families.some(id => id === 'starPreview' || id === 'starCount' || id === 'starAction')) &&
@@ -835,7 +845,7 @@ export class QueryHintController implements Disposable {
     else if (graph && slot.demand?.families.includes('trace')) slot.trace.update(graph, values, view, facts)
     // Swap the resting labels once, for all of the new ones. Those of a wildcard take a moment longer than the facts.
     // Nor for what a BigQuery run leaves unknown while it runs, which would take labels away until it ends.
-    const waitsForRun = !!slot.demand && (!facts || facts.isIncomplete) && this.jobRuns(binding)
+    const waitsForRun = incomplete && this.jobRuns(binding)
     if (slot.view?.resting && (slot.stars?.resolving || waitsForRun || !facts && slot.demand && this.service.pending(model))) {
       if (facts) { slot.facts = facts; slot.run = run }
       slot.waitsForRun = waitsForRun
@@ -892,7 +902,7 @@ export class QueryHintController implements Disposable {
       activeSelection()
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
     const hygiene = this.deps.hygiene
-    if (hygiene && binding.provider === 'bigquery' && facts && slot.demand?.families.includes('starAction') && !slot.stars?.resolving &&
+    if (hygiene && !holdsActions && binding.provider === 'bigquery' && facts && slot.demand?.families.includes('starAction') && !slot.stars?.resolving &&
       !facts.reasons.includes('budget') && facts.items.length <= limit) {
       // The command still requires the current rendered label. After that click a clock
       // tick may repaint it while the user reviews the column count. The grant ends on
@@ -1074,6 +1084,10 @@ export class QueryHintController implements Disposable {
         items.push(label)
       }
     }
+    if (holdsActions) {
+      items.splice(0, items.length, ...items.filter(item => !item.statement))
+      actions.length = 0
+    }
     limitHintLabels(items, actions, limit)
     const same = !actions.length && slot.facts === facts && slot.run === run && sameLabels(items, slot.labels)
     // Retire callbacks with the old selection immediately, but swap the visible labels in place.
@@ -1090,6 +1104,7 @@ export class QueryHintController implements Disposable {
         return
       }
     }
+    slot.holdsActions = holdsActions
     // Repaint only at the next relative-time boundary. Do not close a picker while it owns focus.
     if (refresh !== undefined && !slot.clock && items.length) slot.clock = setTimeout(() => {
       slot.clock = undefined

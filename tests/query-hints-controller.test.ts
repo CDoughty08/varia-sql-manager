@@ -87,9 +87,9 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: {
     get: (id: string) => id === tab ? doc : undefined, getModel: () => model, activeEditors: () => [editor, other]
   }
   const queries = {
-    ...signal(), running: undefined as string | undefined, version: 0, sessionLocation: () => undefined, namesChanged: false, sessionNamesChanged: (): boolean => queries.namesChanged,
+    ...signal(), running: undefined as string | undefined, gated: false, version: 0, sessionLocation: () => undefined, namesChanged: false, sessionNamesChanged: (): boolean => queries.namesChanged,
     canExecute: () => !!connectionId, execute: vi.fn(),
-    getSnapshot: () => ({ [tab]: { running: queries.running && { kind: queries.running } } }), executionVersion: (): number => queries.version
+    getSnapshot: () => ({ [tab]: { running: queries.running && { kind: queries.running, gated: queries.gated || undefined } } }), executionVersion: (): number => queries.version
   }
   const events = new EventBus()
   let values: SettingsValues = { ...defaultSettings, 'textEditor.queryHints.typingPause': 100, ...prefs }
@@ -2136,11 +2136,15 @@ describe('editor query hints', () => {
     expect(controller.inspect(tab)).toBe(false)
     expect(queryHints).toHaveBeenCalledOnce()
     expect(resolveStars).toHaveBeenCalledOnce()
-    // A run leaves the action, unless it can introduce a session-local table with the same unqualified name.
+    // A run holds the action until it ends, unless it can introduce a session-local table with the same unqualified name.
     queries.running = 'query'
     queries.notify()
     states = new Map([[tab, { hints: [hint] }]])
     hygiene.notify()
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    queries.running = undefined
+    queries.notify()
     await tick()
     expect(controller.inspect(tab)).toBe(true)
     quickInput.hide('cancel')
@@ -4063,6 +4067,62 @@ describe('editor query hints', () => {
       f.queries.notify()
       await tick()
       expect(labels()).toEqual([])
+    })
+
+    it.each([true, false])('takes the wide-table action away and brings it back once in a BigQuery run (labels within the text: %s)', async inline => {
+      const sql = 'SELECT a, * FROM proj.ds.W'
+      const span = { start: 10, end: 11 }, hint = { span, starSite: { start: 0, end: sql.length, qualified: false, usesDefaults: false } }
+      const sample = queryHintGraphSchema(sql).parse({ provider: 'bigquery', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
+        ...inline ? [{ kind: 'output', form: 'column', id: 3, ordinal: 1, scope: 0, span: { start: 7, end: 8 }, type: { value: { base: 'INT64' }, evidence: 'index' } }] : [],
+        { kind: 'star', id: 1, scope: 0, span, source: 2 },
+        { kind: 'source', id: 2, scope: 0, span: { start: 17, end: sql.length } }
+      ] })
+      const hygiene = { ...signal(), getSnapshot: () => new Map([[tab, { hints: [hint] }]]), editableStars: () => [hint] }
+      const f = fixture({ ...typed, 'textEditor.queryHints.starAction.mode': 'always', 'textEditor.queryHints.starAction.detail': 'detailed' },
+        1, { text: sql, graph: sample, connected: true, hygiene })
+      f.doc.provider = 'bigquery'
+      vi.spyOn(f.editor, 'getVisibleRanges').mockReturnValue([f.model.getFullModelRange()])
+      const { labels, actions, start, finish } = watched(f)
+      f.slot.setVisible(true)
+      await tick()
+      const wide = ['Expand * · wide table'], text = inline ? ['INT64'] : []
+      expect(actions()).toEqual(wide)
+      expect(labels()).toEqual(text)
+      const seen: boolean[] = []
+      const frames = async (count: number) => {
+        for (let i = 0; i < count; i++) {
+          await tick(16)
+          const shown = actions().length > 0
+          if (seen.at(-1) !== shown) seen.push(shown)
+          expect(labels()).toEqual(text)
+        }
+      }
+      // The checks before the job take longer than the analysis, and so does the job.
+      f.queries.gated = true
+      start()
+      await frames(30)
+      f.queries.gated = false
+      f.queries.notify()
+      await frames(30)
+      f.editor.setPosition({ lineNumber: 1, column: 3 })
+      await frames(5)
+      expect(seen).toEqual([false])
+      finish()
+      await frames(30)
+      expect(seen).toEqual([false, true])
+      expect(actions()).toEqual(wide)
+
+      // A run stopped at its prompt sends nothing, so no analysis follows.
+      const asked = f.queryHints.mock.calls.length
+      f.queries.gated = true
+      start()
+      await frames(30)
+      f.queries.running = undefined
+      f.queries.notify()
+      await frames(30)
+      expect(seen).toEqual([false, true, false, true])
+      expect(f.queryHints).toHaveBeenCalledTimes(asked + 1)
     })
 
     it('waits for the wildcards of the new facts before it swaps the labels', async () => {
