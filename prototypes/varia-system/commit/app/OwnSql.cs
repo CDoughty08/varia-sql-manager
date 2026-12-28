@@ -46,8 +46,28 @@ static class OwnSql
         await TextsAsync(proof);
         await StopsAsync(proof);
         await CharactersAsync(proof);
+        await FunctionAsync(proof);
         await EndsAsync(proof, coordinator);
         await LateAsync(proof, coordinator);
+    }
+
+    /// <summary>A function cannot end the transaction, but it may call an extended procedure, and that acts outside.</summary>
+    private static async Task FunctionAsync(Proof proof)
+    {
+        var admin = (SqlServerTarget)proof.Target;
+        string message = "varia-proof-" + Guid.NewGuid().ToString("N");
+        await admin.ScalarAsync($"CREATE FUNCTION dbo.WritesTheLog() RETURNS int AS BEGIN EXEC master.dbo.xp_logevent 60000, N'{message}', informational; RETURN 1 END");
+        const string sql = "SELECT dbo.WritesTheLog()";
+        bool open;
+        string? error;
+        await using (var load = await admin.BeginAsync("function", "function"))
+        {
+            (error, _) = await load.RunAsync(sql, false);
+            open = (await load.LookInsideAsync()).StillOpen;
+        }
+        bool written = await admin.ScalarAsync($"EXEC sys.sp_readerrorlog 0, 1, N'{message}'") is not null;
+        proof.Case("a limit: a function that calls an extended procedure is read as plain, and what it wrote to the server's log stays after a rollback", admin.WhyMarked(sql) is null && error is null && open && written,
+            $"{admin.WhyMarked(sql) ?? "plain"}, {error ?? "no error"}, {(written ? "the message is there" : "no message")}");
     }
 
     private static string Short(string sql) => sql.ReplaceLineEndings("\\n");

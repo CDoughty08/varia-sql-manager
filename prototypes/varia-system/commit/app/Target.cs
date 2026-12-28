@@ -55,12 +55,18 @@ interface ITarget
     /// <summary>With the login of the step, which may not have the right to see it. It is active for as long as its connection is there too, if the
     /// old transaction says so.</summary>
     Task<Sight> LookAsync(OldTransaction old);
+    /// <summary>The same with the number alone, as somebody would ask who forgets that another server may answer. Only a test does this.</summary>
+    Task<Sight> LookAtNumberAsync(string number);
+    /// <summary>What tells that the target is not as it was when the old transaction ran: another server, or one that went back to an earlier time. Empty
+    /// if nothing does. The login of the step can read it.</summary>
+    Task<string[]> WhatChangedAsync(OldTransaction old);
     /// <summary>The committed rows of a step, as a person or a check of your own would count them.</summary>
     Task<int> CountAsync(string step);
     Task<Marker> CloseMarkerAsync(string attempt);
 
-    /// <summary>For the administrator of the proof: a new database, and one login that sees old transactions and one that does not.</summary>
-    Task<(Server Sees, Server Blind)> SetUpAsync();
-    /// <summary>For the checker: the committed rows of each attempt, once no connection of the step is left.</summary>
-    Task<Dictionary<string, int>> TruthAsync(string step);
+    /// <summary>For the administrator of the proof: a new database, and one login that sees old transactions and one that does not.
+    /// NamesEnd: two databases of one server need logins of their own.</summary>
+    Task<(Server Sees, Server Blind)> SetUpAsync(string namesEnd = "");
+    /// <summary>For the checker: the committed rows of each attempt, once no connection of the step is left. Without a step: of every step, as they are.</summary>
+    Task<Dictionary<string, int>> TruthAsync(string? step);
 }

@@ -27,7 +27,7 @@ static class PostgresServers
     private static async Task<ulong> NextAsync(NpgsqlConnection connection) => ulong.Parse((string)(await PostgresTarget.ScalarAsync(connection, "SELECT pg_current_xact_id()::text"))!);
 
     /// <summary>Gives away numbers, all to work that is committed, until this one has been given. Returns the first of them.</summary>
-    private static async Task<ulong> GiveAsync(PostgresTarget target, ulong number)
+    public static async Task<ulong> GiveAsync(PostgresTarget target, ulong number)
     {
         await using var connection = await target.OpenAsync();
         ulong first = await NextAsync(connection), next = first;
