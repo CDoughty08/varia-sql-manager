@@ -91,6 +91,16 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(outsideRefreshDrawer).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-df-refresh-notice|ssis-selection-bar)|role="alert"|role="status"/)
   })
 
+  it('mounts no failure or outcome between the toolbar and the grid of Variables, Project.params and Env Matrix, and no failure above the results of Find in Solution', () => {
+    for (const [file, start] of [['VariablesDock.tsx', '<ToolbarOverflow />'], ['ProjectParamsTab.tsx', '<ToolbarOverflow />'], ['EnvMatrixTab.tsx', '<ToolbarOverflow />']] as const) {
+      const src = read('src', 'renderer', 'src', 'ssis-studio', file)
+      expect(sliceBetween(src, start, '<div className="ssis-grid-scroll">', file)).not.toMatch(/ssis-inline-banner|InlineError|GridReadFailureRow|role="alert"|role="status"/)
+      expect(src).toContain('useSsisDocumentToasts({')
+    }
+    const search = sliceBetween(read('src', 'renderer', 'src', 'ssis-studio', 'SsisSearchDock.tsx'), '</form>', 'className="ssis-search-results"', 'SsisSearchDock.tsx')
+    expect(search).not.toMatch(/\{error\b|is-error|InlineError|role="alert"/)
+  })
+
   it("says what New Database is doing in its header and what came of it under its form, never above it", () => {
     const src = read('src', 'renderer', 'src', 'new-database', 'NewDatabase.tsx')
     const frame = sliceBetween(src, '<DocumentFrame id={`new-database-', '</FieldHints>', 'NewDatabase.tsx')

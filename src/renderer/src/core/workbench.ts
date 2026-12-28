@@ -554,7 +554,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     getModelOptions: () => settingsDocumentOptions(() => settings.getSnapshot().values).modelOptions(),
     canPopOutDocument: () => true,
     autoReload: () => settings.get('environment.documents.autoReload'),
-    notify: input => { notifications.notify(input) }
+    notify: input => { notifications.notify(input) },
+    dismissNotice: key => notifications.dismissByKey(key, { silent: true })
   })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
   // Group by Schema & Group Connections by Folder follow their settings.

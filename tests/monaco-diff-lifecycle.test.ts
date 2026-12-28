@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { setImmediate } from 'node:timers/promises'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { ownDiffEditor } from '../src/renderer/src/diff/own-diff-editor'
+import { ownDiffEditor, updateDiffLayout } from '../src/renderer/src/diff/own-diff-editor'
 import { loadMonaco } from './fixtures/monaco-runtime'
 
 // Load internals only after the fixture has initialized the renderer's Monaco instance.
@@ -101,5 +101,23 @@ it('discards a late insertion after Swap Sides shrinks the modified model to one
   } finally {
     models?.dispose()
     release(null)
+  }
+}, 120_000)
+
+it('wraps both sides again each time an inline comparison goes side by side', async () => {
+  const { mount, diff } = await setup()
+  const { EditorOption } = (await loadMonaco()).monaco.editor
+  const models = mount('SELECT 1', 'SELECT 2')
+  const wraps = () => [diff.getOriginalEditor(), diff.getModifiedEditor()].map(side => side.getOption(EditorOption.wordWrapOverride2))
+  try {
+    diff.updateOptions({ wordWrap: 'on' })
+    for (let turn = 0; turn < 2; turn++) {
+      updateDiffLayout(diff, false)
+      expect(wraps()).toEqual(['off', 'inherit'])
+      updateDiffLayout(diff, true)
+      expect(wraps()).toEqual(['inherit', 'inherit'])
+    }
+  } finally {
+    models.dispose()
   }
 }, 120_000)

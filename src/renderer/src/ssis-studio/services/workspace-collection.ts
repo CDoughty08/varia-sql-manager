@@ -166,6 +166,16 @@ export function allProjectsOf(workspaces: readonly SsisWorkspaceSnapshot[]): rea
   return out
 }
 
+/** The projects a search of this scope leaves out because they are unloaded; the search itself never reports them. */
+export function unloadedProjectsInScope(
+  workspaces: readonly SsisWorkspaceSnapshot[],
+  solutionId?: string | null,
+  projectId?: string | null
+): readonly SsisProjectSummary[] {
+  const solution = solutionById(workspaces, solutionId)
+  return allProjectsOf(solution ? [solution] : workspaces).filter(p => p.state === 'unloaded' && (!projectId || p.id === projectId))
+}
+
 export function projectByIdInWorkspaces(
   workspaces: readonly SsisWorkspaceSnapshot[],
   projectId: string
