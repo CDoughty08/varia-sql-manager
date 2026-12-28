@@ -203,6 +203,8 @@ export interface SsisEvaluateExpressionInput {
   readonly parentScopeIds?: readonly string[]
   readonly expression: string
   readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+  /** Variables of the saved package, as `User::Name`, that the open one no longer has where the expression stands. */
+  readonly removedVariables?: readonly string[]
   /** Accepts `@[User::X] = ...`, which only some expressions may do. */
   readonly allowAssignment?: boolean
   readonly requestId?: string
@@ -301,6 +303,7 @@ export interface SsisStudioExpressionMainMethods {
       readonly scopeId?: string
       readonly parentScopeIds?: readonly string[]
       readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+      readonly removedVariables?: readonly string[]
       readonly allowAssignment?: boolean
     }
     result: SsisEvaluateExpressionResult
@@ -389,6 +392,7 @@ export const ssisEvaluateExpressionSchema = z.object({
   parentScopeIds: z.array(z.string().min(1).max(ssisStudioLimits.maxPathChars)).max(ssisExpressionLimits.maxParentScopes).optional(),
   expression: z.string().max(ssisExpressionLimits.maxExpressionChars),
   overrides: boundedRecord(z.record(z.string().min(1).max(ssisExpressionLimits.maxOverrideKeyChars), ssisExpressionOverrideSchema), ssisExpressionLimits.maxOverrides, 'Too many overrides.').optional(),
+  removedVariables: z.array(z.string().min(1).max(ssisExpressionLimits.maxOverrideKeyChars)).max(ssisExpressionLimits.maxVariablesPerPackage).optional(),
   allowAssignment: z.boolean().optional(),
   requestId: opaqueId.optional()
 }).strict()

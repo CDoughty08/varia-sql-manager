@@ -148,7 +148,7 @@ export function ForLoopEditor({
               value={loop.evalExpression}
               onChange={event => setLoop(prev => ({ ...prev, evalExpression: event.target.value }))}
             />
-            {condition.problem && <FieldProblem id={condition.errorId} text={condition.problem} />}
+            {condition.problem && <FieldProblem id={condition.errorId} text={condition.problem} refused={condition.refused} />}
           </label>
 
           <label className="ssis-ed-field">

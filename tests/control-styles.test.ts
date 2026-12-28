@@ -447,6 +447,11 @@ describe('shared control styles', () => {
     expect(order.indexOf(ring)).toBeGreaterThan(order.indexOf('.ssis-canvas-surface[data-menu-target]'))
   })
 
+  it('gives a mapped variable that Apply refused one color, that of an error', () => {
+    expect(value('.ssis-ed-table .ssis-ed-var-field[data-problem] > .ui-field:not(:focus-visible, [aria-invalid="true"])', '--ui-field-border')).toBe('var(--varia-warningForeground)')
+    expect(value('.ssis-ed-var-field > [aria-invalid="true"] ~ [data-icon]', 'color')).toBe('var(--varia-errorForeground)')
+  })
+
   it('keeps room for the mark of a mapped variable whether it is marked or not, so that no column moves', () => {
     const room = allRules.filter(({ selector, declarations }) => selector.includes('.ssis-ed-var-field') && declarations.some(({ property }) => property.startsWith('padding')))
     expect(room.map(({ selector }) => selector)).toEqual(['.ssis-ed-table .ssis-ed-var-field > .ui-field'])

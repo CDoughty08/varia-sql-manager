@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
-import { expressionVariableRefs } from '../../../shared/ssis-studio/expression-scope'
+import { expressionVariableRefs, removedVariables } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisVariableTypes,
   type SsisEvaluateExpressionInput,
@@ -175,7 +175,7 @@ export default function VariablesDock({
   /** What an expression of this scope can use, with the edits as they are now. */
   const variablesFor = (scopeId: string) => {
     const now = activeStore.get(packageId)
-    return now?.snapshot ? expressionVariableRefs(now.snapshot, { scopeId }, now.rows) : []
+    return now?.snapshot ? { variables: expressionVariableRefs(now.snapshot, { scopeId }, now.rows), removedVariables: removedVariables(now.snapshot, { scopeId }, now.rows) } : { variables: [] }
   }
 
   const openFxForRow = async ({ localKey }: EditableVariableRow) => {
@@ -190,7 +190,7 @@ export default function VariablesDock({
       targetLabel: `${row.namespace}::${row.name}`,
       propertyName: row.ssisType,
       initialExpression: row.expression,
-      variables: variablesFor(row.scopeId)
+      ...variablesFor(row.scopeId)
     })
     if (!result.accepted) return
     const trimmed = result.expression.trim()

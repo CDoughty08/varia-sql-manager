@@ -1,6 +1,6 @@
 // The variables and parameters an SSIS expression can use from where it stands in a package.
 import type { SsisExpressionVariableRef } from './expression-hook.ts'
-import type { SsisPackageScopeView, SsisPackageVariablesSnapshot, SsisParamRefView } from './expressions.ts'
+import { ssisExpressionLimits, type SsisPackageScopeView, type SsisPackageVariablesSnapshot, type SsisParamRefView } from './expressions.ts'
 import type { SsisEventHandlerDto, SsisExecutableDto } from './graph.ts'
 
 /** A variable as a saved package or the Variables pane has it. */
@@ -136,6 +136,13 @@ function scopeDepths({ scopes }: SsisPackageVariablesSnapshot, { scopeId, parent
 
 /** Those of `variables` that an expression in this position can name. */
 export const variablesOfScope = <T extends SsisScopedVariable>(snapshot: SsisPackageVariablesSnapshot, position: SsisScopePosition, variables: readonly T[]): ReadonlyMap<string, T> => variablesInScope(variables, scopeDepths(snapshot, position))
+
+/** The saved variables an expression in this position can no longer name since `variables` were renamed, moved or removed, as `User::Name`. */
+export function removedVariables(snapshot: SsisPackageVariablesSnapshot, position: SsisScopePosition, variables: readonly SsisScopedVariable[]): readonly string[] {
+  const inScope = variablesOfScope(snapshot, position, variables)
+  return [...variablesOfScope(snapshot, position, snapshot.variables)].flatMap(([key, { namespace, name }]) => inScope.has(key) ? [] : `${namespace}::${name}`)
+    .filter(name => name.length <= ssisExpressionLimits.maxOverrideKeyChars)
+}
 
 /** The variables an expression names, as `@[User::Name]`, `@User::Name` or `@Name`, out of those in its scope. */
 export function expressionReferences<T extends SsisScopedVariable>(expression: string, inScope: ReadonlyMap<string, T>): ReadonlyMap<string, T> {

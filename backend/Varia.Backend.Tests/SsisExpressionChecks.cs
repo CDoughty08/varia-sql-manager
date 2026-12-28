@@ -592,6 +592,28 @@ internal static class SsisExpressionChecks
             }
             check(badParents == 2, "Unknown and too many parent scopes are rejected with INVALID_PARAMS");
 
+            // A variable the open package no longer has: not even by way of a saved variable whose expression names it.
+            async Task<SsisStudioEvaluateExpressionResult> EvaluateWithout(string expression, List<string> removed, Dictionary<string, SsisStudioExpressionOverrideDto>? overrides = null) =>
+                (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                    "ssisStudio.evaluateExpression",
+                    JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                        sessionId, expression, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, dfScope.Id, overrides, RemovedVariables: removed), json),
+                    json, CancellationToken.None);
+            var gone = await EvaluateWithout("@[User::Shadowed]", ["user::shadowed"]);
+            check(!gone.Valid && gone.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnresolvedReference && d.Message.Contains("@[User::Shadowed]", StringComparison.Ordinal))
+                && (await EvaluateWithout("@[User::OnlyA]", ["User::Shadowed"])).ResultValue == "fromA"
+                && (await EvaluateWithout("@[User::Shadowed]", ["User::Shadowed"], new() { ["@[User::Shadowed]"] = new("test") })).ResultValue == "test"
+                && (await EvaluateWithout("@[User::ArchivePath]", [])).ResultValue!.EndsWith("142800", StringComparison.Ordinal)
+                && (await EvaluateWithout("@[User::ArchivePath]", ["User::StagingRowCount"])).ResultValue?.EndsWith("142800", StringComparison.Ordinal) != true,
+                "A removed variable is not found with its saved value, but with a test value");
+            var badRemoved = 0;
+            foreach (var removed in new List<string>[] { [""], [new string('x', 261)], [.. Enumerable.Repeat("User::X", 1_025)] })
+            {
+                try { await EvaluateWithout("1", removed); }
+                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badRemoved++; }
+            }
+            check(badRemoved == 3, "Empty, too long and too many removed variables are rejected with INVALID_PARAMS");
+
             check(!dfEvalSiblingBlocked.Valid && dfEvalSiblingBlocked.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnresolvedReference),
                 "Sibling container variable is isolated from other containers/data flows");
 

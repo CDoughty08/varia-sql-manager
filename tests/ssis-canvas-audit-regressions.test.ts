@@ -604,10 +604,14 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     const internals = engine as unknown as { draw(): void }
     internals.draw()
 
+    // Also after a text field had the focus, a press is no reason for the keyboard's ring.
+    const focus = vi.spyOn(root, 'focus')
+
     // 1. P2-27: Stationary middle-click preserves multi-selection!
     root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, button: 1, clientX: 20, clientY: 20 }))
     root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, button: 1, clientX: 20, clientY: 20 }))
     expect(onSelectNodes).not.toHaveBeenCalled()
+    expect(focus.mock.lastCall).toEqual([{ preventScroll: true, focusVisible: false }])
 
     // 2. P2-27: pointercancel resets stuck 'grabbing' cursor!
     root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, button: 1, clientX: 20, clientY: 20 }))
@@ -1256,7 +1260,7 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
 
   it.each([['60,000 rows', { p1: { rows: 60_000, active: false } }], ['Data Viewer', {}]])('draws the "%s" label of a short path clear of both components, where a click selects the path', async (label, rowCounts) => {
     perfHooks.texts.length = 0
-    const onSelectPath = vi.fn()
+    const onSelectPath = vi.fn(), focus = vi.spyOn(HTMLElement.prototype, 'focus')
     const { engine, sceneAt, root, draw, dispose } = await dataFlowCanvas(64, { width: 1000, height: 600 }, { x: 10, y: 20, scale: 1 }, onSelectPath)
     const scene = sceneAt(200)
     engine.updateDataFlow(scene, new Set(), new Set(), null, null, 'select', rowCounts as never, undefined, new Set(['p1']))
@@ -1285,6 +1289,8 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
       root.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerId: 1, button, buttons: button || 1 }))
       expect(onSelectPath, `button ${button}`).toHaveBeenLastCalledWith('p1')
     }
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true, focusVisible: false }]])
+    focus.mockRestore()
     dispose()
   })
 

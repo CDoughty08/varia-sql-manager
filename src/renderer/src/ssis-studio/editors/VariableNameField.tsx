@@ -63,15 +63,14 @@ export default function VariableNameField({ label, value, listId, options, disab
   const inputRef = useRef<HTMLInputElement>(null)
   const [editing, setEditing] = useState(false)
   useLayoutEffect(() => {
-    if (!refused || !takesFocus()) return
-    inputRef.current?.focus()
-    // The message lies below the field, which can be the last one in view.
-    inputRef.current?.parentElement?.querySelector('[role="alert"]')?.scrollIntoView?.({ block: 'nearest' })
+    if (refused && takesFocus()) inputRef.current?.focus()
   }, [refused])
   const missing = !value.trim(), asked = missing && refused > 0
   const problem = missing ? (asked || !(editing || fresh) ? 'Choose a variable, or remove this row.' : '')
     : editing || !options || isKnownVariable(value, options) ? '' : `The package has no variable named ${value.trim()}.`
-  return <div className="ssis-ed-var-field" title={asked ? undefined : problem || undefined} data-problem={problem ? '' : undefined}>
+  // Over the row below, which is in the way as soon as the user goes there.
+  const told = asked && editing
+  return <div className="ssis-ed-var-field" title={told ? undefined : problem || undefined} data-problem={problem ? '' : undefined}>
     <input
       ref={inputRef}
       type="text"
@@ -89,7 +88,7 @@ export default function VariableNameField({ label, value, listId, options, disab
       onBlur={() => { setEditing(false); onLeave() }}
       onChange={event => onChange(event.target.value)}
     />
-    {problem && !asked && <Icon name="warning" />}
-    {asked ? <FieldProblem id={noteId} text={problem} /> : problem && <span id={noteId} className="visually-hidden">{problem}</span>}
+    {problem && !told && <Icon name={asked ? 'error' : 'warning'} />}
+    {told ? <FieldProblem id={noteId} text={problem} refused={refused} /> : problem && <span id={noteId} className="visually-hidden">{problem}</span>}
   </div>
 }

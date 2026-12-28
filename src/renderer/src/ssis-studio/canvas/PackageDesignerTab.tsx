@@ -374,6 +374,7 @@ export default function PackageDesignerTab({
   const [loadError, setLoadError] = useState('')
   const [loadErrorCode, setLoadErrorCode] = useState('')
   const [loadRetrySeq, setLoadRetrySeq] = useState(0)
+  const [fileReads, setFileReads] = useState(0)
   const setSaveError = useCallback((message: string) => {
     if (message) notifications?.notify({ key: `ssis:save:${packageId}`, severity: 'error', message })
     else notifications?.dismissByKey(`ssis:save:${packageId}`, { silent: true })
@@ -739,7 +740,7 @@ export default function PackageDesignerTab({
         : (dfTasks[0]?.id ?? null)
       durableStore.syncControlFlowDirty(packageId)
     }
-    if (changedOnDisk) for (const canvas of [cfCanvasHandleRef.current, ehCanvasHandleRef.current]) canvas?.fitIfLost()
+    if (changedOnDisk) setFileReads(count => count + 1)
     pruneSelectionAgainst(nextModel)
     setGraphMeta(nextMeta)
     setModel(nextModel)
@@ -853,6 +854,7 @@ export default function PackageDesignerTab({
       }
       setGraphMeta(nextMeta)
       setModel(initial)
+      setFileReads(count => count + 1)
       setSelectedNodes(new Set())
       setSelectedConstraints(new Set())
       setActiveDataFlowId(defaultDfId)
@@ -3635,6 +3637,7 @@ export default function PackageDesignerTab({
             executables={model.executables}
             precedenceConstraints={model.precedenceConstraints}
             layout={model.layout.controlFlow}
+            fileReads={fileReads}
             selectedNodes={selectedNodes}
             selectedConstraints={selectedConstraints}
             nodeExecutionStatuses={execState?.nodeStatuses}
@@ -3688,6 +3691,7 @@ export default function PackageDesignerTab({
             selectedTargetId={ehTargetId}
             selectedEventName={ehEventName}
             eventHandlerLayouts={model.layout.eventHandlers}
+            fileReads={fileReads}
             selectedNodes={selectedNodes}
             selectedConstraints={selectedConstraints}
             interactionMode={interactionMode}

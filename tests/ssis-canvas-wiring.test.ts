@@ -26,6 +26,9 @@ import { liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/sr
 interface Placed extends Rect { readonly id: string }
 interface FakeEngine { readonly options: SsisCanvasOptions; items: readonly Placed[]; selected: ReadonlySet<string>; readonly cameras: Camera[]; readonly runReveals: number; readonly fits: number; readonly revealPending: boolean; readonly runActive: boolean; readonly dropContainer: string | null }
 const engines = vi.hoisted((): FakeEngine[] => [])
+/** While `held`, a canvas is not laid out, like that of a tab in the background. `release` shows it. */
+const layout = vi.hoisted(() => ({ held: false, waiting: [] as (() => void)[] }))
+const release = () => act(async () => { layout.held = false; for (const start of layout.waiting.splice(0)) start() })
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     items: readonly Placed[]
@@ -36,12 +39,15 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
     revealPending = false
     runActive = false
     dropContainer: string | null = null
+    ready = !layout.held
     constructor(readonly options: SsisCanvasOptions) {
       this.items = options.dataFlow?.scene.components ?? options.scene.nodes
       engines.push(this)
-      queueMicrotask(() => { options.onInitialized?.() })
+      const start = () => { this.ready = true; options.onInitialized?.() }
+      if (layout.held) layout.waiting.push(start)
+      else queueMicrotask(start)
     }
-    isReady() { return true }
+    isReady() { return this.ready }
     getCamera() { return { x: 0, y: 0, scale: 1 } }
     getViewportSize() { return { width: 320, height: 240 } }
     setCamera(camera: Camera) { this.cameras.push(camera) }
@@ -63,7 +69,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
 }))
 
 const cleanups: (() => void)[] = []
-afterEach(() => { while (cleanups.length) cleanups.pop()!(); engines.length = 0; vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { while (cleanups.length) cleanups.pop()!(); engines.length = 0; layout.held = false; layout.waiting.length = 0; vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 const packageId = '11111111-1111-4111-8111-111111111111', flowId = '{44444444-4444-4444-8444-444444444444}', flowRef = 'Package\\Load'
 const saved = (x: number, y: number): SsisNodeGeometryDto => ({ x, y, width: 228, height: 64 })
@@ -1043,5 +1049,44 @@ describe('a package that is read again after it changed on disk', () => {
     expect([...engine.selected]).toEqual([])
     expect(properties.target).not.toMatchObject({ kind: 'dfComponent' })
     expect(properties.pinned).toBe(false)
+  })
+
+  describe.each(designers)('in the $designer designer', ({ designer }) => {
+    /** Reads what `answer` gives, which can be far below what the canvas shows, or fail. */
+    const mountReading = () => {
+      const answer = { y: 80, broken: false }
+      const read = async <T>(value: T): Promise<T> => { if (answer.broken) throw new Error('The package is not valid XML.'); return value }
+      const studio = {
+        loadPackageGraph: () => read({ ...nightly, layout: at(answer.y) }),
+        loadDataFlow: () => read({ ...flow, taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, answer.y), [`${flowRef}\\b`]: saved(60, answer.y + 180) }, annotations: [], viewport: { x: 0, y: 0, zoom: 1 } } })
+      }
+      return { answer, mounted: mountDesigner(designer, nightly, 2, { studio }) }
+    }
+    const select = (engine: FakeEngine, id: string) => act(async () => { if (engine.options.dataFlow) engine.options.dataFlow.onSelectComponents(new Set([id])); else engine.options.onSelectNodes(new Set([id])) })
+
+    it.each([['nothing', 2_000, 1], ['something', 100, 0]])('fits a canvas that is laid out only after the reload when %s would be in view', async (_what, y, fits) => {
+      layout.held = true
+      const { answer, mounted } = mountReading(), { engine, changeStudio } = await mounted
+      answer.y = y
+      await act(async () => { changeStudio(reload) })
+      expect([engine.items[0]!.y, engine.fits]).toEqual([y, 0])
+      await release()
+      expect(engine.fits).toBe(fits)
+      // Once: the user may leave the diagram out of view on purpose.
+      await select(engine, 'a')
+      expect(engine.fits).toBe(fits)
+    })
+
+    it.each([['nothing', 2_000, 1], ['something', 100, 0]])('fits the canvas after Retry when %s would be in view', async (_what, y, fits) => {
+      const { answer, mounted } = mountReading(), { engine, host, changeStudio, press } = await mounted
+      answer.broken = true
+      await act(async () => { changeStudio(reload) })
+      expect(host.textContent).toContain('The package is not valid XML.')
+      Object.assign(answer, { broken: false, y })
+      const before = engine.fits
+      await press('Retry')
+      const shown = await vi.waitFor(async () => { await act(async () => {}); const last = engines.findLast(item => item.items[0]?.y === y); return last ?? expect.fail('The canvas does not show the package.') })
+      expect(shown.fits - (shown === engine ? before : 0)).toBe(fits)
+    })
   })
 })

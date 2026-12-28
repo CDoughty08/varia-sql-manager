@@ -832,7 +832,8 @@ export class SsisCanvasEngine {
 
     if (press !== 'primary' && event.button !== 1) return
     event.preventDefault()
-    this.options.root.focus({ preventScroll: true })
+    // After a text field Chromium would show the ring of a focus moved by script, also for a press of the mouse.
+    this.options.root.focus({ preventScroll: true, focusVisible: false })
     this.options.root.setPointerCapture(event.pointerId)
 
     // Middle-button always pans (without clearing selection on stationary click, P2-27)
@@ -927,7 +928,8 @@ export class SsisCanvasEngine {
 
     if (press !== 'primary' && event.button !== 1) return
     event.preventDefault()
-    this.options.root.focus({ preventScroll: true })
+    // After a text field Chromium would show the ring of a focus moved by script, also for a press of the mouse.
+    this.options.root.focus({ preventScroll: true, focusVisible: false })
     this.options.root.setPointerCapture(event.pointerId)
 
     if (event.button === 1 || this.options.interactionMode === 'pan') {

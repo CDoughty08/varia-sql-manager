@@ -23,6 +23,8 @@ export interface SsisExpressionEditorRequest {
   readonly allowAssignment?: boolean
   /** What the caller knows better than the saved package: the columns of a Data Flow or, with any other scope among them, the whole list. */
   readonly variables?: readonly SsisExpressionVariableRef[]
+  /** Those of the saved package that are not among them any more, as `User::Name`. */
+  readonly removedVariables?: readonly string[]
 }
 
 export interface SsisExpressionEditorResult {

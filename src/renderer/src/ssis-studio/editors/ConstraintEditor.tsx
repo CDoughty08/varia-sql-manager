@@ -151,7 +151,7 @@ export default function ConstraintEditor({
             value={config.expression}
             onChange={event => setConfig(prev => ({ ...prev, expression: event.target.value }))}
           />
-          {required.problem && <FieldProblem id={required.errorId} text={required.problem} />}
+          {required.problem && <FieldProblem id={required.errorId} text={required.problem} refused={required.refused} />}
         </div>
 
         <div className="ssis-ed-card">

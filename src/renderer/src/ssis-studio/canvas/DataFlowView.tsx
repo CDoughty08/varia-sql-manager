@@ -461,6 +461,7 @@ export default function DataFlowView({
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const [engineReadyTick, setEngineReadyTick] = useState(0)
   const pendingZoomToFitRef = useRef(false)
+  /** Set by a read of the package file until its diagram, which follows `from`, is on the canvas. */
   const pendingFitIfLostRef = useRef<{ readonly from: DataFlowScene } | null>(null)
   const pendingRevealRef = useRef<readonly string[] | null>(null)
   const pendingInitCameraRef = useRef<CanvasCamera | null>(null)
@@ -718,6 +719,7 @@ export default function DataFlowView({
   }, [durableStore, packageGraph.packageId, ssisStudio, readAuthoritativeSidecar, snapshotActiveUiToSession])
 
   const activateSession = useCallback((tid: string, sess: DataFlowTaskSession) => {
+    pendingFitIfLostRef.current = null
     currentSessionTaskIdRef.current = tid
     historyRef.current = sess.history
     setTaskMeta(sess.taskMeta)
@@ -802,6 +804,8 @@ export default function DataFlowView({
     }
     taskSessionsRef.current.set(loaded.taskId, sess)
     activateSession(loaded.taskId, sess)
+    // It keeps its place, but not where nothing of it would be in view.
+    pendingFitIfLostRef.current = { from: latestRef.current.scene }
   }, [activateSession, mergeTaskLayoutIntoSidecar, ofOpenTask, readAuthoritativeSidecar])
 
   // Keep cached taskSessionsRef in sync when Control Flow renames, reparents, or deletes Data Flow tasks (H-10 / H-11).
@@ -1025,7 +1029,6 @@ export default function DataFlowView({
       if (cancelled || !mountedRef.current || loadGenerationRef.current !== reloadGen) return
       setLoadError('')
       setLoadErrorCode('')
-      pendingFitIfLostRef.current = { from: latestRef.current.scene }
       applyLoadedGraph(loaded, shown)
       ssisDocuments.properties.replaceTargetIf(
         target => (target.kind === 'dfComponent' || target.kind === 'dfPath') && target.packageId === packageGraph.packageId && target.taskId === targetTaskId
@@ -2611,6 +2614,13 @@ export default function DataFlowView({
     if (nextCam) eng.setCamera(nextCam, true)
   }, [active, loading, loadError, failed, renamingCompId, renameTarget, engineReadyTick])
 
+  const fitIfLost = useCallback((current: DataFlowScene) => {
+    const pending = pendingFitIfLostRef.current, eng = engineRef.current
+    if (!pending || !eng?.isReady() || current === pending.from) return
+    pendingFitIfLostRef.current = null
+    if (showsNone(current.components, eng.getCamera(), eng.getViewportSize())) eng.zoomToFit(false)
+  }, [])
+
   // P0-15: Mount PixiJS SsisCanvasEngine ONCE on permanent hostRef (survives task switches & errors without detached blank canvas!).
   const hasTasks = dataFlowTasks.length > 0
   const minimapHasRoom = useMinimapFits(hostRef, hasTasks)
@@ -2698,6 +2708,7 @@ export default function DataFlowView({
             pendingZoomToFitRef.current = false
             engineRef.current?.zoomToFit(false)
           }
+          fitIfLost(latestRef.current.scene)
           setEngineReadyTick(t => t + 1)
         },
         onFailed: () => { if (!disposed) setFailed(true) }
@@ -2740,10 +2751,7 @@ export default function DataFlowView({
       pendingZoomToFitRef.current = false
       eng.zoomToFit(false)
     }
-    if (eng && eng.isReady() && pendingFitIfLostRef.current && scene !== pendingFitIfLostRef.current.from) {
-      pendingFitIfLostRef.current = null
-      if (showsNone(scene.components, eng.getCamera(), eng.getViewportSize())) eng.zoomToFit(false)
-    }
+    fitIfLost(scene)
     const added = pendingRevealRef.current
     if (eng && eng.isReady() && added) {
       const bounds = unionRect(added.flatMap(id => scene.componentById.get(id) ?? []))
@@ -2753,7 +2761,7 @@ export default function DataFlowView({
         if (next) eng.setCamera(next, true)
       }
     }
-  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics, portabilityTiers, renamingCompId])
+  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics, portabilityTiers, renamingCompId, fitIfLost])
 
   // P0-14: Consume each focusComponentSeq strictly ONCE after both comp and an initialized engineRef exist.
   useEffect(() => {

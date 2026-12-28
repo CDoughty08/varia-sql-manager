@@ -6,6 +6,8 @@ export type SsisNameProblem = (name: string) => string | null
 
 export interface ObjectNameCheck {
   readonly problem: string | null
+  /** How often it kept the editor from applying its changes. */
+  readonly refused: number
   readonly inputRef: RefObject<HTMLInputElement | null>
   /** Whether the name keeps the editor from applying its changes. If so, the name field gets the focus. */
   readonly refuse: () => boolean
@@ -18,6 +20,7 @@ export function useObjectNameCheck(name: string, nameProblem?: SsisNameProblem, 
   useLayoutEffect(() => { if (refused) inputRef.current?.focus() }, [refused])
   return {
     problem: nameProblem?.(name) ?? null,
+    refused,
     inputRef,
     refuse: () => {
       if (!nameProblem?.(name)) return false
@@ -50,6 +53,6 @@ export default function ObjectNameField({ label, ariaLabel, value, check, onChan
       value={value}
       onChange={event => onChange(event.target.value)}
     />
-    {check.problem && <FieldProblem id={errorId} text={check.problem} />}
+    {check.problem && <FieldProblem id={errorId} text={check.problem} refused={check.refused} />}
   </label>
 }

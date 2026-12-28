@@ -16,7 +16,7 @@ import {
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
 import { expressionOverrides } from '../src/shared/ssis-studio/expression-overrides'
-import { expressionVariableRefs, nearestScopeId, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
+import { expressionVariableRefs, nearestScopeId, removedVariables, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
 import type { SsisEventHandlerDto, SsisExecutableDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
 import { reparentExecutables, type PackageDesignerModel } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { createPackageLivePropertySource } from '../src/renderer/src/ssis-studio/properties/package-live-source'
@@ -504,6 +504,54 @@ describe('Unsaved variables in an expression', () => {
     })
   })
 
+  it.each(['renamed', 'deleted'])('does not evaluate with the saved value of a %s variable, in the grid or the editor', async change => {
+    vi.useFakeTimers()
+    const snapshot = { ...varsSnapshot, variables: varsSnapshot.variables.map(variable => variable.name === 'ArchivePath' ? { ...variable, expression: '(DT_WSTR, 10) @[User::StagingRowCount] + " rows"' } : variable) }
+    const missing = "Variable or parameter '@[User::StagingRowCount]' was not found."
+    const evaluateExpression = vi.fn(async (input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => input.removedVariables?.includes('User::StagingRowCount')
+      ? { ...evaluated(''), valid: false, resultValue: null, diagnostics: [{ code: 'EXPR_UNRESOLVED_REF', severity: 'error', message: missing, start: 0, length: 24 }] }
+      : evaluated('500 rows'))
+    const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: false, expression: '' }))
+    cleanups.push(registerExpressionEditorHook(exprHook))
+    const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', loadVariables: async () => snapshot, saveVariables: async () => snapshot, evaluateExpression }))
+    const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    await settle()
+    const row = () => host.querySelector('tr[data-var-name="User::ArchivePath"]')!
+    const rename = (from: string, to: string) => act(() => setInputValue(host.querySelector<HTMLInputElement>(`input[aria-label="Variable name ${from}"]`)!, to))
+    const editor = async () => {
+      await act(async () => { row().querySelector<HTMLButtonElement>('button[aria-label^="Edit expression"]')!.click(); await vi.advanceTimersByTimeAsync(0) })
+      return exprHook.mock.lastCall![0]
+    }
+    expect((await editor()).removedVariables).toEqual([])
+    if (change === 'renamed') rename('StagingRowCount', 'RowLimit')
+    else act(() => host.querySelector<HTMLButtonElement>('tr[data-var-name="User::StagingRowCount"] .ssis-col-actions button:last-of-type')!.click())
+    await settle()
+    expect(row().textContent).toContain(missing)
+    const request = await editor()
+    expect(request.removedVariables).toEqual(['User::StagingRowCount'])
+    const modal = mount(createElement(ExpressionEditorModal, { request, evaluate: evaluateExpression, onApply: vi.fn(), onCancel: vi.fn() }))
+    await settle()
+    expect(modal.ownerDocument.querySelector('.ssis-expr-modal')!.textContent).toContain(missing)
+    if (change === 'deleted') return
+    rename('RowLimit', 'StagingRowCount')
+    await settle()
+    expect(row().textContent).not.toContain(missing)
+    expect(evaluateExpression.mock.lastCall![0]).not.toHaveProperty('removedVariables')
+  })
+
+  it('names the saved variables that are out of reach, by an edit of their name, scope or the row itself', () => {
+    const [count, path] = varsSnapshot.variables
+    const removed = (variables: Parameters<typeof removedVariables>[2], scopeId = 'Package\\Seq') => removedVariables(varsSnapshot, { scopeId }, variables)
+    expect(removed([...varsSnapshot.variables])).toEqual([])
+    expect(removed([{ ...count!, value: '7', ssisType: 'DT_I8' }, path!])).toEqual([])
+    expect(removed([{ ...count!, name: 'RowLimit' }, path!])).toEqual(['User::StagingRowCount'])
+    expect(removed([{ ...count!, name: 'stagingrowcount' }, path!])).toEqual([])
+    expect(removed([])).toEqual(['User::StagingRowCount', 'User::ArchivePath'])
+    // Moved into a container, the container still sees it and the package does not.
+    const moved = [{ ...count!, scopeId: 'Package\\Seq' }, path!]
+    expect([removed(moved), removed(moved, 'Package')]).toEqual([[], ['User::StagingRowCount']])
+  })
+
   it('marks what the saved package has otherwise, and leaves its expressions to the backend', () => {
     const [count, path] = varsSnapshot.variables
     const unsaved = (variables: Parameters<typeof expressionVariableRefs>[2]) => expressionVariableRefs(varsSnapshot, { scopeId: 'Package\\Seq' }, variables).filter(variable => variable.unsaved).map(variable => variable.name)
@@ -876,6 +924,7 @@ describe('what the Expression Editor lists', () => {
     expect(at(left, 'Package\\DF')).toEqual(['Package\\Seq\\DF', ['Package'], ['StagingRowCount']])
     expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', parentScopeIds: ['Package'] }).success).toBe(true)
     expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', parentScopeIds: Array(129).fill('Package') }).success).toBe(false)
+    expect([['User::X'], [''], ['x'.repeat(261)], Array(1_025).fill('User::X')].map(removedVariables => ssisEvaluateExpressionSchema.safeParse({ expression: '1', removedVariables }).success)).toEqual([true, false, false, false])
   })
 
   it('reads a package, or the parameters of a project, without counting as an editor of it', async () => {

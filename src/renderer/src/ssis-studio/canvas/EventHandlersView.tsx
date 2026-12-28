@@ -24,6 +24,8 @@ export interface EventHandlersViewProps {
   readonly selectedTargetId: string
   readonly selectedEventName: string
   readonly eventHandlerLayouts: Readonly<Record<string, SsisCanvasLayoutDto>>
+  /** See ControlFlowCanvasView. */
+  readonly fileReads?: number
   readonly selectedNodes: ReadonlySet<string>
   readonly selectedConstraints: ReadonlySet<string>
   readonly interactionMode: 'select' | 'pan'
@@ -66,6 +68,7 @@ export default function EventHandlersView({
   selectedTargetId,
   selectedEventName,
   eventHandlerLayouts,
+  fileReads,
   selectedNodes,
   selectedConstraints,
   interactionMode,
@@ -208,6 +211,7 @@ export default function EventHandlersView({
         executables={activeHandler?.executables ?? []}
         precedenceConstraints={activeHandler?.precedenceConstraints ?? []}
         layout={handlerLayout}
+        fileReads={fileReads}
         selectedNodes={selectedNodes}
         selectedConstraints={selectedConstraints}
         interactionMode={interactionMode}

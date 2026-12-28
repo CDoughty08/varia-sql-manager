@@ -1,7 +1,7 @@
 // Keeps the Evaluated Preview of expression variables in step with the edits in the Package Variables grid.
 import { useCallback, useEffect, useRef } from 'react'
 import { expressionOverrides } from '../../../../shared/ssis-studio/expression-overrides'
-import { expressionReferences, expressionVariableRefs, variablesOfScope } from '../../../../shared/ssis-studio/expression-scope'
+import { expressionReferences, expressionVariableRefs, removedVariables, variablesOfScope } from '../../../../shared/ssis-studio/expression-scope'
 import type { SsisEvaluateExpressionInput, SsisEvaluateExpressionResult, SsisPackageVariablesSnapshot } from '../../../../shared/ssis-studio/expressions'
 import { isExpressionRow, toEditableVariableRow, type EditableVariableRow, type VariablesSessionStore } from './VariablesSessionStore'
 
@@ -70,13 +70,15 @@ export function useVariablePreviews({ store, projectId, packageId, evaluate }: {
       const stale = session?.snapshot && stalePreview(session.snapshot, session.rows)
       if (!stale) return
       const { row, basis } = stale
-      const overrides = expressionOverrides({ expression: row.expression, variables: expressionVariableRefs(session.snapshot!, { scopeId: row.scopeId }, session.rows), savedPackage: true })
+      const position = { scopeId: row.scopeId }, removed = removedVariables(session.snapshot!, position, session.rows)
+      const overrides = expressionOverrides({ expression: row.expression, variables: expressionVariableRefs(session.snapshot!, position, session.rows), savedPackage: true })
       const outcome = await evaluateRef.current({
         ...(projectId ? { projectId } : {}),
         packageId,
         scopeId: row.scopeId,
         expression: row.expression,
-        ...(Object.keys(overrides).length > 0 ? { overrides } : {})
+        ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
+        ...(removed.length > 0 ? { removedVariables: removed } : {})
       }).then((result): Partial<EditableVariableRow> => result.valid
         ? { evaluatedPreview: result.isNull ? 'NULL' : (result.resultValue ?? ''), evaluatedNull: result.isNull, evaluationError: null }
         : { evaluationError: result.diagnostics.find(item => item.severity === 'error')?.message ?? 'Expression evaluation failed.' },

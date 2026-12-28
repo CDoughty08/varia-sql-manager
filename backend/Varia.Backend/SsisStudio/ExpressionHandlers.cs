@@ -269,7 +269,8 @@ internal static class SsisStudioExpressionHelpers
         string? scopeId,
         IReadOnlyList<ScopeEntry>? scopes,
         Dictionary<string, SsisStudioExpressionOverrideDto>? overrides,
-        IReadOnlyList<string>? parentScopeIds = null)
+        IReadOnlyList<string>? parentScopeIds = null,
+        IReadOnlyList<string>? removedVariables = null)
     {
         var ctx = new SsisExpressionEvaluationContext();
 
@@ -333,12 +334,14 @@ internal static class SsisStudioExpressionHelpers
         {
             var chain = ResolveScopeChain(scopes, scopeId, parentScopeIds);
             var exprVars = new List<(string Namespace, string Name, string Expression, SsisDataType Type)>();
+            var removed = (removedVariables ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             foreach (var scope in chain)
             {
                 foreach (var v in scope.Variables)
                 {
                     var ns = string.IsNullOrWhiteSpace(v.Namespace) ? "User" : v.Namespace;
+                    if (removed.Contains($"{ns}::{v.ObjectName}")) continue;
                     var dt = SsisDataType.FromDtsxVariableTypeCode(v.DataType);
                     if (v.Sensitive)
                     {
@@ -1267,6 +1270,13 @@ internal sealed class EvaluateExpressionHandler(SsisStudioWorkspaceState state) 
             foreach (var id in args.ParentScopeIds)
                 SsisStudioLimits.RequireBounded(id, "parentScopeIds", SsisStudioLimits.MaxPathChars);
         }
+        if (args.RemovedVariables is not null)
+        {
+            if (args.RemovedVariables.Count > ExpressionHandlerLimits.MaxVariablesPerPackage)
+                throw new RequestException("INVALID_PARAMS", $"Removed variables exceed limit ({ExpressionHandlerLimits.MaxVariablesPerPackage}).");
+            foreach (var name in args.RemovedVariables)
+                SsisStudioLimits.RequireBounded(name, "removedVariables", ExpressionHandlerLimits.MaxOverrideKeyChars);
+        }
 
         if (args.Overrides is not null)
         {
@@ -1311,7 +1321,7 @@ internal sealed class EvaluateExpressionHandler(SsisStudioWorkspaceState state) 
             }
         }
 
-        var ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides, args.ParentScopeIds);
+        var ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides, args.ParentScopeIds, args.RemovedVariables);
         var eval = SsisExpressionEngine.Evaluate(args.Expression, ctx, SsisExpressionLimits.Default, args.AllowAssignment);
 
         var tokenDtos = eval.Tokens
@@ -1324,7 +1334,7 @@ internal sealed class EvaluateExpressionHandler(SsisStudioWorkspaceState state) 
             .ToList();
 
         // An assignment changes the variable in the context it was evaluated in; the references show the values before it.
-        if (args.AllowAssignment) ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides, args.ParentScopeIds);
+        if (args.AllowAssignment) ctx = SsisStudioExpressionHelpers.BuildEvaluationContext(package, projectParams, args.ScopeId, scopes, args.Overrides, args.ParentScopeIds, args.RemovedVariables);
         var refDtos = new List<SsisStudioExprRefDto>();
         var seenRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in eval.References)

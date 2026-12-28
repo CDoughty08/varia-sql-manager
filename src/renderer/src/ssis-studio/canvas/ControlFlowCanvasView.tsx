@@ -43,8 +43,6 @@ export interface ControlFlowCanvasHandle {
   zoomIn(): void
   zoomOut(): void
   zoomToFit(): void
-  /** Fits the diagram that comes next, unless one of its tasks is in view. */
-  fitIfLost(): void
   resetZoom(): void
   cancelInteraction(): boolean
   getViewportCenterWorld(): Point
@@ -65,6 +63,8 @@ export interface ControlFlowCanvasViewProps {
   readonly executables: readonly SsisExecutableDto[]
   readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
   readonly layout: SsisCanvasLayoutDto
+  /** Goes up each time the diagram is read from the package file. It keeps its place, but is fitted when nothing of it would be in view. */
+  readonly fileReads?: number
   readonly selectedNodes: ReadonlySet<string>
   readonly selectedConstraints: ReadonlySet<string>
   readonly nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
@@ -163,6 +163,7 @@ export default function ControlFlowCanvasView({
   executables,
   precedenceConstraints,
   layout,
+  fileReads,
   selectedNodes,
   selectedConstraints,
   nodeExecutionStatuses,
@@ -203,7 +204,8 @@ export default function ControlFlowCanvasView({
   const pendingPanNodeIdRef = useRef<string | null>(null)
   const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly from: ControlFlowScene } | null>(null)
   const pendingZoomToFitRef = useRef(false)
-  const pendingFitIfLostRef = useRef<{ readonly from: ControlFlowScene } | null>(null)
+  /** The read that each scope was last looked at for. */
+  const checkedReadsRef = useRef(new Map<string, number>())
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingViewportRef = useRef<{
     readonly camera: CanvasCamera
@@ -251,6 +253,7 @@ export default function ControlFlowCanvasView({
     scopeKey,
     layout,
     executables,
+    fileReads,
     scene,
     palette,
     selectedNodes,
@@ -278,6 +281,7 @@ export default function ControlFlowCanvasView({
     scopeKey,
     layout,
     executables,
+    fileReads,
     scene,
     palette,
     selectedNodes,
@@ -499,6 +503,13 @@ export default function ControlFlowCanvasView({
     if (next) eng.setCamera(next, true)
   }, [])
 
+  const fitIfLost = useCallback(() => {
+    const eng = engineRef.current, { scene, scopeKey, fileReads } = latestRef.current
+    if (!eng?.isReady() || !fileReads || checkedReadsRef.current.get(scopeKey) === fileReads) return
+    checkedReadsRef.current.set(scopeKey, fileReads)
+    if (showsNone(scene.nodes, eng.getCamera(), eng.getViewportSize())) eng.zoomToFit(false)
+  }, [])
+
   // M-02: Mount PixiJS SsisCanvasEngine ONCE per canvas view (never destroy/recreate WebGL on scopeKey or sub-tab switch!).
   useEffect(() => {
     const element = hostRef.current
@@ -557,6 +568,7 @@ export default function ControlFlowCanvasView({
             pendingZoomToFitRef.current = false
             eng.zoomToFit(false)
           }
+          fitIfLost()
           const pendingNodeId = pendingPanNodeIdRef.current
           if (pendingNodeId) {
             const node = latestRef.current.scene.nodeById.get(pendingNodeId)
@@ -594,7 +606,6 @@ export default function ControlFlowCanvasView({
     const nextCompositeKey = `${packageId}::${scopeKey}`
     if (lastScopeKeyRef.current === nextCompositeKey) return
     lastScopeKeyRef.current = nextCompositeKey
-    pendingFitIfLostRef.current = null
     flushViewportTimer()
     const eng = engineRef.current
     const vp = latestRef.current.layout.viewport
@@ -638,10 +649,7 @@ export default function ControlFlowCanvasView({
         pendingZoomToFitRef.current = false
         eng.zoomToFit(false)
       }
-      if (pendingFitIfLostRef.current && scene !== pendingFitIfLostRef.current.from) {
-        pendingFitIfLostRef.current = null
-        if (showsNone(scene.nodes, eng.getCamera(), eng.getViewportSize())) eng.zoomToFit(false)
-      }
+      fitIfLost()
       const pendingNodeId = pendingPanNodeIdRef.current
       if (pendingNodeId) {
         const node = scene.nodeById.get(pendingNodeId)
@@ -658,7 +666,7 @@ export default function ControlFlowCanvasView({
       }
       applyPendingReveal(scene)
     }
-  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers, renamingNodeId, applyPendingReveal])
+  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers, renamingNodeId, fileReads, fitIfLost, applyPendingReveal])
 
   useEffect(() => {
     engineRef.current?.colors(palette)
@@ -678,7 +686,6 @@ export default function ControlFlowCanvasView({
         pendingZoomToFitRef.current = false
         eng.zoomToFit()
       },
-      fitIfLost: () => { pendingFitIfLostRef.current = { from: latestRef.current.scene } },
       resetZoom: () => engineRef.current?.resetZoom(),
       cancelInteraction: () => engineRef.current?.cancelInteraction() ?? false,
       getViewportCenterWorld: () => {

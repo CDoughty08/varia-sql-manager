@@ -267,9 +267,14 @@ describe('A name the package does not take', () => {
       act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent?.includes(otherTab))!.click())
       expect(field()).toBeNull()
     }
+    const shown = vi.fn()
+    HTMLElement.prototype.scrollIntoView = function () { shown(this) }
     act(() => (button(host, 'Apply Changes') ?? button(host, 'Apply')).click())
     expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0])
     expect(document.activeElement).toBe(field())
+    // In a low editor the message can be below what is in view, also when it was there before.
+    expect(shown).toHaveBeenLastCalledWith(host.querySelector('[role="alert"]'))
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
     expect(field().getAttribute('aria-invalid')).toBe('true')
     expect(document.getElementById(field().getAttribute('aria-describedby')!)?.textContent).toBe(alert(host))
     act(() => setInputValue(field(), 'Free'))
@@ -439,6 +444,13 @@ describe('Rows added to a mapping or a column list', () => {
       expect(host.querySelector('[role="alert"]')?.textContent).toBe('Choose a variable, or remove this row.')
       expect(note(second())).toBe('Choose a variable, or remove this row.')
     }
+    // The message lies over the row below, so it gives way when the focus goes there. The field stays marked.
+    act(() => inputs[0]!.isConnected ? inputs[0]!.focus() : host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.focus())
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect([second().getAttribute('aria-invalid'), note(second())]).toEqual(['true', 'Choose a variable, or remove this row.'])
+    expect(second().parentElement!.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('error')
+    act(() => second().focus())
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Choose a variable, or remove this row.')
     act(() => setInputValue(second(), 'BatchDate'))
     expect(host.querySelector('[role="alert"]')).toBeNull()
     press(host, 'Apply Changes')
