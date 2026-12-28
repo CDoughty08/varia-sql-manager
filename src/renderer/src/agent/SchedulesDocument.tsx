@@ -143,7 +143,7 @@ interface GridProps {
 /** The Used by cell: a Shared tag where more than one job uses the schedule (from the Jobs count, listed or not), the first job's name and
  *  how many more, or the count while the jobs are not listed. Its title lists them all, and so does hidden text for screen readers. */
 function UsedBy({ record, names, sysadmin }: { readonly record: AgentScheduleRecord; readonly names: readonly string[] | undefined; readonly sysadmin: boolean }) {
-  if (!record.jobCount && !names?.length) return <td />
+  if (!record.jobCount && !names?.length) return <td className="agent-schedules-usedby" />
   const known = names ?? []
   // A selected schedule's own read can be newer than the Jobs count: the larger counts, so the cell never says fewer than it lists.
   const count = Math.max(record.jobCount, known.length)
@@ -154,7 +154,7 @@ function UsedBy({ record, names, sysadmin }: { readonly record: AgentScheduleRec
   const title = !names ? (sysadmin ? schedulesText.usedByFailed : schedulesText.usedByUnread) : known.length ? all.join('\n') : sysadmin ? unseenText : schedulesText.noneYours
   const more = known.length ? count - 1 : 0
   // The name ellipsizes before ", +n", so a long first name never hides how many more there are.
-  return <td title={title}><span className="agent-schedule-usedby">
+  return <td className="agent-schedules-usedby" title={title}><span className="agent-schedule-usedby">
     {count > 1 && <><span className="agent-schedule-shared">{schedulesText.sharedTag}</span><span className="visually-hidden">: </span></>}
     <span className="agent-schedule-usedby-name">{known[0] ?? (names && unseen ? unseenText : schedulesText.jobCount(count))}</span>{more > 0 && <span className="agent-schedule-tag">, +{more}</span>}
     {more > 0 && <span className="visually-hidden"> ({all.join(', ')})</span>}
@@ -164,7 +164,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
   const drafts = new Set(edited.split(',').filter(Boolean))
   const now = service.now(documentId)
   return <table className="agent-table borderless agent-schedules-grid" aria-label="Schedules" aria-rowcount={rows.length}>
-    <thead><tr><th scope="col" className="agent-schedules-name">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Used by</th><th scope="col" className="agent-schedules-next">Next Run</th><th scope="col">Owner</th></tr></thead>
+    <thead><tr><th scope="col" className="agent-schedules-name">Name</th><th scope="col" className="agent-schedules-when">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col" className="agent-schedules-usedby">Used by</th><th scope="col" className="agent-schedules-next">Next Run</th><th scope="col" className="agent-schedules-owner">Owner</th></tr></thead>
     <tbody>
       {rows.map(record => {
         const key = String(record.id), selected = current === key
@@ -174,7 +174,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
         return <tr key={key} aria-selected={selected} data-disabled={record.enabled ? undefined : true} onClick={() => service.select(documentId, key)}>
           <td className="agent-schedules-name" title={record.name}><button type="button" className="agent-schedules-row" aria-current={selected || undefined} onClick={event => { event.stopPropagation(); service.select(documentId, key) }}>
             <span className="agent-schedules-row-name">{record.name}</span>{drafts.has(key) && <span className="agent-schedule-tag"> · edited</span>}</button></td>
-          <td>{scheduleWhen(record)}</td>
+          <td className="agent-schedules-when" title={scheduleWhen(record)}>{scheduleWhen(record)}</td>
           <td onClick={event => event.stopPropagation()}>
             <label htmlFor={switchId} className="visually-hidden">{`Enabled: ${record.name}`}</label>
             <Switch id={switchId} checked={record.enabled} disabled={!toggle || busy}
@@ -183,7 +183,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
           <td className="num">{record.jobCount || <span className="agent-schedule-tag">unused</span>}</td>
           <UsedBy record={record} names={jobNames.get(record.id)} sysadmin={!!model.links} />
           <td className={next.muted ? undefined : 'agent-mono'}>{next.muted ? <span className="agent-schedule-tag">{next.text}</span> : next.text}</td>
-          <td className="agent-mono">{record.owner ?? ''}</td>
+          <td className="agent-mono agent-schedules-owner" title={record.owner}>{record.owner ?? ''}</td>
         </tr>
       })}
     </tbody>

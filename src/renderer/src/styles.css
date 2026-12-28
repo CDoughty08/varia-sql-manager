@@ -7934,9 +7934,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-grid-wrap { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 0; }
 .agent-schedules-note { padding: var(--varia-space-3) var(--varia-space-2); }
 .agent-schedules-grid th { font-weight: 600; }
-/* The name's share of the list, whatever the names and the mark of an edited one take: its text asks for no width, so an edit moves no column.
-   No wider at least than the list of a 1440 px window has room for beside its other columns. */
-.agent-schedules-grid .agent-schedules-name { width: 28%; min-width: 16ch; max-width: 0; }
+/* The three columns of words share what the others leave, whatever their texts and the mark of an edited name take: they ask for no width, so an
+   edit moves no column and long texts are cut (their tooltips have them) before the last columns leave the view. */
+.agent-schedules-grid :is(.agent-schedules-name, .agent-schedules-when, .agent-schedules-usedby) { max-width: 0; }
+.agent-schedules-grid .agent-schedules-name { width: 22%; min-width: 16ch; }
+.agent-schedules-grid .agent-schedules-when { width: 26%; min-width: 18ch; }
+.agent-schedules-grid .agent-schedules-usedby { width: 22%; min-width: 14ch; }
+.agent-schedules-grid .agent-schedules-owner { max-width: 16ch; }
 /* As wide as a run's date and time, so switching a schedule off or on does not move the columns before it. */
 .agent-schedules-grid .agent-schedules-next { min-width: 22ch; }
 @media (forced-colors: none) {

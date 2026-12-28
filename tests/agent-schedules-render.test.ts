@@ -244,8 +244,11 @@ describe('The Schedules grid', () => {
     expect(rules('.agent-schedule-shared-banner')).toContainEqual({ property: 'position', value: 'relative' })
     // However many jobs there are and whatever their names, they take one line.
     expect(rules('.agent-schedule-shared-banner .agent-schedule-shared-names')).toEqual(expect.arrayContaining([{ property: 'height', value: 'var(--varia-line-sm)' }, { property: 'white-space', value: 'nowrap' }, { property: 'overflow', value: 'hidden' }]))
-    // The mark of an edited schedule asks for no width of the Name column.
-    expect(rules('.agent-schedules-grid .agent-schedules-name')).toEqual(expect.arrayContaining([{ property: 'width', value: '28%' }, { property: 'max-width', value: '0' }]))
+    // Neither the mark of an edited schedule nor a long text asks for width; what is cut is in the tooltip.
+    expect(rules('.agent-schedules-grid :is(.agent-schedules-name, .agent-schedules-when, .agent-schedules-usedby)')).toEqual([{ property: 'max-width', value: '0' }])
+    expect(['name', 'when', 'usedby'].map(column => host.querySelectorAll(`table.agent-table .agent-schedules-${column}`).length)).toEqual([4, 4, 4])
+    const when = host.querySelector<HTMLElement>('td.agent-schedules-when')!
+    expect(when.title).toBe(when.textContent)
     expect(save().textContent).toBe('Save')
     // The button keeps room for the words this schedule can show; the name gets the rest, and what is cut of it is in its tooltip.
     expect(save().dataset.reserve).toBe(schedulesText.saveShared(10))
