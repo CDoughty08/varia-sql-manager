@@ -25,6 +25,8 @@ sealed record Way(string Name, Choice Choice, bool Sees, bool Replace = false)
 sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string? mistake = null)
 {
     private const int MaxAttempts = 4;
+    /// <summary>Rules that are left out on purpose.</summary>
+    public const string CountsLate = "counts a late result", TrustsNumber = "trusts the number", ForgetsCopy = "forgets the copy";
     public string Step { get; } = Guid.NewGuid().ToString("N");
     public List<string> Attempts { get; } = [];
     public List<string> Story { get; } = [];
@@ -66,6 +68,7 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
                     // Early enough for a careful decision to go on. A hasty one needs no end of the fault, which then comes after it.
                     if (injection is not null && mistake != "looks too early") _ = Task.Run(async () => { await Task.Delay(800); injection.Release(); Note("the fault is over"); });
                 }
+                if (state.State == State.Committed) state = await StillThereAsync(state);
                 if (state.State == State.Unknown)
                 {
                     var decision = await DecideAsync(await HearAsync(state));
@@ -107,9 +110,49 @@ sealed class StepRun(CoordinatorHost coordinator, Server login, Way way, string?
         return await coordinator.ReadAsync(attempt.Id);
     }
 
-    private Task<Sight> LookAsync(OldTransaction old) => mistake == "trusts the number" ? _target.LookAtNumberAsync(old.Number) : _target.LookAsync(old);
+    /// <summary>The worker heard "committed" from the server that it wrote to. That counts only if this one still answers now: its word may have been on its way while a copy
+    /// took over. A copy that takes over after this look is found only by the look before a retry.</summary>
+    private async Task<Attempt> StillThereAsync(Attempt attempt)
+    {
+        if (attempt.Old is null || mistake == CountsLate) return attempt;
+        string[] changed = await ReachAsync(() => _target.WhatChangedAsync(attempt.Old));
+        if (changed.Length == 0) return attempt;
+        Note($"committed, but not on the server that answers now: {string.Join(" and ", changed)}");
+        await coordinator.AskAsync(new Request("moved", attempt.Id));
+        return await coordinator.ReadAsync(attempt.Id);
+    }
 
+    /// <summary>Asks again while the database is away.</summary>
+    private async Task<T> ReachAsync<T>(Func<Task<T>> ask)
+    {
+        for (var waited = Stopwatch.StartNew(); ; await Task.Delay(200))
+        {
+            try { return await ask(); }
+            catch (Exception error) when (error is System.Data.Common.DbException or IOException or InvalidOperationException && waited.Elapsed.TotalSeconds < 60) { Note($"no answer: {error.GetType().Name}"); }
+            await UntilThere();
+        }
+    }
+
+    /// <summary>What this server has committed counts as loaded only once its copy has it too, if commits wait for one. Otherwise it says the same as a reply that never came.</summary>
     private async Task<Decision> DecideAsync(Attempt attempt)
+    {
+        while (true)
+        {
+            // Both looks have to be at the same server.
+            async Task<string> WhichAsync() => attempt.Old is null ? "" : string.Join(" ", await ReachAsync(() => _target.WhatChangedAsync(attempt.Old)));
+            string before = await WhichAsync();
+            var decision = await ReachAsync(() => DecideOnceAsync(attempt));
+            if (decision != Decision.Loaded || mistake == ForgetsCopy) return decision;
+            bool kept = await ReachAsync(_target.CopyHasItAsync);
+            if (await WhichAsync() == before && kept) return decision;
+            Note(kept ? "another server answers now" : "committed, but the copy does not have it yet");
+            await Task.Delay(200);
+        }
+    }
+
+    private Task<Sight> LookAsync(OldTransaction old) => mistake == TrustsNumber ? _target.LookAtNumberAsync(old.Number) : _target.LookAsync(old);
+
+    private async Task<Decision> DecideOnceAsync(Attempt attempt)
     {
         // The database may know by itself. SQL Server never says how a transaction ended.
         if (attempt.State != State.Unknown || attempt.Decision != Decision.None) return attempt.Decision;

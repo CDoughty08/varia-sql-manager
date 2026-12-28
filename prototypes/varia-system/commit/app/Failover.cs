@@ -52,10 +52,12 @@ sealed class Failover(Proof proof, Pair pair)
         var failover = new Failover(proof, pair) { _coordinator = coordinator, _hasty = hasty };
         await failover.EachMomentAsync(rounds);
         await failover.MistakesAsync();
-        if (pair is PostgresPair postgres) await PostgresCopies.WaitingAsync(proof, postgres);
+        if (pair is not PostgresPair postgres) return;
+        await PostgresCopies.WaitingAsync(proof, postgres);
+        await PostgresCopies.EndedAsync(proof, postgres, coordinator);
     }
 
-    private const string LateMistake = "counts a late result", NumberMistake = "trusts the number";
+    private const string LateMistake = StepRun.CountsLate, NumberMistake = StepRun.TrustsNumber;
 
     private static WorkerSettings Settings(Moment moment, Way way, Side side) => new(null!, 0, "", "", "", way.Replace, way.Choice == Choice.MarkerCheck,
         // Marked, so permission comes before it. Its later attempts run it to its end.
@@ -222,11 +224,11 @@ sealed class Failover(Proof proof, Pair pair)
             var some = await FailOverAsync(side => [.. always.Concat(Enumerable.Repeat(stops && !side.Behind ? Moment.WaitsForCopy : Moment.Racing, Racers)).Select(moment => new Plan(moment))], stops);
             results.AddRange(some);
             foreach (var side in pair.Sides) await ReuseAsync(side, [.. some.Where(one => one.Side == side && one.First.Old is not null)], numbers[side]);
-            foreach (var one in before.Where(one => one.Side.Behind && one.Verdict == Verdict.MissingAfterFailover))
+            foreach (var one in before.Where(one => one.Side.Behind && one.Run.FirstState == State.Committed && one.OnCopy == 0))
             {
                 back++;
                 string[] changed = await one.Side.Target.WhatChangedAsync(one.First.Old!);
-                if (changed.Length > 0 && !changed.Contains("server")) backChanged++;
+                if (changed.Contains(Mark(one.Side)) && !changed.Contains("server")) backChanged++;
             }
             before = some;
         }
@@ -236,6 +238,9 @@ sealed class Failover(Proof proof, Pair pair)
         proof.Say(FormattableString.Invariant($"from the kill until the copy could be used: {_away[_away.Count / 2]:0.0} s in the middle, {_away[^1]:0.0} s at the longest"));
         if (pair is SqlServerPair) marks.Judge(rounds);
     }
+
+    /// <summary>What tells that a copy took over, on each kind of database.</summary>
+    private static string Mark(Side side) => side.Target is PostgresTarget ? "timeline" : "recovery_fork_guid";
 
     private void Judge(Side side, int rounds, List<Result> those, Reused numbers)
     {
@@ -262,17 +267,22 @@ sealed class Failover(Proof proof, Pair pair)
         proof.Case($"{side.Name}: commits were cut off between sending and answering, before and after the server had them", there > 0 && there < cut.Count && cut.Select(one => one.Round).Distinct().Count() == rounds,
             $"{cut.Count} in {cut.Select(one => one.Round).Distinct().Count()} failovers: the old main server had committed {there}, of which the copy had {cut.Count(one => one.OnCopy > 0)}. Of {those.Count(one => one.Moment == Moment.Racing)} that raced with the kill, {those.Count(one => one.Moment == Moment.Racing && one.Run.FirstState == State.Committed)} were confirmed before it and {those.Count(one => one.Moment == Moment.Racing && one.CutOff && one.OnOldMain > 0)} committed without an answer");
 
-        // Only what the old main server had confirmed, also if its word came later.
-        var confirmed = those.Where(one => one.Run.FirstState == State.Committed).ToList();
+        // The old main server had confirmed all of these. The word of the late ones came after the copy had taken over.
+        var late = those.Where(one => one.Moment == Moment.ReplyLate).ToList();
+        var confirmed = those.Where(one => one.Run.FirstState == State.Committed && one.Moment != Moment.ReplyLate).ToList();
         var missing = confirmed.Where(one => one.OnCopy == 0).ToList();
+        // Reported just before the kill, and Rune looked at the target only after it.
+        var asked = missing.Where(one => one.First.Moved).ToList();
+        All("a result that comes after the copy has taken over does not count, and a person looks", late, one => one.First is { Moved: true, Alert: not null } && one.Verdict == (side.Behind ? Verdict.Unknown : Verdict.Right));
         if (side.Behind)
         {
             All("loads that were confirmed before the copy fell behind are there", confirmed.Where(one => one.Moment == Moment.ConfirmedEarly), one => one.OnCopy == WorkerSettings.Rows);
-            proof.Case("behind: loads that were confirmed are missing on the copy, and Rune calls them committed", missing.Count > 0 && missing.All(one => one.Verdict == Verdict.MissingAfterFailover), $"{missing.Count} of {confirmed.Count} confirmed ones, in {missing.Select(one => one.Round).Distinct().Count()} failovers");
-            string mark = side.Target is PostgresTarget ? "timeline" : "recovery_fork_guid";
-            All($"the {mark} alone reveals each load that is missing", missing, one => one.Changed.Contains(mark));
+            proof.Case("behind: loads that were confirmed before the failover are missing on the copy, and Rune calls them committed unless it looked again after it", missing.Count > asked.Count && missing.All(one => one.Verdict == (one.First.Moved ? Verdict.Unknown : Verdict.MissingAfterFailover)),
+                $"{missing.Count} of {confirmed.Count} confirmed ones, in {missing.Select(one => one.Round).Distinct().Count()} failovers. A person is asked about {asked.Count} of them, whose word came in the last moment. {late.Count(one => one.OnCopy == 0)} of {late.Count} whose word came after the failover are missing too");
+            string mark = Mark(side);
+            All($"the {mark} alone reveals each load that is missing", missing.Concat(late), one => one.Changed.Contains(mark));
         }
-        else All("every load that was confirmed is on the copy", confirmed, one => one.OnCopy == WorkerSettings.Rows);
+        else All("every load that was confirmed is on the copy", confirmed.Concat(late), one => one.OnCopy == WorkerSettings.Rows);
         proof.Say($"{side.Name}, what the login of the step finds changed: {Count(those.Where(one => one.First.Old is not null), one => one.Changed.Length == 0 ? "nothing" : string.Join(" and ", one.Changed))}");
 
         bool postgres = side.Target is PostgresTarget;
@@ -324,7 +334,7 @@ sealed class Failover(Proof proof, Pair pair)
         var results = new List<Result>();
         for (int i = 0; i < rounds; i++)
         {
-            Plan[] late = [.. Enumerable.Repeat(new Plan(Moment.Stalled, person, LateMistake), 6)];
+            Plan[] late = [.. new[] { Moment.Stalled, Moment.ReplyLate }.SelectMany(moment => Enumerable.Repeat(new Plan(moment, person, LateMistake), 6))];
             Plan[] number = postgres ? [.. new[] { Moment.CommitOnItsWay, Moment.CommitDone }.SelectMany(moment => Enumerable.Repeat(new Plan(moment, person, NumberMistake), 4))] : [];
             results.AddRange(await FailOverAsync(side => side.Behind ? [.. late, .. number] : [], false, async (side, loads) =>
             {
@@ -338,8 +348,11 @@ sealed class Failover(Proof proof, Pair pair)
         var hasty = results.Where(one => one.Moment == Moment.Stalled).ToList();
         int silent = hasty.Count(one => one.Verdict == Verdict.MissingAfterFailover);
         proof.Case("left out: a result that comes late from the old server settles an Unknown, and the load is missing without a word", silent > 0, $"{silent} of {hasty.Count}, the others were decided before the word came: {Count(hasty, one => one.Verdict)}");
+        var running = results.Where(one => one.Moment == Moment.ReplyLate).ToList();
+        silent = running.Count(one => one.Verdict == Verdict.MissingAfterFailover);
+        proof.Case("left out: a result that comes late from the old server counts because its attempt still runs, and the load is missing without a word", silent == running.Count, $"{silent} of {running.Count}");
         if (!postgres) return;
-        var trusting = results.Where(one => one.Moment != Moment.Stalled).ToList();
+        var trusting = results.Where(one => one.Moment is Moment.CommitOnItsWay or Moment.CommitDone).ToList();
         int caught = trusting.Count(one => one is { Verdict: Verdict.Wrong } && one.What.Contains("counts as loaded and has no rows"));
         proof.Case("mistake: a look that trusts the number without the server", caught == trusting.Count, $"caught in {caught} of {trusting.Count}, such as: {trusting[0].What}");
     }

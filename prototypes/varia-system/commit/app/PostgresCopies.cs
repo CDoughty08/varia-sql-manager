@@ -68,4 +68,84 @@ static class PostgresCopies
         foreach (var one in loads) await one.Load.DisposeAsync();
         await pair.OldMainComesBackAsync();
     }
+
+    /// <summary>An administrator ends the connection of a commit that waits for its copy. The load is Unknown, and the server says "committed" although the
+    /// copy does not have it. Every second time the line to the server is cut first.</summary>
+    public static async Task EndedAsync(Proof proof, PostgresPair pair, CoordinatorHost coordinator)
+    {
+        await pair.LinkAsync();
+        var side = pair.Sides[0];
+        var admin = (PostgresTarget)side.Target;
+        bool dead = false;
+        var there = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Way person = Way.All[0], check = Way.All[7];
+
+        async Task<List<(StepRun Run, Way Way, Task Running)>> EndAsync(Way way, string? mistake = null)
+        {
+            var some = new List<(StepRun Run, Way Way, Task Running)>();
+            var ended = new List<Task>();
+            for (int i = 0; i < Loads; i++)
+            {
+                bool cut = i % 2 == 1;
+                var run = new StepRun(coordinator, way.Sees ? side.Sees : side.Blind, way, mistake) { UntilThere = () => dead ? there.Task : Task.CompletedTask };
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                ended.Add(done.Task);
+                async Task StrikeAsync(Machine machine)
+                {
+                    try
+                    {
+                        int process = int.Parse((await coordinator.ReadAsync(run.Attempts[0])).Old!.Connection!.Split(' ')[0]);
+                        await Pair.UntilAsync("the commit waits for the copy", async () => await admin.ScalarAsync("SELECT count(*) FROM pg_stat_activity WHERE pid = @process AND wait_event = 'SyncRep'", ("process", process)) is 1L);
+                        if (cut) { machine.Database.Cut(); await coordinator.UntilOverAsync(run.Attempts[0]); }
+                        await admin.ScalarAsync("SELECT pg_terminate_backend(@process)", ("process", process));
+                        done.SetResult();
+                    }
+                    catch (Exception error) { done.SetException(error); }
+                }
+                some.Add((run, way, Task.Run(() => run.RunAsync(atPoint: (machine, said) => { if (said == "noted") _ = Task.Run(() => StrikeAsync(machine)); return Task.CompletedTask; }))));
+            }
+            await Task.WhenAll(ended).WaitAsync(TimeSpan.FromSeconds(90));
+            return some;
+        }
+        // How many still wait for an answer.
+        async Task<int> OpenAsync(IEnumerable<(StepRun Run, Way Way, Task Running)> some)
+        {
+            int open = 0;
+            foreach (var one in some) if (await coordinator.ReadAsync(one.Run.Attempts[0]) is { State: State.Unknown, Decision: Decision.None } && !one.Running.IsCompleted) open++;
+            return open;
+        }
+        async Task<(Verdict Verdict, string What)[]> JudgeAsync(IEnumerable<(StepRun Run, Way Way, Task Running)> some)
+        {
+            await Task.WhenAll(some.Select(one => one.Running)).WaitAsync(TimeSpan.FromSeconds(120));
+            return await Task.WhenAll(some.Select(one => Checker.JudgeAsync(coordinator, admin, one.Run, one.Way)));
+        }
+
+        await pair.FallBehindAsync(side);
+        var caughtUp = await EndAsync(person);
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        int waited = await OpenAsync(caughtUp);
+        await pair.CatchUpAsync(side);
+        var right = await JudgeAsync(caughtUp);
+        int settled = caughtUp.Count(one => one.Run is { FirstState: State.Unknown, FirstSettledByTarget: true });
+        proof.Case("the connection of a commit that waits for its copy is ended: Rune settles it once the copy has it, without a person", waited == Loads && settled == Loads && right.All(one => one.Verdict == Verdict.Right), $"{waited} of {Loads} waited for the copy, then {settled} settled by the server, {right.Count(one => one.Verdict == Verdict.Right)} right");
+
+        await pair.FallBehindAsync(side);
+        var asks = await EndAsync(person);
+        var checks = await EndAsync(check);
+        var forgets = await EndAsync(person, StepRun.ForgetsCopy);
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        int asksOpen = await OpenAsync(asks), checksOpen = await OpenAsync(checks), forgetsOpen = await OpenAsync(forgets);
+        dead = true;
+        await pair.Main.KillAsync();
+        await pair.TakeOverAsync();
+        there.SetResult();
+        foreach (var (name, some, open) in new[] { ("by a login that may ask", asks, asksOpen), ("by a check of your own without that right", checks, checksOpen) })
+        {
+            var judged = await JudgeAsync(some);
+            proof.Case($"the connection of a commit that waits for its copy is ended, and the copy takes over without it: a person is asked although the rows were seen {name}", open == Loads && judged.All(one => one.Verdict == Verdict.Unknown), $"{open} of {Loads} were not settled before the failover, and {judged.Count(one => one.Verdict == Verdict.Unknown)} wait for a person after it");
+        }
+        var lost = await JudgeAsync(forgets);
+        proof.Case("left out: the connection of a commit that waits for its copy is ended, Rune believes the server, and the load is lost without a word", forgetsOpen == 0 && lost.All(one => one is { Verdict: Verdict.Wrong } && one.What.Contains("counts as loaded and has no rows")), $"{lost.Count(one => one.Verdict == Verdict.Wrong)} of {Loads}, such as: {lost[0].What}");
+        await pair.OldMainComesBackAsync();
+    }
 }

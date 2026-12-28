@@ -41,6 +41,8 @@ sealed class PostgresTarget(Server server) : ITarget
         return await command.ExecuteScalarAsync();
     }
 
+    public int Port => server.Port;
+
     public async Task<string> VersionAsync() => $"PostgreSQL {await ScalarAsync("SHOW server_version")}";
 
     public string? WhyMarked(string sql) => "nothing here can read the SQL of PostgreSQL";
@@ -123,8 +125,23 @@ sealed class PostgresTarget(Server server) : ITarget
 
     public async Task<string[]> WhatChangedAsync(OldTransaction old)
     {
-        string[] now = ((string)(await ScalarAsync($"SELECT {SystemIdentifier} || '|' || {Timeline}"))!).Split('|');
-        return [.. new[] { now[0] != old.Server ? "system identifier" : "", now[1] != old.RestoreMark ? "timeline" : "" }.Where(one => one != "")];
+        string[] now = ((string)(await ScalarAsync($"SELECT {SystemIdentifier} || '|' || {Timeline} || '|' || {Started}"))!).Split('|');
+        // Old files that were put back have the same identifier and the same timeline. Only the start tells, and it changes with every restart too.
+        return [.. new[] { now[0] != old.Server ? "system identifier" : "", now[1] != old.RestoreMark ? "timeline" : "", now[2] != old.Started ? "start" : "" }.Where(one => one != "")];
+    }
+
+    /// <summary>A copy receives the log in order. So once it has a new small commit, it has every commit before it. The message is only in the log, and
+    /// nothing reads it. If the time runs out, the driver cancels the waiting, and the server warns.</summary>
+    public async Task<bool> CopyHasItAsync()
+    {
+        await using var connection = await new PostgresTarget(server) { Timeout = 1 }.OpenAsync();
+        if (await ScalarAsync(connection, "SELECT current_setting('synchronous_standby_names') = '' OR current_setting('synchronous_commit') IN ('off', 'local')") is true) return true;
+        bool warned = false;
+        connection.Notice += (_, said) => warned |= said.Notice.InvariantSeverity == "WARNING";
+        await using var transaction = await connection.BeginTransactionAsync();
+        await ScalarAsync(connection, "SELECT pg_logical_emit_message(true, 'varia', '')::text");
+        await transaction.CommitAsync();
+        return !warned;
     }
 
     public async Task<int> CountAsync(string step) => Convert.ToInt32(await ScalarAsync("SELECT (SELECT count(*) FROM loaded WHERE step = @step) + (SELECT count(*) FROM triggered WHERE step = @step)", ("step", step)));

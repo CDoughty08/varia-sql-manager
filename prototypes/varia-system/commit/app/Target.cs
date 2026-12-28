@@ -60,6 +60,9 @@ interface ITarget
     /// <summary>What tells that the target is not as it was when the old transaction ran: another server, or one that went back to an earlier time. Empty
     /// if nothing does. The login of the step can read it.</summary>
     Task<string[]> WhatChangedAsync(OldTransaction old);
+    /// <summary>False while the target waits with each commit for a copy, and that copy does not yet have everything that is committed now. A commit whose connection was
+    /// ended while it waited looks committed all the same.</summary>
+    Task<bool> CopyHasItAsync();
     /// <summary>The committed rows of a step, as a person or a check of your own would count them.</summary>
     Task<int> CountAsync(string step);
     Task<Marker> CloseMarkerAsync(string attempt);

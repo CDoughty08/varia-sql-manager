@@ -7,6 +7,7 @@ sealed class PostgresPair(Box a, Box b) : Pair(a, b)
     private static string Start(string name) => $"pg_ctl --pgdata={Folder}{name} --log={Folder}{name}.log --options=\"-p {Port(name)} -c listen_addresses=* -c max_connections=200\" --timeout=60 --wait start > /dev/null";
 
     public override Server Direct(Box box, Side side) => side.Admin with { Host = box.Server(5432, "").Host, Port = box.Port(Port(side.Name)) };
+    private string Link(Side side) => $"host={Main.Name} port={Port(side.Name)} user=postgres application_name=copy";
     private PostgresTarget Main1(Side side) => new(Direct(Main, side));
     private PostgresTarget Copy1(Side side) => new(Direct(Copy, side));
 
@@ -33,7 +34,7 @@ sealed class PostgresPair(Box a, Box b) : Pair(a, b)
 
     public override async Task LinkAsync() => await Task.WhenAll(Sides.Select(async side =>
     {
-        string folder = Folder + side.Name, main = $"host={Main.Name} port={Port(side.Name)} user=postgres application_name=copy";
+        string folder = Folder + side.Name, main = Link(side);
         // What was set by hand on the main server is not for the copy.
         await Copy.ShellAsync($"""
             rm -rf {folder}
@@ -56,6 +57,9 @@ sealed class PostgresPair(Box a, Box b) : Pair(a, b)
         await Copy.ShellAsync($"echo \"primary_conninfo = ''\" > {Folder}{side.Name}/postgresql.auto.conf; pg_ctl --pgdata={Folder}{side.Name} reload > /dev/null");
         await UntilAsync("the copy stops receiving", async () => await Copy1(side).ScalarAsync("SELECT count(*) FROM pg_stat_wal_receiver") is 0L);
     }
+
+    /// <summary>The copy receives again.</summary>
+    public Task CatchUpAsync(Side side) => Copy.ShellAsync($"echo \"primary_conninfo = '{Link(side)}'\" > {Folder}{side.Name}/postgresql.auto.conf; pg_ctl --pgdata={Folder}{side.Name} reload > /dev/null");
 
     protected override Task PromoteAsync(Side side) => Copy.ShellAsync($"pg_ctl --pgdata={Folder}{side.Name} --timeout=60 --wait promote > /dev/null");
 

@@ -94,6 +94,9 @@ sealed class SqlServerTarget(Server server) : ITarget
         return [.. changed];
     }
 
+    /// <summary>What SQL Server shows of a commit that was ended while it waited for its copy was not tried.</summary>
+    public Task<bool> CopyHasItAsync() => Task.FromResult(true);
+
     public async Task<int> CountAsync(string step) => (int)(await ScalarAsync("SELECT (SELECT count(*) FROM dbo.Loaded WHERE step = @step) + (SELECT count(*) FROM dbo.Triggered WHERE step = @step)", ("@step", step)))!;
 
     public async Task<Marker> CloseMarkerAsync(string attempt)

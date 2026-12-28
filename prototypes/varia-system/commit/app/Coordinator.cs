@@ -175,8 +175,13 @@ sealed class Coordinator
         return new Reply(settled == 1, "nothing to settle, or a result has come");
     }
 
-    /// <summary>Somebody looked at the target and found that it is not the one that the old transaction ran on.</summary>
-    private Reply Moved(Request request) => new(Execute("UPDATE attempt SET moved = 1, alert = CASE WHEN reported = 'Committed' THEN coalesce(alert, 'committed on the old server, and another one answers now') ELSE alert END WHERE id = $id AND state = 'Unknown'", ("$id", request.Attempt)) == 1);
+    /// <summary>Somebody looked at the target and found that it is not the one that the old transaction ran on. Then "committed" is no answer for this one, and since
+    /// the old server did commit it, only a person may decide.</summary>
+    private Reply Moved(Request request) => new(Execute("""
+        UPDATE attempt SET moved = 1, state = 'Unknown', alwaysPerson = CASE state WHEN 'Committed' THEN 1 ELSE alwaysPerson END,
+          alert = CASE WHEN reported = 'Committed' THEN coalesce(alert, 'committed on the old server, and another one answers now') ELSE alert END
+        WHERE id = $id AND state IN ('Unknown', 'Committed')
+        """, ("$id", request.Attempt)) == 1);
 
     private async Task CloseSilentAttemptsAsync()
     {
