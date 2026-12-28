@@ -11,6 +11,12 @@
 - **Little room for the graphs when comparing plans:** The two inputs, the counts and the statement list now share one row, or two in a narrow window. In each view the outline and the properties take at most a third of the width, and the zoom and Fit batch stay in view while the rest of the toolbar scrolls.
 - **Buttons cut off on the BigQuery job card:** With the output on the right in a small window, the card's last buttons ran past its edge. They now move to another row.
 - **Keyboard focus lost after using the BigQuery Session chip:** Choosing a mode or pressing Close with the mouse left the focus nowhere, so F5 and typing did nothing. The focus now stays in the query. If you opened the popover with the keyboard, it goes back to the chip.
+- **BigQuery Session popover cut off with many temp tables:** In a short window, the mode switch, Reset and Close were past the bottom edge. The popover now stays inside the window and its list of temp tables scrolls.
+- **BigQuery Properties moving when a refresh failed:** The error appeared above the tabs and pushed the page down. It is now a Refresh failed chip in the header. Click it for the error and Retry.
+- **Query Store saying there are no queries while it loads:** The page showed 0 queries and asked you to select one before the list had arrived. It now says that it is loading, also when you press Refresh.
+- **View History showing no job checked:** The Log File Viewer opened from a job said "No job checked" until the server had answered. It now shows that job checked and says that its history is loading.
+- **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
+- **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
 
 ## [0.13.2] - 2026-12-26
 

@@ -338,6 +338,43 @@ describe('a choice of one', () => {
     expect([shown(), document.activeElement]).toEqual([null, chip])
     query.remove()
   })
+  it('keeps the BigQuery session popover inside a short window, where its list of temp tables scrolls and takes the keyboard', () => {
+    const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    const workbench = {
+      documents: store({ documents: [{ id: 't', connectionId: 'bq', provider: 'bigquery', database: 'sales' }], busy: false }),
+      queries: store({ t: { bigQuerySession: { connectionId: 'bq', info: { sessionId: 's', tempTables: Array.from({ length: 20 }, (_, index) => `stage_${index}`), tempTableCount: 20, scratchTables: [], lastDataset: '' } } } }),
+      connections: store([{ id: 'bq', providerId: 'bigquery', options: { provider: 'bigquery', project: 'billing' } }]),
+      settings: store({ values: { 'queryExecution.bigQuery.queryMode': 'session' } }), commands: { execute: vi.fn() }, targets: { setBigQueryMode: vi.fn(async () => {}) }
+    }
+    const names = 20 * 16
+    let list = names
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('bigquery-session-popover') ? 200 + list : 0 })
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.getAttribute('role') === 'group' ? names : 0 })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.getAttribute('role') === 'group' ? list : 0 })
+    const host = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(BigQuerySessionChip, { tabId: 't' }) }))
+    const chip = host.querySelector<HTMLButtonElement>('.bigquery-session-chip')!
+    chip.getBoundingClientRect = () => new DOMRect(40, 60, 120, 24)
+    const height = window.innerHeight, popover = () => document.querySelector<HTMLElement>('.bigquery-session-popover')!, temps = () => popover().querySelector<HTMLElement>('[role="group"][aria-labelledby$="-temps"]')!
+    const tall = (value: number) => act(() => { Object.defineProperty(window, 'innerHeight', { configurable: true, value }); window.dispatchEvent(new Event('resize')) })
+    try {
+      tall(900)
+      act(() => { chip.focus(); chip.click() })
+      expect([temps().textContent, temps().getAttribute('tabindex')]).toEqual([expect.stringContaining('stage_19'), null])
+      tall(400)
+      const { top, maxHeight } = popover().style
+      expect(parseFloat(top)).toBeGreaterThanOrEqual(84)
+      expect(parseFloat(top) + parseFloat(maxHeight)).toBeLessThanOrEqual(400)
+      expect(temps().getAttribute('tabindex')).toBe('0')
+      // Cut down to that height, it is measured as tall as it would be in full, so it does not grow back.
+      list = 60
+      tall(401)
+      expect([temps().getAttribute('tabindex'), parseFloat(popover().style.maxHeight)]).toEqual(['0', parseFloat(maxHeight) + 1])
+      act(() => { temps().focus() })
+      press('Tab')
+      expect(popover().contains(document.activeElement) && document.activeElement !== temps()).toBe(true)
+    } finally { Object.defineProperty(window, 'innerHeight', { configurable: true, value: height }); vi.restoreAllMocks() }
+    expect([declared('.bigquery-session-temps .bigquery-session-value', 'overflow-y'), declared('.bigquery-session-popover', 'overflow')]).toEqual(['auto', 'hidden auto'])
+  })
   it('waits for a deliberate pick where it writes files, goes back to a server or rebuilds a graph', () => {
     // Each control by its label or, where the page has others that filter what is held, by what its choice calls.
     const costly: readonly (readonly [file: string, control: string])[] = [

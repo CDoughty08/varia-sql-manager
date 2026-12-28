@@ -105,8 +105,8 @@ export function DatasetOverridePill({ tabId }: { tabId: string | undefined }) {
   </>
 }
 
-/** The popover's tab stops: the mode switch has one, on the chosen mode. */
-const tabStops = 'button:not(:disabled):not([tabindex="-1"])'
+/** The popover's tab stops: the mode switch has one, on the chosen mode, and the list of temp tables is one while it scrolls. */
+const tabStops = 'button:not(:disabled):not([tabindex="-1"]), [tabindex="0"]'
 
 /**
  * The Session chip beside the estimate (option B): Fresh each run, or Session with a count of what the session holds. Its
@@ -117,7 +117,8 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
   const { tab, bigQuery, info, billing, fresh, running, busy, args } = useTabSession(tabId)
   const popoverId = useId()
   const trigger = useRef<HTMLButtonElement>(null), popover = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(false), [coords, setCoords] = useState<{ top: number; left: number } | undefined>()
+  const [open, setOpen] = useState(false), [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number; scrolls: boolean } | undefined>()
+  const tempList = useRef<HTMLDivElement>(null), placeAgain = useRef<() => void>(undefined)
   const keyboard = useRef(false)
   /** The focus also goes back to the chip when it is in the popover, which goes with it: a key opened that one, a click closes it. */
   const closeFrom = (byKey: boolean) => close(byKey || !!popover.current?.contains(popover.current.ownerDocument.activeElement))
@@ -133,13 +134,17 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
     const own = button.ownerDocument, view = own.defaultView ?? window
     const place = () => {
       const box = button.getBoundingClientRect(), inset = 8, gap = 4
-      const width = panel.offsetWidth || 320, height = panel.offsetHeight || 240
+      // The height it would have with its list of temp tables in full, however much of it is cut off now.
+      const cut = (element: HTMLElement | null) => element ? element.scrollHeight - element.clientHeight : 0
+      const width = panel.offsetWidth || 320, height = (panel.offsetHeight || 240) + cut(tempList.current) + cut(panel)
       const left = Math.max(inset, Math.min(box.left, view.innerWidth - width - inset))
       const below = view.innerHeight - box.bottom - gap - inset, above = box.top - gap - inset
-      const top = height > below && above > below ? Math.max(inset, box.top - gap - height) : box.bottom + gap
-      setCoords(current => current && current.top === top && current.left === left ? current : { top, left })
+      const up = height > below && above > below, maxHeight = Math.max(0, up ? above : below)
+      const top = up ? Math.max(inset, box.top - gap - height) : box.bottom + gap, scrolls = height > maxHeight
+      setCoords(current => current && current.top === top && current.left === left && current.maxHeight === maxHeight && current.scrolls === scrolls ? current : { top, left, maxHeight, scrolls })
     }
     place()
+    placeAgain.current = place
     const onOutside = (event: globalThis.PointerEvent) => { const path = event.composedPath(); if (!path.includes(button) && !path.includes(panel)) close(false) }
     const ViewCloseWatcher = (view as unknown as { CloseWatcher?: typeof CloseWatcher }).CloseWatcher
     const watcher = typeof ViewCloseWatcher === 'function' ? new ViewCloseWatcher() : undefined
@@ -155,6 +160,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
     const adoption = windows.onDidAdopt(() => close(false))
     const stopMenus = menus?.controller?.subscribe?.(() => { if (menus.ownsKeyboard()) close(false) })
     return () => {
+      placeAgain.current = undefined
       own.removeEventListener('pointerdown', onOutside, true)
       watcher?.destroy()
       view.removeEventListener('resize', place)
@@ -163,9 +169,11 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
       modals.dispose(); mainModals?.dispose(); adoption.dispose(); stopMenus?.()
     }
   }, [menus, open])
+  // A run that ends while it is open can change the list.
+  useLayoutEffect(() => { placeAgain.current?.() }, [info])
   const placed = !!coords
   useLayoutEffect(() => {
-    if (open && placed && keyboard.current) popover.current?.querySelector<HTMLButtonElement>(tabStops)?.focus({ preventScroll: true })
+    if (open && placed && keyboard.current) popover.current?.querySelector<HTMLButtonElement>('button:not(:disabled):not([tabindex="-1"])')?.focus({ preventScroll: true })
   }, [open, placed])
   if (!bigQuery || !tab) return null
   const chip = sessionChipModel(info, fresh, billing)
@@ -179,9 +187,9 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return }
     if (event.key !== 'Tab') return
     // Tab cycles inside the popover; it is a small dialog, not a menu.
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(tabStops)]
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>(tabStops)]
     if (!items.length) return
-    const at = items.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLButtonElement)
+    const at = items.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLElement)
     const next = event.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at + 1) % items.length
     event.preventDefault(); event.stopPropagation()
     items[next]?.focus({ preventScroll: true })
@@ -205,7 +213,7 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
     </button>
     {open && host && createPortal(
       <div ref={popover} id={popoverId} className="bigquery-session-popover" role="dialog" aria-label={fresh ? 'Fresh each run' : 'Tab session'}
-        style={coords ? { top: `${coords.top}px`, left: `${coords.left}px` } : { visibility: 'hidden' }} onPointerDown={keepFocus} onKeyDown={popoverKeyDown}>
+        style={coords ? { top: `${coords.top}px`, left: `${coords.left}px`, maxHeight: `${coords.maxHeight}px` } : { visibility: 'hidden' }} onPointerDown={keepFocus} onKeyDown={popoverKeyDown}>
         <div className="bigquery-session-head"><strong>{fresh ? 'Fresh each run' : 'Tab session'}</strong>
           <span>{fresh ? 'No session kept' : info ? 'Kept between Executes' : 'Opens at the next Execute'}</span></div>
         {fresh ? <div className="bigquery-session-row">
@@ -224,9 +232,9 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
                 : override?.project || override?.unread ? 'None: the Dataset box is not sent while the session holds another project'
                   : <>{tab.database ? <bdi className="mono">{tab.database}</bdi> : 'None'} (Dataset box)</>}</div></div>
           </div>
-          <div className="bigquery-session-row" data-changed={temps.length || more > 0 ? '' : undefined}>
-            <Icon name="table" /><div><div className="bigquery-session-key">Temp tables</div>
-              <div className="bigquery-session-value">{temps.length || more > 0 ? <>{temps.map((name, index) => <span key={name}>{index ? ', ' : ''}<bdi className="mono">{name}</bdi></span>)}{more > 0 ? `${temps.length ? ' and ' : ''}${more} more` : ''} · billed as storage until the session ends</> : 'None'}</div></div>
+          <div className="bigquery-session-row bigquery-session-temps" data-changed={temps.length || more > 0 ? '' : undefined} data-scrolls={coords?.scrolls && temps.length ? '' : undefined}>
+            <Icon name="table" /><div><div className="bigquery-session-key" id={`${popoverId}-temps`}>Temp tables</div>
+              <div ref={tempList} className="bigquery-session-value" role="group" aria-labelledby={`${popoverId}-temps`} tabIndex={coords?.scrolls && temps.length ? 0 : undefined}>{temps.length || more > 0 ? <>{temps.map((name, index) => <span key={name}>{index ? ', ' : ''}<bdi className="mono">{name}</bdi></span>)}{more > 0 ? `${temps.length ? ' and ' : ''}${more} more` : ''} · billed as storage until the session ends</> : 'None'}</div></div>
           </div>
           <div className="bigquery-session-row" data-changed={info && info.transaction !== 'none' ? '' : undefined}>
             <Icon name="lock" /><div><div className="bigquery-session-key">Transaction</div>

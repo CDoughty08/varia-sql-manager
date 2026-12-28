@@ -17,6 +17,13 @@ const value = (selector: string, property: string) => base.filter(rule => rule.s
 const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
+  it('keeps the label of an accent-filled button readable under the pointer', () => {
+    // The shared button hover sets its own fill and text, so a rule that changes only the fill, or that loses to it, mixes the two.
+    const generic = 'button:hover:not(:disabled)', filled = allRules.filter(({ selector, declarations }) => selector !== generic && declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'var(--varia-button-hoverBackground)'))
+    expect(filled.length).toBeGreaterThan(4)
+    expect(filled.filter(({ declarations }) => declarations.filter(({ property }) => property === 'color').at(-1)?.value !== 'var(--varia-button-foreground)').map(({ selector }) => selector)).toEqual([])
+    expect(filled.flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => compare(specificity(selector), specificity(generic)) < 0)).toEqual([])
+  })
   it('keeps the panels beside the grids still: their bars take the same room whatever they say, and a title gives way before its facts', () => {
     expect([value('.cell-preview-facts', 'height'), value('.cell-preview-facts', 'flex'), value('.cell-preview-facts', 'container')]).toEqual(['20px', '1 1 260px', 'cell-preview-facts / inline-size'])
     expect(value('.cell-preview-lang', 'width')).toBe('112px')

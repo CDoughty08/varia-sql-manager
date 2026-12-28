@@ -1779,7 +1779,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-session-override-dataset { flex: 0 2 auto; }
 .query-session-reset { flex: 0 0 auto; width: 24px; min-width: 24px; height: calc(var(--varia-control) - 6px); margin-inline-end: 2px; padding: 0; display: inline-grid; place-items: center; border: 0; background: transparent; color: var(--varia-chip-activeForeground); }
 .query-session-reset:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
-.bigquery-session-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; width: 340px; max-width: calc(100vw - 16px); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); overflow: hidden; }
+.bigquery-session-popover { position: fixed; z-index: 13000; display: flex; flex-direction: column; width: 340px; max-width: calc(100vw - 16px); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); overflow: hidden auto; }
+/* Only the list of temp tables gives way to a short window, down to two lines; under that the whole popover scrolls. */
+.bigquery-session-popover > .bigquery-session-temps[data-scrolls] { flex: 0 1 auto; grid-template-rows: minmax(0, 1fr); min-height: calc(var(--varia-line-sm) + 2 * var(--varia-line-xs) + 14px); }
+.bigquery-session-temps > div { display: flex; flex-direction: column; min-height: 0; max-height: 100%; }
+.bigquery-session-temps .bigquery-session-value { min-height: 0; overflow-y: auto; }
 .bigquery-session-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-menu-separatorBackground); }
 .bigquery-session-head > span { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .bigquery-session-row { display: grid; grid-template-columns: 18px 1fr; align-items: start; gap: var(--varia-space-2); padding: 6px var(--varia-space-3); }
@@ -2822,7 +2826,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) { .rg-compare-chip[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; } .rg-compare-notice-action[aria-disabled="true"] { color: GrayText; opacity: 1; } }
 /* A live log scrolled up: rows that arrived since, and a way back to the tail (LiveGridPane). */
 .live-grid-new-rows { position: absolute; bottom: var(--varia-space-3); left: 50%; z-index: 5; transform: translateX(-50%); padding: var(--varia-space-0) var(--varia-space-3); border-radius: var(--varia-radius-pill); font: var(--varia-size-xs)/var(--varia-line-xs) var(--varia-font-ui); background: var(--varia-button-background); color: var(--varia-button-foreground); }
-.live-grid-new-rows:hover { background: var(--varia-button-hoverBackground); }
+.live-grid-new-rows:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .rg-overlay { position: absolute; inset: 22px 0 0; z-index: 4; display: grid; place-items: center; padding: 16px; text-align: center; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); background: var(--varia-resultsGrid-background); }
 .rg-overlay[data-empty] { pointer-events: none; }
 @media (forced-colors: active) {
@@ -3447,7 +3451,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .intellisense-popover-footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding-top: var(--varia-space-2); margin-top: var(--varia-space-2); border-top: 1px solid var(--varia-menu-separatorBackground); }
 .intellisense-popover-primary, .intellisense-popover-secondary { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); font-weight: 600; cursor: pointer; }
 .intellisense-popover-primary { border: 1px solid transparent; background: var(--varia-button-background); color: var(--varia-button-foreground); }
-.intellisense-popover-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
+.intellisense-popover-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .intellisense-popover-secondary { border: 1px solid var(--varia-button-border); background: transparent; color: var(--varia-button-secondaryForeground); }
 .intellisense-popover-secondary:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .intellisense-popover-kbd { padding: 0 var(--varia-space-1); color: inherit; border: 1px solid currentColor; border-radius: var(--varia-radius-sm); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); }
@@ -16107,7 +16111,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-windowed-profile-cost strong { color: var(--varia-foreground); }
 .bq-profile-actions { display: flex; align-items: center; gap: 8px; }
 .bq-profile-run-btn { align-self: flex-start; height: 26px; padding: 0 10px; border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-button-background); color: var(--varia-button-foreground); font-size: var(--varia-size-xs); font-weight: 600; cursor: pointer; }
-.bq-profile-run-btn:hover:not(:disabled) { background: var(--varia-button-hoverBackground); }
+.bq-profile-run-btn:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .bq-profile-run-btn:disabled { opacity: 0.6; cursor: default; }
 .bq-windowed-profile-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .bq-profile-skipped-note { padding: 4px 6px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-size: var(--varia-size-xs); }
