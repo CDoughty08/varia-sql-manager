@@ -16,7 +16,7 @@ import {
   type SsisPortabilityReport
 } from '../../../shared/ssis-studio/portability'
 import type { IconId } from '../../../shared/icons'
-import { windowOf } from '../core/windows'
+import { watchCovered, windowOf } from '../core/windows'
 import ReservedLabel from '../kit/ReservedLabel'
 import CornerCount from './CornerCount'
 import ResizableDock from '../kit/ResizableDock'
@@ -243,10 +243,12 @@ export default function RunBar({
     window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('resize', updatePosition)
     window.addEventListener('scroll', updatePosition, true)
+    const covered = watchCovered(targetBtnRef.current, () => setTargetMenuOpen(false))
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('resize', updatePosition)
       window.removeEventListener('scroll', updatePosition, true)
+      covered.dispose()
     }
   }, [targetMenuOpen])
 

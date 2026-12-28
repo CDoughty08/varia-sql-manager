@@ -9,7 +9,7 @@ import { browserTimers } from './core/timers'
 import { modalOpen } from './core/modal'
 import { isElement } from './core/focus'
 import { pressesBlank } from './core/keep-focus'
-import { watchModals, windows } from './core/windows'
+import { watchCovered, watchModals, windows } from './core/windows'
 import { environmentPreset, environmentTag } from '../../shared/environments'
 import { connectionPresets } from '../../shared/theme/connection-colors'
 import EnvironmentTag from './EnvironmentTag'
@@ -272,6 +272,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
     const modals = watchModals(own, () => close(false))
     const mainModals = own !== document ? watchModals(document, () => close(false)) : undefined
     const adoption = windows.onDidAdopt(() => close(false))
+    const covered = watchCovered(button, () => close(false))
     const stopMenus = menus?.controller?.subscribe?.(() => { if (menus.ownsKeyboard()) close(false) })
     return () => {
       own.removeEventListener('pointerdown', onOutside, true)
@@ -282,6 +283,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
       modals.dispose()
       mainModals?.dispose()
       adoption.dispose()
+      covered.dispose()
       stopMenus?.()
     }
   }, [menus, open])

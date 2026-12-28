@@ -4,7 +4,7 @@ import type { SavedPlanView } from './preparation'
 import { usePlanReservation } from './usePlanReservation'
 import { type PlanNode, type PlanStatement } from '../../../shared/plans'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { observeIntersection, observeResize, windows } from '../core/windows'
+import { observeIntersection, observeResize, watchCovered, windows } from '../core/windows'
 import EmptyState from '../kit/EmptyState'
 import type { CanvasColors, HoveredOperator, MinimapState, PlanCanvas } from './PlanCanvas'
 import { statementToOpen, type PlanCamera, type PlanLayout, type Rect } from './geometry'
@@ -474,6 +474,11 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     setLayoutState({})
     setHovered(undefined)
   }, [released])
+  useEffect(() => {
+    if (!hovered) return
+    const covered = watchCovered(root.current, () => canvas.current?.dismissHover())
+    return () => covered.dispose()
+  }, [hovered])
   useEffect(() => {
     if (graphActive) return () => planPreparation.layoutWorkers.release(layoutOwner)
   }, [graphActive, layoutOwner, planPreparation, released])

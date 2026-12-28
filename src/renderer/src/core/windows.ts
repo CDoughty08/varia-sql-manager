@@ -333,3 +333,18 @@ export function watchModals(doc: Document, opened: () => void, options?: WatchMo
     open = now
   }, options)
 }
+
+/** Whether the other workspace covers this one, which stays mounted under it. */
+export const coveredLayer = (layer: Element | null | undefined): boolean => layer?.getAttribute('data-workspace-hidden') === 'true'
+
+/**
+ * Calls `covered` when the other workspace covers the one `element` is in. What a control opened in the page's body (a menu,
+ * a popover) lies outside its workspace and would stay over the other one. In a popout window no workspace ever covers it.
+ */
+export function watchCovered(element: Element | null | undefined, covered: () => void): Disposable {
+  const layer = element?.closest('.workspace-layer')
+  if (!layer || typeof MutationObserver !== 'function') return { dispose: () => {} }
+  const observer = new MutationObserver(() => { if (coveredLayer(layer)) covered() })
+  observer.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
+  return { dispose: () => observer.disconnect() }
+}

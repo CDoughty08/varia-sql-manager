@@ -6,7 +6,7 @@ import { SnapshotStore } from '../core/store'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
-import { observeResize, windows } from '../core/windows'
+import { observeResize, watchCovered, windows } from '../core/windows'
 import { trapFocus } from '../trap-focus'
 import type { UnpairedColumn } from './compare-pairing'
 import { isCrossEnginePair, maxPinnedBaselines, type CompareAnchor, type ComparePicker, type CompareSide, type PinBaselinePicker } from './CompareService'
@@ -146,7 +146,8 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
   useEffect(() => {
     if (!host) return
     const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) compare.closePinPicker(picker) })
-    return () => adoption.dispose()
+    const covered = watchCovered(home.current, () => compare.closePinPicker(picker))
+    return () => { adoption.dispose(); covered.dispose() }
   }, [compare, host, picker])
 
   const leave = (event: FocusEvent<HTMLFormElement>) => {
@@ -362,7 +363,8 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
   useEffect(() => {
     if (!host) return
     const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) compare.close(tabId) })
-    return () => adoption.dispose()
+    const covered = watchCovered(home.current, () => compare.close(tabId))
+    return () => { adoption.dispose(); covered.dispose() }
   }, [compare, tabId, host])
 
   // A press outside closes it, leaving the focus where the press put it, as does the window losing the focus; the

@@ -25,6 +25,7 @@ vi.mock('../src/renderer/src/plans/PlanCanvas', () => ({ PlanCanvas: class {
   select() {} preferences = mocks.preferences; setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore; openingTargetChanged = mocks.openingTargetChanged; openAgain = mocks.openAgain
 } }))
 vi.mock('../src/renderer/src/core/windows', () => ({
+  watchCovered: () => ({ dispose() {} }),
   observeIntersection: (element: Element, callback: (entries: { isIntersecting: boolean }[]) => void) => {
     const field = element.getAttribute('aria-label') === 'Query plan canvas' ? 'canvasVisibility' : 'viewerVisibility'
     const changed = (visible: boolean) => callback([{ isIntersecting: visible }])

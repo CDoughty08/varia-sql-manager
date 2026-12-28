@@ -54,6 +54,9 @@
 - **The keyboard was lost when a panel closed, opened or moved:** Typing and F5 did nothing until you clicked. The keyboard now goes to a panel that is still open, or to the one you opened or moved, in SSIS Studio too.
 - **Typing did nothing right after Varia started:** The query on screen now has the keyboard, also when your last tabs are restored.
 - **Tab names cut off the table or database:** Tabs of the table designer, Properties, Restore, comparisons and SQL Server Agent now shorten the name of the page first, so you can tell two tables apart.
+- **The caret position moved in the status bar when the SQL check changed:** The SQL label now comes before the line and column, so they stay in place, as do INS, the line endings and the encoding. They no longer move when the first memory figure appears either.
+- **Query windows grew taller at every restart:** A query or panel in its own window now comes back at the size it had.
+- **Menus stayed open over the other workspace:** The Plan menu, the Execution Target menu in SSIS Studio and other menus, filters and cards now close when you switch workspaces with the keyboard.
 
 ## [0.13.2] - 2026-12-26
 

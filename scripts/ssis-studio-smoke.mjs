@@ -22,6 +22,8 @@ import {
   menubar,
   menuItemNames,
   openMenus,
+  queryPlanButton,
+  queryPlanMenu,
   paneGroup,
   popoutTab,
   popoutTabs,
@@ -609,7 +611,11 @@ try {
   }
   // The first switch by keyboard puts the focus in SSIS Studio, and what the title bar holds stays where it was.
   const sqlPlaces = await places()
+  // A menu drawn in the page's body goes with its workspace: a switch by key presses nothing outside it.
+  await queryPlanButton(page).click()
+  await expect(queryPlanMenu(page)).toBeVisible()
   await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(queryPlanMenu(page)).toHaveCount(0)
   await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
   await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('New SSIS Project')
   expect(await places()).toEqual(sqlPlaces)
@@ -1497,6 +1503,14 @@ try {
   const cpTargetBtn = cpRunBar.getByRole('button', { name: /^Execution Target:/ })
   await cpTargetBtn.click()
   const targetMenu = page.getByRole('menu', { name: 'Execution targets' })
+  await expect(targetMenu).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(sqlTab).toHaveAttribute('aria-selected', 'true')
+  await expect(targetMenu).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
+  await expect(targetMenu).toHaveCount(0)
+  await cpTargetBtn.click()
   await expect(targetMenu).toBeVisible()
   await targetMenu.getByRole('menuitemradio', { name: /Local \(\.NET Cross-Platform\)/ }).click()
   await expect(cpTargetBtn).toHaveAttribute('aria-label', /Local \(\.NET Cross-Platform\)/)

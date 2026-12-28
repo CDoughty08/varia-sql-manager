@@ -205,6 +205,13 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
     expect(menu()).not.toBeNull()
     await act(async () => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
     expect(menu()).toBeNull()
+
+    // So does the other workspace covering this one, by a key that presses nothing.
+    host.classList.add('workspace-layer')
+    await act(async () => { trigger().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+    expect(menu()).not.toBeNull()
+    await act(async () => { host.dataset.workspaceHidden = 'true'; await new Promise(resolve => { setTimeout(resolve) }) })
+    expect(menu()).toBeNull()
   })
 
   it('gives focus to the query after a Plan choice by key and after unlocking the tab', async () => {
