@@ -1014,6 +1014,14 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     ['SELECT 1 FROM a, UNNEST(a.x) AS i WITH OFFSET AS pos, b JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
     ['SELECT 1 FROM a, UNNEST(a.x) AS i WITH OFFSET offset JOIN b ON b.x = offset JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
     ['SELECT 1 FROM a, a.x WITH OFFSET offset, b JOIN c ON b.limit = c.order JOIN d ON TRUE LIMIT 5 OFFSET 2', ['p.d.a', 'p.d.b', 'p.d.c', 'p.d.d']],
+    // Words that are names unless their clause follows.
+    ['SELECT 1 FROM a, UNNEST(a.options) AS options JOIN b ON b.id = options.id JOIN c ON c.id = b.id', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a, UNNEST(a.options) options, b, a.options options JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a pivot JOIN b unpivot ON pivot.x = unpivot.x JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM options, pivot AS p JOIN unpivot ON TRUE', ['p.d.options', 'p.d.pivot', 'p.d.unpivot']],
+    ['SELECT 1 FROM a PIVOT(SUM(x) FOR y IN (1, 2)) pivot JOIN b unpivot UNPIVOT EXCLUDE NULLS (x FOR y IN (q, r)) ON TRUE JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP() PIVOT(SUM(x) FOR y IN (1, 2)) AS q, q.items JOIN b ON TRUE', ['p.d.a', 'p.d.b']],
+    ['SELECT 1 FROM a JOIN b ON LEFT(a.x, 3) = RIGHT(b.x, 3) LEFT JOIN (SELECT x FROM c) ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
     ['FROM a |> WHERE x > 1 |> JOIN b USING (x) |> EXTEND y, z |> CROSS JOIN c', ['p.d.a', 'p.d.b', 'p.d.c']],
     ['SELECT 1 FROM (a JOIN b ON a.x = b.x) JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
     ['SELECT 1 FROM ((a JOIN b USING (x)) JOIN c USING (y))', ['p.d.a', 'p.d.b', 'p.d.c']],
@@ -1048,9 +1056,11 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       state: 'ready', path, object: { name: 'events', kind: 'bqTable', detailed: true, bytes: 200 * MiB, partitioning: 'DAY on event_date', requirePartitionFilter: true } as LanguageLookupObject,
       items: [{ name: 'event_date', kind: 'bqColumn', type: 'DATE', nullable: true }], truncated: false
     } as LanguageLookupAnswer)))).map(hint => hint.code)
-    for (const filter of ['offset < 3', 'e.offset < 3', 'e.order = 1', 'e.limit > e.group', 'values > 3'])
+    for (const filter of ['offset < 3', 'e.offset < 3', 'e.order = 1', 'e.limit > e.group', 'values > 3', 'options IS NULL', 'pivot = 1'])
       expect(await codes(`SELECT id FROM events e, UNNEST(e.items) i WITH OFFSET offset WHERE ${filter} AND e.event_date = '2026-01-01'`), filter).toEqual([])
     expect(await codes("SELECT id FROM events e JOIN proj.other.u ON u.offset = e.offset AND e.event_date = '2026-01-01' AND u.event_date = e.event_date")).toEqual([])
+    for (const condition of ['u.id = options.id', 'pivot = unpivot', "LEFT(u.id, 3) = 'abc'", "'abc' = RIGHT(e.id, 3)"])
+      expect(await codes(`SELECT id FROM events e JOIN proj.other.u ON ${condition} AND e.event_date = '2026-01-01' AND u.event_date = '2026-01-01'`), condition).toEqual([])
     expect(await codes('SELECT id FROM events e WHERE id > 1 ORDER BY event_date LIMIT 5 OFFSET 2')).toEqual(['unfiltered-partition'])
   })
 

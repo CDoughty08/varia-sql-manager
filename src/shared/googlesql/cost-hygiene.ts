@@ -136,9 +136,9 @@ interface AnalysisContext {
 
 const RESERVED: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
 const JOIN_WORDS = new Set(['JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'NATURAL', 'OUTER'])
-// OFFSET ends neither: its clause only follows LIMIT, and elsewhere the word is a name, as in `WITH OFFSET offset`.
-// A predicate ends only at reserved words, since any other can be a column in it.
-const FROM_END = new Set(['WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'WINDOW', 'ORDER', 'LIMIT', 'FETCH', 'SET', 'SELECT', 'WHEN', 'OPTIONS', 'PIVOT', 'UNPIVOT', 'UNION', 'INTERSECT', 'EXCEPT'])
+// A FROM and a predicate end only at reserved words, since any other can be a table, an alias or a column in them:
+// `WITH OFFSET offset`, `UNNEST(p.options) AS options`. isPivot tells the PIVOT operator from such a name.
+const FROM_END = new Set(['WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'WINDOW', 'ORDER', 'LIMIT', 'FETCH', 'SET', 'SELECT', 'WHEN', 'UNION', 'INTERSECT', 'EXCEPT'])
 const PREDICATE_END = new Set(['GROUP', 'ORDER', 'LIMIT', 'FETCH', 'WINDOW', 'UNION', 'INTERSECT', 'EXCEPT', 'SET', 'WHEN'])
 const NOT_ALIAS_WORDS = new Set([...FROM_END, ...JOIN_WORDS, 'ON', 'USING', 'WITH', 'AS', 'FOR', 'TABLESAMPLE', 'AND', 'OR', 'NOT', 'FROM', 'INTO', 'BY'])
 const NON_COLUMN_WORDS = new Set([
@@ -274,8 +274,22 @@ function readTableName(toks: readonly Tok[], from: number, end: number): { parts
   return parts.length ? { parts, next: i, span: { start, end: endOff } } : undefined
 }
 
-function isAliasTok(tok: Tok | undefined): boolean {
-  if (!tok) return false
+/** Whether the word at `at` is the PIVOT or UNPIVOT operator, not a table or an alias named so. */
+function isPivot(toks: readonly Tok[], at: number): boolean {
+  if (!isWord(toks[at], 'PIVOT', 'UNPIVOT')) return false
+  return isPunct(toks[at + 1], '(')
+    || isWord(toks[at], 'UNPIVOT') && isWord(toks[at + 1], 'INCLUDE', 'EXCLUDE') && isWord(toks[at + 2], 'NULLS') && isPunct(toks[at + 3], '(')
+}
+
+/** Whether a join starts at `at`. `LEFT(` and `RIGHT(` call the string functions. */
+function startsJoin(toks: readonly Tok[], at: number): boolean {
+  const tok = toks[at]
+  return tok?.kind === 'word' && JOIN_WORDS.has(tok.upper) && !(isWord(tok, 'LEFT', 'RIGHT') && isPunct(toks[at + 1], '('))
+}
+
+function isAliasAt(toks: readonly Tok[], at: number): boolean {
+  const tok = toks[at]
+  if (!tok || isPivot(toks, at)) return false
   if (tok.kind === 'quotedIdentifier') return true
   if (tok.kind !== 'word') return false
   return !RESERVED.has(tok.upper) && !NOT_ALIAS_WORDS.has(tok.upper)
@@ -288,16 +302,17 @@ function skipModifiers(toks: readonly Tok[], at: number, end: number, match: Int
       i += 2
       // The AS of `AS OF` names no alias.
       if (isWord(toks[i], 'AS') && isWord(toks[i + 1], 'OF')) i += 2
-      while (i < end && !isPipe(toks, i) && !isPunct(toks[i], ',', ')') && !JOIN_WORDS.has(toks[i].upper) && !FROM_END.has(toks[i].upper) && !isWord(toks[i], 'ON', 'USING', 'AS')) {
+      while (i < end && !isPipe(toks, i) && !isPunct(toks[i], ',', ')') && !startsJoin(toks, i) && !FROM_END.has(toks[i].upper) && !isPivot(toks, i) && !isWord(toks[i], 'ON', 'USING', 'AS')) {
         if (isPunct(toks[i], '(')) { i = match[i] >= 0 ? match[i] + 1 : end; continue }
         i++
       }
       continue
     }
-    if (isWord(toks[i], 'TABLESAMPLE', 'PIVOT', 'UNPIVOT')) {
+    const pivot = isPivot(toks, i)
+    if (pivot || isWord(toks[i], 'TABLESAMPLE')) {
       i++
-      if (isWord(toks[i], 'INCLUDE', 'EXCLUDE') && isWord(toks[i + 1], 'NULLS')) i++
-      if (i < end && toks[i].kind === 'word') i++
+      if (pivot) { while (i < end && !isPunct(toks[i], '(')) i++ }
+      else if (i < end && toks[i].kind === 'word') i++
       if (i < end && isPunct(toks[i], '(')) i = match[i] >= 0 ? match[i] + 1 : end
       continue
     }
@@ -486,7 +501,7 @@ function analyzeSingleBlock(
     let next = at + 2
     let alias: Tok | undefined
     if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) { alias = toks[next + 1]; next += 2 }
-    else if (next < end && isAliasTok(toks[next])) alias = toks[next++]
+    else if (next < end && isAliasAt(toks, next)) alias = toks[next++]
     ranges.names.add(alias ? partsOf(alias).at(-1)!.toLowerCase() : 'offset')
     return next
   }
@@ -499,7 +514,7 @@ function analyzeSingleBlock(
     if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) {
       alias = partsOf(toks[next + 1]).at(-1)
       next += 2
-    } else if (next < end && isAliasTok(toks[next])) {
+    } else if (next < end && isAliasAt(toks, next)) {
       alias = partsOf(toks[next]).at(-1)
       next++
     }
@@ -550,7 +565,7 @@ function analyzeSingleBlock(
       continue
     }
 
-    const pipedJoin = isPipe(toks, i) && i + 2 < end && toks[i + 2].kind === 'word' && JOIN_WORDS.has(toks[i + 2].upper)
+    const pipedJoin = isPipe(toks, i) && i + 2 < end && startsJoin(toks, i + 2)
     if (pipedJoin || isWord(tok, 'FROM') || (isWord(tok, 'USING') && isWord(lead, 'MERGE'))) {
       const isMergeUsing = isWord(tok, 'USING')
       i += pipedJoin ? 2 : 1
@@ -559,7 +574,7 @@ function analyzeSingleBlock(
       while (i < end) {
         const cur = toks[i]
         if (cur.kind === 'word' && (FROM_END.has(cur.upper) || cur.upper === 'FROM') || isPipe(toks, i)) break
-        if (isPunct(cur, ',') || (cur.kind === 'word' && JOIN_WORDS.has(cur.upper))) { expected = true; i++; continue }
+        if (isPunct(cur, ',') || startsJoin(toks, i)) { expected = true; i++; continue }
         if (isWord(cur, 'ON')) {
           const onStart = i + 1
           let onEnd = onStart
@@ -571,7 +586,7 @@ function analyzeSingleBlock(
               if (t.upper === 'CASE') { caseDepth++; onEnd++; continue }
               if (t.upper === 'END') { if (caseDepth > 0) caseDepth--; onEnd++; continue }
               if (t.upper === 'WHEN' && caseDepth > 0) { onEnd++; continue }
-              if (JOIN_WORDS.has(t.upper) || FROM_END.has(t.upper) || t.upper === 'FROM') break
+              if (startsJoin(toks, onEnd) || FROM_END.has(t.upper) || t.upper === 'FROM') break
             }
             if (isPunct(t, ',') || isPipe(toks, onEnd)) break
             onEnd++
@@ -601,7 +616,7 @@ function analyzeSingleBlock(
             if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) {
               derivedAlias = partsOf(toks[i + 1]).at(-1)
               i += 2
-            } else if (i < end && isAliasTok(toks[i])) {
+            } else if (i < end && isAliasAt(toks, i)) {
               derivedAlias = partsOf(toks[i]).at(-1)
               i++
             }
@@ -619,7 +634,7 @@ function analyzeSingleBlock(
           i = close >= 0 && close < end ? close + 1 : end
           let alias: Tok | undefined
           if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) { alias = toks[i + 1]; i += 2 }
-          else if (i < end && isAliasTok(toks[i])) alias = toks[i++]
+          else if (i < end && isAliasAt(toks, i)) alias = toks[i++]
           if (alias) ranges.names.add(partsOf(alias).at(-1)!.toLowerCase())
           i = skipOffset(i)
           expected = false
