@@ -58,6 +58,9 @@ afterEach(() => {
   else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
 })
 
+/** No query runs. */
+const noQueries = {}, idleQueries = { subscribe: () => () => {}, getSnapshot: () => noQueries }
+
 /** Results 1 to 3, each with more rows than its share of the pane shows, and a pivot of Result 3 after them. `names`: the
  *  query's names for Results 1 to 3 (a `#Name` marker), none by default. */
 function fixture(queryNames: readonly (string | undefined)[] = []) {
@@ -79,7 +82,7 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   const reveal = (key: string) => act(() => { search = { t1: { reveal: (search.t1?.reveal ?? 0) + 1, revealEntry: key, marks: new Map() } }; for (const listener of [...listeners]) listener() })
   const commands = { execute: vi.fn(async () => true) }
   const pivot = new PivotService(results)
-  const workbench = { results, resultsSearch, commands, pivot } as unknown as Workbench
+  const workbench = { results, queries: idleQueries, resultsSearch, commands, pivot } as unknown as Workbench
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -421,7 +424,7 @@ describe('the stacked results', () => {
     results.begin('peek', 'q1', undefined, { bare: true })
     void results.finish('peek', 'q1', { summary: summaryOf([descriptor(1)]) })
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, queries: idleQueries, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -706,7 +709,7 @@ describe('Round 5 multi-server statement-filtered close focus', () => {
     })
 
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, queries: idleQueries, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -784,7 +787,7 @@ describe('Round 6 multi-server statement filter focus', () => {
     })
 
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, queries: idleQueries, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
