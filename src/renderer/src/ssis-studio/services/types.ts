@@ -159,6 +159,11 @@ export interface SsisPackagePortabilityState {
   readonly error?: string
 }
 
+export interface SsisSkippedProject {
+  readonly id: string
+  readonly name: string
+}
+
 export interface SsisStudioSnapshot {
   /** Active open solution snapshot (or `emptySsisWorkspace` when 0 solutions are open). */
   readonly workspace: SsisWorkspaceSnapshot
@@ -265,6 +270,8 @@ export interface SsisStudioSnapshot {
   readonly searchLoading: boolean
   readonly searchError: string
   readonly searchResult: SsisSolutionSearchResult | null
+  /** The projects that were unloaded, so not searched, when the search behind `searchResult` started. */
+  readonly searchUnloadedProjects: readonly SsisSkippedProject[]
   readonly searchExecutedQuery: string
   readonly searchExecutedMode: 'search' | 'references'
   readonly searchFocusToken: number
@@ -469,6 +476,7 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
     searchLoading: false,
     searchError: '',
     searchResult: null,
+    searchUnloadedProjects: [],
     searchExecutedQuery: '',
     searchExecutedMode: 'search',
     searchFocusToken: 0,

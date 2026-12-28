@@ -39,6 +39,9 @@ export class SsisDirtyAndPanelsController {
   private openingScriptKey: string | null = null
   private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
   private activePropertiesTargetProvider: (() => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null) | null = null
+  private hasPackageTab: ((packageId: string) => boolean) | null = null
+  /** What opens once the question about a package's unsaved properties is answered: the latest request for it. */
+  private readonly openingPackages = new Map<string, () => void>()
   private readonly discardListeners = new Set<(docId: string) => void>()
 
   readonly dirtyCloseGuard: SsisDirtyCloseGuard = {
@@ -83,6 +86,12 @@ export class SsisDirtyAndPanelsController {
   ): Disposable {
     this.activePropertiesTargetProvider = provider
     return { dispose: () => { if (this.activePropertiesTargetProvider === provider) this.activePropertiesTargetProvider = null } }
+  }
+
+  /** The document tabs, which also hold packages restored at startup that `openPackages` does not have. */
+  registerPackageTabProvider(provider: (packageId: string) => boolean): Disposable {
+    this.hasPackageTab = provider
+    return { dispose: () => { if (this.hasPackageTab === provider) this.hasPackageTab = null } }
   }
 
   onDidDiscardDirtyDocument(listener: (docId: string) => void): Disposable {
@@ -209,16 +218,12 @@ export class SsisDirtyAndPanelsController {
   async confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
     if (docs.length === 0) return true
     const initialIds = new Set(docs.map(doc => doc.id))
-    const editorPackageIds = new Set<string>()
-    for (const doc of docs) {
-      const pkgId = ssisEditorPackageId(doc)
-      if (pkgId) editorPackageIds.add(pkgId)
-    }
+    const editorPackageIds = [...new Set(docs.map(ssisEditorPackageId).filter(id => !!id))] as string[]
     return this.confirmDirtyBySelector(() => {
       const live = this.host.getSnapshot().dirtyDocuments
       const matched = live.filter(doc =>
         initialIds.has(doc.id)
-        || [...editorPackageIds].some(pkgId => isPackageDesignerDirtyDoc(doc.id, pkgId))
+        || editorPackageIds.some(pkgId => isPackageDesignerDirtyDoc(doc.id, pkgId))
       )
       if (matched.length > 0) return matched
       return docs.filter(doc => this.host.dirtyMap.has(doc.id))
@@ -235,12 +240,7 @@ export class SsisDirtyAndPanelsController {
       return all.filter(doc => {
         if (typeof scope === 'string' && doc.projectId === scope) return true
         if (scope instanceof Set && doc.projectId && scope.has(doc.projectId)) return true
-        if (options?.packageIds) {
-          for (const pkgId of options.packageIds) {
-            if (isPackageDirtyDoc(doc, pkgId)) return true
-          }
-        }
-        return false
+        return [...options?.packageIds ?? []].some(pkgId => isPackageDirtyDoc(doc, pkgId))
       })
     }, options)
   }
@@ -374,15 +374,30 @@ export class SsisDirtyAndPanelsController {
     return false
   }
 
-  openPackage(pkg: SsisOpenPackageRef): void {
+  /** `opened` runs as the package opens: at once, or after the user has answered for its unsaved properties, and never on Cancel. */
+  openPackage(pkg: SsisOpenPackageRef, opened?: () => void): void {
     const closedPropsDocId = `ssis-props:package:${pkg.id}`
-    if (this.host.dirtyMap.has(closedPropsDocId)) {
-      void this.confirmDirtyDocument(closedPropsDocId).then(ok => {
-        if (ok && !this.host.isDisposed()) this.openPackageNow(pkg)
-      })
+    const open = (): void => { this.openPackageNow(pkg); opened?.() }
+    // A package that has a tab only comes to the front: its designer takes the edits made in Properties once it has loaded.
+    if (this.host.dirtyMap.has(closedPropsDocId) && !this.hasPackageTab?.(pkg.id)) {
+      const asked = this.openingPackages.has(pkg.id)
+      this.openingPackages.set(pkg.id, open)
+      if (!asked) void this.openPackageOnceAnswered(pkg.id, closedPropsDocId)
       return
     }
-    this.openPackageNow(pkg)
+    open()
+  }
+
+  private async openPackageOnceAnswered(packageId: string, closedPropsDocId: string): Promise<void> {
+    let open: (() => void) | undefined
+    try {
+      if (await this.confirmDirtyDocument(closedPropsDocId) && !this.host.isDisposed()) open = this.openingPackages.get(packageId)
+    } catch (error) {
+      if (!this.host.isDisposed()) this.host.patch({ error: error instanceof Error ? error.message : 'Could not open package.' })
+    } finally {
+      this.openingPackages.delete(packageId)
+    }
+    open?.()
   }
 
   private openPackageNow(pkg: SsisOpenPackageRef): void {

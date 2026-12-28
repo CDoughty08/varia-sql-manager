@@ -308,24 +308,20 @@ export function useSsisDocumentSync({
         ...(nav.openTimeline ? { openTimeline: true } : {})
       }
       const solId = target.solutionId ?? ownerSol?.solutionId ?? workspaceRef.current.solutionId
-      ssisStudio.openPackage({
+      const ref = {
         id: pkg.id,
         name: pkg.name,
         ...(ownerProject ? { projectId: ownerProject.id } : {}),
         ...(solId ? { solutionId: solId } : {})
-      })
-      ssisDocuments.openPackage({
-        id: pkg.id,
-        name: pkg.name,
-        ...(ownerProject ? { projectId: ownerProject.id } : {}),
-        ...(solId ? { solutionId: solId } : {}),
-        initialSubTab: desiredSubTab,
-        navigationRequest
-      })
-      if (target.surface === 'eventHandlers') {
-        const ctrl = getSsisCanvasController(pkg.id)
-        if (ctrl?.packageId === pkg.id) ctrl.openEventHandlers(target.nodeId)
       }
+      // The tab waits for the answer about unsaved properties: a designer that opened meanwhile would take them over.
+      ssisStudio.openPackage(ref, () => {
+        ssisDocuments.openPackage({ ...ref, initialSubTab: desiredSubTab, navigationRequest })
+        if (target.surface === 'eventHandlers') {
+          const ctrl = getSsisCanvasController(pkg.id)
+          if (ctrl?.packageId === pkg.id) ctrl.openEventHandlers(target.nodeId)
+        }
+      })
     }
   }, [openConnections, openPackageVariables, openProjectParams, openScriptTab, ssisDocuments, ssisStudio, pendingNavigationTarget])
 

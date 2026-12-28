@@ -2,7 +2,10 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ssisProjectNameProblem } from '../src/shared/ssis-studio/project-name'
+import { ssisCreateProjectSchema } from '../src/shared/ssis-studio/schemas'
 import type { SsisProjectSummary, SsisVaultListResult, SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import { guardModals } from '../src/renderer/src/core/modal-guard'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import NewProjectModal from '../src/renderer/src/ssis-studio/NewProjectModal'
@@ -283,6 +286,76 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     expect(onTrust).not.toHaveBeenCalled()
     act(() => { trustButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
     expect(onTrust).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows each New SSIS Project error under its field, focuses the first one, and refuses a bad name before the backend does', async () => {
+    const onCreate = vi.fn(async (_input: unknown): Promise<void> => { throw new Error('The folder is read-only.') })
+    const onPickFolder = vi.fn(async () => ({ locationId: '6f9619ff-8b86-4d01-b42d-00cf4fc964ff', displayPath: 'C:\\Work' }))
+    const scrolled: Element[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+    const host = mount(createElement(NewProjectModal, { initialMode: 'newSolution', canAddToSolution: false, vaultAvailable: true, onPickFolder, onCreate, onClose: vi.fn() }))
+    const field = (id: string) => host.querySelector<HTMLInputElement>(`#${id}`)!
+    const messageOf = (id: string) => host.querySelector(`#${field(id).getAttribute('aria-describedby')}`)?.textContent
+    const type = (id: string, value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(id), value)
+      field(id).dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const create = () => act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+
+    type('ssis-new-project-name', 'bad/name*?')
+    await create()
+    expect(onCreate).not.toHaveBeenCalled()
+    expect(messageOf('ssis-new-project-name')).toBe('Name cannot contain \\ / : * ? " < > or |.')
+    expect(field('ssis-new-project-name').getAttribute('aria-invalid')).toBe('true')
+    expect(field('ssis-new-solution-name').hasAttribute('aria-invalid')).toBe(false)
+    expect(field('ssis-new-location').getAttribute('aria-invalid')).toBe('true')
+    expect(messageOf('ssis-new-location-browse')).toBe('Choose a destination folder using Browse.')
+    expect(document.activeElement).toBe(field('ssis-new-project-name'))
+    expect(scrolled.at(-1)).toBe(field('ssis-new-project-name').closest('.ssis-form-field'))
+    expect(host.querySelector('.connect-error')).toBeNull()
+
+    // The message follows the name as it is typed, and goes when the name is right.
+    type('ssis-new-project-name', 'nul')
+    expect(messageOf('ssis-new-project-name')).toBe('Name uses a reserved Windows device name.')
+    type('ssis-new-project-name', 'SalesEtl')
+    expect(field('ssis-new-project-name').hasAttribute('aria-invalid')).toBe(false)
+
+    await create()
+    expect(document.activeElement).toBe(field('ssis-new-location-browse'))
+    await act(async () => { field('ssis-new-location-browse').click() })
+    expect(field('ssis-new-location').hasAttribute('aria-invalid')).toBe(false)
+
+    // A failure no field can answer for comes into view above the buttons, and the button pressed, disabled meanwhile, has the focus again.
+    const submit = host.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    submit.focus()
+    onCreate.mockImplementationOnce(async () => {
+      // What the browser does once the button is disabled.
+      submit.blur()
+      expect(document.activeElement).toBe(document.body)
+      throw new Error('The folder is read-only.')
+    })
+    await create()
+    expect(document.activeElement).toBe(submit)
+    expect(onCreate).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.connect-error')!.textContent).toBe('The folder is read-only.')
+    expect(scrolled.at(-1)).toBe(host.querySelector('.connect-error'))
+
+    // The window's guard can answer the lost focus first, once the buttons are enabled again: that must not leave it on Close.
+    const guard = guardModals(document), frames: FrameRequestCallback[] = [], answered: (Element | null)[] = []
+    cleanups.push(() => guard.dispose())
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
+    vi.mocked(Element.prototype.scrollIntoView).mockImplementation(() => {
+      for (const frame of frames.splice(0)) { frame(0); answered.push(document.activeElement) }
+    })
+    onCreate.mockImplementationOnce(async () => { submit.blur(); throw new Error('The folder is read-only.') })
+    await create()
+    expect(answered).toEqual([host.querySelector('form')])
+    expect(document.activeElement).toBe(submit)
+
+    // The form and the request it sends refuse the same names.
+    const accepts = (projectName: string) => ssisCreateProjectSchema.safeParse({ mode: 'addToSolution', projectName, deploymentModel: 'Project', targetServerVersion: 'SQLServer2022', protectionLevel: 'DontSaveSensitive', cleanGitMode: true }).success
+    for (const name of ['Sales Etl', 'a'.repeat(128), 'a'.repeat(129), '', 'a.', '..', 'a:b', 'a\u0001b', 'com1.x', '.git', 'comet'])
+      expect([name, accepts(name)]).toEqual([name, ssisProjectNameProblem(name) === undefined])
   })
 
   it('guards window close when dirty SSIS Studio documents exist (cancel, save, and discard)', async () => {

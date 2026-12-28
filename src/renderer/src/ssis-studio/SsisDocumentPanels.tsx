@@ -439,7 +439,6 @@ function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; reado
     onCompare={input => ssisStudio.computeSemanticDiff(input)}
     onTrustWorkspace={shell.trustWorkspace}
     onUnlockProject={shell.openUnlockModal}
-    onClose={() => { void ssisDocuments.close(doc.id) }}
   />
 }
 
