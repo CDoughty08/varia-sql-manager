@@ -577,7 +577,8 @@ fold in [narrow panes](#narrow-and-short-panes).
   opens itself when both tab rows, the grid's minimum height (or a small finished result's) and the strip fit.
 - An overfull row scrolls sideways (wheel too), keeps the selection in view and fades the hiding edge.
 - In a short pane rows fold so the grid keeps its header and two rows: first everything shares one row (counts move to the
-  status line), then in the shortest pane the grid shows alone.
+  status line), then in the shortest pane the grid shows alone. A comparison, whose toolbar and notices need room too,
+  first leaves out the line that sums up selected cells.
 - Peek's rows are never tabs.
 
 **Overflow picker.** With tabs hidden, a "+12" button at the row's end opens a themed list of every result (Pivots
@@ -807,6 +808,7 @@ stay plain messages.
 ## Live selection summary bar
 
 Result grids with rows and full-panel local grids reserve a 24 px footer so selecting cells keeps the grid height stable.
+A grid too short for its header and a row above the footer (two rows in a comparison) shows no footer.
 
 - **Live metrics:** Selecting two or more cells displays right-aligned chips for **Cells**, **Non-NULL**, and **Distinct**, plus **Sum**, **Avg**, **Min**, and **Max** when numeric cells are included (plus **Non-finite** if `NaN` or `±Infinity` values are present).
 - **Precision.** The worker summarizes up to 2,000 cached cells using exact decimal arithmetic. Larger or uncached selections and SQL Server float and real columns use the backend, with a 500 ms or 1,000,000-cell scan limit. Windowed BigQuery selections past cached pages display **Windowed**.

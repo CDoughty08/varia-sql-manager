@@ -26,11 +26,12 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
   useServiceSnapshot(results)
   const ids = useId()
   const errorRef = useRef<HTMLDivElement>(null), error = state?.error
-  // A refused build says why under Columns, which the fields can be scrolled away from: the choice, then the reason, show.
+  // A refused build says why under Columns, which the fields can be scrolled away from: the section, or in a short form the
+  // choice and as much of the reason as fits under it, show.
   useLayoutEffect(() => {
-    if (!error) return
-    errorRef.current?.parentElement?.scrollIntoView({ block: 'nearest' })
-    errorRef.current?.scrollIntoView({ block: 'nearest' })
+    const reason = errorRef.current
+    if (!error || !reason) return
+    for (const part of [reason.parentElement, reason, reason.previousElementSibling]) part?.scrollIntoView({ block: 'nearest' })
   }, [error])
   if (!state) return null
   const entry = entryOf(tab.sets, state.source)

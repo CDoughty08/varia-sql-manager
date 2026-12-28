@@ -8,7 +8,7 @@ import { isElement, pendingFocusedWindow } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
-import { batchText, type ComparisonNoticeCounts, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, ResultFacts, scrollbarSize, settledContent } from './ResultsStack'
+import { batchText, type ComparisonNoticeCounts, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, ResultFacts, scrollbarSize, settledContent, useComparisonNotices } from './ResultsStack'
 import { minGridHeight, revealLeft } from './stack'
 import { visibleColumnCount } from './hidden-columns'
 import { groupView, pickerRequests, selectedEntry, selectedGroup, selectedItem, topItems, type TopItem } from './result-picker'
@@ -136,7 +136,7 @@ export const tabsLeast = (tab: Parameters<typeof tabsNeed>[0]): number => tabsNe
 
 /**
  * How the Tabs layout folds its rows of tabs in a short pane, so the grid keeps room for its header, two rows, and any
- * multi-server notice strips (`noticeHeight`, e.g. Rolled-back preview + Partial-merge/Schema-drift/Stale-combined):
+ * notice strips (`noticeHeight`: a multi-server result's, e.g. Rolled-back preview + Partial-merge, or a comparison's):
  * undefined, every shown row; `one` (only when `.rt-views` is shown), the result tabs and the selected view's row side
  * by side in one row, without the facts (the status line has them); `none`, the grid alone, as Stacked's one set gives
  * up its caption. Undefined before the layout has a height.
@@ -212,7 +212,8 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
   const statementGroups = statementGroupsOf(tab, group)
   const sort = selected ? tab.sorts.get(selected.key) : undefined
   const showViewRow = !summaryActive && showsViewRow(group, sort, statementGroups.length)
-  const noticeHeight = summaryActive ? 0 : entryNoticesHeight(tab, selected)
+  const comparisonNotices = useComparisonNotices(tab.sets)
+  const noticeHeight = summaryActive ? 0 : entryNoticesHeight({ ...tab, comparisonNotices }, selected)
   const at = Math.max(0, selectedItem(tab, items))
   const [first, last] = tabWindow(items.length, at)
   const shown = items.slice(first, last + 1)

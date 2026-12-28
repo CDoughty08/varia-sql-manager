@@ -68,13 +68,36 @@ describe('pivot builder', () => {
     const error = body.querySelector('[role="status"].error')!
     expect(error.textContent).toBe('Too many column groups.')
     expect(error.closest('section')!.querySelector('h3')!.textContent).toBe('Columns')
-    expect(scrolled.mock.contexts.at(-1)).toBe(error)
+    expect(scrolled.mock.contexts).toContain(error)
     // Right under the choice it is about, before the hint: a short form has room for these two alone.
     expect(error.previousElementSibling!.getAttribute('aria-label')).toBe('Column group')
     expect(error.nextElementSibling!.className).toBe('pivot-hint')
     // The explanations end the form, so the foot is as tall with them and an error as without.
     expect([...body.children].slice(-2).map(note => note.textContent)).toEqual(['The pivot reads the rows as the grid shows them, sorted and filtered.', 'Building again replaces Pivot of Result 1 once the new one is built.'])
     expect(foot.textContent).toBe('Build Pivot')
+    scrolled.mockRestore()
+    act(() => { root.unmount() })
+  })
+  it.each([
+    // The whole section fits; the choice and the reason do; the reason runs past the bottom of the form under the choice.
+    ['the section', 140, 0, { select: true, error: true }], ['the choice and the reason', 84, 0, { select: true, error: true }],
+    ['the choice', 57, 0, { select: true, error: false }], ['the choice, from further down', 57, 230, { select: true, error: false }]
+  ])('shows %s of a refusal in a form %i px tall', (_part, form, from, whole) => {
+    // Where the parts are in the form's content: [top, height].
+    const place = (element: Element): [number, number] => element.matches('section') ? [100, 130] : element.matches('select') ? [118, 24] : [142, 53]
+    let top = from
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      const [at, height] = place(this), first = Math.min(at, at + height - form), last = Math.max(at, at + height - form)
+      top = Math.min(Math.max(top, first), last)
+    })
+    const snapshot = { tabs: { t: { open: true, source: 'e1', sourceName: 'Result 1', draft: { ...emptyDraft, column: 0 }, running: false, error: 'Too many column groups.' } as PivotTab }, info: new Map() }
+    const pivot = { subscribe: () => () => {}, getSnapshot: () => snapshot, canPivot: () => true, cancel: vi.fn(), close: vi.fn(), run: vi.fn(), setDraft: vi.fn() }
+    const results = { subscribe: () => () => {}, getSnapshot: () => 0, sortOf: () => undefined }
+    const tab = { sets: [{ key: 'e1', number: 1, descriptor: { kind: 'rows', rowsStored: 3, columns: [{ name: 'Region', dataType: 'nvarchar(10)', wire: 'text', nullable: true }] }, handle: { getSnapshot: () => ({ state: 'complete' }) }, label: 'Result 1' }] } as unknown as TabResults
+    const container = document.createElement('div'), root = createRoot(container)
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: { pivot, results } as unknown as Workbench, children: createElement(PivotPanel, { tabId: 't', tab }) })) })
+    const shown = (selector: string) => { const [at, height] = place(container.querySelector(selector)!); return at >= top && at + height <= top + form }
+    expect({ select: shown('select[aria-label="Column group"]'), error: shown('[role="status"].error') }).toEqual(whole)
     scrolled.mockRestore()
     act(() => { root.unmount() })
   })

@@ -1088,6 +1088,7 @@ export class GridView {
     if (o.top !== undefined) {
       state.virtualTop = Math.max(0, o.top)
       state.topRow = topRowOf(state.virtualTop)
+      state.pushed = undefined
       if (state.transposed) { state.transposed.scrollLeft = 0; state.transposed.overrides.clear() }
     }
     if (this.hovered) { this.hovered.removeAttribute('title'); this.hovered = undefined }

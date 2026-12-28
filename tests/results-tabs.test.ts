@@ -79,7 +79,11 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   }
   const reveal = (key: string) => act(() => { search = { t1: { reveal: (search.t1?.reveal ?? 0) + 1, revealEntry: key, marks: new Map() } }; for (const listener of [...listeners]) listener() })
   const commands = { execute: vi.fn(async () => true) }
-  const workbench = { results, resultsSearch, commands, gestures: gesturesFor('win32'), pivot: new PivotService(results) } as unknown as Workbench
+  let notices = 0
+  const heard = new Set<() => void>()
+  const compare = { subscribe: (listener: () => void) => { heard.add(listener); return () => heard.delete(listener) }, noticeCount: (entry: { key: string }) => entry.key === diff ? notices : 0 }
+  const notice = (count: number) => act(() => { notices = count; for (const listener of [...heard]) listener() })
+  const workbench = { results, resultsSearch, commands, compare, gestures: gesturesFor('win32'), pivot: new PivotService(results) } as unknown as Workbench
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -94,7 +98,7 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   const chosen = (tabs: HTMLElement[]) => tabs.find(tab => tab.getAttribute('aria-selected') === 'true')?.textContent
   const grids = () => all('[data-grid]').map(element => element.dataset.grid)
   const closer = (name: string) => host.querySelector<HTMLButtonElement>(`[aria-label="Close ${name}"]`)!
-  return { results, client, one, two, three, pivot, diff, draw, reveal, resultTabs, viewTabs, names, chosen, grids, closer, all, markRevealed: () => { revealed = search.t1?.reveal ?? 0 } }
+  return { results, client, one, two, three, pivot, diff, draw, reveal, notice, resultTabs, viewTabs, names, chosen, grids, closer, all, markRevealed: () => { revealed = search.t1?.reveal ?? 0 } }
 }
 
 describe('results as tabs', () => {
@@ -551,7 +555,7 @@ describe('results as tabs', () => {
     const results = new ResultsService({ client, api, events, frame: callback => callback() }), none = {}
     results.begin('t1', 'q1')
     void results.finish('t1', 'q1', { summary: summaryOf(Array.from({ length: 200 }, (_, index) => descriptor(index + 1, { index, ...rows }))) })
-    const workbench = { results, resultsSearch: { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }, commands: { execute: vi.fn() }, pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, resultsSearch: { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }, commands: { execute: vi.fn() }, compare: { subscribe: () => () => {}, noticeCount: () => 0 }, pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -618,6 +622,22 @@ describe('the Tabs layout in a short pane', () => {
     // Smart 2-Bar mode (solo Table, one tab row): skips 'one' and stays unfolded until a single row no longer fits.
     expect(tabsFold(g.resultTabsHeight + need, 10, false)).toBeUndefined()
     expect(tabsFold(g.resultTabsHeight + need - 1, 10, false)).toBe('none')
+  })
+
+  it('fold for a comparison\'s notices too, which leave its grid no row beside the tabs', () => {
+    const height = g.resultTabsHeight + g.headerHeight + 2 * g.rowHeight + scrollbarSize() + g.selectionSummaryHeight + g.stackBorder
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.classList.contains('rt-root') ? height : 0 } })
+    try {
+      const { results, diff, draw, notice, all } = fixture()
+      results.focusEntry('t1', diff)
+      draw()
+      expect(all('.rt-root')[0].getAttribute('data-fold')).toBeNull()
+      notice(1)
+      expect(all('.rt-root')[0].getAttribute('data-fold')).toBe('none')
+      notice(0)
+      expect(all('.rt-root')[0].getAttribute('data-fold')).toBeNull()
+    } finally { if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight) }
   })
 
   it('fold when first drawn, and in the shortest pane give the grid the focus from the picker, picked or closed', () => {
@@ -758,7 +778,7 @@ describe('moving through the results as tabs', () => {
     const results = new ResultsService({ client, api, events, frame: callback => callback() }), none = {}
     results.begin('t1', 'q1')
     void results.finish('t1', 'q1', { summary: summaryOf(Array.from({ length: 1000 }, (_, index) => descriptor(index + 1, { index, ...rows }))) })
-    const workbench = { results, resultsSearch: { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }, commands: { execute: vi.fn() }, gestures: gesturesFor('win32'), pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, resultsSearch: { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }, commands: { execute: vi.fn() }, compare: { subscribe: () => () => {}, noticeCount: () => 0 }, gestures: gesturesFor('win32'), pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)

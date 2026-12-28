@@ -19,6 +19,7 @@ import { highlightText, type SetHighlights } from '../results/HighlightsService'
 import ComparisonToolbar from '../results/ComparisonToolbar'
 import { pivotStrip, type PivotInfo } from '../results/pivot'
 import { formatBytes, formatCount, incompleteText } from '../results/status'
+import { gridLimits as g } from './constants'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridShellBusy, type GridSpec, type StripLead } from './GridShell'
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
 import { gridOperation, operationNoun } from '../results/operations'
@@ -168,6 +169,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const cancelKey = useKeybindingLabel('query.cancel')
   const marked = useSyncExternalStore(highlights.subscribe, () => highlights.getSnapshot()[tabId]?.get(entry.key))
   const compared = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().info.get(setKey(entry.descriptor)))
+  const notices = useSyncExternalStore(compare.subscribe, () => compare.noticeCount(entry))
   // A comparison's inputs, each the entry its link goes to while that exact result is open (else it reads closed), as a
   // string so the grid renders again only when one closes.
   const baselineKeys = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().baselines.map(b => `${b.generation}:${b.resultId}`).join(','))
@@ -603,7 +605,8 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     update={{ resultCount: count, showTypes, rowSize, ...turnedView ? { headerColumn: headerColumn ?? null } : {} }} gone={lost ? lostText : undefined}
     strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {}, ...plain ? { plain } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
     summary={snapshot.state === 'open' || shownRows > 0 || turnedView || !!sort?.filters.length ? <SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} /> : undefined}
-    head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined} />
+    head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined}
+    headHeight={g.comparisonBarHeight + notices * g.comparisonNoticeHeight} />
 }
 
 /**

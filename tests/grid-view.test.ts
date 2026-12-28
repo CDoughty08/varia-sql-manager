@@ -725,6 +725,30 @@ describe('a mounted grid under another output view', () => {
     expect(grid.state.transposed?.scrollLeft ?? 0).toBe(0)
   })
 
+  it('opens a table sorted while transposed at its first rows, though a taller pane had moved it up from its last ones', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let height = 208
+    Object.defineProperties(scroller, { clientHeight: { get: () => height }, clientWidth: { value: 900 }, offsetWidth: { value: 900 } })
+    const table = mount({ rows: 1_000, columns: 3, on: { root, scroller } })
+    await table.frame()
+    table.key('End', { ctrlKey: true })
+    await table.frame()
+    height = 675
+    await table.frame()
+    expect(table.state.pushed).toBeDefined()
+    table.view.dispose(); root.remove()
+    const turned = mount({ rows: 1_000, columns: 3, transposed: true, state: table.state })
+    await turned.frame()
+    const next = source(1_000, 3).handle
+    turned.view.swap(next, descriptor(next), row => row, { top: 0 })
+    await turned.frame()
+    turned.view.dispose(); turned.root.remove()
+    const again = mount({ rows: 1_000, columns: 3, state: table.state })
+    await again.frame()
+    expect(again.state.virtualTop).toBe(0)
+    again.view.dispose(); again.root.remove()
+  })
+
   it('drops unfinished reads when the viewport loses its size and resumes at the next nonzero size', async () => {
     const root = document.createElement('div'), scroller = document.createElement('div')
     let height = 300
