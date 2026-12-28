@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.QuickGraph</AssemblyName>
+    <RootNamespace>Varia.Proof.QuickChange</RootNamespace>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../for-each/core/Core.csproj" />
+    <ProjectReference Include="../../rows/derive/Derive.csproj" />
+    <ProjectReference Include="../../extensions/load/Load.csproj" />
+  </ItemGroup>
+</Project>

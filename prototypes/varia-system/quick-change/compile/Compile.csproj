@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Varia.Proof.QuickCompile</AssemblyName>
+    <RootNamespace>Varia.Proof.QuickChange</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../extensions/compile/Compile.csproj" />
+  </ItemGroup>
+  <!-- The compile program of S0-08 looks for the reference files and generators of .NET beside the program that was started. -->
+  <Target Name="BringDotNetAlong" AfterTargets="Publish">
+    <ItemGroup>
+      <DotNetFile Include="$(MSBuildThisFileDirectory)../../extensions/compile/bin/$(Configuration)/$(TargetFramework)/dotnet/**/*.dll" />
+    </ItemGroup>
+    <Error Condition="'@(DotNetFile)' == ''" Text="The compile program of S0-08 has no reference files of .NET beside it." />
+    <Copy SourceFiles="@(DotNetFile)" DestinationFiles="@(DotNetFile->'$(PublishDir)dotnet/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
