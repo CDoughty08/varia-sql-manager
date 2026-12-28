@@ -1419,6 +1419,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     const contrib = queryContribution({
       commands: { register: (id: string, def: { run: (args?: unknown) => unknown }) => { handlers.set(id, def.run); return { dispose: () => {} } } } as unknown as Workbench['commands'],
       queries: {
+        subscribe: () => () => {},
         isRunning: () => false,
         canExecute: () => true,
         executionVersion: () => 1,
@@ -1799,6 +1800,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     const contrib = queryContribution({
       commands: { register: (id: string, def: { run: (args?: unknown) => unknown }) => { handlers.set(id, def.run); return { dispose: () => {} } } } as unknown as Workbench['commands'],
       queries: {
+        subscribe: () => () => {},
         isRunning: () => false,
         canExecute: () => true,
         executionVersion: () => currentExecVersion,
@@ -2795,6 +2797,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       {
         commands: { register: (id: string, spec: { run: () => unknown }) => { handlers.set(id, spec.run); return { dispose: () => {} } } } as unknown as Workbench['commands'],
         queries: {
+          subscribe: () => () => {},
           canExecute: () => true,
           isRunning: () => false,
           executionVersion: () => 1,
