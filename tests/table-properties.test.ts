@@ -485,7 +485,10 @@ describe('Table Properties unified inspector helpers and view', () => {
     expect(caps.filter(item => item.notable).map(item => item.id)).toContain('changeTracking')
     expect(tableSpaceRatio(rich.storage)?.totalLabel).toBe('2.50 MB')
     const kpis = tableHeroKpis(rich, { columns: { count: 14 }, indexes: { count: 5 } })
-    expect(kpis.map(kpi => kpi.label)).toEqual(['Rows', 'Total Space', 'Columns', 'Indexes & Keys', 'Partitions'])
+    expect(kpis.map(kpi => kpi.label)).toEqual(['Rows', 'Total Space', 'Partitions', 'Columns', 'Indexes & Keys'])
+    expect(kpis.map(kpi => kpi.value).slice(3)).toEqual(['14', '5'])
+    // Counted only once their tabs are opened, they are listed before that, in the same places.
+    expect(tableHeroKpis(rich).map(kpi => [kpi.label, kpi.value]).slice(3)).toEqual([['Columns', '—'], ['Indexes & Keys', '—']])
     expect(kpis[1]?.ratio).toHaveLength(2)
     expect(tableVitalsFacts(rich).map(item => item.label)).toContain('Compression')
 

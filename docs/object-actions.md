@@ -592,9 +592,10 @@ A table's Properties opens Table Properties as a unified inspector document tab 
 (`Open as Tab`, `Ctrl+Enter`, or `Ctrl+click`, which opens or focuses Table Properties on the matching canonical tab
 rather than opening a second competing Peek tab). Its header shows breadcrumbs (`server › database › Tables`), a
 `SQL Server` tag, semantic status pills (`System-versioned`, `Partitioned`, `Memory-optimized`, `Ledger`, `Change tracking`,
-`Read-only`), a Hero KPI strip (Rows, Total Space with an inline Data vs. Index bar, Columns and Indexes & Keys counts once
-loaded, and Partitions), a collapsible/resizable right **Vitals** rail with flat Data vs. Index storage breakdown, and
+`Read-only`), a Hero KPI strip (Rows, Total Space with an inline Data vs. Index bar, Partitions, and the Columns and
+Indexes & Keys counts, a dash until one of those tabs is opened), a collapsible/resizable right **Vitals** rail with flat Data vs. Index storage breakdown, and
 `Refresh`, `Discard Changes`, and `Apply` (`Apply · n` with pending edits) header verbs.
+While the table is read, all of these are there with placeholders, so nothing moves when it arrives.
 
 Its canonical tabs appear in unified order, with read-only catalog tabs lazy-loaded only on tab activation so opening
 Table Properties adds zero extra SQL round-trips:

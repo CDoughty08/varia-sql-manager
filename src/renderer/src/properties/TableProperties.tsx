@@ -3,6 +3,7 @@ import { tableLimits, type TablePropertiesModel } from '../../../shared/actions/
 import { kindSpecs } from '../../../shared/explorer/catalog.ts'
 import { isPeekKind, type PeekDependency, type PeekList, type PeekListId } from '../../../shared/explorer/peek.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import DocumentState from '../agent/DocumentState'
 import { onUnexpectedError } from '../core/errors'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { propertyKey, rowEditable, tableNotes, type TableDraft } from '../dialogs/table-properties'
@@ -14,6 +15,7 @@ import { copyableDefinition, peekMessages, tooLongToCopy, type PeekDefinition, t
 import ResultsStack from '../grid/ResultsStack'
 import { useDomRowCopy } from '../grid/row-copy'
 import Icon from '../Icon'
+import AwaitedVitals from '../kit/AwaitedVitals'
 import CapabilityChips from '../kit/CapabilityChips'
 import { resizeScript, setScriptOpen } from '../kit/document-frame'
 import type { Verb } from '../kit/DocumentFrame'
@@ -460,8 +462,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
   const recovery = reread && tableProperties.canRefresh(state.id) ? [{ label: 'Refresh', run: () => tableProperties.refresh(state.id) }]
     : reread && tableProperties.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => tableProperties.discard(state.id) }] : []
 
-  const banner = (phaseLabel || state.error || state.notice || model?.readOnlyReason) ? <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
+  const banner = (state.error || state.notice || model?.readOnlyReason) ? <>
     {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`Table Properties - ${state.label} on ${state.server}`} actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
     {model?.readOnlyReason && <p className="document-status"><Icon name="lock" />{model.readOnlyReason}</p>}
@@ -472,7 +473,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     ...(catalogReady.columns ? { columns: { count: catalogReady.columns.rows.length, truncated: catalogReady.columns.truncated } } : {}),
     ...(catalogReady.tableObjects ? { indexes: { count: catalogReady.tableObjects.rows.length, truncated: catalogReady.tableObjects.truncated } } : {})
   } : undefined
-  const kpis = model ? tableHeroKpis(model, catalogCounts) : []
+  const kpis = tableHeroKpis(model, catalogCounts, state.phase === 'loading')
   const badges = model ? tableStatusPills(model) : []
   const headerState = <span className="table-inspector-badges">
     <StatusPill variant="tag" size="small" tone="neutral" label="SQL Server" />
@@ -507,32 +508,32 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     },
     {
       id: 'storage', title: 'Storage & Layout', layout: 'flow',
-      ...partBadge,
+      ...partBadge, countRoom: true,
       content: model ? <StorageTab state={state} model={model} /> : <ModelPlaceholder state={state} />
     },
     {
       id: 'columns', title: 'Columns', layout: 'fill',
-      ...colsBadge,
+      ...colsBadge, countRoom: true,
       content: <CatalogListTab state={state} id="columns" tabId="columns" list={catalogReady?.columns} part={state.catalog} connected={connected} service={tableProperties} />
     },
     {
       id: 'indexes', title: 'Indexes & Keys', layout: 'fill',
-      ...idxsBadge,
+      ...idxsBadge, countRoom: true,
       content: <CatalogListTab state={state} id="tableObjects" tabId="indexes" list={catalogReady?.tableObjects} part={state.catalog} connected={connected} service={tableProperties} />
     },
     {
       id: 'dependencies', title: 'Dependencies', layout: 'flow',
-      ...depsBadge,
+      ...depsBadge, countRoom: true,
       content: <DependenciesTab state={state} part={state.dependencies} connectionId={connectionId} connected={connected} service={tableProperties} />
     },
     {
       id: 'permissions', title: 'Permissions & RLS', layout: 'flow',
-      ...permsBadge,
+      ...permsBadge, countRoom: true,
       content: model ? <PermissionsTab state={state} model={model} /> : <ModelPlaceholder state={state} />
     },
     {
       id: 'extendedProperties', title: 'Extended Properties', layout: 'flow',
-      ...extBadge,
+      ...extBadge, countRoom: true,
       modified: modifiedTabs.has('extendedProperties'), problem: problemTabs.has('extendedProperties') ? 'error' : undefined,
       content: tabProps ? <ExtendedPropertiesTab {...tabProps} /> : <ModelPlaceholder state={state} />
     },
@@ -547,7 +548,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
       id={`table-properties-${state.id}`}
       title={state.label}
       subtitle="Table Properties"
-      state={headerState}
+      state={<DocumentState progress={phaseLabel}>{headerState}</DocumentState>}
       crumbs={[
         { label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server },
         { label: displayText(state.target.database ?? '') },
@@ -560,7 +561,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
       tabs={tabs}
       activeTab={state.activeTab}
       onSelectTab={id => tableProperties.selectTab(state.id, id as TableInspectorTabId)}
-      vitals={model ? <TableVitals model={model} /> : undefined}
+      vitals={model ? <TableVitals model={model} /> : <AwaitedVitals loading={state.phase === 'loading'} />}
       attributes={{ 'data-table-properties': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void tableProperties.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen}

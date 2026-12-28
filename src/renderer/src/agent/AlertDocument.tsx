@@ -248,7 +248,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.shownProblems(state.id) as readonly AgentAlertProblem[]
   const changed = model?.alert && state.base && draft ? new Set<AgentAlertField>(changedAgentAlertFields(state.base, draft)) : new Set<AgentAlertField>()
   const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert, state.changes), reason: alertDocuments.saveBlocked(state.id), emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert || (!model && state.target.kind === 'agentAlert'), state.changes), reason: alertDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const flowContent = !model || !draft
     ? state.phase === 'loading' ? <Skeleton rows={4} label="Reading the alert" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the alert could not be read.' : ''}</p>
     : (() => {

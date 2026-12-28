@@ -3,6 +3,7 @@ import { dialogSpecs, type PageId } from '../../../shared/actions/catalog.ts'
 import { optionDef, type DatabaseOptionDef } from '../../../shared/actions/database.ts'
 import type { DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import { displayText, type ObjectRef } from '../../../shared/explorer/refs.ts'
+import DocumentState from '../agent/DocumentState'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { databaseChangeCount, draftValue, greyNotes, modelValue, optionChoices, optionGroups, optionState, ownerState, setOption, type DatabaseDraft } from '../dialogs/database-properties'
 import SubDialog from '../dialogs/SubDialog'
@@ -229,7 +230,6 @@ export default function DatabaseProperties({ documentId }: { documentId: string 
     : reread && properties.canRefresh(state.id) ? [{ label: 'Refresh', run: () => properties.refresh(state.id) }]
     : reread && properties.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => properties.discard(state.id) }] : []
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
     {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`Database Properties - ${state.label} on ${state.server}`}
       actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
@@ -238,7 +238,7 @@ export default function DatabaseProperties({ documentId }: { documentId: string 
     {model && !model.readOnlyReason && model.options.readOnly === 'true' && <p className="document-status"><Icon name="lock" />{greyNotes.readOnlyDatabase}</p>}
   </>
   return <FieldHints resetKey={state.frame.section}><DocumentFrame id={`properties-${state.id}`} title={state.label} subtitle="Database Properties" crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
-    state={<ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={propertiesMessages.disconnected}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</ServerState>} verbs={verbs} banner={banner} sections={sections} frame={state.frame}
+    state={<DocumentState progress={phaseLabel}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={propertiesMessages.disconnected}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</ServerState></DocumentState>} verbs={verbs} banner={banner} sections={sections} frame={state.frame}
     onFrame={frame => properties.setFrame(state.id, frame)} attributes={{ 'data-properties': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void properties.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }

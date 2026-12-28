@@ -5,6 +5,7 @@ import {
   catalogPropertiesScript, catalogPropertiesTabName, catalogPropertiesText, catalogPropertiesTitle, catalogPropertyRows, catalogPropertyText, customizedLevelChoice, initialCatalogDraft,
   loggingLevelChoice, serverLoggingLevels, type CatalogPropertyRow
 } from '../../../shared/ssis/catalog-properties.ts'
+import DocumentState from '../agent/DocumentState'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DocumentFrame, { type FrameSection, type Verb } from '../kit/DocumentFrame'
@@ -150,7 +151,6 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   // A catalog that was never read says why where its properties would be, not above an empty page.
   const unread = !model && state.phase !== 'loading'
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
     {report && !unread && <InlineError {...report} role={report.code === 'CANCELLED' ? 'status' : 'alert'} tone={report.code === 'CANCELLED' ? 'warning' : 'error'} actions={recovery} />}
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
     {readOnly && <p className="document-status"><Icon name="lock" />{readOnly}</p>}
@@ -159,12 +159,12 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   </>
   const name = displayText(model?.name ?? state.target.name ?? '')
   // Only what is worth saying: the catalog is shown as it was last read, and nothing about it is "online" beyond that.
-  const pill = state.disconnected ? { tone: 'warning' as const, label: 'Disconnected' } : state.phase === 'loading' && model ? { tone: 'running' as const, label: 'Refreshing' } : undefined
-  // What says why the fields can or cannot change; the schema is in General.
-  const facts = model ? [
-    { label: 'Folders', value: model.folders.toLocaleString() },
-    { label: 'Signed in with', value: model.profile.auth === 'sql' ? 'SQL Server authentication' : model.profile.auth === 'entra' ? 'Microsoft Entra ID' : 'Windows authentication' },
-    { label: 'Role', value: model.profile.roles.sysadmin ? 'sysadmin' : model.profile.roles.ssisAdmin ? 'ssis_admin' : 'no SSIS admin role' }
+  const pill = state.disconnected ? { tone: 'warning' as const, label: 'Disconnected' } : undefined
+  // What says why the fields can or cannot change; the schema is in General. While the catalog is read each is a dash in its place.
+  const facts = model || state.phase === 'loading' ? [
+    { label: 'Folders', value: model?.folders.toLocaleString() ?? '—', reserve: '00' },
+    { label: 'Signed in with', value: !model ? '—' : model.profile.auth === 'sql' ? 'SQL Server authentication' : model.profile.auth === 'entra' ? 'Microsoft Entra ID' : 'Windows authentication', reserve: 'Windows authentication' },
+    { label: 'Role', value: !model ? '—' : model.profile.roles.sysadmin ? 'sysadmin' : model.profile.roles.ssisAdmin ? 'ssis_admin' : 'no SSIS admin role' }
   ] : undefined
   // As Database Properties: nothing to script, or a value to fix first, is a message rather than a script.
   const scriptText = Object.keys(problems).length ? undefined : catalogPropertiesScript(changes)
@@ -172,7 +172,7 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const body = !model && state.phase === 'loading' ? <Skeleton rows={6} label="Reading the catalog" /> : undefined
   return <FieldHints resetKey={state.frame.section}>
     <DocumentFrame id={`ssis-catalog-${state.id}`} title={name} subtitle={catalogPropertiesTitle} crumbs={[{ label: state.serverLabel }, { label: 'Integration Services Catalogs' }]}
-      state={pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />} verbs={verbs} facts={facts} banner={banner}
+      state={<DocumentState progress={phaseLabel}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</DocumentState>} verbs={verbs} facts={facts} banner={banner}
       {...sections.length ? { sections, frame: state.frame, onFrame: frame => service.setFrame(state.id, frame) } : { body }}
       attributes={{ 'data-ssis-catalog': state.id }}
       {...readOnly && !model?.properties ? {} : { script: { content: scriptContent, notice: state.scriptNotice, onDeliver: destination => void service.deliver(state.id, destination) } }}

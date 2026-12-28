@@ -206,7 +206,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
   const editable = proxyDocuments.canEdit(state.id), problems = proxyDocuments.shownProblems(state.id), problemSections = proxyDocuments.problemSections(state.id)
   const changed = new Set<AgentProxyField>(model?.proxy && draft ? changedAgentProxyFields(initialAgentProxyDraft(model), draft) : [])
   const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'agentProxy.reload', args, label: 'Reload' }, { command: 'agentProxy.save', args, ...saveVerbLabel(!!model?.proxy, state.changes), reason: proxyDocuments.saveBlocked(state.id), emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentProxy.reload', args, label: 'Reload' }, { command: 'agentProxy.save', args, ...saveVerbLabel(!!model?.proxy || (!model && state.target.kind === 'agentProxy'), state.changes), reason: proxyDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the proxy…' : state.phase === 'saving' ? 'Saving the proxy…' : undefined
   const activeTab = state.frame.section === 'subsystems' ? 'proxy' : state.frame.section
   const loadingOrError = state.phase === 'loading'
@@ -233,6 +233,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
       title: 'Principals',
       layout: 'flow',
       count: draft?.principals.length,
+      countRoom: true,
       modified: changed.has('principals'),
       problem: problemSections.get('principals'),
       content: !props ? loadingOrError : <div className="agent-object-flow agent-proxy-flow">
@@ -245,6 +246,7 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
       title: 'References',
       layout: 'flow',
       count: model?.proxy ? (model.references?.length ?? 0) : undefined,
+      countRoom: state.target.kind === 'agentProxy',
       content: !props ? loadingOrError : <div className="agent-object-flow agent-proxy-flow">
         <h2 className="agent-eyebrow">Job Steps Using This Proxy</h2>
         <ReferencesSection model={props.model} />

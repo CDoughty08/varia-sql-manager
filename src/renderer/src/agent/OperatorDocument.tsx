@@ -166,7 +166,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   const marked = operatorDocuments.markedProblems(state.id) as readonly AgentOperatorProblem[]
   const changed = model?.operator && state.base && draft ? new Set<AgentOperatorField>(changedAgentOperatorFields(state.base, draft)) : new Set<AgentOperatorField>()
   const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'agentOperator.reload', args, label: 'Reload' }, { command: 'agentOperator.save', args, ...saveVerbLabel(!!model?.operator, state.changes), reason: operatorDocuments.saveBlocked(state.id), emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'agentOperator.reload', args, label: 'Reload' }, { command: 'agentOperator.save', args, ...saveVerbLabel(!!model?.operator || (!model && state.target.kind === 'agentOperator'), state.changes), reason: operatorDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const sectionFields: Readonly<Record<string, readonly AgentOperatorField[]>> = { general: ['name', 'enabled', 'email', 'pager', 'netSend'], duty: ['duty'], notifications: ['notify'] }
   const content = (section: string) => {
     if (!model || !draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the operator" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the operator could not be read.' : ''}</p>
@@ -178,6 +178,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
     title: section.title,
     layout: 'flow',
     ...section.id === 'notifications' && model?.alerts && draft ? { count: draft.notify.length } : {},
+    countRoom: section.id === 'notifications' && state.target.kind === 'agentOperator',
     modified: sectionFields[section.id]!.some(field => changed.has(field)),
     problem: worstProblem(...marked.filter(problem => sectionFields[section.id]!.includes(problem.field)).map(problem => problem.severity)),
     content: content(section.id)

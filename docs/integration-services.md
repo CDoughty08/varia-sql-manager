@@ -26,7 +26,8 @@ grid and any pause you set. **Open in tab** and **Open beside** keep an executio
 continue working. When a run already has its own tab, **Focus run** returns there.
 
 A click loads a preview after 90 ms. Keyboard selection waits 350 ms so stepping through the list skips
-intermediate reads. Each monitor keeps up to three recent previews in memory, including the selected run.
+intermediate reads. A run being read already has its whole header, with a dash for each fact and the buttons that need the
+run off, so no button moves when it arrives. Each monitor keeps up to three recent previews in memory, including the selected run.
 Only completed runs are reused after selecting another row. Cycling through four or more runs in order
 reloads each preview on every pass. Hidden run pages retain their last model. Live Data settings control
 when updates pause and resume. Switching tabs does not reload the full message log.

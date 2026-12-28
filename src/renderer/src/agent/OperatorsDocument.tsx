@@ -245,13 +245,13 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   const tabs: InspectorTab[] = [
     {
       id: 'matrix', title: 'Alerts Matrix', layout: 'fill',
-      count: model?.alerts?.length, modified: state.changes > 0,
+      count: model?.alerts?.length, countRoom: true, modified: state.changes > 0,
       problem: worstProblem(...operatorsDocuments.problems(state.id).map(problem => problem.severity)),
       content: matrixContent
     },
     {
       id: 'jobs', title: 'Jobs Notifying Operators', layout: 'fill',
-      count: model ? notifyingJobs.length : undefined,
+      count: model ? notifyingJobs.length : undefined, countRoom: true,
       content: jobsContent
     }
   ]

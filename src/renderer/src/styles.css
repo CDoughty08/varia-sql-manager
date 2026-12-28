@@ -4468,6 +4468,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .document-facts > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
 .document-facts dt { flex: none; color: var(--varia-descriptionForeground); }
 .document-facts dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
+.document-facts dd[data-reserve]::after { content: attr(data-reserve) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; }
 .document-frame > .document-body, .document-frame > .document-content { border-top: 1px solid var(--varia-panel-border); }
 .document-body { flex: 1; min-height: 0; display: flex; }
 .document-content { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
@@ -4613,6 +4614,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-start-reviews ul { list-style: none; max-height: 40vh; overflow: auto; padding: 0; }
 .agent-start-reviews li { padding: var(--varia-space-2) 0; border-top: 1px solid var(--varia-widget-border); }
 .agent-start-reviews button { margin: var(--varia-space-1) var(--varia-space-2) 0 0; }
+/* A New Job being opened: it holds the focus until its start panel takes it. */
+.agent-job-awaited { padding: var(--varia-space-4); }
+.agent-job-awaited:focus-visible { outline: none; }
 .agent-job-start { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 560px; padding: var(--varia-space-4); }
 .agent-job-start-choice { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-3); text-align: left; white-space: normal; border-color: var(--varia-widget-border); }
 .agent-job-start-choice > span { display: flex; flex-direction: column; gap: var(--varia-space-0); }

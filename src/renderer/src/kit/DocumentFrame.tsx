@@ -18,7 +18,11 @@ import { PillTooltips } from './StatusPill'
 /** One step of the path to the document's object: the server (connection), a folder, a database. Its tooltip is `title`, or the label, which may be cut. */
 export interface Crumb { readonly label: string; readonly title?: string }
 /** A fact in the line under the header ("Folder Warehouse", "Started 22:41:07 +01:00"). Its tooltip is `title`, or the fact itself, whose value may be cut. */
-export interface Fact { readonly label: string; readonly value: string; readonly title?: string }
+export interface Fact {
+  readonly label: string; readonly value: string; readonly title?: string
+  /** The longest value it usually shows: it keeps room for that, so a value that arrives later moves none of the ones after it. */
+  readonly reserve?: string
+}
 /**
  * A header button, always a catalogue command, so the palette, menus and keys offer the same verb. Verbs are borderless
  * by default; `primary` is the document's one filled button (Save, Execute), `outline` gives a secondary verb a border,
@@ -159,7 +163,7 @@ export function VerbButton({ verb, className, waiting = false }: { readonly verb
 /** The fact line under the header, label and value pairs that wrap; a long value is cut, so each pair has a tooltip. */
 export function FactLine({ facts }: { readonly facts: readonly Fact[] }) {
   return <dl className="document-facts">
-    {facts.map((fact, index) => <div key={index} title={fact.title ?? `${fact.label} ${fact.value}`}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}
+    {facts.map((fact, index) => <div key={index} title={fact.title ?? `${fact.label} ${fact.value}`}><dt>{fact.label}</dt><dd data-reserve={fact.reserve}>{fact.value}</dd></div>)}
   </dl>
 }
 

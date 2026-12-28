@@ -122,7 +122,7 @@ export default function CredentialDocument({ documentId }: { documentId: string 
   const { model, draft } = state
   const editable = credentialDocuments.canEdit(state.id), problems = credentialDocuments.shownProblems(state.id)
   const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'credential.reload', args, label: 'Reload' }, { command: 'credential.save', args, ...saveVerbLabel(!!model?.credential, state.changes), reason: credentialDocuments.saveBlocked(state.id), emphasis: 'primary' }]
+  const verbs: Verb[] = [{ command: 'credential.reload', args, label: 'Reload' }, { command: 'credential.save', args, ...saveVerbLabel(!!model?.credential || (!model && state.target.kind === 'credential'), state.changes), reason: credentialDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the credential…' : state.phase === 'saving' ? 'Saving the credential…' : undefined
   const content = (section: string) => {
     if (!model || !draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the credential" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the credential could not be read.' : ''}</p>
@@ -136,7 +136,7 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     id: section.id,
     title: section.title,
     layout: 'flow',
-    ...section.id === 'credential' ? { keepMounted: true, modified: state.changes > 0, problem } : { count: model?.usedBy?.length },
+    ...section.id === 'credential' ? { keepMounted: true, modified: state.changes > 0, problem } : { count: model?.usedBy?.length, countRoom: state.target.kind === 'credential' },
     content: content(section.id)
   }))
   const saved = state.target.kind === 'credential', name = model?.credential?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Credential')

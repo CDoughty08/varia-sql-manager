@@ -11,6 +11,11 @@
 - **Properties, New Database and Restore did not say that the server was gone:** Database Properties, Table Properties, New Database and Restore Database now show Disconnected in the header, with a Reconnect button when you click it. The grayed buttons give the reason in their tooltips. What you entered is kept.
 - **Database Properties still said Normal after the connection was lost:** The green state is hidden until the server is back, in Table Properties too. The tabs of these pages have the same disconnected icon as query tabs.
 - **Keyboard focus was lost when a run started or stopped:** In New Database and the Properties pages, the focus now moves from OK or Apply to Stop, and back when the run ends. If you started it from a field, the focus returns to that field.
+- **A connection folder's count left out saved connections:** The number on a folder in Object Explorer now shows how many of all its connections are open, for example 1/6, including saved ones you have not opened yet.
+- **Changed words were hard to see in a text comparison:** The words that differ within a changed line now have a green or red underline as well as their background.
+- **Tabs and facts moved as counts arrived:** In Table Properties, Peek and the SQL Server Agent pages, tabs keep room for their counts from the start. Table Properties lists Columns and Indexes & Keys last, with a dash until they are counted.
+- **Property pages changed shape while loading:** A job, a table, a database or the Integration Services catalog now opens with its buttons in their final places, and what is being read is shown in the header. Jobs and tables also show all their tabs and facts at once. New Job no longer shows a job's tabs before its start panel.
+- **Buttons moved when an SSIS run preview loaded:** The preview in All Executions has its whole header from the start, so Open and Refresh stay where they are when the run arrives.
 
 ## [0.13.2] - 2026-12-26
 
