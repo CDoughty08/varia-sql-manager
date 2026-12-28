@@ -273,27 +273,41 @@ internal static class SsisExpressionChecks
             };
             static bool Marked(DtsxVariable v) => v.UnknownAttributes.Any(a => a.Key.LocalName == "IncludeInDebugDump");
             var scope = "";
-            async Task<List<DtsxVariable>> SaveVariables(params (string? Id, string Name, bool Sensitive)[] rows)
+            async Task<List<DtsxVariable>> SaveVariables(params (string? Id, string Name, bool Sensitive, string? FormerName)[] rows)
             {
                 await Send<SsisStudioPackageVariablesResult>("ssisStudio.savePackageVariables", new SsisStudioSavePackageVariablesArgs(session, tempDir, pkgPath, created.ProjectPath, key,
-                    [.. rows.Select(r => new SsisStudioVariableWriteDto(r.Id, scope, "User", r.Name, 8, r.Sensitive ? null : "new", r.Sensitive, false, false, false, false, ""))]));
+                    [.. rows.Select(r => new SsisStudioVariableWriteDto(r.Id, scope, "User", r.Name, 8, r.Sensitive ? null : "new", r.Sensitive, false, false, false, false, "",
+                        r.FormerName is null ? null : new SsisStudioVariableNameDto(scope, "User", r.FormerName)))]));
                 return ReadPackage().Variables;
             }
 
             WriteVariables(Stored(oldId, "Token", "old secret", sensitive: true, marked: true));
             scope = (await Send<SsisStudioPackageVariablesResult>("ssisStudio.getPackageVariables", new SsisStudioGetPackageVariablesArgs(session, tempDir, pkgPath, created.ProjectPath, key))).Scopes.Single(s => s.Kind == "package").Id;
-            var saved = await SaveVariables((oldId, "OldToken", true), (null, "Token", true));
+            var saved = await SaveVariables((oldId, "OldToken", true, "Token"), (null, "Token", true, null));
             check(saved is [{ ObjectName: "OldToken", DtsId: oldId, Value: "old secret" } renamed, { ObjectName: "Token" } added] && Marked(renamed)
                 && Guid.TryParse(added.DtsId, out _) && added.DtsId != oldId && string.IsNullOrEmpty(added.Value) && !Marked(added),
                 "A new variable with the former name of one renamed in the same save gets an id of its own and neither its secret nor its attributes");
-            saved = await SaveVariables((null, "OldToken", true));
+            saved = await SaveVariables((null, "OldToken", true, null));
             check(saved is [{ DtsId: oldId, Value: "old secret" }], "A variable without an id whose name no other row holds is still the stored one");
 
             WriteVariables(Stored(oldId, "OldToken", "old secret", sensitive: true, marked: true), Stored(oldId, "Token", "plain", sensitive: false, marked: false));
-            saved = await SaveVariables((oldId, "Renamed", true), (oldId, "Token", false));
+            saved = await SaveVariables((oldId, "Renamed", true, "OldToken"), (oldId, "Token", false, null));
             check(saved is [{ ObjectName: "Renamed", DtsId: oldId, Value: "old secret" } first, { ObjectName: "Token", Value: "new" } second] && Marked(first) && !Marked(second)
                 && Guid.TryParse(second.DtsId, out _) && second.DtsId != oldId,
                 "Two variables stored with one id are told apart, and a save gives the second an id of its own");
+            foreach (var name in new[] { "MaxToken", "OldToken" })
+            {
+                WriteVariables(Stored(oldId, "OldToken", "old secret", sensitive: true, marked: true), Stored(oldId, "Token", "new secret", sensitive: true, marked: false));
+                saved = await SaveVariables((oldId, name, true, "Token"));
+                check(saved is [{ DtsId: oldId, Value: "new secret" } left] && left.ObjectName == name && !Marked(left),
+                    $"Of two variables stored with one id, the second renamed to {name} keeps its secret and attributes when the first is deleted in the same save");
+            }
+            WriteVariables(Stored(oldId, "OldToken", "old secret", sensitive: true, marked: true), Stored(oldId, "Token", "new secret", sensitive: true, marked: false));
+            saved = await SaveVariables((oldId, "MaxToken", true, null));
+            check(saved is [var unknown] && string.IsNullOrEmpty(unknown.Value) && !Marked(unknown), "A variable that could be either of two stored with one id gets nothing of either");
+            WriteVariables(Stored("", "Token", "old secret", sensitive: true, marked: true));
+            saved = await SaveVariables((null, "MaxToken", true, "Token"));
+            check(saved is [{ ObjectName: "MaxToken", Value: "old secret" } idless] && Marked(idless), "A variable stored without an id keeps its secret and attributes when it is renamed");
 
             var paramsPath = Path.Combine(projectDir, "Project.params");
             async Task<List<SsisProjectParameter>> SaveParameters(params (string? Id, string Name, string? PreviousName)[] rows)
@@ -328,6 +342,28 @@ internal static class SsisExpressionChecks
             var repaired = await SaveParameters((oldId, "OldApiKey", null), (oldId, "ApiKey", null));
             check(repaired is [{ Id: oldId, Value: "old secret" }, { Value: "new secret" } other] && Guid.TryParse(other.Id, out _) && other.Id != oldId,
                 "Project.params with two parameters of one id saves, and the second gets an id of its own");
+
+            async Task<List<SsisProjectParameter>> Rename(bool sameId, params (int Stored, string Name)[] rows)
+            {
+                string[] names = ["ApiKey", "Token"], ids = [oldId, sameId ? oldId : "{D3333333-3333-4333-8333-333333333333}"];
+                foreach (var name in names.Append("Other")) dispatcher.State.RemoveSecret(session, key, "projectParam", "Project.params", name);
+                var parameters = names.Zip(ids).Select(p => { var stored = Parameter(p.First, p.First + " secret"); stored.Id = p.Second; return stored; });
+                WriteParameters([.. parameters]);
+                await Send<SsisStudioProjectParamsResult>("ssisStudio.getProjectParams", new SsisStudioGetProjectParamsArgs(session, tempDir, created.ProjectPath, key));
+                return await SaveParameters([.. rows.Select(r => ((string?)ids[r.Stored], r.Name, names[r.Stored] == r.Name ? null : names[r.Stored]))]);
+            }
+            foreach (var sameId in new[] { false, true })
+            {
+                var ids = sameId ? "one id" : "ids of their own";
+                check(await Rename(sameId, (1, "Other")) is [{ Name: "Other", Value: "Token secret", CreationName: "Token" }],
+                    $"Of two parameters with {ids}, one renamed keeps its secret when the other is deleted in the same save");
+                check(await Rename(sameId, (1, "ApiKey")) is [{ Name: "ApiKey", Value: "Token secret", CreationName: "Token" }],
+                    $"Of two parameters with {ids}, one keeps its secret under the name of the other, deleted in the same save");
+                check(await Rename(sameId, (0, "Token"), (1, "ApiKey")) is [{ Name: "Token", Value: "ApiKey secret" }, { Name: "ApiKey", Value: "Token secret" }],
+                    $"Two parameters with {ids} that swap names keep their secrets");
+                check(await Rename(sameId, (0, "Token"), (1, "Other")) is [{ Name: "Token", Value: "ApiKey secret" }, { Name: "Other", Value: "Token secret" }],
+                    $"A parameter that takes the name of another with {ids}, renamed in the same save, keeps its secret");
+            }
         }
         finally
         {

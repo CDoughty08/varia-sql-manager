@@ -6,6 +6,7 @@ import type {
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { rowsAfterSave, sentRows } from '../saved-rows'
 
 export interface EditableParamRow {
   readonly localKey: string
@@ -46,11 +47,9 @@ export function toEditableParamRow(p: SsisProjectParamView, index: number, all: 
   }
 }
 
-/** The rows of a save's answer. Each keeps the `localKey` it was sent with, so the grid keeps its row, and the focus in it, when the save gives it an id. */
-function savedParamRows(saved: readonly SsisProjectParamView[], sent: readonly EditableParamRow[]): EditableParamRow[] {
-  const keys = new Map(sent.map(row => [row.name.trim(), row.localKey]))
-  return saved.map(toEditableParamRow).map(row => ({ ...row, localKey: keys.get(row.name) ?? row.localKey }))
-}
+/** A row made sensitive while it was saved has a secret only if the file has a value for it now. */
+const settledParam = (row: EditableParamRow, { saved }: { readonly saved: EditableParamRow }): EditableParamRow =>
+  row.sensitive && !row.secretStaged ? { ...row, hasValue: row.hasValue && saved.hasValue } : row
 
 /** Why the names of some rows cannot be saved, by `localKey`. */
 export function paramNameProblems(rows: readonly EditableParamRow[]): ReadonlyMap<string, string> {
@@ -86,6 +85,8 @@ export interface ProjectParamsSession {
   loaded: boolean
   loading: boolean
   saving: boolean
+  /** The save that runs: the next one, and a new secret value, wait for its answer. */
+  saveRun: Promise<boolean> | null
   dirty: boolean
   dirtyRevision: number
   error: string
@@ -142,6 +143,7 @@ export class ProjectParamsSessionStore implements Disposable {
       loaded: false,
       loading: true,
       saving: false,
+      saveRun: null,
       dirty: false,
       dirtyRevision: 0,
       error: '',
@@ -245,6 +247,25 @@ export class ProjectParamsSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(projectId)
     if (!session || session.disposed) return true
+    if (session.saveRun) {
+      // What was typed since it began goes into a save of its own, which needs the ids that one gives.
+      if (!await session.saveRun) return false
+      return session.dirty ? this.save(projectId, options) : true
+    }
+    const run = this.write(session, options)
+    session.saveRun = run
+    try {
+      return await run
+    } finally {
+      session.saveRun = null
+    }
+  }
+
+  private async write(
+    session: ProjectParamsSession,
+    options?: { readonly saveParams?: ProjectParamsStoreHost['saveParams'] }
+  ): Promise<boolean> {
+    const { projectId } = session
     // A save replaces every parameter of the file, so nothing is sent before the file has been read.
     if (!session.loaded) return false
     const [nameProblem] = paramNameProblems(session.rows)
@@ -262,8 +283,9 @@ export class ProjectParamsSessionStore implements Disposable {
     session.notice = ''
     this.notify(projectId)
     try {
-      const sent = session.rows
-      const payload: SsisProjectParamSaveItem[] = sent.map(row => {
+      const sent = sentRows(session)
+      const sentLevel = session.protectionLevel
+      const payload: SsisProjectParamSaveItem[] = sent.rows.map(row => {
         const trimmedName = row.name.trim()
         const previousName = row.stagedSecretName && row.stagedSecretName !== trimmedName
           ? row.stagedSecretName
@@ -281,20 +303,21 @@ export class ProjectParamsSessionStore implements Disposable {
           description: row.description
         }
       })
-      const secrets = sent.filter(row => row.sensitive && row.hasValue).length
+      const secrets = sent.rows.filter(row => row.sensitive && row.hasValue).length
       const saver = options?.saveParams ?? this.host.saveParams
       const saved = await saver({
         projectId,
-        protectionLevel: session.protectionLevel,
+        protectionLevel: sentLevel,
         parameters: payload
       })
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
-      session.protectionLevel = saved.protectionLevel
-      session.rows = savedParamRows(saved.parameters, sent)
+      const newer = sent.newer()
+      if (!newer || session.protectionLevel === sentLevel) session.protectionLevel = saved.protectionLevel
+      session.rows = rowsAfterSave(saved.parameters.map(toEditableParamRow), sent.rows, sent.now(), row => row.name.trim(), settledParam)
       session.loaded = true
-      session.dirty = false
-      session.dirtyRevision = 0
+      session.dirty = newer
+      if (!newer) session.dirtyRevision = 0
       // The Save button and the tab say that a save went through; only what it left out needs a sentence.
       const omitted = ssisLeavesSecretsOut(saved.protectionLevel) ? secrets : 0
       if (omitted > 0) {
@@ -357,6 +380,8 @@ export class ProjectParamsSessionStore implements Disposable {
     options?: { readonly setSecret?: ProjectParamsStoreHost['setSecret'] }
   ): Promise<boolean> {
     const session = this.sessions.get(projectId)
+    // A save that runs may rename or drop the slot the value goes into.
+    if (session?.saveRun) await session.saveRun
     if (!session || session.disposed) return false
     const row = session.rows.find(r => r.localKey === localKey)
     if (!row) return false
@@ -369,10 +394,11 @@ export class ProjectParamsSessionStore implements Disposable {
     // The value is stored under the name, which until the save is still the slot of the parameter that had it.
     const sameName = (name: string | undefined) => name?.trim().toLowerCase() === trimmedName.toLowerCase()
     const holder = session.rows.find(other => other.localKey !== localKey && (sameName(other.name) || sameName(other.originalName) || sameName(other.stagedSecretName)))
-    if (holder) {
-      session.error = sameName(holder.name)
+    const deleted = !holder && row.originalName && !sameName(row.originalName) && session.snapshot?.parameters.some(stored => sameName(stored.name))
+    if (holder || deleted) {
+      session.error = holder && sameName(holder.name)
         ? `Another parameter has the name ${trimmedName}. Rename one of them before setting the secret value.`
-        : `${trimmedName} still belongs to ${holder.name.trim() || 'another parameter'} until Project.params is saved. Save it first, then set the secret value.`
+        : `${trimmedName} still belongs to ${holder ? holder.name.trim() || 'another parameter' : 'the parameter you deleted'} until Project.params is saved. Save it first, then set the secret value.`
       this.notify(projectId)
       return false
     }

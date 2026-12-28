@@ -2,15 +2,19 @@ import type {
   SsisPackageVariablesSnapshot,
   SsisPackageVariableView,
   SsisScopeKind,
+  SsisVariableName,
   SsisVariableSaveItem
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { rowsAfterSave, sentRows } from '../saved-rows'
 import { saveFailureText } from '../services/changed-files'
 
 export interface EditableVariableRow {
   readonly localKey: string
   readonly dtsId?: string
+  /** What the file calls the variable; absent for one that is not in it. */
+  readonly stored?: SsisVariableName
   readonly scopeId: string
   readonly scopeName: string
   readonly scopeKind: SsisScopeKind
@@ -35,6 +39,7 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number,
     // Two variables of a file can share an id; an edit of one must not reach the other.
     localKey: v.id && all.findIndex(other => other.id === v.id) === index ? v.id : `var-${index}-${v.scopeId}-${v.name}`,
     dtsId: v.dtsId || undefined,
+    stored: { scopeId: v.scopeId, namespace: v.namespace, name: v.name },
     scopeId: v.scopeId,
     scopeName: v.scopeName,
     scopeKind: v.scopeKind,
@@ -55,13 +60,11 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number,
   }
 }
 
-const variableKey = (row: EditableVariableRow) => `${row.scopeId}\0${row.namespace.trim() || 'User'}\0${row.name.trim()}`.toLowerCase()
+const variableKey = (row: SsisVariableName) => `${row.scopeId}\0${row.namespace.trim() || 'User'}\0${row.name.trim()}`.toLowerCase()
 
-/** The rows of a save's answer. Each keeps the `localKey` it was sent with, so the grid keeps its row, and the focus in it, when the save gives it an id. */
-function savedVariableRows(saved: readonly SsisPackageVariableView[], sent: readonly EditableVariableRow[]): EditableVariableRow[] {
-  const keys = new Map(sent.map(row => [variableKey(row), row.localKey]))
-  return saved.map(toEditableVariableRow).map(row => ({ ...row, localKey: keys.get(variableKey(row)) ?? row.localKey }))
-}
+/** A value or expression changed while it was saved keeps the preview made for it. */
+const settledVariable = (row: EditableVariableRow, { sent, now }: { readonly sent: EditableVariableRow; readonly now: EditableVariableRow }): EditableVariableRow =>
+  now.value !== sent.value || now.expression !== sent.expression ? { ...row, evaluatedPreview: now.evaluatedPreview, evaluationError: now.evaluationError } : row
 
 /** Why the names of some rows cannot be saved, by `localKey`: empty, or also the name of another row of the scope; SSIS compares names without case. */
 export function variableNameProblems(rows: readonly EditableVariableRow[]): ReadonlyMap<string, string> {
@@ -115,6 +118,8 @@ export interface VariablesPackageSession {
   loaded: boolean
   loading: boolean
   saving: boolean
+  /** The save that runs: the next one waits for its answer. */
+  saveRun: Promise<boolean> | null
   dirty: boolean
   dirtyRevision: number
   error: string
@@ -196,6 +201,7 @@ export class VariablesSessionStore implements Disposable {
       loaded: false,
       loading: true,
       saving: false,
+      saveRun: null,
       dirty: false,
       dirtyRevision: 0,
       error: '',
@@ -385,6 +391,25 @@ export class VariablesSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return true
+    if (session.saveRun) {
+      // What was typed since it began goes into a save of its own, which needs the ids and the file version that one gives.
+      if (!await session.saveRun) return false
+      return session.dirty ? this.save(packageId, options) : true
+    }
+    const run = this.write(session, options)
+    session.saveRun = run
+    try {
+      return await run
+    } finally {
+      session.saveRun = null
+    }
+  }
+
+  private async write(
+    session: VariablesPackageSession,
+    options?: { readonly saveVariables?: VariablesStoreHost['saveVariables'] }
+  ): Promise<boolean> {
+    const { packageId } = session
     const nameProblems = variableNameProblems(session.rows), refused = refusedVariable(session.rows, nameProblems)
     if (refused) {
       session.error = nameProblems.get(refused.localKey)!
@@ -400,9 +425,10 @@ export class VariablesSessionStore implements Disposable {
     session.error = ''
     this.notify(packageId)
     try {
-      const sent = session.rows
-      const items: SsisVariableSaveItem[] = sent.map(r => ({
+      const sent = sentRows(session)
+      const items: SsisVariableSaveItem[] = sent.rows.map(r => ({
         ...(r.dtsId ? { dtsId: r.dtsId } : {}),
+        ...(r.stored && variableKey(r.stored) !== variableKey(r) ? { previous: r.stored } : {}),
         scopeId: r.scopeId,
         namespace: r.namespace.trim() || 'User',
         name: r.name.trim(),
@@ -424,10 +450,11 @@ export class VariablesSessionStore implements Disposable {
       })
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
-      session.rows = savedVariableRows(saved.variables, sent)
+      const newer = sent.newer()
+      session.rows = rowsAfterSave(saved.variables.map(toEditableVariableRow), sent.rows, sent.now(), variableKey, settledVariable)
       session.loaded = true
-      session.dirty = false
-      session.dirtyRevision = 0
+      session.dirty = newer
+      if (!newer) session.dirtyRevision = 0
       this.syncDirty(session)
       this.notify(packageId)
       return true
