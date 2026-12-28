@@ -166,7 +166,7 @@ html, body { overflow: clip; }
 kbd { padding: 0 4px; color: var(--varia-keybindingLabel-foreground); font: var(--varia-size-xs)/14px var(--varia-font-ui); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); }
 select, input, textarea.property-input { background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-input-foreground); padding: 7px 9px; font-size: var(--varia-size-sm); line-height: 16px; }
 /* A .ui-field colors its own outline below: a border color here would also show its list's transparent side borders. */
-select:hover:not(.ui-field, :disabled, :focus-visible), input:hover:not(.ui-field, :disabled, :focus-visible), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
+select:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
 /* Selected text in a box looks as it does in the editor. High contrast keeps the system's own selection colors. */
 @media (forced-colors: none) { input::selection, textarea::selection { background: var(--varia-editor-selectionBackground); } }
@@ -5010,6 +5010,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    horizontal scroll. The columns of a few short words (types, sizes, counts, Yes or No) never wrap. */
 .properties-table > .object-dialog-grid { table-layout: auto; }
 .properties-table > .object-dialog-grid th, .properties-table > .object-dialog-grid td { white-space: normal; overflow-wrap: break-word; text-overflow: clip; }
+/* A row's name and value stay level when the name has a line, or the room for one, under it. */
+.properties-extended .object-dialog-grid td:not([data-wrap="never"]) { vertical-align: top; }
 .properties-table > .object-dialog-grid [data-wrap="anywhere"] { overflow-wrap: anywhere; }
 .properties-table > .object-dialog-grid [data-wrap="never"] { white-space: nowrap; }
 .properties-table + .field-note, .properties-filegroups > .field-note { margin-top: var(--varia-space-2); }
@@ -5101,7 +5103,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* New Database (D1b): its grids edit in place, so a cell holds a borderless field that fills it; the File Name's
    default shows as an italic placeholder, as SSMS shows <default> names. */
 .new-database-cell { width: 100%; min-width: 0; height: var(--varia-row); padding: 0 var(--varia-space-1); border-color: transparent; background: transparent; }
-.new-database-cell:hover:not(:disabled), .new-database-cell:focus { border-color: var(--varia-input-border); background: var(--varia-input-background); }
+.new-database-cell:hover:not(:disabled, [aria-invalid="true"]), .new-database-cell:focus { border-color: var(--varia-input-border); background: var(--varia-input-background); }
 .new-database-cell[aria-invalid="true"] { border-color: var(--varia-errorForeground); }
 .new-database-number { min-width: 9ch; font-variant-numeric: tabular-nums; }
 .new-database-file-name::placeholder { font-style: italic; color: var(--varia-descriptionForeground); }

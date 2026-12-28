@@ -15,6 +15,7 @@
 - **New rows showed errors before you typed:** In New Database, a file or filegroup you just added no longer shows an error or disables OK. The error appears when you leave the name empty or press OK or Script. Filegroup errors are now listed under their own table.
 - **Choosing Device in Restore Database showed an error at once:** The Device row now asks for the backup files in a plain note, and the Database and Device buttons stay in place. Restore Files and Filegroups does the same.
 - **New Property in Table Properties said "Enter a name." at once:** It now says so only when you leave the name empty or press Apply or Script.
+- **Fields with an error lost their red border under the pointer:** The border now stays red.
 
 ## [0.13.2] - 2026-12-26
 

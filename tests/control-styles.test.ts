@@ -32,6 +32,13 @@ describe('shared control styles', () => {
     ])
     expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
   })
+  it('keeps the red border of a field with an error under the pointer', () => {
+    // Any field's hover outranks one class and [aria-invalid], so it leaves fields with an error alone.
+    const hovers = base.filter(({ selector, declarations }) => /^(?:select|input|textarea\.property-input|\.new-database-cell):hover/.test(selector) && declarations.some(item => item.property === 'border-color'))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => selector.includes(':hover'))
+    expect(hovers).toHaveLength(4)
+    for (const selector of hovers) expect(selector).toContain('[aria-invalid="true"]')
+  })
   it('shows Find\'s match count at Cell Preview\'s default width, by the class names Monaco has', () => {
     expect(value('.cell-preview-editor .monaco-editor .find-widget.reduced-find-widget:not(.narrow-find-widget) .matchesCount', 'display')).toBe('flex')
     const widget = readFileSync('node_modules/monaco-editor/esm/vs/editor/contrib/find/browser/findWidget.js', 'utf8')
