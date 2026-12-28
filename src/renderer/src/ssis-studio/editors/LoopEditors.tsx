@@ -1,6 +1,6 @@
 // Calm Pro native For Loop & ForEach Loop Container Editors (PR 3C-1).
 // Wired to PR 2B's live ExpressionEditorModal via expression-hook.ts and canonical lossless XML codecs.
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import {
   applyForLoopConfig,
   defaultForEachCreationName,
@@ -19,6 +19,8 @@ import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
+import type { SsisScriptVariableOption } from './SsisEditorModal'
+import VariableNameField, { VariableNameList } from './VariableNameField'
 
 export interface LoopEditorProps {
   readonly executable: SsisExecutableDto
@@ -182,10 +184,12 @@ export function ForEachLoopEditor({
   executable,
   projectId,
   packageId,
+  availableVariables,
   onApply,
   onCancel,
   onDirtyChange
-}: LoopEditorProps) {
+}: LoopEditorProps & { readonly availableVariables?: readonly SsisScriptVariableOption[] }) {
+  const variableListId = useId()
   const [tab, setTab] = useState<'collection' | 'mappings' | 'expressions'>('collection')
   const [objectName, setObjectName] = useState(executable.objectName)
   const [description, setDescription] = useState(executable.description ?? '')
@@ -271,7 +275,7 @@ export function ForEachLoopEditor({
     const nextIdx = config.variableMappings.length
     const row: ForEachVariableMapping = {
       id: `fem-${crypto.randomUUID()}`,
-      variableName: 'User::CurrentItem',
+      variableName: '',
       valueIndex: nextIdx
     }
     setConfig(prev => ({ ...prev, variableMappings: [...prev.variableMappings, row] }))
@@ -317,6 +321,7 @@ export function ForEachLoopEditor({
   const totalExpressionsCount = enumExprs.length + propertyExpressions.length
 
   return <div className="ssis-ed-shell">
+    <VariableNameList id={variableListId} options={availableVariables} writable />
     <div className="ssis-ed-tabs" role="tablist" aria-label="Foreach Loop Container sections">
       <button type="button" role="tab" aria-selected={tab === 'collection'} className="page-tab" onClick={() => setTab('collection')}>
         <Icon name="ssis-container" />
@@ -578,13 +583,13 @@ export function ForEachLoopEditor({
                 <td colSpan={4} className="ssis-ed-empty-cell">No variable mappings configured.</td>
               </tr> : config.variableMappings.map(row => <tr key={row.id}>
                 <td>
-                  <input
-                    type="text"
-                    className="ui-field ssis-ed-mono"
-                    aria-label="Mapped variable"
+                  <VariableNameField
+                    label="Mapped variable"
+                    listId={variableListId}
+                    options={availableVariables}
                     disabled={xmlReadOnly}
                     value={row.variableName}
-                    onChange={event => updateMapping(row.id, { variableName: event.target.value })}
+                    onChange={variableName => updateMapping(row.id, { variableName })}
                   />
                 </td>
                 <td className="ssis-ed-arrow-cell" aria-hidden="true">

@@ -118,6 +118,7 @@ import SsisEditorModal, {
   type SsisEditorModalTarget,
   type SsisScriptVariableOption
 } from '../editors/SsisEditorModal'
+import { packageVariableOptions } from '../editors/variable-options'
 import SelectScriptComponentTypeModal, { type SelectScriptComponentTypeResult } from '../editors/SelectScriptComponentTypeModal'
 import PromoteSharedScriptModal from '../PromoteSharedScriptModal'
 import SchemaPropagationDrawer from '../SchemaPropagationDrawer'
@@ -1637,32 +1638,7 @@ export default function DataFlowView({
     let cancelled = false
     void ssisStudio.getPackageVariables(packageGraph.projectId, packageGraph.packageId).catch(() => null).then(pkgVars => {
       if (cancelled || !mountedRef.current || !pkgVars) return
-      const options: SsisScriptVariableOption[] = []
-      const seen = new Set<string>()
-      const pushOpt = (opt: SsisScriptVariableOption) => {
-        const key = opt.name.toLowerCase()
-        if (seen.has(key)) return
-        seen.add(key)
-        options.push(opt)
-      }
-      for (const v of pkgVars.variables) {
-        const ns = v.namespace || 'User'
-        pushOpt({
-          name: `${ns}::${v.name}`,
-          dataType: v.dataTypeName,
-          readOnly: v.readOnly || ns.toLowerCase() === 'system'
-        })
-      }
-      for (const sv of pkgVars.systemVariables) {
-        pushOpt({ name: `System::${sv.name}`, dataType: sv.dataTypeName, readOnly: true })
-      }
-      for (const p of pkgVars.packageParameters) {
-        pushOpt({ name: `$Package::${p.name}`, dataType: p.dataTypeName, readOnly: true })
-      }
-      for (const p of pkgVars.projectParameters) {
-        pushOpt({ name: `$Project::${p.name}`, dataType: p.dataTypeName, readOnly: true })
-      }
-      setAvailableScriptVariables(options)
+      setAvailableScriptVariables(packageVariableOptions(pkgVars))
     })
     return () => { cancelled = true }
   }, [editingScriptCompId, packageGraph.projectId, packageGraph.packageId, ssisStudio])

@@ -114,6 +114,7 @@ import SsisEditorModal, {
   type SsisEditorModalTarget,
   type SsisScriptVariableOption
 } from '../editors/SsisEditorModal'
+import { packageVariableOptions } from '../editors/variable-options'
 import { resolveExecutableEditorRoute } from '../editors/editor-router'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal from '../BlueprintInstantiateModal'
@@ -414,7 +415,7 @@ export default function PackageDesignerTab({
   const [perfImportOpen, setPerfImportOpen] = useState(false)
   const [portabilityOpen, setPortabilityOpen] = useState(false)
   const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number; readonly openEditor?: boolean } | null>(null)
-  const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[]>([])
+  const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[] | undefined>(undefined)
   const [promoteScriptExec, setPromoteScriptExec] = useState<SsisExecutableDto | null>(null)
   const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
   const [execActionBusy, setExecActionBusy] = useState(false)
@@ -1529,56 +1530,24 @@ export default function PackageDesignerTab({
     openExecutableEditor(exec.id, { forceModal: true })
   }, [subTab, activeScope, openExecutableEditor])
 
-  // Load package variables & project parameters whenever a ScriptTask editor modal opens.
-  const editingScriptTaskId = editorTarget?.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-    ? editorTarget.executable.id
+  // Load package variables & project parameters whenever an editor that names variables opens.
+  const editingWithVariables = editorTarget?.kind === 'executable' && ['ScriptTask', 'ExecuteSql', 'ForEachLoop'].includes(editorTarget.executable.kind)
+    ? editorTarget.executable
     : null
+  const editingWithVariablesId = editingWithVariables?.id ?? null
+  const readsSavedVariables = editingWithVariables?.kind === 'ScriptTask'
   useEffect(() => {
-    if (!editingScriptTaskId) return
+    setAvailableScriptVariables(undefined)
+    if (!editingWithVariablesId) return
     let cancelled = false
     void ssisStudio.getPackageVariables(projectId, packageId).catch(() => null).then(pkgVars => {
       if (cancelled || !mountedRef.current || !pkgVars) return
-      const options: SsisScriptVariableOption[] = []
-      const seen = new Set<string>()
-      const pushOpt = (opt: SsisScriptVariableOption) => {
-        const key = opt.name.toLowerCase()
-        if (seen.has(key)) return
-        seen.add(key)
-        options.push(opt)
-      }
-      for (const v of pkgVars.variables) {
-        const ns = v.namespace || 'User'
-        pushOpt({
-          name: `${ns}::${v.name}`,
-          dataType: v.dataTypeName,
-          readOnly: v.readOnly || ns.toLowerCase() === 'system'
-        })
-      }
-      for (const sv of pkgVars.systemVariables) {
-        pushOpt({
-          name: `System::${sv.name}`,
-          dataType: sv.dataTypeName,
-          readOnly: true
-        })
-      }
-      for (const p of pkgVars.packageParameters) {
-        pushOpt({
-          name: `$Package::${p.name}`,
-          dataType: p.dataTypeName,
-          readOnly: true
-        })
-      }
-      for (const p of pkgVars.projectParameters) {
-        pushOpt({
-          name: `$Project::${p.name}`,
-          dataType: p.dataTypeName,
-          readOnly: true
-        })
-      }
-      setAvailableScriptVariables(options)
+      // A script is built from the saved package; a mapping may name a variable that is about to be saved with it.
+      const unsaved = readsSavedVariables ? undefined : ssisDocuments?.variables.get(packageId)
+      setAvailableScriptVariables(packageVariableOptions(pkgVars, unsaved?.dirty ? unsaved.rows : undefined))
     })
     return () => { cancelled = true }
-  }, [editingScriptTaskId, projectId, packageId, ssisStudio])
+  }, [editingWithVariablesId, readsSavedVariables, projectId, packageId, ssisStudio, ssisDocuments])
 
   // Transactional Edit Script flow: save dirty .dtsx first (abort on error), ensure externalized, reconcile, open Monaco C# editor.
   const handleEditScriptTask = useCallback(async (

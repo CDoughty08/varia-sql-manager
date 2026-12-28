@@ -17,6 +17,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
+import { uniqueName } from './unique-name'
 
 export interface DerivedColumnEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -123,10 +124,9 @@ export default function DerivedColumnEditor({
 
   const addEntry = () => {
     onDirtyChange?.(true)
-    const idx = config.entries.length + 1
     const next: DerivedColumnEntry = {
       id: `dc-${crypto.randomUUID()}`,
-      name: `DerivedColumn${idx}`,
+      name: uniqueName('DerivedColumn', config.entries.length + 1, [...config.entries, ...upstreamColumns].map(column => column.name)),
       action: 'add',
       expression: '',
       dataType: 'wstr',

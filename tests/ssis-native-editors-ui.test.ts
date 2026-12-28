@@ -16,6 +16,8 @@ import SsisEditorModal from '../src/renderer/src/ssis-studio/editors/SsisEditorM
 import ExecuteSqlEditor from '../src/renderer/src/ssis-studio/editors/ExecuteSqlEditor'
 import { ForEachLoopEditor } from '../src/renderer/src/ssis-studio/editors/LoopEditors'
 import GenericPropertyGrid from '../src/renderer/src/ssis-studio/editors/GenericPropertyGrid'
+import ConditionalSplitEditor from '../src/renderer/src/ssis-studio/editors/ConditionalSplitEditor'
+import { packageVariableOptions } from '../src/renderer/src/ssis-studio/editors/variable-options'
 import DerivedColumnEditor from '../src/renderer/src/ssis-studio/editors/DerivedColumnEditor'
 import OleDbEditor from '../src/renderer/src/ssis-studio/editors/OleDbEditor'
 
@@ -231,6 +233,73 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!
     act(() => { setInputValue(filterInput, 'Transaction') })
     expect(host.textContent).not.toContain('Unsaved')
+  })
+})
+
+describe('Rows added to a mapping or a column list', () => {
+  const availableVariables = [
+    { name: 'User::BatchDate', dataType: 'String', readOnly: false },
+    { name: 'User::Fixed', dataType: 'String', readOnly: true },
+    { name: '$Project::BatchName', dataType: 'String', readOnly: true }
+  ]
+  const press = (host: HTMLElement, text: string) => act(() => { [...host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent)?.includes(text))!.click() })
+  const suggested = (input: HTMLInputElement) => [...document.getElementById(input.getAttribute('list')!)!.querySelectorAll('option')].map(option => option.value)
+  const note = (input: HTMLInputElement) => document.getElementById(input.getAttribute('aria-describedby') ?? '')?.textContent
+  const foreach = { creationName: 'STOCK:FOREACHLOOP', kind: 'ForEachLoop', isContainer: true } as const
+
+  it.each([
+    ['a parameter', {}, 'Parameter Mapping', 'Add Parameter', 'Parameter variable name', ['User::BatchDate', 'User::Fixed', '$Project::BatchName']],
+    ['a result', {}, 'Result Set', 'Add Result Mapping', 'Result target variable', ['User::BatchDate']],
+    ['a Foreach value', foreach, 'Variable Mappings', 'Add Mapping', 'Mapped variable', ['User::BatchDate']]
+  ] as const)('starts %s without a variable, offers those of the package and marks one it does not have', (_name, over, tab, add, label, offered) => {
+    const onApply = vi.fn()
+    const target = { kind: 'executable', executable: makeExec(over), onApply } as const
+    const { host, rerender } = mount(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], availableVariables, onClose: vi.fn() }))
+    press(host, tab)
+    press(host, add)
+    press(host, add)
+    const inputs = [...host.querySelectorAll<HTMLInputElement>(`input[aria-label="${label}"]`)]
+    expect(inputs.map(input => input.value)).toEqual(['', ''])
+    expect(suggested(inputs[0]!)).toEqual(offered)
+    expect(note(inputs[0]!)).toBeUndefined()
+
+    const type = (value: string) => {
+      act(() => { inputs[0]!.focus(); setInputValue(inputs[0]!, value) })
+      expect(note(inputs[0]!)).toBeUndefined()
+      act(() => { inputs[0]!.blur() })
+    }
+    type('User::Param1')
+    expect(note(inputs[0]!)).toBe('The package has no variable named User::Param1.')
+    type('')
+    expect(note(inputs[0]!)).toBe('Choose a variable.')
+    for (const known of ['user::batchdate', 'BatchDate', '$Project::BatchName']) { type(known); expect(note(inputs[0]!)).toBeUndefined() }
+    type('User::Later')
+    // Nothing is marked while the variables of the package are not known.
+    rerender(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    expect(note(inputs[0]!)).toBeUndefined()
+    press(host, 'Apply Changes')
+    const applied = onApply.mock.calls[0]![0] as SsisExecutableDto
+    expect(applied.objectDataXml ?? applied.forEachXml).toContain('User::Later')
+    expect(applied.objectDataXml ?? applied.forEachXml).not.toMatch(/User::(Param1|ResultSet|CurrentItem)/)
+  })
+
+  it('knows the variables of the Variables pane before they are saved', () => {
+    const snapshot = { variables: [{ namespace: 'User', name: 'Old', dataTypeName: 'Int32', readOnly: false }], systemVariables: [{ name: 'PackageName', dataTypeName: 'String' }], packageParameters: [], projectParameters: [] } as unknown as Parameters<typeof packageVariableOptions>[0]
+    const rows = [{ namespace: 'User', name: 'New', dataType: 3, readOnly: false }, { namespace: 'User', name: ' ', dataType: 3, readOnly: false }] as unknown as Parameters<typeof packageVariableOptions>[1]
+    expect(packageVariableOptions(snapshot).map(option => option.name)).toEqual(['User::Old', 'System::PackageName'])
+    expect(packageVariableOptions(snapshot, rows)).toEqual([{ name: 'User::New', dataType: 'Int32', readOnly: false }, { name: 'System::PackageName', dataType: 'String', readOnly: true }])
+  })
+
+  it('gives a new column or case a name that is not in use', () => {
+    const derived = mount(createElement(DerivedColumnEditor, { component: makeComponent(), upstreamColumns: [], packageId: 'pkg-1', onApply: vi.fn(), onCancel: vi.fn() })).host
+    const split = mount(createElement(ConditionalSplitEditor, { component: makeComponent({ kind: 'ConditionalSplit' }), upstreamColumns: [], packageId: 'pkg-1', onApply: vi.fn(), onCancel: vi.fn() })).host
+    for (const [host, add, remove, prefix] of [[derived, 'Add Derived Column', 'Remove derived column', 'DerivedColumn'], [split, 'Add Branch', 'Delete Case 1', 'Case ']] as const) {
+      for (let count = 0; count < 3; count += 1) press(host, add)
+      press(host, remove)
+      press(host, add)
+      const names = [...host.querySelectorAll<HTMLInputElement>('tbody input')].map(input => input.value).filter(value => value.startsWith(prefix))
+      expect(names).toEqual([2, 3, 4].map(number => `${prefix}${number}`))
+    }
   })
 })
 

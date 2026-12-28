@@ -301,6 +301,7 @@ export default function SsisEditorModal({
         projectId={projectId}
         packageId={packageId}
         connections={connections}
+        availableVariables={availableVariables}
         onDirtyChange={markDirty}
         onApply={updated => { target.onApply(updated); forceClose() }}
         onCancel={requestClose}
@@ -343,6 +344,7 @@ export default function SsisEditorModal({
         executable={target.executable}
         projectId={projectId}
         packageId={packageId}
+        availableVariables={availableVariables}
         onDirtyChange={markDirty}
         onApply={updated => { target.onApply(updated); forceClose() }}
         onCancel={requestClose}

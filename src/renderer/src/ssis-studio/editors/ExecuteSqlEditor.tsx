@@ -1,7 +1,7 @@
 // Calm Pro native Execute SQL Task Editor (PR 3C-1).
 // Embeds Varia's Monaco T-SQL editor, PR 2C Connection Manager picker & SQL Workbench jump,
 // Parameter Mapping & Result Set Mapping grids, and PR 2B Expression Editor `fx` hooks.
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { connectionByReference, type SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import {
   parseExecuteSqlConfigResult,
@@ -21,6 +21,8 @@ import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
+import type { SsisScriptVariableOption } from './SsisEditorModal'
+import VariableNameField, { VariableNameList } from './VariableNameField'
 import TabLabel from '../../kit/TabLabel'
 
 export interface ExecuteSqlEditorProps {
@@ -28,6 +30,7 @@ export interface ExecuteSqlEditorProps {
   readonly projectId?: string
   readonly packageId: string
   readonly connections: readonly SsisConnectionManagerView[]
+  readonly availableVariables?: readonly SsisScriptVariableOption[]
   readonly onApply: (updated: SsisExecutableDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -52,6 +55,7 @@ export default function ExecuteSqlEditor({
   projectId,
   packageId,
   connections,
+  availableVariables,
   onApply,
   onCancel,
   onDirtyChange,
@@ -59,6 +63,7 @@ export default function ExecuteSqlEditor({
   onOpenWinForms,
   winFormsDisabledReason
 }: ExecuteSqlEditorProps) {
+  const variableListId = useId()
   const [tab, setTab] = useState<SqlEditorTab>('general')
   const [objectName, setObjectName] = useState(executable.objectName)
   const [description, setDescription] = useState(executable.description ?? '')
@@ -126,7 +131,7 @@ export default function ExecuteSqlEditor({
     const nextIdx = config.parameterMappings.length
     const row: ExecuteSqlParameterMapping = {
       id: `param-${crypto.randomUUID()}`,
-      variableName: 'User::Param1',
+      variableName: '',
       direction: 'Input',
       dataType: '130',
       parameterName: String(nextIdx),
@@ -160,7 +165,7 @@ export default function ExecuteSqlEditor({
     const row: ExecuteSqlResultMapping = {
       id: `result-${crypto.randomUUID()}`,
       resultName: String(nextIdx),
-      variableName: 'User::ResultSet'
+      variableName: ''
     }
     setConfig(prev => ({ ...prev, resultMappings: [...prev.resultMappings, row] }))
   }
@@ -200,6 +205,8 @@ export default function ExecuteSqlEditor({
   }
 
   return <div className="ssis-ed-shell">
+    <VariableNameList id={variableListId} options={availableVariables} />
+    <VariableNameList id={`${variableListId}-writable`} options={availableVariables} writable />
     <div className="ssis-ed-tabs" role="tablist" aria-label="Execute SQL Task sections">
       <button
         type="button"
@@ -506,13 +513,13 @@ export default function ExecuteSqlEditor({
                 <td colSpan={6} className="ssis-ed-empty-cell">No parameter mappings configured. Click Add Parameter to bind a variable.</td>
               </tr> : config.parameterMappings.map(row => <tr key={row.id}>
                 <td>
-                  <input
-                    type="text"
-                    className="ui-field ssis-ed-mono"
-                    aria-label="Parameter variable name"
+                  <VariableNameField
+                    label="Parameter variable name"
+                    listId={row.direction === 'Input' ? variableListId : `${variableListId}-writable`}
+                    options={availableVariables}
                     disabled={xmlReadOnly}
                     value={row.variableName}
-                    onChange={event => updateParameterRow(row.id, { variableName: event.target.value })}
+                    onChange={variableName => updateParameterRow(row.id, { variableName })}
                   />
                 </td>
                 <td>
@@ -619,13 +626,13 @@ export default function ExecuteSqlEditor({
                   <Icon name="arrow-right" />
                 </td>
                 <td>
-                  <input
-                    type="text"
-                    className="ui-field ssis-ed-mono"
-                    aria-label="Result target variable"
+                  <VariableNameField
+                    label="Result target variable"
+                    listId={`${variableListId}-writable`}
+                    options={availableVariables}
                     disabled={xmlReadOnly}
                     value={row.variableName}
-                    onChange={event => updateResultRow(row.id, { variableName: event.target.value })}
+                    onChange={variableName => updateResultRow(row.id, { variableName })}
                   />
                 </td>
                 <td className="ssis-ed-actions-cell">

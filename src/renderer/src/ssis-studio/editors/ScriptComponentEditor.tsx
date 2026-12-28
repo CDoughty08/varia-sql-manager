@@ -36,6 +36,7 @@ import {
 import Icon from '../../Icon'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+import { uniqueName } from './unique-name'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 
@@ -356,16 +357,9 @@ export default function ScriptComponentEditor({
   const addOutputColumn = () => {
     if (!activeOutput) return
     const targetIdx = Math.min(selectedOutputIdx, config.outputs.length - 1)
-    const existingNames = new Set(activeOutput.columns.map(c => c.name.trim().toLowerCase()))
-    let nextNum = activeOutput.columns.length + 1
-    let name = `OutputColumn${nextNum}`
-    while (existingNames.has(name.toLowerCase())) {
-      nextNum++
-      name = `OutputColumn${nextNum}`
-    }
     const col: ScriptComponentOutputColumnConfig = {
       id: `sc-col-${crypto.randomUUID()}`,
-      name,
+      name: uniqueName('OutputColumn', activeOutput.columns.length + 1, activeOutput.columns.map(column => column.name)),
       dataType: 'wstr',
       length: 50
     }
@@ -438,11 +432,10 @@ export default function ScriptComponentEditor({
 
   // Connections tab handlers
   const addConnectionRow = () => {
-    const nextIdx = config.connections.length + 1
     const firstConn = connections[0]
     const row: ScriptComponentConnectionConfig = {
       id: `sc-conn-${crypto.randomUUID()}`,
-      name: `Connection${nextIdx}`,
+      name: uniqueName('Connection', config.connections.length + 1, config.connections.map(connection => connection.name)),
       connectionManagerId: firstConn?.dtsId || firstConn?.id || undefined,
       connectionManagerRefId: firstConn ? `${firstConn.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${firstConn.name}]` : ''
     }

@@ -10,6 +10,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
+import { uniqueName } from './unique-name'
 
 export interface ConditionalSplitEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -43,10 +44,9 @@ export default function ConditionalSplitEditor({
 
   const addBranch = () => {
     onDirtyChange?.(true)
-    const idx = config.branches.length + 1
     const next: ConditionalSplitBranch = {
       id: `cs-${crypto.randomUUID()}`,
-      outputName: `Case ${idx}`,
+      outputName: uniqueName('Case ', config.branches.length + 1, [...config.branches.map(branch => branch.outputName), config.defaultOutputName]),
       condition: ''
     }
     setConfig(prev => ({ ...prev, branches: [...prev.branches, next] }))
