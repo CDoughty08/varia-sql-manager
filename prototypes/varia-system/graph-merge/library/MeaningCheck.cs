@@ -374,34 +374,68 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     }
 
     /// <summary>
-    /// A transaction, a time limit, a connection or a catch can be there twice for one step: around it, and around that or in the step
-    /// itself. If each side takes away another one because the other one was enough, the step has none.
+    /// A condition, a loop, a transaction, a time limit, a connection or a catch can be there twice for one step: around it, and around
+    /// that or in the step itself. Who takes one away or changes it can have done so because of the other one. So if each side did that
+    /// to another one of the same kind, nobody has seen what is left.
     /// </summary>
     void CompareLevels()
     {
-        // Keep going is none of these, because it does not reach into a container in the container.
-        static IEnumerable<string> Around(Element step)
-        {
-            for (var at = step.Parent; at != null; at = at.Parent)
-            {
-                if (at.Kind != ElementKind.Item) continue;
-                foreach (var setting in Merger.HowItRuns(at)) if (setting.Word != "keep-going") yield return setting.Word;
-                if (Merger.HasCatch(at)) yield return "catch";
-            }
-        }
-        static HashSet<string> All(Element step) => [.. Around(step), .. step.Children.Where(child => child.Kind == ElementKind.Statement).Select(child => child.Word)];
-        var lost = new HashSet<(string Step, string Word)>();
+        var lost = new HashSet<(string Step, string Kind)>();
         foreach (var step in merged.Root.All.Where(element => element is { Kind: ElementKind.Item, Item.IsRoot: false }))
         {
-            if (!yours.ByKey.TryGetValue(step.Key, out var mine) || !theirs.ByKey.TryGetValue(step.Key, out var other)) continue;
-            foreach (var word in Around(mine).Concat(Around(other)).Distinct().Where(word => All(mine).Contains(word) && All(other).Contains(word) && !All(step).Contains(word)))
+            if (!origin.ByKey.TryGetValue(step.Key, out var old) || !yours.ByKey.TryGetValue(step.Key, out var mine) || !theirs.ByKey.TryGetValue(step.Key, out var other)) continue;
+            List<Level> was = LevelsOf(old), now = LevelsOf(step), a = LevelsOf(mine), b = LevelsOf(other);
+            foreach (var kind in was.Select(level => level.Kind).Distinct())
             {
-                lost.Add((step.Key, word));
+                List<Level> my = Touched(a), its = Touched(b);
+                if (!my.Exists(one => !its.Exists(one.IsAt)) || !its.Exists(one => !my.Exists(one.IsAt))) continue;
+                lost.Add((step.Key, kind));
                 var isInside = false;
-                for (var at = step.Parent; at != null; at = at.Parent) isInside |= lost.Contains((at.Key, word));
-                if (!isInside) questions.Add(new($"level {step.Key} {word}", $"The {word} for {Merger.Name(step)}", "have one", "have one", "In the merged file, there is none any more, neither in it nor around it"));
+                for (var at = step.Parent; at != null; at = at.Parent) isInside |= lost.Contains((at.Key, kind));
+                var left = now.Where(level => level.Kind == kind).Select(level => level.Said).ToList();
+                if (!isInside) questions.Add(new($"level {step.Key} {kind}", $"The {kind} for {Merger.Name(step)}", Say(my, a), Say(its, b), $"In the merged file, there is {(left.Count == 0 ? "none any more, neither in it nor around it" : "only " + string.Join(" and ", left))}"));
+
+                List<Level> Touched(List<Level> side) => [.. was.Where(level => level.Kind == kind && !side.Exists(level.IsSame))];
+                static string Say(List<Level> touched, List<Level> side) => string.Join(" and ", touched.Select(level => side.Find(level.IsAt) is { } changed ? $"changed {level.Said} to {changed.Said}" : $"took away {level.Said}"));
             }
         }
+    }
+
+    /// <summary>One thing that works on a step, and the container, lane or step that has it. A rename elsewhere changes only its text or only its meaning.</summary>
+    sealed record Level(string Kind, string Word, Element Owner, string Text, string Meaning, string Said)
+    {
+        public bool IsAt(Level other) => Kind == other.Kind && Word == other.Word && Owner.Key == other.Owner.Key;
+        public bool IsSame(Level other) => IsAt(other) && (Text == other.Text || Meaning == other.Meaning);
+    }
+
+    static List<Level> LevelsOf(Element step)
+    {
+        var all = new List<Level>();
+        Element? lane = null;
+        for (var at = step; at != null; at = at.Parent)
+        {
+            if (at.Kind == ElementKind.Lane) lane = at;
+            // In its catch, a step runs only after a failure.
+            if (at is { Kind: ElementKind.Lane, Word: "catch" }) all.Add(new("condition", "catch", at, "", "", $"catch of {Merger.Owner(at)}"));
+            if (at.Kind != ElementKind.Item) continue;
+            var parts = at.Attributes.Where(part => part.Key is not ("name" or "title" or "id")).OrderBy(part => part.Key, StringComparer.Ordinal).ToList();
+            // Which case it is in belongs to the condition of a switch.
+            var choice = lane == null ? "" : Merger.Quote(lane);
+            string[] kinds = at.Word switch { "if" or "switch" => ["condition"], "while" => ["condition", "loop"], "for" or "for-each" => ["loop"], _ => [] };
+            foreach (var kind in kinds)
+                all.Add(new(kind, kind, at, choice + string.Join(' ', parts.Select(part => part.Value.Raw)), choice + string.Join(' ', parts.Select(part => part.Value.Content)), Merger.Quote(at) + (choice.Length > 0 ? " with " + choice : "")));
+            // A setting can also stand in the first line.
+            if (kinds.Length == 0) foreach (var (word, part) in parts.Where(part => part.Key != "word")) all.Add(new(KindOf(word), word, at, part.Raw, part.Content, $"{part.Raw} of {Merger.Name(at)}"));
+            // Keep going does not reach into a container in the container, and what has a name is not there twice.
+            foreach (var setting in Merger.HowItRuns(at))
+                if (setting.Word != "keep-going" && !Version.HasNoOrder(setting)) all.Add(new(KindOf(setting.Word), setting.Word, at, setting.Children.Count == 0 ? setting.Head!.Raw : setting.Signature, setting.Children.Count == 0 ? setting.Head!.Content : setting.Signature, $"{Merger.Quote(setting)} of {Merger.Name(at)}"));
+            if (Merger.HasCatch(at)) all.Add(new("catch", "catch", at, "", "", $"catch of {Merger.Name(at)}"));
+            lane = null;
+        }
+        return all;
+
+        // One transaction also keeps one connection, so each of the two can be there because of the other one.
+        static string KindOf(string word) => word == "keep-one-connection" ? "one-transaction" : word;
     }
 
     /// <summary>

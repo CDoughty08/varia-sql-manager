@@ -559,12 +559,17 @@ static class Oracle
             }
         }
 
-        // A step can have a transaction, a time limit or a catch from any container around it. If both sides have one, there is still one.
+        // A step can have a transaction, a time limit, a condition, a loop or a catch from any container around it. If both sides have one,
+        // there is still one. And if each side changed or took away another one of two, nobody has said that what is left is enough.
         foreach (var step in merged.Items.Values.Where(item => item != merged.Root && yours.Items.ContainsKey(item.Id!) && theirs.Items.ContainsKey(item.Id!)))
-            foreach (var word in new[] { "one-transaction", "time-limit", "catch" })
+            foreach (var word in new[] { "one-transaction", "time-limit", "catch", "condition", "loop" })
             {
-                bool Has(Page page) => page.Items[step.Id!] is var one && one.Up.Any(at => at.Inside.Exists(line => line.Word == word && (at != one || word != "catch")));
-                if (Has(yours) && Has(theirs) && !Has(merged)) faults.Add($"{step.Id} has no {word} any more");
+                Dictionary<string, string> Has(Page page) => page.Items.TryGetValue(step.Id!, out var one) ? Twice(page, one, word).DistinctBy(level => level.Where).ToDictionary(level => level.Where, level => level.What) : [];
+                Dictionary<string, string> was = Has(origin), mine = Has(yours), other = Has(theirs), now = Has(merged);
+                if (mine.Count > 0 && other.Count > 0 && now.Count == 0) faults.Add($"{step.Id} has no {word} any more");
+                List<string> Other(Dictionary<string, string> page) => [.. was.Where(level => page.GetValueOrDefault(level.Key) != level.Value).Select(level => level.Key)];
+                List<string> my = Other(mine), its = Other(other), gone = Other(now);
+                if (my.Except(its).Intersect(gone).Any() && its.Except(my).Intersect(gone).Any()) faults.Add($"{step.Id} has a {word} on two levels, and each side changed another one");
             }
 
         // The graph may not fail with a step if a catch takes the error on both sides.
@@ -612,6 +617,26 @@ static class Oracle
                 if (at.Word != "sequence") yield return $"{at.Word} {at.Label}";
                 if (at.Inside.Exists(one => one.Word == "one-transaction")) yield return $"transaction {at.Label}";
                 if (at.Inside.Exists(one => one.Word == "catch")) yield return $"{at.Label} with a catch";
+            }
+        }
+
+        // Everything of one kind that works on a step: where it stands, and what it says.
+        static IEnumerable<(string Where, string What)> Twice(Page page, Page.Block step, string word)
+        {
+            string? lane = null;
+            foreach (var at in step.Up)
+            {
+                if (at.IsLane)
+                {
+                    lane = string.Join(' ', at.Words);
+                    if (word == "condition" && lane == "catch") yield return (at.Label, lane);
+                    continue;
+                }
+                if (word == "condition" ? at.Word is "if" or "while" or "switch" : word == "loop" && (at.Word is "for-each" or "while"))
+                    yield return (at.Id!, $"{at.Word} {(at.Word == "for-each" ? at.Property("in") : at.Words[1])} {lane}");
+                // One transaction keeps one connection too.
+                foreach (var line in at.Inside.Where(line => line.Word == word || word == "one-transaction" && line.Word == "keep-one-connection")) yield return ($"{at.Id} {line.Word}", line.Line);
+                lane = null;
             }
         }
 

@@ -252,6 +252,29 @@ static class PairTests
               after p on=success
             }
             """)),
+        ("a condition and a loop on two levels", Graph("""
+            if "late" id=i1 {
+              sequence p id=p1 {
+                one-transaction v4
+                keep-one-connection v5
+                step x tool=t0 id=x1 {
+                  bind v1 "1"
+                }
+                if "late" id=i2 {
+                  step a tool=t0 id=a1 {
+                    bind v2 "1"
+                  }
+                } // if
+              } // p
+            } // if
+            for-each l in="list" id=l1 {
+              for-each k in="list" id=k1 {
+                step b tool=t0 id=b1 {
+                  bind v3 "1"
+                }
+              } // k
+            } // l
+            """)),
         (Rest, Graph("""
             var n value=0
             sequence p id=p1 {
@@ -276,9 +299,11 @@ static class PairTests
             } // p
             switch "x" id=i1 {
               case "one" {
-                step b tool=t0 id=b1 {
-                  bind v8 "1"
-                }
+                if "late" id=i2 {
+                  step b tool=t0 id=b1 {
+                    bind v8 "1"
+                  }
+                } // if
               }
             } // switch
             dataflow f id=f1 {
@@ -382,7 +407,7 @@ static class PairTests
         {
             var (line, at) = (lines[i], i);
             if (line.TrimStart().StartsWith("after ", StringComparison.Ordinal)) foreach (var how in new[] { "success", "failure", "any" }) Line("change a condition", at, $"{line[..line.IndexOf("on=", StringComparison.Ordinal)]}on={how}");
-            if (line.TrimStart().Split(' ')[0] is "bind" or "into" or "one-transaction" or "time-limit" or "table" or "column") Line("take a setting away", at, null);
+            if (line.TrimStart().Split(' ')[0] is "bind" or "into" or "one-transaction" or "keep-one-connection" or "time-limit" or "table" or "column") Line("take a setting away", at, null);
             var (margin, word) = (line[..(line.Length - line.TrimStart().Length)], line.TrimStart().Split(' ')[0]);
             // Each side takes another source, so that both together would be two.
             if (word == "table") Line("take another source", at, $"{margin}{(side == 1 ? "query" : "procedure")} {tag}");
@@ -409,6 +434,14 @@ static class PairTests
             }
             if (word == "catch" && lines[at + 1] == margin + "}") Do("take a catch away", $"take the catch in line {at + 1} away", null, _ => string.Join('\n', lines.Where((_, i) => i < at || i > at + 1)));
             if (word == "keep-going") Line("take Keep going away", at, null);
+            if (word is "one-transaction" or "keep-one-connection" or "time-limit") Line("change what a container does", at, $"{line} \"{side}\"");
+            if (word is "if" or "switch" or "for-each")
+            {
+                var quote = line.IndexOf('"', StringComparison.Ordinal);
+                Line("change what a container does", at, line.Insert(quote + 1, $"other{side}"));
+                var end = Array.FindIndex(lines, at, one => one == margin + "}" || one.StartsWith(margin + "} ", StringComparison.Ordinal));
+                if (word != "switch") Line("make a sequence of a container", at, $"{margin}sequence s{side}{line[line.IndexOf(" id=", StringComparison.Ordinal)..]}", end, $"{margin}}} // s{side}");
+            }
             if (word is "graph" or "sequence" or "for-each" && !lines.Skip(at + 1).TakeWhile(one => one != margin + "}" && !one.StartsWith(margin + "} ", StringComparison.Ordinal)).Any(one => one.StartsWith(margin + "  keep-going", StringComparison.Ordinal))) Line("let a container keep going", at, $"{line}\n{margin}  keep-going #true");
             if (line.Contains("tool=t0", StringComparison.Ordinal)) Line("change a tool", at, line.Replace("t0", $"t{side}"));
             if (line.TrimStart().StartsWith("sequence ", StringComparison.Ordinal))
