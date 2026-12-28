@@ -859,6 +859,15 @@ export default function DataFlowView({
     if (dirtyChanged) syncDirtyRegistrations()
   }, [dataFlowTasks, syncDirtyRegistrations])
 
+  /** Shows the package in Properties, even while it is pinned, once its component or path is not in the Data Flow just read. */
+  const leaveGoneTarget = useCallback((taskId: string, loaded: SsisDataFlowGraphDto) => {
+    ssisDocuments.properties.replaceTargetIf(
+      target => (target.kind === 'dfComponent' || target.kind === 'dfPath') && target.packageId === packageGraph.packageId && target.taskId === taskId
+        && !(target.kind === 'dfComponent' ? loaded.components.some(item => item.id === target.componentId) : loaded.paths.some(item => item.id === target.pathId)),
+      { kind: 'package', packageId: packageGraph.packageId, ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}), packageName: loaded.packageName }
+    )
+  }, [packageGraph.packageId, packageGraph.projectId, ssisDocuments])
+
   // Load Data Flow graph & column lineage ONLY (NEVER auto-runs metadata refresh!)
   useEffect(() => {
     // Save current task's UI state into its in-memory session before switching tasks (P0-02).
@@ -951,6 +960,7 @@ export default function DataFlowView({
     }).then(loaded => {
       if (cancelled || !loaded) return
       applyLoadedGraph(loaded)
+      leaveGoneTarget(resolvedTaskId, loaded)
       setLoading(false)
     }).catch(error => {
       if (cancelled) return
@@ -996,7 +1006,7 @@ export default function DataFlowView({
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [durableStore, packageGraph.packageId, resolvedTaskId, loadRetrySeq, ssisStudio, applyLoadedGraph, activateSession, snapshotActiveUiToSession, readAuthoritativeSidecar])
+  }, [durableStore, packageGraph.packageId, resolvedTaskId, loadRetrySeq, ssisStudio, applyLoadedGraph, leaveGoneTarget, activateSession, snapshotActiveUiToSession, readAuthoritativeSidecar])
 
   const cancelPendingViewportAndLayout = useCallback(() => {
     if (viewportDebounceTimerRef.current) { clearTimeout(viewportDebounceTimerRef.current); viewportDebounceTimerRef.current = null }
@@ -1030,11 +1040,7 @@ export default function DataFlowView({
       setLoadError('')
       setLoadErrorCode('')
       applyLoadedGraph(loaded, shown)
-      ssisDocuments.properties.replaceTargetIf(
-        target => (target.kind === 'dfComponent' || target.kind === 'dfPath') && target.packageId === packageGraph.packageId && target.taskId === targetTaskId
-          && !(target.kind === 'dfComponent' ? loaded.components.some(item => item.id === target.componentId) : loaded.paths.some(item => item.id === target.pathId)),
-        { kind: 'package', packageId: packageGraph.packageId, ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}), packageName: loaded.packageName }
-      )
+      leaveGoneTarget(targetTaskId, loaded)
     }).catch(error => {
       if (!cancelled && mountedRef.current && loadGenerationRef.current === reloadGen) {
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS Data Flow pipeline.')
@@ -1042,7 +1048,7 @@ export default function DataFlowView({
       }
     })
     return () => { cancelled = true }
-  }, [packageReloadSeq, packageGraph.packageId, packageGraph.projectId, resolvedTaskId, ssisStudio, ssisDocuments, applyLoadedGraph, syncDirtyRegistrations, cancelPendingViewportAndLayout])
+  }, [packageReloadSeq, packageGraph.packageId, resolvedTaskId, ssisStudio, applyLoadedGraph, leaveGoneTarget, syncDirtyRegistrations, cancelPendingViewportAndLayout])
 
   // Debounced Clean-Git layout-only save to `.varia/<Package>.dtsx.varia.json` (`dataFlows` section ONLY, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextTaskLayout: SsisCanvasLayoutDto) => {

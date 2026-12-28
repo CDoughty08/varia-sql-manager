@@ -1089,4 +1089,47 @@ describe('a package that is read again after it changed on disk', () => {
       expect(shown.fits - (shown === engine ? before : 0)).toBe(fits)
     })
   })
+
+  // Without a store the tab keeps its own model; with one, the session still holds the earlier version when the read fails.
+  it.each([['without', false], ['with', true]])('forgets what Validate found at a failed reload and leaves the pinned item that is gone after Retry, %s a session store', async (_name, stored) => {
+    let graph: SsisPackageGraphDto | undefined = linked
+    const clearValidationDiagnostics = vi.fn()
+    const loadPackageGraph = async () => graph ?? Promise.reject(new Error('The package is not valid XML.'))
+    const { engine, host, properties, changeStudio, press } = await mountDesigner('Control Flow', linked, 2, { studio: { loadPackageGraph, clearValidationDiagnostics }, ...(stored ? { sessions: sessionStore() } : {}) })
+    await act(async () => { engine.options.onSelectConstraint('link') })
+    properties.setPinned(true)
+    graph = undefined
+    await act(async () => { changeStudio(reload) })
+    expect(host.textContent).toContain('The package is not valid XML.')
+    expect(clearValidationDiagnostics).toHaveBeenCalledTimes(1)
+    graph = nightly
+    await press('Retry')
+    expect(host.textContent).not.toContain('The package is not valid XML.')
+    expect(properties.target).toEqual(thePackage)
+    expect(properties.pinned).toBe(false)
+  })
+
+  it('leaves the pinned Data Flow component that is gone after Retry', async () => {
+    let loaded: typeof flow | undefined = flow
+    const loadDataFlow = async () => loaded ?? Promise.reject(new Error('The package is not valid XML.'))
+    const { engine, host, properties, changeStudio, press } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow } })
+    await act(async () => { engine.options.dataFlow!.onSelectComponents(new Set(['a'])) })
+    properties.setPinned(true)
+    expect(properties.target).toMatchObject({ kind: 'dfComponent', componentId: 'a' })
+    loaded = undefined
+    await act(async () => { changeStudio(reload) })
+    expect(host.textContent).toContain('The package is not valid XML.')
+    loaded = { ...flow, components: [flow.components[1]!], paths: [] }
+    await press('Retry')
+    // With nothing selected the Data Flow shows its task there.
+    expect(properties.target).toMatchObject({ kind: 'executable', executableId: flowId })
+    expect(properties.pinned).toBe(false)
+  })
+
+  it('keeps what Validate found when a package reloaded earlier is closed and opened again', async () => {
+    const clearValidationDiagnostics = vi.fn(), loadPackageGraph = vi.fn(async () => nightly)
+    await mountDesigner('Control Flow', nightly, 2, { snapshot: reload, studio: { loadPackageGraph, clearValidationDiagnostics }, sessions: sessionStore() })
+    expect(loadPackageGraph).toHaveBeenCalledTimes(1)
+    expect(clearValidationDiagnostics).not.toHaveBeenCalled()
+  })
 })

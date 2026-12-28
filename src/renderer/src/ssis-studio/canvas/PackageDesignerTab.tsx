@@ -699,6 +699,14 @@ export default function PackageDesignerTab({
     })
   }, [])
 
+  /** Shows the package in Properties, even while it is pinned, once its item is not in the version just read. */
+  const leaveGoneTarget = useCallback((read: PackageDesignerModel, name: string) => {
+    ssisDocuments?.properties.replaceTargetIf(
+      target => target.kind !== 'connection' && target.kind !== 'project' && target.packageId === packageId && !packageHasPropertyTarget(read, name, target),
+      { kind: 'package', packageId, ...(projectId ? { projectId } : {}), packageName: name }
+    )
+  }, [packageId, projectId, ssisDocuments])
+
   /** The package version a tab without the session store was read from; the store keeps its own. */
   const fileSha256Ref = useRef<string | undefined>(undefined)
   // Load package graph from backend via SsisStudioService
@@ -744,16 +752,14 @@ export default function PackageDesignerTab({
     pruneSelectionAgainst(nextModel)
     setGraphMeta(nextMeta)
     setModel(nextModel)
-    ssisDocuments?.properties.replaceTargetIf(
-      target => target.kind !== 'connection' && target.kind !== 'project' && target.packageId === packageId && !packageHasPropertyTarget(nextModel, loaded.packageName, target),
-      { kind: 'package', packageId, ...(projectId ? { projectId } : {}), packageName: loaded.packageName }
-    )
+    leaveGoneTarget(nextModel, loaded.packageName)
     setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : (dfTasks[0]?.id ?? null)))
     setRevisionTick(t => t + 1)
-  }, [durableStore, packageId, packageName, projectId, pruneSelectionAgainst, ssisDocuments, ssisStudio])
+  }, [durableStore, packageId, packageName, projectId, pruneSelectionAgainst, leaveGoneTarget, ssisStudio])
 
   // Reload open package canvas cleanly from disk after an external disk mutation (e.g., opt-in Blueprint Re-apply).
-  const lastReloadSeqRef = useRef(durableSession?.lastReloadSeq ?? packageReloadSeq)
+  // Without a model in the session the tab reads the file anyway, so an earlier reload is not one for it.
+  const lastReloadSeqRef = useRef(durableSession?.loaded ? durableSession.lastReloadSeq : packageReloadSeq)
   useEffect(() => {
     if (packageReloadSeq === lastReloadSeqRef.current) return
     lastReloadSeqRef.current = packageReloadSeq
@@ -767,14 +773,17 @@ export default function PackageDesignerTab({
       layoutTimerRef.current = null
     }
     pendingLayoutRef.current = null
+    // Before the read: what Validate found is of the earlier version even when the changed file cannot be read.
+    ssisStudio.clearValidationDiagnostics(packageId)
     void reloadPackageGraph({ changedOnDisk: true }).then(() => {
       if (mountedRef.current) {
-        ssisStudio.clearValidationDiagnostics(packageId)
         void ssisStudio.lintPackage(packageId)
         schedulePortabilityAnalyze(undefined, 150)
       }
     }).catch(error => {
       if (mountedRef.current) {
+        // Retry has to read the file, not bring back the version the session still holds.
+        if (durableSession) durableSession.loaded = false
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS package.')
         setLoadErrorCode(error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '')
       }
@@ -857,6 +866,7 @@ export default function PackageDesignerTab({
       setFileReads(count => count + 1)
       setSelectedNodes(new Set())
       setSelectedConstraints(new Set())
+      leaveGoneTarget(initial, loaded.packageName)
       setActiveDataFlowId(defaultDfId)
       setRevisionTick(t => t + 1)
       setLoading(false)
@@ -870,7 +880,7 @@ export default function PackageDesignerTab({
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [durableStore, initialSubTab, packageId, packageName, projectId, loadRetrySeq, ssisStudio, schedulePortabilityAnalyze])
+  }, [durableStore, initialSubTab, packageId, packageName, projectId, loadRetrySeq, leaveGoneTarget, ssisStudio, schedulePortabilityAnalyze])
 
   // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto, options?: { readonly replaceDataFlows?: boolean }) => {
