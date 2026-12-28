@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { ssisRunStatusLabels, type SsisExecutionStatus } from '../../../shared/ssis-studio/execution'
 import { workspaceIds, type WorkspaceId } from '../../../shared/workspace'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -7,17 +7,27 @@ import { isLiveConnection } from '../services/connection-availability'
 import { withKey } from '../query-context'
 import Icon from '../Icon'
 import TabLabel from '../kit/TabLabel'
+import { useLongEnough } from '../results/use-running-look'
 import { isExecutionActive } from './services/types'
 
 /**
  * What queries do while the main window shows SSIS Studio: `running` while any runs, also one in a window of its own, and
  * `finished` once one in SQL Workbench has ended unseen, until that is shown again. One in its own window ends in sight,
  * and one whose tab has closed left nothing to show.
- * A run still waiting at its own prompt or checks counts as neither: nothing of it has been sent.
+ * A run still waiting at its own prompt or checks counts as neither: nothing of it has been sent. One that only just runs
+ * is not shown yet (`useLongEnough`), so a quick query never flashes the mark; that it finished is.
  */
 function useHiddenRun(hidden: boolean): 'running' | 'finished' | undefined {
   const { queries, documents, editorGroups } = useWorkbench()
   const running = useServiceSelector(queries, snapshot => Object.keys(snapshot).filter(id => { const run = snapshot[id]?.running; return run && !run.gated }).sort().join('\n'))
+  // The longest one: from when it was sent (after its prompts) or, for a job that ran before, asked for here.
+  const since = useServiceSelector(queries, snapshot => {
+    const sent = Object.values(snapshot).flatMap(({ running: run }) => run && !run.gated ? [Math.max(run.requestedAt ?? 0, run.startedAt)] : [])
+    return sent.length ? Math.min(...sent) : undefined
+  })
+  // Once shown it stays while anything runs: the next query need not be long enough itself.
+  const shown = useRef(false), long = useLongEnough(since), seen = long || since !== undefined && shown.current
+  useLayoutEffect(() => { shown.current = seen })
   const before = useRef<readonly string[]>([])
   const [finished, setFinished] = useState(false)
   useEffect(() => {
@@ -26,7 +36,7 @@ function useHiddenRun(hidden: boolean): 'running' | 'finished' | undefined {
     else if (before.current.some(id => !now.includes(id) && documents.get(id) && !editorGroups.windowOf(id))) setFinished(true)
     before.current = now
   }, [running, hidden, documents, editorGroups])
-  return !hidden ? undefined : running ? 'running' : finished ? 'finished' : undefined
+  return !hidden ? undefined : seen ? 'running' : finished ? 'finished' : undefined
 }
 const runLabels = { running: 'query running', finished: 'query finished' } as const
 

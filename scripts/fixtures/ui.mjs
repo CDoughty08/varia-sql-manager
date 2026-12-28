@@ -86,7 +86,8 @@ export const part = {
   /** The results search box (input, count, Previous and Next, Data or Columns), whose field keeps its whole placeholder until every group has folded. */
   resultsSearch: '.results-search',
   outputToolbar: '.output-toolbar',
-  outputStatus: '.output-status',
+  // Not while a run that only just started still leaves what the line said before it.
+  outputStatus: '.output-status:not([data-run-starting])',
   jobProgress: '.job-strip:has(> .job-done)',
   jobNotice: '.job-notice',
   /** How the last operation over a whole result ended when it did not finish (Sort cancelled. …), beside the toolbar's strip. */
@@ -796,6 +797,8 @@ export const editorDocumentKeys = process.platform === 'darwin'
   ? { top: 'Meta+ArrowUp', bottom: 'Meta+ArrowDown' }
   : { top: 'Control+Home', bottom: 'Control+End' }
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
+/** The space that lines a label up with the others. */
+export const queryHintGaps = scope => editorViewLines(scope).locator('.query-hint-gap')
 /** Whether a hint label is drawn at the window point. */
 export const queryHintAt = (page, point) => page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.query-hint-inline'), point)
 export const queryHintSeams = scope => queryHintLabels(scope).evaluateAll(parts => parts.slice(1).map((span, index) => {
@@ -1869,8 +1872,11 @@ export const documentHeadingProblems = frame => documentTitle(frame).evaluate((t
   }
   const words = [...heading.querySelectorAll(`:scope > ${pill}, :scope > ${stateRoom} > ${pill}`)].flatMap(item => [...item.querySelectorAll(pillLabel)]), widthOf = item => item?.getBoundingClientRect().width ?? 0
   const about = widthOf(heading.querySelector(subtitle))
+  // The room of a document without a state of its own, while nothing stands in it.
+  const spare = widthOf([...heading.querySelectorAll(`:scope > ${stateRoom}:not([data-room])`)].find(item => !item.textContent))
   const early = [...words.filter(label => isCut(label) && about > 1).map(label => `the state "${label.textContent}" is cut beside ${about.toFixed(1)} px of the words after the title`),
-    ...isCut(title) ? words.filter(label => widthOf(label) > 1).map(label => `the title is cut beside ${widthOf(label).toFixed(1)} px of the state "${label.textContent}"`) : []]
+    ...isCut(title) ? words.filter(label => widthOf(label) > 1).map(label => `the title is cut beside ${widthOf(label).toFixed(1)} px of the state "${label.textContent}"`) : [],
+    ...isCut(title) && spare > 1 ? [`the title is cut beside ${spare.toFixed(1)} px of empty room`] : []]
   return [...early, ...bare.length ? [`the path shows a chevron without its words (${bare.join(', ')})`] : [], ...cut.length && room > 1 ? [`the path is cut (${cut.join(', ')}) beside ${Math.round(room)} px kept for progress`] : [],
     ...title.scrollWidth > title.clientWidth ? [`the title is cut to ${title.clientWidth} of ${title.scrollWidth} px`] : [],
     ...[...heading.children].filter(item => item.getBoundingClientRect().right > end + 0.5).map(item => `${item.textContent} ends ${Math.round(item.getBoundingClientRect().right - end)} px past the heading`)]

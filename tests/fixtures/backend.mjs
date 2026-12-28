@@ -1955,18 +1955,21 @@ function activityResourcesSample(live, probe, first) {
   const signal = fakeWaitCategories.reduce((sum, row) => sum + Number(row.signalRate), 0)
   return { tables, metrics: liveProbes['activity.resources'].series.map(series => first ? null : series.id === 'wait.signal' ? signal : rates[series.id] ?? 0) }
 }
-// Recent Expensive Queries on the fake server: three query groups, keyed by query hash. A first sample has no window, so its
+// Recent Expensive Queries on the fake server: three query groups and one of Varia's own, keyed by query hash. A first sample has no window, so its
 // rate cells are blank and its rows go by total CPU (as ActivityQueryRows); later samples carry the rates. The probe's
 // sort for the table (a rank chip, a header's sort button) orders them, numbers as numbers, the query hash breaking ties.
 const fakeQueries = [
   { query: 'SELECT c.CustomerId, SUM(o.Total) FROM dbo.Customers AS c JOIN dbo.Orders AS o ON o.CustomerId = c.CustomerId GROUP BY c.CustomerId', executionsPerMinute: '4.0', cpuRate: '96.5', avgCpuMs: '723.8', physicalReadsRate: '12.0', logicalReadsRate: '48210.0', logicalWritesRate: '0.0', averageDurationMs: '1910.2', maxDurationMs: '2402.0', rowsPerExecution: '1520.0', avgGrantKb: '4096.0', spills: '0', planCount: '1', database: 'SalesDb', lastExecution: '2026-11-09 08:02:40.000', cachedSince: '2026-11-09 06:00:00.000', queryHash: '0x1A2B3C4D5E6F7081', totalCpu: 9 },
   { query: 'UPDATE dbo.Invoices SET Paid = 1 WHERE InvoiceId = @id', executionsPerMinute: '310.0', cpuRate: '12.4', avgCpuMs: '2.4', physicalReadsRate: '0.5', logicalReadsRate: '1550.0', logicalWritesRate: '25.8', averageDurationMs: '3.1', maxDurationMs: '40.0', rowsPerExecution: '1.0', avgGrantKb: '0.0', spills: '0', planCount: '2', database: 'BillingDb', lastExecution: '2026-11-09 08:02:44.000', cachedSince: '2026-11-08 22:15:00.000', queryHash: '0x2B3C4D5E6F708192', totalCpu: 3 },
-  { query: 'SELECT TOP (50) p.ProductId, p.Name FROM dbo.Products AS p ORDER BY p.Name', executionsPerMinute: '18.0', cpuRate: '1.2', avgCpuMs: '4.0', physicalReadsRate: '88.0', logicalReadsRate: '320.0', logicalWritesRate: '0.0', averageDurationMs: '96.0', maxDurationMs: '310.0', rowsPerExecution: '50.0', avgGrantKb: '1024.0', spills: '0', planCount: '1', database: 'CatalogDb', lastExecution: '2026-11-09 08:02:41.000', cachedSince: '2026-11-09 07:30:00.000', queryHash: '0x3C4D5E6F708192A3', totalCpu: 1 }
+  { query: 'SELECT TOP (50) p.ProductId, p.Name FROM dbo.Products AS p ORDER BY p.Name', executionsPerMinute: '18.0', cpuRate: '1.2', avgCpuMs: '4.0', physicalReadsRate: '88.0', logicalReadsRate: '320.0', logicalWritesRate: '0.0', averageDurationMs: '96.0', maxDurationMs: '310.0', rowsPerExecution: '50.0', avgGrantKb: '1024.0', spills: '0', planCount: '1', database: 'CatalogDb', lastExecution: '2026-11-09 08:02:41.000', cachedSince: '2026-11-09 07:30:00.000', queryHash: '0x3C4D5E6F708192A3', totalCpu: 1 },
+  // Varia's own, which its marker tells the backend: left out unless the filter shows them (Show, Varia's own).
+  { query: 'SELECT s.session_id, s.login_name, s.status FROM sys.dm_exec_sessions AS s', own: true, executionsPerMinute: '30.0', cpuRate: '41.0', avgCpuMs: '82.0', physicalReadsRate: '0.0', logicalReadsRate: '2.0', logicalWritesRate: '0.0', averageDurationMs: '84.0', maxDurationMs: '120.0', rowsPerExecution: '66.0', avgGrantKb: '1024.0', spills: '0', planCount: '1', database: 'master', lastExecution: '2026-11-09 08:02:44.000', cachedSince: '2026-11-09 08:00:00.000', queryHash: '0x4D5E6F708192A3B4', totalCpu: 5 }
 ]
 const queryRates = ['executionsPerMinute', 'cpuRate', 'physicalReadsRate', 'logicalReadsRate', 'logicalWritesRate']
 function activityQueriesSample(live, probe, revision = revisionOf(probe)) {
   const first = probe.samples === 1
-  const rows = fakeQueries.map(row => first ? { ...row, ...Object.fromEntries(queryRates.map(column => [column, null])) } : row)
+  const showVaria = live.args?.filters?.find(item => item.table === 'recentQueries')?.showVaria
+  const rows = fakeQueries.filter(row => showVaria || !row.own).map(row => first ? { ...row, ...Object.fromEntries(queryRates.map(column => [column, null])) } : row)
   const sort = (probe.sort ?? []).filter(key => key.table === undefined || key.table === 0)
   const value = (row, column) => { const cell = row[column]; return cell === null || cell === undefined ? -Infinity : /^-?[\d.]+$/.test(cell) ? Number(cell) : cell }
   if (sort.length) rows.sort((a, b) => { for (const key of sort) { const left = value(a, key.column), right = value(b, key.column); if (left !== right) return (left < right ? -1 : 1) * (key.descending ? -1 : 1) } return a.queryHash < b.queryHash ? -1 : 1 })

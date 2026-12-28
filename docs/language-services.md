@@ -14,7 +14,8 @@ separate installation, path setting, or first-launch download.
 
 Pause after typing a SELECT to see muted labels beside the expressions. The labels belong to the editor.
 Copying, saving or running the SQL leaves them out. The analysis runs locally. It never executes a statement,
-requests a BigQuery estimate or loads a table on your behalf.
+requests a BigQuery estimate or loads a table on your behalf. A click on a label, or on the gap beside it, puts the caret
+in the SQL there, as a click on the text does. A label that is a button still does its own action.
 
 To select a rectangle with hints visible, hold **Ctrl+Shift+Alt** on Windows or **Command+Shift+Option**
 on macOS. Press **Up** or **Down** to change the height and **Left** or **Right** to change the width.
@@ -428,7 +429,10 @@ Off stays off during reveal. On demand waits for reveal or a configured modifier
 follows the caret. Always includes every eligible site within the configured limits. Selection and statement
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
-Each edit clears the old hints immediately. With **Appearance › Wait for typing pause** on, set
+Each edit clears the old hints immediately. Running a query leaves the hints within the text in place until new
+facts replace them, so the SQL does not move. For a BigQuery query that is often when the run ends, because its session
+answers nothing else meanwhile. The actions at the end of a line go when the run starts. Those of a BigQuery query whose
+SQL is not fully known during the run come back when it ends. With **Appearance › Wait for typing pause** on, set
 **General › Typing pause** to choose how long to wait after the last edit before checking for new hints.
 Turn it off to use the 100 ms minimum. Turning it back on restores your saved delay.
 

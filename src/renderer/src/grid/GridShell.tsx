@@ -55,7 +55,8 @@ function StripLeadText({ lead }: { lead: StripLead }) {
 }
 
 /** A strip's button: its accessible name, icon, tooltip and the keys of the command it runs (`aria-keyshortcuts`). */
-export interface StripAction { readonly label: string; readonly icon?: IconId; readonly title?: string; readonly keys?: string; run(): void }
+/** `waiting`: it was pressed and is not done yet. The button stays, with its focus, and takes no more presses. */
+export interface StripAction { readonly label: string; readonly icon?: IconId; readonly title?: string; readonly keys?: string; readonly waiting?: boolean; run(): void }
 /** A strip's leading link (a comparison's input): a button while `run` is set, else its words alone (`closed` is said after it). */
 export interface StripLink { readonly label: string; readonly title?: string; readonly closed?: boolean; run?(): void }
 /** Links drawn first, joined by ` → `, then `detail`; the strip's `text` stays its tooltip. */
@@ -329,9 +330,9 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
       : !gone && status.tileError ? <div className="rg-strip error" role="status">Some rows could not be loaded: {status.tileError} <button onClick={retry}>Retry</button></div>
         : strip ? <div className={(strip.error ? 'rg-strip error' : strip.plain ? 'rg-strip plain' : 'rg-strip') + (action ? ' has-action' : '')} role={strip.quiet ? undefined : 'status'} title={strip.text}>
           {action ? <><span className="rg-strip-text">{strip.text}</span>
-            <button ref={actionRef} type="button" className="rg-strip-action" title={action.title} aria-keyshortcuts={action.keys} onClick={action.run}
+            <button ref={actionRef} type="button" className="rg-strip-action" title={action.title} aria-keyshortcuts={action.keys} aria-disabled={action.waiting || undefined} onClick={action.waiting ? undefined : action.run}
               onFocus={() => { actionFocused.current = true }} onBlur={event => { if (event.relatedTarget || event.currentTarget.isConnected) actionFocused.current = false }}>
-              {action.icon && <Icon name={action.icon} />}{action.label}
+              {action.icon && <Icon name={action.icon} spin={action.waiting} />}{action.label}
             </button></> : strip.lead ? <StripLeadText lead={strip.lead} /> : strip.text}
         </div> : null}
     {summaryFits && summary}

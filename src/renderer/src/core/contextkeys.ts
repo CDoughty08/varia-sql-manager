@@ -311,7 +311,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
       : connections.some(connection => connection.inExplorer !== false && offline(connection) && !!connection.reconnectable),
     activeDocumentConnected: isDocumentConnected(active), activeConnectionLost: !!rememberedConnection && offline(rememberedConnection),
     anyDocumentConnected: documents.documents.some(document => isQueryDocument(document) && isDocumentConnected(document)),
-    queryRunning: !!active && !!inputs.queries[active.id]?.running,
+    queryRunning: !!active && !!inputs.queries[active.id]?.running, queryCanceling: !!active && !!inputs.queries[active.id]?.running?.canceling,
     activeTabHasOpenTransaction: !!active && ((inputs.queries[active.id]?.transaction?.tranCount ?? 0) > 0
       || inputs.queries[active.id]?.transaction?.tranState === 'open'
       || inputs.queries[active.id]?.transaction?.tranState === 'uncommittable'),

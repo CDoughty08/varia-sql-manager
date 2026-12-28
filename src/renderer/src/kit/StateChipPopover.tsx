@@ -11,6 +11,7 @@ import {
   type StatePopoverEdge,
   type StatePopoverPlacement
 } from './state-popover-coordinator'
+import { handOnFrom } from './focus-lost'
 import { popoverMoved, useToastClearance } from './toast-clearance'
 
 export type StateChipTone = 'info' | 'success' | 'warning' | 'error'
@@ -59,6 +60,8 @@ export interface StateChipPopoverProps {
   readonly autoFocusOnKeyboard?: boolean
   /** When true, Tab past either end closes the popover and returns focus to the trigger, as Escape does. */
   readonly tabCloses?: boolean
+  /** For a chip that goes away by itself: places the focus that it or its open popover had, which would otherwise be left on the page. */
+  readonly onFocusLost?: () => void
   /** Form actions can dismiss and return focus to the trigger just like Escape. */
   readonly children: ReactNode | ((dismiss: () => void) => ReactNode)
 }
@@ -110,6 +113,7 @@ export default function StateChipPopover({
   autoFocusPopover = false,
   autoFocusOnKeyboard = false,
   tabCloses = false,
+  onFocusLost,
   children
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
@@ -131,6 +135,10 @@ export default function StateChipPopover({
   onOpenChangeRef.current = onOpenChange
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
+  const onFocusLostRef = useRef(onFocusLost)
+  onFocusLostRef.current = onFocusLost
+  // Both are still on the page here, whichever of them has the focus.
+  useLayoutEffect(() => () => { if (onFocusLostRef.current) handOnFrom([triggerRef.current, popoverRef.current], onFocusLostRef.current) }, [])
   const anchored = anchor !== undefined
   const [covered, setCovered] = useState(false)
   // Before the effects below, which read the trigger.

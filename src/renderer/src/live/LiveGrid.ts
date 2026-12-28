@@ -37,6 +37,7 @@ export interface LiveGridView extends Disposable {
   revealEnd(): void
   currentSelection(): GridSelection | undefined
   clearSelection(): void
+  peekRow(row: number, columns: readonly number[]): readonly (string | null)[] | undefined
   lastViewport(): GridViewport | undefined
 }
 /** What the grid tells its LiveGrid; the shell passes these to GridView's options. */
@@ -335,6 +336,18 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
    */
   async activeRow(columns: readonly string[]): Promise<Readonly<Record<string, string | null>> | undefined> {
     return this.readActiveRow(columns, undefined, 3)
+  }
+  /** `activeRow` from the rows the grid has in memory, at once: whether an action applies to a row a right-click has just made active.
+   *  Undefined also while its cells are not all there yet. */
+  peekActiveRow(columns: readonly string[]): Readonly<Record<string, string | null>> | undefined {
+    const table = this.table, selection = this.selection ?? this.view?.currentSelection()
+    if (!table || !selection || !this.view || this.disposed) return undefined
+    const row = selection.active.row, key = this.keyAt(row)
+    const indexes = columns.map(id => this.spec.columns.findIndex(column => column.id === id))
+    if (row < 0 || row >= table.descriptor.rowsAvailable || indexes.some(index => index < 0)) return undefined
+    const texts = this.view.peekRow(row, [...indexes, ...this.keyColumns])
+    if (!texts || key !== undefined && this.keyColumns.length && texts.slice(indexes.length).map(text => text ?? '').join(unitSeparator) !== key) return undefined
+    return Object.fromEntries(columns.map((id, at) => [id, texts[at]]))
   }
   private async readActiveRow(columns: readonly string[], chosen: string | undefined, tries: number): Promise<Readonly<Record<string, string | null>> | undefined> {
     const table = this.table, selection = this.selection ?? this.view?.currentSelection()

@@ -80,8 +80,23 @@ internal static class ActivityQueryLiveChecks
             $"the statement run {Runs} times since the first sample is ranked in the next, with its executions per minute, CPU, rows per execution, one plan, its text and database: rank {ours} of {rows.Count}");
         var cpu = rows.Select(entry => Number(Cell(entry, "cpuRate"))).ToList();
         check(cpu.Count > 0 && cpu.Zip(cpu.Skip(1)).All(pair => pair.First >= pair.Second), "the rows arrive most CPU in the window first");
-        check(rows.Count <= ActivityCatalog.Current.Limit("shownHashes") && rows.All(entry => Cell(entry, "query") is not ActivityQueryRows.Loading || rows.Count > ActivityCatalog.Current.Limit("textBatch") * ActivityCatalog.Current.Limit("textBatchesPerTick")),
+        check(rows.Count <= ActivityCatalog.Current.Limit("shownHashes") && rows.All(entry => Cell(entry, "query") is not ActivityQueryRows.Loading || table is { More: > 0 } || rows.Count > ActivityCatalog.Current.Limit("textBatch") * ActivityCatalog.Current.Limit("textBatchesPerTick")),
             "at most shownHashes rows, each with its text once the sample's text statements have run");
+
+        // The probe's own statements ran since the first sample, a batch and calls with parameters: the switch, which reads nothing,
+        // brings them back.
+        LiveReaderSample Recomputed(bool showVaria)
+        {
+            reader.Apply(ActivityReader.Check(new(Filters: [new("recentQueries", ShowVaria: showVaria)]), ActivityCatalog.Current));
+            return reader.Recompute(new LiveDue(new LiveProbeState(spec, 30_000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), TakenAt: clock.ElapsedMilliseconds))!;
+        }
+        static bool Probe(string? query) => query?.Contains("FROM sys.dm_os_sys_info AS i", StringComparison.Ordinal) == true || query?.Contains("FROM sys.dm_exec_query_stats AS q", StringComparison.Ordinal) == true;
+        var everything = Recomputed(true).Tables.Single();
+        var quiet = Recomputed(false).Tables.Single();
+        var probes = everything.Rows.Count(entry => Probe(Cell(entry, "query")));
+        if (everything.More > 0) Console.WriteLine("Activity Monitor query statistics live checks: more queries ran than are shown, so whether Varia's own come back was not checked.");
+        else check(probes >= 2 && everything.Rows.Count > quiet.Rows.Count, $"Varia's own shows the monitor's own statements: {probes} of {everything.Rows.Count} rows");
+        check(!rows.Any(entry => Probe(Cell(entry, "query"))) && !quiet.Rows.Any(entry => Probe(Cell(entry, "query"))), "without it the monitor's own statements are left out");
 
         // The plan is cached and its totals kept now: more runs are measured from those totals, through the stats statement's
         // filter on each execution's end, not counted whole.

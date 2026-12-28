@@ -10,6 +10,12 @@ function whenInFront(page: Document, place: () => void): void {
   else queueMicrotask(place)
 }
 
+/** For `parts` about to leave the page: when one of them has the focus, `place` puts it elsewhere once they are gone, unless something has it by then. */
+export function handOnFrom(parts: readonly (HTMLElement | null)[], place: () => void): void {
+  const page = parts.find(part => part)?.ownerDocument
+  if (page && parts.some(part => part?.contains(page.activeElement))) whenInFront(page, () => { if (!page.activeElement || page.activeElement === page.body) place() })
+}
+
 /** For something that goes away by itself while it may hold the focus: `onFocusLost` then places the focus, which would
  *  otherwise be left on the page, where keys reach nothing. What keeps its place with nothing left to do is `idle` instead. */
 export function useFocusLost<T extends HTMLElement>(onFocusLost?: () => void, idle = false): RefObject<T | null> {
@@ -17,19 +23,14 @@ export function useFocusLost<T extends HTMLElement>(onFocusLost?: () => void, id
   const latest = useRef({ onFocusLost, idle })
   latest.current = { onFocusLost, idle }
   const wasIdle = useRef(idle)
-  const handOn = (page: Document, still: () => boolean) => whenInFront(page, () => { if (still()) latest.current.onFocusLost?.() })
   useLayoutEffect(() => {
     const mounted = element.current
-    if (!mounted) return
-    return () => {
-      const page = mounted.ownerDocument
-      if (mounted.contains(page.activeElement)) handOn(page, () => !page.activeElement || page.activeElement === page.body)
-    }
+    if (mounted) return () => handOnFrom([mounted], () => latest.current.onFocusLost?.())
   }, [])
   useLayoutEffect(() => {
     const mounted = element.current, page = mounted?.ownerDocument, became = idle && !wasIdle.current
     wasIdle.current = idle
-    if (became && page && mounted.contains(page.activeElement)) handOn(page, () => latest.current.idle && mounted.contains(page.activeElement))
+    if (became && page && mounted.contains(page.activeElement)) whenInFront(page, () => { if (latest.current.idle && mounted.contains(page.activeElement)) latest.current.onFocusLost?.() })
   }, [idle])
   return element
 }

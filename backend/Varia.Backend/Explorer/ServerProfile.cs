@@ -19,7 +19,7 @@ internal sealed record ServerProfile(int Major, string? ProductVersion, int Engi
     /// <summary>Whether the probe returned the engine edition. Its display fallback cannot establish catalog capabilities.</summary>
     internal bool EngineEditionKnown { get; init; } = true;
 
-    public const string ProbeSql = "SELECT CONVERT(int, SERVERPROPERTY('ProductMajorVersion')), CONVERT(nvarchar(32), SERVERPROPERTY('ProductVersion')),"
+    public const string ProbeSql = OwnSql.Marker + "SELECT CONVERT(int, SERVERPROPERTY('ProductMajorVersion')), CONVERT(nvarchar(32), SERVERPROPERTY('ProductVersion')),"
         + " CONVERT(int, SERVERPROPERTY('EngineEdition')), SUSER_SNAME(), CONVERT(int, ISNULL(SERVERPROPERTY('IsHadrEnabled'), 0)),"
         + " ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW SERVER STATE'), 0), CONVERT(bit, CASE WHEN COL_LENGTH('sys.all_columns', 'vector_dimensions') IS NULL THEN 0 ELSE 1 END),"
         + " CASE WHEN COL_LENGTH('sys.tables', 'ledger_type') IS NOT NULL THEN 16 WHEN OBJECT_ID('sys.edge_constraints') IS NOT NULL THEN 15"

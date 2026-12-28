@@ -1,8 +1,8 @@
 // A session pane's row actions (Sessions, Blocking, Active Expensive Queries): Details and Kill Process on the session its
 // grid's active row names. Query Output's menu and the catalogue's commands reach them through the grid (LiveOutput.rows),
 // the palette through ActivityMonitorService. Enablement reads the session last read for the active row (read again as the
-// active row or the revision changes); an action reads the row again first, since a right-click moves the selection just
-// before the menu runs.
+// active row or the revision changes), or from the grid's rows in memory while that read is on its way; an action reads the
+// row again first, since a right-click moves the selection just before the menu runs.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { onUnexpectedError } from '../../core/errors'
 import { useWorkbench } from '../../core/WorkbenchContext'
@@ -47,14 +47,19 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
     const rows: LiveRowActions = {
       kind: 'session',
       // A right-click moves the active row just before the menu asks, while the row's session is still being read: until
-      // that read lands, any active row enables both (the action reads the row again, and the confirm refuses a pool).
-      // Once it lands, Kill is never offered for Varia's own pools.
+      // that read lands, the row's cells in memory say what applies, and a row not in memory yet enables every action (the
+      // action reads the row again, and the confirm refuses a pool). Kill is never offered for Varia's own pools.
       can: action => {
-        const { grid: shown, key, session } = current.current
+        const { grid: shown, key } = current.current
+        let { session } = current.current
         const snapshot = shown?.getSnapshot()
         // A stopped monitor's rows cannot be read, though its grid still has the selection.
         if (!snapshot?.selection || activity.stoppedReason(monitorId)) return false
-        if (snapshot.activeKey === undefined || snapshot.activeKey !== key) return true
+        if (snapshot.activeKey === undefined || snapshot.activeKey !== key) {
+          const cells = shown?.peekActiveRow(sessionColumns(table))
+          if (!cells) return true
+          session = sessionFromRow(table, cells)
+        }
         if (action === 'openJob' || action === 'stopJob') return !jobUnavailable(session, action === 'openJob' ? 'open' : 'stop')
         if (action === 'viewLivePlan' || action === 'viewCachedPlan') return !!session
         return !!session && (action === 'details' || !isVariaPool(session))

@@ -8,6 +8,7 @@ import Icon from '../Icon'
 import MultiRunSummary, { multiModeLabel, multiOutcomeInfo, normalizeMultiEnvironment } from '../results/MultiRunSummary'
 import { distinctName, entryName, entryNumber, entrySecondary, entryTitle, hasMultiSummary, pivotOutOfDate, setKey, slotNamed, summaryEntryKey, targetOfEntry, transposedView, type EntryKey, type GridSort, type GridViewState, type ResultSetEntry, type TabResults } from '../results/ResultsService'
 import { formatCount, plural, rowsFact } from '../results/status'
+import { useCanceling } from '../results/use-canceling'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
 import { combinedTargetCount, stackReveals } from './result-picker'
@@ -424,6 +425,7 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
 /** `incompleteNoted`: the host already says why the result stopped early (Preview Rows' notice), so its grid does not. */
 export default function ResultsStack({ tabId, tab, visible = true, revealFocused = false, incompleteNoted = false, onSummaryOpen }: { tabId: string; tab: TabResults; visible?: boolean; revealFocused?: boolean; incompleteNoted?: boolean; onSummaryOpen?: (open: boolean) => void }) {
   const { results, resultsSearch } = useWorkbench()
+  const canceling = useCanceling(tabId, tab.queryId)
   const view = results.viewState(tabId)
   const search = useServiceSnapshot(resultsSearch)[tabId]
   const multi = hasMultiSummary(tab)
@@ -894,7 +896,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     setRevealTick(tick => tick + 1)
   }
 
-  const multiOutcome = multi ? multiOutcomeInfo(tab) : undefined
+  const multiOutcome = multi ? multiOutcomeInfo(tab, canceling) : undefined
   const okCount = multi ? tab.multi!.targets.filter(target => target.phase === 'committed' || target.phase === 'succeeded').length : 0
 
   const selectStmt = (next: number | 'all') => {
