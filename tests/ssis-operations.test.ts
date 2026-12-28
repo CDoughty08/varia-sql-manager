@@ -367,12 +367,12 @@ describe('Integration Services Operations documents', () => {
     expect(states()).toEqual([true, undefined, false])
     service.togglePause(id)
     expect(states()).toEqual([false, operationsText.resumeFirst, false])
-    // The rows held cannot answer these; what the backend narrows by itself while paused is answered.
+    // On their way to the backend, new filters do not wait: rows it holds may answer them. Those they cannot do.
+    service.update(id, filters => ({ ...filters, statuses: [4] }))
+    expect(states()).toEqual([false, operationsText.resumeFirst, false])
     service.update(id, filters => ({ ...filters, kinds: ['validation'] }))
+    handle().argsWait('ssis.operations.list', true)
     expect(states()).toEqual([false, operationsText.resumeFirst, true])
-    handle().applyArgs('ssis.operations.list')
-    expect(states()[2]).toBe(false)
-    service.update(id, filters => ({ ...filters, kinds: ['deploy'] }))
     service.togglePause(id)
     expect(states()).toEqual([true, undefined, false])
   })
@@ -494,7 +494,7 @@ describe('Integration Services Operations documents', () => {
     service.attachGrid(id, grid as unknown as LiveGrid)
     revision('106')
     expect(open()).toBe(false)
-    service.chooseHighlighted(id)
+    service.menuOpens({ kind: 'ssisOperations', tabId: id })
     expect([open(), context.getState().ssisOperationStoppable]).toEqual([true, true])
     // A menu opened before the row is read offers both, and they wait for the read.
     revision('105')

@@ -323,6 +323,9 @@ describe('live subscriptions through the results worker and ResultClient', () =>
       const window = { windowHours: 24, limit: 1000 }
       const handle = service.open({ connectionId, source: 'ssis.operations', probes: [{ probe }], args: { ...window, kinds: ['execution'] } }, owner)
       const statuses = async () => { const { handle: rows, descriptor } = handle.table(probe)!; return new Set((await rows.getWindow(0, descriptor.rowsAvailable, { colStart: 2, colEnd: 3 })).text) }
+      const waits = () => !!handle.getSnapshot().probes[probe].argsWait
+      let everWaited = false
+      const watching = handle.subscribe(() => { everWaited ||= waits() })
       const answered = () => { const { seq, appliedSeq } = handle.argsState!(probe); return appliedSeq >= seq }
       await expect.poll(() => handle.table(probe)?.descriptor.rowsAvailable ?? 0).toBeGreaterThan(1)
       handle.setUserPaused(true)
@@ -330,9 +333,17 @@ describe('live subscriptions through the results worker and ResultClient', () =>
       handle.setArgs({ ...window, kinds: ['execution'], statuses: [4] })
       await expect.poll(answered).toBe(true)
       expect(await statuses()).toEqual(new Set(['Failed']))
+      expect(everWaited).toBe(false)
       handle.setArgs({ ...window, kinds: ['validation'] })
-      await expect.poll(() => handle.getSnapshot().status).toBe('paused')
-      expect(answered()).toBe(false)
+      await expect.poll(waits).toBe(true)
+      expect([handle.getSnapshot().status, answered()]).toEqual(['paused', false])
+      // Filters the held rows answer apply again, though nothing was read since.
+      handle.setArgs({ ...window, kinds: ['execution'], statuses: [4] })
+      await expect.poll(() => [answered(), waits()]).toEqual([true, false])
+      expect(await statuses()).toEqual(new Set(['Failed']))
+      handle.setArgs({ ...window, kinds: ['validation'] })
+      await expect.poll(waits).toBe(true)
+      watching()
       handle.setUserPaused(false)
       await expect.poll(answered).toBe(true)
       expect((await statuses()).has('Failed')).toBe(false)

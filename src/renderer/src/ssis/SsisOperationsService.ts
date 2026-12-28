@@ -30,6 +30,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, isTransientResultError, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
+import type { MenuTarget } from '../menus/targets'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { PaneService } from '../services/panes'
@@ -1409,8 +1410,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
   /** Whether the paused list shows rows its filters do not answer. Rows it holds are narrowed at once, but a paused view reads none. */
   filtersWait(id: string): boolean {
-    const handle = this.handles.get(id), args = handle?.argsState?.(operationsProbe)
-    return !!args && args.appliedSeq < args.seq && handle?.getSnapshot().pausedBy === 'user' && this.live(id)
+    const snapshot = this.handles.get(id)?.getSnapshot()
+    return !!snapshot?.probes[operationsProbe]?.argsWait && snapshot.pausedBy === 'user' && this.live(id)
   }
   /** Pause applies while the active view (list or live execution run page) runs: an ended or settling one reads nothing to pause. */
   pausable(id: string, preview = false): boolean {
@@ -1575,6 +1576,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const seq = this.refiltered.get(id), handle = this.handles.get(id)
     return seq !== undefined && handle?.table(operationsProbe, 0) === table && (handle.argsState?.(operationsProbe).appliedSeq ?? seq) >= seq
   }
+  /** What a menu opened on a row of the list does first (MenuService's `opens`): its commands act on the row that is highlighted. */
+  readonly menuOpens = (target: MenuTarget): void => { if (target.kind === 'ssisOperations') this.chooseHighlighted(target.tabId) }
   /** Enter, or a menu opened on the highlighted row, chooses it: a refresh may have moved the highlight there by itself. */
   chooseHighlighted(id: string): void {
     const table = this.grids.get(id)?.grid.getSnapshot().table

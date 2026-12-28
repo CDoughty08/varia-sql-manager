@@ -368,7 +368,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
               {connected && rows === 0 && <EmptyState className="ssis-operations-empty" icon="ssis-package"
                 title={filtersWait ? 'Operations are paused' : isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
                 detail={filtersWait ? 'The filters apply when you resume.' : emptyDetail(state.filters)}
-                actions={filtersWait ? [{ label: 'Resume', run: () => service.togglePause(documentId), primary: true }] : isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId, { preventScroll: true }) }, primary: true }]
+                actions={filtersWait ? [{ label: 'Resume', run: () => { service.togglePause(documentId); service.focus(documentId, { preventScroll: true }) }, primary: true }] : isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId, { preventScroll: true }) }, primary: true }]
                   : [{ label: 'Choose window', run: () => { if (compact) setUnfolded('window'); else focusWindow() } }]} />}
             </>}
         </div>

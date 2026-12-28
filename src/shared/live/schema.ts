@@ -202,7 +202,9 @@ export interface LiveEnd {
   ticks: number
   elapsedMs: number
 }
-export interface LiveUpdateResult { applied: true; probes: { probe: LiveProbeId; intervalMs: number; effectiveIntervalMs: number; paused: boolean }[] }
+/** `rereads`: the update's args, view or filter change what the probe reads, so only its next read answers them, which a paused
+ *  probe makes once it resumes. */
+export interface LiveUpdateResult { applied: true; probes: { probe: LiveProbeId; intervalMs: number; effectiveIntervalMs: number; paused: boolean; rereads?: true }[] }
 
 /** The parts of a catalogue the schemas check against. */
 export interface LiveCatalogShape {
@@ -446,7 +448,7 @@ export function buildLiveSchemas(catalog: LiveCatalogShape, o: { test: boolean }
 
   const updateResult = z.object({
     applied: z.literal(true),
-    probes: z.array(z.object({ probe: probeId, intervalMs: interval, effectiveIntervalMs: interval, paused: z.boolean() }).strict()).max(L.probes)
+    probes: z.array(z.object({ probe: probeId, intervalMs: interval, effectiveIntervalMs: interval, paused: z.boolean(), rereads: z.literal(true).optional() }).strict()).max(L.probes)
   }).strict()
 
   return {

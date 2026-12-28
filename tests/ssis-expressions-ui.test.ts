@@ -317,6 +317,14 @@ describe('VariablesDock', () => {
     expect([named(), store.get('pkg-1')!.filter]).toEqual(['Variable name ArchivePath', 'archive'])
     act(() => store.revealVariable('pkg-1', 'User::StagingRowCount'))
     expect([named(), store.get('pkg-1')!.filter, store.get('pkg-1')!.scopeFilter]).toEqual(['Variable name StagingRowCount', '', 'all'])
+
+    // The same one again, from elsewhere; what is typed next stays.
+    act(() => (document.activeElement as HTMLElement).blur())
+    act(() => store.revealVariable('pkg-1', 'User::StagingRowCount'))
+    expect(named()).toBe('Variable name StagingRowCount')
+    act(() => (document.activeElement as HTMLElement).blur())
+    act(() => { store.setFilter('pkg-1', 'archive') })
+    expect([named(), store.get('pkg-1')!.filter]).toEqual([null, 'archive'])
   })
 
   it('filters by scope, toggles System:: vars, and invokes the PR 2A expression-hook seam on fx click', async () => {

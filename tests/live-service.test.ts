@@ -640,6 +640,52 @@ describe('LiveService', () => {
     expect([handle.sampledSeq?.('debug.synthetic.table'), handle.argsState?.('debug.synthetic.table')]).toEqual([3, { seq: 3, appliedSeq: 2 }])
   })
 
+  it('says that args wait for a read only once the backend said they need one, until rows answer them', async () => {
+    makeService()
+    const probe = 'debug.synthetic.table', connection = owner({ connectionId: 'c1' })
+    const handle = service.open(spec([probe]), connection.value)
+    let fake = client.last, seq = 0
+    const answer = (rereads: boolean) => { fake.answer = () => ({ ok: true, value: { applied: true, probes: [{ probe, intervalMs: 1000, effectiveIntervalMs: 1000, paused: true, ...rereads ? { rereads: true as const } : {} }] } }) }
+    const tick = (resorted?: true) => deliver(fake, { type: 'live.tick', seq: ++seq, sampledAt: seq * 1000, samples: [{ probe, costMs: 1, effectiveIntervalMs: 1000, ...resorted ? { resorted } : {}, tables: [{ table: 0, revision: seq, descriptor: descriptor(seq) }] }] })
+    const waits = async () => { await settle(); return !!handle.getSnapshot().probes[probe].argsWait }
+    deliver(fake, opened(fake))
+    tick()
+    handle.setUserPaused(true)
+    expect(await waits()).toBe(false)
+    // Rows the backend holds answer these: neither the round trip nor the accepted update reads as a wait.
+    answer(false)
+    fake.hold = true
+    handle.setArgs({ scope: 'mine' })
+    expect(await waits()).toBe(false)
+    fake.held.shift()!()
+    expect(await waits()).toBe(false)
+    tick(true)
+    expect(await waits()).toBe(false)
+    answer(true)
+    handle.setArgs({ scope: 'all' })
+    expect(await waits()).toBe(false)
+    fake.held.shift()!()
+    expect(await waits()).toBe(true)
+    // Back to what the held rows answer: it waits until they come.
+    answer(false)
+    handle.setArgs({ scope: 'mine' })
+    await settle()
+    fake.held.shift()!()
+    expect(await waits()).toBe(true)
+    tick(true)
+    expect(await waits()).toBe(false)
+    // Args changed while disconnected go with the new subscription, which holds no rows.
+    connection.move(undefined)
+    handle.setArgs({ scope: 'all' })
+    connection.move('c2')
+    await settle()
+    fake = client.last
+    deliver(fake, opened(fake))
+    expect(await waits()).toBe(true)
+    tick()
+    expect(await waits()).toBe(false)
+  })
+
   it('tracks probe view/filter clear patches (clear: ["view" | "filter"]) and pre-opened setProbe in argsState', async () => {
     makeService()
     const handle = service.open(spec(['debug.synthetic.table']), owner().value)

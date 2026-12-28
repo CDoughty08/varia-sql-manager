@@ -758,6 +758,7 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
         {
             if (subscription.Ending) throw new RequestException("CANCELLED", "This live view is ending.");
             var now = Now;
+            var rereads = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (patch, state) in states)
             {
                 if (patch.IntervalMs is { } interval) subscription.SetInterval(state, Clamp(state.Spec, interval));
@@ -785,7 +786,7 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 if (viewOrFilterChanged)
                 {
                     if (subscription.Sampler.CanRecomputeProbe(state.Spec.Id)) state.Recompute = true;
-                    else subscription.Reread(state, now);
+                    else { rereads.Add(state.Spec.Id); subscription.Reread(state, now); }
                 }
             }
             foreach (var track in args.Track ?? []) subscription.Probes.Find(probe => probe.Spec.Id == track.Probe)!.Tracks[track.Table] = track;
@@ -797,13 +798,13 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 foreach (var probe in subscription.Probes)
                 {
                     if (plan.Recomputes.Contains(probe.Spec.Id)) probe.Recompute = true;
-                    else if (plan.Rereads?.Contains(probe.Spec.Id) ?? true) { probe.Recompute = false; subscription.Reread(probe, now); }
+                    else if (plan.Rereads?.Contains(probe.Spec.Id) ?? true) { probe.Recompute = false; rereads.Add(probe.Spec.Id); subscription.Reread(probe, now); }
                 }
             }
             if (args.Paused is { } all) subscription.SetPaused(all, now);
             if (args.Refresh is true) subscription.Refresh(now);
             subscription.Signal();
-            return new LiveUpdateResult(true, [.. subscription.Probes.Select(probe => new LiveProbeApplied(probe.Spec.Id, probe.IntervalMs, LiveSubscription.InForce(probe), subscription.Paused || probe.Paused))]);
+            return new LiveUpdateResult(true, [.. subscription.Probes.Select(probe => new LiveProbeApplied(probe.Spec.Id, probe.IntervalMs, LiveSubscription.InForce(probe), subscription.Paused || probe.Paused, rereads.Contains(probe.Spec.Id) ? true : null))]);
         }
     }
 

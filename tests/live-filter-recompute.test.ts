@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { act, createElement, Profiler } from 'react'
 import { createRoot } from 'react-dom/client'
 import BigQueryJobHistory from '../src/renderer/src/bigquery/JobHistory'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
+import { focusOperations } from '../src/renderer/src/ssis/SsisOperationsService'
 import AgentJobHistory, { HistoryBarRing } from '../src/renderer/src/agent/JobHistory'
 import { JobHistoryService } from '../src/renderer/src/agent/JobHistoryService'
 import ProcessesPane from '../src/renderer/src/activity/panes/ProcessesPane'
@@ -237,6 +239,24 @@ describe('Live filter recompute & UI interaction regressions', () => {
     expect([service.get(id)?.confirm, document.querySelector('[role="alertdialog"]'), answer.mock.calls.every(call => call[1] === false), answer.mock.calls.length > 0]).toEqual([undefined, null, true, true])
   })
 
+  it("chooses the highlighted operation as a row's menu opens, before the menu reads which commands work", async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.operations.open('c1', 'operations')
+    const pane = document.body.appendChild(document.createElement('div'))
+    cleanups.push(() => pane.remove())
+    fixture.menuTargets.register(pane, () => ({ kind: 'ssisOperations', tabId: id }))
+    const chosen = vi.spyOn(fixture.operations, 'chooseHighlighted'), judged = vi.spyOn(fixture.commands, 'isEnabled')
+    await act(async () => { fixture.menus.openForElement(pane, { keyboard: true }) })
+    expect(chosen.mock.calls).toEqual([[id]])
+    expect(judged).toHaveBeenCalled()
+    expect(chosen.mock.invocationCallOrder[0]).toBeLessThan(judged.mock.invocationCallOrder[0]!)
+    // The app's own menus are made with the same step.
+    expect(readFileSync('src/renderer/src/core/workbench.ts', 'utf8')).toMatch(/new MenuService\(\{[^]*?opens: operations\.menuOpens/)
+  })
+
   it('says on the paused Operations page that its filters wait, and that there is no match only once they are read', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
@@ -253,9 +273,17 @@ describe('Live filter recompute & UI interaction regressions', () => {
     await act(async () => { fixture.operations.togglePause(id) })
     expect(host.querySelector('button[data-command="ssis.refreshOperations"]')).toMatchObject({ disabled: true, title: expect.stringContaining('Resume first') })
     expect(said()[0]).toBe('Paused')
+    // Rows the list holds may answer a filter, so nothing says that it waits until the backend has.
     await act(async () => { fixture.operations.update(id, filters => ({ ...filters, statuses: [4] })) })
+    expect(said()).toEqual(['Paused', expect.stringContaining('No operations match the filters')])
+    await act(async () => { fixture.operations.update(id, filters => ({ ...filters, folder: 'Sales' })); handle.argsWait('ssis.operations.list', true) })
     expect(said()).toEqual(['Paused · filters apply when you resume', expect.stringContaining('Operations are paused')])
-    await act(async () => { handle.applyArgs('ssis.operations.list'); fixture.operations.togglePause(id) })
+    // Resume goes with the note it is in, so the list takes the keyboard.
+    fixture.operations.focus = focusOperations
+    const resume = [...host.querySelectorAll<HTMLButtonElement>('.ssis-operations-empty button')].find(button => button.textContent === 'Resume')!
+    await act(async () => { resume.focus(); resume.click(); await settled() })
+    expect(document.activeElement?.closest('.ssis-operations-grid') && document.activeElement?.getAttribute('role')).toBe('grid')
+    await act(async () => { handle.argsWait('ssis.operations.list', false) })
     expect(said()[1]).toContain('No operations match the filters')
   })
 

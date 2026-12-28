@@ -100,6 +100,9 @@ export interface LiveProbeSnapshot {
   /** Why the backend opened the probe limited or unavailable, and its note. */
   readonly reason?: LiveErrorCode
   readonly note?: string
+  /** The rows shown do not answer the args in force, and only the probe's next read will: a paused one makes none until it resumes.
+   *  Never set for args the backend answers from the rows it holds, nor before it has said which way it answers them. */
+  readonly argsWait?: true
 }
 export interface LiveSnapshot {
   readonly status: LiveStatus
@@ -563,6 +566,8 @@ class Handle implements LiveHandle {
   private argsInFlightSeq = 0
   private readonly probeArgsApplied = new Map<LiveProbeId, number>()
   private readonly probeArgsSampled = new Map<LiveProbeId, number>()
+  /** The newest args the backend took that only a read of the probe answers. */
+  private readonly probeArgsUnread = new Map<LiveProbeId, number>()
   private refreshOnArgs = false
   private refreshArgsSeq = 0
   private readonly whileHidden: 'statusOnly' | undefined
@@ -819,7 +824,11 @@ class Handle implements LiveHandle {
       if (series > 0 && !this.rings.has(probe.probe)) { this.rings.set(probe.probe, new MetricRing(2, series)); rings = true }
     }
     if (this.status === 'connecting') this.status = this.runningStatus(record)
-    if (this.filtersMatch(record.sent)) this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
+    if (this.filtersMatch(record.sent)) {
+      this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
+      // A new subscription holds no rows to answer them from.
+      for (const probe of this.settings.keys()) this.probeArgsUnread.set(probe, this.argsAckSeq)
+    }
     if (rings) this.service.rebalance()
     record.becameReady(true)
   }
@@ -1199,6 +1208,7 @@ class Handle implements LiveHandle {
         if (tracksFilterOrArgs) {
           if (patch?.args && this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
           this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
+          for (const entry of result.value.probes) if (entry.rereads) this.probeArgsUnread.set(entry.probe, argsSeq)
         }
         record.sent = sent
         for (const [key, track] of tracks) record.tracked.set(key, track.seq)
@@ -1473,7 +1483,8 @@ class Handle implements LiveHandle {
       probes[probe] = {
         state, intervalMs: settings.intervalMs, effectiveIntervalMs: runtime.effectiveIntervalMs ?? want.intervalMs,
         ...runtime.lastSampleAt !== undefined ? { lastSampleAt: runtime.lastSampleAt } : {}, ...runtime.lateAfterMs !== undefined ? { lateAfterMs: runtime.lateAfterMs } : {}, ...runtime.costMs !== undefined ? { costMs: runtime.costMs } : {},
-        ...runtime.error ? { error: runtime.error } : {}, ...runtime.opened?.reason ? { reason: runtime.opened.reason } : {}, ...runtime.opened?.note ? { note: runtime.opened.note } : {}
+        ...runtime.error ? { error: runtime.error } : {}, ...runtime.opened?.reason ? { reason: runtime.opened.reason } : {}, ...runtime.opened?.note ? { note: runtime.opened.note } : {},
+        ...(this.probeArgsUnread.get(probe) ?? 0) > (this.probeArgsApplied.get(probe) ?? 0) ? { argsWait: true as const } : {}
       }
     }
     // A pause the backend has not taken back (a refused resume) is nobody's wish: it reads Paused, with the error.

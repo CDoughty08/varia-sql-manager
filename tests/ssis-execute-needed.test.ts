@@ -101,14 +101,22 @@ describe('Execute Package missing values', () => {
   })
 
   it('marks a value its parameter cannot take, says why in the row and the header, and holds Execute until it fits', async () => {
-    const { fixture, documentId, chip, choose } = await open([], { ...model, packageParameters: [parameter('RetentionDays', { dataType: 'Int32', valueSet: true, value: '30' }), parameter('AsOfDate', { dataType: 'DateTime' })], projectParameters: [parameter('CM.Archive.Timeout', { dataType: 'Int32' })] })
+    const { fixture, documentId, chip, choose } = await open([], { ...model, packageParameters: [parameter('RetentionDays', { dataType: 'Int32', valueSet: true, value: '30' }), parameter('AsOfDate', { dataType: 'DateTime' }), parameter('FullLoad', { dataType: 'Boolean' })], projectParameters: [parameter('CM.Archive.Timeout', { dataType: 'Int32' })] })
     const service = fixture.ssisExecute, set = (type: 20 | 30, name: string, value?: string) => act(() => { service.setOverride(documentId, parameterOverrideKey(type, name), value) })
     const field = () => document.getElementById(`${documentId}-param-30-RetentionDays`)!, source = () => field().closest('tr')!.querySelector('[data-column="source"]')!
     expect([chip(), service.canExecute(documentId), field().getAttribute('aria-invalid'), source().textContent]).toEqual([null, true, null, 'Configured'])
     set(30, 'RetentionDays', 'abc')
+    // The row has room for a few words; the tooltip and a screen reader have the whole rule.
     const whole = 'Enter a whole number from -2,147,483,648 to 2,147,483,647.'
-    expect([chip()!.textContent, service.canExecute(documentId), field().getAttribute('aria-invalid'), source().textContent, (source() as HTMLElement).title]).toEqual(['1 value to correct', false, 'true', whole, whole])
-    expect(document.getElementById(field().getAttribute('aria-errormessage')!)).toBe(source())
+    const shown = (cell: Element) => cell.querySelector('[aria-hidden="true"]')?.textContent, rule = (control: Element) => document.getElementById(control.getAttribute('aria-errormessage')!)
+    expect([chip()!.textContent, service.canExecute(documentId), field().getAttribute('aria-invalid'), shown(source()), (source() as HTMLElement).title]).toEqual(['1 value to correct', false, 'true', 'Enter a whole number', whole])
+    expect([rule(field())?.textContent, source().contains(rule(field()))]).toEqual([whole, true])
+    // A list of True and False too, for text a preset kept from another type; -1 is True.
+    const list = document.getElementById(`${documentId}-param-30-FullLoad`) as HTMLSelectElement
+    set(30, 'FullLoad', 'yes')
+    expect([list.value, list.getAttribute('aria-invalid'), list.title, rule(list)?.textContent]).toEqual(['', 'true', 'Enter True or False.', 'Enter True or False.'])
+    set(30, 'FullLoad', '-1')
+    expect([list.value, list.getAttribute('aria-invalid'), list.title]).toEqual(['True', null, ''])
     set(30, 'AsOfDate', 'next week')
     set(20, 'CM.Archive.Timeout', '')
     act(() => { chip()!.click() })

@@ -8,6 +8,7 @@ import {
 } from '../../../shared/ssis/execute-script.ts'
 import { ssisPresetLimits } from '../../../shared/ssis/presets.ts'
 import type { SsisPackageExecuteModel, SsisParameter } from '../../../shared/ssis/schema.ts'
+import { ssisValueHint } from '../../../shared/ssis/values.ts'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { Chip } from '../kit/Chip'
@@ -33,32 +34,35 @@ function ParameterValueInput({ id, parameter, displayValue, overrideValue, missi
   readonly displayValue: string
   readonly overrideValue: string | undefined
   readonly missing: boolean
-  /** What the value must be, when it cannot be one of the parameter's type; the Source column says it in the row. */
+  /** What the value must be, when it cannot be one of the parameter's type; the Source column says it in the row, shorter. */
   readonly problem: string | undefined
   readonly disabled: boolean
   readonly onChange: (value: string | undefined) => void
 }) {
   const overridden = overrideValue !== undefined
   const value = overridden ? overrideValue : (parameter.sensitive ? '' : displayValue)
+  const wrong = { 'aria-invalid': missing || !!problem || undefined, 'aria-errormessage': problem && `${id}-problem`, title: problem }
   if (parameter.dataType === 'Boolean' && !parameter.sensitive) {
     const normalized = value.trim().toLowerCase()
     return <select id={id} className="property-input ssis-exec-input"
-      value={normalized === 'true' || normalized === '1' ? 'True' : normalized === 'false' || normalized === '0' ? 'False' : ''}
-      disabled={disabled} aria-invalid={missing || undefined} onChange={event => onChange(event.target.value === '' ? undefined : event.target.value)}>
+      value={normalized === 'true' || normalized === '1' || normalized === '-1' ? 'True' : normalized === 'false' || normalized === '0' ? 'False' : ''}
+      disabled={disabled} {...wrong} onChange={event => onChange(event.target.value === '' ? undefined : event.target.value)}>
       <option value="">(Choose)</option>
       <option value="True">True</option>
       <option value="False">False</option>
     </select>
   }
   return <input id={id} className="property-input ssis-exec-input" type={parameter.sensitive ? 'password' : 'text'} spellCheck={false}
-    autoComplete="off" maxLength={ssisLimits.value} value={value} disabled={disabled} aria-invalid={missing || !!problem || undefined} aria-errormessage={problem && `${id}-problem`} title={problem}
+    autoComplete="off" maxLength={ssisLimits.value} value={value} disabled={disabled} {...wrong}
     placeholder={parameter.sensitive ? (overridden ? 'New sensitive value' : sensitiveMask) : (missing ? 'Required value' : '')}
     onChange={event => onChange(event.target.value)} />
 }
 
-/** Where a parameter's value comes from, or what it must be while the text set for this run does not fit its type. */
-function SourceCell({ id, label, problem }: { readonly id: string; readonly label: string; readonly problem: string | undefined }) {
-  return <td data-column="source" data-invalid={problem ? '' : undefined} id={problem && `${id}-problem`} title={problem ?? label}>{problem ?? displayText(label)}</td>
+/** Where a parameter's value comes from, or what it must be while the text set for this run does not fit its type: in the few
+ *  words the column has room for, with the whole rule for a screen reader and the tooltip. */
+function SourceCell({ id, label, problem, dataType, value }: { readonly id: string; readonly label: string; readonly problem: string | undefined; readonly dataType: string; readonly value: string | undefined }) {
+  if (!problem) return <td data-column="source" title={label}>{displayText(label)}</td>
+  return <td data-column="source" data-invalid="" title={problem}><span aria-hidden="true">{ssisValueHint(dataType, value ?? '')}</span><span className="visually-hidden" id={`${id}-problem`}>{problem}</span></td>
 }
 
 /** Marks a value the loaded preset leaves out. It stays once the value is typed or skipped, only losing its red, as Required does: a badge that went could take a line of the row with it. */
@@ -186,7 +190,7 @@ function ParametersTab({ state, model, service, regular, invalid, reference, rev
                   <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} overrideValue={overrideValue}
                     missing={missingValue} problem={problem} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
                 </td>
-                <SourceCell id={inputId} label={resolved.sourceLabel} problem={problem} />
+                <SourceCell id={inputId} label={resolved.sourceLabel} problem={problem} dataType={parameter.dataType} value={overrideValue} />
                 <td data-wrap="never">
                   {needsSecret
                     ? <button type="button" className="ssis-tool" disabled={state.executing}
@@ -263,7 +267,7 @@ function ConnectionManagersTab({ state, model, service, groups, invalid, referen
                   <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} overrideValue={overrideValue}
                     missing={missingValue} problem={problem} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
                 </td>
-                <SourceCell id={inputId} label={resolved.sourceLabel} problem={problem} />
+                <SourceCell id={inputId} label={resolved.sourceLabel} problem={problem} dataType={parameter.dataType} value={overrideValue} />
                 <td data-wrap="never">
                   {needsSecret
                     ? <button type="button" className="ssis-tool" disabled={state.executing}

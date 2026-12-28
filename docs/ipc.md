@@ -2404,8 +2404,9 @@ backend shutdown `shutdown`, `connections.disconnect` of its connection `disconn
 good (each terminal, or opened unavailable) it ends `failed` with the first probe's code (a live code such as `PERMISSION_DENIED` is accepted by `liveEndSchema`)
 and message. Every end but `sourceEnded` releases the results first; `kept` stays readable until `results.close`.
 
-**Update answer:** `{ applied: true, probes: { probe, intervalMs, effectiveIntervalMs, paused }[] }` for every probe,
-applied at once; the next wake uses them. An unknown subscription is `NOT_FOUND`, one that is ending `CANCELLED`.
+**Update answer:** `{ applied: true, probes: { probe, intervalMs, effectiveIntervalMs, paused, rereads?: true }[] }` for every
+probe, applied at once; the next wake uses them. `rereads` says that the update's args, view or filter change
+what the probe reads, so only its next read answers them, which a paused probe makes once it resumes. An unknown subscription is `NOT_FOUND`, one that is ending `CANCELLED`.
 
 **Ownership.** `ResultsPortHost` owns each table a tick carries, takes back on `retired` only the stream's own results, and
 at the end takes back all but `kept`. Closing the port cancels live streams (reason 3) and takes back their results; a

@@ -6962,7 +6962,7 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .object-dialog-grid.ssis-exec-table th:first-child, .object-dialog-grid.ssis-exec-table td:first-child { border-left-width: 1px; }
 .object-dialog-grid.ssis-exec-table th { position: sticky; top: 0; z-index: 1; border-top-width: 1px; }
 .ssis-exec-table th[data-column="word"] { width: 6em; }
-.ssis-exec-table th[data-column="source"] { width: max(7em, 34cqw - 8em); }
+.ssis-exec-table th[data-column="source"] { width: max(9em, 34cqw - 8em); }
 .ssis-exec-table th[data-column="action"] { width: 9em; }
 .ssis-exec-table th[data-column="handling"] { width: 10em; }
 /* One row height whether a row holds a field or words. */
@@ -6972,7 +6972,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-exec-table td > input[type="checkbox"] { display: block; }
 .ssis-exec-table td > button { height: var(--varia-control); padding-block: 0; }
 .properties-table > .ssis-exec-table td[data-column="source"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.properties-table > .ssis-exec-table td[data-invalid] { color: var(--varia-errorForeground); }
+/* What is wrong is read, not cut: on two lines where one is too short, which the row has the height for as it is. */
+.properties-table > .ssis-exec-table td[data-invalid] { position: relative; padding-block: 0; color: var(--varia-errorForeground); line-height: var(--varia-line-xs); white-space: normal; }
 .ssis-exec-table tr[data-overridden] { background: var(--varia-list-hoverBackground); }
 .ssis-exec-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-0) var(--varia-space-2); }
 .ssis-exec-name > :where(bdi), .ssis-exec-name > :where(label), .ssis-exec-name > :where(span) { min-width: 0; max-width: 100%; }

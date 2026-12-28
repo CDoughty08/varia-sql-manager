@@ -1279,6 +1279,19 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     act(() => { (document.activeElement as HTMLElement).click() })
     expect(notice()).toBeNull()
     expect(document.activeElement).toBe(exportBtn)
+    // Folded, it asks from the More actions button, which the answer returns to.
+    const bar = host.querySelector<HTMLElement>('.ssis-dv-bar')!
+    let room = 900
+    Object.defineProperties(bar, { clientWidth: { get: () => room }, scrollWidth: { get: () => exportBtn.hasAttribute('data-overflowed') ? 900 : 1000 } })
+    act(() => { bar.dispatchEvent(new Event('change')) })
+    expect(exportBtn.hasAttribute('data-overflowed')).toBe(true)
+    const more = host.querySelector<HTMLButtonElement>('.ssis-dv-bar [data-overflow-trigger] > button')!
+    ask()
+    expect(notice()!.textContent).toContain('Sensitive Data Notice')
+    act(() => { (document.activeElement as HTMLElement).click() })
+    expect(document.activeElement).toBe(more)
+    room = 1000
+    act(() => { bar.dispatchEvent(new Event('change')) })
 
     // The format is chosen in the notice, which a folded Export button (More actions) opens too.
     const press = (role: string, name: string) => act(async () => { [...notice()!.querySelectorAll<HTMLButtonElement>(role)].find(b => b.textContent?.includes(name))!.click() })

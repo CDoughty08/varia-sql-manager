@@ -42,7 +42,7 @@ const asParamDataType = (value: string): SsisParameterDataType =>
   (ssisParameterDataTypes as readonly string[]).includes(value) ? value as SsisParameterDataType : 'String'
 
 /** What is wrong with a typed value, once there is one: an empty field is not refused before anything was typed. */
-const typedProblem = (dataType: string, value: string) => value.trim() ? ssisValueProblem(dataType, value) : undefined
+const typedProblem = (dataType: string, value: string) => value ? ssisValueProblem(dataType, value) : undefined
 const valueAria = (id: string, dataType: string, value: string) => {
   const error = typedProblem(dataType, value)
   return fieldAria(id, error ? { error } : { note: ssisValueRule(dataType) })

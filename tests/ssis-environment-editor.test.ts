@@ -718,9 +718,13 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     expect(read('-edit-val')).toEqual([whole, 'true', true])
     act(() => button(container, 'Cancel').click())
     open('Clone environment…')
-    act(() => { setInputValue(container.querySelector<HTMLInputElement>('[aria-label="Sensitive value for Limit"]')!, 'abc') })
-    expect(container.querySelector('form')!.textContent).toContain(`Limit: ${whole}`)
-    expect(container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.disabled).toBe(true)
+    const secret = container.querySelector<HTMLInputElement>('[aria-label="Sensitive value for Limit"]')!
+    // Spaces are text too, which the server takes for no number.
+    for (const text of ['abc', '  ']) {
+      act(() => { setInputValue(secret, text) })
+      expect(container.querySelector('form')!.textContent).toContain(`Limit: ${whole}`)
+      expect([secret.getAttribute('aria-invalid'), container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.disabled]).toEqual(['true', true])
+    }
 
     const bindings = await openEditor('project')
     bindings.choose('Port')

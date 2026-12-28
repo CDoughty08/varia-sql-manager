@@ -301,6 +301,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // The source gives way first where the table is narrow, so the last column's button or Skip stays in view.
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{[^}]*container-type: inline-size;/)
     expect(css).toMatch(/\.ssis-exec-table th\[data-column="source"\] \{ width: max\(\d+em, \d+cqw - \d+em\); \}/)
+    // What is wrong with a value takes two lines at most, and the row is that high already.
+    expect(css).toMatch(/\.ssis-exec-table td\[data-invalid\] \{[^}]*padding-block: 0;[^}]*line-height: var\(--varia-line-xs\); white-space: normal; \}/)
     // A catalog toolbar's place for a write's status is one line at any width, and what does not fit is cut, not wrapped.
     expect(css).toMatch(/\n\.ssis-env-status \{[^}]*min-width: 0; height: var\(--varia-control\);/)
     expect(css).toMatch(/\n\.ssis-env-status-text \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/)

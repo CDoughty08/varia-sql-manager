@@ -27,5 +27,7 @@ internal sealed record LiveTickEvent(string Type, long Seq, long SampledAt, int?
 /// <summary>The final RESPONSE: Ended is cancelled, disconnected, sourceEnded (Kept stays readable), failed (Code and
 /// Message) or shutdown.</summary>
 internal sealed record LiveEnd(string Ended, string? Code, string? Message, uint[]? Kept, string? Resume, long Ticks, long ElapsedMs);
-internal sealed record LiveProbeApplied(string Probe, int IntervalMs, int EffectiveIntervalMs, bool Paused);
+/// <summary>A probe as an update left it. Rereads: the update's args, view or filter change what the probe reads, so only its next
+/// read answers them, which a paused probe makes once it resumes.</summary>
+internal sealed record LiveProbeApplied(string Probe, int IntervalMs, int EffectiveIntervalMs, bool Paused, bool? Rereads = null);
 internal sealed record LiveUpdateResult(bool Applied, IReadOnlyList<LiveProbeApplied> Probes);

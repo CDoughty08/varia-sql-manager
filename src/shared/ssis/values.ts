@@ -21,6 +21,24 @@ export function ssisValueRule(dataType: string): string | undefined {
   }
 }
 
+/** The rule for a `value` it refuses, in the few words a table cell has room for: what this text lacks, not the whole rule. */
+export function ssisValueHint(dataType: string, value: string): string | undefined {
+  const text = value.trim(), range = Object.hasOwn(wholeRanges, dataType) ? wholeRanges[dataType] : undefined
+  if (range) {
+    if (!whole.test(text)) return 'Enter a whole number'
+    const small = BigInt(text) < range[0], limit = count(range[small ? 0 : 1])
+    // A 64-bit type's limit is wider than the cell.
+    return limit.length > '-2,147,483,648'.length ? `Too ${small ? 'small' : 'large'} for ${dataType}` : `At ${small ? 'least' : 'most'} ${limit}`
+  }
+  switch (dataType) {
+    case 'Boolean': return 'Enter True or False'
+    case 'Single': case 'Double': return floating.test(text) ? 'Out of range' : 'Enter a number'
+    case 'Decimal': return decimal.test(text) ? 'Out of range' : 'Enter a number'
+    case 'DateTime': return Number(/^(\d{4})-/.exec(text)?.[1] ?? 1753) < 1753 ? 'From 1753-01-01 on' : 'A date like 2026-10-21'
+    default: return undefined
+  }
+}
+
 const whole = /^[+-]?\d+$/
 const floating = /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 // A decimal takes its sign on either side, as .NET's NumberStyles.Number does.
